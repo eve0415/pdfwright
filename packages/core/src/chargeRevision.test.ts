@@ -253,6 +253,7 @@ const expectedInputs = {
   colorTransformJpegSource: 'c5769c13217cc88d1233e356f755a3a679b36576ecc80df71d26bcf837c68d41',
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
+  fullJpegSoftMaskSource: '7e1d9ad37c2e5da0de10e630973fbb15f6b2ea79e015152c84ba26b70ade9d6a',
   parentCycleSource: '76adb84e74090b268dedcaac918df33edf4bc682c8f916e50deafebbb8bf6ef9',
   appearanceStatesSource: 'ffe4f69f8b870b0d690a8dacf6154ad963b21b5aa7ea718b5b0e7fa4e856bfb2',
   keptParentsSource: '6e4a6973ad4106cfdc3b5c0b5add0af1bfdd67de20dc9cf794e34898e04837b9',
@@ -3636,6 +3637,22 @@ const eighthJpegSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// An unfiltered DeviceGray image of 16 by 16 samples drawn onto 2 by 2 pixels under a grey baseline JPEG SMask of its size, object 11, which is decoded at its full size to be read in step with the image, though the reduction alone would allow an eighth.
+const fullJpegSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 2 0 0 2 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 11 0 R',
+      Uint8Array.from({ length: 256 }, (_, index) => (index * 71 + 40) % 256),
+    ),
+    {
+      number: 11,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
+        latin1Text(dcJpeg({ width: 16, height: 16, differences: [20, -35, 50, -12] })),
+      ),
+    },
+  ]);
+
 // The page of eighthJpegSoftMaskSource with a Matte on the SMask of the JPEG's size: a Matte is removed only beside a mask read row by row with its image (ISO 32000-1:2008, 11.6.5.3), so the JPEG is decoded and charged at its full 16 by 16 samples rather than at an eighth, and its mask is read in step with it.
 const matteJpegSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 2 0 0 2 4 7 cm /Im Do Q', [
@@ -5178,6 +5195,7 @@ const inputs = {
   colorTransformJpegSource: colorTransformJpegSource(),
   reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
   eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
+  fullJpegSoftMaskSource: fullJpegSoftMaskSource(),
   parentChainSource: parentChainSource(),
   parentCycleSource: parentCycleSource(),
   appearanceStatesSource: appearanceStatesSource(),
@@ -7223,6 +7241,7 @@ const chargeMeasurements = () => {
     'renderPage.colorTransformJpeg': () => rendered(inputs.colorTransformJpegSource),
     'renderPage.reducedSubsampledJpeg': () => drawn(inputs.reducedSubsampledJpegSource),
     'renderPage.eighthJpegSoftMask': () => drawn(inputs.eighthJpegSoftMaskSource),
+    'renderPage.fullJpegSoftMask': () => drawn(inputs.fullJpegSoftMaskSource),
     'renderPage.parentChain': () => drawn(inputs.parentChainSource, { annotations: 'printable' }),
     'renderPage.parentCycle': () => rendered(inputs.parentCycleSource, { annotations: 'printable' }),
     'renderPage.appearanceStates': () => rendered(inputs.appearanceStatesSource),

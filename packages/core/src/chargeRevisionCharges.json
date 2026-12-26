@@ -1,5 +1,5 @@
 {
-  "revision": 131,
+  "revision": 132,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -463,6 +463,7 @@
     "encodedStream.sharedParameters": 4124,
     "walkPaints.cubicTint": 7721,
     "convertToCmyk.defaultShadings": 546831,
-    "convertToCmyk.calibratedMask": 417367
+    "convertToCmyk.calibratedMask": 417367,
+    "renderPage.fullJpegSoftMask": 14153
   }
 }

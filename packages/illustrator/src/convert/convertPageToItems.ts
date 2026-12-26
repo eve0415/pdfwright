@@ -115,12 +115,12 @@ export interface ConvertPageToItemsOptions {
  * - `soft-mask`: a soft mask applies to the paint or a group it is in (11.6.5).
  * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`, `type3-stroke-colour`: renderers disagree on what the paint shows, as `UnknownReason` describes; `type3-stroke-colour` is a paint of a d1 Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text (Table 113).
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
- * - `knockout`: the paint is in a knockout group (11.4.6), or is the fill or the stroke of one operator that paints both, of which the stroke knocks the fill out (11.7.4.4), where their alpha constants differ and the stroke's is below 1 or the stroke overprints, or where the constants are equal and below 1 and the stroke alone overprints.
+ * - `knockout`: the paint is in a knockout group (11.4.6), or is the fill or the stroke of one operator that paints both, of which the stroke knocks the fill out (11.7.4.4), where their alpha constants differ and the stroke's is below 1 or the stroke overprints, or where the constants are equal and below 1 and the stroke alone overprints. It is also the fill of such an operator whose stroke is refused as another construct, where the stroke's constant is below 1 or it overprints over a fill whose constant is, so that no fill is left where the page shows none.
  * - `geometry-not-finite`: the paint's matrix, a glyph's matrix, or a point of a clip around it, is not finite, or the walk gives no glyphs for text, as for a string whose font cannot be read.
  * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB and grey images but not for Lab ones, which it keeps, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray or an ICCBased space of other than four components, for which `convertToCmyk` of `@pdfwright/core/print` is the route, one in Lab or DeviceN, which it does not make one the model holds, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
- * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
+ * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode; or a paint under mode 1 whose four components the page writes as 0, which that mode leaves on no plate and the writer refuses.
  * - `stroke-style`: a stroke, of a path or of text, whose miter limit or dash the writer refuses at its default fractionDigits of 5: a miter limit below 1 or with more than five decimals, a negative dash phase, a positive dash length that rounds to 0 as the placement scales it, or one of these numbers with a whole part of more than 15 digits; or a round-capped stroke of a closed subpath of a single point, the dot of which the model cannot hold (8.5.3.2).
  * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2); or one whose dashes or miter joins that pen would put elsewhere: a dash end that could lie more than 0.01 pt from where those draw it (8.4.3.6), or a miter join (8.4.3.5) kept by none of three tests: both miters reach at most 0.01 pt past their bevels, both strokes miter and their tips lie within 0.01 pt of each other, or each mitered tip lies within 0.01 pt of the other stroke's outline along the line from the corner through it, where a stroke that bevels has no tip and its bevel bounds its outline.
  * - `stroke-width`: a stroke written wider than the 14400 points the writer writes, or one of a width above 0 that the page rounds to 0 at the writer's default fractionDigits of 5, a line of the device's thinnest width (8.4.3.2).
@@ -165,7 +165,7 @@ export type RefusedConstruct =
  *
  * - `icc-profile-dropped`: a colour, or an image's samples, in a four-component ICCBased space, an Indexed space over one, or DeviceCMYK where a four-component ICCBased DefaultCMYK replaces it (8.6.5.6), written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
  * - `icc-overprint-assumed`: one of those colours that overprints under mode 1 with a component of 0, which the written DeviceCMYK paint leaves on the plates below. The source leaves it too in a reader that converts the profile's space implicitly to its CMYK device, because the profile is the press's (8.6.5.7, 8.6.7), and in any other the source paints every plate and knocks out what lies below.
- * - `blending-space-dropped`: a process colour, or an image's samples in one, that the source composites in a colour space other than DeviceCMYK and a four-component ICCBased one, the CS of an isolated transparency group around the paint or of the page's group (11.4.7; 11.6.6, Table 147), so that its plates are converted there, as 100 % black in a DeviceRGB group is to four inks; the items keep its own components, composited in DeviceCMYK. A spot colour is not converted (11.7.3).
+ * - `blending-space-dropped`: a process colour, or an image's samples in one, that the source composites in a colour space other than DeviceCMYK, a four-component ICCBased one among them, the CS of an isolated transparency group around the paint or of the page's group (11.4.7; 11.6.6, Table 147), so that its plates are converted there, as 100 % black in a DeviceRGB group is to four inks; the items keep its own components, composited in DeviceCMYK. A spot colour is not converted (11.7.3).
  * - `tint-transform-linearized`: a Separation colour written as a spot whose alternate is linear in the tint from no ink to the alternate at tint 1.0, as the writer writes every spot, where a component of the alternate the paint's tint transform gives differs from the tint times that component at tint 1.0 by more than half a unit in the last decimal place `DEFAULT_FRACTION_DIGITS` keeps (8.6.6.4); for a Separation image, where that holds at the tint any code of its samples decodes to (8.9.5.2).
  */
 export type Approximation = 'icc-profile-dropped' | 'icc-overprint-assumed' | 'blending-space-dropped' | 'tint-transform-linearized';
@@ -317,6 +317,10 @@ const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Conv
     if (overprint && (space.family === 'DeviceGray' || overprintMode === 0)) {
       return { construct: 'overprint-mode' };
     }
+    // The writer refuses a paint that mode 1 leaves on no plate, its components those the page writes as 0.
+    if (overprint && process.every(component => component === 0 || vanishesOnPage(component))) {
+      return { construct: 'overprint-mode' };
+    }
     const [c = 0, m = 0, y = 0, k = 0] = process;
     // ISO 32000-1:2008, 8.6.5.7 and 8.6.7: overprint mode 1 leaves the plate of a component of 0 where the ICCBased space is converted implicitly to the device's CMYK, which the reader decides, and always where the paint is in DeviceCMYK.
     const doubted = icc && overprint && process.includes(0);
@@ -351,6 +355,15 @@ const sameShape = (first: Shape, second: Shape): boolean =>
     first.segments === second.segments &&
     first.points.length === second.points.length &&
     first.points.every((value, at) => value === second.points[at]));
+
+// The shape a path or text paint paints, where the walk gives one.
+const shapeOf = (paint: GeometryPaint): Shape | undefined => (paint.operation === 'text-fill' || paint.operation === 'text-stroke' ? paint.glyphs : paint.path);
+
+// Whether a stroke that leaves no mark still knocks out the fill its operator paints under it, as one at an alpha constant of 0 does (ISO 32000-1:2008, 11.7.4.4).
+const knocksOutUnseen = (paint: GeometryPaint): boolean => paint.mark === 'none' && paint.noMarkBecause === 'alpha';
+
+// Whether the fill `fill` of the operator that paints a stroke shows under the stroke other than as the fill alone and an opaque stroke over it would: the stroke knocks it out (ISO 32000-1:2008, 11.7.4.4), which an opaque stroke that replaces every plate it paints over hides. At alpha constants of 1 an overprinting stroke leaves the fill's plates as it leaves any below it.
+const altersFill = (stroke: GeometryPaint, fill: PageFill): boolean => stroke.alphaConstant < 1 || (stroke.overprint && fill.alpha < 1);
 
 // Whether the shape has a line or curve, without which neither a fill nor a stroke of it paints anything here: a stroke's dot of a closed single point under round caps is refused before this is asked (ISO 32000-1:2008, 8.5.3.1 and 8.5.3.2).
 const shapeHasSegment = (shape: Shape): boolean => ('segments' in shape ? hasSegment(shape) : glyphsHaveSegment(shape));
@@ -409,6 +422,12 @@ const strokeOf = ({ line, paint, overprint }: PageStroke, { matrix, width }: Pen
   ...strokeStyle(line, matrix),
 });
 
+// A spot a paint was the first to give, by the keys of its colorant and its name.
+interface AddedSpot {
+  readonly key: string;
+  readonly name: string;
+}
+
 // Reads the page's paints one at a time as fills, strokes and refusals that no placement changes, in paint order. Each clip node and each pair of a clip and a draw of the transparency groups is resolved once, since the walk shares them between paints; a paint that shows nothing is dropped and a refusal kept once per construct with its count, so what is held grows only with what the placements will hold.
 class PageReader {
   readonly draws: Array<PageDraw> = [];
@@ -421,7 +440,8 @@ class PageReader {
   private readonly images = new Map<string, PageImage | ImageRefusal>();
   private readonly maskColours = new WeakMap<PageImage, Map<string, Uint8Array>>();
   readonly refusals = new Map<RefusedConstruct, number>();
-  private previous: { readonly paint: GeometryPaint; readonly draw: PageDraw } | undefined;
+  // The paint read last, what it gave, and the spot it added to those above.
+  private previous: { readonly paint: GeometryPaint; readonly draw: PageDraw; readonly added: AddedSpot | undefined } | undefined;
   private readonly clips = new WeakMap<PaintClip, ClipOutcome>();
   private readonly surroundings = new WeakMap<PaintClip, WeakMap<ReadonlyArray<PaintTransparencyGroup>, Surroundings>>();
   private readonly unclipped = new WeakMap<ReadonlyArray<PaintTransparencyGroup>, Surroundings>();
@@ -431,8 +451,8 @@ class PageReader {
   // The spot of each colorant converted so far, by its bytes, and the bytes of each spot name, which the writer holds to one each.
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
-  // The spot the last converted colour added to them, undefined where it added none.
-  private added: { readonly key: string; readonly name: string } | undefined;
+  // The spot the paint being read added to them, undefined where it added none.
+  private added: AddedSpot | undefined;
 
   constructor(document: LoadedDocument, pageIndex: number, reads: ImageReads, matrices: ReadonlyArray<AffineMatrix>) {
     this.matrices = matrices;
@@ -442,12 +462,21 @@ class PageReader {
   }
 
   read(paint: GeometryPaint): void {
-    const draw = this.draw(paint);
+    this.added = undefined;
+    const fill = this.fillBefore(paint);
+    const draw = this.draw(paint, fill);
+    if (
+      fill !== undefined &&
+      fill.shape === shapeOf(paint) &&
+      (draw === undefined ? knocksOutUnseen(paint) : draw.kind === 'refused' && altersFill(paint, fill))
+    ) {
+      this.retractFill();
+    }
     if (draw === undefined) {
       this.previous = undefined;
       return;
     }
-    this.previous = { paint, draw };
+    this.previous = { paint, draw, added: this.added };
     this.keep(draw);
   }
 
@@ -465,10 +494,10 @@ class PageReader {
   // Refuses the fill read last, the last draw kept, for the stroke its operator paints. It is written nowhere, so a colorant it alone gave is not held against later ones.
   private retractFill(): void {
     this.draws.pop();
-    if (this.added !== undefined) {
-      this.spots.delete(this.added.key);
-      this.spotNames.delete(this.added.name);
-      this.added = undefined;
+    const added = this.previous?.added;
+    if (added !== undefined) {
+      this.spots.delete(added.key);
+      this.spotNames.delete(added.name);
     }
     this.keep(KNOCKOUT);
   }
@@ -485,14 +514,10 @@ class PageReader {
     this.draws.push(draw);
   }
 
-  private draw(paint: GeometryPaint): PageDraw | undefined {
+  // What a paint gives, `fill` being the fill read just before it.
+  private draw(paint: GeometryPaint, fill: PageFill | undefined): PageDraw | undefined {
     // The walk's judgement first: optional content, a soft mask's group, an alpha of 0 or an empty pattern leaves no mark, while the clips around the paint still apply (ISO 32000-1:2008, 8.11.3.1).
     if (paint.mark === 'none') {
-      // A stroke at an alpha constant of 0 still knocks out the fill its operator paints under it (11.7.4.4).
-      const fill = paint.noMarkBecause === 'alpha' ? this.fillBefore(paint) : undefined;
-      if (fill !== undefined && fill.shape === (paint.operation === 'text-stroke' ? paint.glyphs : paint.path)) {
-        this.retractFill();
-      }
       return undefined;
     }
     // The walk judges the product of the alpha constants, while each composites on its own (ISO 32000-1:2008, 11.6.4.4), clamped to [0, 1]: Table 58 gives them no range, and renderers paint nothing at or below 0. A product above 0 with an alpha at or below 0 has a group among them at or below 0.
@@ -585,12 +610,10 @@ class PageReader {
     if (chain === 'deep') {
       return DEEP_REFUSAL;
     }
-    const fill = this.fillBefore(paint);
     // The fill and the stroke of one operator share their shape, and those of two operators do not.
     const oneOperator = fill?.shape === shape;
     // ISO 32000-1:2008, 11.7.4.4: one operator that fills and strokes composites them as a group in which the stroke knocks the fill out. At equal alpha constants that is both in a group of that alpha, unless the constant is below 1 and the stroke alone overprints: in that group the stroke would leave the fill's plates, where Ghostscript knocks them out. An opaque stroke that does not overprint hides the fill below it either way. No item gives the others.
     if (fill !== undefined && oneOperator && (fill.alpha === alpha ? alpha < 1 && paint.overprint && !fill.overprint : alpha < 1 || paint.overprint)) {
-      this.retractFill();
       return KNOCKOUT;
     }
     // At alpha constants of 1, two operators painting one path in turn give what one gives.
@@ -672,7 +695,7 @@ class PageReader {
       : SPOT_IDENTITY;
   }
 
-  // The approximations made in a colour, with that of a process colour whose transparency groups or page composite it in another space than CMYK; a spot keeps its own plate there (ISO 32000-1:2008, 11.7.3).
+  // The approximations made in a colour, with that of a process colour whose transparency groups or page composite it in another space than DeviceCMYK; a spot keeps its own plate there (ISO 32000-1:2008, 11.7.3).
   private blended(kind: 'process' | 'spot', approximations: ReadonlyArray<Approximation>, { transparencyGroups }: GeometryPaint): ReadonlyArray<Approximation> {
     return kind === 'process' && this.blending.convertsIn(transparencyGroups) ? [...approximations, 'blending-space-dropped'] : approximations;
   }
@@ -730,7 +753,6 @@ class PageReader {
 
   // Whether the writer can hold the paint's spot beside those converted so far, which it then holds too: one alternate for each colorant's bytes, and one set of bytes for each name.
   private identified(paint: ConvertedPaint): boolean {
-    this.added = undefined;
     if (paint.kind === 'process') {
       return true;
     }
@@ -1147,6 +1169,11 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
     const pen = pair === undefined ? undefined : penUnder(pair, matrix);
     if (typeof pen === 'string') {
       refuse(pen);
+      // Below an alpha constant of 1 the stroke knocks out the fill its operator paints under it, so neither is written (ISO 32000-1:2008, 11.7.4.4).
+      if (draw.alpha < 1) {
+        refuse('knockout');
+        continue;
+      }
     }
     const stroked = pair === undefined || pen === undefined || typeof pen === 'string' ? undefined : { draw: pair, pen };
     const outcome = emit(

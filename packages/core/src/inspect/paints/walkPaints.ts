@@ -21,7 +21,7 @@ import type { HeldAccount } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 
 import { sameBytes } from '../../bytes/compareBytes.ts';
-import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes, withoutParameters } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
@@ -382,7 +382,7 @@ const underDefaults = (
   // Ghostscript 10.05.1 reads the first of a repeated Default key, the others the last.
   const agreed =
     chain.every(resources => defaults.device(given, resources) === space) &&
-    (given?.kind !== 'name' ||
+    (!withoutParameters(given) ||
       !chain.some(resources => {
         const category = dictionaryOf(read(resources?.get(COLOR_SPACE)));
         return category !== undefined && repeatsKeys(category);
@@ -896,7 +896,7 @@ class PaintWalker<G extends object, E extends object> {
         // 8.6.6.3 and 8.6.6.4: the base of an Indexed space is its second item, and the alternate of a Separation or DeviceN space its third.
         const at = family === 'Indexed' ? 1 : family === 'Separation' || family === 'DeviceN' ? 2 : undefined;
         const given = space?.kind === 'array' && at !== undefined ? read(space.items[at]) : space;
-        const name = given?.kind === 'name' ? colorSpaceFamily(read, given) : undefined;
+        const name = withoutParameters(given) ? colorSpaceFamily(read, given) : undefined;
         const device = name === undefined ? undefined : deviceFamily(name);
         if (device === undefined) {
           return undefined;

@@ -283,14 +283,14 @@ export const resolve = (document: LoadedDocument, value: ReadonlyPdfDirectObject
   value?.kind === 'reference' ? document.read(value, { streamData: 'omit' }) : value;
 
 /** The number a value holds, undefined for another value. */
-export const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
+const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
   value?.kind === 'integer' || value?.kind === 'real' ? coordinateNumber(value.value) : undefined;
 
 /** The name a value holds, undefined for another value. */
 export const nameOf = (value: ReadonlyPdfObjectWithoutData | undefined): string | undefined => (value?.kind === 'name' ? text(value.bytes) : undefined);
 
 /** The items of an array, each resolved, none for another value. */
-export const itemsOf = (document: LoadedDocument, value: ReadonlyPdfObjectWithoutData | undefined): ReadonlyArray<ReadonlyPdfObjectWithoutData | undefined> =>
+const itemsOf = (document: LoadedDocument, value: ReadonlyPdfObjectWithoutData | undefined): ReadonlyArray<ReadonlyPdfObjectWithoutData | undefined> =>
   value?.kind === 'array' ? value.items.map(item => resolve(document, item)) : [];
 
 const refusedFilter = (document: LoadedDocument, dictionary: ReadonlyPdfDictionary): boolean => {
@@ -305,9 +305,13 @@ type Model =
   | { readonly kind: 'indexed'; readonly icc: boolean; readonly hival: number; readonly lookup: Uint8Array }
   | { readonly kind: 'spot'; readonly spot: SpotColor; readonly transform: TintTransform };
 
-// A four-component ICCBased space whose Range, if any, is 0 to 1 for every component (ISO 32000-1:2008, 8.6.5.5, Table 66), whose components the model holds as they are; undefined for any other space.
+/** The family of a colour space without parameters, its name or an array of that name alone (ISO 32000-1:2008, 8.6.3); undefined for any other. */
+export const plainFamily = (document: LoadedDocument, space: ReadonlyPdfObjectWithoutData | undefined): string | undefined =>
+  nameOf(space?.kind === 'array' && space.items.length === 1 ? resolve(document, space.items[0]) : space);
+
+// DeviceCMYK, or a four-component ICCBased space whose Range, if any, is 0 to 1 for every component (ISO 32000-1:2008, 8.6.5.5, Table 66), whose components the model holds as they are; undefined for any other space.
 const cmykSpace = (document: LoadedDocument, space: ReadonlyPdfObjectWithoutData | undefined): Extract<Model, { kind: 'cmyk' }> | undefined => {
-  if (nameOf(space) === 'DeviceCMYK') {
+  if (plainFamily(document, space) === 'DeviceCMYK') {
     return { kind: 'cmyk', icc: false };
   }
   const [family, stream] = itemsOf(document, space);
@@ -360,7 +364,7 @@ const modelOf = (document: LoadedDocument, reads: ImageReads, entry: ReadonlyPdf
       // ISO 32000-1:2008, 8.6.6.4: [/Separation name alternateSpace tintTransform]; the colorants All and None mean something else.
       const [colorant, alternate] = rest;
       const transform = items[3];
-      const familyName = nameOf(alternate);
+      const familyName = plainFamily(document, alternate);
       if (colorant?.kind !== 'name' || transform === undefined || (familyName !== 'DeviceCMYK' && familyName !== 'DeviceGray')) {
         return 'colour-space';
       }
@@ -556,7 +560,7 @@ const softMaskAlpha = (
   if (refusedFilter(document, mask.dictionary)) {
     return 'image-data';
   }
-  if (mask.dictionary.has(MATTE) || nameOf(resolve(document, mask.dictionary.get(COLOR_SPACE))) !== 'DeviceGray') {
+  if (mask.dictionary.has(MATTE) || plainFamily(document, resolve(document, mask.dictionary.get(COLOR_SPACE))) !== 'DeviceGray') {
     return 'image-alpha';
   }
   const rows = reads.rows(reference);

@@ -126,30 +126,48 @@ const clamped = (s: number): number => Math.min(1, Math.max(0, s));
 // The factor of the sizes a radial shading's `a` is computed from below which it is the rounding of those sizes: four units of 2^-52, for the rounding of the Coords as written, of their differences, of the squares and of their sum.
 const TANGENT_ROUNDING = 4 * Number.EPSILON;
 
+// The same for a point measured against circles that touch internally, wider for the matrices that map a pixel's centre to the point, whose products and inverse round too.
+const POINT_ROUNDING = 64 * Number.EPSILON;
+
 // ISO 32000-1:2008, 8.7.4.5.4: a point lies on the circle of centre (x0, y0) + s((x1, y1) − (x0, y0)) and radius r0 + s(r1 − r0) for the roots s of a quadratic; the point takes the largest root whose circle is drawn, its radius not negative and s from 0 to 1 or beyond an end that Extend extends, "the larger value of s" where two circles pass through it, clamped to 0 to 1, or is unpainted where none is drawn.
 // Circles that touch internally, their centres as far apart as their radii differ, leave the quadratic no term in s², and one root: `a` is then 0, or only the rounding of Coords that are not exact binary fractions, and is taken as 0 while it is within that rounding.
+// `b` is then 0 on the line they all touch, which none of them reaches but where they touch it, and is taken as 0 within its own rounding: dividing by that would give a circle too large for the numbers it is computed from to tell from the line. All of them pass through the point where they touch, so it takes the largest s, that of the end circle; circles that are all one paint nothing.
+// `toDevice` maps shading space to the pixels, and the point is given beside the pixel position it was mapped from, whose size bounds its rounding.
 const radialParameter = (
   [x0 = 0, y0 = 0, r0 = 0, x1 = 0, y1 = 0, r1 = 0]: ReadonlyArray<number>,
   [extend0, extend1]: readonly [boolean, boolean],
-): ((x: number, y: number) => number | undefined) => {
+  toDevice: Matrix,
+  fromDevice: Matrix,
+): ((x: number, y: number, column: number, row: number) => number | undefined) => {
   const cx = x1 - x0;
   const cy = y1 - y0;
   const dr = r1 - r0;
   // |p − s c|² = (r0 + s dr)², that is a s² − 2 b s + c = 0.
   const a = cx * cx + cy * cy - dr * dr;
-  const rounding =
-    TANGENT_ROUNDING *
-    (Math.abs(cx) * (Math.abs(x0) + Math.abs(x1)) + Math.abs(cy) * (Math.abs(y0) + Math.abs(y1)) + Math.abs(dr) * (Math.abs(r0) + Math.abs(r1)));
+  const sizeX = Math.abs(x0) + Math.abs(x1);
+  const sizeY = Math.abs(y0) + Math.abs(y1);
+  const sizeR = Math.abs(r0) + Math.abs(r1);
+  const rounding = TANGENT_ROUNDING * (Math.abs(cx) * sizeX + Math.abs(cy) * sizeY + Math.abs(dr) * sizeR);
   const tangent = Number.isFinite(a) && Math.abs(a) <= rounding;
   const drawn = (s: number): boolean => Number.isFinite(s) && r0 + s * dr >= 0 && (s < 0 ? extend0 : s > 1 ? extend1 : true);
-  return (x, y) => {
+  const originX = Math.abs(toDevice[4]);
+  const originY = Math.abs(toDevice[5]);
+  const [ia, ib, ic, id] = [Math.abs(fromDevice[0]), Math.abs(fromDevice[1]), Math.abs(fromDevice[2]), Math.abs(fromDevice[3])];
+  return (x, y, column, row) => {
     const px = x - x0;
     const py = y - y0;
     const b = px * cx + py * cy + r0 * dr;
     const c = px * px + py * py - r0 * r0;
     if (tangent) {
+      // The sizes px and py are the differences of.
+      const reachX = ia * (Math.abs(column) + originX) + ic * (Math.abs(row) + originY) + Math.abs(x0);
+      const reachY = ib * (Math.abs(column) + originX) + id * (Math.abs(row) + originY) + Math.abs(y0);
+      const sizeB = Math.abs(cx) * reachX + Math.abs(px) * sizeX + Math.abs(cy) * reachY + Math.abs(py) * sizeY + Math.abs(r0) * sizeR;
+      if (Math.abs(b) <= POINT_ROUNDING * sizeB) {
+        return Math.abs(c) <= POINT_ROUNDING * (Math.abs(px) * reachX + Math.abs(py) * reachY + r0 * r0) && dr !== 0 && drawn(1) ? 1 : undefined;
+      }
       const root = c / (2 * b);
-      return b !== 0 && drawn(root) ? clamped(root) : undefined;
+      return drawn(root) ? clamped(root) : undefined;
     }
     const discriminant = b * b - a * c;
     if (!(discriminant >= 0)) {
@@ -232,7 +250,11 @@ export const shadeBand = (
   const [a, b, c, d, e, f] = fromDevice;
   const [ma, mb, mc, md, me, mf] = toDomain ?? fromDevice;
   const parameter =
-    plan.kind === 'axial' ? axialParameter(plan.coords, plan.extend) : plan.kind === 'radial' ? radialParameter(plan.coords, plan.extend) : undefined;
+    plan.kind === 'axial'
+      ? axialParameter(plan.coords, plan.extend)
+      : plan.kind === 'radial'
+        ? radialParameter(plan.coords, plan.extend, toDevice, fromDevice)
+        : undefined;
   for (let y = band.top; y < band.bottom; y++) {
     const cy = y + 0.5;
     for (let x = band.left; x < band.right; x++) {
@@ -247,7 +269,7 @@ export const shadeBand = (
       if (parameter === undefined || plan.kind === 'function') {
         painted = plan.kind === 'function' && putGrid(plan, colours, at, ma * cx + mc * cy + me, mb * cx + md * cy + mf);
       } else {
-        const s = parameter(sx, sy);
+        const s = parameter(sx, sy, cx, cy);
         painted = s !== undefined;
         if (s !== undefined) {
           putLine(colours, at, plan.line, s);

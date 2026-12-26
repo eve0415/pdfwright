@@ -767,7 +767,7 @@ describe('read limits', () => {
   const heldLimit = 193_368;
   // The same for the file with an ASCII spot name, which reads no page colorant: the load processes the most, and the read of the native data holds the most.
   const asciiProcessedLimit = 21_254;
-  const asciiHeldLimit = 17_697;
+  const asciiHeldLimit = 17_727;
 
   it('reads under the smallest maxProcessedBytes the read of the page colorants needs and refuses one byte less', () => {
     expect(limited(fullWidth, { maxProcessedBytes: processedLimit })()).toStrictEqual(readIllustratorPdf(fullWidth, options));

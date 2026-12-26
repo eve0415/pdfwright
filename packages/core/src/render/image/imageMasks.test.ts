@@ -759,6 +759,29 @@ describe('a JPEG whose samples a colour key or a lookup reads, drawn reduced eig
   });
 });
 
+// 16 by 8 samples drawn over one pixel, a reduction past the eightfold one at which a JPEG may be decoded at an eighth of its size: the left half red and opaque, the right half blue and clear, so that only red shows, at half alpha.
+const HALVES = Uint8Array.from({ length: 128 }, (_, index) => (index % 16 < 8 ? 0 : 255));
+const LOOKUP = `/ColorSpace[/Indexed/DeviceRGB 255<ff0000${'00ff00'.repeat(254)}0000ff>]`;
+const HALF_CLEAR = [127, -255];
+// The same mask in a progressive frame of one DC scan, which keeps 256 bytes of coefficients at full scale and 4 at an eighth.
+const PROGRESSIVE_HALF_CLEAR = jpeg(
+  [Q_EIGHT, DC_CATEGORIES, sof({ height: 8, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0x00]], [0, 0, 0])],
+  entropyBytes(HALF_CLEAR.map(dcBits).join('')),
+);
+const halfClear = (entries: string, data: Uint8Array, mask: Uint8Array, maxCoefficientBytes: number) => {
+  const page = renderImagePage({
+    width: 1,
+    height: 1,
+    content: '/Im1 Do',
+    objects: [
+      imageObject(100, `/Width 16/Height 8/BitsPerComponent 8${entries}/SMask 101 0 R`, data),
+      softMask(101, '/Width 16/Height 8/BitsPerComponent 8/Filter/DCTDecode', mask),
+    ],
+    render: { maxCoefficientBytes },
+  });
+  return { rgba: [...page.rgba], warnings: page.warnings };
+};
+
 describe('a mask behind DCTDecode', () => {
   // A 16 by 16 grey JPEG of four flat blocks of 8 by 8, 188 and 68 over 28 and 228.
   const MASK = dcJpeg({ width: 16, height: 16, differences: [60, -120, -40, 200] });
@@ -792,6 +815,34 @@ describe('a mask behind DCTDecode', () => {
   it('is reduced by the size of its frame when its Width and Height give another, as an image is', () => {
     const expected = { rgba: ALPHAS, warnings: [] };
     expect([masked(16, '/Width 1/Height 1/BitsPerComponent 8'), masked(16, '/Width 2/Height 40/BitsPerComponent 8')]).toStrictEqual([expected, expected]);
+  });
+
+  it.each([
+    { image: 'an Indexed JPEG', entries: `${LOOKUP}/Filter/DCTDecode`, data: dcJpeg({ width: 16, height: 8, differences: [-128, 255] }) },
+    { image: 'unfiltered Indexed samples', entries: LOOKUP, data: HALVES },
+    {
+      image: 'unfiltered DeviceRGB samples',
+      entries: '/ColorSpace/DeviceRGB',
+      data: Uint8Array.from([...HALVES].flatMap(value => [255 - value, 0, value])),
+    },
+  ])('leaves the colour under its clear samples out of the average of $image, which is read at full scale', ({ entries, data }) => {
+    const mask = dcJpeg({ width: 16, height: 8, differences: HALF_CLEAR });
+    expect(halfClear(entries, data, mask, 1)).toStrictEqual({ rgba: [255, 0, 0, 128], warnings: [] });
+  });
+
+  it('is read at full scale beside such an image up to maxCoefficientBytes, and past it at an eighth of its size, where it fits, rather than refused', () => {
+    expect(halfClear(LOOKUP, HALVES, PROGRESSIVE_HALF_CLEAR, 256)).toStrictEqual({ rgba: [255, 0, 0, 128], warnings: [] });
+    const smaller = [255, 4].map(limit => halfClear(LOOKUP, HALVES, PROGRESSIVE_HALF_CLEAR, limit));
+    expect(smaller.map(({ rgba, warnings }) => ({ alpha: rgba[3], warnings }))).toStrictEqual([
+      { alpha: 128, warnings: [] },
+      { alpha: 128, warnings: [] },
+    ]);
+    const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is not drawn: /u);
+    const refused = halfClear(LOOKUP, HALVES, PROGRESSIVE_HALF_CLEAR, 3);
+    expect(refused).toStrictEqual({
+      rgba: [...PLACEHOLDER],
+      warnings: [{ kind: 'image-over-limit', detail, reason: 'max-coefficient-bytes' }],
+    });
   });
 
   it('draws the placeholder for a stencil mask, whose samples are one bit each, and for an image it masks', () => {

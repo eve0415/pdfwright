@@ -1602,6 +1602,16 @@ describe('full-tint alternates and alpha constants', () => {
     ['one that is not ICCBased', '/DeviceGray', defaultsOf('/DefaultGray 204 0 R'), defaultsOf('/DefaultGray 204 0 R'), ['unknown', 'unknown']],
     ['a key given twice', '/DeviceCMYK', defaultsOf('/DefaultCMYK 201 0 R/DefaultCMYK 201 0 R'), defaultsOf('/DefaultCMYK 201 0 R'), ['unknown', 'unknown']],
     ['one that is null', '/DeviceCMYK', defaultsOf('/DefaultCMYK 299 0 R'), '', [undefined, undefined]],
+    // 8.6.3: a space without parameters may be written as an array of its name alone.
+    ...(['[/DeviceCMYK]', '[/Indexed[/DeviceCMYK]0<00000000>]', `[/Separation/A[/DeviceCMYK]${DEFAULT_TINT}]`] as const).map(
+      (space): [string, string, string, string, ReadonlyArray<unknown>] => [
+        `one both give, for the space ${space.slice(0, 26)}`,
+        space,
+        defaultsOf('/DefaultCMYK 201 0 R'),
+        defaultsOf('/DefaultCMYK 201 0 R'),
+        [iccSpace(4), iccSpace(4)],
+      ],
+    ),
     [
       'the base of an Indexed space',
       '[/Indexed/DeviceCMYK 0<00000000>]',

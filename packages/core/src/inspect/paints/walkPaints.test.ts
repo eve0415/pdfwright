@@ -268,8 +268,11 @@ describe('Default colour spaces', () => {
     ]);
   });
 
-  it('reports a device colour as unknown where the ColorSpace resources repeat a key, of which Ghostscript reads the first', () => {
-    expect(described({ content: `1 g ${FILL}`, resources: `/ColorSpace<</DefaultGray ${SPOT}/DefaultGray null>>` })).toStrictEqual([
+  it.each([
+    ['the operator g', `1 g ${FILL}`],
+    ['cs in an array of its name alone (8.6.3)', `/S cs 1 sc ${FILL}`],
+  ])('reports a device colour set by %s as unknown where the ColorSpace resources repeat a key, of which Ghostscript reads the first', (_name, content) => {
+    expect(described({ content, resources: `/ColorSpace<</S[/DeviceGray]/DefaultGray ${SPOT}/DefaultGray null>>` })).toStrictEqual([
       'fill unknown default-colour-space [DeviceGray 1]',
     ]);
   });

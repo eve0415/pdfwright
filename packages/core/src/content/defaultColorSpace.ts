@@ -47,6 +47,9 @@ export const colorSpaceFamily = (read: ObjectReader, space: PdfObject | undefine
   return family?.kind === 'name' && family.bytes.length <= LONGEST_FAMILY ? latin1(family.bytes) : undefined;
 };
 
+/** Whether a colour space is written without parameters: as its family's name, or as an array of that name alone (ISO 32000-1:2008, 8.6.3). A device space is one, so that a Default space replaces either spelling of it. */
+export const withoutParameters = (space: PdfObject | undefined): boolean => space?.kind === 'name' || (space?.kind === 'array' && space.items.length === 1);
+
 const parameter = (read: ObjectReader, space: PdfObject | undefined, index: number): PdfObject | undefined =>
   space?.kind === 'array' ? read(space.items[index]) : undefined;
 
@@ -175,7 +178,7 @@ export class DefaultColorSpaces {
 
   // The value the resources give the Default space of a device family, as written there; undefined for another space or none given.
   private defaultOf(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): PdfDirectObject | undefined {
-    if (space?.kind !== 'name' || resources === undefined) {
+    if (!withoutParameters(space) || resources === undefined) {
       return undefined;
     }
     const key = DEFAULT_SPACES.get(colorSpaceFamily(this.read, space) ?? '');
@@ -195,7 +198,7 @@ export class DefaultColorSpaces {
 
   /** The space a paint in `space` uses: a device space replaced by its Default space, and likewise "The underlying colour space of a Pattern colour space" and "The base colour space of an Indexed colour space"; a Separation's or DeviceN's alternate is left to `device`, since 8.6.5.6 replaces it "only if the alternate colour space is actually selected". */
   painted(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): PdfObject | undefined {
-    if (space?.kind !== 'array') {
+    if (space?.kind !== 'array' || withoutParameters(space)) {
       return this.device(space, resources);
     }
     let byResources = this.made.get(space);
