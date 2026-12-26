@@ -12,6 +12,7 @@ import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -403,6 +404,13 @@ const unpainted = { resources: '', content: '0 0 10 10 re f' };
 
 const grayProfile = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(2.2)]] });
 
+// The report and the saved file of a DeviceRGB fill converted from `sourceRgbProfile`.
+const convertedBy = (sourceRgbProfile: Uint8Array) => {
+  const document = loadDocument(documentBytes([{ resources: '', content: '1 0.5 0.25 rg 0 0 10 10 re f' }], []));
+  const { page } = convertToCmyk(document, { ...cmykOptions, sourceRgbProfile });
+  return { page, saved: document.save().toBytes() };
+};
+
 describe('conversion options', () => {
   it.each([
     ['a CMYK', fograBytes],
@@ -411,6 +419,20 @@ describe('conversion options', () => {
     const { error, before, after } = refusal(loadDocument(documentBytes([unpainted], [])), { ...cmykOptions, sourceRgbProfile });
     expect([error, after]).toStrictEqual([expect.any(ValidationError), before]);
     expect(error).toMatchObject({ reason: 'color-space' });
+  });
+
+  it('takes a source RGB profile whose copyright tag is malformed as the sound one', () => {
+    const malformed = convertedBy(withMalformedCopyright(srgbBytes));
+    expect(malformed).toStrictEqual(convertedBy(srgbBytes));
+  });
+
+  it('refuses an output profile whose copyright tag is malformed and leaves the document unchanged', () => {
+    const { error, before, after } = refusal(loadDocument(documentBytes([unpainted], [])), {
+      ...cmykOptions,
+      outputProfile: withMalformedCopyright(fograBytes),
+    });
+    expect([error, after]).toStrictEqual([expect.any(InvalidProfileError), before]);
+    expect(error).toMatchObject({ reason: 'bad-tag-data', tag: 'cprt' });
   });
 
   it('refuses to replace an existing output intent for another printing condition by default', () => {
