@@ -49,6 +49,7 @@ import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?i
 
 import expected from './chargeRevisionCharges.json';
 import { keptFormContentPage, keptFormCountPage } from './content/keptFormContentFixture.ts';
+import { internalsOf } from './document/documentInternals.ts';
 import { imageJpeg } from './document/encodedImageFixture.ts';
 import { largeCidPage, largeCollectionCidPage, largeCollectionCidProvider } from './font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from './font/testing/nonFiniteOutlinePage.ts';
@@ -96,6 +97,10 @@ const expectedInputs = {
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
   compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
   compareSourceB: 'f7ab18264584e49c3b6998061b91e2776f0ac43f21eb6f878532fd9c05ca4573',
+  compareSharedSourceA: '3c19127be7022cacdcd62ed2d29ac764fcd8003046505d0be99bb7da404b4ee0',
+  compareSharedSourceB: 'a1b82a1246cf3f620f39f617c1fa570c61b896f3d1da8262f30c8a3981f92462',
+  compareAgainSourceA: 'fbd7a8018b38905e1ca6363b2b6a964f4be05bc152af761206de231d2791a7d5',
+  compareAgainSourceB: '7304ba893d128dffbdf3dd66716c9bd3b62b6d81d64dbe0638a9f5c59daa6a89',
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
   graphicsStateOperandsSource: '73ee59024984bb9c6ee410b9ecda9440ec774d70ec27fd89e1da3ec9994db53a',
   glyphProcedureTextSource: '496b2bee2da37f169d950dad88c9700f826af5110d86fbd1999204b01108c00a',
@@ -1772,6 +1777,48 @@ const compareSource = (language: string, fill: string, parts: readonly [string, 
       ],
     },
   ]).bytes;
+
+// Three pages that inherit Resources written in the page tree node, with a repeated key, an indirect array, a color space behind a reference to a reference, an indirect dictionary with a repeated key, and a form that draws a form with page-piece data of two applications; `value` is in the array and in the page-piece data.
+const compareSharedSource = (value: number): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        {
+          number: 2,
+          body: '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 100 100]/Resources<</Properties<</A 6 0 R/D 7 0 R/D 7 0 R>>/ColorSpace<</C 8 0 R>>/XObject<</X 10 0 R>>>>>>',
+        },
+        ...[3, 4, 5].map(number => ({ number, body: '<</Type/Page/Parent 2 0 R>>' })),
+        { number: 6, body: `[1 2 3 4 5 ${String(value)}]` },
+        { number: 7, body: '<</K 1/K 2>>' },
+        { number: 8, body: '9 0 R' },
+        { number: 9, body: '/DeviceGray' },
+        { number: 10, body: streamBody('/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</Y 11 0 R>>>>', '') },
+        { number: 11, body: streamBody(`/Subtype/Form/BBox[0 0 1 1]/PieceInfo<</App<</V ${String(value)}>>/Other<</V 1>>>>`, '') },
+      ],
+    },
+  ]).bytes;
+
+// A page entry that names each of four strings and four streams of 2,000 equal bytes four times, in an order that pairs each of the first document's with each of the second's, and then a stream of 2,000 bytes.
+const compareAgainSource = (second: boolean): Uint8Array<ArrayBuffer> => {
+  const pairs = Array.from({ length: 16 }, (_, place) => (second ? Math.floor(place / 4) : place % 4));
+  const references = [...pairs.map(index => 4 + index), ...pairs.map(index => 8 + index), 12];
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/Again[${references.map(number => `${String(number)} 0 R`).join(' ')}]>>` },
+        ...[4, 5, 6, 7].map(number => ({ number, body: `(${'s'.repeat(2000)})` })),
+        ...[8, 9, 10, 11, 12].map(number => ({ number, body: streamBody('', 'd'.repeat(2000)) })),
+      ],
+    },
+  ]).bytes;
+};
 
 // An image of 4 by 3 grey samples, each row led by PNG filter type 2, Up (ISO 32000-1:2008, 7.4.4.4).
 const pngRows = Uint8Array.of(2, 10, 20, 30, 40, 2, 5, 0, 250, 1, 2, 0, 7, 3, 9);
@@ -3812,6 +3859,10 @@ const inputs = {
   targetSource: targetSource(),
   compareSourceA: compareSource('en', '0.5 g', ['0 0 1 rg\n10 10 30 30 re f', '1 0 0 rg 50 50 20 20 re f']),
   compareSourceB: compareSource('de', '0.25 g', ['0 0 1 rg', '10 10 30 30 re f\n1 0 0 rg 50 50 20 20 re f']),
+  compareSharedSourceA: compareSharedSource(6),
+  compareSharedSourceB: compareSharedSource(7),
+  compareAgainSourceA: compareAgainSource(false),
+  compareAgainSourceB: compareAgainSource(true),
   pngRows: Uint8Array.from(pngRows),
   jpeg: Uint8Array.from(imageJpeg(3)),
   sourceRgbProfile: Uint8Array.from(conversionOptions.sourceRgbProfile),
@@ -5465,6 +5516,33 @@ const chargeMeasurements = () => {
       chargedOn(() => {
         const a = loadDocument(inputs.compareSourceA);
         const b = loadDocument(inputs.compareSourceB);
+        return {
+          documents: [a, b],
+          call: () => {
+            compareDocuments(a, b);
+          },
+        };
+      }),
+    // The first page compares the shared objects, and the later pages report what differs in them again.
+    'compareDocuments.sharedObjects': () =>
+      chargedOn(() => {
+        const a = loadDocument(inputs.compareSharedSourceA);
+        const b = loadDocument(inputs.compareSharedSourceB);
+        return {
+          documents: [a, b],
+          call: () => {
+            compareDocuments(a, b);
+          },
+        };
+      }),
+    // The strings and streams compared are longer together than both files, and the last stream is hashed against one the second document produces.
+    'compareDocuments.storedBytesAgain': () =>
+      chargedOn(() => {
+        const a = loadDocument(inputs.compareAgainSourceA);
+        const b = loadDocument(inputs.compareAgainSourceB);
+        internalsOf(b)?.objects.setProduced(pdfReference(12, 0), new PdfDictionaryEntries(), function* produce() {
+          yield new Uint8Array(100);
+        });
         return {
           documents: [a, b],
           call: () => {

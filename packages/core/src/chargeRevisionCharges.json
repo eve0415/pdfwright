@@ -1,5 +1,5 @@
 {
-  "revision": 95,
+  "revision": 96,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -197,7 +197,9 @@
     "checkPdfX4.inlineLzwAppearancesWithoutCache": 450962,
     "checkPdfX4.javascriptNameTreeWithoutCache": 78755,
     "checkPdfX4.lzwFilterFoundWithoutCache": 75807,
-    "compareDocuments.pages": 11484,
+    "compareDocuments.pages": 12636,
+    "compareDocuments.sharedObjects": 72556,
+    "compareDocuments.storedBytesAgain": 69322,
     "readTextString.indirectVersion": 147,
     "listOptionalContent.groupsAndOrder": 4803,
     "listOptionalContent.pages": 11018,
