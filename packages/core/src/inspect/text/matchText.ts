@@ -395,15 +395,32 @@ class FoundText {
     }
   }
 
-  // Whether a selector a span gives a one-glyph unit is confirmed by the format 14 subtable of the glyph's font.
-  private variantByCmap(glyphs: ReadonlyArray<PageGlyph>, cluster: string): boolean {
+  // The index and drawn glyph of a unit of one glyph, with the embedded cmap of its font; undefined for any other unit.
+  private drawnByCmap(glyphs: ReadonlyArray<PageGlyph>): { index: number; gid: number; cmap: EmbeddedCmap } | undefined {
     const [glyph] = glyphs;
     const cmap = glyph === undefined ? undefined : this.settings.cmaps.get(glyph.font);
+    if (glyphs.length !== 1 || glyph?.gid === undefined || cmap === undefined) {
+      return undefined;
+    }
+    return { index: glyph.index, gid: glyph.gid, cmap };
+  }
+
+  // Whether a selector a span gives a one-glyph unit is confirmed by the format 14 subtable of the glyph's font.
+  private variantByCmap(glyphs: ReadonlyArray<PageGlyph>, cluster: string): boolean {
+    const drawn = this.drawnByCmap(glyphs);
     const [base, selector] = Array.from(cluster, character => character.codePointAt(0) ?? 0);
-    if (glyph?.gid === undefined || cmap === undefined || glyphs.length > 1 || base === undefined || selector === undefined) {
+    return drawn !== undefined && base !== undefined && selector !== undefined && variantConfirmed(drawn.cmap, drawn.gid, [base, selector]);
+  }
+
+  // Whether the embedded cmap of a one-glyph unit's font maps the one character of `to` to exactly the glyph drawn, which then shows that character whatever its own text, `from`, says; the fold is recorded.
+  private foldByCmap(glyphs: ReadonlyArray<PageGlyph>, { from, to }: { from: string; to: string }): boolean {
+    const drawn = this.drawnByCmap(glyphs);
+    const [character, ...rest] = Array.from(to, value => value.codePointAt(0) ?? 0);
+    if (drawn === undefined || character === undefined || rest.length > 0 || drawn.cmap.glyph(character) !== drawn.gid) {
       return false;
     }
-    return variantConfirmed(cmap, glyph.gid, [base, selector]);
+    this.recordFold('embedded-cmap', { from, to }, [drawn.index]);
+    return true;
   }
 
   // Adds the clusters of a text; `plainOf` gives a cluster without the variation selectors only ActualText gives it.
@@ -431,32 +448,12 @@ class FoundText {
    */
   acceptByCmap(want: Cluster, have: FoundCluster): boolean {
     const [index] = have.glyphs;
+    // A cluster of several glyphs is not looked up, so that the clusters of a long span do not each collect its glyphs.
     const glyph = index === undefined || have.glyphs.length > 1 ? undefined : this.shown.get(index);
-    const cmap = glyph === undefined ? undefined : this.settings.cmaps.get(glyph.font);
-    const [character, ...rest] = Array.from(want.text, value => value.codePointAt(0) ?? 0);
-    if (have.failure !== undefined || glyph?.gid === undefined || cmap === undefined || character === undefined || rest.length > 0) {
+    if (have.failure !== undefined || glyph === undefined || !this.foldByCmap([glyph], { from: have.text, to: want.text })) {
       return false;
     }
-    if (cmap.glyph(character) !== glyph.gid) {
-      return false;
-    }
-    this.recordFold('embedded-cmap', { from: have.text, to: want.text }, have.glyphs);
     this.displayed.set(have, want.text);
-    return true;
-  }
-
-  // Whether the embedded cmap of a one-glyph span's font maps the span's one character to exactly the glyph drawn, which then shows that character whatever its own text says; the fold is recorded.
-  private spanByCmap(glyphs: ReadonlyArray<PageGlyph>, { glyphText, text }: { glyphText: string; text: string }): boolean {
-    const [glyph] = glyphs;
-    const cmap = glyph === undefined ? undefined : this.settings.cmaps.get(glyph.font);
-    const [character, ...rest] = Array.from(text, value => value.codePointAt(0) ?? 0);
-    if (glyphs.length !== 1 || glyph?.gid === undefined || cmap === undefined || character === undefined || rest.length > 0) {
-      return false;
-    }
-    if (cmap.glyph(character) !== glyph.gid) {
-      return false;
-    }
-    this.recordFold('embedded-cmap', { from: glyphText, to: text }, [glyph.index]);
     return true;
   }
 
@@ -507,13 +504,11 @@ class FoundText {
       clusters(value, character => keeps(this.settings, character) && !setAside(character))
         .map(cluster => cluster.text)
         .join('');
-    if (comparable(text, lacking) === comparable(glyphText, () => false) || this.spanByCmap(glyphs, { glyphText, text: comparable(text, () => false) })) {
-      // The caller's equivalents apply after the check; where one applies, the glyphs' text with it takes the span's place.
-      const equivalents = glyphs.map((glyph, at) => (glyph.text === null ? '' : this.equivalent(glyph, folded[at] ?? ''))).join('');
-      if (equivalents !== glyphText) {
-        this.push(equivalents, indexes, cluster => cluster);
-        return;
-      }
+    const agrees =
+      comparable(text, lacking) === comparable(glyphText, () => false) || this.foldByCmap(glyphs, { from: glyphText, to: comparable(text, () => false) });
+    // The caller's equivalents apply after the check, which records its own fold first; where one applies, the glyphs' text with it takes the span's place.
+    const equivalents = glyphs.map((glyph, at) => (glyph.text === null ? '' : this.equivalent(glyph, folded[at] ?? ''))).join('');
+    if (agrees && equivalents === glyphText) {
       this.push(text, indexes, cluster =>
         this.variantByCmap(glyphs, cluster)
           ? cluster
@@ -523,8 +518,10 @@ class FoundText {
       );
       return;
     }
-    this.notes.push({ kind: 'actual-text-disagrees', actualText: text, glyphText, span: index, glyphs: indexes });
-    this.push(glyphs.map((glyph, at) => (glyph.text === null ? '' : this.equivalent(glyph, folded[at] ?? ''))).join(''), indexes, cluster => cluster);
+    if (!agrees) {
+      this.notes.push({ kind: 'actual-text-disagrees', actualText: text, glyphText, span: index, glyphs: indexes });
+    }
+    this.push(equivalents, indexes, cluster => cluster);
   }
 
   /** Notes a span of `glyphs` glyphs, none of them compared, between compared glyphs, unless its text is only white space that is ignored. */
