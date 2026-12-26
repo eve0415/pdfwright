@@ -2,8 +2,7 @@ import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 
 import { deltaE2000 } from '../color/deltaE2000.ts';
-import { xyzToLab } from '../color/pcs.ts';
-import { sourceEvaluator } from '../color/profilePipeline.ts';
+import { labEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -388,11 +387,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
   const coordinateBits = Math.max(options.coordinateBits, 16);
   const componentBits = Math.max(options.componentBits, 8);
   const writer = new MeshBitWriter();
-  const toPcs = sourceEvaluator(options.destination, 'relativeColorimetric', 'icc');
-  const lab = (cmyk: ReadonlyArray<number>): ReadonlyArray<number> => {
-    const pcs = toPcs(cmyk);
-    return pcs.space === 'Lab' ? pcs.values : xyzToLab(pcs.values);
-  };
+  const lab = labEvaluator(options.destination, 'relativeColorimetric', 'icc');
   const recordBytes = Math.ceil((8 + 2 * coordinateBits + 4 * componentBits) / 8);
   const maxTriangles = Math.floor(options.maxBytes / (recordBytes * 3));
   let outputBytes = 0;

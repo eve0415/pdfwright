@@ -10,7 +10,7 @@ import { colorSpaceChannels } from '../icc/iccStructure.ts';
 
 import { compileCurve, compileInverse } from './curve.ts';
 import { compileLutInPlace } from './lutPipeline.ts';
-import { D50, decodePcsInto, encodePcsInto, labToXyzInto, xyzToLabInto } from './pcs.ts';
+import { D50, decodePcsInto, encodePcsInto, labToXyzInto, xyzToLab, xyzToLabInto } from './pcs.ts';
 
 export interface PcsValue {
   readonly space: 'XYZ' | 'Lab';
@@ -156,6 +156,15 @@ export const sourceEvaluator = (profile: IccProfile, intent: RenderingIntent, lu
     const out = new Float64Array(3);
     evaluate(input, out);
     return { space, values: [...out] };
+  };
+};
+
+/** The PCSLAB value of each device colour of `profile` under `intent`, whichever PCS the profile has. */
+export const labEvaluator = (profile: IccProfile, intent: RenderingIntent, lut8LabEncoding: Lut8LabEncoding): ((input: Values) => ReadonlyArray<number>) => {
+  const toPcs = sourceEvaluator(profile, intent, lut8LabEncoding);
+  return input => {
+    const { space, values } = toPcs(input);
+    return space === 'Lab' ? values : xyzToLab(values);
   };
 };
 

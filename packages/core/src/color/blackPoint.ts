@@ -4,7 +4,7 @@ import type { Lut8LabEncoding } from './pcs.ts';
 import type { PcsValue } from './profilePipeline.ts';
 
 import { D50, XYZ_SCALE, labToXyz, xyzToLab } from './pcs.ts';
-import { destinationEvaluator, intentIndex, sourceEvaluator } from './profilePipeline.ts';
+import { destinationEvaluator, intentIndex, labEvaluator } from './profilePipeline.ts';
 
 // ICC.1:2022, 6.3.3.2 Table 16 gives the perceptual reference black. LittleCMS 2.16 uses these rounded XYZ constants.
 const PERCEPTUAL_BLACK: Xyz = { x: 0.00336, y: 0.0034731, z: 0.00287 };
@@ -29,7 +29,6 @@ interface Measured {
 
 const xyzArray = (point: Xyz): Array<number> => [point.x, point.y, point.z];
 const xyzPoint = (values: ReadonlyArray<number>): Xyz => ({ x: values[0] ?? 0, y: values[1] ?? 0, z: values[2] ?? 0 });
-const toLab = (value: PcsValue): Array<number> => (value.space === 'Lab' ? [...value.values] : xyzToLab(value.values));
 const neutral = (lightness: number): Xyz => xyzPoint(labToXyz([lightness, 0, 0]));
 
 const axisRatio = (sourceBlack: number, destinationBlack: number, referenceWhite: number): number =>
@@ -68,16 +67,16 @@ const usesMatrixTrc = (profile: IccProfile): boolean => {
 const forcedV4 = (profile: IccProfile, intent: RenderingIntent): boolean =>
   profile.header.version.major >= 4 && (intent === 'perceptual' || intent === 'saturation');
 
-const roundtrip = ({ profile, intent, lut8LabEncoding }: Measured): ((inputLab: ReadonlyArray<number>) => Array<number>) => {
+const roundtrip = ({ profile, intent, lut8LabEncoding }: Measured): ((inputLab: ReadonlyArray<number>) => ReadonlyArray<number>) => {
   const perceptualScaling = scaling(ZERO, PERCEPTUAL_BLACK);
   const toDevice = destinationEvaluator(profile, intent, lut8LabEncoding);
-  const fromDevice = sourceEvaluator(profile, 'relativeColorimetric', lut8LabEncoding);
+  const fromDevice = labEvaluator(profile, 'relativeColorimetric', lut8LabEncoding);
   return inputLab => {
     let input: PcsValue = { space: 'Lab', values: inputLab };
     if (forcedV4(profile, intent)) {
       input = { space: 'XYZ', values: scale(labToXyz(inputLab), perceptualScaling) };
     }
-    return toLab(fromDevice(toDevice(input)));
+    return fromDevice(toDevice(input));
   };
 };
 
@@ -91,7 +90,7 @@ const darkerColorant = ({ profile, intent, lut8LabEncoding }: Measured): Xyz => 
   } else if (profile.header.colorSpace === 'Gray') {
     channels = [0];
   }
-  const result = toLab(sourceEvaluator(profile, intent, lut8LabEncoding)(channels));
+  const result = labEvaluator(profile, intent, lut8LabEncoding)(channels);
   const lightness = result[0] ?? 0;
   return neutral(lightness > 50 || lightness < 0 ? 0 : lightness);
 };
