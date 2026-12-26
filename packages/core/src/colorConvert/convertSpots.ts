@@ -26,6 +26,7 @@ import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
+import { functionText } from './functionText.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
@@ -48,10 +49,8 @@ interface SpotContext {
 /** What planning keeps, so that a colour space costs its sampling once however many names, pages and images reach it. Nothing is written until every space is planned, so what a reference names stays the same. */
 interface SpotMemo {
   readonly spaces: SpaceCache;
-  /** The converted tint transforms, by the function, the alternate space it gives colours in and the number of its inputs. */
+  /** The converted tint transforms, by the text of the function, the alternate space it gives colours in and the number of its inputs. */
   readonly tints: Map<string, PlannedTint>;
-  /** The number of each function dictionary that no reference names. */
-  readonly direct: WeakMap<PdfObject, number>;
 }
 
 /** A converted tint transform and the indirect objects of the one it replaces. */
@@ -191,36 +190,17 @@ const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separ
   return isStitchingFunction(internalsOf(context.document), space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
 };
 
-// The text of the object that holds the tint transform of `value`, a space whose array is `original`: the function, or else the space, when a reference names it, and otherwise the function dictionary itself.
-const tintIdentity = (memo: SpotMemo, value: PdfDirectObject, original: SpotPlan['original'], tint: PdfObject): string => {
-  const functionValue = original.items.at(3);
-  if (functionValue?.kind === 'reference') {
-    return `function ${referenceKey(functionValue)}`;
-  }
-  if (value.kind === 'reference') {
-    return `space ${referenceKey(value)}`;
-  }
-  let number = memo.direct.get(tint);
-  if (number === undefined) {
-    number = memo.tints.size;
-    memo.direct.set(tint, number);
-  }
-  return `direct ${String(number)}`;
-};
-
 const plannedTint = (
   context: SpotContext,
   space: SourceSpace & { kind: 'separation' | 'deviceN' },
-  held: { readonly value: PdfDirectObject; readonly original: SpotPlan['original']; readonly internals: DocumentInternals },
+  held: { readonly functionValue: PdfDirectObject; readonly internals: DocumentInternals },
 ): PlannedTint => {
   const { memo } = context;
-  const { value, original, internals } = held;
-  const key = `${tintIdentity(memo, value, original, space.tint)}|${space.kind}|${String(space.names.length)}|${spaceKey(space.alternate, memo.spaces)}`;
+  const { functionValue, internals } = held;
+  const key = `${functionText(functionValue)}|${space.kind}|${String(space.names.length)}|${spaceKey(space.alternate, memo.spaces)}`;
   let planned = memo.tints.get(key);
   if (planned === undefined) {
-    const functionValue = original.items.at(3);
-    const discarded = functionValue === undefined ? [] : discardedFunctionObjects(internals, functionValue);
-    planned = { id: memo.tints.size, converted: convertedTint(context, space), discarded };
+    planned = { id: memo.tints.size, converted: convertedTint(context, space), discarded: discardedFunctionObjects(internals, functionValue) };
     memo.tints.set(key, planned);
   }
   return planned;
@@ -290,7 +270,11 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   if (value.kind === 'reference') {
     discarded.push(value);
   }
-  const tint = convertible ? plannedTint(context, resolved, { value, original, internals }) : undefined;
+  const functionValue = original.items.at(3);
+  if (functionValue === undefined) {
+    return invalid('spot colour space is incomplete');
+  }
+  const tint = convertible ? plannedTint(context, resolved, { functionValue, internals }) : undefined;
   discarded.push(...(tint?.discarded ?? []));
   return { name, original, tint, key: planKey(value, tint, colorants.plans), kind: resolved.kind, colorants: colorants.plans, discarded };
 };
@@ -554,7 +538,7 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
   const carriers: Array<CarrierPlan> = [];
   const images = new Map<number, ImagePlan>();
   const seenCarriers = carrierSeen();
-  const shared = { document, options, memo: { spaces: spaceCache(), tints: new Map<string, PlannedTint>(), direct: new WeakMap<PdfObject, number>() } };
+  const shared = { document, options, memo: { spaces: spaceCache(), tints: new Map<string, PlannedTint>() } };
   for (let page = 0; page < document.pageCount; page++) {
     const planned = pagePlan(shared, page);
     if (planned !== undefined) {

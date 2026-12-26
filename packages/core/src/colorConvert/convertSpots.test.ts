@@ -81,8 +81,8 @@ const functionOf = (document: LoadedDocument, value: PdfDirectObject | undefined
   return pdfFunctionReader(resolve)(resolve(value));
 };
 
-const pageSpace = (document: LoadedDocument, name: string): ReadonlyArray<PdfDirectObject> => {
-  const spaces = inOperation(() => internalsOf(document)?.objects.deref(document.page(0).resources().get(pdfName('ColorSpace').bytes)));
+const pageSpace = (document: LoadedDocument, name: string, page = 0): ReadonlyArray<PdfDirectObject> => {
+  const spaces = inOperation(() => internalsOf(document)?.objects.deref(document.page(page).resources().get(pdfName('ColorSpace').bytes)));
   const value = spaces?.kind === 'dictionary' ? inOperation(() => internalsOf(document)?.objects.deref(spaces.entries.get(pdfName(name).bytes))) : undefined;
   if (value?.kind !== 'array') {
     throw new Error(`${name} is missing`);
@@ -298,6 +298,53 @@ describe('a spot space that several names reach', () => {
     expect(close(onPage ?? [], cmykOf(0.5, 0.5, 0.5))).toBe(true);
     expect(onForm).toHaveLength(4);
     expect(close(onForm ?? [], cmykOf(0.5, 0.5, 0.5))).toBe(false);
+  });
+});
+
+const namedSeparation = (name: string, green: string): string =>
+  `/${name}[/Separation/${name}/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 ${green} 0]/N 1>>]`;
+
+describe('a tint transform written directly in the Resources of several pages', () => {
+  const SPACES = `<</ColorSpace<<${namedSeparation('A', '0')}${namedSeparation('B', '0.5')}>>>>`;
+  const pages = (count: number, resources: string): LoadedDocument => {
+    const numbers = Array.from({ length: count }, (_, index) => 5 + index);
+    return loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: `<</Type/Pages/Kids[${numbers.map(number => `${String(number)} 0 R`).join(' ')}]/Count ${String(count)}>>` },
+            { number: 3, body: SPACES },
+            { number: 4, body: streamBody('', '/A cs 1 scn 0 0 10 10 re f') },
+            ...numbers.map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources ${resources}>>` })),
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+  };
+
+  // The passes before this one can give each page a copy of the Resources its file shares.
+  it.each([
+    { holder: 'one Resources object', resources: '3 0 R' },
+    { holder: 'Resources of each page alike', resources: SPACES },
+  ])('is sampled and written once for $holder', ({ resources }) => {
+    const document = pages(2, resources);
+    expect(convertSpotSpaces(document, SPOT_OPTIONS).separations).toBe(4);
+    const [first, second] = [0, 1].map(page => ['A', 'B'].map(name => pageSpace(document, name, page).at(3)));
+    expect(second).toStrictEqual(first);
+    const colors = (first ?? []).map(tint => functionOf(document, tint)([1]));
+    expect([close(colors[0] ?? [], cmykOf(1, 0, 0)), close(colors[1] ?? [], cmykOf(1, 0.5, 0))]).toStrictEqual([true, true]);
+    const charged = (count: number): number => {
+      const measured = pages(count, resources);
+      return inOperation(() => {
+        convertSpotSpacesRaw(measured, SPOT_OPTIONS);
+        return currentMeter().used;
+      });
+    };
+    // A one-colorant tint is sampled at 256 points or more.
+    expect(charged(2) - charged(1)).toBeLessThan(256 * VALUE_WEIGHT);
   });
 });
 
