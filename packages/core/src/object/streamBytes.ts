@@ -131,6 +131,9 @@ export class SourceStreamBytes {
 /** The bytes of one stream, in a single array or in ordered spans, or, inside the library, still in a source read in pages. */
 export type StreamBytes<Backing extends ArrayBufferLike = ArrayBufferLike> = Uint8Array<Backing> | SegmentedStreamBytes<Backing> | SourceStreamBytes;
 
+// One new array per page that data in a paged source touches, in stream order.
+const pageArrays = (bytes: SourceStreamBytes): Array<Uint8Array<ArrayBuffer>> => Array.from({ length: bytes.spanCount }, (_, index) => bytes.span(index));
+
 /** Stream data in memory: data in a paged source read into one array within a page, else into one array per page, as a segment array of pages would hold it. */
 export const memoryStreamBytes = (bytes: StreamBytes): MemoryStreamBytes => {
   if (!isSourceStreamBytes(bytes)) {
@@ -139,10 +142,7 @@ export const memoryStreamBytes = (bytes: StreamBytes): MemoryStreamBytes => {
   if (bytes.spanCount === 1) {
     return bytes.bytes();
   }
-  return streamBytesFromSpans(
-    Array.from({ length: bytes.spanCount }, (_, index) => bytes.span(index)),
-    bytes.byteLength,
-  );
+  return streamBytesFromSpans(pageArrays(bytes), bytes.byteLength);
 };
 
 /** Charges the meter the copy `memoryStreamBytes` makes of data in a paged source across pages, before any of it is read; data within one page stands for the view a segment gives and is free, as in `heldContiguousBytes`. */
@@ -211,7 +211,7 @@ export const copySourceSpans = (bytes: SourceStreamBytes, meter: CopyMeter): Uin
   return copy;
 };
 
-/** Copies a contiguous array or joins the spans into one owned array. */
+/** Copies a contiguous array or joins the spans into one new array, charged its length. Data in a paged source is read in one read, which the source's `maxReadBytes` can refuse, where `copySourceSpans` reads it a page at a time. */
 export const copyContiguousStreamBytes = (bytes: StreamBytes, meter: CopyMeter): Uint8Array<ArrayBuffer> => {
   meter.charge(bytes.byteLength);
   return isUint8Array(bytes) ? copyArray(bytes) : isSourceStreamBytes(bytes) ? bytes.owned() : joinStreamSpans(bytes);
@@ -226,7 +226,7 @@ export const streamSpans = (bytes: StreamBytes): ReadonlyArray<Uint8Array> => {
     return [checkByteLength(bytes)];
   }
   if (isSourceStreamBytes(bytes)) {
-    return Array.from({ length: bytes.spanCount }, (_, index) => bytes.span(index));
+    return pageArrays(bytes);
   }
   for (const span of bytes.spans) {
     checkByteLength(span);
@@ -324,10 +324,7 @@ export const copyStreamBytes = (bytes: StreamBytes, meter: CopyMeter): MemoryStr
       return bytes.owned();
     }
     meter.charge(streamDescriptorBytes(bytes.spanCount));
-    return streamBytesFromSpans(
-      Array.from({ length: bytes.spanCount }, (_, index) => bytes.span(index)),
-      bytes.byteLength,
-    );
+    return streamBytesFromSpans(pageArrays(bytes), bytes.byteLength);
   }
   meter.charge(streamDescriptorBytes(bytes.spans.length));
   return streamBytesFromSpans(
