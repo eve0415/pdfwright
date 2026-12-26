@@ -23,7 +23,7 @@ import { spotSpaces } from './convertSpots.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
-import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
+import { CategoriesSeen, namedShadings, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { shadingIntents, useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { DEFAULT_TOLERANCE } from './sampleCmykFunction.ts';
@@ -205,25 +205,14 @@ const scanResources = (context: ShadingContext, { plans, patternPlans, categorie
       plans.set(value.objectNumber, planned);
     }
   };
-  for (const [, value] of categories.entries(context.resources, SHADING, COLOR_SPACE)) {
-    planReference(value);
-  }
-  for (const [, value] of categories.entries(context.resources, PATTERN, COLOR_SPACE)) {
-    const pattern = internals.objects.deref(value);
-    if (pattern?.kind !== 'dictionary') {
-      continue;
-    }
-    if (integerIn(internals, pattern.entries.get(PATTERN_TYPE)) !== 2) {
-      continue;
-    }
-    const shading = pattern.entries.get(SHADING);
-    if (shading?.kind === 'dictionary' && value.kind === 'reference' && !patternPlans.has(value.objectNumber)) {
-      const planned = planShading({ ...context, intent: usage.patterns.get(value.objectNumber) }, undefined, shading);
+  for (const { value, pattern } of namedShadings(internals, categories, context.resources)) {
+    if (value.kind === 'dictionary' && pattern?.kind === 'reference' && !patternPlans.has(pattern.objectNumber)) {
+      const planned = planShading({ ...context, intent: usage.patterns.get(pattern.objectNumber) }, undefined, value);
       if (planned !== undefined) {
-        patternPlans.set(value.objectNumber, { pattern: value, shading: planned });
+        patternPlans.set(pattern.objectNumber, { pattern, shading: planned });
       }
-    } else if (shading !== undefined) {
-      planReference(shading);
+    } else {
+      planReference(value);
     }
   }
 };

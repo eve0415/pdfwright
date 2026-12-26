@@ -26,7 +26,7 @@ import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
-import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
+import { CategoriesSeen, namedShadings, pageResources, pagesWalk } from './pageResources.ts';
 import { shadingIntents } from './paintScan.ts';
 import { DEFAULT_GRID, DEFAULT_TOLERANCE } from './sampleCmykFunction.ts';
 import { convertedBackground, convertedShadingFunction } from './shadingFunction.ts';
@@ -79,9 +79,6 @@ type ConvertedMeshPlan = MeshTarget & {
 /** A mesh whose vertices or function give tints or indices has its space alone replaced. */
 type MeshPlan = ConvertedMeshPlan | (MeshTarget & { readonly kind: 'space'; readonly space: PlannedSpace });
 
-const SHADING = pdfName('Shading').bytes;
-const PATTERN = pdfName('Pattern').bytes;
-const PATTERN_TYPE = pdfName('PatternType').bytes;
 const SHADING_TYPE = pdfName('ShadingType').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const BITS_PER_COORDINATE = pdfName('BitsPerCoordinate').bytes;
@@ -309,21 +306,8 @@ const scanResources = (scan: MeshScan, visit: ResourceVisit): void => {
       scan.plans.set(value.objectNumber, plan);
     }
   };
-  for (const [, value] of scan.categories.entries(visit.resources, SHADING, COLOR_SPACE)) {
+  for (const { value } of namedShadings(internals, scan.categories, visit.resources)) {
     planReference(value);
-  }
-  for (const [, value] of scan.categories.entries(visit.resources, PATTERN, COLOR_SPACE)) {
-    const pattern = internals.objects.deref(value);
-    if (pattern?.kind !== 'dictionary') {
-      continue;
-    }
-    if (integerIn(internals, pattern.entries.get(PATTERN_TYPE)) !== 2) {
-      continue;
-    }
-    const shading = pattern.entries.get(SHADING);
-    if (shading !== undefined) {
-      planReference(shading);
-    }
   }
 };
 

@@ -13,6 +13,7 @@ import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { resourceWalk } from '../resourceGraph/walkResources.ts';
 
+import { integerIn } from './indirectNumbers.ts';
 import { placeKey, placeOf } from './resourcePlace.ts';
 
 /** A page and its effective resource dictionary, borrowed from the document. */
@@ -26,6 +27,10 @@ export interface PageResources extends PlacedResources {
 }
 
 const RESOURCES = pdfName('Resources').bytes;
+const SHADING = pdfName('Shading').bytes;
+const PATTERN = pdfName('Pattern').bytes;
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
 
 /** The pages of the document in order, each with its resources as they are when it is reached. */
 export const pageResources = function* (internals: DocumentInternals): Generator<PageResources> {
@@ -114,3 +119,23 @@ export class CategoriesSeen {
     return [...category.entries.entries()];
   }
 }
+
+/**
+ * The entries of the Shading category of `resources`, then the Shading of each shading pattern of its Pattern category with the value that names the pattern (ISO 32000-1:2008, 8.7.4.1, Table 76), from the categories that `categories` has not gone through.
+ */
+export const namedShadings = function* (
+  internals: DocumentInternals,
+  categories: CategoriesSeen,
+  resources: PdfDictionaryEntries,
+): Generator<{ readonly value: PdfDirectObject; readonly pattern: PdfDirectObject | undefined }> {
+  for (const [, value] of categories.entries(resources, SHADING, COLOR_SPACE)) {
+    yield { value, pattern: undefined };
+  }
+  for (const [, pattern] of categories.entries(resources, PATTERN, COLOR_SPACE)) {
+    const found = internals.objects.deref(pattern);
+    const value = found?.kind === 'dictionary' && integerIn(internals, found.entries.get(PATTERN_TYPE)) === 2 ? found.entries.get(SHADING) : undefined;
+    if (value !== undefined) {
+      yield { value, pattern };
+    }
+  }
+};
