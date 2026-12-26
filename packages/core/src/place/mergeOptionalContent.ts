@@ -10,7 +10,7 @@ import type { PageCopy } from './copyPage.ts';
 import { checkOptionalContentEntries, readOptionalContentConfiguration } from '../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../content/optionalContentOrder.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
-import { versionNumber } from '../document/readStructure.ts';
+import { documentVersion } from '../document/documentVersion.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
@@ -45,7 +45,6 @@ const RADIO = key('RBGroups');
 const AS = key('AS');
 const EVENT = key('Event');
 const CATEGORY = key('Category');
-const VERSION = key('Version');
 const USAGE = key('Usage');
 
 type Read = (value: PdfDirectObject | undefined) => PdfObject | undefined;
@@ -666,16 +665,15 @@ export const prepareOptionalContent = (
     return refuse();
   }
   const rules = reached.length === 0 || own ? undefined : sourceRules(objects, source);
-  const sourceVersion = (): number => Math.max(versionNumber(page.source.structure.headerVersion), versionNumber(nameOf(read(catalog?.get(VERSION))) ?? ''));
   // A document placing itself reads the catalog Version only to decode a name marked as UTF-8, the only text strings the version changes (ISO 32000-2:2020, 7.9.2.2), as readTextString does.
-  let version = rules === undefined ? undefined : sourceVersion();
+  let version = rules === undefined ? undefined : documentVersion(page.source);
   // A name object that many groups share is decoded, and its text held, once.
   const nameTextOf = oncePerObject(read, object => {
     if (object?.kind !== 'string') {
       return '';
     }
     currentMeter().charge(object.bytes.length);
-    return decodeTextString(object.bytes, utf8Marked(object.bytes) ? (version ??= sourceVersion()) : 0).text;
+    return decodeTextString(object.bytes, utf8Marked(object.bytes) ? (version ??= documentVersion(page.source)) : 0).text;
   });
   const intentsOf = intentReader(read);
   const known = placementHostOf(target)?.optionalGroups;

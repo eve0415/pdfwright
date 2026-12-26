@@ -14,10 +14,10 @@ import type { SelectedPlacement } from './selectedLayers.ts';
 
 import { selectedGroups } from '../content/optionalContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
+import { documentVersion } from '../document/documentVersion.ts';
 import { formRecordsOf } from '../document/formRecord.ts';
 import { createInheritedCache, inherited, readPlacementBoxes } from '../document/loadedPage.ts';
 import { pageGeometry } from '../document/pageGeometry.ts';
-import { versionNumber } from '../document/readStructure.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -535,12 +535,12 @@ type OutputIntents = NonNullable<PlacementReport['outputIntents']>;
 
 const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined): OutputIntents => {
   // ISO 32000-1:2008, Table 365: S identifies the conformance standard and OutputConditionIdentifier is a text string.
-  const { objects, structure } = page.source;
+  const { objects } = page.source;
   const array = objects.deref(catalog?.get(key('OutputIntents')));
   if (array?.kind !== 'array') {
     return [];
   }
-  const version = Math.max(versionNumber(structure.headerVersion), versionNumber(nameOf(objects.deref(catalog?.get(key('Version')))) ?? ''));
+  const version = documentVersion(page.source);
   // An array can list one intent many times, and many intents can share the objects that hold their text.
   const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => objects.deref(value);
   const subtypeOf = oncePerObject(deref, chargedNameText);

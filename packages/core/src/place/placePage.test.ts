@@ -1546,6 +1546,23 @@ describe('placePage reports text many objects share', () => {
       ['FOGRA39', 'FOGRA51', 'FOGRA39'].map(outputConditionIdentifier => ({ subtype: 'GTS_PDFX', outputConditionIdentifier })),
     );
   });
+
+  // ISO 32000-1:2008, Table 28: the catalog Version holds only when it is later than the header's, so one that cannot be read leaves the header's, here the 2.0 that reads UTF-8 text strings.
+  it('decodes a layer name and an output condition identifier by the header version when the catalog Version cannot be read', () => {
+    const bytes = makePdf(
+      '/Resources<</Properties<</L 5 0 R>>>>/Contents 4 0 R',
+      [
+        { number: 4, body: streamBody('', `/OC /L BDC ${contents} EMC`) },
+        { number: 5, body: '<</Type/OCG/Name<EFBBBFC3A9>>>' },
+        { number: 6, body: '<</S/GTS_PDFX/OutputConditionIdentifier<EFBBBFC3A9>>>' },
+        { number: 7, body: '<</Type' },
+      ],
+      '/Version 7 0 R/OCProperties<</OCGs[5 0 R]/D<<>>>>/OutputIntents[6 0 R]',
+    );
+    bytes.set(latin1Bytes('%PDF-2.0'));
+    const { optionalContent, outputIntents } = placeFresh(bytes).placement;
+    expect([optionalContent.groups.map(group => group.name), outputIntents]).toStrictEqual([['é'], [{ subtype: 'GTS_PDFX', outputConditionIdentifier: 'é' }]]);
+  });
 });
 
 describe('placePage reads an array many resources share', () => {
