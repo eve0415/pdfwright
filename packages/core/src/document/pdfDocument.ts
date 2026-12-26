@@ -113,7 +113,6 @@ export interface PdfPage {
 }
 
 interface PageBuildContext {
-  fractionDigits: number;
   contentStart: number;
   resourceNumbers: ResourceNumbers;
 }
@@ -534,7 +533,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         if (record === undefined) {
           continue;
         }
-        const value = pageObject(record, { fractionDigits, contentStart: nextContentNumber, resourceNumbers });
+        const value = pageObject(record, { contentStart: nextContentNumber, resourceNumbers });
         objects.push({ objectNumber: index + pageStart, generation: 0, value });
         nextContentNumber += record.contents.length;
       }
