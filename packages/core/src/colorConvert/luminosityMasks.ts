@@ -412,11 +412,9 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
       stencil.set(stencilRow(input, { width, channels: 3, bits, ranges }), row * stencilRowBytes);
     }
     for (let pixel = 0; pixel < width; pixel++) {
-      // A Decode array can map a sample outside the 0 to 1 range of an RGB component, so each component is clipped to that range before its luminosity is taken.
       const rgb = Array.from({ length: 3 }, (_, channel) => {
         const raw = readImageSample(input, pixel * 3 + channel, bits) / maximum;
-        const decoded = (decode[channel * 2] ?? 0) + raw * ((decode[channel * 2 + 1] ?? 1) - (decode[channel * 2] ?? 0));
-        return Math.min(1, Math.max(0, decoded));
+        return (decode[channel * 2] ?? 0) + raw * ((decode[channel * 2 + 1] ?? 1) - (decode[channel * 2] ?? 0));
       });
       const luminance = rgbToGray(rgb);
       const gray = Math.round(Math.min(1, Math.max(0, luminance)) * outputMaximum);
@@ -471,7 +469,7 @@ const cieLuminosity = (source: ColorSource, encoding: 'icc' | 'adobe'): ToGray =
   };
 };
 
-/** The luminosity of the colours of an RGB space by its colorimetry. */
+/** The luminosity of the colours of an RGB space by its colorimetry, whose evaluator clips each component to its range. */
 const colorimetricGray = (scan: MaskScan, space: Extract<SourceSpace, { kind: 'rgb' }>): Gray => {
   const key = spaceKey(space, scan.spaces);
   let gray = scan.grays.get(key);

@@ -23,8 +23,10 @@ const component = (operand: ContentOperand | undefined): number => {
   throw new ValidationError('luminosity colour component is not numeric', 'color-operator');
 };
 
-// ISO 32000-1:2008, 10.3.2: DeviceRGB to gray uses 0.3 R + 0.59 G + 0.11 B.
-export const deviceRgbLuminosity = (values: ReadonlyArray<number>): number => 0.3 * (values[0] ?? 0) + 0.59 * (values[1] ?? 0) + 0.11 * (values[2] ?? 0);
+const clipped = (component = 0): number => Math.min(1, Math.max(0, component));
+
+/** The gray of a DeviceRGB colour, 0.3 R + 0.59 G + 0.11 B (ISO 32000-1:2008, 10.3.2), each component of which is first clipped to its range of 0 to 1, because content, a function or a Decode array can give any number. */
+export const deviceRgbLuminosity = ([red, green, blue]: ReadonlyArray<number>): number => 0.3 * clipped(red) + 0.59 * clipped(green) + 0.11 * clipped(blue);
 
 const rgb = (operands: ReadonlyArray<ContentOperand>): Array<number> => {
   if (operands.length !== 3) {

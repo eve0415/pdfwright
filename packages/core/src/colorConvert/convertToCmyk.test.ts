@@ -1246,6 +1246,22 @@ describe('luminosity soft masks', () => {
     expect(maskResource(document, 'XObject', 'Im').data).toStrictEqual(Uint8Array.of(gray));
   });
 
+  it.each(['/DeviceRGB', '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 2.2 2.2]>>]'])(
+    'gives a backdrop component outside the range of %s the value nearest to it',
+    space => {
+      const backdrop = (components: string): PdfObject | undefined => {
+        const page = { ...maskPage, resources: maskPage.resources.replace('/G 6 0 R', `/G 6 0 R/BC[${components}]`) };
+        const group = maskGroup('', '');
+        const body = typeof group.body === 'string' ? group.body.replace('/DeviceRGB', space) : group.body;
+        const document = loadDocument(documentBytes([page], [{ ...group, body }]));
+        convertToCmyk(document, { ...cmykOptions, luminosityGroups: 'gray' });
+        return entryAt(document, pdfReference(100, 0), ['Resources', 'ExtGState', 'GS', 'SMask', 'BC']);
+      };
+      expect(backdrop('2 -1 0.5')).toStrictEqual(backdrop('1 0 0.5'));
+      expect(backdrop('1 0 0.5')).not.toStrictEqual(backdrop('0.9 0 0.5'));
+    },
+  );
+
   const maskImage = {
     number: 9,
     body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', String.fromCodePoint(255, 0, 0)),
