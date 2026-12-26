@@ -40,11 +40,8 @@ import { shownValue } from '../../error/shownValue.ts';
 import { FontProviderError } from '../../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../../font/glyph/glyphOutlineCache.ts';
 
-import { PaintGlyphOutlines } from './paintGlyphOutlines.ts';
+import { DEFAULT_MAX_PATH_POINTS, PaintGlyphOutlines } from './paintGlyphOutlines.ts';
 import { runPaintWalk } from './walkPaints.ts';
-
-/** The default for `WalkGeometryOptions.maxPathPoints`: 16,777,216 points, 16 times the points one path may hold. */
-const MAX_PATH_POINTS = 16_777_216;
 
 /**
  * What a held-bytes ledger with a bound counts for the walk's copy of each clipping path the content interpreter keeps, beside its count of the interpreter's own (InterpretOptions `kept.clipCopies`), from the node's clip event until Q or the end of its stream drops the node, and for the area node of each tiling pattern's paint, under `The tiling areas`, while a cell may still take it as its parent.
@@ -657,7 +654,7 @@ export const walkGeometryHeld = (
   if (annotations === 'view') {
     throw new InvalidArgumentError('walkGeometry: annotations view is not one of printable, none, all');
   }
-  const maxPathPoints: unknown = options.maxPathPoints ?? MAX_PATH_POINTS;
+  const maxPathPoints: unknown = options.maxPathPoints ?? DEFAULT_MAX_PATH_POINTS;
   if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
     throw new InvalidArgumentError(`walkGeometry: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
   }
