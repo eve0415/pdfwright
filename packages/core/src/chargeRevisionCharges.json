@@ -462,6 +462,7 @@
     "walkGeometry.imageDefaults": 19375,
     "walkPaints.tintsInObjectStreams": 52949,
     "compareDocuments.contentAgain": 81719,
-    "compareDocuments.editedWhileRead": 65534
+    "compareDocuments.editedWhileRead": 65534,
+    "compareDocuments.sharedAfterEdit": 18381
   }
 }
