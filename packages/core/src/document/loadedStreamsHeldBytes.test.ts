@@ -128,6 +128,7 @@ const INDEX = 80;
 const DOCUMENT = {
   'The parsed-object caches': [0, 0],
   'The endstream index': [0, 0],
+  'The table of shared resources': [0, 0],
   'The cross-reference index': [INDEX, 0],
   'The document warnings': [0, 0],
   'The edited objects': [0, 0],

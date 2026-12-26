@@ -570,6 +570,7 @@ class LoadedPdf implements LoadedDocument {
     this.internals = {
       objects: this.objects,
       pages: this.pages,
+      sharing: this.sharing,
       structure: this.sourceStructure,
       base: this.base,
       maxDecodedBytes: parts.documentLimits.maxDecodedBytes,

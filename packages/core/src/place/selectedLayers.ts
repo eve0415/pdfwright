@@ -57,12 +57,66 @@ const overlayLookup =
   id =>
     overlay.get(id) ?? at(id);
 
-// The form variants added to one copy of XObject resources, by name, each with the id it is written under, with how many resource dictionaries hold that copy and, once it is written as an object of its own, its reference.
+// The form variants and alternate images added to one copy of XObject resources, by name, each with the id it is written under, with how many resource dictionaries hold that copy and, once it is written as an object of its own, its reference.
 interface AddedForms {
   holders: number;
   readonly names: Map<string, number>;
   written: PdfReference | undefined;
 }
+
+// Gives each copy that leads from `roots` to one the overlay replaces an object of its own there. A copy is written once however many placements of the page reference it, so one left as it was would lead this placement to what a `merge` placement writes, or that one to what this one does.
+const separateHolders = (roots: ReadonlyArray<PdfDirectObject | undefined>, overlay: Map<number, CopiedObject>, at: PageCopy['at']): void => {
+  const changed = [...overlay.keys()].filter(id => id >= 0);
+  if (changed.length === 0) {
+    return;
+  }
+  // The copies that reference each copy reached, and the values left to read, each with the copy that holds it.
+  const holders = new Map<number, Array<number>>();
+  const pending: Array<{ readonly value: PdfDirectObject; readonly holder: number | undefined }> = [];
+  const push = (value: PdfDirectObject | undefined, holder: number | undefined): void => {
+    if (value?.kind === 'reference' || value?.kind === 'array' || value?.kind === 'dictionary') {
+      pending.push({ value, holder });
+    }
+  };
+  for (const root of roots) {
+    push(root, undefined);
+  }
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    const { value, holder } = item;
+    if (value.kind === 'reference') {
+      const id = value.objectNumber;
+      const known = holders.get(id);
+      const listed = known ?? [];
+      if (holder !== undefined) {
+        listed.push(holder);
+      }
+      if (known === undefined) {
+        holders.set(id, listed);
+        const copy = at(id);
+        push(copy?.kind === 'stream' ? { kind: 'dictionary', entries: copy.dictionary } : copy?.value, id);
+      }
+    } else if (value.kind === 'array') {
+      chargeItems(value.items.length);
+      for (const child of value.items) {
+        push(child, holder);
+      }
+    } else if (value.kind === 'dictionary') {
+      chargeItems(value.entries.size);
+      for (const [, child] of value.entries.entries()) {
+        push(child, holder);
+      }
+    }
+  }
+  for (let id = changed.pop(); id !== undefined; id = changed.pop()) {
+    for (const holder of holders.get(id) ?? []) {
+      const copy = overlay.has(holder) ? undefined : at(holder);
+      if (copy !== undefined) {
+        overlay.set(holder, { ...copy });
+        changed.push(holder);
+      }
+    }
+  }
+};
 
 /** What a placement under a selection reads: the page copy, its content decoded and joined, the selection, what happens to content outside any optional content, the budget the filter counts against, and how the placement reads objects it does not copy. */
 export interface SelectionInput {
@@ -80,7 +134,7 @@ export interface SelectedPlacement {
   readonly resources: PdfDirectObject;
   /** The page's filtered content, Flate-encoded. */
   readonly content: Uint8Array;
-  /** Looks up copies as the page copy does, with each form variant and each resource dictionary that several objects hold under a new negative id and the images and unfiltered streams the filter changes written in place of their copies. */
+  /** Looks up copies as the page copy does, with each form variant and each resource dictionary that several objects hold under a new negative id and the images and unfiltered streams the filter changes, with the objects that lead to them, written in place of their copies. */
   readonly at: PageCopy['at'];
   /** The groups OCProperties OCGs lists, in its order, that the page's content names and the selection turns on. */
   readonly kept: ReadonlyArray<PdfReference>;
@@ -89,7 +143,7 @@ export interface SelectedPlacement {
 /**
  * Filters a copied page to what it draws under a selection and writes the result over the copy, changing none of the copies the placement host keeps (ISO 32000-1:2008, 8.11.3.1).
  * The filter reads the source, so its plan names source objects; each is mapped to its copy through the page copy's references, and the pruned resource dictionaries, whose category dictionaries the page copy does not list, are rebuilt from the copies as new dictionaries, each written once however many streams read it.
- * A form variant is a new stream copying its form's dictionary without OC; an image drawn that has an OC or Alternates entry and a soft-mask group, tiling pattern, form or Type 3 font copied unfiltered whose Resources change are written as new objects in place of their copies, so that a later placement of the same page reuses the copies as they were.
+ * A form variant is a new stream copying its form's dictionary without OC; an image drawn that has an OC or Alternates entry and a soft-mask group, tiling pattern, form or Type 3 font copied unfiltered whose Resources change are written as new objects in place of their copies, and so is each object that leads to one of these, so that another placement of the same page, earlier or later, uses the copies as they were.
  */
 export const placeSelection = ({ page, content, selection, unlayered, budget, outside }: SelectionInput): SelectedPlacement => {
   const { source } = page;
@@ -229,11 +283,11 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   const record = (dictionary: PdfDictionaryEntries | undefined, stream: FilteredContent): void => {
     const reader = readerOf(dictionary);
     reader.holders++;
-    for (const [name, variant] of stream.names) {
-      const written = fresh.get(variant);
-      if (written !== undefined) {
+    for (const [name, drawn] of stream.names) {
+      const id = 'image' in drawn ? ids.get(referenceKey(drawn.image))?.[0] : fresh.get(drawn)?.id;
+      if (id !== undefined) {
         reader.forms ??= formsOf(dictionary);
-        reader.forms.names.set(name, written.id);
+        reader.forms.names.set(name, id);
       }
     }
   };
@@ -379,8 +433,10 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     }
   }
 
+  const written = resourcesFor(resources, page.resourceReference, page.copy.resources);
+  separateHolders([written, page.copy.group], overlay, placedAt);
   return {
-    resources: resourcesFor(resources, page.resourceReference, page.copy.resources),
+    resources: written,
     content: encoded(filtered.bytes),
     at: placedAt,
     kept,

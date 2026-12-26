@@ -100,18 +100,28 @@ export interface FontHost {
   readonly fonts: Array<FontRecord>;
   readonly handles: WeakMap<OpenTypeFont, FontHandles>;
   readonly existingTags: Set<string>;
-  /** How often content has shown text, and how many draws or groups and appends that showed text have been committed. */
-  readonly commits: { uses: number; draws: number; appends: number };
+  /** How often content has named or shown a font, and how many draws or groups and appends that did have been committed. */
+  readonly commits: FontCommits;
+}
+
+/** The counts undoUnitsOnFailure decides by, and the runs in progress, each inside the one before, with how often the content of each has named or shown a font. */
+export interface FontCommits {
+  uses: number;
+  draws: number;
+  appends: number;
+  readonly runs: Array<{ uses: number }>;
 }
 
 /**
- * Runs `run`, content that may show text with the document's fonts, and when it throws, forgets the units every font recorded while it ran, so that content which failed leaves nothing on the fonts it showed.
- * A run that returns and showed text commits: a draw or a group, which nothing undoes, or an append, which an append around it undoes when it fails.
- * When a run fails after content inside it committed text that outlives the failure (a draw or a group, or, unless the failing run is an append, an append), the units stay, since that content may show them.
+ * Runs `run`, content that may name and show the document's fonts, and when it throws, forgets the units every font recorded while it ran, so that content which failed leaves nothing on the fonts it showed, and calls `undone`.
+ * A run that returns and named or showed a font commits: a draw or a group, which nothing undoes, or an append, which an append around it undoes when it fails.
+ * When a run fails after content that outlives the failure named or showed a font during it, the units stay, since that content may show them, and `undone` is not called. Such content is what a draw or a group committed, or, unless the failing run is an append, an append, and that of a run around the failing one, which can be drawn on while the failing one runs and goes on after it.
  */
-export const undoUnitsOnFailure = <T>(host: FontHost, kind: 'draw' | 'append', run: () => T): T => {
+export const undoUnitsOnFailure = <T>(host: FontHost, kind: 'draw' | 'append', run: () => T, undone?: () => void): T => {
   const units = host.fonts.map(font => font.unitCount());
-  const { uses, draws, appends } = host.commits;
+  const { uses, draws, appends, runs } = host.commits;
+  const around = runs.map(outer => ({ outer, uses: outer.uses }));
+  runs.push({ uses: 0 });
   try {
     const result = run();
     if (host.commits.uses !== uses) {
@@ -123,13 +133,17 @@ export const undoUnitsOnFailure = <T>(host: FontHost, kind: 'draw' | 'append', r
     }
     return result;
   } catch (error: unknown) {
-    const outlives = host.commits.draws !== draws || (kind === 'draw' && host.commits.appends !== appends);
+    const outlives =
+      host.commits.draws !== draws || (kind === 'draw' && host.commits.appends !== appends) || around.some(({ outer, uses: before }) => outer.uses !== before);
     if (!outlives) {
       for (const [index, font] of host.fonts.entries()) {
         font.restore(units[index] ?? 0);
       }
+      undone?.();
     }
     throw error;
+  } finally {
+    runs.pop();
   }
 };
 
@@ -138,7 +152,7 @@ export const createFontHost = (): FontHost => ({
   fonts: [],
   handles: new WeakMap(),
   existingTags: new Set(),
-  commits: { uses: 0, draws: 0, appends: 0 },
+  commits: { uses: 0, draws: 0, appends: 0, runs: [] },
 });
 
 // Keyed by the document objects createDocument and loadDocument return, as registerInternals keys loaded documents.

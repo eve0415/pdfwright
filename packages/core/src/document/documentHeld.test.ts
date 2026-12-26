@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
 import { renderPage, renderPageInterpreted } from '../render/renderPage.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { createBudget } from './budget.ts';
@@ -66,6 +67,35 @@ const undone = (objects: EditedObjects, run: () => void): void => {
       throw error;
     }
   }
+};
+
+// A page that draws one square, whose Resources is an object of its own, after an entry is added to it through the page, which asks whether another page has it, or by an edit of the object.
+const namedResource = (through: 'page' | 'object'): ReturnType<typeof loadDocument> => {
+  const document = loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 4 2]>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents 5 0 R>>' },
+          { number: 4, body: '<<>>' },
+          { number: 5, body: streamBody('', '0 g 0 0 1 1 re f') },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+  if (through === 'page') {
+    document.page(0).addResource('Properties', { kind: 'null' });
+  } else {
+    const names = parsedDictionaryEntries([[latin1('Pr1'), { kind: 'null' }]]);
+    document.set(
+      { kind: 'reference', objectNumber: 4, generation: 0 },
+      { kind: 'dictionary', entries: parsedDictionaryEntries([[latin1('Properties'), { kind: 'dictionary', entries: names }]]) },
+    );
+  }
+  return document;
 };
 
 describe('editedObjectsHeldBytes', () => {
@@ -241,6 +271,19 @@ describe('what a render counts of the document', () => {
     };
     const [all, part] = [kept(7346), kept(7345)];
     expect([all[0], part[0], part[1]]).toStrictEqual([450, 322, all[1]]);
+  });
+
+  it('counts the table of shared resources an edit filled, and drops it before refusing', () => {
+    const filled = namedResource('page');
+    const table = 144 + 2 * 48 + 72 + 224;
+    expect([internalsOf(filled)?.sharing.heldBytes, peaks(filled, new HeldBytes(LARGE))['The table of shared resources']]).toStrictEqual([table, table]);
+    // The least bound at which the page renders whole when the same edit asks nothing of the table.
+    const plain = namedResource('object');
+    let bound = 0;
+    while (outcome(plain, 0, bound)?.[1]?.length !== 0) {
+      bound++;
+    }
+    expect([internalsOf(plain)?.sharing.heldBytes, outcome(namedResource('page'), 0, bound)]).toStrictEqual([0, outcome(plain, 0, bound)]);
   });
 
   it('counts only the warnings the load recorded, so that a warning an earlier call added changes nothing', () => {

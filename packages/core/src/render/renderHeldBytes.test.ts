@@ -94,6 +94,7 @@ describe('a render under a held-bytes ledger with a bound', () => {
       'The document warnings': [0, 0],
       'The edited objects': [0, 0],
       'The endstream index': [0, 0],
+      'The table of shared resources': [0, 0],
       'The page buffer': [32, 0],
       'The glyph outline cache': [819, 0],
       'The font programs': [1964, 0],

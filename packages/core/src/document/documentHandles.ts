@@ -109,13 +109,13 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
         },
       });
       const resources = createResourceRecord();
-      // ISO 32000-1:2008, 11.6.6, Table 147, CS: "Default value: the colour space of the parent group or page into which this transparency group is painted."
-      const hooks = createContentHooks(resources, records, { blendingSpace: attributes.colorSpace ?? 'inherited' });
-      // A group is drawn only through a page, so its content always starts inside the page's isolating q, the placement's q and the save made by Do (ISO 32000-1:2008, 8.10.1).
-      hooks.maxDepth = 25;
-      hooks.inheritsState = true;
-      const session = createContentBuilder(fractionDigits, hooks);
       const { data, summary } = undoUnitsOnFailure(fontHost, 'draw', () => {
+        // ISO 32000-1:2008, 11.6.6, Table 147, CS: "Default value: the colour space of the parent group or page into which this transparency group is painted."
+        const hooks = createContentHooks(resources, records, { blendingSpace: attributes.colorSpace ?? 'inherited' });
+        // A group is drawn only through a page, so its content always starts inside the page's isolating q, the placement's q and the save made by Do (ISO 32000-1:2008, 8.10.1).
+        hooks.maxDepth = 25;
+        hooks.inheritsState = true;
+        const session = createContentBuilder(fractionDigits, hooks);
         render(session.content);
         refuseUndone(records, resources);
         return session.finish();
