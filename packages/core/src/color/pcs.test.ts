@@ -3,9 +3,20 @@ import type { LutTag } from '../icc/iccProfile.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { decodePcs, encodePcs, labToXyz, xyzToLab } from './pcs.ts';
+import { decodePcsInto, encodePcsInto, labToXyz, xyzToLab } from './pcs.ts';
 import { lut8, PCS_D50 } from './testing/iccProfiles.ts';
 import { largestDifference } from './testing/largestDifference.ts';
+
+// `write`, one of the converter's two writers, into three fresh entries.
+const written =
+  (write: typeof encodePcsInto) =>
+  (values: ReadonlyArray<number>, pcs: 'XYZ' | 'Lab', config: Parameters<typeof encodePcsInto>[2]): Array<number> => {
+    const out = new Float64Array(3);
+    write(values, pcs, config, out);
+    return [...out];
+  };
+const encodePcs = written(encodePcsInto);
+const decodePcs = written(decodePcsInto);
 
 const D50 = [PCS_D50.x, PCS_D50.y, PCS_D50.z] as const;
 
@@ -102,6 +113,8 @@ describe('PCS encoding for LUT tags', () => {
 
   it.each([
     { label: 'lut16 XYZ', tag: lut16Tag, space: 'XYZ' as const, values: [-0.1, 2.5, 1.0001], encoded: [0, 1, 1.0001 / (1 + 32_767 / 32_768)] },
+    { label: 'mirrored lut16 XYZ', tag: lut16Tag, space: 'XYZ' as const, values: [2.5, -0.1, -0.1], encoded: [1, 0, 0] },
+    { label: 'lut8 XYZ', tag: lut8Tag, space: 'XYZ' as const, values: [1, 1, 2], encoded: [32_768 / 65_535, 32_768 / 65_535, 1] },
     { label: 'lut16 Lab', tag: lut16Tag, space: 'Lab' as const, values: [-5, -140, 140], encoded: [0, 0, 1] },
     { label: 'lut8 Lab', tag: lut8Tag, space: 'Lab' as const, values: [101, 130, -129], encoded: [1, 1, 0] },
   ])('clamps $label values outside the encodable range', ({ tag, space, values, encoded }) => {

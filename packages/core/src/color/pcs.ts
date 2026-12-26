@@ -73,15 +73,6 @@ export const encodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: { tag:
   out[2] = clamp((v2 + 128) / divisor);
 };
 
-export const encodePcs = (values: ReadonlyArray<number>, pcs: 'XYZ' | 'Lab', config: { tag: LutTag; option: 'icc' | 'adobe' }): Array<number> => {
-  if (pcs === 'XYZ') {
-    return values.map(value => clamp(value / XYZ_SCALE));
-  }
-  const out = new Float64Array(3);
-  encodePcsInto(values, pcs, config, out);
-  return [...out];
-};
-
 /** Writes the PCS value that `values`, as `config.tag` encodes it, stands for into the three entries of `out`, which may be `values` itself. */
 export const decodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: { tag: LutTag; option: 'icc' | 'adobe' }, out: Float64Array): void => {
   const v0 = values[0] ?? 0;
@@ -103,13 +94,4 @@ export const decodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: { tag:
   out[0] = v0 * 100;
   out[1] = v1 * multiplier - 128;
   out[2] = v2 * multiplier - 128;
-};
-
-export const decodePcs = (values: ReadonlyArray<number>, pcs: 'XYZ' | 'Lab', config: { tag: LutTag; option: 'icc' | 'adobe' }): Array<number> => {
-  if (pcs === 'XYZ') {
-    return values.map(value => value * XYZ_SCALE);
-  }
-  const out = new Float64Array(3);
-  decodePcsInto(values, pcs, config, out);
-  return [...out];
 };
