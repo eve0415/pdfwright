@@ -2054,6 +2054,25 @@ describe('luminosity soft masks', () => {
     expect(refusal(document, cmykOptions).error).toMatchObject({ name: 'UnsupportedFeatureError', reason: 'luminosity-compressed-rgb-image' });
   });
 
+  // ISO 32000-1:2008, 8.10.1: a form starts in the graphics state at the Do that draws it, colour spaces included.
+  it('converts the colours that a form of an RGB luminosity mask gives in the space it starts in', () => {
+    const form = {
+      number: 9,
+      body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 1 0 sc 1 0 0 SC 0 0 9 9 re B .25 g .5 sc 1 G .75 SC'),
+    };
+    const document = loadDocument(
+      documentBytes(
+        [maskPage],
+        [maskGroup('/ColorSpace<</Source/DeviceRGB>>/XObject<</F 9 0 R>>', '/Source cs /DeviceRGB CS /F Do /DeviceGray cs .5 sc 0 0 9 9 re f'), form],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    expect([streamText(document, 6), latin1Text(maskResource(document, 'XObject', 'F').data ?? new Uint8Array())]).toStrictEqual([
+      '/DeviceGray cs /DeviceGray CS /F Do /DeviceGray cs .5 sc 0 0 9 9 re f',
+      '0.59 g 0.3 G 0 0 9 9 re B .25 g .5 sc 1 G .75 SC',
+    ]);
+  });
+
   const alphaPage = { resources: '/ExtGState<</GS<</SMask<</S/Alpha/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };
 
   // ISO 32000-1:2008, 8.8: the name of a Do operator can name an image as well as a form.

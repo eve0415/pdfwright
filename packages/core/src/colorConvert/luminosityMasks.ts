@@ -609,6 +609,8 @@ const planGrayContent = (scan: MaskScan, walk: GrayWalk, planForms: typeof planG
   const drawn = planForms(scan, scope, walk);
   const shaded = planGrayShadings(scan, scope, walk);
   const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), {
+    // The group itself is the first of the objects that its content is drawn through.
+    inherits: walk.active.size > 1,
     deviceSpace: name => operandDeviceSpace(scan, resources.entries, name),
     gray: gray.convert,
     inline: image => grayInlineImage(image, gray.convert, scan.internals.maxDecodedBytes),
