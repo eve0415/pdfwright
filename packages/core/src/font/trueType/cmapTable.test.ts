@@ -61,50 +61,61 @@ const countReads = (input: Uint8Array) => {
 };
 
 describe('embedded TrueType cmap tables', () => {
-  it('refuses unsorted or overlapping format 4 segments and format 12 groups', () => {
-    const cases = [
-      programWith([
-        [
-          3,
-          10,
-          format12([
-            [100, 100, 7],
-            [65, 65, 3],
-          ]),
-        ],
+  it.each([
+    {
+      label: 'format 4 segments that share a code',
+      encoding: 1,
+      // 0x42 is the second code of the first segment and the first of the second, which reads its glyphs through glyphIdArray.
+      subtable: format4([
+        { start: 0x41, end: 0x42, delta: -0x40 },
+        { start: 0x42, end: 0x44, delta: 0, glyphs: [20, 21, 22] },
       ]),
-      programWith([
-        [
-          3,
-          10,
-          format12([
-            [65, 100, 3],
-            [100, 120, 7],
-          ]),
-        ],
+      glyphs: [undefined, 1, 2, 21, 22, undefined],
+    },
+    {
+      label: 'format 4 segments out of order, one inside another and one that starts after its end',
+      encoding: 1,
+      subtable: format4([
+        { start: 0x43, end: 0x44, delta: -0x3f },
+        { start: 0x45, end: 0x40, delta: 30 },
+        { start: 0x42, end: 0x42, delta: 40 },
+        { start: 0x41, end: 0x42, delta: -0x40 },
       ]),
-      programWith([
-        [
-          3,
-          1,
-          format4([
-            { start: 100, end: 100, delta: 1 },
-            { start: 65, end: 65, delta: 1 },
-          ]),
-        ],
+      glyphs: [undefined, 1, 2, 4, 5, undefined],
+    },
+    {
+      label: 'format 4 segments that start together',
+      encoding: 1,
+      subtable: format4([
+        { start: 0x41, end: 0x42, delta: -0x40 },
+        { start: 0x41, end: 0x44, delta: 0 },
       ]),
-      programWith([
-        [
-          3,
-          1,
-          format4([
-            { start: 65, end: 100, delta: 1 },
-            { start: 100, end: 120, delta: 1 },
-          ]),
-        ],
+      glyphs: [undefined, 1, 2, 0x43, 0x44, undefined],
+    },
+    {
+      label: 'a closing format 4 segment written twice',
+      encoding: 1,
+      subtable: format4([
+        { start: 0x41, end: 0x44, delta: -0x40 },
+        { start: 0xff_ff, end: 0xff_ff, delta: 1 },
       ]),
-    ];
-    expect(cases.map(input => readTrueTypeCmap(input).kind)).toStrictEqual(['unreadable', 'unreadable', 'unreadable', 'unreadable']);
+      glyphs: [undefined, 1, 2, 3, 4, undefined],
+    },
+    {
+      label: 'format 12 groups that share a code, out of order, and one that starts after its end',
+      encoding: 10,
+      subtable: format12([
+        [0x42, 0x44, 20],
+        [0x41, 0x42, 1],
+        [0x45, 0x40, 30],
+      ]),
+      glyphs: [undefined, 1, 2, 21, 22, undefined],
+    },
+  ])('reads $label, a code taking the range that starts first', ({ encoding, subtable, glyphs }) => {
+    const cmap = cmapOf(readTrueTypeCmap(programWith([[3, encoding, subtable]])));
+    const codePoints = [0x40, 0x41, 0x42, 0x43, 0x44, 0x45];
+    expect(codePoints.map(codePoint => cmap.glyph(codePoint))).toStrictEqual(glyphs);
+    expect(inverseFaults(cmap, codePoints)).toStrictEqual({ missing: [], stray: [], listed: 4, mapped: 4 });
   });
 
   it('maps characters through format 4 deltas and glyph arrays, and nothing outside its segments', () => {
@@ -369,23 +380,6 @@ describe('cmap table refusals', () => {
       reason: 'font-invalid',
       offset: 0,
     },
-    {
-      label: 'format 4 segments out of order',
-      table: Uint8Array.from(
-        cmapTable([
-          [
-            3,
-            1,
-            format4([
-              { start: 100, end: 100, delta: 1 },
-              { start: 65, end: 65, delta: 1 },
-            ]),
-          ],
-        ]),
-      ),
-      reason: 'font-invalid',
-      offset: 0,
-    },
     // Format 12: length at 4 and numGroups at 12, with 16 + 12 × numGroups bytes needed.
     {
       label: 'a format 12 group count past the subtable',
@@ -396,23 +390,6 @@ describe('cmap table refusals', () => {
     {
       label: 'a format 12 length one byte short of its groups',
       table: patched([[3, 10, format12([[0x41, 0x41, 1]])]], [[FIRST + 4, 4, 27]]),
-      reason: 'font-invalid',
-      offset: 0,
-    },
-    {
-      label: 'format 12 groups that overlap',
-      table: Uint8Array.from(
-        cmapTable([
-          [
-            3,
-            10,
-            format12([
-              [65, 100, 3],
-              [100, 120, 7],
-            ]),
-          ],
-        ]),
-      ),
       reason: 'font-invalid',
       offset: 0,
     },
@@ -525,7 +502,6 @@ const inverseFaults = (cmap: TrueTypeCmap, codePoints: ReadonlyArray<number>): I
 
 describe('embedded TrueType cmap tables, damaged or at their limits', () => {
   it.each([
-    { label: 'a format 4 segment that starts after its end', subtable: (): Array<number> => format4([{ start: 0x50, end: 0x41, delta: 1 }]), encoding: 1 },
     { label: 'a format 12 group past U+10FFFF', subtable: (): Array<number> => format12([[0x10_ff_f0, 0x11_00_00, 1]]), encoding: 10 },
     {
       label: 'an odd segCountX2',
