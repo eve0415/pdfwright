@@ -8,6 +8,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -87,6 +88,19 @@ const hybridSections: ReadonlyArray<TestSection> = [
 
 const hybridPdf = (): TestPdf => buildPdf(hybridSections);
 
+// The processed bytes of reading a chain of two cross-reference stream sections whose dictionaries each hold an array of `items` integers.
+const chargedWithArrays = (items: number): number => {
+  const trailer = `/Root 1 0 R/A[${'1 '.repeat(items)}]`;
+  const pdf = buildPdf([
+    { xref: 'stream', objects: [catalog, pages], trailer },
+    { xref: 'stream', objects: [{ number: 3, body: '(update)' }], trailer },
+  ]);
+  return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    chainOf(pdf.bytes);
+    return currentMeter().used;
+  });
+};
+
 describe('cross-reference section chains', () => {
   it('follows Prev from the newest section to the oldest', () => {
     for (const formats of [
@@ -128,6 +142,11 @@ describe('cross-reference section chains', () => {
     const shifted = pdf.text.replace(/startxref\n(\d+)\n%%EOF\n$/u, (_, offset: string) => `startxref\n${String(Number(offset) + 3)}\n%%EOF\n`);
     const corrected = chainOf(latin1Bytes(shifted));
     expect([corrected.chain.startxrefCorrected, corrected.warnings.map(warning => warning.code)]).toStrictEqual([true, ['startxref-corrected']]);
+  });
+
+  it('parses the dictionary of each cross-reference stream section once to find it and once to read it', () => {
+    // 1000 more integers in each of the two dictionaries, a parse of which charges 128 for each and 1 for each of its 2 bytes.
+    expect(chargedWithArrays(2000) - chargedWithArrays(1000)).toBe(2 * 2 * 1000 * (128 + 2));
   });
 
   it('rejects a Prev entry that points into garbage or is not an offset', () => {
