@@ -155,6 +155,15 @@ describe('listFonts under a held-bytes ledger with a bound', () => {
     ).toStrictEqual(Array.from({ length: 3 }, () => 4 * (128_000 / 64)));
   });
 
+  it('counts what it keeps of a glyph procedure that the resources of another page can tell more of', () => {
+    // Each names a resource: a font, an XObject the page has none of, and a space whose size would let the procedure be read.
+    const [settled = 0, ...open] = ['/F1 1 Tf', '/Im0 Do', 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI'].map(
+      operations => holders(type3With(streamBody('', `1000 0 d0 ${operations}`)), { shownOn: false }).holders['The font inventory'] ?? 0,
+    );
+    // A reading counts 1,024 bytes, and a name it draws 192 and three for each of its three characters.
+    expect(open.map(bytes => bytes - settled)).toStrictEqual([1024 + 192 + 9, 1024]);
+  });
+
   it('takes nothing without a bound', () => {
     const held = new HeldBytes();
     listed(paddedFonts(1), {}, held);

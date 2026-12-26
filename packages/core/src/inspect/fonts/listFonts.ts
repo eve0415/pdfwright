@@ -10,7 +10,7 @@ import type { CidFontSubtype, FontEncodingSummary, FontModel, FontSubtype, FontW
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ResourceWalk, UnreadableObject } from '../../resourceGraph/walkResources.ts';
-import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
+import type { Type3Summary } from './type3Glyphs.ts';
 
 import { hexText } from '../../bytes/hexText.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
@@ -35,7 +35,7 @@ import { currentMeter } from '../../operation/operation.ts';
 import { walkAcroFormResources, walkAnnotationResources, walkPageResources, walkResources } from '../../resourceGraph/walkResources.ts';
 import { sharedResourcesKey } from '../sharedResources.ts';
 
-import { readType3Glyphs } from './type3Glyphs.ts';
+import { Type3Procedures } from './type3Glyphs.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
@@ -149,7 +149,7 @@ export interface ListFontsOptions {
   readonly maxProcessedBytes?: number;
   /**
    * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and what the document holds is counted once, in the outermost call (CWE-770).
-   * It counts the entries it returns and the reasons in `unreadable`; the fonts the call keeps for every page it reads, at 1.15 times what each counts (see `FontCache`), with the W and W2 lookups each built; the operands, shown strings, kept content, clipping paths and dropped fonts the content interpreter holds when `shownOn` has it interpret the pages; each Type 3 glyph procedure as it is decoded and read; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap.
+   * It counts the entries it returns and the reasons in `unreadable`; the fonts the call keeps for every page it reads, at 1.15 times what each counts (see `FontCache`), with the W and W2 lookups each built; the operands, shown strings, kept content, clipping paths and dropped fonts the content interpreter holds when `shownOn` has it interpret the pages; each Type 3 glyph procedure as it is decoded and read, and what is kept of one that the resources of another page can tell more of; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap.
    * When a reservation does not fit, a font's own included, the document's caches drop what they keep, least recently used first, and then the fonts, least recently read first, other than the one the reservation is for. A font dropped is charged its count as it is dropped and read again, charged what loading charges, when content next selects it, so the inventory is that of a call without a bound, and a bound that is not reached drops nothing and charges nothing more. A reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder.
    */
   readonly maxHeldBytes?: number;
@@ -280,7 +280,7 @@ interface Described {
   readonly descriptor: PdfDictionaryEntries | undefined;
   readonly program: Program;
   readonly malformed: boolean;
-  readonly glyphs: Type3Reading | undefined;
+  readonly glyphs: Type3Procedures | undefined;
 }
 
 const problemsOf = ({ model, descriptor, program, malformed, glyphs }: Described, damage: ReadonlyArray<FontProblem>): Array<FontProblem> => {
@@ -320,6 +320,8 @@ interface Built {
   readonly pages: Array<number>;
   readonly shownOn: Array<number>;
   readonly problems: Array<FontProblem>;
+  /** The glyph procedures of a Type 3 font, whose summary is the entry's own. */
+  readonly glyphs: Type3Procedures | undefined;
 }
 
 // The entry of a font no page is known to reach yet; `pageResources` gives the resources of the first page that reaches it, where a Type 3 font without Resources finds its names.
@@ -333,7 +335,7 @@ const buildEntry = ({ document, held }: Listing, model: FontModel, pageResources
   const name = type3 && fontName?.kind === 'name' ? fontName.bytes : model.baseFont;
   const program: Program = type3 ? { embedding: { state: 'not-applicable' }, stream: undefined } : programOf(reader, model, descriptor);
   const { subset, malformed } = subsetOf(name, type3);
-  const glyphs = model.type3 === undefined ? undefined : readType3Glyphs(document, model.type3, pageResources(), held?.procedures);
+  const glyphs = model.type3 === undefined ? undefined : new Type3Procedures(document, model.type3, pageResources(), held);
   const subtypeValue = reader.object(model.dictionary.get(SUBTYPE), 'the Subtype');
   const descendant = descendantOf(reader, model);
   const pages: Array<number> = [];
@@ -351,12 +353,12 @@ const buildEntry = ({ document, held }: Listing, model: FontModel, pageResources
     subset,
     encoding: model.encoding,
     toUnicode: model.toUnicode,
-    type3: glyphs === undefined ? undefined : { glyphs: glyphs.glyphs, procedures: glyphs.procedures, coloured: glyphs.coloured },
+    type3: glyphs?.summary,
     pages,
     shownOn,
     problems,
   };
-  return { entry, program: program.stream, pages, shownOn, problems };
+  return { entry, program: program.stream, pages, shownOn, problems, glyphs };
 };
 
 // Tells font file streams apart by their stored bytes, reading each stream once for the call however many fonts and tags name it, its length charged before it is hashed (CWE-770).
@@ -560,6 +562,18 @@ const addPage = ({ held }: Listing, pages: Array<number>, index: number): void =
   }
 };
 
+// Records a page that reaches the font or shows text with it, among `pages`; the first time, the glyph procedures of a Type 3 font without Resources are looked at with those of the page too.
+const addFontPage = (
+  listing: Listing,
+  { font, pages }: { font: Built; pages: Array<number> },
+  { page, pageResources }: { page: number; pageResources: () => PdfDictionaryEntries | undefined },
+): void => {
+  if (pages.at(-1) !== page) {
+    font.glyphs?.lookWith(pageResources);
+  }
+  addPage(listing, pages, page);
+};
+
 interface PageResources {
   readonly found: Found | undefined;
   readonly dictionary: PdfDictionaryEntries | undefined;
@@ -602,7 +616,7 @@ const walkFonts = (
         const font = reach(listing, key, () => listing.fonts.font(visit.value, key), pageResources);
         fonts.add(font);
         if (page !== undefined) {
-          addPage(listing, font.pages, page);
+          addFontPage(listing, { font, pages: font.pages }, { page, pageResources });
         }
       } catch (error: unknown) {
         if (!unreadable(error)) {
@@ -661,18 +675,14 @@ const walkAcroForm = (listing: Listing): void => {
 
 // Text of the page, of its printable annotations' appearances, and text a Type 3 glyph procedure shows, which paints the glyph.
 const showPage = (listing: Listing, index: number): void => {
+  const pageResources = (): PdfDictionaryEntries | undefined => pageDictionary(listing, index);
   const shown = (font: FontModel | undefined): void => {
     if (font === undefined) {
       return;
     }
     try {
-      const { shownOn } = reach(
-        listing,
-        font.key,
-        () => font,
-        () => pageDictionary(listing, index),
-      );
-      addPage(listing, shownOn, index);
+      const built = reach(listing, font.key, () => font, pageResources);
+      addFontPage(listing, { font: built, pages: built.shownOn }, { page: index, pageResources });
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
