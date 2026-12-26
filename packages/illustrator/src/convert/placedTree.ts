@@ -5,7 +5,7 @@ import type { Chain, Container } from './clipChains.ts';
 import type { PaintClip } from '@pdfwright/core/inspect';
 
 import { areaOf } from '../geometry/pathGeometry.ts';
-import { PAGE_NESTING } from '../page/drawPage.ts';
+import { PAGE_NESTING } from '../page/pageNesting.ts';
 
 import { glyphClip, glyphPoints } from './convertText.ts';
 import { onCanvas } from './outlineBounds.ts';
