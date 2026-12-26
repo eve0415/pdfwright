@@ -1,10 +1,12 @@
-import { execFile } from 'node:child_process';
+import type { Node } from './sourceSyntax.ts';
+
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
 import { parseAst } from 'rolldown/parseAst';
 import { describe, expect, it } from 'vitest';
+
+import { identifierName, isNode, nodeList, nodeText, sourceModules, walk } from './sourceSyntax.ts';
 
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
 const ILLUSTRATOR_SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'illustrator', 'src');
@@ -350,41 +352,6 @@ const ILLUSTRATOR_ALLOWED = {
   },
 } as const satisfies Record<string, { readonly sites: number; readonly why: string }>;
 
-interface Node {
-  readonly type: string;
-  readonly start: number;
-  readonly end: number;
-}
-
-const isNode = (value: unknown): value is Node =>
-  typeof value === 'object' &&
-  value !== null &&
-  'type' in value &&
-  typeof value.type === 'string' &&
-  'start' in value &&
-  typeof value.start === 'number' &&
-  'end' in value &&
-  typeof value.end === 'number';
-
-const identifierName = (value: unknown): string | undefined =>
-  isNode(value) && value.type === 'Identifier' && 'name' in value && typeof value.name === 'string' ? value.name : undefined;
-
-const nodeList = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
-
-// Every node of the tree, depth first.
-function* walk(value: unknown): Generator<Node> {
-  if (typeof value !== 'object' || value === null) {
-    return;
-  }
-  if (isNode(value)) {
-    yield value;
-  }
-  const children: ReadonlyArray<unknown> = Object.values(value);
-  for (const child of children) {
-    yield* walk(child);
-  }
-}
-
 // An array literal of a fixed number of elements, none of them spread.
 const isFixedArray = (value: unknown): boolean =>
   isNode(value) &&
@@ -499,16 +466,10 @@ const rawAllocations = (source: string): ReadonlyArray<string> => {
   const found: Array<string> = [];
   for (const node of walk(program)) {
     if (isComputedNew(node, constants) || isStaticCopy(node)) {
-      found.push(source.slice(node.start, node.end).replaceAll(/\s+/gu, ' '));
+      found.push(nodeText(source, node));
     }
   }
   return found;
-};
-
-// Every non-test `.ts` file under `source` that Git lists, tracked or untracked and not ignored, relative to that directory.
-const sourceModules = async (source: string): Promise<ReadonlyArray<string>> => {
-  const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: source });
-  return stdout.split('\0').filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'));
 };
 
 // Each allocation `rawAllocations` finds in the modules under `source` outside the `excluded` paths, as `module: expression`, after checking that each excluded path names a module, and the sites `allowed` lists, each repeated its count of times.
