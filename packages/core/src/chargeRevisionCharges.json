@@ -1,5 +1,5 @@
 {
-  "revision": 96,
+  "revision": 97,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -158,6 +158,7 @@
     "listFonts.sharedCMapProblems": 1261582,
     "listFonts.reusedTags": 20779,
     "listFonts.heldFonts": 322301538,
+    "embedFont.fontNames": 5727,
     "placePage.paints": 72444,
     "placePage.structureBytes": 1089,
     "placePage.parts": 22608,
@@ -165,6 +166,7 @@
     "placePage.arrayStructureBytes": 1079,
     "placePage.segments": 74144,
     "placePage.loadedTarget": 27032,
+    "placePage.fontNames": 43313,
     "placePage.mergeAllLoadedTarget": 11269,
     "placePage.mergeAllStructureBytes": 3315,
     "placePage.selectionSingle": 9230,

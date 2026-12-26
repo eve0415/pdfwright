@@ -106,5 +106,6 @@
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  * They include `listFonts` of six fonts of two subset tags that each name both of two font files, each file charged its stored length once, and `listFonts` under a `maxHeldBytes` that holds one of a page's fonts and not two, each charged its count as it is dropped for the next.
+ * They include the first `embedFont` in a loaded document and `placePage` of tagged fonts into it, over three Type 0 fonts whose names alone are read for the subset tags they hold, not the CMaps they share.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;

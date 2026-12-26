@@ -11,7 +11,9 @@ import {
   ResourceLimitError,
   createBudget,
   createDocument,
+  embedFont,
   loadDocument,
+  parseOpenTypeFont,
   pdfArray,
   pdfDictionary,
   pdfInteger,
@@ -5312,6 +5314,11 @@ const chargeMeasurements = () => {
     'listFonts.reusedTags': () => charged(inputs.reusedTagsSource, document => listFonts(document)),
     // The page of reloadedFontSource under a maxHeldBytes that holds one of its fonts of 90,000 values and not two, so that each font is dropped for the next, charged its count, and read again when the content selects it.
     'listFonts.heldFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document, { maxHeldBytes: 12_000_000 })),
+    // Reads the names of the three Type 0 fonts of the file for the subset tags they hold, and neither of the CMaps they share.
+    'embedFont.fontNames': () =>
+      charged(inputs.sharedCMapProblemsSource, document =>
+        embedFont(document, parseOpenTypeFont(syntheticTrueType({ name: 'Test', glyphs: [{ advance: 1000 }, { advance: 600 }], characters: [[65, 1]] }))),
+      ),
     'placePage.paints': () => charged(paints, document => placePage(createDocument(), document, 0)),
     'placePage.structureBytes': () => placedStructureBytes(paints),
     'placePage.parts': () => charged(inputs.placeSource, document => placePage(createDocument(), document, 0)),
@@ -5319,6 +5326,8 @@ const chargeMeasurements = () => {
     'placePage.arrayStructureBytes': () => placePage(createDocument(), loadDocument(inputs.indirectContentsSource), 0).placement.structureBytes,
     'placePage.segments': () => drawnPlacement(paintsSegments, inputs.objectsSource),
     'placePage.loadedTarget': () => drawnPlacement(inputs.placeSource, inputs.targetSource),
+    // The placed fonts carry subset tags, so the names of the target's three Type 0 fonts are read, and neither of the CMaps they share.
+    'placePage.fontNames': () => drawnPlacement(inputs.reusedTagsSource, inputs.sharedCMapProblemsSource),
     // The unreached group B is copied and the source Order read, then projected into the target's Order on the draw.
     'placePage.mergeAllLoadedTarget': () => drawnPlacement(inputs.mergeAllSource, inputs.targetSource, { optionalContent: 'merge-all' }),
     'placePage.mergeAllStructureBytes': () => placedStructureBytes(inputs.mergeAllSource, { optionalContent: 'merge-all' }),
