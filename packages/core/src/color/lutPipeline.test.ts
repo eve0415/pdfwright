@@ -5,9 +5,14 @@ import type { Curve, Matrix3 } from '../icc/iccTags.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { evaluateLut } from './lutPipeline.ts';
+import { compileLutInPlace } from './lutPipeline.ts';
 import { IDENTITY_CURVE, lut8 } from './testing/iccProfiles.ts';
 import { largestDifference } from './testing/largestDifference.ts';
+
+// The values are copied out, because the pipeline returns the buffer its next call overwrites.
+const evaluateLut = (tag: LutTag, input: ReadonlyArray<number> | Float64Array, mode: 'trilinear' | 'tetrahedral'): Array<number> => [
+  ...compileLutInPlace(tag, mode, 'values')(input),
+];
 
 const three = (curve: Curve): Array<Curve> => [curve, curve, curve];
 const square: Curve = { kind: 'gamma', gamma: 2 };

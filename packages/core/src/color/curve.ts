@@ -217,5 +217,3 @@ export const compileInverse = (curve: Curve): ((output: number) => number) => {
   }
   return inverse;
 };
-
-export const invertCurve = (curve: Curve, output: number): number => compileInverse(curve)(output);

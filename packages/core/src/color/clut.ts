@@ -166,9 +166,3 @@ export const compileClut = (clut: Clut, mode: 'trilinear' | 'tetrahedral'): Clut
     interpolate(0, base, output, 0);
   };
 };
-
-export const evaluateClut = (clut: Clut, input: ReadonlyArray<number>, mode: 'trilinear' | 'tetrahedral'): Array<number> => {
-  const output = new Float64Array(clut.outputChannels);
-  compileClut(clut, mode)(input, output);
-  return [...output];
-};

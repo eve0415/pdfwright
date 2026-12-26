@@ -88,7 +88,3 @@ export const compileLutInPlace = (tag: LutTag, mode: 'trilinear' | 'tetrahedral'
   // ICC.1:2022, 10.13.1: B → matrix → M → CLUT → A.
   return values => curvesA(clut(curvesM(matrix(curvesB(values)))));
 };
-
-export const evaluateLut = (tag: LutTag, input: ReadonlyArray<number> | Float64Array, mode: 'trilinear' | 'tetrahedral'): Array<number> => [
-  ...compileLutInPlace(tag, mode, 'values')(input),
-];
