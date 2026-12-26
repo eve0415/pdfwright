@@ -1403,6 +1403,29 @@ describe('the charge for outline work', () => {
     ]);
   });
 
+  it('charges the points a damaged glyf entry declares, and those a composite copies before it fails', () => {
+    const header = (contours: number): Array<number> => [...u16(contours), 0, 0, 0, 0, 0, 0, 0, 0];
+    const bytes = syntheticTrueType({
+      name: 'Test',
+      glyphs: [
+        // A box of four points.
+        TRUE_TYPE_GLYPHS[1],
+        // 600 points whose flags are the same short x coordinate, repeated, with no coordinates after them.
+        { advance: 0, data: [...header(1), ...u16(599, 0), 0x3b, 255, 0x3b, 255, 0x3b, 87] },
+        // Three contours whose ends do not increase, the last of them declaring fewer points than there are contours.
+        { advance: 0, data: [...header(3), ...u16(5, 4, 1, 0)] },
+        // A composite that places glyph 0 by matching a point, which the glyph has none of yet: ARGS_ARE_XY_VALUES is clear.
+        { advance: 0, data: [...header(0xff_ff), ...u16(0, 0), 0, 0] },
+      ],
+      characters: [],
+    });
+    expect(chargesOf(cidFontType2, fontFile2(4, bytes), codes(0), codes(1, 2, 3))).toStrictEqual([
+      { charged: 9600, points: 600, components: 0, steps: 0, outcome: 'cannot-draw' },
+      { charged: 48, points: 3, components: 0, steps: 0, outcome: 'cannot-draw' },
+      { charged: 144, points: 8, components: 1, steps: 0, outcome: 'cannot-draw' },
+    ]);
+  });
+
   it('charges the points and records a read that is refused for glyph-outline-points added', () => {
     // Glyph 1 has 65,536 points, too many to keep for reuse, and glyph 2 places it twice: it is read (65,536), copied (65,536) and read again (65,536) before the second copy would pass the limit.
     // Glyph 2 is written byte by byte, a composite header and two records of byte offsets (flags ARGS_ARE_XY_VALUES, with MORE_COMPONENTS on the first), since maxp cannot hold the 131,072 points its components would count.
