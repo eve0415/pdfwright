@@ -22,10 +22,17 @@ const literalOf = (value: unknown): string | number | bigint | undefined =>
 // A type names a class without constructing one.
 const TYPES: ReadonlySet<string> = new Set(['TSClassImplements', 'TSInterfaceHeritage', 'TSTypeAnnotation', 'TSTypeQuery', 'TSTypeReference']);
 
+/** The text of a template literal without expressions, which names a property as a string literal does. */
+const templateText = (value: unknown): string | undefined => {
+  const [text, ...rest] = isNode(value) && 'quasis' in value ? nodeList(value.quasis) : [];
+  const parts = rest.length === 0 && isNode(text) && 'value' in text ? text.value : undefined;
+  return typeof parts === 'object' && parts !== null && 'cooked' in parts && typeof parts.cooked === 'string' ? parts.cooked : undefined;
+};
+
 /** The node that names TextDecoder in an expression that is the constructor: the expression itself, or the property of globalThis or any other object. */
 const decoderName = (expression: unknown): Node | undefined => {
   const name = isNode(expression) && expression.type === 'MemberExpression' && 'property' in expression ? expression.property : expression;
-  return isNode(name) && (identifierName(name) ?? literalOf(name)) === 'TextDecoder' ? name : undefined;
+  return isNode(name) && (identifierName(name) ?? literalOf(name) ?? templateText(name)) === 'TextDecoder' ? name : undefined;
 };
 
 /**
@@ -44,25 +51,56 @@ const isUnclearDecoder = (node: Node): boolean => {
 // The Math functions whose result is a whole number for any finite one.
 const ROUNDINGS: ReadonlySet<string> = new Set(['ceil', 'floor', 'round', 'trunc']);
 
-const isRounded = (node: Node): boolean => {
-  const callee = node.type === 'CallExpression' && 'callee' in node ? node.callee : undefined;
-  return (
-    isNode(callee) &&
-    'object' in callee &&
-    identifierName(callee.object) === 'Math' &&
-    'property' in callee &&
-    ROUNDINGS.has(identifierName(callee.property) ?? '')
-  );
-};
+// The operators that give a whole number for whole operands. A quotient of them need not be whole, and neither need a power, whose exponent can be negative.
+const WHOLE_OPERATORS: ReadonlySet<unknown> = new Set(['+', '-', '*', '%']);
 
-const isFraction = (node: Node): boolean => {
-  const value = literalOf(node);
-  return ('operator' in node && node.operator === '/') || (typeof value === 'number' && !Number.isInteger(value));
+const isOfMath = (expression: Node): boolean => 'object' in expression && identifierName(expression.object) === 'Math';
+
+const isRounding = (callee: unknown): boolean =>
+  isNode(callee) && isOfMath(callee) && 'property' in callee && ROUNDINGS.has(identifierName(callee.property) ?? '');
+
+/**
+ * Whether an exponent reads as a whole number: a whole literal, a number that Math rounds, a variable or a property of anything but Math, or a sum, difference, product, remainder or negative of these.
+ * The scan does not know the value of a variable or a property and takes it to be whole. Any other expression, such as a quotient, a power, a call or a condition, is refused rather than judged.
+ */
+const isWhole = (exponent: unknown): boolean => {
+  if (!isNode(exponent)) {
+    return false;
+  }
+  switch (exponent.type) {
+    case 'Literal': {
+      return Number.isInteger(literalOf(exponent));
+    }
+    case 'Identifier': {
+      return true;
+    }
+    case 'MemberExpression': {
+      return !isOfMath(exponent);
+    }
+    case 'CallExpression': {
+      return 'callee' in exponent && isRounding(exponent.callee);
+    }
+    case 'UnaryExpression': {
+      return 'operator' in exponent && WHOLE_OPERATORS.has(exponent.operator) && 'argument' in exponent && isWhole(exponent.argument);
+    }
+    case 'BinaryExpression': {
+      return (
+        'operator' in exponent &&
+        WHOLE_OPERATORS.has(exponent.operator) &&
+        'left' in exponent &&
+        isWhole(exponent.left) &&
+        'right' in exponent &&
+        isWhole(exponent.right)
+      );
+    }
+    default: {
+      return false;
+    }
+  }
 };
 
 /**
  * A power that is not one of the literal 2 to a whole number: ECMA-262 leaves `**` of numbers implementation-approximated, so engines may differ in its last bits, while a whole power of two is exact, and so is a power of bigints, which a bigint literal as the base shows.
- * An exponent that holds a division or a literal that is not whole counts as a fraction, unless a function of Math rounds it. The scan does not know the value of a variable.
  * A square or a cube is written as a product, a power of 256 as one of 2, and a whole number raised to a count with `wholePower` of number/wholePower.ts.
  */
 const isApproximatedPower = (node: Node): boolean => {
@@ -70,7 +108,7 @@ const isApproximatedPower = (node: Node): boolean => {
     return false;
   }
   const base = literalOf(node.left);
-  return typeof base !== 'bigint' && (base !== 2 || Array.from(walk(node.right, part => !isRounded(part))).some(isFraction));
+  return typeof base !== 'bigint' && (base !== 2 || !isWhole(node.right));
 };
 
 const refused = (source: string): ReadonlyArray<string> => {
@@ -86,6 +124,7 @@ it('refuses a decoder whose label names windows-1252 as another encoding or is n
     "new TextDecoder('latin1'); new TextDecoder('ascii', { fatal: true }); new globalThis.TextDecoder('ISO-8859-1'); new self['TextDecoder']('latin1');",
     "new TextDecoder('windows-1252'); new TextDecoder(); new TextDecoder('utf-8'); new globalThis.TextDecoder('utf-16be'); new Other('latin1');",
     'new TextDecoder(LABEL); new TextDecoder(`utf-8`); new globalThis.TextDecoder(label, { fatal: true }); new TextDecoder(...labels);',
+    "new globalThis[`TextDecoder`](LABEL); new globalThis[`TextDecoder`]('utf-8');",
     'const Decoder = TextDecoder; Reflect.construct(globalThis.TextDecoder, labels); class Latin1 extends TextDecoder {}',
     'let decoder: TextDecoder | undefined; let make: typeof globalThis.TextDecoder; interface Fatal extends TextDecoder {}',
   ].join('\n');
@@ -98,18 +137,20 @@ it('refuses a decoder whose label names windows-1252 as another encoding or is n
     'new TextDecoder(`utf-8`)',
     'new globalThis.TextDecoder(label, { fatal: true })',
     'new TextDecoder(...labels)',
+    'new globalThis[`TextDecoder`](LABEL)',
     'TextDecoder',
     'TextDecoder',
     'TextDecoder',
   ]);
 });
 
-it('refuses a power of anything but 2 or a bigint literal, and one of 2 whose exponent can be a fraction', () => {
+it('refuses a power of anything but 2 or a bigint literal, and one of 2 whose exponent does not read as a whole number', () => {
   const source = [
     'a ** 2; 256 ** width; 2.5 ** 2; b **= 2;',
     '(2) ** bits; 2 ** -40; 2 ** (8 * width - 1); 2 ** 1e3; 10n ** BigInt(digits); 2n ** n; a * a; b *= 2; x / 3; 0.5;',
     '2 ** 0.5; 2 ** (x / 3); 2 ** -(bits * 1.5); 2 ** Math.abs(x / 3); 2 ** (Math.floor(x) + 0.5);',
-    '2 ** Math.floor(x / 3); 2 ** (Math.trunc(x * 0.5) + 1); 2 ** -Math.round(x / 3);',
+    "2 ** (x /= 3); 2 ** (2 ** -1); 2 ** Math.sqrt(x); 2 ** Math.LOG2E; 2 ** -Math['PI']; 2 ** widthOf(x); 2 ** (x > 1 ? 1 : 0.5);",
+    '2 ** Math.floor(x / 3); 2 ** (Math.trunc(x * 0.5) + 1); 2 ** -Math.round(x / 3); 2 ** (scan.low - bits[1] % 14);',
   ].join('\n');
   expect(refused(source)).toStrictEqual([
     'a ** 2',
@@ -121,6 +162,13 @@ it('refuses a power of anything but 2 or a bigint literal, and one of 2 whose ex
     '2 ** -(bits * 1.5)',
     '2 ** Math.abs(x / 3)',
     '2 ** (Math.floor(x) + 0.5)',
+    '2 ** (x /= 3)',
+    '2 ** (2 ** -1)',
+    '2 ** Math.sqrt(x)',
+    '2 ** Math.LOG2E',
+    "2 ** -Math['PI']",
+    '2 ** widthOf(x)',
+    '2 ** (x > 1 ? 1 : 0.5)',
   ]);
 });
 
