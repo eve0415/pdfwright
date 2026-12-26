@@ -6,8 +6,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { ContentOperand } from '../parse/contentOperations.ts';
-import type { SpaceComponents } from '../parse/inlineImageData.ts';
+import type { Lookup, Read } from './contentReads.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { OverprintSearch } from './overprintResources.ts';
 import type { Interpretation, Invocation, Mode, PageRoot, Reach, Scope, ShownFont, Start, StreamKind } from './paintGraph.ts';
@@ -20,34 +19,32 @@ import type { Paints, Shape } from './type3Glyphs.ts';
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
-import { FILLING_MODES, STROKING_MODES, TEXT_SHOWING } from '../content/operands.ts';
+import { FILLING_MODES, STROKING_MODES } from '../content/operands.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { effectiveResources, inherited } from '../document/loadedPage.ts';
 import { readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
-import { decodeStreamBytes, streamFilterNames } from '../filter/decodeStream.ts';
+import { streamFilterNames } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { dictionaryOf, dottedReferenceKey, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
-import { byteAt, byteRange, byteView, SpanView } from '../object/spanView.ts';
-import { memoryStreamBytes, sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
+import { memoryStreamBytes, sameStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, mustPropagate } from '../operation/operation.ts';
-import { directValues, readContentByteSpans } from '../parse/contentOperations.ts';
-import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
+import { readContentByteSpans } from '../parse/contentOperations.ts';
 import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { CategoryWalk } from './categoryItems.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { compressedFilter } from './compressedFilter.ts';
+import { readsOf } from './contentReads.ts';
 import { takesDocumentIntent } from './conversionIntent.ts';
 import { asReadText } from './functionText.ts';
 import { inlineNameIndex, movedImageEntries } from './inlineResources.ts';
@@ -56,7 +53,8 @@ import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
 import { BOTH_PAINT, looksUpInPage, NO_PAINT, OTHER_FONT, PAGE_START } from './paintGraph.ts';
 import { carrierSeen, directFontKey, pageHolderKey, resourceCarriers } from './resourceCarriers.ts';
-import { contentUses, DEFAULT_STATE, drawsImageMask, REWRITE_MAX_NESTING, rewriteContentColors, withoutColors } from './rewriteContent.ts';
+import { contentUses, DEFAULT_STATE, drawsImageMask, rewriteContentColors, withoutColors } from './rewriteContent.ts';
+import { decoded, invalid, pageDiscoveryContent } from './scanContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { glyphProcedure, NO_DESCRIPTOR, shapeOf, type3Font } from './type3Glyphs.ts';
 
@@ -82,7 +80,6 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const OVERPRINT_MODE = pdfName('OPM').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const PROPERTIES = pdfName('Properties').bytes;
-const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
@@ -104,32 +101,9 @@ const PAGE_OVERPRINT_NAMES = { off: 'PWOPM0', on: 'PWOPM1' } as const satisfies 
 // A converted glyph that needs overprint states is refused, so the names those states would take never reach its content.
 const GLYPH_OVERPRINT_NAMES = PAGE_OVERPRINT_NAMES;
 const NULL = { kind: 'null' } as const satisfies PdfDirectObject;
-// ISO 32000-1:2008, 8.6.8, Table 74, and 8.9.7, Table 94: the names that are no ColorSpace resource, in an operand of cs and CS and in an inline image, besides those of DeviceRGB, which reads DefaultRGB.
-const OPERAND_SPACES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceCMYK', 'Pattern']);
-const INLINE_SPACES: ReadonlySet<string> = new Set([...OPERAND_SPACES, 'G', 'CMYK']);
 
 // A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
 export const useKey = (scope: string, name: Uint8Array): string => `${scope} ${hexText(name)}`;
-
-/** A name whose value conversion reads, with `slot`, a small integer for its kind and name, which keys contain in place of the name. */
-type Read = (
-  | { readonly kind: 'space'; readonly name: Uint8Array }
-  | { readonly kind: 'default-rgb' }
-  | { readonly kind: 'state'; readonly name: Uint8Array }
-  | { readonly kind: 'image-mask'; readonly name: Uint8Array }
-  | { readonly kind: 'type3-font'; readonly name: Uint8Array }
-  | { readonly kind: 'overprint-names' }
-  | { readonly kind: 'image-names' }
-) & { readonly slot: number };
-
-type Intern = (text: string) => number;
-
-/** A name that content looks up in a category of its resources, with `slot`, a small integer for the category and the name. */
-interface Lookup {
-  readonly category: Uint8Array;
-  readonly name: Uint8Array;
-  readonly slot: number;
-}
 
 /** The text of the value a read takes in a resource dictionary, and the steps resolving it reads. */
 interface ResolvedValue {
@@ -254,206 +228,6 @@ const addPaints = (frame: Frame | undefined, site: number | undefined, paints: P
   }
   const known = frame.sitePaints[site] ?? NO_PAINT;
   frame.sitePaints[site] = { fill: known.fill || paints.fill, stroke: known.stroke || paints.stroke };
-};
-
-const invalid = (detail: string): never => {
-  throw new ValidationError(detail, 'color-operator');
-};
-
-/** The decoded data of `stream` with its Filter and DecodeParms looked up through `lookUp`, or the reason it cannot be decoded. */
-const decoded = (
-  internals: DocumentInternals,
-  stream: PdfStream,
-  lookUp: (value: PdfDirectObject | undefined) => PdfObject | undefined,
-): StreamBytes | string => {
-  try {
-    return decodeStreamBytes(stream, {
-      maxDecodedBytes: internals.maxDecodedBytes,
-      meter: currentMeter(),
-      warn: (): void => {
-        // Flate trailer warnings leave the decoded data usable; reading the data reports what it lacks.
-      },
-      deref: value => lookUp(value),
-    });
-  } catch (error) {
-    if (unreadable(error)) {
-      return error.message;
-    }
-    throw error;
-  }
-};
-
-const BLANK_CONTENT = new Uint8Array(4096).fill(0x20);
-
-// Page discovery reads inline-image parameters under the document's limit; the colour rewrite uses its own limit for the operations that remain.
-const pageDiscoveryContent = (data: StreamBytes, maxNesting: number, components: SpaceComponents): StreamBytes => {
-  if (maxNesting === REWRITE_MAX_NESTING) {
-    return data;
-  }
-  const view = byteView(data);
-  const nextB = (start: number): number => (SpanView.is(view) ? view.indexOf(0x42, start, view.length) : view.indexOf(0x42, start));
-  let mayHoldImage = false;
-  for (let index = nextB(0); index >= 0 && !mayHoldImage; index = nextB(index + 1)) {
-    mayHoldImage = byteAt(view, index + 1) === 0x49;
-  }
-  if (!mayHoldImage) {
-    return data;
-  }
-  const parts: Array<Uint8Array> = [];
-  let start = 0;
-  for (const operation of readContentByteSpans(data, maxNesting, undefined, components)) {
-    if (maxNesting < REWRITE_MAX_NESTING || operation.inlineImage === undefined) {
-      continue;
-    }
-    for (const span of streamSpans(byteRange(view, start, operation.start))) {
-      if (span.length > 0) {
-        parts.push(span);
-      }
-    }
-    // Reuse white space of the same length so later Do operators keep their offsets.
-    for (let length = operation.end - operation.start; length > 0; length -= BLANK_CONTENT.length) {
-      parts.push(length >= BLANK_CONTENT.length ? BLANK_CONTENT : BLANK_CONTENT.subarray(0, length));
-    }
-    start = operation.end;
-  }
-  if (start === 0) {
-    return data;
-  }
-  if (start < view.length) {
-    for (const span of streamSpans(byteRange(view, start, view.length))) {
-      parts.push(span);
-    }
-  }
-  return streamBytesFromSpans(parts, view.length);
-};
-
-const nameRead = (reads: Map<string, Read>, intern: Intern, kind: 'space' | 'state' | 'image-mask' | 'type3-font', name: Uint8Array): void => {
-  const text = `${kind} ${hexText(name)}`;
-  if (!reads.has(text)) {
-    reads.set(text, { kind, name, slot: intern(text) });
-  }
-};
-
-const fixedRead = (reads: Map<string, Read>, intern: Intern, kind: 'default-rgb' | 'overprint-names' | 'image-names'): void => {
-  if (!reads.has(kind)) {
-    reads.set(kind, { kind, slot: intern(kind) });
-  }
-};
-
-/** The read of the operand `name` of cs or CS. */
-const operandSpaceRead = (reads: Map<string, Read>, intern: Intern, name: Uint8Array): void => {
-  const text = latin1(name);
-  if (text === 'DeviceRGB' || text === 'RGB') {
-    // RGB names DeviceRGB where no resource defines it.
-    fixedRead(reads, intern, 'default-rgb');
-  }
-  if (text !== 'DeviceRGB' && !OPERAND_SPACES.has(text)) {
-    nameRead(reads, intern, 'space', name);
-  }
-};
-
-/** The reads of `value`, the colour space of an inline image. */
-const spaceRead = (reads: Map<string, Read>, intern: Intern, value: PdfDirectObject | undefined): void => {
-  if (value?.kind === 'name') {
-    const text = latin1(value.bytes);
-    if (text === 'DeviceRGB' || text === 'RGB') {
-      fixedRead(reads, intern, 'default-rgb');
-    } else if (!INLINE_SPACES.has(text)) {
-      nameRead(reads, intern, 'space', value.bytes);
-    }
-  } else if (value?.kind === 'array') {
-    for (const item of value.items) {
-      spaceRead(reads, intern, item);
-    }
-  }
-};
-
-const lookupAdd = (lookups: Map<string, Lookup>, intern: Intern, category: Uint8Array, value: ContentOperand | undefined): void => {
-  if (value?.kind !== 'name') {
-    return;
-  }
-  const text = `${latin1(category)} ${hexText(value.bytes)}`;
-  if (!lookups.has(text)) {
-    lookups.set(text, { category, name: value.bytes, slot: intern(`lookup ${text}`) });
-  }
-};
-
-interface StreamReads {
-  readonly shows: boolean;
-  readonly selectsIntent: boolean;
-  readonly reads: Array<Read>;
-  readonly masks: Array<Read>;
-  readonly lookups: Array<Lookup>;
-}
-
-/**
- * The names whose values in its scope a stream's conversion depends on, taken from the operators that resolve them: the colour spaces cs, CS and inline images name, DefaultRGB where content reaches DeviceRGB, the graphics states gs selects, and, for content whose conversion adds overprint states or image XObjects, the names those take.
- * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all; the names that Do and Tf select are given apart, because under overprint mode 1 an image mask, which paints with the nonstroking colour, is converted as a path is, and what text in a Type 3 font paints depends on its glyphs.
- * In plan mode it also gives every name the operators look up in the stream's resources, those reads and the names Do, Tf, scn, SCN, sh, BDC and DP look up (ISO 32000-1:2008, Table 33), which Resources written for the stream from its scope must hold.
- */
-const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): StreamReads => {
-  const { mode, kind, maxNesting, intern } = config;
-  const reads = new Map<string, Read>();
-  const masks = new Map<string, Read>();
-  const lookups = new Map<string, Lookup>();
-  let shows = false;
-  let selectsIntent = false;
-  for (const operation of readContentByteSpans(bytes, maxNesting)) {
-    const { operator, operands } = operation;
-    const [operand] = operands;
-    if (operator === 'gs' && operand?.kind === 'name') {
-      nameRead(reads, intern, 'state', operand.bytes);
-    }
-    if (mode === 'intents') {
-      continue;
-    }
-    shows ||= TEXT_SHOWING.has(operator);
-    selectsIntent ||= operator === 'ri';
-    if (operator === 'Do') {
-      lookupAdd(lookups, intern, XOBJECT, operand);
-      if (operand?.kind === 'name') {
-        nameRead(masks, intern, 'image-mask', operand.bytes);
-      }
-    } else if (operator === 'Tf') {
-      lookupAdd(lookups, intern, FONT, operand);
-      if (operand?.kind === 'name') {
-        nameRead(masks, intern, 'type3-font', operand.bytes);
-      }
-    } else if (operator === 'sh') {
-      lookupAdd(lookups, intern, SHADING, operand);
-    } else if (operator === 'scn' || operator === 'SCN') {
-      lookupAdd(lookups, intern, PATTERN, operands.at(-1));
-    } else if (operator === 'BDC' || operator === 'DP') {
-      // ISO 32000-1:2008, 14.6.2: the property list operand of BDC and DP is a dictionary or the name of one in the Properties subdictionary.
-      lookupAdd(lookups, intern, PROPERTIES, operands[1]);
-    }
-    if ((operator === 'cs' || operator === 'CS') && operand?.kind === 'name') {
-      operandSpaceRead(reads, intern, operand.bytes);
-    } else if (operator === 'rg' || operator === 'RG') {
-      fixedRead(reads, intern, 'default-rgb');
-    } else if (operator === 'BI' && operation.inlineImage !== undefined) {
-      // ISO 32000-1:2008, 8.9.7, Table 93: an inline image names its colour space by CS or ColorSpace, and converting one in RGB or in an Indexed space over RGB reads DefaultRGB.
-      fixedRead(reads, intern, 'default-rgb');
-      fixedRead(reads, intern, 'image-names');
-      const space = inlineImageParameters(directValues(operation.inlineImage.parameters)).get('ColorSpace');
-      if (space !== undefined) {
-        spaceRead(reads, intern, space);
-      }
-    }
-  }
-  if (mode === 'plan' && kind !== 'page' && kind !== 'glyph') {
-    fixedRead(reads, intern, 'overprint-names');
-  }
-  for (const read of mode === 'plan' ? reads.values() : []) {
-    if (read.kind === 'space') {
-      lookupAdd(lookups, intern, COLOR_SPACE, { kind: 'name', bytes: read.name });
-    } else if (read.kind === 'default-rgb') {
-      lookupAdd(lookups, intern, COLOR_SPACE, { kind: 'name', bytes: DEFAULT_RGB });
-    } else if (read.kind === 'state') {
-      lookupAdd(lookups, intern, EXT_G_STATE, { kind: 'name', bytes: read.name });
-    }
-  }
-  return { reads: [...reads.values()], masks: [...masks.values()], lookups: [...lookups.values()], shows, selectsIntent };
 };
 
 const colorKey = (color: ConvertedColor | undefined): string => (color === undefined ? '' : `${color.components.join(' ')} ${color.operator}`);
