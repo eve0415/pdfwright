@@ -1,8 +1,9 @@
 // Hand-built deflate blocks with chosen Huffman code lengths, shared by the inflate and encoded image tests.
 
-import { adler32 } from './adler32.ts';
-import { BitWriter } from './bitWriter.ts';
-import { canonicalCodes } from './huffmanEncoder.ts';
+import { adler32 } from '../adler32.ts';
+import { BitWriter } from '../bitWriter.ts';
+import { canonicalCodes } from '../huffmanEncoder.ts';
+
 import { concat } from './testData.ts';
 
 const CODE_LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];

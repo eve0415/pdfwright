@@ -10,19 +10,19 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { runChecked, runText, runTool } from '../../../../../scripts/readerOracle.ts';
-import { entry, objectText, pageContent, pageResource, resolved } from '../../document/inspectSaved.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
+import { entry, objectText, pageContent, pageResource, resolved } from '../../document/testing/inspectSaved.ts';
 import { VerticalTextError } from '../../error/unsupportedFeatureError.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
 import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
+import { verticalCffOptions } from '../testing/verticalFontFixture.ts';
 
 import { embedFont } from './embedFont.ts';
-import { verticalCffOptions } from './verticalFontFixture.ts';
 
 // The devcontainer and the CI oracle job install fonts-ipafont-gothic, whose IPAGothic has TrueType outlines, and fonts-noto-cjk, whose Noto Sans CJK JP is a CID-keyed CFF face of a collection.
 const fontNamed = async (postScriptName: string): Promise<OpenTypeFont> => {

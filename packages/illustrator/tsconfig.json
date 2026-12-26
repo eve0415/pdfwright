@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.base.json",
-  "include": ["src", "../core/src/color/iccBytes.d.ts"],
+  "include": ["src", "../core/src/testing/iccBytes.d.ts"],
   "exclude": ["src/**/*.oracle.test.ts"]
 }

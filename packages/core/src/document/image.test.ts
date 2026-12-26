@@ -10,9 +10,9 @@ import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 
 import { cmyk } from './color.ts';
 import { SoftMasks } from './image.ts';
-import { entry, keys, objectText, pageContent, pageResource, reload, streamBytes } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { entry, keys, objectText, pageContent, pageResource, reload, streamBytes } from './testing/inspectSaved.ts';
 
 // 'accepted', or the class of the error the call throws.
 const attempt = (options: ImageOptions, document = createDocument()): string => {

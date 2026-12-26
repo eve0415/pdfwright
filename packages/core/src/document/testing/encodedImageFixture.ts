@@ -1,7 +1,7 @@
 // Generated JPEG fixtures: constant, unequal component samples encoded with DC coefficients only.
 // ITU-T T.81 (1992), B.1.1.4, B.2.2–B.2.4 and Annex G define the segments and progressive DC scan.
 
-import { AC_EOB, DC_CATEGORIES, dht, dqt, entropyBytes, Q_EIGHT, segment } from '../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dht, dqt, entropyBytes, Q_EIGHT, segment } from '../../testing/jpegFixture.ts';
 
 /** An 8 by 8 baseline or progressive JPEG, with optional Adobe APP14 and no colour transform. */
 export const imageJpeg = (components: 1 | 3 | 4, progressive = false, adobe = true): Uint8Array => {

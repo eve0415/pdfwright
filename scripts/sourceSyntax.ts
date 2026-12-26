@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import { parseAst } from 'rolldown/parseAst';
+
 /** A node of the syntax tree `parseAst` gives a module. */
 export interface Node {
   readonly type: string;
@@ -45,3 +47,24 @@ export const sourceModules = async (source: string): Promise<ReadonlyArray<strin
   const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: source });
   return stdout.split('\0').filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'));
 };
+
+/** Whether a module, named relative to its package's source, is test support: tests, fixtures and README examples import it, and it stands in a `testing/` directory, which no shipped entry but `@pdfwright/core/testing` reaches. */
+export const isTestSupport = (module: string): boolean => module.split('/').slice(0, -1).includes('testing');
+
+/** The relative specifiers of a module's imports and re-exports: under `runtime` those that stay in the built code, with at least one name that is not a type, and under `all` those of types too. */
+export const relativeSpecifiers = (code: string, kind: 'runtime' | 'all'): Array<string> =>
+  parseAst(code, { lang: 'ts', sourceType: 'module' })
+    .body.flatMap(statement => {
+      if (statement.type === 'ImportDeclaration') {
+        const typeOnly =
+          statement.importKind === 'type' ||
+          (statement.specifiers.length > 0 && statement.specifiers.every(name => name.type === 'ImportSpecifier' && name.importKind === 'type'));
+        return typeOnly && kind === 'runtime' ? [] : [statement.source.value];
+      }
+      if (statement.type === 'ExportNamedDeclaration' && statement.source !== null) {
+        const typeOnly = statement.exportKind === 'type' || (statement.specifiers.length > 0 && statement.specifiers.every(name => name.exportKind === 'type'));
+        return typeOnly && kind === 'runtime' ? [] : [statement.source.value];
+      }
+      return statement.type === 'ExportAllDeclaration' && (statement.exportKind !== 'type' || kind === 'all') ? [statement.source.value] : [];
+    })
+    .filter(specifier => specifier.startsWith('.'));

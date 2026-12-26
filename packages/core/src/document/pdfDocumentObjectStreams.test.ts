@@ -18,10 +18,10 @@ import { latin1Text } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
-import { entry, keys, objectText, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { entry, keys, objectText, reload } from './testing/inspectSaved.ts';
 
 const generate = { objectStreams: 'generate' } as const;
 const bounds = rect(pt(0), pt(0), pt(80), pt(60));

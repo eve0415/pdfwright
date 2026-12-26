@@ -16,7 +16,7 @@ import { inOperationOf } from '../testing/inOperation.ts';
 
 import { convertImages as convertImagesRaw } from './convertImages.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
-import { imageConversionFixture, measureImageConversion } from './performanceFixture.ts';
+import { imageConversionFixture, measureImageConversion } from './testing/performanceFixture.ts';
 
 const convertImages = inOperationOf(convertImagesRaw);
 const decodedData = inOperationOf(decodedDataRaw);

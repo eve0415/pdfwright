@@ -1,6 +1,6 @@
 import type { DecodedPng, PngBitDepth, PngColorType } from '../codec.ts';
 import type { ParseReason, UnsupportedFeatureReason } from '../index.ts';
-import type { TestPng } from './pngTestEncoder.ts';
+import type { TestPng } from './testing/pngTestEncoder.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { InvalidArgumentError, ParseError, ResourceLimitError, UnsupportedFeatureError } from '../index.ts';
 
 import { crc32 } from './crc32.ts';
-import { asciiBytes, encodeTestPng, filteredImageData, pngChunk, uint32Bytes } from './pngTestEncoder.ts';
+import { asciiBytes, encodeTestPng, filteredImageData, pngChunk, uint32Bytes } from './testing/pngTestEncoder.ts';
 
 // Every fixture here is encoded in the test by pngTestEncoder.ts from sample values computed below, with this repository's deflater and CRC-32, so the decoder is checked against the values the encoder was given.
 const CHANNELS = new Map([

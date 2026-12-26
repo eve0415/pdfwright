@@ -1,8 +1,8 @@
 // Hand-built deflate data whose blocks end at chosen bit offsets, for the tests of runs taken from zlib data.
 
-import { BitWriter } from './bitWriter.ts';
-import { canonicalCodes } from './huffmanEncoder.ts';
-import { CODE_LENGTH_ORDER, FIXED_LITERAL_LENGTHS } from './tables.ts';
+import { BitWriter } from '../bitWriter.ts';
+import { canonicalCodes } from '../huffmanEncoder.ts';
+import { CODE_LENGTH_ORDER, FIXED_LITERAL_LENGTHS } from '../tables.ts';
 
 /** A stored block of the given bytes, a block with the fixed codes of the given literals, or a block with dynamic codes of the given literal/length code lengths and literals; the end-of-block code is added. */
 export type FixtureBlock =

@@ -1,6 +1,5 @@
-import { deflateZlib } from '../flate/deflate.ts';
-
-import { crc32 } from './crc32.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
+import { crc32 } from '../crc32.ts';
 
 /** A test image for `encodeTestPng`: samples in the layout `decodePng` returns, and the chunks to write before IDAT. */
 export interface TestPng {

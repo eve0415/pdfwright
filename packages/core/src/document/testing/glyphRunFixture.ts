@@ -1,8 +1,8 @@
-import type { GlyphCluster, PositionedGlyph } from '../font/embed/glyphRun.ts';
-import type { OpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
+import type { GlyphCluster, PositionedGlyph } from '../../font/embed/glyphRun.ts';
+import type { OpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 
-import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
-import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
+import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
 export const glyphFont: OpenTypeFont = parseOpenTypeFont(
   syntheticTrueType({

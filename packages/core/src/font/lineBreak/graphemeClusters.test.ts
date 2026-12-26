@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { GRAPHEME_BREAK_TEST_CASES } from './graphemeBreakTestCases.ts';
+import { GRAPHEME_BREAK_TEST_CASES } from '../testing/graphemeBreakTestCases.ts';
+
 import { graphemeClusterBoundaries } from './graphemeClusters.ts';
 
 const text = (...codePoints: Array<number>): string => String.fromCodePoint(...codePoints);

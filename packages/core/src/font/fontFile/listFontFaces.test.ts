@@ -4,10 +4,10 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
+import { woffFile } from '../testing/woffFile.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { listFontFaces } from './listFontFaces.ts';
-import { woffFile } from './woffFile.ts';
 
 const GLYPHS = [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] as const }];
 const SANS = syntheticTrueType({ name: 'ListSans', familyName: 'List Sans', glyphs: GLYPHS, characters: [[0x41, 1]] });

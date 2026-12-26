@@ -14,8 +14,8 @@ import { pdfReal } from '../object/pdfObject.ts';
 
 import { cmyk, gray, rgb } from './color.ts';
 import { createDocument } from './pdfDocument.ts';
-import { createProductionPage } from './productionPageFixture.ts';
 import { rect } from './rect.ts';
+import { createProductionPage } from './testing/productionPageFixture.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 const key = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');

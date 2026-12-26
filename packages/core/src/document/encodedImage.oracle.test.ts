@@ -9,15 +9,15 @@ import { expect, it } from 'vitest';
 import { runChecked, runQpdf, runTool } from '../../../../scripts/readerOracle.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { dynamicBlock, lengths, zlib } from '../flate/dynamicBlockFixture.ts';
+import { dynamicBlock, lengths, zlib } from '../flate/testing/dynamicBlockFixture.ts';
 import { prepareFlateImage, prepareJpegImage } from '../index.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pt } from '../length/length.ts';
 import { buildPdf, latin1Text } from '../testing/pdfBuilder.ts';
 
-import { dnlImageJpeg, imageJpeg, rgbImageJpeg } from './encodedImageFixture.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { dnlImageJpeg, imageJpeg, rgbImageJpeg } from './testing/encodedImageFixture.ts';
 
 const pdf = (options: ImageOptions | ImageSourceOptions): Uint8Array => {
   const document = createDocument();

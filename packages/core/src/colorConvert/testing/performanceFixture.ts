@@ -1,13 +1,12 @@
-import type { IccProfile } from '../icc/iccProfile.ts';
+import type { IccProfile } from '../../icc/iccProfile.ts';
 
-import { cmyk } from '../document/color.ts';
-import { loadDocument } from '../document/loadDocument.ts';
-import { createDocument } from '../document/pdfDocument.ts';
-import { rect } from '../document/rect.ts';
-import { pt } from '../length/length.ts';
-import { inOperation } from '../testing/inOperation.ts';
-
-import { convertImages } from './convertImages.ts';
+import { cmyk } from '../../document/color.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { createDocument } from '../../document/pdfDocument.ts';
+import { rect } from '../../document/rect.ts';
+import { pt } from '../../length/length.ts';
+import { inOperation } from '../../testing/inOperation.ts';
+import { convertImages } from '../convertImages.ts';
 
 const WIDTH = 1024;
 const HEIGHT = 512;

@@ -10,10 +10,10 @@ import { text as streamText } from 'node:stream/consumers';
 import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { woffFile } from '../testing/woffFile.ts';
 
 import { listFontFaces } from './listFontFaces.ts';
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
-import { woffFile } from './woffFile.ts';
 
 // The devcontainer and the CI oracle job install fonts-ipafont-gothic and fonts-noto-cjk, and Ghostscript, whose libgs10-common depends on fonts-urw-base35.
 const IPA_GOTHIC = '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf';

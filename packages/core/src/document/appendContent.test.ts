@@ -32,11 +32,11 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { cmyk, gray } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
 import { prepareJpegImage } from './encodedImage.ts';
-import { imageJpeg } from './encodedImageFixture.ts';
 import { fontHostOf } from './fontRecord.ts';
-import { entry, keys, objectText, pageContent, reload, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
+import { imageJpeg } from './testing/encodedImageFixture.ts';
+import { entry, keys, objectText, pageContent, reload, resolved, streamBytes } from './testing/inspectSaved.ts';
 
 const load = (objects: ReadonlyArray<TestObject>): LoadedDocument =>
   loadDocument(buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' }, ...objects], trailer: '/Root 1 0 R' }]).bytes);

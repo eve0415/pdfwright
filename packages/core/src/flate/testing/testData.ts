@@ -4,7 +4,7 @@ import type { Arbitrary } from 'fast-check';
 
 import * as fc from 'fast-check';
 
-import { seededBytes } from '../testing/seededBytes.ts';
+import { seededBytes } from '../../testing/seededBytes.ts';
 
 /** One KiB of English text repeating one sentence, which deflate writes mostly as matches. */
 export const foxText = (): Uint8Array => new TextEncoder().encode('The quick brown fox jumps over the lazy dog. '.repeat(24).slice(0, 1024));

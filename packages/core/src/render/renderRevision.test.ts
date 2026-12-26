@@ -8,10 +8,10 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/t
 import { assert, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import { cmapTable, format4 } from '../font/testing/cmapTableFixture.ts';
 import { largeCidPage } from '../font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from '../font/testing/nonFiniteOutlinePage.ts';
 import { postNamedGlyphPage } from '../font/testing/postNamedGlyphPage.ts';
-import { cmapTable, format4 } from '../font/trueType/cmapTableFixture.ts';
 import { findTable } from '../font/trueType/sfnt.ts';
 import { gammaCurveTag, iccProfileBytes, lut16Tag, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';

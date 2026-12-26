@@ -1,17 +1,16 @@
 // Test support: reads a saved file back the way a reader of it would, one object at a time, so that a test can say which object an entry sits on.
 
-import type { PdfObject } from '../object/pdfObject.ts';
-import type { SavedPdf } from '../save/savedPdf.ts';
-import type { LoadedDocument } from './loadDocument.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
+import type { SavedPdf } from '../../save/savedPdf.ts';
+import type { LoadedDocument } from '../loadDocument.ts';
 
-import { inflateZlib } from '../flate/inflate.ts';
-import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
-import { pdfName } from '../object/pdfObject.ts';
-import { heldContiguousBytes } from '../object/streamBytes.ts';
-import { serializeObject } from '../serialize/serializeObject.ts';
-import { latin1Text } from '../testing/pdfBuilder.ts';
-
-import { loadDocument } from './loadDocument.ts';
+import { inflateZlib } from '../../flate/inflate.ts';
+import { dictionaryOf, nameEquals } from '../../object/objectValues.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+import { heldContiguousBytes } from '../../object/streamBytes.ts';
+import { serializeObject } from '../../serialize/serializeObject.ts';
+import { latin1Text } from '../../testing/pdfBuilder.ts';
+import { loadDocument } from '../loadDocument.ts';
 
 /** Loads the bytes a save wrote. */
 export const reload = (saved: SavedPdf): LoadedDocument => loadDocument(saved.chunks);

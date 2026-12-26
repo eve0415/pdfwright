@@ -10,10 +10,10 @@ import { pdfName } from '../object/pdfObject.ts';
 
 import { cmyk, gray, rgb } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
-import { contentHooks } from './contentFixture.ts';
-import { keys, objectText, pageContent, pageResource, reload, resolved } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { contentHooks } from './testing/contentFixture.ts';
+import { keys, objectText, pageContent, pageResource, reload, resolved } from './testing/inspectSaved.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 

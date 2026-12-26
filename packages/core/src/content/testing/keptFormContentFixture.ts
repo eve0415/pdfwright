@@ -1,6 +1,6 @@
-import { deflateZlib } from '../flate/deflate.ts';
-import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
-import { textPdfBytes } from '../testing/textPdf.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
 
 // The second form's filter is indirect so that reading it counts each decode when the document keeps no parsed objects.
 export const KEPT_FORM_FILTER_OBJECT = 102;

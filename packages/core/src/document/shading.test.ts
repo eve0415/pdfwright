@@ -13,10 +13,10 @@ import { pdfName } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
 
 import { cmyk, gray, rgb } from './color.ts';
-import { entry, objectText, pageContent, pageResource, reload, resolved } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { entry, objectText, pageContent, pageResource, reload, resolved } from './testing/inspectSaved.ts';
 
 const mediaBox = rect(pt(0), pt(0), pt(40), pt(20));
 

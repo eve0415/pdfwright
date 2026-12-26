@@ -8,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { dynamicBlock, lengths, zlib } from '../flate/dynamicBlockFixture.ts';
+import { dynamicBlock, lengths, zlib } from '../flate/testing/dynamicBlockFixture.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pt } from '../length/length.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -17,13 +17,13 @@ import { currentMeter, withOperation } from '../operation/operation.ts';
 
 import { createDocumentHandles } from './documentHandles.ts';
 import { prepareFlateImage, prepareJpegImage } from './encodedImage.ts';
-import { adobeSegment, blankImageJpeg, damagedImageJpeg, dnlImageJpeg, imageJpeg, jfifSegment, rgbImageJpeg } from './encodedImageFixture.ts';
 import { imageObject, prepareImage, softMaskObject } from './image.ts';
-import { entry, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 import { imageRecord } from './resourceRecord.ts';
+import { adobeSegment, blankImageJpeg, damagedImageJpeg, dnlImageJpeg, imageJpeg, jfifSegment, rgbImageJpeg } from './testing/encodedImageFixture.ts';
+import { entry, pageResource, reload } from './testing/inspectSaved.ts';
 
 const box = rect(pt(0), pt(0), pt(24), pt(24));
 const gray = { width: 2, height: 2, colorSpace: 'DeviceGray', bitsPerComponent: 8 } as const;

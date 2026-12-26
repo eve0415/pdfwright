@@ -1,13 +1,12 @@
-import type { PdfDate } from '../date/pdfDate.ts';
-import type { SavedPdf } from '../save/savedPdf.ts';
+import type { PdfDate } from '../../date/pdfDate.ts';
+import type { SavedPdf } from '../../save/savedPdf.ts';
 
-import { pdfDate } from '../date/pdfDate.ts';
-import { mm, pt } from '../length/length.ts';
-import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-
-import { cmyk } from './color.ts';
-import { createDocument } from './pdfDocument.ts';
-import { rect } from './rect.ts';
+import { pdfDate } from '../../date/pdfDate.ts';
+import { mm, pt } from '../../length/length.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { cmyk } from '../color.ts';
+import { createDocument } from '../pdfDocument.ts';
+import { rect } from '../rect.ts';
 
 export interface ProductionPageFixture {
   saved: SavedPdf;

@@ -22,10 +22,10 @@ import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes, lut16Tag, matrixLutTag, withMalformedCopyright, xyzTag } from '../testing/iccProfileBytes.ts';
 
 import { cmyk } from './color.ts';
-import { objectText, pageContent, pageResource, reload, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { objectText, pageContent, pageResource, reload, resolved, streamBytes } from './testing/inspectSaved.ts';
 
 // A CMYK profile of class `profileClass`, an output profile by default, whose corners differ from one another, with every rendering intent of both directions, or with the tags `omit` names left out.
 const cmykProfile = (omit: ReadonlyArray<string> = [], profileClass = 'prtr'): Uint8Array => {

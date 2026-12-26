@@ -6,6 +6,7 @@ import { rolldown } from 'rolldown';
 import { describe, expect, it } from 'vitest';
 
 import { workspacePackages } from './packageEntries.ts';
+import { isTestSupport } from './sourceSyntax.ts';
 
 const ROOT = path.dirname(import.meta.dirname);
 const SOURCE = path.join(ROOT, 'packages', 'core', 'src');
@@ -189,9 +190,13 @@ const SHIPPED = PACKAGES.flatMap(({ directory, entries }) =>
     .map(({ specifier, source }) => ({ specifier, file: path.join(directory, source) })),
 );
 
-// The fixture builder's entry, and the directory of test support of each package.
-const isTestSupport = (module: string): boolean =>
-  module === path.join(SOURCE, 'testing.ts') || PACKAGES.some(({ directory }) => module.startsWith(path.join(directory, 'src', 'testing') + path.sep));
+// The fixture builder's entry, and the modules of the `testing/` directories of each package.
+const isTestFile = (file: string): boolean =>
+  file === path.join(SOURCE, 'testing.ts') ||
+  PACKAGES.some(({ directory }) => {
+    const source = path.join(directory, 'src') + path.sep;
+    return file.startsWith(source) && isTestSupport(file.slice(source.length).split(path.sep).join('/'));
+  });
 
 describe('fixture builder reachability', () => {
   it('bundles the testing entry from the builder, the error classes and Flate compression with its input check only', async () => {
@@ -221,7 +226,7 @@ describe('fixture builder reachability', () => {
     const { modules, code } = await bundledFile('*', file);
     // The entry itself shows that the bundler walked the graph from it.
     expect(modules).toContain(file);
-    expect(modules.filter(module => isTestSupport(module))).toStrictEqual([]);
+    expect(modules.filter(module => isTestFile(module))).toStrictEqual([]);
     expect(code.includes(BUILDER_MARKER)).toBe(false);
   });
 });

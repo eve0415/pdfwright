@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { VERTICAL_GLYPHS, verticalFontOptions } from '../testing/verticalFontFixture.ts';
 
-import { VERTICAL_GLYPHS, verticalFontOptions } from './verticalFontFixture.ts';
 import { writeVerticalLine } from './verticalWritingExample.ts';
 
 describe('readme vertical writing example', () => {
