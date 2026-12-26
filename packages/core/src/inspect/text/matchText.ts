@@ -378,7 +378,7 @@ class FoundText {
       return;
     }
     const own = glyph.text !== null && glyph.text !== text && cmapEvidence(cmap, glyph.gid, glyph.text).kind === 'confirmed';
-    if (own || cmap.characters(glyph.gid).length > 0 || (halfWidthOfWide(glyph) && !this.settings.proportional.has(glyph.font))) {
+    if (own || cmap.mapsGlyph(glyph.gid) || (halfWidthOfWide(glyph) && !this.settings.proportional.has(glyph.font))) {
       this.notes.push({ kind: 'glyph-disagrees', text, expectedGid: own ? undefined : cmap.glyph(character), drawnGid: glyph.gid, glyphs: [glyph.index] });
     }
   }

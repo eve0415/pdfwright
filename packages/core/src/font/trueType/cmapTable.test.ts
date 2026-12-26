@@ -123,7 +123,7 @@ describe('embedded TrueType cmap tables', () => {
       11,
       undefined,
     ]);
-    expect([cmap.characters(2), cmap.characters(9), cmap.characters(10)]).toStrictEqual([[0x41], [0x30_00], []]);
+    expect([1, 2, 4, 5, 9, 10, 11, 12].map(glyph => cmap.mapsGlyph(glyph))).toStrictEqual([false, true, true, false, true, false, true, false]);
   });
 
   it.each([
@@ -131,33 +131,24 @@ describe('embedded TrueType cmap tables', () => {
       format: 4,
       encoding: 1,
       subtable: format4([{ start: 0x41, end: 0x60, delta: 0, glyphs: Array.from({ length: 32 }, (_, index) => index + 1) }]),
-      characters: Array.from({ length: 32 }, (_, index) => 0x41 + index),
     },
     {
       format: 12,
       encoding: 10,
       subtable: format12(Array.from({ length: 32 }, (_, index) => [0x1_00_00 + 2 * index, 0x1_00_00 + 2 * index, index + 1] as const)),
-      characters: Array.from({ length: 32 }, (_, index) => 0x1_00_00 + 2 * index),
     },
-  ])('builds the format $format reverse index once across distinct glyphs', ({ encoding, subtable, characters }) => {
+  ])('builds the format $format set of mapped glyphs once across distinct glyphs', ({ encoding, subtable }) => {
     const input = programWith([[3, encoding, subtable]]);
     const counted = countReads(input);
     const cmap = cmapOf(readTrueTypeCmap(counted.program));
-    const [first] = characters;
-    expect(cmap.characters(1)).toStrictEqual([first]);
+    expect(cmap.mapsGlyph(1)).toBe(true);
     const indexedReads = counted.reads();
     expect(indexedReads).toBeLessThanOrEqual(4 * input.length);
-    for (const [index, character] of characters.entries()) {
-      expect(cmap.characters(index + 1)).toStrictEqual([character]);
-    }
-    for (let glyph = characters.length + 1; glyph <= 4 * characters.length; glyph++) {
-      expect(cmap.characters(glyph)).toStrictEqual([]);
-    }
-    expect(cmap.characters(1)).toStrictEqual([first]);
+    expect(Array.from({ length: 128 }, (_, index) => cmap.mapsGlyph(index + 1))).toStrictEqual(Array.from({ length: 128 }, (_, index) => index < 32));
     expect(counted.reads()).toBe(indexedReads);
   });
 
-  it('reverses format 4 aliases, glyph arrays and wrapped deltas', () => {
+  it('says which glyphs format 4 aliases, glyph arrays and wrapped deltas map to', () => {
     const subtable = format4([
       { start: 0x41, end: 0x43, delta: -0x3f },
       { start: 0x1_00, end: 0x1_02, delta: 2, glyphs: [0xff_ff, 0, 2] },
@@ -165,25 +156,26 @@ describe('embedded TrueType cmap tables', () => {
       { start: 0xff_fd, end: 0xff_fe, delta: 2 },
     ]);
     const cmap = cmapOf(readTrueTypeCmap(programWith([[3, 1, subtable]])));
-    expect([0, 1, 2, 3, 4, 5, 0xff_ff].map(glyph => cmap.characters(glyph))).toStrictEqual([
-      [],
-      [0x1_00],
-      [0x41, 0x2_00],
-      [0x42],
-      [0x43, 0x1_02],
-      [],
-      [0xff_fd],
-    ]);
+    // U+FFFD maps to glyph 65535 and U+FFFE, past the end of the glyph indexes, to glyph 0, which stands for none.
+    expect([0, 1, 2, 3, 4, 5, 0xff_fe, 0xff_ff].map(glyph => cmap.mapsGlyph(glyph))).toStrictEqual([false, true, true, true, true, false, false, true]);
   });
 
-  it('reverses format 12 aliases across groups and supplementary planes', () => {
+  it('says which glyphs format 12 groups map to across planes', () => {
     const subtable = format12([
       [0x41, 0x43, 7],
       [0x1_00_00, 0x1_00_02, 8],
       [0x10_ff_ff, 0x10_ff_ff, 7],
     ]);
     const cmap = cmapOf(readTrueTypeCmap(programWith([[3, 10, subtable]])));
-    expect([7, 8, 9, 10, 11].map(glyph => cmap.characters(glyph))).toStrictEqual([[0x41, 0x10_ff_ff], [0x42, 0x1_00_00], [0x43, 0x1_00_01], [0x1_00_02], []]);
+    expect([6, 7, 8, 9, 10, 11].map(glyph => cmap.mapsGlyph(glyph))).toStrictEqual([false, true, true, true, true, false]);
+  });
+
+  it('answers for a format 12 group of every code point without glyph 0 or a glyph index past two bytes', () => {
+    const whole = cmapOf(readTrueTypeCmap(programWith([[3, 10, format12([[0, 0x10_ff_ff, 0]])]])));
+    expect([0, 1, 0xff_ff, 0x1_00_00].map(glyph => whole.mapsGlyph(glyph))).toStrictEqual([false, true, true, false]);
+    // A group whose first glyph index is past two bytes maps to none that a PDF font can draw.
+    const past = cmapOf(readTrueTypeCmap(programWith([[3, 10, format12([[0, 0x10_ff_ff, 0xff_fe]])]])));
+    expect([1, 0xff_fd, 0xff_fe, 0xff_ff].map(glyph => past.mapsGlyph(glyph))).toStrictEqual([false, false, true, true]);
   });
 
   it('prefers a (3, 10) format 12 subtable, which reaches beyond the Basic Multilingual Plane', () => {
@@ -204,7 +196,7 @@ describe('embedded TrueType cmap tables', () => {
     ]);
     const cmap = cmapOf(readTrueTypeCmap(input));
     expect([cmap.format, cmap.glyph(0x41), cmap.glyph(0x2_0b_b8), cmap.glyph(0x2_0b_b9)]).toStrictEqual([12, 7, 101, undefined]);
-    expect([cmap.characters(7), cmap.characters(101), cmap.characters(102)]).toStrictEqual([[0x41], [0x2_0b_b8], []]);
+    expect([7, 8, 101, 102].map(glyph => cmap.mapsGlyph(glyph))).toStrictEqual([true, false, true, false]);
   });
 
   it('reads format 14 variation sequences as default or as a glyph of their own', () => {
@@ -501,27 +493,11 @@ const emptySelectors = (count: number): Array<number> => [
 // `count` non-default variation mappings, each to glyph 1.
 const variationMappings = (count: number): Array<readonly [number, number]> => Array.from({ length: count }, (_, index) => [0x10_00 + index, 1] as const);
 
-// What breaks the inverse of a cmap over some code points: mapped code points missing from their glyph's characters, characters that map to another glyph, and how many characters the mapped glyphs list against how many code points map.
-interface InverseFaults {
-  readonly missing: Array<number>;
-  readonly stray: Array<number>;
-  readonly listed: number;
-  readonly mapped: number;
-}
-
-const inverseFaults = (cmap: TrueTypeCmap, codePoints: ReadonlyArray<number>): InverseFaults => {
-  const mapped = codePoints.flatMap(codePoint => {
-    const glyph = cmap.glyph(codePoint);
-    return glyph === undefined ? [] : [[codePoint, glyph] as const];
-  });
-  const glyphs = [...new Set(mapped.map(([, glyph]) => glyph))];
-  return {
-    missing: mapped.flatMap(([codePoint, glyph]) => (cmap.characters(glyph).includes(codePoint) ? [] : [codePoint])),
-    stray: glyphs.flatMap(glyph => cmap.characters(glyph).filter(codePoint => cmap.glyph(codePoint) !== glyph)),
-    listed: glyphs.flatMap(glyph => cmap.characters(glyph)).length,
-    mapped: mapped.length,
-  };
-};
+// The glyph indexes from 0 to 65535 a cmap says it maps to, and those it gives for some of the code points.
+const mappedGlyphs = (cmap: TrueTypeCmap, codePoints: ReadonlyArray<number>): { readonly said: Array<number>; readonly given: Array<number> } => ({
+  said: Array.from({ length: 65_536 }, (_, glyph) => glyph).filter(glyph => cmap.mapsGlyph(glyph)),
+  given: [...new Set(codePoints.flatMap(codePoint => cmap.glyph(codePoint) ?? []))].toSorted((left, right) => left - right),
+});
 
 describe('embedded TrueType cmap tables, damaged or at their limits', () => {
   it.each([
@@ -645,9 +621,9 @@ describe('properties', () => {
     delta: fc.integer({ min: 0, max: 65_535 }),
     glyphs: fc.option(fc.array(fc.integer({ min: 0, max: 40 }), { minLength: 9, maxLength: 9 }), { nil: undefined }),
   });
-  const group = fc.record({ gap: fc.integer({ min: 1, max: 30_000 }), span: fc.integer({ min: 0, max: 8 }), glyph: fc.integer({ min: 0, max: 60 }) });
+  const group = fc.record({ gap: fc.integer({ min: 1, max: 30_000 }), span: fc.integer({ min: 0, max: 40 }), glyph: fc.integer({ min: 0, max: 60 }) });
 
-  it('inverts format 4 segments exactly', async () => {
+  it('says it maps to exactly the glyphs format 4 segments give', async () => {
     await fc.assert(
       fc.property(fc.array(segment, { minLength: 1, maxLength: 40 }), items => {
         let next = 0;
@@ -657,16 +633,16 @@ describe('properties', () => {
           return glyphs === undefined ? { start, end: start + span, delta } : { start, end: start + span, delta, glyphs: glyphs.slice(0, span + 1) };
         });
         const cmap = cmapOf(readTrueTypeCmap(programWith([[3, 1, format4(segments)]])));
-        const faults = inverseFaults(
+        const { said, given } = mappedGlyphs(
           cmap,
           Array.from({ length: next + 2 }, (_, index) => index),
         );
-        expect(faults).toStrictEqual({ missing: [], stray: [], listed: faults.mapped, mapped: faults.mapped });
+        expect(said).toStrictEqual(given);
       }),
     );
   });
 
-  it('inverts format 12 groups exactly', async () => {
+  it('says it maps to exactly the glyphs format 12 groups give', async () => {
     await fc.assert(
       fc.property(fc.array(group, { minLength: 1, maxLength: 30 }), items => {
         let next = 0;
@@ -676,10 +652,10 @@ describe('properties', () => {
           return [start, start + span, glyph] as const;
         });
         const cmap = cmapOf(readTrueTypeCmap(programWith([[3, 10, format12(groups)]])));
-        const faults = inverseFaults(cmap, [
+        const { said, given } = mappedGlyphs(cmap, [
           ...new Set(groups.flatMap(([start, end]) => Array.from({ length: end - start + 3 }, (_, index) => start - 1 + index))),
         ]);
-        expect(faults).toStrictEqual({ missing: [], stray: [], listed: faults.mapped, mapped: faults.mapped });
+        expect(said).toStrictEqual(given);
       }),
     );
   });

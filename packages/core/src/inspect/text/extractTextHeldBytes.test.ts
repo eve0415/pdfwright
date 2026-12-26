@@ -126,12 +126,12 @@ const randomAccess = (bytes: Uint8Array): RandomAccessSource => ({
   },
 });
 
-// A page's text with each font's embedded cmap, whose functions two loads make anew, replaced by the characters it maps glyph 1 from, so that the texts of two loads can be compared whole.
+// A page's text with each font's embedded cmap, whose functions two loads make anew, replaced by whether it maps a character to glyph 1, so that the texts of two loads can be compared whole.
 type ComparableText = Omit<PageText, 'fonts'> & {
-  readonly fonts: ReadonlyArray<Omit<TextFont, 'cmap'> & { readonly cmap: ReadonlyArray<number> | undefined }>;
+  readonly fonts: ReadonlyArray<Omit<TextFont, 'cmap'> & { readonly cmap: boolean | undefined }>;
 };
 
-const comparable = (text: PageText): ComparableText => ({ ...text, fonts: text.fonts.map(font => ({ ...font, cmap: font.cmap?.characters(1) })) });
+const comparable = (text: PageText): ComparableText => ({ ...text, fonts: text.fonts.map(font => ({ ...font, cmap: font.cmap?.mapsGlyph(1) })) });
 
 interface Extracted {
   readonly text: ComparableText;
