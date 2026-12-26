@@ -50,7 +50,7 @@ export const codePointLabel = (codePoint: number): string => `U+${codePoint.toSt
  * The units drawn for mapped units, as `missingGlyph` says. With `throw`, an unmapped unit throws MissingGlyphError.
  * With `notdef`, an unmapped default-ignorable character is left out, and any other unmapped character keeps glyph 0 (.notdef), with U+FFFD in place of an unpaired surrogate in its text, as `String.prototype.toWellFormed` replaces it (ECMA-262), so that its ToUnicode text is well-formed UTF-16.
  */
-export const drawnUnits = <Unit extends { readonly glyph: number; readonly codePoint: number; readonly index: number; readonly text: string }>(
+const drawnUnits = <Unit extends { readonly glyph: number; readonly codePoint: number; readonly index: number; readonly text: string }>(
   units: ReadonlyArray<Unit>,
   missingGlyph: MissingGlyph,
 ): ReadonlyArray<Unit> => {
@@ -68,14 +68,21 @@ export const drawnUnits = <Unit extends { readonly glyph: number; readonly codeP
 };
 
 // The source text of a cluster, which holds an unpaired surrogate only under `missingGlyph: 'notdef'`.
-export const clusterSource = (units: ReadonlyArray<{ readonly text: string }>): string =>
+const clusterSource = (units: ReadonlyArray<{ readonly text: string }>): string =>
   units
     .map(unit => unit.text)
     .join('')
     .toWellFormed();
 
+/** Gives the glyphs to lay out for those drawn for a cluster, or for a whole text with no mark, which is where a vertical handle chooses vertical forms. */
+export type ClusterForm = <Unit extends { readonly glyph: number; readonly codePoint: number; readonly index: number; readonly mark?: boolean }>(
+  glyphs: ReadonlyArray<Unit>,
+) => ReadonlyArray<Unit>;
+
+const unchanged: ClusterForm = glyphs => glyphs;
+
 /**
- * The glyphs and mark placements `show` records for a string with a horizontal handle.
+ * The glyphs and mark placements `show` records for a string, laid out as a horizontal handle's, from the glyphs `form` gives.
  * A span's marks are its units after the first, in order, one for each placement.
  * An unmapped character throws MissingGlyphError with `missingGlyph: 'throw'`; with `'notdef'` it is drawn as `drawnUnits` describes.
  */
@@ -86,9 +93,10 @@ export const horizontalRun = (
   placeMarks: boolean,
   bounds: TrueTypeGlyphBounds['bounds'] | undefined,
   missingGlyph: MissingGlyph,
+  form: ClusterForm = unchanged,
 ): TextRun => {
   if (!hasMarkCodePoints(text)) {
-    return { units: drawnUnits(textUnits(text, font), missingGlyph), spans: [] };
+    return { units: form(drawnUnits(textUnits(text, font), missingGlyph)), spans: [] };
   }
   const units: Array<EncodedTextUnit> = [];
   const spans: Array<TextSpan> = [];
@@ -96,7 +104,7 @@ export const horizontalRun = (
   for (const cluster of sourceClusters(text)) {
     const mapping = mapCluster(cluster.units, font, internals);
     const { composed } = mapping;
-    const glyphs = drawnUnits(mapping.glyphs, missingGlyph);
+    const glyphs = form(drawnUnits(mapping.glyphs, missingGlyph));
     const base = glyphs[0];
     if (base === undefined) {
       continue;
