@@ -24,6 +24,10 @@ Colour conversion follows a shading pattern's own `ExtGState` to the resources o
 
 Image XObjects and inline images are converted alike, an inline image also when it names an RGB or calibrated gray space of the ColorSpace resources ([ISO 32000-1:2008, 8.9.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). An image mask has no colour space and stays as it is.
 
+The samples of an image XObject are decoded a row at a time, through FlateDecode and LZWDecode with their predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode and the Identity Crypt filter.
+A predictor's rows need not be the image's rows ([ISO 32000-1:2008, 7.4.4.3, Table 8](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and may be as long as the image row or 4 MiB, whichever is longer.
+Data that does not decode to exactly the rows the image's dimensions give throws `ValidationError` with reason `color-space`.
+
 ### Compressed RGB images
 
 RGB `DCTDecode` and `JPXDecode` image XObjects are kept encoded by default and listed in `images.keptRgbImages`. They are tagged with the source profile unless they already carry a colour space or, for JPX, name RGB in their `colr` box. Compressed RGB inline images move to ICC-tagged image XObjects, except those that name a CalRGB space of the ColorSpace resources, which tags them already.

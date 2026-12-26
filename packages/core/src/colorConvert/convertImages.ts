@@ -2,10 +2,9 @@ import type { ColorSource } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { DeclaredImage, StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PredictorParameters } from '../filter/predictor.ts';
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { ImageIntents } from './imageIntents.ts';
 import type { RowMatte } from './imageRows.ts';
@@ -18,21 +17,22 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { undoPredictor } from '../filter/predictor.ts';
-import { decodedBytes } from '../filter/readStream.ts';
+import { cutRows } from '../filter/cutRows.ts';
+import { readStreamFilterChain } from '../filter/decodeStream.ts';
+import { streamedChunks } from '../filter/streamedChunks.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
-import { inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
-import { chargeImage, currentMeter } from '../operation/operation.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeImage, runningMeter } from '../operation/operation.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { imageIntents } from './imageIntents.ts';
-import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
+import { convertImageRow, readImageSample } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
@@ -336,116 +336,74 @@ const imageGeometry = (scan: ImageScan, image: PdfStream, space: SourceSpace): I
   return { width, height, bits, channels, inputRow, outputBits, ranges, matte };
 };
 
-const imagePredictor = (scan: ImageScan, image: PdfStream): PredictorParameters => {
-  const parameters = deref(scan, image.dictionary.get(DECODE_PARMS));
-  const parms = parameters?.kind === 'array' ? deref(scan, parameters.items[0]) : parameters;
-  const predictorValue = parms?.kind === 'dictionary' ? deref(scan, parms.entries.get(pdfName('Predictor').bytes)) : undefined;
-  const colorsValue = parms?.kind === 'dictionary' ? deref(scan, parms.entries.get(pdfName('Colors').bytes)) : undefined;
-  const bitsValue = parms?.kind === 'dictionary' ? deref(scan, parms.entries.get(pdfName('BitsPerComponent').bytes)) : undefined;
-  const columnsValue = parms?.kind === 'dictionary' ? deref(scan, parms.entries.get(pdfName('Columns').bytes)) : undefined;
-  return {
-    predictor: predictorValue?.kind === 'integer' ? predictorValue.value : 1,
-    colors: colorsValue?.kind === 'integer' ? colorsValue.value : 1,
-    bitsPerComponent: bitsValue?.kind === 'integer' ? bitsValue.value : 8,
-    columns: columnsValue?.kind === 'integer' ? columnsValue.value : 1,
-  };
+// The stages of a chain are at most MAX_FILTER_STAGES of a fixed size each, and a predictor's rows are bounded by maxPredictorRowBytes and grow only as bytes arrive, so nothing more is counted.
+const UNCOUNTED = { reserve: (): void => undefined, release: (): void => undefined };
+
+// Only the stop checks, for a read whose output is the rows themselves, which the image budget holds.
+const STOPS_ONLY: WorkMeter = {
+  get remaining(): number {
+    return runningMeter.remaining;
+  },
+  charge: (): void => undefined,
+  refuse: (): never => runningMeter.refuse(),
+  poll: (): void => {
+    runningMeter.poll();
+  },
+  pollWhenDue: (pending?: number): void => {
+    runningMeter.pollWhenDue(pending);
+  },
 };
 
-class ImageChunkCursor {
-  private readonly iterator: Iterator<Uint8Array>;
-  private current: IteratorResult<Uint8Array>;
-  private position = 0;
+const wrongLength = (): never => invalid('decoded image length does not match its dimensions');
 
-  constructor(chunks: Iterable<Uint8Array>) {
-    this.iterator = chunks[Symbol.iterator]();
-    this.current = this.iterator.next();
-  }
-
-  private advance(): void {
-    while (this.current.done !== true && this.position === this.current.value.length) {
-      this.current = this.iterator.next();
-      this.position = 0;
-    }
-  }
-
-  take(length: number): Uint8Array {
-    const output = allocateBytes(length, 'an encoded image row');
-    let filled = 0;
-    while (filled < length) {
-      this.advance();
-      if (this.current.done === true) {
-        return invalid('decoded image length does not match its dimensions');
-      }
-      const count = Math.min(this.current.value.length - this.position, length - filled);
-      output.set(this.current.value.subarray(this.position, this.position + count), filled);
-      this.position += count;
-      filled += count;
-    }
-    return output;
-  }
-
-  hasMore(): boolean {
-    this.advance();
-    return this.current.done !== true;
-  }
-}
-
-const flateImageChunks = function* (data: StreamBytes, expected: number): Generator<Uint8Array> {
+/** The rows of `image`, decoded as they are read, refusing data that does not decode to the bytes of `geometry.height` rows (ISO 32000-1:2008, 8.9.3). */
+const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageGeometry): Generator<Uint8Array> {
+  const size = geometry.inputRow;
+  const expected = size * geometry.height;
+  const lookUp = (value: PdfDirectObject | undefined) => deref(scan, value);
+  const filters = readStreamFilterChain(image, lookUp, latin1);
+  chargeImageRead({ image: geometry, declared: expected, encoded: image.data });
+  // No data, or a lone FlateDecode, gives the rows and nothing besides them but the tags of a predictor; any other chain is charged what each filter produces, which the rows do not bound.
+  const rowsAlone = filters.length === 0 || (filters.length === 1 && filters[0]?.name === 'FlateDecode');
+  // A PNG tag past the last row is data the dimensions do not call for, though it decodes to nothing.
+  let bareTags = 0;
+  const chunks = streamedChunks(image.data, filters, {
+    onBareTag: () => {
+      bareTags++;
+    },
+    meter: rowsAlone ? STOPS_ONLY : runningMeter,
+    memory: UNCOUNTED,
+    deref: lookUp,
+    // The trailer warnings of FlateDecode leave the rows usable.
+    warn: () => undefined,
+    readOn: () => false,
+    // ISO 32000-1:2008, 7.4.4.3, Table 8: a predictor's rows come from its own parameters, so they need not be the image's.
+    maxPredictorRowBytes: Math.max(size, MAX_IMAGE_WORKING_BYTES),
+  })[Symbol.iterator]();
+  let length = 0;
+  const pull = (): IteratorResult<Uint8Array> => {
+    const step = chunks.next();
+    length += step.done === true ? 0 : step.value.length;
+    return step;
+  };
   try {
-    // The rows are charged by chargeImageRead, so the meter here only runs the stop checks.
-    yield* inflateStreamChunksOnce(data, { maxOutputBytes: expected, meter: undefined, stops: currentMeter() });
+    // cutRows stops at the last row without closing the chunks, so that what follows it can be looked for.
+    yield* cutRows({ [Symbol.iterator]: () => ({ next: pull }) }, size, geometry.height);
+    // No further than the first chunk past the rows.
+    let ended = false;
+    while (!ended && length <= expected) {
+      ended = pull().done === true;
+    }
   } catch (error: unknown) {
-    // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
-    // Only the inflater's output limit means that; a failed or refused read of the source and a spent budget pass through.
-    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
-      invalid('decoded image length does not match its dimensions');
+    if (error instanceof ParseError && error.reason === 'image-truncated') {
+      wrongLength();
     }
     throw error;
+  } finally {
+    chunks.return(undefined);
   }
-};
-
-const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageGeometry): Generator<Uint8Array> {
-  const filters = filterNames(scan, image);
-  const settings = imagePredictor(scan, image);
-  const encodedRow = geometry.inputRow + (settings.predictor >= 10 ? 1 : 0);
-  const expected = encodedRow * geometry.height;
-  // Other filters charge their encoded input through decodeStream.
-  const flate = filters.length === 1 && filters[0] === 'FlateDecode';
-  if (filters.length > 0 && !flate) {
-    chargeImage(geometry, geometry.inputRow * geometry.height);
-    const data = decodedBytes(scan.internals, image);
-    if (typeof data === 'string') {
-      throw new ValidationError(`image data cannot be decoded: ${data}`, 'color-space');
-    }
-    if (data.byteLength !== geometry.inputRow * geometry.height) {
-      invalid('decoded image length does not match its dimensions');
-    }
-    yield* imageByteRows(data, geometry.inputRow);
-    return;
-  }
-  chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
-  const chunks = flate ? flateImageChunks(image.data, expected) : streamSpans(image.data);
-  const cursor = new ImageChunkCursor(chunks);
-  let previous: Uint8Array = allocateBytes(geometry.inputRow, 'the row before the first image row');
-  for (let row = 0; row < geometry.height; row++) {
-    const encoded = cursor.take(encodedRow);
-    let decoded: Uint8Array = encoded;
-    if (settings.predictor >= 10) {
-      const pair = allocateBytes(geometry.inputRow + 1 + encodedRow, 'an image row and the row before it');
-      pair.set(previous, 1);
-      pair.set(encoded, geometry.inputRow + 1);
-      decoded = undoPredictor(pair, settings, undefined).subarray(geometry.inputRow);
-    } else if (settings.predictor !== 1) {
-      decoded = undoPredictor(encoded, settings, undefined);
-    }
-    if (decoded.length !== geometry.inputRow) {
-      invalid('decoded image row has the wrong width');
-    }
-    previous = decoded;
-    yield decoded;
-  }
-  if (cursor.hasMore()) {
-    invalid('decoded image length does not match its dimensions');
+  if (length !== expected || bareTags > 0) {
+    wrongLength();
   }
 };
 
