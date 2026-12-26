@@ -793,14 +793,15 @@ describe('convertPageToItems', () => {
 
     // ISO 32000-1:2008, 11.7.4.4: one operator that fills and strokes composites them as one group, in which the stroke knocks the fill out.
     it.each([
-      { case: 'without overprint', state: '/ca 0.5/CA 0.5', overprint: null },
-      { case: 'that overprints', state: '/ca 0.5/CA 0.5/OP true/op true/OPM 1', overprint: { overprint: true } },
-    ])('writes B at one alpha constant, $case, as one item in one group of that alpha', ({ state, overprint }) => {
+      { case: 'without overprint', state: '/ca 0.5/CA 0.5', fill: null, stroke: null },
+      { case: 'both overprinting', state: '/ca 0.5/CA 0.5/OP true/op true/OPM 1', fill: { overprint: true }, stroke: { overprint: true } },
+      { case: 'its fill alone overprinting', state: '/ca 0.5/CA 0.5/OP false/op true/OPM 1', fill: { overprint: true }, stroke: null },
+    ])('writes B at one alpha constant, $case, as one item in one group of that alpha', ({ state, fill, stroke }) => {
       expect(filledAndStroked(state)).toStrictEqual([
         {
           kind: 'group',
           opacity: 0.5,
-          items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: { ...BLACK_FILL, ...overprint }, stroke: { ...MAGENTA_STROKE, ...overprint } }],
+          items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: { ...BLACK_FILL, ...fill }, stroke: { ...MAGENTA_STROKE, ...stroke } }],
         },
       ]);
     });
@@ -809,6 +810,7 @@ describe('convertPageToItems', () => {
       { state: '/ca 0.5/CA 0.25', count: 2 },
       { state: '/ca 1/CA 0.5', count: 2 },
       { state: '/ca 0.5/CA 1/OP true/op true/OPM 1', count: 2 },
+      { state: '/ca 0.5/CA 0.5/OP true/op false/OPM 1', count: 2 },
       // The stroke leaves no mark of its own, but knocks the fill out below it.
       { state: '/ca 0.5/CA 0', count: 1 },
     ])('refuses B under $state, and not the paints beside it, as knockout', ({ state, count }) => {

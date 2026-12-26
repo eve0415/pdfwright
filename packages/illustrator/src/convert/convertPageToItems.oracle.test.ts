@@ -226,16 +226,17 @@ const TEXT: Design = {
   ],
 };
 
-// On yellow, a cyan fill with a magenta stroke painted by one operator at one alpha constant, with and without overprint, and at ca 0.5 under an opaque stroke, each stroke wide enough to show what lies under its inner half.
+// On yellow, a cyan fill with a magenta stroke painted by one operator at one alpha constant, with neither, both and the fill alone overprinting, and at ca 0.5 under an opaque stroke, each stroke wide enough to show what lies under its inner half.
 const FILL_AND_STROKE: Design = {
   content: [
     '0 0 1 0 k 5 5 90 90 re f 1 0 0 0 k 0 1 0 0 K 10 w',
     'q /Half gs 15 15 20 70 re B Q',
-    'q /Over gs 45 15 15 70 re B Q',
+    'q /Over gs 45 15 15 28 re B Q',
+    'q /FillOver gs 45 57 15 28 re B Q',
     'q /Opaque gs 72 15 12 70 re B Q',
     '/S cs 1 scn 90 0 10 10 re f',
   ].join('\n'),
-  resources: `/ColorSpace<</S ${GOLD}>>/ExtGState<</Half<</ca 0.5/CA 0.5>>/Over<</ca 0.5/CA 0.5/OP true/op true/OPM 1>>/Opaque<</ca 0.5/CA 1>>>>`,
+  resources: `/ColorSpace<</S ${GOLD}>>/ExtGState<</Half<</ca 0.5/CA 0.5>>/Over<</ca 0.5/CA 0.5/OP true/op true/OPM 1>>/FillOver<</ca 0.5/CA 0.5/OP false/op true/OPM 1>>/Opaque<</ca 0.5/CA 1>>>>`,
   objects: () => [],
 };
 
