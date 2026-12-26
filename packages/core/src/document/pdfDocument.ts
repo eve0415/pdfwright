@@ -10,12 +10,13 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHost } from './documentHost.ts';
 import type { FontNumbers, FontRecord, WritingMode } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
-import type { ImageRecord } from './image.ts';
+import type { ImageRecord, SoftMaskRecord } from './image.ts';
 import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
 import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
 import type { OptionalContentGroupRecord, OptionalContentOrderRecord, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -34,13 +35,14 @@ import { writeDocument } from '../write/writeDocument.ts';
 
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
+import { dropAdded } from './dropAdded.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
-import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
+import { checkpointResources, createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
 import {
   optionalContentGroupObject,
   optionalContentGroupState,
@@ -149,22 +151,31 @@ const validateBox = (box: PdfRect, mediaBox: PdfRect, fractionDigits: number): v
   }
 };
 
+// What a soft mask's samples are read by: masks alike in it, with the same encoded data, are one mask. DecodeParms of predictor 1 say what their absence does (ISO 32000-1:2008, 7.4.4.3, Table 8).
+const softMaskLayout = ({ width, height, filter, decodeParms }: SoftMaskRecord): string =>
+  JSON.stringify([
+    width,
+    height,
+    filter,
+    ...(decodeParms === undefined || decodeParms.predictor === 1
+      ? []
+      : [decodeParms.predictor, decodeParms.colors, decodeParms.bitsPerComponent, decodeParms.columns]),
+  ]);
+
 const allocateImageNumbers = (images: ReadonlyArray<ImageRecord>, firstNumber: number) => {
   let nextNumber = firstNumber;
   const numbersByImage = new Map<ImageRecord, ImageObjectNumbers>();
-  const masks = new Map<string, Array<{ readonly width: number; readonly height: number; readonly data: StreamBytes; readonly number: number }>>();
+  const masks = new Map<string, Array<{ readonly data: StreamBytes; readonly number: number }>>();
   for (const image of images) {
     const numbers: ImageObjectNumbers = { parent: nextNumber };
     if (image.softMask !== undefined) {
       const mask = image.softMask;
-      const key = [...streamMd5(mask.data)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+      const key = `${hexText(streamMd5(mask.data))} ${softMaskLayout(mask)}`;
       const candidates = masks.get(key) ?? [];
-      const shared = candidates.find(
-        candidate => candidate.width === mask.width && candidate.height === mask.height && sameStreamBytes(candidate.data, mask.data),
-      );
+      const shared = candidates.find(candidate => sameStreamBytes(candidate.data, mask.data));
       if (shared === undefined) {
         numbers.mask = nextNumber++;
-        candidates.push({ ...mask, number: numbers.mask });
+        candidates.push({ data: mask.data, number: numbers.mask });
         masks.set(key, candidates);
       } else {
         numbers.mask = shared.number;
@@ -382,6 +393,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       }
       const record: PageRecord = { options: normalized, contents: [], ...createResourceRecord() };
       pages.push(record);
+      // The draws of the page in progress, each inside the one before.
+      let drawing = 0;
       return {
         draw: (render): void => {
           // Writer policy: without a page group the blending space is the device's own, and print devices are DeviceCMYK.
@@ -398,20 +411,28 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           });
           hooks.maxDepth = 27;
           const session = createContentBuilder(fractionDigits, hooks);
-          // A draw that fails leaves no font in the page's resources, as it leaves no units on the fonts, unless a draw it made on this page committed and may name them.
-          const fonts = new Map(record.fonts);
+          // A draw that fails leaves nothing in the page's resources, unless other content of the page may name what was registered since: a draw it made on this page that committed, or one it runs inside, whose content can be drawn on meanwhile. The committed one may name a font only when it showed text, and then the fonts keep their units too.
+          const forgetResources = checkpointResources(record);
+          const forgetFonts = dropAdded(record.fonts);
+          const drawn = record.contents.length;
+          const outermost = drawing === 0;
           const { draws } = handles.fontHost.commits;
           let data: Uint8Array;
+          drawing++;
           try {
             data = undoUnitsOnFailure(handles.fontHost, 'draw', () => {
               render(session.content);
               return session.finish().data;
             });
           } catch (error: unknown) {
-            if (handles.fontHost.commits.draws === draws) {
-              record.fonts = fonts;
+            if (outermost && record.contents.length === drawn) {
+              forgetResources();
+            } else if (handles.fontHost.commits.draws === draws) {
+              forgetFonts();
             }
             throw error;
+          } finally {
+            drawing--;
           }
           record.contents.push(isolateContent(data));
           for (const commit of commitResources) {

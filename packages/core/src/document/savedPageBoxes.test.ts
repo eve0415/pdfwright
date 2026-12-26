@@ -85,6 +85,9 @@ const threePages = ({
 
 const corners = (values: ReadonlyArray<number>) => pdfArray(values.map(value => pdfInteger(value)));
 
+// The code and object of the warning a save gives for a page.
+const outside = (page: number): readonly [string, number] => ['page-box-outside-media-box', page];
+
 const setNodeBox = (document: LoadedDocument, name: BoxName, values: ReadonlyArray<number>) => {
   const node = document.get(pdfReference(2, 0));
   if (node.kind !== 'dictionary') {
@@ -254,6 +257,41 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     const reloaded = loadDocument(saved.chunks);
     expect(reloaded.page(0).boxes().MediaBox.rect).toStrictEqual([0, 0, 100, 100]);
     expect(reloaded.page(0).boxes().TrimBox.rect).toStrictEqual([0.2, 0.2, 100.2, 100.2]);
+    expect(saved.warnings.map(({ code, objectNumber }) => [code, objectNumber])).toStrictEqual([['page-box-outside-media-box', 3]]);
+  });
+
+  // The source's MediaBox is [0 0 100.6 100.6]; each other box ends at another edge, so that each side and the source's own box decide.
+  it.each([
+    { name: 'its right side', media: [0, 0, 80, 100.6], boxes: 'TrimBox' },
+    { name: 'its top', media: [0, 0, 100.6, 70], boxes: 'BleedBox, TrimBox' },
+    { name: 'its left side', media: [10, 0, 100.6, 100.6], boxes: 'CropBox, TrimBox' },
+    { name: 'its bottom', media: [0, 10, 100.6, 100.6], boxes: 'CropBox, BleedBox' },
+    { name: 'no side', media: [5, 5, 90, 85], boxes: undefined },
+  ])('warns of the unchanged boxes a MediaBox moved past $name leaves outside, and not of one that lay outside already', ({ media, boxes }) => {
+    const document = loadPage('own', '/CropBox[5 5 50 50]/BleedBox[20 5 60 80]/TrimBox[5 20 90 85]/ArtBox[20 20 110 60]');
+    const [left = 0, bottom = 0, right = 0, top = 0] = media;
+    document.page(0).setBox('MediaBox', rect(pt(left), pt(bottom), pt(right), pt(top)));
+    const { warnings } = document.save({ mode });
+    expect(warnings).toStrictEqual(
+      boxes === undefined
+        ? []
+        : [
+            {
+              code: 'page-box-outside-media-box',
+              detail: `the changed MediaBox of page 3 leaves its unchanged ${boxes} extending beyond it`,
+              objectNumber: 3,
+            },
+          ],
+    );
+  });
+
+  it('warns of a box outside the MediaBox a page comes to inherit, by removing its own or by an edit of its node, and of no malformed box', () => {
+    const removed = threePages({ node: '/MediaBox[0 0 50 50]', page: '/MediaBox[0 0 100 100]/TrimBox[0 0 60 60]/ArtBox[0 0 60]' }).document;
+    removed.page(1).setBox('MediaBox', undefined);
+    const inherited = threePages({ node: '/MediaBox[0 0 100 100]', page: '/TrimBox[0 0 60 60]', second: '/MediaBox[0 0 90 90]' }).document;
+    setNodeBox(inherited, 'MediaBox', [0, 0, 50, 50]);
+    const pages = [removed, inherited].map(document => document.save({ mode }).warnings.map(({ code, objectNumber }) => [code, objectNumber]));
+    expect(pages).toStrictEqual([[outside(4)], [outside(3), outside(5)]]);
   });
 
   it.each([
@@ -444,5 +482,49 @@ describe('properties', () => {
         },
       ),
     );
+  });
+});
+
+describe('a box the source gives no reader can read', () => {
+  // Object 6 is the source's MediaBox of every page or of page 4, or its TrimBox; a full rewrite reads every object, so only an update leaves it as it is.
+  it.each([
+    { damage: 'does not parse', six: '[0 0 ) 5' },
+    { damage: 'is named with another generation', six: '[0 0 100 100]', generation: 1 },
+    { damage: 'nests deeper than maxNesting', six: `${'['.repeat(300)}${']'.repeat(300)}` },
+  ])('saves without a warning a page whose box, own or inherited, is replaced where the object of the source $damage', ({ six, generation = 0 }) => {
+    const named = `6 ${String(generation)} R`;
+    const small = rect(pt(0), pt(0), pt(40), pt(30));
+    const inherited = threePages({ node: `/MediaBox ${named}`, page: '/TrimBox[0 0 60 60]', six }).document;
+    for (const index of [0, 1, 2]) {
+      inherited.page(index).setBox('MediaBox', small);
+    }
+    const own = threePages({ second: `/TrimBox[0 0 60 60]/MediaBox ${named}`, page: '', node: '/MediaBox[0 0 50 50]', six }).document;
+    own.page(1).setBox('MediaBox', small);
+    const removed = threePages({ second: `/TrimBox[0 0 60 60]/MediaBox ${named}`, page: '', node: '/MediaBox[0 0 50 50]', six }).document;
+    removed.page(1).setBox('MediaBox', undefined);
+    const trim = threePages({ second: `/TrimBox ${named}`, six }).document;
+    trim.page(1).setBox('TrimBox', small);
+    const saves = [inherited, own, removed, trim].map(document => {
+      const saved = document.save({ mode: 'incremental' });
+      const page = loadDocument(saved.toBytes()).page(1);
+      return [saved.warnings, page.box('MediaBox').rect, page.box('TrimBox').rect];
+    });
+    expect(saves).toStrictEqual([
+      [[], [0, 0, 40, 30], [0, 0, 60, 60]],
+      [[], [0, 0, 40, 30], [0, 0, 60, 60]],
+      [[], [0, 0, 50, 50], [0, 0, 60, 60]],
+      [[], [0, 0, 100, 100], [0, 0, 40, 30]],
+    ]);
+  });
+
+  it('refuses a page whose MediaBox an edit has name an object that does not parse', () => {
+    const { document } = threePages({ second: '/TrimBox[0 0 60 60]', six: '[0 0 ) 5' });
+    const page = document.get(pdfReference(4, 0));
+    if (page.kind !== 'dictionary') {
+      throw new TypeError('expected a page dictionary');
+    }
+    page.entries.set(pdfName('MediaBox').bytes, pdfReference(6, 0));
+    document.set(pdfReference(4, 0), page);
+    expect(() => document.save({ mode: 'incremental' })).toThrow(ParseError);
   });
 });

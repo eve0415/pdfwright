@@ -13,9 +13,10 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { ownedCopy } from '../object/publicObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
@@ -31,6 +32,7 @@ import { segmentReads } from '../testing/segmentReads.ts';
 
 import { createBudget } from './budget.ts';
 import { internalsOf } from './documentInternals.ts';
+import { objectText } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
 
@@ -503,6 +505,9 @@ describe('long strings in memory', () => {
 const streamFive = (header: string, data: string): string =>
   `5 0 obj\n${streamBody(`/Type/ObjStm/N ${String(header.split(' ').length / 2)}/First 16`, header.padEnd(16) + data)}\nendobj\n`;
 
+// A stream of three bytes with the given Length.
+const streamOfLength = (number: number, length: string): TestObject => ({ number, body: `<</Length ${length}>>\nstream\nabc\nendstream` });
+
 describe('loading documents', () => {
   it('reads an intact file lazily and returns fresh values', () => {
     const document = loadDocument(base.bytes);
@@ -802,6 +807,68 @@ describe('loading documents', () => {
     const first = buildPdf([{ xref: 'classic', objects: [linearization, catalog, pages], trailer: '/Root 1 0 R' }]);
     const later = buildPdf([{ xref: 'classic', objects: [catalog, linearization, pages], trailer: '/Root 1 0 R' }]);
     expect([loadDocument(first.bytes).structure.linearized, loadDocument(later.bytes).structure.linearized]).toStrictEqual([true, false]);
+  });
+
+  it.each([
+    { reason: 'max-nesting', body: '[[[[1]]]]', limits: { maxNesting: 3 } },
+    { reason: 'max-object-values', body: '[1 2 3 4 5 6 7 8]', limits: { maxObjectValues: 8 } },
+    { reason: 'max-token-bytes', body: `/${'n'.repeat(40)}`, limits: { maxTokenBytes: 40 } },
+    { reason: 'max-object-bytes', body: `(${'s'.repeat(80)})`, limits: { maxObjectBytes: 79 } },
+  ])('loads a file whose first object passes $reason, refusing only the read of that object', ({ reason, body, limits }) => {
+    const objects = [{ number: 3, body }, catalog, pages];
+    const document = loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes, limits);
+    const read = () => document.get(pdfReference(3, 0));
+    expect(document.structure.linearized).toBe(false);
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason }));
+  });
+
+  // The Length of the first object is in the object stream `lengths` gives, or at the end of a chain of streams each of whose Length is the next.
+  it.each([
+    { reason: 'max-decoded-bytes', limits: { maxDecodedBytes: 1000 }, lengths: { members: [{ number: 20, body: `3${' '.repeat(1000)}` }] } },
+    {
+      reason: 'max-object-stream-members',
+      limits: { maxObjectStreamMembers: 2 },
+      lengths: { members: [20, 21, 22].map(number => ({ number, body: '3' })) },
+    },
+    { reason: 'stream-resolution-depth', limits: {}, chain: 40 },
+  ])(
+    'loads a file whose first object is a stream whose Length passes $reason, refusing only the read of that object',
+    ({ reason, limits, lengths, chain = 0 }) => {
+      const { bytes } = buildPdf([
+        {
+          xref: 'stream',
+          objects: [
+            streamOfLength(3, '20 0 R'),
+            catalog,
+            pages,
+            ...Array.from({ length: chain }, (_, index) => streamOfLength(20 + index, index === chain - 1 ? '3' : `${String(21 + index)} 0 R`)),
+          ],
+          objectStreams: lengths === undefined ? [] : [{ number: 10, ...lengths }],
+          trailer: '/Root 1 0 R',
+        },
+      ]);
+      const document = loadDocument(bytes, limits);
+      const read = () => document.get(pdfReference(3, 0));
+      expect(document.structure.linearized).toBe(false);
+      expect(read).toThrow(ResourceLimitError);
+      expect(read).toThrow(expect.objectContaining({ reason }));
+    },
+  );
+
+  it('loads a file whose first object is a stream whose Length is in an object stream with a filter the library does not decode', () => {
+    const objects = [streamOfLength(3, '20 0 R'), catalog, pages];
+    const objectStreams = [{ number: 10, members: [{ number: 20, body: '3' }], dictionary: '/Filter/JBIG2Decode' }];
+    const document = loadDocument(buildPdf([{ xref: 'stream', objects, objectStreams, trailer: '/Root 1 0 R' }]).bytes);
+    expect(document.structure.linearized).toBe(false);
+    expect(() => document.get(pdfReference(3, 0))).toThrow(UnsupportedFeatureError);
+  });
+
+  it('refuses a file whose first object the processed bytes do not reach', () => {
+    const objects = [{ number: 3, body: `[${'1 '.repeat(5000)}]` }, catalog, pages];
+    const load = () => loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes, { maxProcessedBytes: 20_000 });
+    expect(load).toThrow(ResourceLimitError);
+    expect(load).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 });
 
@@ -1456,13 +1523,45 @@ describe('save modes', () => {
     expect([document.structure.status, document.save().mode]).toStrictEqual(['tolerated', 'full']);
   });
 
+  // Bytes after %%EOF make the file a tolerated one, and a startxref that names no cross-reference section has it reconstructed.
+  it.each([
+    { status: 'tolerated', damage: (text: string) => `${text}junk\n` },
+    { status: 'reconstructed', damage: (text: string) => text.replace(/startxref\n\d+/u, 'startxref\n5') },
+  ])('rewrites a signed document that is $status in auto mode only when told to invalidate its signatures', ({ status, damage }) => {
+    const signed = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[7 0 R]/SigFlags 3>>>>' },
+          pages,
+          { number: 7, body: '<</FT/Sig/V<</Type/Sig/ByteRange[0 70 74 10]/Contents<0000>>>>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const intact = loadDocument(signed.bytes);
+    const document = loadDocument(latin1Bytes(damage(signed.text)));
+    const save = () => document.save();
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'signed-document' }));
+    expect([
+      document.structure.status,
+      intact.save().mode,
+      document.save({ invalidateSignatures: true }).mode,
+      document.save({ mode: 'full' }).mode,
+    ]).toStrictEqual([status, 'incremental', 'full', 'full']);
+  });
+
   // ISO 32000-1:2008, 7.5.2: the catalog Version, when later than the header's, is the file's version.
-  it('keeps a catalog Version of 1.5 in a PDF 1.3 file that gains transparency', () => {
+  it.each([
+    { name: 'direct', version: '/1.5', expected: pdfName('1.5') },
+    { name: 'indirect', version: ' 9 0 R', expected: pdfReference(9, 0) },
+  ])('keeps a $name catalog Version of 1.5 in a PDF 1.3 file that gains transparency', ({ version, expected }) => {
     const pdf = buildPdf(
       [
         {
           xref: 'classic',
-          objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R/Version/1.5>>' }, ...onePageTree],
+          objects: [{ number: 1, body: `<</Type/Catalog/Pages 2 0 R/Version${version}>>` }, ...onePageTree, { number: 9, body: '/1.5' }],
           trailer: '/Root 1 0 R',
         },
       ],
@@ -1473,7 +1572,7 @@ describe('save modes', () => {
       builder.graphicsState({ fillAlpha: 0.5 });
     });
     const saved = document.save();
-    expect([saved.warnings, loadDocument(saved.chunks).catalog().get(pdfName('Version').bytes)]).toStrictEqual([[], pdfName('1.5')]);
+    expect([saved.warnings, loadDocument(saved.chunks).catalog().get(pdfName('Version').bytes)]).toStrictEqual([[], expected]);
   });
 });
 
@@ -1524,6 +1623,22 @@ describe('copies handed out', () => {
     const [section] = document.structure.sections;
     Reflect.set(section ?? {}, 'offset', 1);
     expect(document.structure.sections).toStrictEqual([{ kind: 'classic', offset: base.sections[0] }]);
+  });
+});
+
+describe('replacing the data of a stream', () => {
+  // ISO 32000-1:2008, 7.3.8.2, Table 5: Filter, DecodeParms, Length and DL describe the data.
+  it('keeps the entries of its dictionary that do not describe the data', () => {
+    const body = streamBody('/Filter/ASCIIHexDecode/DecodeParms null/DL 3/Kept(value)', '616263>');
+    const document = loadDocument(buildPdf([{ xref: 'classic', objects: [catalog, pages, { number: 5, body }], trailer: '/Root 1 0 R' }]).bytes);
+    const reference = pdfReference(5, 0);
+    document.replaceStreamData(reference, latin1Bytes('new data'), { filter: 'FlateDecode' });
+    const reloaded = loadDocument(document.save().toBytes());
+    const stream = reloaded.encodedStream(reference);
+    expect([latin1Text(reloaded.decodeStream(reference).data), objectText(pdfDictionary(stream.dictionary))]).toStrictEqual([
+      'new data',
+      `<</Filter/FlateDecode/Kept(value)/Length ${String(stream.data.byteLength)}>>`,
+    ]);
   });
 });
 

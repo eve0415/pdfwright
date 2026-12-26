@@ -1,5 +1,5 @@
 {
-  "revision": 111,
+  "revision": 112,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -406,6 +406,9 @@
     "renderPage.clipFontNamePast": 472,
     "renderPage.postNamedGlyph": 7577,
     "appendContent.isolated": 453,
-    "addResource.everyPage": 4691
+    "addResource.everyPage": 4691,
+    "appendContent.repeatedState": 11948,
+    "box.afterRefusal": 895,
+    "save.toleratedForm": 26031
   }
 }

@@ -21,6 +21,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { formatLength } from '../length/length.ts';
 import { formatNumber } from '../number/formatNumber.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
@@ -30,7 +31,15 @@ import { ContentScope } from './contentScope.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
-import { colorSpaceValue, createContentHooks, createResourceRecord, refuseUndone, resourceDictionary } from './resourceRecord.ts';
+import {
+  colorSpaceValue,
+  createContentHooks,
+  createResourceRecord,
+  graphicsStateDictionary,
+  pageInitialState,
+  refuseUndone,
+  resourceDictionary,
+} from './resourceRecord.ts';
 
 export interface ContentFeatures {
   transparency: boolean;
@@ -38,7 +47,7 @@ export interface ContentFeatures {
 }
 
 export interface ContentContext extends ResourceContext {
-  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned' | 'changes'>;
+  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned' | 'changes' | 'objectRevision'>;
   readonly handles: DocumentHandles;
   /** Objects already written for the document's images and groups. */
   readonly placed: ResourceNumbers;
@@ -89,6 +98,8 @@ const EXISTING = {
   group: 'XObject',
   form: 'XObject',
   font: 'Font',
+  graphicsState: 'ExtGState',
+  initialState: 'ExtGState',
 } as const satisfies Record<RegisteredResource['kind'], ResourceCategory>;
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
@@ -255,7 +266,8 @@ export const materializeFonts = (state: FontState): void => {
   }
 };
 
-const additions = (resources: PdfDirectObject | undefined): Array<ResourceAddition> => {
+// The resources of appended content as additions to its page; `found` has each name the page gave one of them already, after its category and a space.
+const additions = (resources: PdfDirectObject | undefined, found: ReadonlySet<string>): Array<ResourceAddition> => {
   const list: Array<ResourceAddition> = [];
   if (resources?.kind !== 'dictionary') {
     return list;
@@ -269,7 +281,7 @@ const additions = (resources: PdfDirectObject | undefined): Array<ResourceAdditi
       throw new ValidationError(`unexpected resource category ${name}`);
     }
     for (const [key, value] of entries.entries.entries()) {
-      list.push({ category: name, name: key, value });
+      list.push({ category: name, name: key, value, found: found.has(`${name} ${latin1(key)}`) });
     }
   }
   return list;
@@ -286,11 +298,11 @@ const writtenNumber = (value: PdfDirectObject, fractionDigits: number): number |
   return Number(typeof value.value === 'number' ? formatNumber(value.value, fractionDigits) : formatLength(value.value, fractionDigits));
 };
 
-// Whether an existing resource value is written as the same object as a new one; numbers compare as written, and the new values hold no strings.
-const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fractionDigits: number): boolean => {
-  const number = writtenNumber(value, fractionDigits);
+// Whether an existing resource value is the same object as a new one, its numbers compared as `numberIn` reads them; the new values hold no strings.
+const sameResource = (existing: PdfDirectObject, value: PdfDirectObject, numberIn: (value: PdfDirectObject) => number | undefined): boolean => {
+  const number = numberIn(value);
   if (number !== undefined) {
-    return writtenNumber(existing, fractionDigits) === number;
+    return numberIn(existing) === number;
   }
   if (value.kind === 'array') {
     return (
@@ -298,7 +310,7 @@ const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fracti
       existing.items.length === value.items.length &&
       value.items.every((item, index) => {
         const other = existing.items[index];
-        return other !== undefined && sameAsWritten(other, item, fractionDigits);
+        return other !== undefined && sameResource(other, item, numberIn);
       })
     );
   }
@@ -308,7 +320,7 @@ const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fracti
       existing.entries.size === value.entries.size &&
       [...value.entries.entries()].every(([key, item]) => {
         const other = existing.entries.get(key);
-        return other !== undefined && sameAsWritten(other, item, fractionDigits);
+        return other !== undefined && sameResource(other, item, numberIn);
       })
     );
   }
@@ -318,8 +330,8 @@ const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fracti
 // ISO 32000-1:2008, 7.3.5: a name byte outside the printable ASCII range, a delimiter, a white-space character or NUMBER SIGN is written as a # escape; content refers to a resource by its name written verbatim, so only a name needing no escape can be reused.
 const writtenVerbatim = (name: Uint8Array): boolean => name.every(byte => byte >= 0x21 && byte <= 0x7e && byte !== 0x23 && isRegular(byte));
 
-// A name the page's resources already give the same colour space, or the same image or group object written by an earlier append.
-const existingName = (context: ContentContext, page: PageEntry, resource: RegisteredResource): string | undefined => {
+// A name `names`, the page's resources of the category, already give the same colour space, shading or graphics state, or the same image, group, form or font object written by an earlier append.
+const existingName = (context: ContentContext, names: PdfDictionaryEntries, resource: RegisteredResource): string | undefined => {
   let number: number | undefined;
   if (resource.kind === 'image') {
     number = context.placed.imageNumbers.get(resource.record)?.parent;
@@ -330,7 +342,6 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   } else if (resource.kind === 'font') {
     number = context.placed.fontNumbers.get(resource.record.font)?.[resource.record.writingMode];
   }
-  const category = EXISTING[resource.kind];
   let value: PdfDirectObject | undefined = number === undefined ? undefined : pdfReference(number, 0);
   if (resource.kind === 'shading') {
     value = resource.record.reference;
@@ -338,11 +349,25 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   if (resource.kind === 'separation' || resource.kind === 'ICCBased') {
     value = colorSpaceValue(resource);
   }
+  if (resource.kind === 'initialState') {
+    value = pageInitialState();
+  }
+  if (resource.kind === 'graphicsState') {
+    const { options, maskGroup } = resource;
+    const mask = maskGroup === undefined ? undefined : context.placed.groupNumbers.get(maskGroup);
+    // A soft mask whose group no append has written yet is on no page.
+    if (maskGroup === undefined || mask !== undefined) {
+      value = pdfDictionary(graphicsStateDictionary(options, mask === undefined ? undefined : pdfReference(mask, 0)));
+    }
+  }
   if (value === undefined) {
     return undefined;
   }
-  for (const [key, existing] of takenNames(context, page, category).entries()) {
-    if (writtenVerbatim(key) && sameAsWritten(existing, value, context.fractionDigits)) {
+  // A colour space matches one an earlier save rounded. The numbers of a graphics state compare exactly, since a save can write more fraction digits than the content has.
+  const exact = resource.kind === 'graphicsState' || resource.kind === 'initialState';
+  const numberIn = exact ? numberOf : (item: PdfDirectObject): number | undefined => writtenNumber(item, context.fractionDigits);
+  for (const [key, existing] of names.entries()) {
+    if (writtenVerbatim(key) && sameResource(existing, value, numberIn)) {
       return latin1(key);
     }
   }
@@ -370,21 +395,38 @@ const built = (
   isolate: boolean,
   catalogEdits: Set<FormCatalogEdit>,
 ): { readonly data: Uint8Array; readonly write: () => void } => {
-  const taken = new Map<ResourceCategory, Set<string>>();
-  const takenIn = (category: ResourceCategory): Set<string> => {
-    let names = taken.get(category);
-    if (names === undefined) {
-      names = new Set([...takenNames(context, page, category).entries()].map(([key]) => latin1(key)));
-      taken.set(category, names);
+  const taken = new Map<ResourceCategory, { readonly revision: number; readonly entries: PdfDictionaryEntries; readonly names: Set<string> }>();
+  // What the page's resources of a category name, read again only when an edit was made since, and every name taken in it, the ones the content was given included.
+  const takenIn = (category: ResourceCategory): { readonly entries: PdfDictionaryEntries; readonly names: Set<string> } => {
+    const revision = context.objects.objectRevision;
+    const known = taken.get(category);
+    if (known?.revision === revision) {
+      return known;
     }
-    return names;
+    const entries = takenNames(context, page, category);
+    const names = known?.names ?? new Set<string>();
+    for (const [key] of entries.entries()) {
+      names.add(latin1(key));
+    }
+    const found = { revision, entries, names };
+    taken.set(category, found);
+    return found;
   };
   const record = createResourceRecord();
+  // The names the page already gives resources of the content, each after its category and a space.
+  const found = new Set<string>();
   const hooks = createContentHooks(record, context.handles.records, {
     blendingSpace: blendingSpace(context, page),
-    existing: resource => existingName(context, page, resource),
+    existing: resource => {
+      const category = EXISTING[resource.kind];
+      const name = existingName(context, takenIn(category).entries, resource);
+      if (name !== undefined) {
+        found.add(`${category} ${name}`);
+      }
+      return name;
+    },
     name: (prefix, ordinal) => {
-      const names = takenIn(CATEGORY[prefix]);
+      const { names } = takenIn(CATEGORY[prefix]);
       let number = ordinal;
       while (names.has(`${prefix}${String(number)}`)) {
         number++;
@@ -410,7 +452,7 @@ const built = (
       }
     }
     place(context, record, formObjects(context.objects, context.placed, catalogEdits));
-    addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
+    addPageResources(context, page, additions(resourceDictionary(record, context.placed), found));
   };
   return { data, write };
 };

@@ -8,7 +8,9 @@ import type { AttemptLog, LoadLog } from './loadLog.ts';
 import type { StoreContext } from './objectStore.ts';
 
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { passesObjectLimit } from '../error/objectLimit.ts';
 import { ParseError } from '../error/parseError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { refuseEncryption } from '../xref/encryption.ts';
@@ -131,8 +133,8 @@ const linearized = (store: ObjectStore): boolean => {
   try {
     return linearizationDictionary(store) !== undefined;
   } catch (error: unknown) {
-    // The probe reads one object nothing may refer to; a damaged one there is not the linearization dictionary, and it is reported if something reads it.
-    if (error instanceof ParseError && !(error instanceof GenerationMismatchError)) {
+    // The probe reads one object nothing may refer to; one there that cannot be read or passes a limit on one object is not the linearization dictionary, and it is refused if something reads it.
+    if ((unreadable(error) && !(error instanceof GenerationMismatchError)) || passesObjectLimit(error)) {
       return false;
     }
     throw error;

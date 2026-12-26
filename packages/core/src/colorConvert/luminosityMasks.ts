@@ -25,6 +25,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { PdfDictionaryEntries as Entries, readName } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -132,7 +133,6 @@ const MASK_SUBTYPE = pdfName('S').bytes;
 const MASK_GROUP = pdfName('G').bytes;
 const BACKDROP = pdfName('BC').bytes;
 const FILTER = pdfName('Filter').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const COLOR_SPACE_ENTRY = pdfName('ColorSpace').bytes;
 const FUNCTION = pdfName('Function').bytes;
 const SHADING = pdfName('Shading').bytes;
@@ -356,9 +356,8 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   const dictionary = new Entries(image.dictionary.entries());
   dictionary.set(COLOR_SPACE_ENTRY, pdfName('DeviceGray'));
   dictionary.set(BITS, pdfInteger(outputBits));
-  dictionary.set(FILTER, pdfName('FlateDecode'));
+  setFlateEncoded(dictionary);
   dictionary.delete(DECODE);
-  dictionary.delete(DECODE_PARMS);
   if (stencil === undefined) {
     return { stream: { kind: 'stream', dictionary, data: deflateZlib(output) }, stencil: undefined };
   }
@@ -486,8 +485,7 @@ const planGrayForm = (
     group.set(COLOR_SPACE, pdfName('DeviceGray'));
     dictionary.set(GROUP, pdfDictionary(group));
   }
-  dictionary.set(FILTER, pdfName('FlateDecode'));
-  dictionary.delete(DECODE_PARMS);
+  setFlateEncoded(dictionary);
   return { name, stream: { kind: 'stream', dictionary, data: deflateStreamBytes(rewritten) }, resources, children, shadings };
 };
 
@@ -1038,8 +1036,7 @@ const applyGroups = (scan: MaskScan, shared: ReadonlySet<number>, discarded: Arr
       discarded.push(oldGroup);
     }
     dictionary.set(GROUP, pdfDictionary(group));
-    dictionary.set(FILTER, pdfName('FlateDecode'));
-    dictionary.delete(DECODE_PARMS);
+    setFlateEncoded(dictionary);
     if (plan.resources !== undefined) {
       const resources = new Entries(plan.resources.entries());
       if (plan.overprintAdjustments !== undefined && plan.overprintAdjustments > 0 && plan.overprintNames !== undefined) {

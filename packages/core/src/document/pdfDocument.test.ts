@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { formatLength, mm, pt } from '../length/length.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
@@ -15,6 +16,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
+import { prepareFlateImage } from './encodedImage.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -209,6 +211,29 @@ describe('minimal PDF document', () => {
       expect([masks.length, new Set(masks).size]).toStrictEqual([2, distinct]);
     },
   );
+
+  // The same encoded bytes give the samples 1 2 3 4 without a predictor and 1 3 6 10 with TIFF Predictor 2 (ISO 32000-1:2008, 7.4.4.4).
+  it('shares a soft mask between images whose masks hold the same encoded data only when the predictor decodes it alike', () => {
+    const document = createDocument();
+    const layout = { width: 4, height: 1, components: 1, bitsPerComponent: 8, data: deflateZlib(Uint8Array.of(9, 9, 9, 9)) } as const;
+    const mask = { width: 4, height: 1, filter: 'FlateDecode', data: deflateZlib(Uint8Array.of(1, 2, 3, 4)) } as const;
+    for (const predictor of [undefined, 2, 1, 2] as const) {
+      const softMask = predictor === undefined ? mask : { ...mask, decodeParms: { predictor, colors: 1, bitsPerComponent: 8, columns: 4 } as const };
+      document.image({ source: prepareFlateImage({ ...layout, softMask }), colorSpace: 'DeviceGray' });
+    }
+    document.addPage({ mediaBox: square(10) });
+    const bytes = document.save().toBytes();
+    const saved = loadDocument(bytes);
+    const samples = [...new Set(softMasks(bytes))].map(number => [...saved.decodeStream(pdfReference(number, 0)).data]);
+    const [plain, predicted] = softMasks(bytes);
+    expect([samples, softMasks(bytes)]).toStrictEqual([
+      [
+        [1, 2, 3, 4],
+        [1, 3, 6, 10],
+      ],
+      [plain, predicted, plain, predicted],
+    ]);
+  });
 
   it('numbers caller objects from 3 in call order, before the pages', () => {
     const document = createDocument();

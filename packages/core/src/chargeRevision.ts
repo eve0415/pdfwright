@@ -131,5 +131,6 @@
  * They include `renderPage` of a page of 1,025 fonts, whose last entry for finding glyphs is made in place of another and charges nothing for its Differences array.
  * They include `renderPage` of a glyph of a TrueType font whose name has an underscore and is in the program's post table alone, charged the points of that glyph's outline and not of the glyph of the character its name decomposes to.
  * They include two calls of `appendContent` on a page whose own content the first decodes to isolate and the second does not read, and `addResource` on each of four pages with resources of their own, each page's read once to tell that no other page shares them.
+ * They include, at a `parsedObjectCacheBytes` of 0, two calls of `appendContent` that set the same graphics state, the second of which finds it named, and the default save of a file with bytes after its end, a form without a signature and a MediaBox moved past a box it had around it, which reads the form for signatures and the source's boxes; and a read of a page box after a refused read of every box, which decodes a damaged object stream again to report it.
  */
-export const CHARGE_REVISION: number = 111;
+export const CHARGE_REVISION: number = 112;

@@ -10,6 +10,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
+import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
@@ -25,8 +26,6 @@ const BITS_PER_COORDINATE = pdfName('BitsPerCoordinate').bytes;
 const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
 const BITS_PER_FLAG = pdfName('BitsPerFlag').bytes;
 const DECODE = pdfName('Decode').bytes;
-const FILTER = pdfName('Filter').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 
 export interface GrayFunctionShading {
   readonly dictionary: PdfDictionaryEntries;
@@ -215,8 +214,7 @@ const grayMesh = (
   });
   dictionary.set(DECODE, pdfArray([...decode.slice(0, 4), 0, 1].map(value => pdfReal(value))));
   dictionary.set(BITS_PER_COMPONENT, pdfInteger(outputBits));
-  dictionary.set(FILTER, pdfName('FlateDecode'));
-  dictionary.delete(DECODE_PARMS);
+  setFlateEncoded(dictionary);
   return { dictionary, functionPlan: undefined, data: deflateZlib(converted.data) };
 };
 

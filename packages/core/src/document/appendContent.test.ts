@@ -20,6 +20,7 @@ import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -447,6 +448,37 @@ describe('appending page content', () => {
     expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 6 0 R>>>>/Contents[7 0 R 8 0 R]>>');
     expect([document.get(pdfReference(5, 0)).kind, object(document, 6).includes('/SMask 5 0 R')]).toStrictEqual(['stream', true]);
   });
+
+  it('names a graphics state once however often content of a page selects or resets to it, the page’s own included', () => {
+    const document = load(page('/Resources<</ExtGState<</Own<</ca 0.50>>/Near<</CA 0.5>>/GS1<</ca 0.5/Type/ExtGState>>>>>>'));
+    const source = load(page('/Resources<<>>'));
+    const form = placePage(document, source, 0);
+    const [dark, light] = [0, 1].map(level =>
+      document.group({ bbox: rect(pt(0), pt(0), pt(9), pt(9)), colorSpace: 'DeviceGray', isolated: true }, group => {
+        group.fillColor(gray(level));
+        group.path(path => path.rect(0, 0, 9, 9));
+        group.fill('nonzero');
+      }),
+    );
+    if (dark === undefined || light === undefined) {
+      throw new Error('two groups are drawn');
+    }
+    const used = Array.from({ length: 2 }, () => {
+      document.page(0).appendContent(builder => {
+        builder.graphicsState({ fillAlpha: 0.5 });
+        builder.graphicsState({ fillAlpha: 0.25 });
+        builder.graphicsState({ softMask: { kind: 'luminosity', group: dark } });
+        builder.graphicsState({ softMask: { kind: 'luminosity', group: light } });
+        builder.form(form, [1, 0, 0, 1, 0, 0]);
+      });
+      return latin1Text(document.page(0).contentStreams().streams.at(-1)?.data ?? new Uint8Array()).match(/\/\w+ gs/gu);
+    });
+    const states = document.page(0).resources().get(pdfName('ExtGState').bytes);
+    expect([used, states?.kind === 'dictionary' && keys(states)]).toStrictEqual([
+      Array.from({ length: 2 }, () => ['/Own gs', '/GS2 gs', '/GS3 gs', '/GS4 gs', '/GS5 gs']),
+      ['Own', 'Near', 'GS1', 'GS2', 'GS3', 'GS4', 'GS5'],
+    ]);
+  });
 });
 
 // The reason a document refuses raw content on its first page, or 'accepted'.
@@ -718,6 +750,43 @@ describe('appending built content', () => {
       expect(keys(resolved(reloaded, reloaded.page(0).resources().get(pdfName('ColorSpace').bytes)))).toStrictEqual(['CS1']);
     },
   );
+
+  // ISO 32000-1:2008, 7.3.3: a save can write more fraction digits than the five the content is written with, so two states apart by less than those stay two.
+  it('keeps the graphics states and colour spaces of the page as they are when appended content selects one that differs past the fifth fraction digit', () => {
+    const spot = '[/Separation /Spot /DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.500001 0 0]/N 1>>]';
+    const document = load(page(`/Contents 4 0 R/Resources<</ExtGState<</Own<</ca 0.5>>>>/ColorSpace<</CS7 ${spot}>>>>`));
+    for (const fillAlpha of [0.500003, 0.500004, 0.5, 0.500003]) {
+      document.page(0).appendContent(builder => {
+        builder.graphicsState({ fillAlpha });
+        builder.fillColor(document.separation({ name: 'Spot', alternate: cmyk(0, 0.5, 0, 0) }), 1);
+      });
+    }
+    const resources = loadDocument(document.save({ fractionDigits: 10 }).chunks)
+      .page(0)
+      .resources();
+    expect(latin1Text(serializeObject(pdfDictionary(resources), { fractionDigits: 10 }))).toBe(
+      `<</ExtGState<</Own<</ca 0.5>>/GS1<</ca 0.500003>>/GS2<</ca 0.500004>>>>/ColorSpace<</CS7${spot}>>>>`,
+    );
+  });
+
+  it('leaves the resources a page inherits where they are when they name everything the appended content uses', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]/Resources<</ExtGState<</Own<</ca 0.5>>>>>>>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const document = loadDocument(pdf.bytes);
+    document.page(0).appendContent(builder => {
+      builder.graphicsState({ fillAlpha: 0.5 });
+    });
+    expect([object(document, 3), content(document, 4)]).toStrictEqual(['<</Type/Page/Parent 2 0 R/Contents 4 0 R>>', 'q\n/Own gs\nQ\n']);
+  });
 
   it('writes a group drawn by two appends once and reuses its name', () => {
     const document = load(page('/Resources<<>>'));
