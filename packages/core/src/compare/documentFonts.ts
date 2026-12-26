@@ -12,6 +12,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems, operationMemo } from '../operation/itemWork.ts';
 
 import { decodeForComparison } from './decodedStream.ts';
+import { followReferences } from './followReferences.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
 const BASE_FONT = pdfName('BaseFont').bytes;
@@ -40,8 +41,8 @@ export class DocumentFonts {
     this.storedBytes = storedBytes;
   }
 
-  resolve(value: PdfDirectObject | undefined): PdfObject | undefined {
-    return this.document.objects.deref(value);
+  private resolve(value: PdfDirectObject | undefined): PdfObject | undefined {
+    return followReferences(this.document.objects, value);
   }
 
   // The embedded program's decoded bytes identify it; a program that cannot be decoded is identified by its raw bytes (ISO 32000-1:2008, 9.9, Table 126).

@@ -25,6 +25,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 import { OperationWalk, sameOperations } from './contentTokens.ts';
 import { decodeToImageData } from './decodedStream.ts';
 import { duplicateKeys, NO_DUPLICATES, visitUnsharedDuplicates } from './duplicateKeys.ts';
+import { followReferences } from './followReferences.ts';
 import { linkPlace, rootPlace } from './valuePlace.ts';
 
 export interface Mismatch {
@@ -584,19 +585,7 @@ export class ValueGraph {
       return value;
     }
     try {
-      // An object whose value is itself a reference is followed to what that names; a chain that returns to itself names nothing.
-      let resolved: Value = value;
-      const followed = new Set<string>();
-      while (resolved?.kind === 'reference') {
-        const key = referenceKey(resolved);
-        if (followed.has(key)) {
-          return this.mode === 'exact' ? LOOP : undefined;
-        }
-        // The object is parsed once, but many values can lead through one chain of references.
-        chargeItems(followed.size === 0 ? 0 : 1);
-        followed.add(key);
-        resolved = this.context[side].objects.deref(resolved);
-      }
+      const resolved = followReferences(this.context[side].objects, value, this.mode === 'exact' ? LOOP : undefined);
       return resolved?.kind === 'null' ? undefined : resolved;
     } catch (error: unknown) {
       if (!isUnreadableObject(error)) {

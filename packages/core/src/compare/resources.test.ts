@@ -104,6 +104,18 @@ const cyclicEncodings = (order: string, second = 'b'): LoadedDocument =>
     { number: 21, body: `<</Type/Encoding/Differences[32/${second}]/X 20 0 R>>` },
   ]);
 
+// A Type 1 font whose encoding leads to object 10 through one reference, or with `chained` through a reference to a reference.
+const encodedThrough = (encoding: string, end: string, chained: boolean): LoadedDocument =>
+  encoded(
+    encoding.replace('REF', '9 0 R'),
+    chained
+      ? [
+          { number: 9, body: '10 0 R' },
+          { number: 10, body: end },
+        ]
+      : [{ number: 9, body: end }],
+  );
+
 // A page of 40 fonts that share an encoding dictionary, whose 1,000 Differences items are charged 128,000 each time they are read, so that reading them for each font would pass the limit twice over.
 const sharedEncoding = (): LoadedDocument => {
   const names = Array.from({ length: 40 }, (_, index) => `/F${String(index)} ${String(20 + index)} 0 R`);
@@ -115,6 +127,15 @@ const sharedEncoding = (): LoadedDocument => {
     maxProcessedBytes: 2_500_000,
   });
 };
+
+// A Type 1 font whose descriptor leads to its program through a reference to a reference.
+const chainedProgram = (data: string): LoadedDocument =>
+  load('<</Font<</F1 6 0 R>>>>', [
+    { number: 6, body: '<</Type/Font/Subtype/Type1/BaseFont/Custom/FontDescriptor 7 0 R>>' },
+    { number: 7, body: '<</Type/FontDescriptor/FontName/Custom/FontFile 11 0 R>>' },
+    { number: 11, body: '12 0 R' },
+    { number: 12, body: streamBody('', data) },
+  ]);
 
 describe('resource and font comparison', () => {
   it('compares resources as values, whether direct or indirect and however numbered', () => {
@@ -194,6 +215,23 @@ describe('resource and font comparison', () => {
     const one = encoded('<</BaseEncoding/WinAnsiEncoding/Differences[32/space/a]>>');
     expect(kinds(compareDocuments(encoded(other), one, { include: ['fonts'] }).differences)).toStrictEqual(['font-set', 'font-set']);
     expectReplacedFont(compareDocuments(one, encoded(other), { include: ['fonts'] }).differences, 'encoding');
+  });
+
+  it.each([
+    { name: 'an encoding dictionary', encoding: ' REF', end: '<</Differences[32/a]>>', other: '<</Differences[32/b]>>' },
+    { name: 'a predefined encoding', encoding: ' REF', end: '/WinAnsiEncoding', other: '/MacRomanEncoding' },
+    { name: 'a BaseEncoding', encoding: '<</BaseEncoding REF>>', end: '/WinAnsiEncoding', other: '/MacRomanEncoding' },
+    { name: 'a Differences array', encoding: '<</Differences REF>>', end: '[32/a]', other: '[32/b]' },
+    { name: 'an item of Differences', encoding: '<</Differences[32 REF]>>', end: '/a', other: '/b' },
+  ])('identifies a font by $name at the end of a chain of references', ({ encoding, end, other }) => {
+    const [chained, direct, changed] = [encodedThrough(encoding, end, true), encodedThrough(encoding, end, false), encodedThrough(encoding, other, true)];
+    expect(compareDocuments(chained, direct, { include: ['fonts'] }).differences).toStrictEqual([]);
+    expectReplacedFont(compareDocuments(chained, changed, { include: ['fonts'] }).differences, 'encoding');
+  });
+
+  it('reads a chain of references that returns to itself in an encoding dictionary as null', () => {
+    const looped = encodedThrough('<</Differences[32 REF/a]>>', '9 0 R', true);
+    expect(compareDocuments(looped, encoded('<</Differences[32 null/a]>>'), { include: ['fonts'] }).differences).toStrictEqual([]);
   });
 
   it('reads an encoding dictionary once however many fonts share it', () => {
@@ -356,6 +394,11 @@ describe('resource and font comparison', () => {
     const [first, same, other] = [embedded('AAAA', '/Filter/Unknown'), embedded('AAAA', '/Filter/Unknown'), embedded('BBBB', '/Filter/Unknown')];
     expect(compareDocuments(first, same, { include: ['fonts'] }).differences).toStrictEqual([]);
     expectReplacedFont(compareDocuments(first, other, { include: ['fonts'] }).differences, 'program');
+  });
+
+  it('identifies a font by an embedded program at the end of a chain of references', () => {
+    expect(compareDocuments(chainedProgram('AAAA'), embedded('AAAA'), { include: ['fonts'] }).differences).toStrictEqual([]);
+    expectReplacedFont(compareDocuments(chainedProgram('AAAA'), chainedProgram('BBBB'), { include: ['fonts'] }).differences, 'program');
   });
 
   // ISO 32000-1:2008, 9.7.5 and 9.9: an embedded CMap compares by its decoded bytes, and a Type 0 font's program is embedded through the font descriptor of its descendant font.
