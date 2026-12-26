@@ -9,6 +9,7 @@ import { ResourceLimitError } from '@pdfwright/core';
  * - `max-tint-evaluation-bytes` — Bytes the tint transform evaluations of the Separation images that `convertPageToItems` of `@pdfwright/illustrator` converts count in one call, with the decoded data of the function streams the call holds for them, bounded by maxTintEvaluationBytes.
  * - `native-artboard-count` — Artboards in Illustrator native data.
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
+ * - `native-line-length` — Bytes of one line of Illustrator native data.
  */
 export type IllustratorResourceLimitReason =
   | 'max-item-points'
@@ -16,7 +17,8 @@ export type IllustratorResourceLimitReason =
   | 'max-raster-bytes'
   | 'max-tint-evaluation-bytes'
   | 'native-artboard-count'
-  | 'native-group-depth';
+  | 'native-group-depth'
+  | 'native-line-length';
 
 /** Reading or converting Illustrator artwork exceeded a limit of this package. `illustratorReason` names the limit, and `reason` is `dependent-package`. */
 export class IllustratorResourceLimitError extends ResourceLimitError {
