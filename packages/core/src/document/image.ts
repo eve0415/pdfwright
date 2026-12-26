@@ -169,7 +169,7 @@ const refuseEncodedImage = (): never => {
   throw new InvalidArgumentError('encoded image data must be prepared with prepareFlateImage or prepareJpegImage', 'invalid-image-options');
 };
 
-// Deflates one plane of interleaved 8-bit samples, `count` bytes at `offset` in every pixel of `stride` bytes, de-interleaving one row at a time into a reused buffer. The output is deflateZlib's for the plane joined (flate/deflate.ts:68-71).
+// Deflates one plane of interleaved 8-bit samples, `count` bytes at `offset` in every pixel of `stride` bytes, de-interleaving one row at a time into a reused buffer. ZlibDeflater gives the same bytes however its input is divided, so the output is deflateZlib's for the plane joined.
 const deflatePlane = (
   bytes: Uint8Array,
   width: number,
