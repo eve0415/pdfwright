@@ -720,8 +720,7 @@ describe('what building a transfer function refused at the read that takes its c
     expect(reads).toBeLessThan(2 * PARTS);
     expect(charged(new TransferTables(internals), pdfReference(100, 0))).toStrictEqual({
       reading: functionFailed('ResourceLimitError', 'shading-function-bytes'),
-      // The function reader charges each read of 101 after its first but the last, which is refused before it, 128 bytes for each of its numbers.
-      bytes: first + reads * each + (reads - 2) * 2000 * 128,
+      bytes: first + reads * each,
     });
   });
 });

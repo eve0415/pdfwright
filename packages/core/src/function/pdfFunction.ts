@@ -346,9 +346,10 @@ export type PdfFunctionReader = (value: PdfObject) => PdfFunction;
 /**
  * Creates a reader whose functions share every function object they reach, so a function graph costs one build per object.
  * A reader throws ResourceLimitError when its functions nest deeper than 16, refer to themselves, or need more than 65,536 function objects in all.
+ * An array read again is charged for its items (`chargingRereads`), except with `rereads` `charged`, for a resolver that charges each read itself.
  */
-export const pdfFunctionReader = (resolver: FunctionResolver = value => value): PdfFunctionReader => {
-  const resolve = chargingRereads(resolver);
+export const pdfFunctionReader = (resolver: FunctionResolver = value => value, rereads: 'uncharged' | 'charged' = 'uncharged'): PdfFunctionReader => {
+  const resolve = rereads === 'charged' ? resolver : chargingRereads(resolver);
   const byReference = new Map<string, Built | typeof BUILDING>();
   const shared = new WeakMap<PdfObject, Built>();
   let count = 0;

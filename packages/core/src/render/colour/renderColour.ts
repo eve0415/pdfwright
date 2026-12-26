@@ -2035,7 +2035,7 @@ const builtFunction = (value: PdfObject, source: FunctionSource): ChargedFunctio
   if (direct !== undefined) {
     currentMeter().charge(source.charges === 'values' ? direct.values : direct.bytes);
   }
-  const fn = pdfFunctionReader(resolve)(value);
+  const fn = pdfFunctionReader(resolve, source.charges === 'counted' ? 'charged' : 'uncharged')(value);
   const cost = functionEvaluationCost(value, quiet, streams, source.held);
   source.held.bytes += direct?.bytes ?? 0;
   source.check();
