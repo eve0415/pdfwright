@@ -2,7 +2,7 @@ import type { GeometryWork, HeldRecords, Point } from './path.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { HELD_SEGMENT_BYTES, SMOOTH_RANGE_BYTES } from './path.ts';
+import { GeometryError, HELD_SEGMENT_BYTES, SMOOTH_RANGE_BYTES } from './path.ts';
 
 export interface StrokeLine {
   readonly from: Point;
@@ -72,7 +72,7 @@ export class DashPattern {
     let total = 0;
     for (const length of lengths) {
       if (!Number.isFinite(length) || length < 0) {
-        throw new RangeError('Dash lengths must be finite and nonnegative.');
+        throw new GeometryError('Dash lengths must be finite and nonnegative.');
       }
       total += length;
     }
@@ -80,7 +80,7 @@ export class DashPattern {
       total *= 2;
     }
     if (!Number.isFinite(phase) || !Number.isFinite(total) || total <= 0) {
-      throw new RangeError('A dash pattern needs a finite positive period and a finite phase.');
+      throw new GeometryError('A dash pattern needs a finite positive period and a finite phase.');
     }
     const remainder = phaseRemainder(Math.abs(phase), total);
     let offset = phase < 0 && remainder !== 0 ? total - remainder : remainder;

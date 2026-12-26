@@ -4,8 +4,7 @@ import type { Bounds, Point } from '../path.ts';
 
 import { allocate } from '../../error/allocation.ts';
 import { clipCoverage } from '../clip.ts';
-import { GeometryError } from '../page/pageRender.ts';
-import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
+import { bandPixels, GeometryError, intersectBounds, pixelBounds } from '../path.ts';
 
 /** The pixels of one device row whose centres an image covers: columns `first` up to, not including, `end`. */
 export interface CoveredColumns {
@@ -108,7 +107,7 @@ export const imageBand = (page: PageRender, toDevice: Matrix): Bounds => {
   const xs = [e, a + e, a + c + e, c + e];
   const ys = [f, b + f, b + d + f, d + f];
   if (![...xs, ...ys].every(value => Number.isFinite(value))) {
-    throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
+    throw new GeometryError('The image matrix must be finite and invertible.');
   }
   const { clip, target } = page;
   // The square's box is clamped to the target before it is rounded to pixels, so that a corner far off the page, past 2^53 pixels, gives an empty band rather than bounds that are not safe integers; clamping to integers changes nothing the target keeps.

@@ -18,6 +18,8 @@ import { Flattener, flattenPath } from '../flatten.ts';
 import { guardBandFlat } from '../guardBand.ts';
 import {
   bandPixels,
+  checkPoint,
+  GeometryError,
   geometryWork,
   HeldTally,
   intersectBounds,
@@ -29,7 +31,7 @@ import {
 } from '../path.ts';
 import { strokePath } from '../stroke.ts';
 
-import { flatDevicePart, geometry, withPartCoverage, withWork } from './pageRender.ts';
+import { flatDevicePart, withPartCoverage, withWork } from './pageRender.ts';
 
 type Colour = readonly [red: number, green: number, blue: number];
 
@@ -192,13 +194,12 @@ class PointBox {
     this.bottom = Math.max(this.bottom, y);
   }
 
-  // The box, throwing RangeError where a side is not finite.
+  // The box, throwing GeometryError where a side is not finite.
   finiteBounds(): Bounds | undefined {
     const { left, top, right, bottom } = this;
     if (left <= right) {
-      if (![left, top, right, bottom].every(value => Number.isFinite(value))) {
-        throw new RangeError('Device coordinates must be finite.');
-      }
+      checkPoint({ x: left, y: top });
+      checkPoint({ x: right, y: bottom });
       return { left, top, right, bottom };
     }
     return undefined;
@@ -208,7 +209,7 @@ class PointBox {
 // A path to stroke, given in user space: the bytes of records it was given in, its control box and its flattened path under a matrix, made without mapping it into records of its own where it can be.
 interface StrokeSource {
   readonly bytes: number;
-  /** The box of every point and control point mapped by `matrix`, undefined for a path of none or one with a NaN coordinate; throws RangeError for another coordinate that is not finite. */
+  /** The box of every point and control point mapped by `matrix`, undefined for a path of none or one with a NaN coordinate; throws GeometryError for another coordinate that is not finite. */
   box(matrix: Matrix): Bounds | undefined;
   /** The path mapped by `matrix` and flattened as flattenPath flattens it, marking the vertices inside each curve when `curveVertices` is set, the records it makes taken through `work.held`. */
   flatten(matrix: Matrix, work: GeometryWork, curveVertices: boolean): FlatPath;
@@ -282,7 +283,7 @@ interface DeviceOutline {
 const strokeOutline = (surface: FillSurface, source: StrokeSource, toDevice: Matrix, line: LineStyle, work: GeometryWork): DeviceOutline | undefined => {
   const [a, b, c, d] = toDevice;
   if (!toDevice.every(value => Number.isFinite(value))) {
-    throw new RangeError('The stroke matrix must be finite.');
+    throw new GeometryError('The stroke matrix must be finite.');
   }
   // The 2 × 2 part divided by its largest entry has entries of at most 1, so neither its squares overflow nor its determinant underflows to 0 for a matrix whose scale is a double.
   const largest = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
@@ -299,7 +300,7 @@ const strokeOutline = (surface: FillSurface, source: StrokeSource, toDevice: Mat
     return undefined;
   }
   if (!Number.isFinite(s)) {
-    throw new RangeError('The stroke matrix must have a finite scale.');
+    throw new GeometryError('The stroke matrix must have a finite scale.');
   }
   // The product of the singular values is the determinant's magnitude.
   const t = largest * (Math.abs(determinant) / major);
@@ -415,7 +416,7 @@ const strokeCentre = (
     return strokePath(scaled, { width: 1, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap: mapRun }, work);
   }
   if (!Number.isFinite(k)) {
-    throw new RangeError('Invalid stroke width or miter limit.');
+    throw new GeometryError('Invalid stroke width or miter limit.');
   }
   // The pen is a circle of diameter k in a space whose axes are the singular directions: user space goes there by x ↦ (s V₁·x, k t V₂·x) and comes back by p ↦ U₁ p.x + U₂ p.y / k, so that k multiplies only what t has made small, and the pen comes back k across along U₁ and 1 across along U₂.
   const minor = minorDirection(normalised);
@@ -591,18 +592,16 @@ const paintSources = (surface: FillSurface, clip: Clip, fill: FillSource | undef
     target.composite(part.band, part.coverage, colour);
   };
   const strokeSource: FlatSource | undefined = stroked === undefined ? undefined : held => strokePart(surface, stroked, held);
-  geometry(() => {
-    withPartCoverage(surface, scanClip, filled?.source, fillCoverage => {
-      withPartCoverage(surface, scanClip, strokeSource, strokeCoverage => {
-        if (filled !== undefined && fillCoverage !== undefined && stroked !== undefined && strokeCoverage !== undefined) {
-          clipKnockout(surface, clip, fillCoverage, strokeCoverage);
-          target.knockout({ ...fillCoverage, colour: [...filled.colour, filled.alpha] }, { ...strokeCoverage, colour: [...stroked.colour, stroked.alpha] });
-        } else if (filled !== undefined && fillCoverage !== undefined) {
-          alone(fillCoverage, [...filled.colour, filled.alpha]);
-        } else if (stroked !== undefined && strokeCoverage !== undefined && stroked.alpha > 0) {
-          alone(strokeCoverage, [...stroked.colour, stroked.alpha]);
-        }
-      });
+  withPartCoverage(surface, scanClip, filled?.source, fillCoverage => {
+    withPartCoverage(surface, scanClip, strokeSource, strokeCoverage => {
+      if (filled !== undefined && fillCoverage !== undefined && stroked !== undefined && strokeCoverage !== undefined) {
+        clipKnockout(surface, clip, fillCoverage, strokeCoverage);
+        target.knockout({ ...fillCoverage, colour: [...filled.colour, filled.alpha] }, { ...strokeCoverage, colour: [...stroked.colour, stroked.alpha] });
+      } else if (filled !== undefined && fillCoverage !== undefined) {
+        alone(fillCoverage, [...filled.colour, filled.alpha]);
+      } else if (stroked !== undefined && strokeCoverage !== undefined && stroked.alpha > 0) {
+        alone(strokeCoverage, [...stroked.colour, stroked.alpha]);
+      }
     });
   });
 };

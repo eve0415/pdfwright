@@ -21,12 +21,11 @@ import { isSourceRefusal } from '../../error/workBudget.ts';
 import { BoxReducer, exactWeights } from '../../resample/boxReducer.ts';
 import { rowBytes, unpackRow } from '../../resample/samples.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
-import { GeometryError } from '../page/pageRender.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { CONVERSION_BYTES } from '../page/renderCharges.ts';
 import { errorReason } from '../page/renderWarnings.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
-import { bandPixels } from '../path.ts';
+import { bandPixels, GeometryError } from '../path.ts';
 
 import { gridLine, gridTolerance, imageBand, pastLine, squareMeetsBand, withImageCoverage } from './imageCoverage.ts';
 import { describeImage, producerAt } from './imageDescription.ts';
@@ -184,7 +183,7 @@ const gridOf = (fromDevice: Matrix, band: Bounds, width: number, height: number)
   ] as const) {
     const point = corner(fromDevice, x, y);
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
-      throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
+      throw new GeometryError('The image matrix must be finite and invertible.');
     }
     low = [Math.min(low[0] ?? 0, point.x), Math.min(low[1] ?? 0, point.y)];
     high = [Math.max(high[0] ?? 0, point.x), Math.max(high[1] ?? 0, point.y)];
@@ -530,7 +529,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     return;
   }
   if (singular(toDevice) || !toDevice.every(value => Number.isFinite(value))) {
-    throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
+    throw new GeometryError('The image matrix must be finite and invertible.');
   }
   // An image whose square meets no pixel of the buffer under the clip's bounds draws nothing, and nothing of it is read, so that one too thin to have an extent in device space, whose inverse may overflow, raises no warning.
   const band = imageBand(page, toDevice);
@@ -539,7 +538,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   }
   const fromDevice = inverse(toDevice);
   if (fromDevice === undefined) {
-    throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
+    throw new GeometryError('The image matrix must be finite and invertible.');
   }
   const named = naming(page, image);
   // An entry ignored as written, and damage to its mask's data, are each their own cause of `image-damaged`, keyed apart from the image's other warnings, so that one hides no other; the subject puts the cause first, so a subject cut to its first code points keeps it. The other kinds keep one subject for each image.

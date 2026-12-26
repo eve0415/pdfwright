@@ -24,7 +24,7 @@ import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, 
 
 import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
 import { shapePath } from './drawText.ts';
-import { chargedFlatten, chargedZeroedScan, flatDevicePart, geometry } from './pageRender.ts';
+import { chargedFlatten, chargedZeroedScan, flatDevicePart } from './pageRender.ts';
 import { chargeModeSteps } from './renderCharges.ts';
 
 // A clip node as built: what it clips to, and the bytes its mask holds reserved while the node is in the chain.
@@ -244,7 +244,7 @@ export class ClipChain {
   private build(node: DrawClip, parent: Clip): BuiltNode {
     const held = new HeldTally(this.surface.memory);
     try {
-      return geometry(() => (node.kind === 'path' ? this.pathNode(node, parent, held) : this.glyphNode(node, parent, held)));
+      return node.kind === 'path' ? this.pathNode(node, parent, held) : this.glyphNode(node, parent, held);
     } finally {
       held.releaseAll();
     }

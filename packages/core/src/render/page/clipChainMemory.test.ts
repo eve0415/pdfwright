@@ -16,12 +16,12 @@ import { pageTarget } from '../../testing/pageTarget.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { GeometryError } from '../path.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
 
 import { ClipChain } from './clipChain.ts';
 import { TextDrawer } from './drawText.ts';
-import { GeometryError } from './pageRender.ts';
 import { RenderCharges } from './renderCharges.ts';
 
 // An 8 by 6 page at one pixel a point, y flipped so that user space is device space, x right and y down.

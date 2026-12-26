@@ -15,12 +15,12 @@ import { pageTarget } from '../../testing/pageTarget.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { GeometryError } from '../path.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
 
 import { ClipChain } from './clipChain.ts';
 import { TextDrawer } from './drawText.ts';
-import { GeometryError } from './pageRender.ts';
 import { RenderCharges } from './renderCharges.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;

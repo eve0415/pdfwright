@@ -8,7 +8,17 @@ import { vectorLength } from '../number/vectorLength.ts';
 import { optionalCurrentMeter } from '../operation/operation.ts';
 
 import { DASH_RUN_BYTES, DashPattern } from './dash.ts';
-import { FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, HeldTally, MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, checkPoint, samePoint } from './path.ts';
+import {
+  FLAT_SUBPATH_BYTES,
+  GeometryError,
+  HELD_SEGMENT_BYTES,
+  HeldTally,
+  MAX_PATH_SEGMENTS,
+  PATH_TOLERANCE,
+  PathSegments,
+  checkPoint,
+  samePoint,
+} from './path.ts';
 
 type Cap = 'butt' | 'round' | 'square';
 type Join = 'miter' | 'round' | 'bevel';
@@ -59,7 +69,7 @@ const lineBetween = (from: Point, to: Point, smoothStart: boolean): StrokeLine |
   const length = Math.sqrt(x * x + y * y);
   const distance = scale * length;
   if (!Number.isFinite(distance)) {
-    throw new RangeError('The stroke segment length must be finite.');
+    throw new GeometryError('The stroke segment length must be finite.');
   }
   const direction = { x: x / length, y: y / length };
   return smoothStart ? { from, to, direction, length: distance, smoothStart } : { from, to, direction, length: distance };
@@ -434,7 +444,7 @@ export const strokePath = (
   work?: GeometryWork,
 ): StrokeOutline => {
   if (!Number.isFinite(width) || width < 0 || !Number.isFinite(miterLimit) || miterLimit < 1) {
-    throw new RangeError('Invalid stroke width or miter limit.');
+    throw new GeometryError('Invalid stroke width or miter limit.');
   }
   const pen = { radius: width / 2, cap, join, miterLimit };
   const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase, work);

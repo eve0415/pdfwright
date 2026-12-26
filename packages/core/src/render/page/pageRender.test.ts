@@ -8,18 +8,12 @@ import { imageBytesBudget, processedBytesBudget, sourceReadBytesBudget, structur
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { withBudgets } from '../../operation/operation.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { compositeBand } from '../composite.ts';
-import { DashPattern } from '../dash.ts';
-import { bandPixels, checkPoint } from '../path.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
 import { strokePath } from '../stroke.ts';
 
-import { GeometryError, geometry, withWork } from './pageRender.ts';
+import { withWork } from './pageRender.ts';
 import { RenderCharges } from './renderCharges.ts';
-
-// Recurses until the call stack overflows.
-const deeper = (depth: number): number => deeper(depth + 1) + 1;
 
 const line = (from: number, to: number): FlatPath => ({
   subpaths: [{ start: { x: from, y: 0 }, points: [{ x: to, y: 0 }], closed: false }],
@@ -28,53 +22,6 @@ const line = (from: number, to: number): FlatPath => ({
 
 // A real numeral of `digits` followed by `zeros` zeros, since content numbers have no exponent and an integer past 2^53 − 1 is invalid.
 const big = (digits: string, zeros: number): string => `${digits}${'0'.repeat(zeros)}.`;
-
-describe('geometry', () => {
-  it.each([
-    [
-      'a device coordinate that is not finite',
-      () => {
-        checkPoint({ x: Number.NaN, y: 0 });
-      },
-    ],
-    ['a dash length that is not finite', () => new DashPattern([Number.POSITIVE_INFINITY], 0)],
-    ['a dash pattern whose period is not finite', () => new DashPattern([1e308, 1e308], 0)],
-    ['a negative line width', () => strokePath(line(0, 1), { width: -1 })],
-    ['a miter limit below 1', () => strokePath(line(0, 1), { width: 1, miterLimit: 0.5 })],
-    // −1.5e308 to 1.5e308 is a span past the largest double.
-    ['a stroke segment whose length is not finite', () => strokePath(line(-1.5e308, 1.5e308), { width: 1 })],
-  ])('turns the RangeError a geometry module throws for %s into a GeometryError', (_name, run) => {
-    expect(() => {
-      geometry(run);
-    }).toThrow(GeometryError);
-  });
-
-  it.each([
-    [
-      'a release of more render bytes than are reserved',
-      () => {
-        new RenderMemory().release(1);
-      },
-    ],
-    ['a band whose bounds are not integers', () => bandPixels({ left: 0.5, top: 0, right: 1, bottom: 1 })],
-    [
-      'a coverage that does not match its band',
-      () => {
-        const box = { left: 0, top: 0, right: 2, bottom: 2 };
-        compositeBand({ rgba: new Uint8ClampedArray(16), box }, box, new Uint8Array(3), [0, 0, 0, 255]);
-      },
-    ],
-    ['a RangeError from elsewhere', () => 'x'.repeat(-1)],
-  ])('passes the RangeError of %s unchanged', (_name, run) => {
-    expect(() => {
-      geometry(run);
-    }).toThrow(RangeError);
-  });
-
-  it('passes the RangeError of a call stack that overflows unchanged', () => {
-    expect(() => geometry(() => deeper(0))).toThrow(RangeError);
-  });
-});
 
 // The page is 4 by 4 points at one pixel a point; the fill after Q covers columns and rows 1 and 2.
 const renderStroke = (content: string) =>
