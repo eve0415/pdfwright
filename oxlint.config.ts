@@ -90,7 +90,30 @@ const strictTypeChecked = {
 
 // ECMA-262 leaves the results of these implementation-approximated, and engines differ in their last bits, so nothing the library computes may depend on them; number/vectorLength.ts and core's other kernels in number/ stand in for them.
 // `**` is as approximate, but no rule can tell a power of two, which is exact, from another power.
-const APPROXIMATED = ['hypot', 'pow', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log'] as const;
+const APPROXIMATED = [
+  'hypot',
+  'pow',
+  'cbrt',
+  'exp',
+  'expm1',
+  'log',
+  'log10',
+  'log1p',
+  'log2',
+  'sin',
+  'cos',
+  'tan',
+  'asin',
+  'acos',
+  'atan',
+  'atan2',
+  'sinh',
+  'cosh',
+  'tanh',
+  'asinh',
+  'acosh',
+  'atanh',
+] as const;
 
 export default defineConfig({
   extends: [cloudflare],

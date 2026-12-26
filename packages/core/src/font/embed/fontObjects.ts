@@ -71,7 +71,7 @@ const glyphTop = (internals: TrueTypeOutlineInternals, glyph: number): number | 
 };
 
 // ISO 32000-1:2008, Table 122 requires StemV, which TrueType does not store: from usWeightClass as dvipdfmx and ReportLab estimate it, 88 at weight 400, or 80 without OS/2.
-const stemV = (weightClass: number | undefined): number => (weightClass === undefined ? 80 : Math.round(50 + (weightClass / 65) ** 2));
+const stemV = (weightClass: number | undefined): number => (weightClass === undefined ? 80 : Math.round(50 + (weightClass / 65) * (weightClass / 65)));
 
 // The widest StemV taken from a font, in glyph space: a vertical stem no wider than the em. The weight estimate above stays under 300 for every usWeightClass up to 1,000.
 const MAX_STEM_V = 1000;
