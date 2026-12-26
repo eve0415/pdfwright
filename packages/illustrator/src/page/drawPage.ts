@@ -29,6 +29,7 @@ import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 
+import { boardPages } from './boardPage.ts';
 import { itemsOnPage, measureItems } from './pageItems.ts';
 
 export interface DrawPageOptions {
@@ -296,24 +297,8 @@ export const drawPage = (
   // Each item is measured once, however many artboards there are.
   const measured = several ? model.layers.map(layer => (layer.visible === false ? [] : measureItems(layer.items, fractionDigits))) : [];
   const images = several ? new Map<RasterItem, PdfImage>() : undefined;
-  const pages = model.artboards.map((artboard, artboardIndex): PdfPage => {
-    const x = coordinateLength(artboard.x ?? 0);
-    const y = coordinateLength(artboard.y ?? 0);
-    const width = coordinateLength(artboard.width);
-    const height = coordinateLength(artboard.height);
-    const mediaWidth = add(add(coordinateLength(left), width), coordinateLength(right));
-    const mediaHeight = add(add(coordinateLength(bottom), height), coordinateLength(top));
+  const pages = boardPages(model, fractionDigits).map(({ x, y, width, height, mediaWidth, mediaHeight, move, frame }): PdfPage => {
     const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
-    // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
-    const move = artboardIndex === 0 ? ([left, bottom] as const) : ([subtract(coordinateLength(left), x), subtract(coordinateLength(bottom), y)] as const);
-    const [minPageX, minPageY] = [number(x) - number(left), number(y) - number(bottom)];
-    const [moveX, moveY] = [written(move[0]), written(move[1])];
-    // The page's MediaBox in model coordinates.
-    const frame = {
-      given: { minX: minPageX, minY: minPageY, maxX: minPageX + number(mediaWidth), maxY: minPageY + number(mediaHeight) },
-      written: { minX: -moveX, minY: -moveY, maxX: written(mediaWidth) - moveX, maxY: written(mediaHeight) - moveY },
-      fractionDigits,
-    };
     // The layers with only the items the page draws.
     const drawn = measured.map(items => itemsOnPage(items, frame));
     const pageLayers = several ? model.layers.map((layer, index) => ({ ...layer, items: (drawn[index] ?? []).map(({ item }) => item) })) : model.layers;
