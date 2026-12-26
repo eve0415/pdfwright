@@ -19,6 +19,7 @@ import {
   byteAt,
   card16,
   escaped,
+  forEachCharsetRange,
   invalid,
   offsetAt,
   truncated,
@@ -379,7 +380,7 @@ const checkPrivates = (table: Uint8Array, dicts: ReadonlyArray<DictWithPrivate>,
 };
 
 /**
- * Checks a charset (Adobe Technical Note #5176, 13): offsets 0 to 2 name a predefined charset, which must name every glyph and which "CID fonts must not use"; otherwise format 0 lists an identifier for each glyph after .notdef, and formats 1 and 2 cover them with ranges of a first identifier and a Card8 or Card16 count of those that follow, read "until all glyphs in the font are covered", so that only the identifiers of glyphs the font has are checked.
+ * Checks a charset (Adobe Technical Note #5176, 13): offsets 0 to 2 name a predefined charset, which must name every glyph and which "CID fonts must not use"; any other is walked by forEachCharsetRange, so that only the identifiers of glyphs the font has are checked.
  * A name-keyed font's identifiers are SIDs, which must name a standard string or one of the String INDEX, `sids` of them; a CID-keyed font's are CIDs, and it has no `sids`. `mode` lets both be otherwise (CffTableMode).
  */
 const checkCharset = (
@@ -402,42 +403,11 @@ const checkCharset = (
     }
     return;
   }
-  const checkId = (id: number, field: number): void => {
-    if (sids !== undefined && id >= sids && mode === 'strict') {
-      throw invalid(`the charset names SID ${String(id)}, which is past the last string`, field);
+  forEachCharsetRange(table, offset, glyphCount, (first, count, field) => {
+    if (sids !== undefined && first + count - 1 >= sids && mode === 'strict') {
+      throw invalid(`the charset names SID ${String(first + count - 1)}, which is past the last string`, field);
     }
-  };
-  const format = byteAt(table, offset);
-  const glyphs = glyphCount - 1;
-  if (format === 0) {
-    if (offset + 1 + 2 * glyphs > table.length) {
-      throw truncated('the charset', offset);
-    }
-    for (let glyph = 0; glyph < glyphs; glyph++) {
-      checkId(card16(table, offset + 1 + 2 * glyph), offset + 1 + 2 * glyph);
-    }
-    return;
-  }
-  if (format !== 1 && format !== 2) {
-    throw invalid(`charset format ${String(format)} is not 0, 1 or 2`, offset);
-  }
-  const width = format === 1 ? 1 : 2;
-  let covered = 0;
-  let field = offset + 1;
-  while (covered < glyphs) {
-    if (field + 2 + width > table.length) {
-      throw truncated('the charset', field);
-    }
-    const first = card16(table, field);
-    // A last range may run past the last glyph; only the identifiers of glyphs the font has count.
-    const used = Math.min(offsetAt(table, field + 2, width), glyphs - covered - 1);
-    if (first + used > 0xff_ff) {
-      throw invalid(`a charset range from ${String(first)} runs past identifier 65535`, field);
-    }
-    checkId(first + used, field);
-    covered += used + 1;
-    field += 2 + width;
-  }
+  });
 };
 
 /**

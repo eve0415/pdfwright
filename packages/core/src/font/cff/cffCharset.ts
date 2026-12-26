@@ -4,7 +4,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { latin1 } from '../../object/objectValues.ts';
 import { STANDARD_ENCODING } from '../encoding/simpleEncodings.ts';
 
-import { CHARSET, ENCODING, STANDARD_STRINGS, byteAt, card16, truncated } from './cffFormat.ts';
+import { CHARSET, ENCODING, STANDARD_STRINGS, byteAt, card16, forEachCharsetRange, truncated } from './cffFormat.ts';
 import { CFF_STANDARD_STRINGS } from './cffStandardStrings.ts';
 import { objectAt } from './cffTable.ts';
 
@@ -49,39 +49,12 @@ export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset
       identifiers[glyph] = glyph;
     }
   } else {
-    const format = byteAt(table, offset);
-    if (offset >= table.length) {
-      throw truncated('the charset', offset);
-    }
-    if (format === 0) {
-      if (offset + 1 + 2 * (glyphCount - 1) > table.length) {
-        throw truncated('the charset', offset);
+    let glyph = 1;
+    forEachCharsetRange(table, offset, glyphCount, (first, count) => {
+      for (let step = 0; step < count; step++) {
+        identifiers[glyph++] = first + step;
       }
-      for (let glyph = 1; glyph < glyphCount; glyph++) {
-        identifiers[glyph] = card16(table, offset + 1 + 2 * (glyph - 1));
-      }
-    } else if (format === 1 || format === 2) {
-      const width = format === 1 ? 1 : 2;
-      let glyph = 1;
-      let field = offset + 1;
-      while (glyph < glyphCount) {
-        if (field + 2 + width > table.length) {
-          throw truncated('the charset', field);
-        }
-        const first = card16(table, field);
-        // A last range may run past the last glyph; only the identifiers of glyphs the font has count.
-        const used = Math.min(width === 1 ? byteAt(table, field + 2) : card16(table, field + 2), glyphCount - glyph - 1);
-        if (first + used > 0xff_ff) {
-          throw new ParseError(`a charset range from ${String(first)} runs past identifier 65535`, field, 'font-invalid');
-        }
-        for (let step = 0; step <= used; step++) {
-          identifiers[glyph++] = first + step;
-        }
-        field += 2 + width;
-      }
-    } else {
-      throw new ParseError(`charset format ${String(format)} is not 0, 1 or 2`, offset, 'font-invalid');
-    }
+    });
   }
   const glyphs = new Map<number, number>();
   for (let glyph = glyphCount - 1; glyph >= 0; glyph--) {

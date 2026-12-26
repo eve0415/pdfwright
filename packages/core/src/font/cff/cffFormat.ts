@@ -62,3 +62,46 @@ export const shortInteger = (value: number): Array<number> => {
   }
   return [28, (value >> 8) & 0xff, value & 0xff];
 };
+
+/**
+ * Walks the charset of format 0, 1 or 2 at `offset` (Adobe Technical Note #5176, 13), calling `visit` with each run of consecutive identifiers it gives the glyphs from glyph 1 on: the first identifier, the glyphs of the run and the offset of the run's entry. Format 0 holds an identifier for each glyph, a run of one, and formats 1 and 2 ranges of a first identifier and a Card8 or Card16 count of those that follow, read "until all glyphs in the font are covered", so that a last range is cut at the last glyph.
+ * The work is one read of each identifier or range. A charset that runs past the table throws ParseError with reason `font-truncated`, and another format or a run past identifier 65,535 with reason `font-invalid`.
+ */
+export const forEachCharsetRange = (
+  table: Uint8Array,
+  offset: number,
+  glyphCount: number,
+  visit: (first: number, count: number, field: number) => void,
+): void => {
+  const format = byteAt(table, offset);
+  const glyphs = glyphCount - 1;
+  if (format === 0) {
+    if (offset + 1 + 2 * glyphs > table.length) {
+      throw truncated('the charset', offset);
+    }
+    for (let glyph = 0; glyph < glyphs; glyph++) {
+      visit(card16(table, offset + 1 + 2 * glyph), 1, offset + 1 + 2 * glyph);
+    }
+    return;
+  }
+  if (format !== 1 && format !== 2) {
+    throw invalid(`charset format ${String(format)} is not 0, 1 or 2`, offset);
+  }
+  const width = format === 1 ? 1 : 2;
+  let covered = 0;
+  let field = offset + 1;
+  while (covered < glyphs) {
+    if (field + 2 + width > table.length) {
+      throw truncated('the charset', field);
+    }
+    const first = card16(table, field);
+    // A last range may run past the last glyph; only the identifiers of glyphs the font has count.
+    const used = Math.min(offsetAt(table, field + 2, width), glyphs - covered - 1);
+    if (first + used > 0xff_ff) {
+      throw invalid(`a charset range from ${String(first)} runs past identifier 65535`, field);
+    }
+    visit(first, used + 1, field);
+    covered += used + 1;
+    field += 2 + width;
+  }
+};
