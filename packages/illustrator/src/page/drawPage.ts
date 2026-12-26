@@ -369,15 +369,7 @@ export const drawPage = (
           if (several && items.length === 0) {
             return;
           }
-          const group = document.group({ bbox, isolated: false, knockout: false }, groupContent => {
-            for (const item of items) {
-              drawItem(groupContent, item, resources);
-            }
-          });
-          drawing.save();
-          drawing.graphicsState({ fillAlpha: layer.opacity, strokeAlpha: layer.opacity });
-          drawing.group(group, [1, 0, 0, 1, 0, 0]);
-          drawing.restore();
+          drawItem(drawing, { kind: 'group', opacity: layer.opacity, items }, resources);
         });
       }
     });
