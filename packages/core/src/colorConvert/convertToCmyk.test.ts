@@ -86,10 +86,10 @@ describe('RGB image sample length', () => {
       entries: '/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 3/Columns 2>>',
       prefix: [0],
     },
-  ])('accepts exactly one $filter row and refuses one excess byte', ({ encode, entries, prefix }) => {
+  ])('accepts exactly one $filter row and refuses one excess sample byte', ({ encode, entries, prefix }) => {
     const row = [...prefix, 0, 30, 90, 255, 128, 64];
     expect(convertRgbImage(encode(Uint8Array.from(row)), entries)).toStrictEqual({ converted: 1, keptRgbImages: [] });
-    const convertOverlong = () => convertRgbImage(encode(Uint8Array.of(...row, 0)), entries);
+    const convertOverlong = () => convertRgbImage(encode(Uint8Array.of(...row, ...prefix, 0)), entries);
     expect(convertOverlong).toThrow(ValidationError);
     expect(convertOverlong).toThrow(expect.objectContaining({ reason: 'color-space' }));
   });

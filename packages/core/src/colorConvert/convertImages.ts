@@ -373,12 +373,7 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
   chargeImageRead({ image: geometry, declared: expected, encoded: image.data });
   // No data, or a lone FlateDecode, gives the rows and nothing besides them but the tags of a predictor; any other chain is charged what each filter produces, which the rows do not bound.
   const rowsAlone = filters.length === 0 || (filters.length === 1 && filters[0]?.name === 'FlateDecode');
-  // A PNG tag past the last row is data the dimensions do not call for, though it decodes to nothing.
-  let bareTags = 0;
   const chunks = streamedChunks(image.data, filters, {
-    onBareTag: () => {
-      bareTags++;
-    },
     meter: rowsAlone ? STOPS_ONLY : runningMeter,
     memory: UNCOUNTED,
     deref: lookUp,
@@ -410,7 +405,7 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
   } finally {
     chunks.return(undefined);
   }
-  if (length !== expected || bareTags > 0) {
+  if (length !== expected) {
     wrongLength();
   }
 };

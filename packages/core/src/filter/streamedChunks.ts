@@ -45,8 +45,6 @@ export interface StreamedChunksOptions {
   readonly readOn: () => boolean;
   /** The longest row a FlateDecode or LZWDecode predictor may have, in bytes without a PNG row's tag; a predictor whose row is longer throws ResourceLimitError `predictor-row-bytes` before its stage reads any of its input. */
   readonly maxPredictorRowBytes: number;
-  /** Told that a PNG predictor's data ended after a row's tag with no byte of the row, which gives no output, so that a reader that accepts only whole rows cannot find it by counting. */
-  readonly onBareTag?: () => void;
 }
 
 const CHUNK = 65_536;
@@ -224,7 +222,6 @@ interface StageContext {
   readonly memory: ChunkMemory;
   readonly maxPredictorRowBytes: number;
   readonly readOn: () => boolean;
-  readonly onBareTag: (() => void) | undefined;
   /** The warnings each stage has reported, one array for each stage in chain order, since the stages are made in that order, so that they go to `warn` in chain order whichever stage reaches the end of its input first. */
   readonly reported: Array<Array<LoadWarning>>;
   /** The stages that ended before their input did, in the order they ended, which is chain order: once a stage has ended this way, no stage before it is read again until a read-on. */
@@ -750,8 +747,7 @@ class RowBuffer {
  * Each byte is undone in place in the tagged row as it arrives, from the bytes before it and the row above, and written, so that the work done is proportional to the bytes read, however long the row; a partial last row is undone as far as it goes, as decodeStream's predictor does, and a tag is checked as soon as it arrives, even when no byte follows it.
  * The tagged row grows as its bytes arrive and the row above is kept from the end of the first whole row, so that a long row of which only part arrives holds only that part.
  */
-const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, context: StageContext): Generator<Uint8Array> {
-  const { memory } = context;
+const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
   const size = predictorRowBytes(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const taggedRow = new RowBuffer(memory, size + 1);
@@ -775,9 +771,6 @@ const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: 
       taggedRow.hold(filled + 1);
       const read = source.read(taggedRow.bytes, filled, taggedRow.bytes.length - filled);
       if (read === 0) {
-        if (filled === 1) {
-          context.onBareTag?.();
-        }
         break;
       }
       filled += read;
@@ -854,7 +847,7 @@ const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters
       `A predictor row of ${String(size)} bytes is longer than the ${String(context.maxPredictorRowBytes)} bytes its rows may hold.`,
     );
   }
-  yield* parameters.predictor === 2 ? tiffRows(source, writer, parameters, context.memory) : pngRows(source, writer, parameters, context);
+  yield* parameters.predictor === 2 ? tiffRows(source, writer, parameters, context.memory) : pngRows(source, writer, parameters, context.memory);
 };
 
 // The decode parameters each filter reads, in the order it reads them: ISO 32000-1:2008, 7.4.4.3, Table 8 for FlateDecode and LZWDecode, and 7.4.10, Table 14 for Crypt; decodeStream reads the same.
@@ -1123,7 +1116,6 @@ export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArr
     memory: options.memory,
     maxPredictorRowBytes: options.maxPredictorRowBytes,
     readOn: options.readOn,
-    onBareTag: options.onBareTag,
     pending: [],
     reported: [],
   };

@@ -216,9 +216,11 @@ describe('an image whose predictor rows differ in length from its own', () => {
     expect(converted('/Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 3/Columns 4>>', deflateZlib(differences))).toStrictEqual(converted('', samples));
   });
 
-  it.each([3, 12])('refuses a tag after the last predictor row of %i bytes, which decodes to nothing', length => {
-    const data = deflateZlib(Uint8Array.of(...up(length), 2));
-    expect(() => converted(`/Filter/FlateDecode/DecodeParms<</Predictor 12/Colors 3/Columns ${String(length / 3)}>>`, data)).toThrow(
+  // The data that decodes is what the dimensions call for: a tag with no byte of a row after it decodes to nothing, and one byte more does not.
+  it.each(chains)('accepts a tag after the last predictor row in a $chain chain, and refuses a byte after that tag', ({ filter, parameters, encode }) => {
+    const entries = `/Filter${filter}/DecodeParms${parameters('<</Predictor 12/Colors 3/Columns 2>>')}`;
+    expect(converted(entries, encode(Uint8Array.of(...up(6), 2)))).toStrictEqual(converted('', samples));
+    expect(() => converted(entries, encode(Uint8Array.of(...up(6), 2, 0)))).toThrow(
       expect.objectContaining({ name: 'ValidationError', reason: 'color-space' }),
     );
   });
