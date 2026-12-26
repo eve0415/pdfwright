@@ -8,6 +8,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
+import { effectiveResources } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
@@ -610,7 +611,8 @@ const pageUsesTransparency = (document: LoadedDocument, internals: DocumentInter
   if (content.problems.length > 0) {
     throw new ValidationError('page content cannot be read', 'unreadable-resource');
   }
-  const resources = page.resources();
+  // Borrowed rather than copied, as any number of pages can inherit one resource dictionary (ISO 32000-1:2008, 7.7.3.4).
+  const resources = effectiveResources(internals.objects, entry) ?? new Entries();
   const scan = new TransparencyScan(internals, resources);
   return scan.operations(content.streams, resources) || scan.annotations(object.entries.get(key('Annots')));
 };
