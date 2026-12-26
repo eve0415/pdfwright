@@ -1,5 +1,5 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { BoundedOutput } from './boundedOutput.ts';
+import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
@@ -7,20 +7,15 @@ import { eachStreamSpan } from '../object/streamBytes.ts';
 const CLEAR = 256;
 const EOD = 257;
 
-/** LZWDecode output, and the offset after the byte that holds the end of the EOD code, or undefined where the data has none. */
-export interface DecodedLzw {
-  readonly data: Uint8Array<ArrayBuffer>;
-  readonly end: number | undefined;
-}
-
 const CODES = 4096;
 
 /**
+ * Decodes LZWDecode data into `options.output`; `end` is the offset after the byte that holds the end of the EOD code.
  * ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, most significant bit first, 256 clears the table and 257 marks EOD.
  * With EarlyChange 1 (the default, Table 8) the code length grows one code early.
  * Each table entry is the entry before it and one byte, so the table holds a prefix code, the appended byte, the first byte and the length of each of its 4,096 entries, and each code's entry is spelt backwards from them into one scratch array.
  */
-export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyChange: number; readonly output: BoundedOutput }): DecodedLzw => {
+export const decodeLzw = (data: StreamBytes, options: { readonly earlyChange: number; readonly output: BoundedOutput }): FilterOutput => {
   const { output } = options;
   const early = options.earlyChange === 0 ? 0 : 1;
   const prefix = new Uint16Array(CODES);
@@ -85,7 +80,3 @@ export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyCha
   }
   return { data: output.toUint8Array(), end: undefined };
 };
-
-/** Decodes LZWDecode data into `options.output` (`decodeLzwWithEnd`). */
-export const decodeLzw = (data: StreamBytes, options: { readonly earlyChange: number; readonly output: BoundedOutput }): Uint8Array<ArrayBuffer> =>
-  decodeLzwWithEnd(data, options).data;

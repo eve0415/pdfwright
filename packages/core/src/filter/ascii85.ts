@@ -1,11 +1,10 @@
-import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { BoundedOutput } from './boundedOutput.ts';
+import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
-import { byteAt, SpanView } from '../object/spanView.ts';
-import { eachStreamSpan } from '../object/streamBytes.ts';
+import { byteAt, byteView } from '../object/spanView.ts';
+import { eachStreamSpan, isSourceStreamBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 const writeGroup = (output: BoundedOutput, value: number, count: number): void => {
@@ -15,26 +14,31 @@ const writeGroup = (output: BoundedOutput, value: number, count: number): void =
   }
 };
 
-/** Where ASCII85Decode data ends: the offset after its EOD marker `~>`, or undefined where no `~` comes or the first is not followed by `>` (ISO 32000-1:2008, 7.4.3). */
-export const ascii85End = (data: ByteView): number | undefined => {
-  const tilde = SpanView.is(data) ? data.indexOf(0x7e, 0, data.length) : data.indexOf(0x7e);
-  return tilde >= 0 && byteAt(data, tilde + 1) === 0x3e ? tilde + 2 : undefined;
+// The byte that follows the one at `offset` of `span`, which starts at byte `base` of `data`. Data still in a source read in pages is not read past the span, since a decode reads no page past where it stops.
+const following = (data: StreamBytes, span: Uint8Array, base: number, offset: number): number | undefined => {
+  if (offset + 1 < span.length) {
+    return span[offset + 1];
+  }
+  return isSourceStreamBytes(data) ? undefined : byteAt(byteView(data), base + offset + 1);
 };
 
 /**
  * Decodes ASCII85Decode data into `output`, which refuses output past its limit; ParseError for a character outside the encoding or a group above 2^32 - 1.
+ * `end` is the offset after the EOD marker `~>`, undefined where no `~` comes or the first is not followed by `>`, or, in data still in a source read in pages, where the `~` is the last byte of its page.
  * ISO 32000-1:2008, 7.4.3: characters ! through u carry base-85 digits, z stands for four zero bytes, ~> ends the data and white space is ignored.
  */
-export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
+export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): FilterOutput => {
   let value = 0;
   let digits = 0;
   let base = 0;
   let closed = false;
+  let end: number | undefined;
   spans: for (const span of eachStreamSpan(data)) {
     for (let offset = 0; offset < span.length; offset++) {
       const byte = span[offset] ?? 0;
       if (byte === 0x7e) {
         closed = true;
+        end = following(data, span, base, offset) === 0x3e ? base + offset + 2 : undefined;
         break spans;
       }
       if (isWhitespace(byte)) {
@@ -92,5 +96,5 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Ar
     }
     writeGroup(output, value, digits - 1);
   }
-  return output.toUint8Array();
+  return { data: output.toUint8Array(), end };
 };

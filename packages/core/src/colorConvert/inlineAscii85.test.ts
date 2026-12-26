@@ -25,7 +25,7 @@ describe('inline ASCII85 encoding', () => {
       fc.property(data, bytes => {
         const text = encodeAscii85(bytes);
         expect(latin1Text(text)).toMatch(/^[!-uz]*~>$/u);
-        expect(decodeAscii85(text, new BoundedOutput(1024, 'ASCII85Decode', undefined))).toStrictEqual(bytes);
+        expect(decodeAscii85(text, new BoundedOutput(1024, 'ASCII85Decode', undefined)).data).toStrictEqual(bytes);
       }),
     );
   });

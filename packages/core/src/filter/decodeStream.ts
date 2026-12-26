@@ -4,6 +4,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { FilterOutput } from './boundedOutput.ts';
 import type { DecoderStep, Deref, PlannedFilter } from './filterPlan.ts';
 import type { PredictorParameters } from './predictor.ts';
 
@@ -16,7 +17,6 @@ import { cloneDictionary } from '../object/cloneObject.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { byteView } from '../object/spanView.ts';
 import {
   contiguousStreamBytes,
   copyContiguousStreamBytes,
@@ -28,8 +28,8 @@ import {
   streamSpans,
 } from '../object/streamBytes.ts';
 
-import { ascii85End, decodeAscii85 } from './ascii85.ts';
-import { asciiHexEnd, decodeAsciiHex } from './asciiHex.ts';
+import { decodeAscii85 } from './ascii85.ts';
+import { decodeAsciiHex } from './asciiHex.ts';
 import { BoundedOutput } from './boundedOutput.ts';
 import {
   DECODER_KEYS,
@@ -42,9 +42,9 @@ import {
   readDecoderValues,
   unsupportedFilter,
 } from './filterPlan.ts';
-import { decodeLzwWithEnd } from './lzw.ts';
+import { decodeLzw } from './lzw.ts';
 import { predictorInputLimit, undoPredictor } from './predictor.ts';
-import { decodeRunLength, runLengthEnd } from './runLength.ts';
+import { decodeRunLength } from './runLength.ts';
 
 export interface DecodeContext {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. */
@@ -230,12 +230,6 @@ const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): R
     deref,
   );
 
-/** One filter's output, and the offset in its input after its end-of-data marker, or undefined where the input ends without one. */
-export interface FilterOutput {
-  readonly data: Uint8Array<ArrayBuffer>;
-  readonly end: number | undefined;
-}
-
 // CWE-400: a read of a source read in pages runs the source's code, which can charge the meter a decoder writes against, as by decoding another document under the same budget, so the decoder's output charges what it wrote before each read and takes the meter's room again after it.
 const settledReads = (data: StreamBytes, output: { settle(): void }): StreamBytes =>
   isSourceStreamBytes(data)
@@ -272,9 +266,9 @@ const bounded = (
   name: string,
   context: DecodeContext,
   data: StreamBytes,
-  decode: (data: StreamBytes, output: BoundedOutput) => Uint8Array<ArrayBuffer>,
+  decode: (data: StreamBytes, output: BoundedOutput) => FilterOutput,
   limit = context.maxDecodedBytes,
-): Uint8Array<ArrayBuffer> => {
+): FilterOutput => {
   const output = new BoundedOutput(limit, name, context.meter, context.held);
   try {
     return decode(settledReads(data, output), output);
@@ -299,7 +293,7 @@ const predicted = (decoded: Uint8Array<ArrayBuffer>, parameters: PredictorParame
   return output;
 };
 
-const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: DecodeContext, readEnd = false): FilterOutput => {
+const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: DecodeContext): FilterOutput => {
   switch (name) {
     case 'FlateDecode': {
       const parameters = predictorParameters(values);
@@ -311,28 +305,17 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
       const earlyChange = integerParameter(values, 'EarlyChange', 1);
       const parameters = predictorParameters(values);
       const limit = predictorInputLimit(parameters, context.maxDecodedBytes);
-      let end: number | undefined;
-      const decoded = bounded(
-        name,
-        context,
-        data,
-        (read, output) => {
-          const lzw = decodeLzwWithEnd(read, { earlyChange, output });
-          end = lzw.end;
-          return lzw.data;
-        },
-        limit,
-      );
-      return { data: predicted(decoded, parameters, context), end };
+      const decoded = bounded(name, context, data, (read, output) => decodeLzw(read, { earlyChange, output }), limit);
+      return { data: predicted(decoded.data, parameters, context), end: decoded.end };
     }
     case 'ASCIIHexDecode': {
-      return { data: bounded(name, context, data, (read, output) => decodeAsciiHex(read, output)), end: readEnd ? asciiHexEnd(byteView(data)) : undefined };
+      return bounded(name, context, data, decodeAsciiHex);
     }
     case 'ASCII85Decode': {
-      return { data: bounded(name, context, data, (read, output) => decodeAscii85(read, output)), end: readEnd ? ascii85End(byteView(data)) : undefined };
+      return bounded(name, context, data, decodeAscii85);
     }
     case 'RunLengthDecode': {
-      return { data: bounded(name, context, data, (read, output) => decodeRunLength(read, output)), end: readEnd ? runLengthEnd(byteView(data)) : undefined };
+      return bounded(name, context, data, decodeRunLength);
     }
     default: {
       throw unsupportedFilter(name);
@@ -516,7 +499,7 @@ export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalL
     const decode = checksSamples ? { ...outputContext, maxDecodedBytes: finalLimit } : outputContext;
     try {
       // Identity Crypt has no end-of-data marker. The image chain already validated its parameters.
-      const output = step.name === 'Crypt' ? { data, end: undefined } : applyFilter(step, data, decode, true);
+      const output = step.name === 'Crypt' ? { data, end: undefined } : applyFilter(step, data, decode);
       checkDecodedLength(output.data.byteLength, decode.maxDecodedBytes);
       steps.push({ ...output, input: data });
       data = output.data;
