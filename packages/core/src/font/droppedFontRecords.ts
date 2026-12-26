@@ -1,7 +1,7 @@
-import type { RecencyLinks } from '../document/recencyMap.ts';
+import type { RecencyLinks } from '../collection/recencyMap.ts';
 import type { ReadSet } from './readSet.ts';
 
-import { RecencyMap } from '../document/recencyMap.ts';
+import { RecencyMap } from '../collection/recencyMap.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 /** The counted bytes of the records a FontCache keeps of the fonts it dropped (see `FontCache`). */

@@ -14,6 +14,7 @@ import type { SourceRead } from './loadDocument.ts';
 import type { CallOutcome } from './loadLog.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { RecencyMap } from '../collection/recencyMap.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ElasticHolding } from '../error/heldCount.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -31,8 +32,6 @@ import { MAX_LOAD_WARNINGS } from '../parse/loadWarning.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 import { ABSENT, COMPRESSED, IN_FILE, headerMatches } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
-
-import { RecencyMap } from './recencyMap.ts';
 
 /** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
 export type Aside = <R>(read: () => R) => R;

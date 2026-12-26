@@ -7,10 +7,10 @@ import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { RecencyMap } from '../collection/recencyMap.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { EditedObjects } from '../document/editedObjects.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { RecencyMap } from '../document/recencyMap.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
