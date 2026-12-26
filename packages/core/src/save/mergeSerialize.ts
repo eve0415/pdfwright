@@ -2,6 +2,7 @@ import type { ObjectStore } from '../document/objectStore.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SourceEntry, SourceNode } from '../parse/parseObject.ts';
+import type { OriginalValue } from './originalValue.ts';
 import type { SaveWarning } from './saveWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -27,6 +28,14 @@ export interface MergeContext {
 }
 
 const LENGTH = pdfName('Length').bytes;
+
+/** The context that writes a value against `original`, as `originalValue` gives it, or as a new value when there is none. */
+export const mergeContext = (original: OriginalValue | undefined, fractionDigits: number, warn: MergeContext['warn']): MergeContext => ({
+  original: original?.node,
+  bytes: original?.bytes ?? new Uint8Array(),
+  fractionDigits,
+  warn,
+});
 
 /** The last entry of the original with some key, and whether earlier entries had the key too. */
 interface LastEntry {
@@ -216,17 +225,10 @@ export interface ChangedObjectOptions {
   readonly fractionDigits: number;
 }
 
-const changedObjectContext = (objectNumber: number, options: ChangedObjectOptions): MergeContext => {
-  const original = originalValue(options.store, objectNumber);
-  return {
-    original: original?.node,
-    bytes: original?.bytes ?? new Uint8Array(),
-    fractionDigits: options.fractionDigits,
-    warn: (): void => {
-      // The writers report duplicate keys when they write the object.
-    },
-  };
-};
+const changedObjectContext = (objectNumber: number, options: ChangedObjectOptions): MergeContext =>
+  mergeContext(originalValue(options.store, objectNumber), options.fractionDigits, () => {
+    // The writers report duplicate keys when they write the object.
+  });
 
 /** The bytes a save writes for a changed or new direct value, preserving syntax carried forward from the source. */
 export const changedObjectBytes = (objectNumber: number, value: PdfDirectObject, options: ChangedObjectOptions): Uint8Array => {

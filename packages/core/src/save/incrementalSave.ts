@@ -21,7 +21,7 @@ import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { PdfEmitter } from './emitter.ts';
 import { writeFooter } from './fileFrame.ts';
-import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
+import { emitMerged, mergeContext, mergeSerialize } from './mergeSerialize.ts';
 import { annotateOriginal, originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
@@ -84,13 +84,36 @@ const baseTrailerNode = (input: SaveInput): OriginalValue | undefined => {
   return annotateOriginal(bytes, input.store.parseLimits);
 };
 
-const identifiers = (trailer: PdfDictionaryEntries): readonly [Uint8Array, Uint8Array] | undefined => {
-  const id = trailer.get(TRAILER_KEYS.id);
+/** The source's identifier pair, when this save derives the second identifier from what it writes: the caller supplied none and the trailer has an ID of two strings. */
+export const derivesIdentifier = ({ fileIdentifier, structure }: SaveInput): readonly [Uint8Array, Uint8Array] | undefined => {
+  if (fileIdentifier !== 'derive') {
+    return undefined;
+  }
+  const id = structure.trailer.get(TRAILER_KEYS.id);
   if (id?.kind !== 'array') {
     return undefined;
   }
   const [first, second] = id.items;
   return first?.kind === 'string' && second?.kind === 'string' ? [first.bytes, second.bytes] : undefined;
+};
+
+/**
+ * The file identifier a save writes: the caller's pair, else the source's first identifier with the digest of what `emitter` hashed followed by `withoutId`, the trailer or stream dictionary without ID, and none for a source without an ID.
+ * ISO 32000-1:2008, 14.4: the first identifier "shall not change when the file is incrementally updated"; the second is "a changing identifier based on the file's contents at the time it was last updated".
+ */
+export const savedIdentifier = (input: SaveInput, emitter: PdfEmitter, withoutId: () => Uint8Array): readonly [Uint8Array, Uint8Array] | undefined => {
+  if (input.fileIdentifier !== 'derive') {
+    return input.fileIdentifier;
+  }
+  const previous = derivesIdentifier(input);
+  if (previous === undefined) {
+    return undefined;
+  }
+  const hash = emitter.hashed();
+  if (hash === undefined) {
+    throw new Error('the bytes of a derived identifier were not hashed');
+  }
+  return [previous[0], hash.update(withoutId()).digest()];
 };
 
 interface Written {
@@ -113,8 +136,7 @@ const writeObjects = (emitter: PdfEmitter, input: SaveInput, warn: (warning: Sav
     }
     written.entries.push({ objectNumber, type: 1, field: emitter.offset - shift, generation: change.generation });
     emitter.writer.writeAscii(`${String(objectNumber)} ${String(change.generation)} obj\n`);
-    const original = originalValue(input.store, objectNumber);
-    const context = { original: original?.node, bytes: original?.bytes ?? new Uint8Array(), fractionDigits: input.fractionDigits, warn };
+    const context = mergeContext(originalValue(input.store, objectNumber), input.fractionDigits, warn);
     const produced = input.produced.get(objectNumber);
     if (produced === undefined) {
       emitMerged(emitter, change.value, context);
@@ -158,45 +180,15 @@ const trailerEntries = (input: SaveInput, request: SectionRequest, size: number)
   return trailer;
 };
 
-interface Identified {
-  readonly emitter: PdfEmitter;
-  /** Serializes the trailer or stream dictionary for output, without ID. */
-  readonly withoutId: () => Uint8Array;
-}
-
-// ISO 32000-1:2008, 14.4: the first identifier "shall not change when the file is incrementally updated"; the second is "a changing identifier based on the file's contents at the time it was last updated". A source without ID gets none unless the caller supplies one.
-const derivesIdentifier = (input: SaveInput): readonly [Uint8Array, Uint8Array] | undefined =>
-  input.fileIdentifier === 'derive' ? identifiers(input.structure.trailer) : undefined;
-
-// The second identifier hashes the previous pair, then the update as the emitter hashed it from its start, then the section's trailer or stream dictionary.
-const fileIdentifier = (input: SaveInput, request: Identified): readonly [Uint8Array, Uint8Array] | undefined => {
-  if (input.fileIdentifier !== 'derive') {
-    return input.fileIdentifier;
-  }
-  const previous = identifiers(input.structure.trailer);
-  if (previous === undefined) {
-    return undefined;
-  }
-  const hash = request.emitter.hashed();
-  if (hash === undefined) {
-    throw new Error('the update of a derived identifier was not hashed');
-  }
-  return [previous[0], hash.update(request.withoutId()).digest()];
-};
-
 const writeClassicSection = (emitter: PdfEmitter, input: SaveInput, request: SectionRequest): number => {
   const { offset } = emitter;
   writeTable(emitter.writer, request.entries);
   const trailer = trailerEntries(input, request, input.size);
-  const original = baseTrailerNode(input);
-  const context = { original: original?.node, bytes: original?.bytes ?? new Uint8Array(), fractionDigits: input.fractionDigits, warn: request.warn };
-  const pair = fileIdentifier(input, {
-    emitter,
-    withoutId: () => {
-      const writer = new ByteWriter();
-      mergeSerialize(writer, { kind: 'dictionary', entries: trailer }, context);
-      return writer.toUint8Array();
-    },
+  const context = mergeContext(baseTrailerNode(input), input.fractionDigits, request.warn);
+  const pair = savedIdentifier(input, emitter, () => {
+    const writer = new ByteWriter();
+    mergeSerialize(writer, { kind: 'dictionary', entries: trailer }, context);
+    return writer.toUint8Array();
   });
   if (pair !== undefined) {
     trailer.set(TRAILER_KEYS.id, idArray(pair));
@@ -221,16 +213,12 @@ const writeStreamSection = (emitter: PdfEmitter, input: SaveInput, request: Sect
   }
   dictionary.set(TRAILER_KEYS.index, indexRuns(entries));
   dictionary.set(TRAILER_KEYS.w, pdfArray([pdfInteger(1), pdfInteger(widths[0]), pdfInteger(widths[1])]));
-  const original = baseTrailerNode(input);
-  const context = { original: original?.node, bytes: original?.bytes ?? new Uint8Array(), fractionDigits: input.fractionDigits, warn: request.warn };
+  const context = mergeContext(baseTrailerNode(input), input.fractionDigits, request.warn);
   const data = streamData(entries, widths);
-  const pair = fileIdentifier(input, {
-    emitter,
-    withoutId: () => {
-      const writer = new ByteWriter();
-      mergeSerialize(writer, { kind: 'stream', dictionary, data }, context);
-      return writer.toUint8Array();
-    },
+  const pair = savedIdentifier(input, emitter, () => {
+    const writer = new ByteWriter();
+    mergeSerialize(writer, { kind: 'stream', dictionary, data }, context);
+    return writer.toUint8Array();
   });
   if (pair !== undefined) {
     dictionary.set(TRAILER_KEYS.id, idArray(pair));
@@ -253,9 +241,12 @@ const emitOriginal = (emitter: PdfEmitter, source: ByteSource): void => {
   }
 };
 
-// The saved file: buffered when every part is an array and no stream is produced, else streamed, so that each read generates the produced streams and reads the source parts again.
-const output = (parts: ReadonlyArray<EmittedPart>, input: SaveInput, details: SaveDetails): SavedPdf => {
-  if (input.produced.size === 0 && parts.every(isUint8Array)) {
+/**
+ * The saved file: buffered when every part is an array and no stream is produced, else streamed, so that each read generates the produced streams and reads the source parts again.
+ * A document read from a RandomAccessSource saves as a StreamedSavedPdf even when it keeps no byte in the source, so that its saves share one type.
+ */
+export const savedOutput = (parts: ReadonlyArray<EmittedPart>, input: SaveInput, details: SaveDetails): SavedPdf => {
+  if (input.store.source.pages === undefined && input.produced.size === 0 && parts.every(isUint8Array)) {
     return savedPdf(parts, details);
   }
   return streamedPdf(parts, {
@@ -290,7 +281,7 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const details = { mode: 'incremental', warnings } as const;
   // Without changes the source is the update; a caller who supplies a file identifier gets an update section that carries it.
   if (input.changes.size === 0 && input.trailerChanges.length === 0 && input.fileIdentifier === 'derive') {
-    return output(emitter.finishParts(), input, details);
+    return savedOutput(emitter.finishParts(), input, details);
   }
   // The update's cross-reference stream takes the number Size, above every object it writes.
   if (structure.lastSectionKind === 'stream') {
@@ -304,7 +295,7 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   if (last !== 0x0a && last !== 0x0d) {
     emitter.writer.writeByte(0x0a);
   }
-  // The update is hashed from here, where it starts.
+  // The update is hashed from here, where it starts, after the previous pair.
   const previous = derivesIdentifier(input);
   if (previous !== undefined) {
     emitter.hashFrom(createMd5().update(previous[0]).update(previous[1]));
@@ -315,5 +306,5 @@ export const incrementalSave = (input: SaveInput): SavedPdf => {
   const xrefOffset = structure.lastSectionKind === 'stream' ? writeStreamSection(emitter, input, request) : writeClassicSection(emitter, input, request);
   // The offset of the last cross-reference section counts from the header, like the sections it was read from.
   writeFooter(emitter.writer, xrefOffset - (input.base?.shift ?? 0));
-  return output(emitter.finishParts(), input, details);
+  return savedOutput(emitter.finishParts(), input, details);
 };
