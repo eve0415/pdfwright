@@ -13,7 +13,7 @@ import { align } from './alignment.ts';
 import { inPatternCell } from './extractText.ts';
 import { TEXT_FOLDS, foldText } from './folds.ts';
 import { isFullWidthOrWide } from './fullWidth.ts';
-import { cmapEvidence, namesText, variantConfirmed } from './glyphEvidence.ts';
+import { cmapEvidence, isSelector, namesText, variantConfirmed } from './glyphEvidence.ts';
 import { orderGlyphs } from './orderGlyphs.ts';
 import { hasVerticalAlternate } from './verticalAlternates.ts';
 
@@ -133,9 +133,6 @@ export interface TextMatch {
   readonly evidence: 'glyph-checked' | 'glyph-text-only';
 }
 
-// Variation selectors: U+FE00–U+FE0F and U+E0100–U+E01EF.
-const isSelector = (codePoint: number): boolean => (codePoint >= 0xfe_00 && codePoint <= 0xfe_0f) || (codePoint >= 0xe_01_00 && codePoint <= 0xe_01_ef);
-
 const WHITE_SPACE = /\p{White_Space}/u;
 
 const REPLACEMENT = '�';
@@ -221,8 +218,6 @@ const glyphFailure = (glyph: PageGlyph): GlyphFailure | null | undefined => {
 
 const isFailure = (failure: GlyphFailure | null | undefined): failure is GlyphFailure => failure !== undefined && failure !== null;
 
-const SELECTORS = /[\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu;
-
 // A CJK font draws full-width and wide characters one em wide and their half-width forms half an em wide, to within these many ems; Chromium's W arrays give 1 and 0.5 exactly for Noto Sans JP, with or without palt, halt, vpal, vhal and text-spacing-trim.
 const FULL_EM_TOLERANCE = 0.02;
 const HALF_EM_TOLERANCE = 0.1;
@@ -273,6 +268,10 @@ interface Settings {
   readonly proportional: ReadonlySet<string>;
 }
 
+// Whether a character is compared, the page's text and the intended text being filtered alike.
+const keeps = ({ whitespace, selectors }: Settings, character: string): boolean =>
+  !(whitespace === 'ignore' && WHITE_SPACE.test(character)) && !(selectors === 'ignore' && isSelector(character.codePointAt(0) ?? 0));
+
 // The UTF-16 code units one call reads past one for each glyph. A ToUnicode mapping gives one code up to 512 of them and any number of ActualText spans can name one string, while each character read is kept as a cluster of about 270 bytes on Node 26, so this bounds the text at about 18 MB beside what the glyphs take (CWE-770).
 const MAX_EXTRA_TEXT_UNITS = 65_536;
 
@@ -318,14 +317,6 @@ class FoundText {
         `matchText would read more than ${String(MAX_EXTRA_TEXT_UNITS)} UTF-16 code units of text past one for each glyph`,
       );
     }
-  }
-
-  private keep(character: string): boolean {
-    const codePoint = character.codePointAt(0) ?? 0;
-    if (this.settings.whitespace === 'ignore' && WHITE_SPACE.test(character)) {
-      return false;
-    }
-    return !(this.settings.selectors === 'ignore' && isSelector(codePoint));
   }
 
   // The page's reading of one glyph's text with folds applied, which is checked against the font's embedded cmap; the caller's equivalents come after.
@@ -417,7 +408,7 @@ class FoundText {
 
   // Adds the clusters of a text; `plainOf` gives a cluster without the variation selectors only ActualText gives it.
   private push(text: string, glyphs: ReadonlyArray<number>, plainOf: (cluster: string) => string): void {
-    for (const cluster of clusters(text, character => this.keep(character))) {
+    for (const cluster of clusters(text, character => keeps(this.settings, character))) {
       const plain = plainOf(cluster.text);
       const variantFromActualText = plain !== cluster.text;
       this.clusters.push({ text: cluster.text, plain, glyphs, variantFromActualText, failure: undefined });
@@ -509,11 +500,11 @@ class FoundText {
     }
     const folded = glyphs.map(glyph => (glyph.text === null ? '' : this.read(glyph, glyph.text)));
     const glyphText = folded.join('');
-    const glyphSelectors = new Set(glyphText.match(SELECTORS));
+    const glyphCharacters = new Set(glyphText);
     // ISO 32000-1:2008, 14.9.4 makes the span a character substitution; it is used only when its text equals the glyphs' own, apart from variation selectors the span has and the glyphs lack anywhere, which are set aside here and reported by the alignment.
-    const lacking = (character: string): boolean => isSelector(character.codePointAt(0) ?? 0) && !glyphSelectors.has(character);
+    const lacking = (character: string): boolean => isSelector(character.codePointAt(0) ?? 0) && !glyphCharacters.has(character);
     const comparable = (value: string, setAside: (character: string) => boolean): string =>
-      clusters(value, character => this.keep(character) && !setAside(character))
+      clusters(value, character => keeps(this.settings, character) && !setAside(character))
         .map(cluster => cluster.text)
         .join('');
     if (comparable(text, lacking) === comparable(glyphText, () => false) || this.spanByCmap(glyphs, { glyphText, text: comparable(text, () => false) })) {
@@ -524,7 +515,11 @@ class FoundText {
         return;
       }
       this.push(text, indexes, cluster =>
-        this.variantByCmap(glyphs, cluster) ? cluster : cluster.replaceAll(SELECTORS, selector => (lacking(selector) ? '' : selector)),
+        this.variantByCmap(glyphs, cluster)
+          ? cluster
+          : Array.from(cluster)
+              .filter(character => !lacking(character))
+              .join(''),
       );
       return;
     }
@@ -797,7 +792,7 @@ const choice = <T extends string>(name: string, value: T | undefined, allowed: r
 const settingsOf = (page: PageText, options: MatchTextOptions): Settings => ({
   actualText: choice('actualText', options.actualText, ['checked', 'ignore']),
   whitespace: choice('whitespace', options.whitespace, ['ignore', 'exact']),
-  folds: (options.folds ?? TEXT_FOLDS).map(fold => member('folds', fold, ['radicals', 'vertical-forms', 'ligatures', 'shared-glyphs'])),
+  folds: (options.folds ?? TEXT_FOLDS).map(fold => member('folds', fold, TEXT_FOLDS)),
   equivalents: new Map(options.equivalents),
   selectors: choice('variationSelectors', options.variationSelectors, ['require-glyph-evidence', 'ignore']),
   cmaps: new Map(page.fonts.flatMap(font => (font.cmap === undefined ? [] : [[font.key, font.cmap] as const]))),
@@ -893,9 +888,7 @@ export const matchText = (page: PageText, intended: string, options: MatchTextOp
   const selected = runs?.at(-1) ?? ordered;
   const found = new FoundText({ ...settings, upright: uprightInColumns(selected) });
   readUnits(found, page, unitsOf(page, selected, settings.actualText));
-  const keep = (character: string): boolean =>
-    !(settings.whitespace === 'ignore' && WHITE_SPACE.test(character)) && !(settings.selectors === 'ignore' && isSelector(character.codePointAt(0) ?? 0));
-  const wanted = clusters(intended, keep);
+  const wanted = clusters(intended, character => keeps(settings, character));
   const steps = align(wanted.length, found.clusters.length, (a, b) => {
     const have = found.clusters[b];
     const want = wanted[a]?.text;
