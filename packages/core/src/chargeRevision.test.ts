@@ -70,7 +70,7 @@ const expectedInputs = {
   sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
   sharedAnnotsSource: '1e743672d2bff78aeaaa07d197d0e536904061bfa72aecd59c15fe8e0fa1d210',
   pageDependentAnnotsSource: '34eafa0e79c5f83baf2019657cb8c089dc92b5b42d966e9893415954c71a74f8',
-  utf8TextSource: 'c9f9c77ad82d9eebbf35589246c4852f55c60b0741321195b9642e8a4df0a339',
+  utf8TextSource: 'f330aba0aff8fcdd20b6bb7a82cdd54361c19f990ec127f47bc786e1f1455518',
   severalIntentsSource: 'e70d3878817e12bb42ab44dad8f4a62ff17b165105e5747a3732df47de250f7a',
   javascriptNameTreeSource: 'c0bb8e72b255c1685e7934745149e87ff127ef2a6f65ea231a754200c004e962',
   lzwFilterFoundSource: 'c2f81658c53fab91e44720fbb23725061e13990c991f158f6d8b0a2b01011aaf',
@@ -410,7 +410,7 @@ const sharedAnnotsSource = (form: string) =>
     },
   ]).bytes;
 
-// A PDF 2.0 file whose Info and outline name one string marked as UTF-8.
+// A PDF 2.0 file whose Info and outline name one string marked as UTF-8, and one of whose fields has options in an array of its own and a text stream as its value, both marked as UTF-8.
 const utf8TextSource = () =>
   buildPdf(
     [
@@ -418,13 +418,16 @@ const utf8TextSource = () =>
         xref: 'classic',
         trailer: '/Root 1 0 R/Info 5 0 R',
         objects: [
-          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Outlines 4 0 R>>' },
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Outlines 4 0 R/AcroForm<</Fields[8 0 R]>>>>' },
           { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
           { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Resources<<>>>>' },
           { number: 4, body: '<</First 7 0 R/Last 7 0 R/Count 1>>' },
           { number: 5, body: '<</Title 6 0 R/Author<EFBBBFE38182>>>' },
           { number: 6, body: '<EFBBBFE38182>' },
           { number: 7, body: '<</Title 6 0 R/Parent 4 0 R>>' },
+          { number: 8, body: '<</FT/Ch/T(a)/Opt 9 0 R/V 10 0 R>>' },
+          { number: 9, body: '[(b)<EFBBBFE38182>]' },
+          { number: 10, body: streamBody('/Filter/ASCIIHexDecode', 'EFBBBFE38182>') },
         ],
       },
     ],

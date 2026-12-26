@@ -107,6 +107,6 @@
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  * They include `readMetadata` of a catalog XMP packet and of a file one of whose objects does not parse and holds several packet headers, `setMetadata` of that packet with a derived and with a given InstanceID, and the save that derives the InstanceID again.
  * They include `preparePdfX4Pages` of two pages that share an `Annots` array, which the second page does not read again when nothing the array shows takes its resources from the page, with each annotation, appearance state and `BM` array item it reads.
- * They include `checkPdfX4` of a document with several GTS_PDFX output intents, which reads the first two, and `writeGtsPdfxOutputIntent` of a PDF 2.0 file, which reads every reachable object for text stored as UTF-8.
+ * They include `checkPdfX4` of a document with several GTS_PDFX output intents, which reads the first two, and `writeGtsPdfxOutputIntent` of a PDF 2.0 file, which reads every reachable object for text stored as UTF-8, decodes the text streams among them and rewrites that text.
  */
-export const CHARGE_REVISION: number = 98;
+export const CHARGE_REVISION: number = 99;

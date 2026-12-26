@@ -1,5 +1,5 @@
 {
-  "revision": 98,
+  "revision": 99,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -212,7 +212,7 @@
     "listOptionalContent.pages": 11018,
     "writeGtsPdfxOutputIntent.pageProfile": 818781,
     "writeGtsPdfxOutputIntent.sharedColorSpace": 424518,
-    "writeGtsPdfxOutputIntent.utf8Text": 17347,
+    "writeGtsPdfxOutputIntent.utf8Text": 22878,
     "page.geometry": 9545,
     "page.resourcesEntry": 4964,
     "prepareFlateImage.png": 50,
