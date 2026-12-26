@@ -8,10 +8,10 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 import type { EditedObjects } from './editedObjects.ts';
-import type { Follow, ShowObject } from './loadedStreams.ts';
+import type { Follow, IndirectReadObserver, ShowObject } from './loadedStreams.ts';
 
 import { colorSpaceFamily, componentCount } from '../content/defaultColorSpace.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { untilTruncated } from '../error/truncatedInput.ts';
@@ -188,48 +188,6 @@ const UNBOUNDED: ImageRowsHeld = { maxBytes: undefined, documentBytes: 0, ensure
 
 const invalid = (detail: string): ParseError => new ParseError(`the image ${detail}`, 0, 'image-invalid');
 
-// The option `name` of `options`, undefined when absent, or a safe integer of at least `least`.
-const readCount = (
-  options: unknown,
-  name: 'maxRowBytes' | 'maxProcessedBytes' | 'maxFilterOutputBytes' | 'maxCoefficientBytes' | 'maxScans' | 'maxHeldBytes',
-  least = 0,
-): number | undefined => {
-  if (options === null || typeof options !== 'object') {
-    throw new InvalidArgumentError('image row options must be an object', 'stream-options');
-  }
-  const value =
-    name === 'maxRowBytes'
-      ? 'maxRowBytes' in options
-        ? options.maxRowBytes
-        : undefined
-      : name === 'maxProcessedBytes'
-        ? 'maxProcessedBytes' in options
-          ? options.maxProcessedBytes
-          : undefined
-        : name === 'maxFilterOutputBytes'
-          ? 'maxFilterOutputBytes' in options
-            ? options.maxFilterOutputBytes
-            : undefined
-          : name === 'maxCoefficientBytes'
-            ? 'maxCoefficientBytes' in options
-              ? options.maxCoefficientBytes
-              : undefined
-            : name === 'maxScans'
-              ? 'maxScans' in options
-                ? options.maxScans
-                : undefined
-              : 'maxHeldBytes' in options
-                ? options.maxHeldBytes
-                : undefined;
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < least) {
-    throw new InvalidArgumentError(`${name} must be a ${least === 0 ? 'non-negative' : 'positive'} safe integer`, 'stream-options');
-  }
-  return value;
-};
-
 /** The ColorSpace resources a caller gives, which only a dictionary whose entries can be looked up can be. */
 const isColorSpaceResources = (value: unknown): value is NonNullable<ImageRowsOptions['colorSpaceResources']> =>
   typeof value === 'object' &&
@@ -242,36 +200,75 @@ const isColorSpaceResources = (value: unknown): value is NonNullable<ImageRowsOp
   'get' in value.entries &&
   typeof value.entries.get === 'function';
 
-// The option colorSpaceResources of `options`, which readCount has checked are an object, undefined when absent.
-const readColorSpaceResources = (options: unknown): ReadonlyPdfDictionary | undefined => {
-  const value = typeof options === 'object' && options !== null && 'colorSpaceResources' in options ? options.colorSpaceResources : undefined;
-  if (value === undefined) {
-    return undefined;
+const rowsOption = optionReader('imageRows', 'stream-options');
+
+/** The options of a read of rows, each read once and checked; a limit is undefined where the caller set none and only the document or the decoder bounds it. */
+export interface CheckedImageRowsOptions {
+  readonly maxRowBytes: number;
+  readonly maxProcessedBytes: number | undefined;
+  readonly maxFilterOutputBytes: number | undefined;
+  readonly maxCoefficientBytes: number;
+  readonly maxScans: number | undefined;
+  readonly maxHeldBytes: number | undefined;
+  readonly predictorRows: 'within-image-row' | 'any';
+  readonly colorSpaceResources: ReadonlyPdfDictionary | undefined;
+  readonly onIndirectRead: IndirectReadObserver | undefined;
+  readonly onWarning: ImageRowsOptions['onWarning'];
+}
+
+// The options as a caller without type checking can give them.
+interface GivenImageRowsOptions {
+  readonly maxRowBytes?: unknown;
+  readonly maxProcessedBytes?: unknown;
+  readonly maxFilterOutputBytes?: unknown;
+  readonly maxCoefficientBytes?: unknown;
+  readonly maxScans?: unknown;
+  readonly maxHeldBytes?: unknown;
+  readonly predictorRows?: unknown;
+  readonly colorSpaceResources?: unknown;
+  readonly onIndirectRead?: unknown;
+  readonly onWarning?: unknown;
+}
+
+const isOptions = (value: unknown): value is GivenImageRowsOptions => typeof value === 'object' && value !== null;
+
+/** Checks the options of a read of rows. A value that is not an object, or an invalid option, throws InvalidArgumentError with reason `stream-options`. */
+export const readImageRowsOptions = (options: unknown = {}): CheckedImageRowsOptions => {
+  if (!isOptions(options)) {
+    throw rowsOption.refused('options', options, 'an object');
   }
-  if (!isColorSpaceResources(value)) {
-    throw new InvalidArgumentError('colorSpaceResources must be a dictionary', 'stream-options');
+  const { colorSpaceResources, onIndirectRead, onWarning } = options;
+  if (colorSpaceResources !== undefined && !isColorSpaceResources(colorSpaceResources)) {
+    throw rowsOption.refused('colorSpaceResources', colorSpaceResources, 'a dictionary');
   }
-  return value.entries;
+  if (onIndirectRead !== undefined && !isIndirectReadObserver(onIndirectRead)) {
+    throw rowsOption.refused('onIndirectRead', onIndirectRead, 'a function');
+  }
+  if (onWarning !== undefined && !isWarningCallback(onWarning)) {
+    throw rowsOption.refused('onWarning', onWarning, 'a function');
+  }
+  return {
+    maxRowBytes: rowsOption.nonNegative('maxRowBytes', options.maxRowBytes) ?? DEFAULT_MAX_ROW_BYTES,
+    maxProcessedBytes: rowsOption.nonNegative('maxProcessedBytes', options.maxProcessedBytes),
+    maxFilterOutputBytes: rowsOption.nonNegative('maxFilterOutputBytes', options.maxFilterOutputBytes),
+    maxCoefficientBytes: rowsOption.positive('maxCoefficientBytes', options.maxCoefficientBytes) ?? DEFAULT_MAX_COEFFICIENT_BYTES,
+    maxScans: rowsOption.positive('maxScans', options.maxScans),
+    maxHeldBytes: rowsOption.nonNegative('maxHeldBytes', options.maxHeldBytes),
+    predictorRows: rowsOption.oneOf('predictorRows', options.predictorRows, ['within-image-row', 'any']) ?? 'within-image-row',
+    colorSpaceResources: colorSpaceResources?.entries,
+    onIndirectRead,
+    onWarning,
+  };
 };
 
-// The option predictorRows of `options`, which readCount has checked are an object, `within-image-row` when absent.
-const readPredictorRows = (options: unknown): 'within-image-row' | 'any' => {
-  const value = typeof options === 'object' && options !== null && 'predictorRows' in options ? options.predictorRows : undefined;
-  if (value === undefined || value === 'within-image-row' || value === 'any') {
-    return value ?? 'within-image-row';
-  }
-  throw new InvalidArgumentError('predictorRows must be within-image-row or any', 'stream-options');
-};
-
-/** The processed bytes a read of rows may charge its own budgets under `options`, for a document whose own limit is `documentLimit`: the smaller of the two, or the document's when `options` sets none. Invalid options throw InvalidArgumentError with reason `stream-options`. */
-export const imageRowsMaxProcessedBytes = (documentLimit: number, options: unknown = {}): number =>
-  Math.min(readCount(options, 'maxProcessedBytes') ?? documentLimit, documentLimit);
+/** The processed bytes a read of rows may charge its own budgets under `options`, for a document whose own limit is `documentLimit`: the smaller of the two, or the document's when `options` sets none. */
+export const imageRowsMaxProcessedBytes = (documentLimit: number, options: CheckedImageRowsOptions): number =>
+  Math.min(options.maxProcessedBytes ?? documentLimit, documentLimit);
 
 /**
- * What a read of rows of the document `parts` describes is bounded by under `options` in what it holds: the smaller of its `maxHeldBytes` and `LoadOptions.maxHeldBytes` through heldBytesCap, what the document holds that no earlier call changes, and the room left in the bounded calls the read is opened inside. An invalid `maxHeldBytes` throws InvalidArgumentError with reason `stream-options`, as the read's other limits do.
+ * What a read of rows of the document `parts` describes is bounded by under `options` in what it holds: the smaller of its `maxHeldBytes` and `LoadOptions.maxHeldBytes` through heldBytesCap, what the document holds that no earlier call changes, and the room left in the bounded calls the read is opened inside.
  */
-export const imageRowsHeld = (parts: DocumentInternals, options: unknown = {}): ImageRowsHeld => {
-  const own = readCount(options, 'maxHeldBytes');
+export const imageRowsHeld = (parts: DocumentInternals, { maxHeldBytes: own }: CheckedImageRowsOptions): ImageRowsHeld => {
   let documentBytes = 0;
   for (const [, bytes] of documentHolders(parts)) {
     documentBytes += bytes;
@@ -464,24 +461,11 @@ export const openImageRows = (
   objects: EditedObjects,
   reference: PdfReference,
   maxDecodedBytes: number,
-  options: unknown = {},
+  options: CheckedImageRowsOptions = readImageRowsOptions(),
   show: ShowObject = inMemory,
   held: ImageRowsHeld = UNBOUNDED,
 ): OpenedImageRows => {
-  const maxRowBytes = readCount(options, 'maxRowBytes') ?? DEFAULT_MAX_ROW_BYTES;
-  const predictorRows = readPredictorRows(options);
-  const maxFilterOutputBytes = readCount(options, 'maxFilterOutputBytes');
-  const maxCoefficientBytes = readCount(options, 'maxCoefficientBytes', 1) ?? DEFAULT_MAX_COEFFICIENT_BYTES;
-  const maxScans = readCount(options, 'maxScans', 1);
-  const observer = typeof options === 'object' && options !== null && 'onIndirectRead' in options ? options.onIndirectRead : undefined;
-  if (observer !== undefined && !isIndirectReadObserver(observer)) {
-    throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
-  }
-  const onWarning = typeof options === 'object' && options !== null && 'onWarning' in options ? options.onWarning : undefined;
-  if (onWarning !== undefined && !isWarningCallback(onWarning)) {
-    throw new InvalidArgumentError('onWarning must be a function', 'stream-options');
-  }
-  const colorSpaceResources = readColorSpaceResources(options);
+  const { maxRowBytes, predictorRows, maxFilterOutputBytes, maxCoefficientBytes, maxScans, onIndirectRead: observer, onWarning, colorSpaceResources } = options;
   // Each reference the call meets is resolved once, here, so that the decode, which meets the same references, reads the values that were checked; two references to one object are resolved apart, as decodeStream resolves them. The observer is told of every follow the call makes, one of a reference already resolved included, and the decode's own lookups are not followed again.
   const followed = new Map<PdfReference, PdfObject>();
   const resolve = (value: PdfReference): PdfObject => {
@@ -514,7 +498,7 @@ export const openImageRows = (
       colorSpaceFamily: family,
       maxRowBytes,
       maxDecodedBytes,
-      maxProcessedBytes: readCount(options, 'maxProcessedBytes'),
+      maxProcessedBytes: options.maxProcessedBytes,
       maxFilterOutputBytes,
       maxCoefficientBytes,
       maxScans,

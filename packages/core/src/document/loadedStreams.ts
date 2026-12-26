@@ -134,7 +134,7 @@ const EXTERNAL_FILE = pdfName('F').bytes;
 
 export type Follow = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
-type IndirectReadObserver = (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => CallbackResult;
+export type IndirectReadObserver = (reference: Readonly<PdfReference>, read: () => ReadonlyPdfObject) => CallbackResult;
 
 /** Whether `value` can be an `onIndirectRead` callback. The callback is declared to return nothing, which an async function satisfies, so the read checks whatever it returns. */
 export const isIndirectReadObserver = (value: unknown): value is IndirectReadObserver => typeof value === 'function';

@@ -84,7 +84,7 @@ import { dropAdded } from './dropAdded.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
-import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
+import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows, readImageRowsOptions } from './imageRows.ts';
 import { createdGroupVersion, listCreatedGroup, orderAwaits, orderLoadedGroups, separatedGroup } from './loadedLayers.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
@@ -878,10 +878,11 @@ class LoadedPdf implements LoadedDocument {
 
   imageRows(reference: PdfReference, options?: ImageRowsOptions): ImageRows {
     const { maxProcessedBytes, rows } = this.operation(() => {
-      const processed = imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options);
+      const checked = readImageRowsOptions(options);
+      const processed = imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, checked);
       return {
         maxProcessedBytes: processed,
-        rows: openImageRows(this.objects, reference, this.documentLimits.maxDecodedBytes, options, this.shown, imageRowsHeld(this.internals, options)),
+        rows: openImageRows(this.objects, reference, this.documentLimits.maxDecodedBytes, checked, this.shown, imageRowsHeld(this.internals, checked)),
       };
     });
     return Object.assign(readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes }), rows.layout);

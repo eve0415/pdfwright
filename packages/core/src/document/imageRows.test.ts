@@ -44,7 +44,7 @@ import { zeroRunZlib } from '../testing/zeroRunZlib.ts';
 
 import { createBudget } from './budget.ts';
 import { internalsOf, withDocumentOperation } from './documentInternals.ts';
-import { openImageRows } from './imageRows.ts';
+import { openImageRows, readImageRowsOptions } from './imageRows.ts';
 import { loadDocument } from './loadDocument.ts';
 import { readDecodedStream } from './loadedStreams.ts';
 
@@ -1942,7 +1942,7 @@ describe('imageRows', () => {
       const document = load();
       const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
       const objects = internalObjects(document);
-      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions(options)));
       expect(open).toThrow(InvalidArgumentError);
       expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
     });
@@ -2047,7 +2047,9 @@ describe('imageRows', () => {
       );
       const expected = document.decodeStream(reference).data.slice(0, 3509);
       const objects = internalObjects(document);
-      const rows = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, { predictorRows: 'any' }));
+      const rows = withDocumentOperation(document, () =>
+        openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions({ predictorRows: 'any' })),
+      );
       const read: Array<Uint8Array> = [];
       const charged = chargeOf(() => {
         read.push(...rows());
@@ -2434,11 +2436,16 @@ describe('imageRows', () => {
       const objects = internalObjects(document);
       const warnings: Array<string> = [];
       const open = withDocumentOperation(document, () =>
-        openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, {
-          onWarning: (warning: LoadWarning) => {
-            warnings.push(warning.code);
-          },
-        }),
+        openImageRows(
+          objects,
+          reference,
+          Number.MAX_SAFE_INTEGER,
+          readImageRowsOptions({
+            onWarning: (warning: LoadWarning) => {
+              warnings.push(warning.code);
+            },
+          }),
+        ),
       );
       let read: ReturnType<typeof rowsUntilError> = { rows: [], error: undefined };
       const charged = chargeOf(() => {
@@ -2579,7 +2586,7 @@ describe('imageRows', () => {
       const reference = addImage(document, { ...gray(100, 1), Filter: pdfName('ASCIIHexDecode') }, encoded);
       const objects = internalObjects(document);
       const read = (options: ImageRowsOptions) => {
-        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions(options)));
         return chargeOf(() => {
           expect(Array.from(open())).toStrictEqual([tallRows[0]]);
         });
@@ -2693,7 +2700,7 @@ describe('imageRows', () => {
       const reference = addImage(document, { ...gray(100, 1), ...flate() }, encoded);
       const objects = internalObjects(document);
       const read = (options: ImageRowsOptions) => {
-        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions(options)));
         return chargeOf(() => {
           expect(Array.from(open())).toHaveLength(1);
         });
