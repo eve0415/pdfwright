@@ -4,13 +4,14 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
-import type { Place } from './valuePlace.ts';
+import type { Found, PairPlace, Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -20,7 +21,7 @@ import { readOperations } from './contentTokens.ts';
 import { duplicateKeys } from './duplicateKeys.ts';
 import { decodeForComparison } from './pageContent.ts';
 import { ResolvedTexts, sameText } from './resolvedText.ts';
-import { linkPlace, placeWithin, rootPlace } from './valuePlace.ts';
+import { keysAbove, linkPlace, placeWithin, rootPlace } from './valuePlace.ts';
 
 export interface Mismatch {
   readonly place: Place;
@@ -44,21 +45,10 @@ export interface DictionaryPair {
   readonly skip?: ReadonlySet<string>;
 }
 
-const referenceKey = (reference: Extract<PdfDirectObject, { kind: 'reference' }>): string =>
-  `${String(reference.objectNumber)}.${String(reference.generation)}`;
-
 const pageNumbers = (document: DocumentInternals): Map<string, number> => new Map(document.pages.map((page, index) => [referenceKey(page.reference), index]));
 
 const STREAM_KEYS = new Set(['Length', 'Filter', 'DecodeParms', 'DL']);
 const SUBTYPE = pdfName('Subtype').bytes;
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 // A view of the same bytes, as unchanged stream data is after a save that shares the source buffer, is equal without a byte comparison.
 const sameViewedBytes = (left: Uint8Array, right: Uint8Array): boolean =>
@@ -119,16 +109,6 @@ export const summarize = (value: Value): ValueSummary => {
   return { kind: value.kind, text: text.length > 120 ? `${text.slice(0, 117)}...` : text };
 };
 
-const numberOf = (value: Value): number | undefined => {
-  if (value?.kind === 'integer') {
-    return value.value;
-  }
-  if (value?.kind !== 'real') {
-    return undefined;
-  }
-  return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
-};
-
 const isNull = (value: Value): value is Extract<Value, { kind: 'null' }> | undefined => value === undefined || value.kind === 'null';
 
 // Scalars compare by value: numbers whether integer or real (ISO 32000-1:2008, 7.3.3, NOTE 2), names, strings and invalid tokens by bytes, strings in either form, and a null the same as an absent value.
@@ -146,14 +126,65 @@ const scalarEqual = (left: Value, right: Value): boolean => {
   return deepEqual(left, right, 'strict');
 };
 
-/** What every value graph of one comparison shares: the documents, where their pages are, and the reference pairs already found equal. */
+/** A pair of values under comparison, or compared and found to differ. */
+interface Pair {
+  readonly key: string;
+  readonly place: PairPlace;
+  /** Its position in the order the walk opened pairs. */
+  readonly index: number;
+  /** How many findings of unfinished components came before it. */
+  readonly foundBefore: number;
+  /** The lowest index of an unfinished pair that it leads back to. */
+  lowest: number;
+}
+
+// The outcome of a pair whose whole graph compared equal.
+const EQUAL: unique symbol = Symbol('equal');
+
+type Pairs = Map<string, Pair | typeof EQUAL>;
+
+/** Names for the values that no object number names, which last as long as the comparison. */
+class SiteNames {
+  private readonly byValue: WeakMap<object, string> = new WeakMap<object, string>();
+  private readonly byPlace: Map<string, string> = new Map<string, string>();
+  private count = 0;
+
+  private next(): string {
+    this.count++;
+    return `#${String(this.count)}`;
+  }
+
+  /** The name of a direct value a walk starts from, by its identity. */
+  ofStart(value: object): string {
+    let name = this.byValue.get(value);
+    if (name === undefined) {
+      name = this.next();
+      this.byValue.set(value, name);
+    }
+    return name;
+  }
+
+  /** The name of a direct value within a named one of the first or second document, by the keys that lead to it, which name the same value also after the document parsed the object that holds it again. */
+  within(document: number, site: string, keys: ReadonlyArray<string | number>): string {
+    const place = JSON.stringify([document, site, ...keys]);
+    let name = this.byPlace.get(place);
+    if (name === undefined) {
+      name = this.next();
+      this.byPlace.set(place, name);
+    }
+    return name;
+  }
+}
+
+/** What every value graph of one comparison shares: the documents, where their pages are, and the pairs already compared. */
 export interface GraphContext {
   readonly a: DocumentInternals;
   readonly b: DocumentInternals;
   readonly pagesA: ReadonlyMap<string, number>;
   readonly pagesB: ReadonlyMap<string, number>;
-  /** Reference pairs whose whole graphs compared equal, by value and by stored bytes, so that an object many pages share is compared once. */
-  readonly settled: { readonly value: Set<string>; readonly raw: Set<string> };
+  /** The pairs compared so far, by value and by stored bytes, so that an object many pages share is compared once. */
+  readonly pairs: { readonly value: Pairs; readonly raw: Pairs };
+  readonly sites: SiteNames;
   /** Resolved texts of each document's objects, worked out once per comparison. */
   readonly texts: { readonly a: ResolvedTexts; readonly b: ResolvedTexts };
 }
@@ -163,7 +194,8 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   b,
   pagesA: pageNumbers(a),
   pagesB: pageNumbers(b),
-  settled: { value: new Set(), raw: new Set() },
+  pairs: { value: new Map(), raw: new Map() },
+  sites: new SiteNames(),
   texts: { a: new ResolvedTexts(a), b: new ResolvedTexts(b) },
 });
 
@@ -181,64 +213,61 @@ type Task =
   | { readonly kind: 'data'; readonly left: StreamObject; readonly right: StreamObject; readonly place: Place }
   | { readonly kind: 'close' };
 
-interface Frame {
-  readonly key: string;
-  /** The count of reported differences when the pair was opened. */
-  readonly reported: number;
-  /** The lowest open frame that the pair's graph leads back to. */
-  lowest: number;
-}
-
 const UNREADABLE = Symbol('unreadable');
 
-const pairKey = (left: Value, right: Value): string | undefined =>
-  left?.kind === 'reference' && right?.kind === 'reference' ? `${referenceKey(left)}|${referenceKey(right)}` : undefined;
+const isContainer = (value: Value): value is Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }> =>
+  value?.kind === 'array' || value?.kind === 'dictionary';
+
+/** The findings of a pair compared by an earlier walk, or on another way of this one, being reported again. */
+interface Visit {
+  readonly entry: PairPlace;
+  /** Where the walk met the pair. */
+  readonly from: Place;
+  next: number;
+}
 
 /**
  * Compares two value graphs after resolving references, never by object number; dictionaries compare as key sets with null values absent.
- * A pair of objects already under comparison counts as equal, which ends cycles; a pair whose graph compared equal without leading back into an open pair is recorded in the shared context and not compared again.
+ * Each pair of values of which one at least is an indirect object is compared once in a comparison, which ends cycles: a pair already under comparison counts as equal, and pairs that lead to each other are finished together, by Tarjan's algorithm for strongly connected components.
+ * Every walk that reaches a difference reports it once, so each page that shares an object with others reports the differences in it, from what the first of them found.
  * The walk keeps its own work list, so deep reference chains such as long outlines need no call stack.
  */
 export class ValueGraph {
   private readonly context: GraphContext;
   private readonly report: GraphReport;
   private readonly raw: boolean;
-  private readonly settled: Set<string>;
+  private readonly pairs: Pairs;
   private readonly tasks: Array<Task> = [];
-  private readonly open: Array<Frame> = [];
-  private readonly openAt = new Map<string, number>();
-  /** Pairs finished in this walk, with whether they were found equal. */
-  private readonly done = new Map<string, boolean>();
-  private reported = 0;
+  /** The pairs being compared, innermost last. */
+  private readonly open: Array<Pair> = [];
+  /** The pairs of components not finished, in the order they were opened. */
+  private readonly unfinished: Array<Pair> = [];
+  /** What the unfinished pairs lead to that differs. */
+  private readonly found: Array<Found> = [];
+  /** The components whose findings this walk has reported. */
+  private readonly reported = new Set<object>();
+  private opened = 0;
+  /** What names the values this walk started from. */
+  private start: readonly [string, string] = ['', ''];
 
   /** With `raw`, only stream data is compared, by its stored bytes and never decoded, as private application data must survive byte for byte. */
   constructor(context: GraphContext, report: GraphReport, raw = false) {
     this.context = context;
     this.raw = raw;
-    this.settled = raw ? context.settled.raw : context.settled.value;
-    this.report = {
-      mismatch: mismatch => {
-        this.reported++;
-        report.mismatch(mismatch);
-      },
-      undecodable: (place, side, reason) => {
-        this.reported++;
-        report.undecodable(place, side, reason);
-      },
-      duplicateKey: (place, key, side) => {
-        this.reported++;
-        report.duplicateKey(place, key, side);
-      },
-    };
+    this.pairs = raw ? context.pairs.raw : context.pairs.value;
+    this.report = report;
   }
 
   compare(left: Value, right: Value, path: ValuePath): void {
+    const { sites } = this.context;
+    this.start = [isContainer(left) ? sites.ofStart(left) : '', isContainer(right) ? sites.ofStart(right) : ''];
     this.tasks.push({ kind: 'compare', left, right, place: rootPlace(path) });
     this.run();
   }
 
   /** Compares two dictionaries entry by entry, leaving out keys listed in `skip`. */
   entries({ left, right, path, skip }: DictionaryPair): void {
+    this.start = [this.context.sites.ofStart(left), this.context.sites.ofStart(right)];
     this.pushEntries({ left, right, place: rootPlace(path), ...(skip === undefined ? null : { skip }) });
     this.run();
   }
@@ -289,58 +318,155 @@ export class ValueGraph {
   }
 
   private mismatch(mismatch: Mismatch): void {
-    if (this.raw) {
-      return;
+    if (!this.raw) {
+      this.find({ kind: 'mismatch', ...mismatch });
     }
-    this.report.mismatch(mismatch);
   }
 
-  // Whether the pair needs comparing; a pair that does is opened, and closed once everything it leads to has been compared.
-  private enter(left: Value, right: Value): boolean {
-    const key = pairKey(left, right);
-    if (key === undefined) {
-      return true;
+  // Reports a finding, and keeps it for the pairs being compared.
+  private find(found: Exclude<Found, { kind: 'pair' }>): void {
+    if (this.open.length > 0) {
+      this.found.push(found);
     }
-    if (this.settled.has(key)) {
-      return false;
+    this.tell(found, found.place);
+  }
+
+  private tell(found: Exclude<Found, { kind: 'pair' }>, place: Place): void {
+    if (found.kind === 'mismatch') {
+      this.report.mismatch({ place, a: found.a, b: found.b });
+    } else if (found.kind === 'undecodable') {
+      this.report.undecodable(place, found.side, found.reason);
+    } else {
+      this.report.duplicateKey(place, found.key, found.side);
     }
-    const openAt = this.openAt.get(key);
-    const top = this.open.at(-1);
-    if (openAt !== undefined) {
-      if (top !== undefined) {
-        top.lowest = Math.min(top.lowest, openAt);
-      }
-      return false;
+  }
+
+  // What names a value in its document: an object number, or for a direct array or dictionary where it is written.
+  private site(document: 0 | 1, value: Value, place: Place): string | undefined {
+    if (value?.kind === 'reference') {
+      return referenceKey(value);
     }
-    const equal = this.done.get(key);
-    if (equal !== undefined) {
-      // A pair already reported unequal in this walk makes the pairs that lead to it unequal too.
-      if (!equal) {
-        this.reported++;
-      }
-      return false;
+    if (!isContainer(value)) {
+      return undefined;
     }
-    this.openAt.set(key, this.open.length);
-    this.open.push({ key, reported: this.reported, lowest: this.open.length });
+    const { keys, base } = keysAbove(place);
+    const site = (base.kind === 'pair' ? base.sites : this.start)[document];
+    return keys.length === 0 ? site : this.context.sites.within(document, site, keys);
+  }
+
+  // What names both values of a pair that more than one place can lead to: one with an indirect object, or two direct values a walk starts from, such as Resources that pages inherit. Any other two direct values are compared only with the pair that holds them.
+  private sites(left: Value, right: Value, place: Place): readonly [string, string] | undefined {
+    if (left?.kind !== 'reference' && right?.kind !== 'reference' && place.kind !== 'root') {
+      return undefined;
+    }
+    const a = this.site(0, left, place);
+    const b = this.site(1, right, place);
+    return a === undefined || b === undefined ? undefined : [a, b];
+  }
+
+  // The place from which to compare a pair, or undefined when it needs no comparing; a pair that many places can lead to is opened, and closed once everything it leads to has been compared.
+  private enter(left: Value, right: Value, place: Place): Place | undefined {
+    const sites = this.sites(left, right, place);
+    if (sites === undefined) {
+      return place;
+    }
+    const key = sites.join('|');
+    const known = this.pairs.get(key);
+    if (known === EQUAL) {
+      return undefined;
+    }
+    if (known !== undefined) {
+      this.meet(known, place);
+      return undefined;
+    }
+    const pair: Pair = {
+      key,
+      place: { kind: 'pair', from: place, sites, up: undefined, component: undefined },
+      index: this.opened,
+      foundBefore: this.found.length,
+      lowest: this.opened,
+    };
+    this.opened++;
+    this.pairs.set(key, pair);
+    this.open.push(pair);
+    this.unfinished.push(pair);
     this.tasks.push({ kind: 'close' });
-    return true;
+    return pair.place;
+  }
+
+  // A pair compared already and found to differ, or not finished.
+  private meet(pair: Pair, place: Place): void {
+    if (pair.place.component === undefined) {
+      this.leadsBack(place, pair, pair.index);
+      return;
+    }
+    if (this.open.length > 0) {
+      this.found.push({ kind: 'pair', place, to: pair.place });
+    }
+    this.again(pair.place, place);
+  }
+
+  // Notes that the innermost open pair leads, by a place within it, to a pair that leads back to the unfinished one opened as `lowest`.
+  private leadsBack(place: Place, to: Pair, lowest: number): void {
+    const top = this.open.at(-1);
+    if (top !== undefined && lowest < top.lowest) {
+      top.lowest = lowest;
+      top.place.up = { place, to: to.place };
+    }
+  }
+
+  // Reports what a pair leads to that this walk has not reported yet, in the order it was found.
+  private again(pair: PairPlace, place: Place): void {
+    const visits: Array<Visit> = [];
+    const visit = (entry: PairPlace, from: Place): void => {
+      if (entry.component !== undefined && !this.reported.has(entry.component)) {
+        this.reported.add(entry.component);
+        visits.push({ entry, from, next: 0 });
+      }
+    };
+    visit(pair, place);
+    for (let top = visits.at(-1); top !== undefined; top = visits.at(-1)) {
+      const { entry, from } = top;
+      const found = entry.component?.found[top.next];
+      top.next++;
+      if (found === undefined) {
+        visits.pop();
+        continue;
+      }
+      const at: Place = { kind: 'again', from, entry, to: found.place };
+      if (found.kind === 'pair') {
+        visit(found.to, at);
+      } else {
+        this.tell(found, at);
+      }
+    }
   }
 
   private close(): void {
-    const frame = this.open.pop();
-    if (frame === undefined) {
+    const pair = this.open.pop();
+    if (pair === undefined) {
       return;
     }
-    const index = this.open.length;
-    this.openAt.delete(frame.key);
-    const equal = frame.reported === this.reported && frame.lowest >= index;
-    this.done.set(frame.key, equal);
-    if (equal) {
-      this.settled.add(frame.key);
+    if (pair.lowest < pair.index) {
+      this.leadsBack(pair.place.from, pair, pair.lowest);
+      return;
     }
-    const parent = this.open.at(-1);
-    if (parent !== undefined) {
-      parent.lowest = Math.min(parent.lowest, frame.lowest);
+    // The pairs opened since the first pair of the component that are not finished yet are the component.
+    const component = { found: this.found.splice(pair.foundBefore) };
+    const equal = component.found.length === 0;
+    for (let member = this.unfinished.pop(); member !== undefined; member = member === pair ? undefined : this.unfinished.pop()) {
+      if (equal) {
+        this.pairs.set(member.key, EQUAL);
+      } else {
+        member.place.component = component;
+      }
+    }
+    if (equal) {
+      return;
+    }
+    this.reported.add(component);
+    if (this.open.length > 0) {
+      this.found.push({ kind: 'pair', place: pair.place.from, to: pair.place });
     }
   }
 
@@ -367,17 +493,19 @@ export class ValueGraph {
         throw error;
       }
       // The comparison by value reports it; the comparison by stored bytes walks the same objects.
-      if (this.raw) {
-        this.reported++;
-      } else {
-        this.report.undecodable(place, side, error.message);
+      if (!this.raw) {
+        this.find({ kind: 'undecodable', place, side, reason: error.message });
       }
       return UNREADABLE;
     }
   }
 
-  private step(left: Value, right: Value, place: Place): void {
-    if (this.samePage(left, right, place) || !this.enter(left, right)) {
+  private step(left: Value, right: Value, at: Place): void {
+    if (this.samePage(left, right, at)) {
+      return;
+    }
+    const place = this.enter(left, right, at);
+    if (place === undefined) {
       return;
     }
     const a = this.resolve('a', left, place);
@@ -407,12 +535,12 @@ export class ValueGraph {
     const duplicatesB = right?.kind === 'reference' ? duplicateKeys(this.context.b, right.objectNumber) : undefined;
     for (const [at, { where, key }] of duplicatesA ?? []) {
       if (duplicatesB?.has(at) !== true) {
-        this.report.duplicateKey(placeWithin(place, where), key, 'a');
+        this.find({ kind: 'duplicate-key', place: placeWithin(place, where), key, side: 'a' });
       }
     }
     for (const [at, { where, key }] of duplicatesB ?? []) {
       if (duplicatesA?.has(at) !== true) {
-        this.report.duplicateKey(placeWithin(place, where), key, 'b');
+        this.find({ kind: 'duplicate-key', place: placeWithin(place, where), key, side: 'b' });
       }
     }
   }
@@ -438,7 +566,8 @@ export class ValueGraph {
       if (produced.equal) {
         return;
       }
-      this.report.mismatch({
+      this.find({
+        kind: 'mismatch',
         place,
         a: { kind: 'stream', text: `${String(produced.a.length)} stored bytes` },
         b: { kind: 'stream', text: `${String(produced.b.length)} stored bytes` },
@@ -449,7 +578,8 @@ export class ValueGraph {
       return;
     }
     if (this.raw) {
-      this.report.mismatch({
+      this.find({
+        kind: 'mismatch',
         place,
         a: { kind: 'stream', text: `${String(left.data.byteLength)} stored bytes` },
         b: { kind: 'stream', text: `${String(right.data.byteLength)} stored bytes` },
@@ -459,10 +589,10 @@ export class ValueGraph {
     const decodedA = decodeForComparison(a, left);
     const decodedB = decodeForComparison(b, right);
     if (!decodedA.ok) {
-      this.report.undecodable(place, 'a', decodedA.reason);
+      this.find({ kind: 'undecodable', place, side: 'a', reason: decodedA.reason });
     }
     if (!decodedB.ok) {
-      this.report.undecodable(place, 'b', decodedB.reason);
+      this.find({ kind: 'undecodable', place, side: 'b', reason: decodedB.reason });
     }
     if (!decodedA.ok || !decodedB.ok || sameStreamBytes(decodedA.bytes, decodedB.bytes)) {
       return;
@@ -472,10 +602,10 @@ export class ValueGraph {
       const operationsA = readOperations(decodedA.bytes, a.maxNesting, currentMeter());
       const operationsB = readOperations(decodedB.bytes, b.maxNesting, currentMeter());
       if (!operationsA.ok) {
-        this.report.undecodable(place, 'a', operationsA.reason);
+        this.find({ kind: 'undecodable', place, side: 'a', reason: operationsA.reason });
       }
       if (!operationsB.ok) {
-        this.report.undecodable(place, 'b', operationsB.reason);
+        this.find({ kind: 'undecodable', place, side: 'b', reason: operationsB.reason });
       }
       if (!operationsA.ok || !operationsB.ok) {
         return;
@@ -485,7 +615,8 @@ export class ValueGraph {
         return;
       }
     }
-    this.report.mismatch({
+    this.find({
+      kind: 'mismatch',
       place,
       a: { kind: 'stream', text: `${String(decodedA.bytes.byteLength)} decoded bytes` },
       b: { kind: 'stream', text: `${String(decodedB.bytes.byteLength)} decoded bytes` },
