@@ -20,7 +20,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { numberOf, presentValue, referenceKey } from '../object/objectValues.ts';
+import { numberOf, presentValue, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
@@ -634,7 +634,7 @@ class Filter {
     const { plan, budget, document } = this.context;
     const key = referenceKey(reference);
     if (plan.active.has(key)) {
-      throw new ParseError(`the form ${key} draws itself`, offset, 'content-cycle');
+      throw new ParseError(`the form ${referenceLabel(reference)} draws itself`, offset, 'content-cycle');
     }
     const markedBase = this.start.markedBase + this.marked.length;
     const { mode } = this.text;

@@ -25,17 +25,20 @@ export const identifierName = (value: unknown): string | undefined =>
 
 export const nodeList = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
 
-/** Every node of the tree, depth first. */
-export function* walk(value: unknown): Generator<Node> {
+/** Every node of the tree, depth first, but those that `enter` refuses and the nodes under them. */
+export function* walk(value: unknown, enter: (node: Node) => boolean = () => true): Generator<Node> {
   if (typeof value !== 'object' || value === null) {
     return;
   }
   if (isNode(value)) {
+    if (!enter(value)) {
+      return;
+    }
     yield value;
   }
   const children: ReadonlyArray<unknown> = Object.values(value);
   for (const child of children) {
-    yield* walk(child);
+    yield* walk(child, enter);
   }
 }
 

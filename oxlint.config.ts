@@ -89,7 +89,7 @@ const strictTypeChecked = {
 } satisfies DummyRuleMap;
 
 // ECMA-262 leaves the results of these implementation-approximated, and engines differ in their last bits, so nothing the library computes may depend on them; number/vectorLength.ts and core's other kernels in number/ stand in for them.
-// `**` is as approximate, but no rule can tell a power of two, which is exact, from another power, so scripts/refusedExpressions.node.test.ts refuses the others.
+// `**` is as approximate, but no rule can tell a whole power of two, which is exact, from another power, so scripts/refusedExpressions.node.test.ts refuses the others.
 const APPROXIMATED = [
   'hypot',
   'pow',

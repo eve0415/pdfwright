@@ -6,7 +6,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { CategoryItems } from './categoryItems.ts';
-import type { CompressedFilter } from './compressedFilter.ts';
+import type { CompressedFilter, ImageEncoding } from './compressedFilter.ts';
 import type { ImageIntents } from './imageIntents.ts';
 import type { RowMatte } from './imageRows.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -20,7 +20,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { cutRows } from '../filter/cutRows.ts';
-import { readStreamFilterChain, streamFilterNames } from '../filter/decodeStream.ts';
+import { readStreamFilterChain } from '../filter/decodeStream.ts';
 import { streamedChunks } from '../filter/streamedChunks.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
@@ -29,11 +29,11 @@ import { latin1, numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
-import { chargeImage, currentMeter, runningMeter } from '../operation/operation.ts';
+import { chargeImage, runningMeter } from '../operation/operation.ts';
 import { sampleAt } from '../resample/samples.ts';
 
 import { imageItems } from './categoryItems.ts';
-import { compressedFilter } from './compressedFilter.ts';
+import { imageEncoding } from './compressedFilter.ts';
 import { conversionTransform, noteAmbiguousJpeg } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
@@ -164,8 +164,10 @@ const imageNumber = (scan: ImageScan, image: PdfStream, key: Uint8Array): number
   return value.value;
 };
 
-const filterNames = (scan: ImageScan, image: PdfStream): ReadonlyArray<string> =>
-  streamFilterNames(image.dictionary.get(FILTER), value => deref(scan, value), currentMeter()).map(name => name ?? invalid('image filter is not a name'));
+const encodingOf = (scan: ImageScan, image: PdfStream): ImageEncoding => {
+  const encoding = imageEncoding(image.dictionary.get(FILTER), value => deref(scan, value));
+  return encoding.malformed ? invalid('image filter is not a name') : encoding;
+};
 
 const explicitDefaultRgb = (scan: ImageScan, resources: PdfDictionaryEntries): PdfDirectObject => {
   const category = deref(scan, resources.get(COLOR_SPACE));
@@ -576,14 +578,14 @@ const planCompressedRgb = (
     filter: CompressedFilter;
     color: PdfDirectObject;
     resources: PdfDictionaryEntries;
-    filters: ReadonlyArray<string>;
+    filters: number;
   },
 ): void => {
   if (scan.options.compressedRgbImages === 'refuse') {
     throw new UnsupportedFeatureError('compressed RGB image conversion is unavailable', 'compressed-rgb-image');
   }
   if (scan.options.compressedRgbImages === 'transcode') {
-    if (input.filter !== 'DCTDecode' || input.filters.length !== 1) {
+    if (input.filter !== 'DCTDecode' || input.filters !== 1) {
       throw new UnsupportedFeatureError('only a single DCTDecode filter can be transcoded', 'compressed-rgb-image');
     }
     scan.plans.push({ kind: 'converted', reference: input.reference, image: input.image, ...transcodeJpegImage(scan, input) });
@@ -606,8 +608,7 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
   if (masked?.kind === 'boolean' && masked.value) {
     return;
   }
-  const filters = filterNames(scan, image);
-  const compressed = compressedFilter(filters);
+  const { compressed, filters } = encodingOf(scan, image);
   const color = image.dictionary.get(COLOR_SPACE);
   if (color === undefined) {
     if (compressed === 'JPXDecode') {

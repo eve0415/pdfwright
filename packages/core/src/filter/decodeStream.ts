@@ -204,13 +204,6 @@ export const borrowStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick
 export const readStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> =>
   copyFilters(borrowStreamFilters(stream, deref, meter), meter);
 
-/**
- * The names a stream's or an inline image's Filter entry gives, in decoding order, each item read through `deref`, with an abbreviation expanded and a name that names no filter as an error quotes it; undefined for an item that is not a name, which a decode refuses.
- * Each item of an array is charged VALUE_WEIGHT to `meter` before any is read. DecodeParms is not read.
- */
-export const streamFilterNames = (filter: PdfDirectObject | undefined, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<string | undefined> =>
-  asList(filter, deref, meter).map(item => (item?.kind === 'name' ? (knownFilterName(item.bytes) ?? quotedName(item.bytes)) : undefined));
-
 const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> =>
   planFilters(
     chain.map((link, index) => filterStep(link, index)),
