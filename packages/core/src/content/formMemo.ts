@@ -3,7 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { ColorSpaceUse, ColourUse, ContentSource, GraphicsState, MarkedContent } from './interpreter.ts';
 
-import { latin1 } from '../object/objectValues.ts';
+import { dottedReferenceKey, latin1 } from '../object/objectValues.ts';
 
 /** The bounds of a form memo: the entries it holds, the characters of its keys and of the descriptions keys share, counted together, and the bytes of the long resource names it holds for the reads of content still running. */
 export interface FormMemoLimits {
@@ -68,7 +68,7 @@ const num = (value: number): string => (Object.is(value, -0) ? '-0' : String(val
 // Text that cannot run into the text after it.
 const text = (value: string): string => `${String(value.length)}:${value}`;
 
-const reference = (value: PdfReference | undefined): string => (value === undefined ? 'u' : `${String(value.objectNumber)}.${String(value.generation)}`);
+const reference = (value: PdfReference | undefined): string => (value === undefined ? 'u' : dottedReferenceKey(value));
 
 const flag = (value: boolean): string => (value ? '1' : '0');
 

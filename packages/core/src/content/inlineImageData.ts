@@ -1,16 +1,18 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { Lexer } from '../parse/lexer.ts';
+import type { ContentOperand } from './contentOperations.ts';
 
+import { nameEquals } from '../object/objectValues.ts';
 import { byteAt, byteRange } from '../object/spanView.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 /** The value of the first key among `names` in the key and value operands of an inline image. */
-export const inlineParameter = (values: ReadonlyArray<PdfDirectObject>, names: ReadonlyArray<string>): PdfDirectObject | undefined => {
+export const inlineParameter = <Value extends ContentOperand>(values: ReadonlyArray<Value>, names: ReadonlyArray<string>): Value | undefined => {
   for (let index = 0; index + 1 < values.length; index += 2) {
     const key = values[index];
-    if (key?.kind === 'name' && names.includes(new TextDecoder('latin1').decode(key.bytes))) {
+    if (key?.kind === 'name' && names.some(name => nameEquals(key, name))) {
       return values[index + 1];
     }
   }
@@ -69,11 +71,7 @@ export const unfilteredImageLength = (parameters: ReadonlyArray<PdfDirectObject>
 const firstFilterIsDct = (parameters: ReadonlyArray<PdfDirectObject>): boolean => {
   const filter = inlineParameter(parameters, ['F', 'Filter']);
   const first = filter?.kind === 'array' ? filter.items[0] : filter;
-  if (first?.kind !== 'name') {
-    return false;
-  }
-  const name = new TextDecoder('latin1').decode(first.bytes);
-  return name === 'DCT' || name === 'DCTDecode';
+  return nameEquals(first, 'DCT') || nameEquals(first, 'DCTDecode');
 };
 
 export const MARKER = 0xff;

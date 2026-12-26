@@ -36,7 +36,7 @@ import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { dictionaryOf, latin1, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
@@ -50,6 +50,7 @@ import { colorSpaceFamily, componentCount, componentRanges, processComponents } 
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
+import { inlineParameter } from './inlineImageData.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
@@ -1091,8 +1092,6 @@ const enterGroup = (state: GraphicsState): GraphicsState => ({
 // Whether every colorant of a DeviceN space is None, by its array of names, which every fill in the space asks.
 const paintsNone = operationMemo<boolean>(() => 0);
 
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}.${String(reference.generation)}`;
-
 const number = (values: ReadonlyArray<PdfDirectObject>, index: number): number => numberOf(values[index]) ?? 0;
 
 const nameBytes = (value: PdfDirectObject | undefined): Uint8Array => (value?.kind === 'name' ? value.bytes : new Uint8Array());
@@ -1144,6 +1143,12 @@ const validDash = (value: PdfObject | undefined, read: (value: PdfDirectObject |
   return allowed && value.items.length === 2 && numberOf(phase) !== undefined;
 };
 
+// Table 58: TR is a function, an array of four or a name, and TR2 the same with the name Default among them.
+const isTransfer = (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean =>
+  value?.kind === 'name' ||
+  isFunction(value) ||
+  (value?.kind === 'array' && value.items.length === 4 && value.items.every(item => isFunction(read(item)) || read(item)?.kind === 'name'));
+
 const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean> =
   new Map<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean>([
     ['LW', isNumber],
@@ -1174,20 +1179,8 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
     ['UCR', value => value !== undefined && value.kind !== 'null'],
     ['BG2', value => isFunction(value) || isNamed(value, ['Default'])],
     ['UCR2', value => isFunction(value) || isNamed(value, ['Default'])],
-    [
-      'TR',
-      (value, read) =>
-        value?.kind === 'name' ||
-        isFunction(value) ||
-        (value?.kind === 'array' && value.items.length === 4 && value.items.every(item => isFunction(read(item)) || read(item)?.kind === 'name')),
-    ],
-    [
-      'TR2',
-      (value, read) =>
-        value?.kind === 'name' ||
-        isFunction(value) ||
-        (value?.kind === 'array' && value.items.length === 4 && value.items.every(item => isFunction(read(item)) || read(item)?.kind === 'name')),
-    ],
+    ['TR', isTransfer],
+    ['TR2', isTransfer],
     ['HT', value => value !== undefined && value.kind !== 'null' && (value.kind !== 'name' || isNamed(value, ['Default']))],
     ['SMask', value => value?.kind !== 'name' || isNamed(value, ['None'])],
     ['BM', value => value?.kind === 'array' || blendModeOf(value) !== undefined],
@@ -2643,7 +2636,7 @@ class Interpreter {
       this.holdKept();
     }
     // An edited or added object's stream data can be an array its caller keeps and changes, which changes what the document reads (see `LoadedDocument.set`), so it is decoded on every draw. A stream read from the input is kept, since docs/editing.md says that a change to the input made during a call may not be seen until the next call.
-    const key = reference === undefined || this.document.objects.changes.has(reference.objectNumber) ? undefined : referenceKey(reference);
+    const key = reference === undefined || this.document.objects.changes.has(reference.objectNumber) ? undefined : dottedReferenceKey(reference);
     const kept = key === undefined ? undefined : this.keptContent.get(key);
     if (kept !== undefined) {
       currentMeter().charge(kept.charged);
@@ -2718,13 +2711,13 @@ class Interpreter {
   ): Scope {
     const resolved = this.deref(resources);
     const own = resolved === undefined || resolved.kind === 'null' ? undefined : dictionaryOf(resolved);
-    this.dictionaryExpected(resolved, `${source.kind} ${reference === undefined ? parent.owner : referenceKey(reference)}`, 'its Resources');
-    const key = reference === undefined ? parent.owner : referenceKey(reference);
+    this.dictionaryExpected(resolved, `${source.kind} ${reference === undefined ? parent.owner : dottedReferenceKey(reference)}`, 'its Resources');
+    const key = reference === undefined ? parent.owner : dottedReferenceKey(reference);
     let owner = holder ?? key;
     if (own === undefined) {
       ({ owner } = this.page);
     } else if (resources?.kind === 'reference') {
-      owner = referenceKey(resources);
+      owner = dottedReferenceKey(resources);
     }
     const current = own ?? this.page.resources;
     const sources = [...parent.context.sources, source];
@@ -2746,7 +2739,7 @@ class Interpreter {
 
   // Interprets a stream inside the current one, with its own graphics state stack, and restores everything the stream could change.
   private nested(where: string, { value, data, scope, markedContent, boxClip }: Nested): void {
-    const key = value?.kind === 'reference' ? referenceKey(value) : undefined;
+    const key = value?.kind === 'reference' ? dottedReferenceKey(value) : undefined;
     if (key !== undefined && this.active.has(key)) {
       this.warn('content-cycle', `${where}: ${scope.label(0)} is already being drawn`, true);
       return;
@@ -3078,7 +3071,7 @@ class Interpreter {
     }
     const [lengths, phase] = entry.items.map(read);
     const items = lengths?.kind === 'array' ? lengths.items : [];
-    const key = resource?.kind === 'reference' ? referenceKey(resource) : undefined;
+    const key = resource?.kind === 'reference' ? dottedReferenceKey(resource) : undefined;
     // A reparse or an edit can change the parsed identity. Share the saved array only as long as every number still agrees.
     const previous = (key === undefined ? known?.style.dash : this.referencedDashes.get(key)) ?? EMPTY_DASH;
     let converted: Array<number> | undefined;
@@ -3359,7 +3352,7 @@ class Interpreter {
     const category = resources.get(EXT_G_STATE);
     let owner: string;
     if (category?.kind === 'reference') {
-      owner = referenceKey(category);
+      owner = dottedReferenceKey(category);
     } else if (category?.kind === 'dictionary') {
       let number = this.stateDictionaries.get(category.entries);
       if (number === undefined) {
@@ -3426,16 +3419,7 @@ class Interpreter {
   private transferOf(parameters: PdfDictionaryEntries): PdfDirectObject | 'absent' | undefined {
     for (const key of [TRANSFER_2, TRANSFER]) {
       const value = parameters.get(key);
-      let resolved: PdfObject | undefined;
-      this.follow(value);
-      try {
-        resolved = this.document.objects.deref(value);
-      } catch (error: unknown) {
-        if (!unreadable(error)) {
-          throw error;
-        }
-        this.noted++;
-      }
+      const resolved = this.quietly(value);
       if (value !== undefined && resolved?.kind !== 'null') {
         const name = resolved?.kind === 'name' ? latin1(resolved.bytes) : undefined;
         return name === 'Identity' || name === 'Default' ? undefined : value;
@@ -4554,7 +4538,7 @@ class Interpreter {
       return undefined;
     }
     const key = this.memo.key({
-      reference: referenceKey(reference),
+      reference: dottedReferenceKey(reference),
       revision,
       depth: this.depth,
       active: this.activeStreams,
@@ -4696,20 +4680,11 @@ class Interpreter {
 
   private inlineImage(step: Step, image: InlineImage<MemoryStreamBytes>): void {
     const { scope } = step;
-    const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
-      for (let index = 0; index + 1 < image.parameters.length; index += 2) {
-        const key = image.parameters[index];
-        if (key?.kind === 'name' && keys.includes(latin1(key.bytes))) {
-          return image.parameters[index + 1];
-        }
-      }
-      return undefined;
-    };
-    const mask = parameter(['IM', 'ImageMask']);
+    const mask = inlineParameter(image.parameters, ['IM', 'ImageMask']);
     const isMask = mask?.kind === 'boolean' && mask.value;
-    const bits = parameter(['BPC', 'BitsPerComponent']);
+    const bits = inlineParameter(image.parameters, ['BPC', 'BitsPerComponent']);
     const maskBits = bits?.kind === 'stray-delimiter' ? undefined : bits;
-    const space = isMask ? undefined : parameter(['CS', 'ColorSpace']);
+    const space = isMask ? undefined : inlineParameter(image.parameters, ['CS', 'ColorSpace']);
     let use: ColorSpaceUse | undefined;
     if (space?.kind === 'name') {
       const family = INLINE_FAMILIES.get(latin1(space.bytes));
@@ -4790,7 +4765,7 @@ const pageResources = (
       throw error;
     }
     interpreter.warn('content-unreadable', `the Resources of the page cannot be read: ${error.message}`, true, error.reason);
-    return { resources: undefined, owner: referenceKey(page.reference) };
+    return { resources: undefined, owner: dottedReferenceKey(page.reference) };
   }
 };
 
