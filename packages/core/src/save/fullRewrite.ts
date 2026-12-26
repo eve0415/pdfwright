@@ -177,7 +177,8 @@ export class FullRewriter {
     }
   }
 
-  // An object stream is kept when it is not itself changed, none of the members the index gives it changed, and the index still gives it all N of its members; a member replaced by a later copy would otherwise survive as a stale copy, which Ghostscript's repair prefers.
+  // An object stream is kept when none of the members the index gives it changed and the index still gives it all N of its members; a member replaced by a later copy would otherwise survive as a stale copy, which Ghostscript's repair prefers.
+  // The stream itself cannot be changed: EditedObjects refuses to set or delete an object stream that holds objects in use.
   // A reconstructed file's object streams are all unpacked.
   private touchedStreams(): Set<number> {
     const { store, changes, structure } = this.input;
@@ -189,7 +190,7 @@ export class FullRewriter {
         continue;
       }
       members.set(entry.location, (members.get(entry.location) ?? 0) + 1);
-      if (changes.has(number) || changes.has(entry.location) || structure.status === 'reconstructed') {
+      if (changes.has(number) || structure.status === 'reconstructed') {
         touched.add(entry.location);
       }
     }
