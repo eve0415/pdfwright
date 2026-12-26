@@ -1,5 +1,5 @@
 {
-  "revision": 101,
+  "revision": 102,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -7,8 +7,8 @@
   },
   "charges": {
     "loadDocument.paints": 26238,
-    "loadDocument.objectStreams": 12776,
-    "loadDocument.wrongLength": 13626,
+    "loadDocument.objectStreams": 9878,
+    "loadDocument.wrongLength": 10728,
     "loadDocument.recovered": 340009,
     "loadDocument.recoveredSegments": 341317,
     "loadDocument.recoveredSharedSpans": 96059,
@@ -16,8 +16,8 @@
     "loadDocument.startxrefBeforeTail": 27262,
     "loadDocument.blankBeforeSection": 96238,
     "loadDocument.correctedAcrossBlanks": 26238,
-    "loadDocument.segments": 13486,
-    "loadDocument.headersOnRead": 12753,
+    "loadDocument.segments": 10588,
+    "loadDocument.headersOnRead": 9855,
     "get.stream": 986,
     "get.streamHeaderOnRead": 994,
     "get.compressed": 7616,

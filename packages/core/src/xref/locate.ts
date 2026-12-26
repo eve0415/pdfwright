@@ -257,10 +257,16 @@ const startsSection = (source: ByteSource, offset: number, limits: ProbeLimits):
   return startsNumber(source.byteAt(offset)) && startsStreamSection(source, offset, limits);
 };
 
+/** Where the cross-reference section at `offset`, after white space, starts, or undefined when none does. */
+export const sectionStartAt = (source: ByteSource, offset: number, limits: ProbeLimits = DEFAULT_PROBE_LIMITS): number | undefined => {
+  const start = chargedBlankEnd(source, offset);
+  return startsSection(source, start, limits) ? start : undefined;
+};
+
 /** Finds the cross-reference section at `offset`, after white space, or else the nearest one within 64 bytes. */
 export const sectionStartNear = (source: ByteSource, offset: number, limits: ProbeLimits = DEFAULT_PROBE_LIMITS): SectionStart | undefined => {
-  const start = chargedBlankEnd(source, offset);
-  if (startsSection(source, start, limits)) {
+  const start = sectionStartAt(source, offset, limits);
+  if (start !== undefined) {
     return { offset: start, corrected: false };
   }
   for (let distance = 1; distance <= CORRECTION; distance++) {

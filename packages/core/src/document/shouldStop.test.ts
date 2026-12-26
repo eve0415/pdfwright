@@ -241,6 +241,14 @@ describe('shouldStop', () => {
     expect(during(Number.POSITIVE_INFINITY, () => loadDocument(bytes, { shouldStop }))).toStrictEqual(['done', 7]);
   });
 
+  it('asks as a full save reads the white space after %%EOF for junk, which it charges nothing', () => {
+    // As for the load above: the save asks when it starts, as its own search for startxref passes each of three multiples of 65,536, and once for each 65,536 bytes of the run that it reads again to see whether data follows the marker.
+    const bytes = latin1Bytes(`${latin1Text(pdf(''))}${'\u0000'.repeat(3 * 65_536)}`);
+    const { shouldStop, during } = counter();
+    const document = loadDocument(bytes, { shouldStop });
+    expect(during(Number.POSITIVE_INFINITY, () => document.save({ mode: 'full' }))).toStrictEqual(['done', 7]);
+  });
+
   it('asks as a parse skips each 65,536 bytes of a run of white space inside an object, which it charges only once the object is read', () => {
     // 3 × 65,536 NUL bytes between two entries of object 5, which loading does not read: reading it asks when the call starts and once for each 65,536 bytes of the run, before the parse charges the run.
     const bytes = pdf('', [`<</A 1${'\u0000'.repeat(3 * 65_536)}/B 2>>`]);

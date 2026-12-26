@@ -10,7 +10,7 @@ import { PdfEmitter } from '../save/emitter.ts';
 import { writeFooter, writeHeader } from '../save/fileFrame.ts';
 import { refuseObjectNumber } from '../save/incrementalSave.ts';
 import { packObjects } from '../save/objectStreamWriter.ts';
-import { idArray, predictedCoveringStream } from '../save/xrefWriter.ts';
+import { idArray, predictedCoveringStream, writeCoveringTable } from '../save/xrefWriter.ts';
 import { STREAM_END, serializeNamed, serializeObject, writePdfObject, writeStreamHead } from '../serialize/serializeObject.ts';
 
 import { fileIdentifier } from './fileIdentifier.ts';
@@ -32,9 +32,6 @@ export interface WriteOptions {
   readonly fileIdentifier?: [Uint8Array, Uint8Array] | undefined;
   readonly objectStreams?: ObjectStreamMode;
 }
-
-const xrefEntry = (offset: number, generation: number, use: 'n' | 'f'): string =>
-  `${String(offset).padStart(10, '0')} ${String(generation).padStart(5, '0')} ${use} \n`;
 
 const startFile = (version: PdfVersion = '1.7'): PdfEmitter => {
   const emitter = new PdfEmitter();
@@ -70,20 +67,15 @@ const withIdentifiers = (emitter: PdfEmitter, trailer: PdfDictionaryEntries, siz
 
 const writeClassic = (ordered: ReadonlyArray<IndirectObject>, trailer: PdfDictionaryEntries, options: WriteOptions): BufferedSavedPdf => {
   const emitter = startFile(options.version);
-  const offsets: Array<number> = [];
+  const offsets = new Map<number, Entry>();
   for (const object of ordered) {
-    offsets.push(emitter.offset);
+    offsets.set(object.objectNumber, { objectNumber: object.objectNumber, type: 1, field: emitter.offset, generation: object.generation });
     writeObject(emitter, object, options);
   }
   const entries = withIdentifiers(emitter, trailer, ordered.length + 1, options);
   const xrefOffset = emitter.offset;
   const { writer } = emitter;
-  // ISO 32000-1:2008, 7.5.4 requires one subsection beginning at object 0 for an initial xref section and exactly 20 bytes per entry.
-  writer.writeAscii(`xref\n0 ${String(ordered.length + 1)}\n`);
-  writer.writeAscii(xrefEntry(0, 65_535, 'f'));
-  for (let index = 0; index < ordered.length; index++) {
-    writer.writeAscii(xrefEntry(offsets[index] ?? 0, ordered[index]?.generation ?? 0, 'n'));
-  }
+  writeCoveringTable(writer, offsets, ordered.length + 1);
   writer.writeAscii('trailer\n');
   writePdfObject(writer, { kind: 'dictionary', entries }, options);
   writeFooter(writer, xrefOffset);

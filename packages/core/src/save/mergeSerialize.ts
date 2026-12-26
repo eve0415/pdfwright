@@ -2,6 +2,7 @@ import type { ObjectStore } from '../document/objectStore.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SourceEntry, SourceNode } from '../parse/parseObject.ts';
+import type { OriginalValue } from './originalValue.ts';
 import type { SaveWarning } from './saveWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -13,7 +14,7 @@ import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
 import { isRegular } from '../parse/characterClass.ts';
-import { STREAM_END, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
+import { STREAM_END, STREAM_START, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
 
 import { PdfEmitter } from './emitter.ts';
 import { originalValue } from './originalValue.ts';
@@ -28,6 +29,14 @@ export interface MergeContext {
 }
 
 const LENGTH = pdfName('Length').bytes;
+
+/** The context that writes a value against `original`, as `originalValue` gives it, or as a new value when there is none. */
+export const mergeContext = (original: OriginalValue | undefined, fractionDigits: number, warn: MergeContext['warn']): MergeContext => ({
+  original: original?.node,
+  bytes: original?.bytes ?? new Uint8Array(),
+  fractionDigits,
+  warn,
+});
 
 /** The last entry of the original with some key, and whether earlier entries had the key too. Maps hold it by the key `LongNameKeys` gives the entry's. */
 interface LastEntry {
@@ -185,13 +194,13 @@ class MergeWriter {
   }
 }
 
-// Writes a stream's dictionary against its original, with Length set to the length of its data, and the keyword stream with its end-of-line marker.
+// Writes a stream's dictionary against its original, with Length set to the length of its data, and `STREAM_START`.
 const mergeStreamHead = (writer: ByteWriter, value: Extract<PdfObject, { kind: 'stream' }>, context: MergeContext): void => {
   const entries = parsedDictionaryEntries([...value.dictionary.entries()]);
   // Table 5, Length: "The number of bytes from the beginning of the line following the keyword stream to the last byte just before the keyword endstream".
   entries.set(LENGTH, pdfInteger(value.data.byteLength));
   new MergeWriter(writer, context).value({ kind: 'dictionary', entries }, context.original);
-  writer.writeAscii('\nstream\n');
+  writer.writeAscii(STREAM_START);
 };
 
 /** Serializes `value` against its original (ISO 32000-1:2008, 7.3.8.1: a stream's dictionary is followed by the keyword stream, its data and endstream). */
@@ -223,17 +232,10 @@ export interface ChangedObjectOptions {
   readonly fractionDigits: number;
 }
 
-const changedObjectContext = (objectNumber: number, options: ChangedObjectOptions): MergeContext => {
-  const original = originalValue(options.store, objectNumber);
-  return {
-    original: original?.node,
-    bytes: original?.bytes ?? new Uint8Array(),
-    fractionDigits: options.fractionDigits,
-    warn: (): void => {
-      // The writers report duplicate keys when they write the object.
-    },
-  };
-};
+const changedObjectContext = (objectNumber: number, options: ChangedObjectOptions): MergeContext =>
+  mergeContext(originalValue(options.store, objectNumber), options.fractionDigits, () => {
+    // The writers report duplicate keys when they write the object.
+  });
 
 /** The bytes a save writes for a changed or new direct value, preserving syntax carried forward from the source. */
 export const changedObjectBytes = (objectNumber: number, value: PdfDirectObject, options: ChangedObjectOptions): Uint8Array => {

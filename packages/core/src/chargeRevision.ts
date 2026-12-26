@@ -117,4 +117,4 @@
  * They include `convertToCmyk` of a page whose forms share its resource categories, each gone through once in each pass, and its image and shading read again beside another ColorSpace dictionary.
  * They include a full save, read with `toBytes`, of a file of classic tables that leaves 4,996 object numbers unused, each charged for its entry.
  */
-export const CHARGE_REVISION: number = 101;
+export const CHARGE_REVISION: number = 102;
