@@ -14,9 +14,9 @@ import { drawnKind, type3Font } from './type3Glyphs.ts';
 
 type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
-/** A name that conversion looks up in resources, by what it reads of the entry: a colour space, the DefaultRGB that DeviceRGB takes, a graphics state, whether an XObject is an image mask, which Type 3 font a font is, and what an XObject is that a shape draws. */
+/** A name that conversion looks up in resources, by what it reads of the entry: a colour space that content selects, one that an inline image names, the DefaultRGB that DeviceRGB takes, a graphics state, whether an XObject is an image mask, which Type 3 font a font is, and what an XObject is that a shape draws. */
 export type NameRead =
-  | { readonly kind: 'space' | 'state' | 'image-mask' | 'type3-font' | 'drawn'; readonly name: Uint8Array }
+  | { readonly kind: 'space' | 'image-space' | 'state' | 'image-mask' | 'type3-font' | 'drawn'; readonly name: Uint8Array }
   | { readonly kind: 'default-rgb' };
 
 /** What tells `read` from every other read. */
@@ -124,7 +124,7 @@ export const spaceReads = (value: PdfDirectObject | undefined, operand: boolean)
     reads.push({ kind: 'default-rgb' });
   }
   if (operand ? text !== 'DeviceRGB' && !OPERAND_SPACES.has(text) : !rgb && !INLINE_SPACES.has(text)) {
-    reads.push({ kind: 'space', name: value.bytes });
+    reads.push({ kind: operand ? 'space' : 'image-space', name: value.bytes });
   }
   return reads;
 };
@@ -169,14 +169,21 @@ interface ReadPlace {
   readonly intentsOnly?: boolean;
 }
 
+interface FoundValue {
+  readonly value: string | PdfDictionaryEntries;
+  readonly steps: number;
+  /** The colour space, for a read of one, of which `value` does not tell the tint transform, as converting colours in it does not read that. */
+  readonly space?: SourceSpace;
+}
+
 /** The value `read` takes in a resource dictionary, a Type 3 font held directly by its entries, and the steps of finding it: one for each colour space and each byte of the colorant names and lookup data they hold, or one and the bytes of the intent name of a graphics state. */
-export const readValue = (read: NameRead, place: ReadPlace): { readonly value: string | PdfDictionaryEntries; readonly steps: number } => {
+export const readValue = (read: NameRead, place: ReadPlace): FoundValue => {
   const { resources, lookUp, spaceOf, cache } = place;
-  if (read.kind === 'space' || read.kind === 'default-rgb') {
+  if (read.kind === 'space' || read.kind === 'image-space' || read.kind === 'default-rgb') {
     try {
       // An inline image gives a read only a name that abbreviates nothing, which resolves alike in either.
-      const space = spaceOf({ kind: 'name', bytes: read.kind === 'space' ? read.name : DEVICE_RGB });
-      return { value: spaceKey(space, cache), steps: spaceSteps(space) };
+      const space = spaceOf({ kind: 'name', bytes: read.kind === 'default-rgb' ? DEVICE_RGB : read.name });
+      return { value: spaceKey(space, cache), steps: spaceSteps(space), space };
     } catch (error) {
       // Converting the content raises the same error when it reaches this name, so the error tells the resources that raise it apart.
       if (error instanceof Error && !mustPropagate(error)) {

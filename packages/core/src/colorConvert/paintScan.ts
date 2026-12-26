@@ -74,7 +74,7 @@ import {
   textAfter,
   withoutColors,
 } from './rewriteContent.ts';
-import { convertsDefinition, convertsSamples, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { convertsDefinition, convertsSamples, convertsTint, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { glyphProcedure, NO_DESCRIPTOR, shapeOf } from './type3Glyphs.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
@@ -699,7 +699,7 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
     addReads(reads, intern, [{ kind: 'overprint-names' }]);
   }
   for (const read of mode === 'plan' ? reads.values() : []) {
-    if (read.kind === 'space') {
+    if (read.kind === 'space' || read.kind === 'image-space') {
       lookupAdd(lookups, intern, COLOR_SPACE, { kind: 'name', bytes: read.name });
     } else if (read.kind === 'default-rgb') {
       lookupAdd(lookups, intern, COLOR_SPACE, { kind: 'name', bytes: DEFAULT_RGB });
@@ -1547,7 +1547,7 @@ class PaintScan {
       const { held, steps } = this.imageNamesIn(scope);
       return { text: held.join(','), steps };
     }
-    const { value, steps } = readValue(read, {
+    const { value, steps, space } = readValue(read, {
       resources: scope.entries,
       lookUp: object => this.lookUp(object),
       spaceOf: operand => this.definitionIn(scope, operand, true),
@@ -1558,10 +1558,15 @@ class PaintScan {
       // A Type 3 font stored directly has no reference, so the category that holds it and its name there tell it.
       return { text: `${this.categoryId(scope, FONT)} ${readKey(read)}`, steps };
     }
+    const entry = (category: Uint8Array, name: Uint8Array): string =>
+      String(this.entryValue(scope, { category, name, slot: this.intern(lookupText(category, name)) }).id);
     if (read.kind === 'drawn' && value.startsWith(FORM_VALUE)) {
       // Pages can draw equal forms by one name; the names of the page that a form without Resources looks up are reads of their own.
-      const lookup = { category: XOBJECT, name: read.name, slot: this.intern(lookupText(XOBJECT, read.name)) };
-      return { text: `${FORM_VALUE}${String(this.entryValue(scope, lookup).id)}`, steps };
+      return { text: `${FORM_VALUE}${entry(XOBJECT, read.name)}`, steps };
+    }
+    if (read.kind === 'image-space' && space !== undefined && convertsTint(space)) {
+      // An inline image that moves to an image XObject takes the whole definition with it.
+      return { text: `${value} of ${entry(COLOR_SPACE, read.name)}`, steps };
     }
     return { text: value, steps };
   }

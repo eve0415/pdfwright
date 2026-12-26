@@ -56,13 +56,14 @@ export const convertsToCmyk = (deviceGray: 'keep' | 'promote-to-cmyk' | undefine
 /** Whether conversion gives an image in `space` other samples. */
 export const convertsSamples = ({ kind }: SourceSpace): boolean => kind === 'rgb' || kind === 'gray';
 
-/** Whether conversion gives an image in `space` another lookup or tint transform, which takes the intent that the image is painted with. */
-export const convertsDefinition = (space: SourceSpace): boolean => {
-  if (space.kind === 'indexed') {
-    return convertsSamples(space.base) || convertsDefinition(space.base);
-  }
-  return (space.kind === 'separation' || space.kind === 'deviceN') && convertsSamples(space.alternate);
+/** Whether conversion gives an image in `space`, or in an Indexed space over one, another tint transform. */
+export const convertsTint = (space: SourceSpace): boolean => {
+  const base = space.kind === 'indexed' ? space.base : space;
+  return (base.kind === 'separation' || base.kind === 'deviceN') && convertsSamples(base.alternate);
 };
+
+/** Whether conversion gives an image in `space` another lookup or tint transform, which takes the intent that the image is painted with. */
+export const convertsDefinition = (space: SourceSpace): boolean => (space.kind === 'indexed' && convertsSamples(space.base)) || convertsTint(space);
 
 /** The intent of a colour space definition that any content can use, where the options ask for the `document` intent. */
 export const DEFINITION_INTENT: RenderingIntent = 'relativeColorimetric';

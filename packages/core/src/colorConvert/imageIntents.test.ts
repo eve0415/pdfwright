@@ -15,6 +15,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { renderPage } from '../render/renderPage.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
@@ -164,6 +165,57 @@ describe.each([
     convertToCmyk(kept, OPTIONS);
     expect(heldBy(kept, paintedImage(kept).value('ColorSpace'))).toContainEqual(pdfName('C'));
   });
+});
+
+interface SpacePage {
+  readonly resources: string;
+  readonly content: string;
+  /** Further entries of the page. */
+  readonly entries?: string;
+}
+
+/** The colour of each of `pages`, four units wide and high, once the document that holds them and `objects`, which start at 100, is converted. */
+const convertedPages = (pages: ReadonlyArray<SpacePage>, objects: ReadonlyArray<TestObject>): ReadonlyArray<ReadonlyArray<number>> => {
+  const document = loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[${pages.map((_, index) => `${String(10 + 2 * index)} 0 R`).join(' ')}]/Count ${String(pages.length)}>>` },
+          ...pages.flatMap(({ resources, content, entries = '' }, index) => [
+            {
+              number: 10 + 2 * index,
+              body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 4 4]/Resources<<${resources}>>/Contents ${String(11 + 2 * index)} 0 R${entries}>>`,
+            },
+            { number: 11 + 2 * index, body: streamBody('', content) },
+          ]),
+          ...objects,
+        ],
+      },
+    ]).bytes,
+  );
+  convertToCmyk(document, OPTIONS);
+  return pages.map((_, index) => [...renderPage(document, index).rgba.subarray(0, 4)]);
+};
+
+const spaceResource = (space: string): string => `/ColorSpace<</C ${space}>>`;
+const ABSOLUTE = '/AbsoluteColorimetric ri';
+const FULL_PAGE = '4 0 0 4 0 0 cm';
+
+/** The colour of a page whose own content paints the image over it in `space`. */
+const paintedColor = (space: string, intent = ''): ReadonlyArray<number> | undefined =>
+  convertedPages([{ resources: spaceResource(space), content: `${intent} ${FULL_PAGE} ${inlineImage('/C')}` }], [])[0];
+
+it('takes the tint transform that each page gives the named spot space of an inline image in a form without Resources that pages draw', () => {
+  const spaces = [SEPARATION, SEPARATION.replace('.9 .9 1', '.2 .9 .3')];
+  const form = { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', `${ABSOLUTE} ${inlineImage('/C')}`) };
+  const colors = convertedPages(
+    spaces.map(space => ({ resources: `${spaceResource(space)}/XObject<</Fm 100 0 R>>`, content: `${FULL_PAGE} /Fm Do` })),
+    [form],
+  );
+  expect(colors).toStrictEqual(spaces.map(space => paintedColor(space, ABSOLUTE)));
 });
 
 // ISO 32000-1:2008, 8.9.5, Table 89, and 8.9.7, Tables 93 and 94: the image XObject keeps all that says how the samples are read and painted.

@@ -77,7 +77,7 @@ it.each([
   { space: 'RGB', operand: ['default-rgb', 'space RGB'], inline: ['default-rgb'] },
   { space: 'CMYK', operand: ['space CMYK'], inline: [] },
   { space: 'DeviceGray', operand: [], inline: [] },
-  { space: 'Spot', operand: ['space Spot'], inline: ['space Spot'] },
+  { space: 'Spot', operand: ['space Spot'], inline: ['image-space Spot'] },
 ])('the colour space $space takes $operand as an operand of cs and $inline in an inline image', ({ space, operand, inline }) => {
   const read = (ofOperand: boolean): ReadonlyArray<string> => spaceReads(pdfName(space), ofOperand).map(item => textOf(item));
   expect([read(true), read(false)]).toStrictEqual([operand, inline]);
