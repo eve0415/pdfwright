@@ -3,8 +3,8 @@ import type { CoverageMode } from './scan.ts';
 
 import { samePoint } from './path.ts';
 
-/** Paths with more segments, implicit closing lines included, are decided overlapping without a test. */
-const MAX_SEGMENTS = 1024;
+/** Paths with more segments, implicit closing lines included, are decided overlapping without their segments being read. */
+export const MODE_TEST_SEGMENTS = 1024;
 /** The test stops and decides overlapping after this many steps. */
 const MAX_STEPS = 32_768;
 /** A cubic is split into at most 2^6 pieces. */
@@ -538,7 +538,7 @@ const decide = (subpaths: ReadonlyArray<PathSubpath>, budget: Budget): CoverageM
     const { start, segments: list } = subpath;
     const lastEnd = list.at(-1)?.end ?? start;
     segments += list.length + (samePoint(lastEnd, start) ? 0 : 1);
-    if (segments > MAX_SEGMENTS) {
+    if (segments > MODE_TEST_SEGMENTS) {
       return 'overlapping';
     }
   }

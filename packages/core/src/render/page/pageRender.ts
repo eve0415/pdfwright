@@ -19,7 +19,7 @@ import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
-import { scanZeroedCoverage, thinRowMidpoint } from '../scan.ts';
+import { sampleVisits, scanZeroedCoverage, thinRowMidpoint } from '../scan.ts';
 
 import { chargeModeSteps, EDGE_STEP_BYTES } from './renderCharges.ts';
 
@@ -101,51 +101,6 @@ export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) =>
 /** Flattens a device path at a tenth of a pixel, charging each segment it emitted, a throw included, and taking HELD_SEGMENT_BYTES for each through `held` before keeping it. */
 export const chargedFlatten = (charges: RenderCharges, path: DevicePath, held?: HeldRecords): FlatPath =>
   withWork(charges, work => flattenPath(path, {}, work), held);
-
-// 64 sub-scanline samples a row, at the midpoints, as the overlapping scan takes them.
-const SUBROWS = 64;
-
-/** The overlapping scan's subrow midpoints along the path's nonhorizontal edges within the band. A path clipped to a thin last page row can have one visit at `thinSample` in that row, where no regular midpoint reaches it. */
-const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number): number => {
-  let visits = 0;
-  const bandTop = band.top;
-  const bandBottom = band.bottom;
-  const { subpaths } = path;
-  for (let s = 0; s < subpaths.length; s++) {
-    const subpath = subpaths[s];
-    if (subpath === undefined) {
-      continue;
-    }
-    const { start, points } = subpath;
-    let from = start.y;
-    for (let i = 0; i < points.length; i++) {
-      const y = points[i]?.y ?? from;
-      const low = from <= y ? from : y;
-      const high = from <= y ? y : from;
-      const top = low > bandTop ? low : bandTop;
-      const bottom = high < bandBottom ? high : bandBottom;
-      if (top < bottom) {
-        visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
-        if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
-          visits++;
-        }
-      }
-      from = y;
-    }
-    const sy = start.y;
-    const low = from <= sy ? from : sy;
-    const high = from <= sy ? sy : from;
-    const top = low > bandTop ? low : bandTop;
-    const bottom = high < bandBottom ? high : bandBottom;
-    if (top < bottom) {
-      visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
-      if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
-        visits++;
-      }
-    }
-  }
-  return visits;
-};
 
 /**
  * The processed bytes the overlapping scan mode is charged before it sorts the `crossings` active on one sample in full, once insertion has used its four moves per crossing: crossings × (8 + ⌊log₂ crossings⌋), which covers the eight passes of the radix sort it runs on 512 crossings or more and the comparison sort it runs on fewer.

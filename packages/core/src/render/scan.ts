@@ -472,6 +472,48 @@ const reachingEdges = (path: FlatPath, box: Bounds, count: number, sorter: Index
   return { topX, topY, bottomX, bottomY, signs, order };
 };
 
+/** The overlapping scan's subrow midpoints along the path's nonhorizontal edges within the band. A path clipped to a thin last page row can have one visit at `thinSample` in that row, where no regular midpoint reaches it. */
+export const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number): number => {
+  let visits = 0;
+  const bandTop = band.top;
+  const bandBottom = band.bottom;
+  const { subpaths } = path;
+  for (let s = 0; s < subpaths.length; s++) {
+    const subpath = subpaths[s];
+    if (subpath === undefined) {
+      continue;
+    }
+    const { start, points } = subpath;
+    let from = start.y;
+    for (let i = 0; i < points.length; i++) {
+      const y = points[i]?.y ?? from;
+      const low = from <= y ? from : y;
+      const high = from <= y ? y : from;
+      const top = low > bandTop ? low : bandTop;
+      const bottom = high < bandBottom ? high : bandBottom;
+      if (top < bottom) {
+        visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
+        if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
+          visits++;
+        }
+      }
+      from = y;
+    }
+    const sy = start.y;
+    const low = from <= sy ? from : sy;
+    const high = from <= sy ? sy : from;
+    const top = low > bandTop ? low : bandTop;
+    const bottom = high < bandBottom ? high : bandBottom;
+    if (top < bottom) {
+      visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
+      if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
+        visits++;
+      }
+    }
+  }
+  return visits;
+};
+
 const scanOverlaps = (
   path: FlatPath,
   box: Bounds,

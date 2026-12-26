@@ -14,6 +14,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { vectorLength } from '../../number/vectorLength.ts';
 import { clipCoverage } from '../clip.ts';
 import { multiplyBytes } from '../coverageBytes.ts';
+import { MODE_TEST_SEGMENTS } from '../coverageMode.ts';
 import { Flattener, flattenPath } from '../flatten.ts';
 import { guardBandFlat } from '../guardBand.ts';
 import {
@@ -643,9 +644,6 @@ export interface RawStroke {
   readonly colour: Colour;
   readonly alpha: number;
 }
-
-// The paths coverageModeOf decides overlapping without reading their segments: more than this many, implicit closing lines included.
-const MODE_TEST_SEGMENTS = 1024;
 
 // Whether a recorded path's points mapped by `matrix` can be flattened straight from its typed arrays: the coverage mode test would decide its mapped subpaths overlapping without reading them, for more than MODE_TEST_SEGMENTS segments counted as coverageModeOf counts them, and every point and control point lies inside the guard box, where the guard band keeps every subpath as it is.
 const flatWithoutRecords = (path: RawPath, [a, b, c, d, e, f]: Matrix, guard: Bounds): boolean => {
