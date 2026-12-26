@@ -72,6 +72,9 @@ const expectedInputs = {
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   twoObjectStreamsSource: 'f3de15ed1191d56a09ce62e5a463f06f0696a3c2e98241b1e12aa6a6bae944d6',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
+  unknownFilterSource: 'b454bf4a8ee3239cb575a848c48e6a4eda71e51651fe4726050f0b50cec94a10',
+  arrayFilterObjectStreamSource: '53e853232b0829b90ba843df90987243e1f6354d33ef818741971c28d9b380cf',
+  arrayFilterFontSource: 'd5b38a810e76a2bc4ae283e5005b7ab98194ec805183398b4d305a444edec975',
   imageRowsSource: '218218ac1e578240aa34ad6b9ad7c9530062256b83fe6ff43490b093c29f2911',
   unfilteredImageRowsSource: 'f1255a47dcaa56183b5880fa76c2deed295c6fd167d6d70d22e3ff8879eee398',
   failedPredictorImageSource: 'affcd243299719ab46cb07cfa4b9ca6b9d4e1b7a6fe26104869df14ad2f5dc5d',
@@ -1045,6 +1048,33 @@ const filtersSource = (): Uint8Array<ArrayBuffer> =>
     { number: FILTERS.crypt, body: streamBody('/Filter[/Crypt/FlateDecode]/DecodeParms[<</Name/Identity>>null]', latin1Text(deflateZlib(PAYLOAD))) },
   ]);
 
+// A stream whose Filter and DecodeParms are arrays of two items, the second filter's name of 40 bytes naming none.
+const unknownFilterSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [{ number: 10, body: streamBody(`/Filter[/ASCIIHexDecode/${'Unknown'.padEnd(40, 'x')}]/DecodeParms[null null]`, '00>') }]);
+
+// A file with a cross-reference stream whose object stream 90, whose Filter is an array of the Identity crypt filter alone (ISO 32000-1:2008, 7.4.10), holds objects 20 and 21.
+const arrayFilterObjectStreamSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+      ],
+      objectStreams: [
+        {
+          number: 90,
+          dictionary: '/Filter[/Crypt]',
+          members: [
+            { number: 20, body: '(first)' },
+            { number: 21, body: '(second)' },
+          ],
+        },
+      ],
+    },
+  ]).bytes;
+
 // A Flate DeviceRGB image of 128 by 128 samples with a PNG predictor (ISO 32000-1:2008, 7.4.4.4), each row tagged None, whose rows, which decoding charges 98,432 bytes for, cost more to read than loading the file does.
 const imageRowsSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', FILL, [
@@ -1968,6 +1998,13 @@ const trueTypeProgram = (): Uint8Array =>
       [0x43, 3],
     ],
   });
+
+// The font of trueTypeTextSource, its program behind an array of three filters, the Identity crypt filter, ASCIIHexDecode and FlateDecode.
+const arrayFilterFontSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', FILL, [
+    ...trueTypeFontObjects(program).filter(({ number }) => number !== 12),
+    { number: 12, body: streamBody('/Filter[/Crypt/ASCIIHexDecode/FlateDecode]', `${deflateZlib(program).toHex()}>`) },
+  ]);
 
 // A, B and A again at 20 points: A's 4 points are read and held in its outline and B's 3 likewise, 14 points, and the second A is taken from the outline cache; each of the three draws charges its outline's points.
 const trueTypeTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
@@ -3786,6 +3823,9 @@ const inputs = {
   objectsSource: objectsSource(),
   twoObjectStreamsSource: twoObjectStreamsSource(),
   filtersSource: filtersSource(),
+  unknownFilterSource: unknownFilterSource(),
+  arrayFilterObjectStreamSource: arrayFilterObjectStreamSource(),
+  arrayFilterFontSource: arrayFilterFontSource(trueTypeProgram()),
   imageRowsSource: imageRowsSource(),
   unfilteredImageRowsSource: unfilteredImageRowsSource(),
   failedPredictorImageSource: failedPredictorImageSource(),
@@ -4814,8 +4854,16 @@ const chargeMeasurements = () => {
         document.get(pdfReference(20, 0));
         return { documents: [document], call: () => document.get(pdfReference(20, 0)) };
       }),
+    // The first read decodes object stream 90 into the spare pool, and the second, of the stream's other member, takes it from there, which reads the item of its Filter array again without decoding.
+    'get.compressedFromSpare': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.arrayFilterObjectStreamSource, { maxPinnedObjectStreamBytes: 0 });
+        document.get(pdfReference(20, 0));
+        return { documents: [document], call: () => document.get(pdfReference(21, 0)) };
+      }),
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
+    'encodedStream.unknownFilter': () => charged(inputs.unknownFilterSource, document => document.encodedStream(pdfReference(10, 0))),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
     'decodeStream.pagedReadRefused': refusedPagedRead,
     'decodeStream.pagedReadSpent': spentDuringPagedRead,
@@ -5027,6 +5075,12 @@ const chargeMeasurements = () => {
     'glyphOutlineReader.first': () =>
       charged(inputs.trueTypeTextSource, document => {
         createGlyphOutlineReader(document)(pdfReference(10, 0), [65, 66, 65]);
+      }),
+    // The font of arrayFilterFontSource, read for A alone by a reader that keeps fewer bytes of font programs than the document allows decoded, so that the three items of the program's Filter are read once under the document's limits and once more by the decode.
+    'glyphOutlineReader.narrowedDecode': () =>
+      charged(inputs.arrayFilterFontSource, document => {
+        const outline = createGlyphOutlineReader(document, { maxFontBytes: 1_000_000 })(pdfReference(10, 0), [65]).get(65);
+        expect(outline).toMatchObject({ kind: 'outline' });
       }),
     // A second call of the same reader for B alone: the font's model read again, its program kept, and B's 3 points charged.
     'glyphOutlineReader.repeat': () =>

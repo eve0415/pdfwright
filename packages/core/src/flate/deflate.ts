@@ -1,3 +1,4 @@
+import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 import { updateAdler32 } from './adler32.ts';
@@ -88,11 +89,12 @@ const writeRaw = (writer: BitWriter, data: Uint8Array, level: number): void => {
   }
 };
 
-/** Compresses bytes into a raw DEFLATE stream. */
+/** Compresses bytes into a raw DEFLATE stream. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const deflateRaw = (data: Uint8Array, options?: DeflateOptions): Uint8Array<ArrayBuffer> => {
   const level = compressionLevel(options);
+  const bytes = borrowBytes(data);
   const writer = new BitWriter();
-  writeRaw(writer, data, level);
+  writeRaw(writer, bytes, level);
   return writer.finish();
 };
 
@@ -164,6 +166,7 @@ export class ZlibDeflater {
 
 /** Pushes uncompressed bytes and finishes one zlib stream; writing after finish raises InvalidArgumentError without a reason, while RFC 1950, 2.2 defines its header and trailer. */
 export interface DeflateStream {
+  /** Compresses the next bytes and returns the output that is complete. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
   push: (data: Uint8Array) => Array<Uint8Array<ArrayBuffer>>;
   finish: () => Uint8Array<ArrayBuffer>;
 }
@@ -177,9 +180,10 @@ export const createDeflateStream = (options?: DeflateOptions): DeflateStream => 
       if (finished) {
         throw new InvalidArgumentError('deflate stream is finished');
       }
+      const bytes = borrowBytes(data);
       const parts: Array<Uint8Array<ArrayBuffer>> = [];
-      for (let offset = 0; offset < data.length; offset += 65_536) {
-        encoder.write(data.subarray(offset, offset + 65_536));
+      for (let offset = 0; offset < bytes.length; offset += 65_536) {
+        encoder.write(bytes.subarray(offset, offset + 65_536));
         const part = encoder.drain();
         if (part.length > 0) {
           parts.push(part);
@@ -197,13 +201,14 @@ export const createDeflateStream = (options?: DeflateOptions): DeflateStream => 
   };
 };
 
-/** Compresses bytes into a zlib stream with an Adler-32 trailer. */
+/** Compresses bytes into a zlib stream with an Adler-32 trailer. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const deflateZlib = (data: Uint8Array, options?: DeflateOptions): Uint8Array<ArrayBuffer> => {
   const level = compressionLevel(options);
+  const bytes = borrowBytes(data);
   const writer = new BitWriter();
   writeHeader(writer, level);
-  const checksum = updateAdler32(1, data);
-  writeRaw(writer, data, level);
+  const checksum = updateAdler32(1, bytes);
+  writeRaw(writer, bytes, level);
   return finishZlib(writer, checksum);
 };
 

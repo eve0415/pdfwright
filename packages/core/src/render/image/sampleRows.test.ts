@@ -16,7 +16,7 @@ import { decodedBytes } from '../../filter/readStream.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
-import { operationBudgets, withBudgets } from '../../operation/operation.ts';
+import { currentMeter, operationBudgets, withBudgets } from '../../operation/operation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
@@ -60,7 +60,12 @@ const loaded = (document: LoadedDocument, count: number): Loaded => {
       if (object?.kind !== 'stream') {
         throw new Error(`object ${String(100 + index)} is not a stream`);
       }
-      return { dictionary: object.dictionary, data: object.data, key: object, filters: readStreamFilters(object, value => internals.objects.deref(value)) };
+      return {
+        dictionary: object.dictionary,
+        data: object.data,
+        key: object,
+        filters: readStreamFilters(object, value => internals.objects.deref(value), currentMeter()),
+      };
     }),
   );
   return { internals, streams };
@@ -773,11 +778,11 @@ describe('openSampleRows', () => {
       });
     });
 
-    it('decodes the filters before DCTDecode whole first, charging the encoded bytes and their output as the stream decoding does', () => {
+    it('decodes the filters before DCTDecode whole first, charging the encoded bytes, the items of Filter and their output as the stream decoding does', () => {
       const encoded = hex(JPEG);
       const { internals, streams } = load([{ dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter[/AHx/DCTDecode]', data: encoded }]);
       const run = measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID))), 9));
-      expect(run).toStrictEqual({ result: JPEG_ROWS, processed: encoded.length + JPEG.length + 9 * 17, images: 17 * 9 });
+      expect(run).toStrictEqual({ result: JPEG_ROWS, processed: encoded.length + 2 * 128 + JPEG.length + 9 * 17, images: 17 * 9 });
     });
 
     it('undoes a predictor before DCTDecode whose row, the whole JPEG data, is longer than the image row, under predictorRows within-image-row', () => {

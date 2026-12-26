@@ -395,7 +395,7 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
   // Under a limit narrower than the document's, the objects Filter and DecodeParms name are read first, under the document's own limits, so that a limit met while reading them, such as an object stream decoding past maxDecodedBytes, is thrown as it is anywhere else; the decode then reads the same objects, and only its own output can pass the narrowed limit. An object that cannot be read is left to the decode to report. Under the document's own limit the decode alone reads them, as any decode does.
   if (limit < source.maxDecodedBytes) {
     try {
-      readDecodeInputs(location.stream, value => source.objects.deref(value));
+      readDecodeInputs(location.stream, value => source.objects.deref(value), currentMeter());
     } catch (error) {
       if (!unreadable(error)) {
         throw error;

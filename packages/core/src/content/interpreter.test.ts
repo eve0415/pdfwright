@@ -1191,10 +1191,11 @@ describe('forms', () => {
     });
 
     it('charges a draw of kept content the output of each filter in a chain, the first as well as the last', () => {
-      // Each decode charges the form's 67 bytes of data, the 33 bytes the first filter outputs and the 16 the second does.
+      // Each decode charges the form's 67 bytes of data, 128 for each of the two items of Filter, the 33 bytes the first filter outputs and the 16 the second does.
+      const each = 67 + 256 + 33 + 16;
       const [one, two, three, four] = [chained(1).used, chained(2).used, chained(3).used, chained(4).used];
-      expect([two - one, three - two, four - three]).toStrictEqual([67 + 33 + 16, 67 + 33 + 16, 67 + 33 + 16]);
-      const budget = one + 999 * (67 + 33 + 16);
+      expect([two - one, three - two, four - three]).toStrictEqual([each, each, each]);
+      const budget = one + 999 * each;
       expect(chained(1000, budget).result).toStrictEqual(chained(1000).result);
       expect(() => chained(1000, budget - 1)).toThrow(ResourceLimitError);
       expect(() => chained(1000, budget - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));

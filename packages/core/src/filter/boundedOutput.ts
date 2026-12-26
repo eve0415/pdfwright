@@ -20,7 +20,7 @@ export class BoundedOutput {
   private charged = 0;
 
   constructor(limit: number, filter: string, meter: WorkMeter | undefined, held?: HeldCount) {
-    this.writer = new ByteWriter(held);
+    this.writer = new ByteWriter(held, limit);
     this.limit = limit;
     this.meter = meter;
     this.cap = meter === undefined ? limit : Math.min(limit, meter.remaining);

@@ -170,9 +170,11 @@ const sourceModules = (files: ReadonlyArray<string>): Array<string> =>
   files.flatMap(file => (file.startsWith(`${SOURCE}${path.sep}`) ? [path.relative(SOURCE, file).split(path.sep).join('/')] : [])).toSorted();
 
 describe('fixture builder reachability', () => {
-  it('bundles the testing entry from the builder, the error classes and Flate compression only', async () => {
+  it('bundles the testing entry from the builder, the error classes and Flate compression with its input check only', async () => {
     const { modules, code } = await bundled('*', 'testing.ts');
     expect(sourceModules(modules)).toStrictEqual([
+      'bytes/fixedBytes.ts',
+      'bytes/isUint8Array.ts',
       'error/allocation.ts',
       'error/invalidArgumentError.ts',
       'error/pdfwrightError.ts',

@@ -653,7 +653,7 @@ export class ObjectStore {
       // A parse made while the resolution of the stream's Length was in progress ends elsewhere than one made after it.
       const span = object?.source.kind === 'file' ? object.source.stream : undefined;
       if (spare !== undefined && object?.value.kind === 'stream' && span?.dataStart === spare.dataStart && span.dataEnd === spare.dataEnd) {
-        readDecodeInputs(object.value, deref);
+        readDecodeInputs(object.value, deref, currentMeter());
         return spare;
       }
       this.announceStream(objectNumber);
