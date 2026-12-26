@@ -34,8 +34,10 @@ export interface Type3Reading extends Type3Summary {
   readonly inheritsPageResources: boolean;
 }
 
-// 8.6.5.1, 8.6.6.1 and 8.9.7, Table 94: colour space operands that are not resource names.
-const SPACE_FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern', 'G', 'RGB', 'CMYK', 'I', 'Indexed']);
+// 8.6.8, Table 74: the operands of cs and CS that are not resource names.
+const SPACE_FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
+// 8.9.7, Table 94: an inline image also abbreviates the names of the device spaces and of Indexed.
+const INLINE_FAMILIES: ReadonlySet<string> = new Set([...SPACE_FAMILIES, 'G', 'RGB', 'CMYK', 'I', 'Indexed']);
 
 // 7.8.3: the operators whose name operands are looked up in a resource dictionary: Tf (Font), Do (XObject), gs (ExtGState), sh (Shading), CS and cs (ColorSpace), SCN and scn (Pattern), BDC and DP (Properties), and an inline image's ColorSpace.
 const isName = (operand: ContentOperand | undefined): boolean => operand?.kind === 'name';
@@ -57,7 +59,7 @@ const namesResource = ({ operator, operands, inlineImage }: ContentOperation<Mem
   const parameters = inlineImage?.parameters ?? [];
   return parameters.some((key, index) => {
     const value = parameters[index + 1];
-    return key.kind === 'name' && ['CS', 'ColorSpace'].includes(latin1(key.bytes)) && value?.kind === 'name' && !SPACE_FAMILIES.has(latin1(value.bytes));
+    return key.kind === 'name' && ['CS', 'ColorSpace'].includes(latin1(key.bytes)) && value?.kind === 'name' && !INLINE_FAMILIES.has(latin1(value.bytes));
   });
 };
 

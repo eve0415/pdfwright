@@ -87,6 +87,8 @@ describe('glyph procedures of Type 3 fonts', () => {
     ['/Sh0 sh', true],
     ['/CS0 cs', true],
     ['/CS0 CS', true],
+    ['/RGB cs', true],
+    ['/G CS', true],
     ['1 /P0 scn', true],
     ['/P0 SCN', true],
     ['/OC /MC0 BDC EMC', true],
