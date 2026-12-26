@@ -118,7 +118,7 @@ Keep borrowed save chunks and image stream spans unchanged and do not transfer t
 A loaded save defaults to `objectStreams: 'preserve'`. Use `save({ objectStreams: 'generate' })` to force a full rewrite that packs eligible objects into new object streams, including eligible members of any object stream the rewrite had to unpack. Both modes copy untouched object streams. Explicit modes and signed sources behave as follows:
 
 - An explicit `mode: 'incremental'` with `'generate'` throws `InvalidArgumentError` with reason `object-streams-incremental`.
-- Automatic object-stream generation from a signed source requires `invalidateSignatures: true`, otherwise the save throws `InvalidArgumentError` with reason `signed-document`.
+- Automatic object-stream generation from a signed source requires `invalidateSignatures: true`, otherwise the save throws `InvalidArgumentError` with reason `signed-document`. The same holds for every full rewrite the default `mode: 'auto'` makes of a signed source, such as one whose `structure.status` is `tolerated` or `reconstructed`, or whose edits need a rewrite.
 - Explicit `mode: 'full'` can rewrite a signed source without that acknowledgement unless an earlier edit required an incremental save to preserve signatures.
 
 The packed layout writes a cross-reference stream and raises a header below PDF 1.5 to 1.5. If its highest object number would exceed one third of the final byte length, rounded down, the full rewrite writes exactly the `'preserve'` bytes and reports `object-streams-skipped` in the save result's `warnings`.

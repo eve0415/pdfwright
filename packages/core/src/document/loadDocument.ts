@@ -240,7 +240,7 @@ export interface SaveOptions {
   mode?: 'auto' | 'incremental' | 'full';
   /** Defaults to 'preserve'. 'generate' packs eligible objects in a full rewrite, forces 'auto' to rewrite, and refuses 'incremental' with InvalidArgumentError reason 'object-streams-incremental'. A packed file whose highest object number exceeds one third of its byte length, rounded down, is written with 'preserve' and the warning 'object-streams-skipped'. */
   objectStreams?: ObjectStreamMode;
-  /** Explicitly allow signature invalidation when auto mode generates object streams or a full rewrite follows an edit that kept signed revisions. */
+  /** Explicitly allow signature invalidation when auto mode rewrites a signed document in full, for whatever reason, or a full rewrite follows an edit that kept signed revisions. Without it such a save throws InvalidArgumentError with reason `signed-document`. */
   invalidateSignatures?: boolean;
   /** 'derive' (the default) keeps the source identifier and derives a new second string; a pair is written as given. */
   fileIdentifier?: 'derive' | [Uint8Array, Uint8Array];
@@ -1020,7 +1020,7 @@ class LoadedPdf implements LoadedDocument {
   private write(options: SaveOptions): SavedPdf {
     let mode = readSaveMode(options);
     const generate = readObjectStreamMode(options) === 'generate';
-    const autoGenerate = mode === 'auto' && generate;
+    const automatic = mode === 'auto';
     if (mode === 'incremental' && generate) {
       throw new InvalidArgumentError('generating object streams requires a full rewrite', 'object-streams-incremental');
     }
@@ -1047,11 +1047,9 @@ class LoadedPdf implements LoadedDocument {
           ? 'incremental'
           : 'full';
     }
+    // ISO 32000-1:2008, 12.8.1: a signature covers byte ranges of the file, which only an update keeps. A caller who asks for a full rewrite gets one, and one the auto mode chose needs the caller's word.
     if (mode === 'full' && options.invalidateSignatures !== true) {
-      if (
-        this.objects.needsIncrementalSave ||
-        (autoGenerate && signatureProtection({ objects: this.objects, structure: this.sourceStructure }) !== undefined)
-      ) {
+      if (this.objects.needsIncrementalSave || (automatic && signatureProtection({ objects: this.objects, structure: this.sourceStructure }) !== undefined)) {
         throw new InvalidArgumentError('a full rewrite would invalidate signatures; set invalidateSignatures to true to allow it', 'signed-document');
       }
     }

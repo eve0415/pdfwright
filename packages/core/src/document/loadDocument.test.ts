@@ -1381,6 +1381,35 @@ describe('save modes', () => {
     expect([document.structure.status, document.save().mode]).toStrictEqual(['tolerated', 'full']);
   });
 
+  // Bytes after %%EOF make the file a tolerated one, and a startxref that names no cross-reference section has it reconstructed.
+  it.each([
+    { status: 'tolerated', damage: (text: string) => `${text}junk\n` },
+    { status: 'reconstructed', damage: (text: string) => text.replace(/startxref\n\d+/u, 'startxref\n5') },
+  ])('rewrites a signed document that is $status in auto mode only when told to invalidate its signatures', ({ status, damage }) => {
+    const signed = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[7 0 R]/SigFlags 3>>>>' },
+          pages,
+          { number: 7, body: '<</FT/Sig/V<</Type/Sig/ByteRange[0 70 74 10]/Contents<0000>>>>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const intact = loadDocument(signed.bytes);
+    const document = loadDocument(latin1Bytes(damage(signed.text)));
+    const save = () => document.save();
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'signed-document' }));
+    expect([
+      document.structure.status,
+      intact.save().mode,
+      document.save({ invalidateSignatures: true }).mode,
+      document.save({ mode: 'full' }).mode,
+    ]).toStrictEqual([status, 'incremental', 'full', 'full']);
+  });
+
   // ISO 32000-1:2008, 7.5.2: the catalog Version, when later than the header's, is the file's version.
   it.each([
     { name: 'direct', version: '/1.5', expected: pdfName('1.5') },
