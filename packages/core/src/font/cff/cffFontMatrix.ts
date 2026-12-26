@@ -1,7 +1,8 @@
 import type { CffLayout, CffOperator } from './cffTable.ts';
 
-// Adobe Technical Note #5176, Table 9: the escaped FontMatrix operator (12 7) defaults to [0.001 0 0 0.001 0 0].
-const FONT_MATRIX = 1207;
+import { FONT_MATRIX } from './cffFormat.ts';
+
+// Adobe Technical Note #5176, Table 9: FontMatrix defaults to [0.001 0 0 0.001 0 0].
 const DEFAULT_FONT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
 
 type FontMatrix = readonly [number, number, number, number, number, number];

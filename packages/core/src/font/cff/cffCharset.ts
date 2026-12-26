@@ -4,19 +4,11 @@ import { ParseError } from '../../error/parseError.ts';
 import { latin1 } from '../../object/objectValues.ts';
 import { STANDARD_ENCODING } from '../encoding/simpleEncodings.ts';
 
+import { CHARSET, ENCODING, STANDARD_STRINGS, byteAt, card16, truncated } from './cffFormat.ts';
 import { CFF_STANDARD_STRINGS } from './cffStandardStrings.ts';
 import { objectAt } from './cffTable.ts';
 
 // The charset and Encoding of a CFF font (Adobe Technical Note #5176, 12 and 13), read from a table whose structure checkCffTable has checked; each offset and count is checked again here, and every offset a ParseError reports is in the table.
-
-const CHARSET = 15;
-const ENCODING = 16;
-
-const byteAt = (table: Uint8Array, offset: number): number => table[offset] ?? 0;
-
-const card16 = (table: Uint8Array, offset: number): number => byteAt(table, offset) * 256 + byteAt(table, offset + 1);
-
-const truncated = (what: string, offset: number): ParseError => new ParseError(`${what} runs past the end of the CFF table`, offset, 'font-truncated');
 
 /** Why a charset or Encoding is not read: the font names one of the predefined Expert or ExpertSubset charsets, or the predefined Expert encoding, whose tables pdfwright does not hold. */
 export interface CffPredefinedExpert {
@@ -109,8 +101,8 @@ export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset
         continue;
       }
       let name = CFF_STANDARD_STRINGS[sid];
-      if (name === undefined && sid - CFF_STANDARD_STRINGS.length < layout.strings.count) {
-        const [start, end] = objectAt(table, layout.strings, sid - CFF_STANDARD_STRINGS.length);
+      if (name === undefined && sid - STANDARD_STRINGS < layout.strings.count) {
+        const [start, end] = objectAt(table, layout.strings, sid - STANDARD_STRINGS);
         name = latin1(table.subarray(start, end));
       }
       if (name !== undefined && !built.has(name)) {

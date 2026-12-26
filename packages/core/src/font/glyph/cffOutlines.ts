@@ -7,14 +7,14 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 import { multiply } from '../../content/matrix.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { readCffCharset, readCffEncoding } from '../cff/cffCharset.ts';
+import { FONT_MATRIX } from '../cff/cffFormat.ts';
 import { checkCffTable, fdIndexOf } from '../cff/cffTable.ts';
 import { CharstringRefusalError, walkGlyph } from '../cff/charstring.ts';
 import { STANDARD_ENCODING } from '../encoding/simpleEncodings.ts';
 
 import { GlyphPathBuilder } from './glyphPath.ts';
 
-// Adobe Technical Note #5176, Table 9: FontMatrix (12 7), [0.001 0 0 0.001 0 0] by default.
-const FONT_MATRIX = 1207;
+// Adobe Technical Note #5176, Table 9: FontMatrix defaults to [0.001 0 0 0.001 0 0].
 const DEFAULT_FONT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
 
 const matrixOf = (operators: ReadonlyMap<number, CffOperator>): Matrix | undefined => {

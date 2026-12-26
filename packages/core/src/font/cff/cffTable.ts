@@ -1,5 +1,28 @@
-import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+
+import {
+  CHARSET,
+  CHARSTRING_TYPE,
+  CHAR_STRINGS,
+  DEFAULT_WIDTH_X,
+  ENCODING,
+  ESCAPE,
+  FD_ARRAY,
+  FD_SELECT,
+  FONT_MATRIX,
+  NOMINAL_WIDTH_X,
+  PRIVATE,
+  ROS,
+  STANDARD_STRINGS,
+  SUBRS,
+  SYNTHETIC_BASE,
+  byteAt,
+  card16,
+  escaped,
+  invalid,
+  offsetAt,
+  truncated,
+} from './cffFormat.ts';
 
 // The structure of a CFF table as Adobe Technical Note #5176 (The Compact Font Format Specification) lays it out. Every offset an error reports is in the table.
 
@@ -11,25 +34,6 @@ export const MAX_FONT_DICTS = 256;
 
 // Adobe Technical Note #5176, Appendix C: the predefined charsets ISOAdobe (0), Expert (1) and ExpertSubset (2) name 229, 166 and 87 glyphs, .notdef included.
 const PREDEFINED_CHARSET_GLYPHS = [229, 166, 87] as const;
-
-// Adobe Technical Note #5176, 10: SIDs 0 to 390 name the standard strings, and SID 391 is the first string of the String INDEX.
-const STANDARD_STRINGS = 391;
-
-const ESCAPE = 12;
-
-// The keys of two-byte operators are 1200 plus their second byte.
-const escaped = (operator: number): number => 1200 + operator;
-
-const CHARSET = 15;
-const ENCODING = 16;
-const CHAR_STRINGS = 17;
-const PRIVATE = 18;
-const SUBRS = 19;
-const CHARSTRING_TYPE = escaped(6);
-const SYNTHETIC_BASE = escaped(20);
-const ROS = escaped(30);
-const FD_ARRAY = escaped(36);
-const FD_SELECT = escaped(37);
 
 // The operand counts of the Top DICT, Font DICT and Private DICT operators that take a fixed number of operands (Adobe Technical Note #5176, Tables 9, 10 and 23); arrays of any length (XUID, BaseFontBlend, BlueValues, OtherBlues, FamilyBlues, FamilyOtherBlues, StemSnapH, StemSnapV) and unknown operators are not counted.
 // The two sets of one-byte and of escaped operators do not overlap, so one table serves every DICT.
@@ -43,7 +47,19 @@ const OPERAND_COUNTS = new Map<number, number>([
 ]);
 
 // Of those operators, the ones the renderer or the reading here takes operands from: charset, Encoding, CharStrings, Private, Subrs, defaultWidthX, nominalWidthX, CharstringType, FontMatrix, FDArray and FDSelect.
-const READ_OPERATORS = new Set([CHARSET, ENCODING, CHAR_STRINGS, PRIVATE, SUBRS, 20, 21, CHARSTRING_TYPE, escaped(7), FD_ARRAY, FD_SELECT]);
+const READ_OPERATORS = new Set([
+  CHARSET,
+  ENCODING,
+  CHAR_STRINGS,
+  PRIVATE,
+  SUBRS,
+  DEFAULT_WIDTH_X,
+  NOMINAL_WIDTH_X,
+  CHARSTRING_TYPE,
+  FONT_MATRIX,
+  FD_ARRAY,
+  FD_SELECT,
+]);
 
 /**
  * How checkCffTable treats faults in parts of a CFF table that no glyph's outline depends on: `strict` refuses them, for a font a caller embeds, and `lenient` passes over them, for a program that is only drawn, as FreeType, which MuPDF, Poppler and Ghostscript draw CFF fonts with, does.
@@ -53,22 +69,6 @@ const READ_OPERATORS = new Set([CHARSET, ENCODING, CHAR_STRINGS, PRIVATE, SUBRS,
  * - A CID-keyed font may name a predefined charset, or none, which readCffCharset reads as giving each glyph the CID equal to its index.
  */
 export type CffTableMode = 'strict' | 'lenient';
-
-const truncated = (what: string, offset: number): ParseError => new ParseError(`${what} runs past the end of the CFF table`, offset, 'font-truncated');
-
-const invalid = (message: string, offset: number): ParseError => new ParseError(message, offset, 'font-invalid');
-
-const byteAt = (table: Uint8Array, offset: number): number => table[offset] ?? 0;
-
-const card16 = (table: Uint8Array, offset: number): number => byteAt(table, offset) * 256 + byteAt(table, offset + 1);
-
-const offsetAt = (table: Uint8Array, offset: number, size: number): number => {
-  let value = 0;
-  for (let index = 0; index < size; index++) {
-    value = value * 256 + byteAt(table, offset + index);
-  }
-  return value;
-};
 
 /** An INDEX: where it starts, its count, where its offset array starts, the width of each offset, the byte before its object data that the offsets count from, and the end of its data. */
 export interface CffIndex {

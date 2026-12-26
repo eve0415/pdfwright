@@ -3,11 +3,22 @@ import type { CffIndex, CffLayout, CffOperator, CffPrivateDict } from './cffTabl
 
 import { allocateBytes } from '../../error/allocation.ts';
 
+import {
+  CHARSET,
+  CHAR_STRINGS,
+  CID_COUNT,
+  FD_ARRAY,
+  FD_SELECT,
+  PRIVATE,
+  ROS,
+  STANDARD_STRINGS,
+  SUBRS,
+  escaped,
+  operatorBytes,
+  shortInteger,
+} from './cffFormat.ts';
 import { planSubroutines } from './cffSubroutines.ts';
 import { fdIndexOf } from './cffTable.ts';
-
-// Adobe Technical Note #5176: the keys of two-byte operators are 1200 plus their second byte, as cffTable.ts keys them.
-const escaped = (operator: number): number => 1200 + operator;
 
 // Adobe Technical Note #5176, Table 9: the Top DICT and Font DICT operators a subset keeps, those that take numbers which describe the outlines or the font rather than strings, offsets or identifiers of the whole font: isFixedPitch, ItalicAngle, UnderlinePosition, UnderlineThickness, PaintType, FontMatrix, StrokeWidth and FontBBox. CharstringType is left at its default of 2, the only one the checker accepts. A Font DICT's FontMatrix applies to its glyphs, so every FD keeps its own, and a Top DICT FontMatrix is kept only where the source has one.
 const FONT_OPERATORS = new Set([escaped(1), escaped(2), escaped(3), escaped(4), escaped(5), escaped(7), escaped(8), 5]);
@@ -44,21 +55,7 @@ export interface CffSubset {
 }
 
 // Adobe Technical Note #5176, 4, Table 3: an integer operand in the shortest of the encodings 32 to 254 and 28, else 29.
-const dictInteger = (value: number): Array<number> => {
-  if (value >= -107 && value <= 107) {
-    return [value + 139];
-  }
-  if (value >= 108 && value <= 1131) {
-    return [247 + ((value - 108) >> 8), (value - 108) & 0xff];
-  }
-  if (value >= -1131 && value <= -108) {
-    return [251 + ((-value - 108) >> 8), (-value - 108) & 0xff];
-  }
-  if (value >= -32_768 && value <= 32_767) {
-    return [28, (value >> 8) & 0xff, value & 0xff];
-  }
-  return dictOffset(value);
-};
+const dictInteger = (value: number): Array<number> => (value >= -32_768 && value <= 32_767 ? shortInteger(value) : dictOffset(value));
 
 // An offset written in the five-byte form whatever its value, so that a DICT's length does not depend on where its targets end up.
 const dictOffset = (value: number): Array<number> => [29, (value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff];
@@ -168,8 +165,15 @@ export const cffSubset = (
   const nameBytes = asciiBytes(name);
   const strings = [asciiBytes('Adobe'), asciiBytes('Identity')];
   const topOperators = kept(layout.topDict, FONT_OPERATORS);
-  // ROS (12 30), CIDCount (12 34), then charset (15), CharStrings (17), FDArray (12 36) and FDSelect (12 37), each a five-byte offset.
-  const rosBytes = [...dictInteger(391), ...dictInteger(392), ...dictInteger(0), 12, 30, ...dictInteger(count), 12, 34];
+  // ROS, whose Adobe and Identity are the strings of this font's String INDEX, and CIDCount; then charset, CharStrings, FDArray and FDSelect follow, each a five-byte offset.
+  const rosBytes = [
+    ...dictInteger(STANDARD_STRINGS),
+    ...dictInteger(STANDARD_STRINGS + 1),
+    ...dictInteger(0),
+    ...operatorBytes(ROS),
+    ...dictInteger(count),
+    ...operatorBytes(CID_COUNT),
+  ];
   const topLength = rosBytes.length + operatorsLength(topOperators) + 6 + 6 + 7 + 7;
   const ranges: Array<readonly [number, number]> = [];
   for (const [gid, fd] of sourceFds.entries()) {
@@ -180,10 +184,10 @@ export const cffSubset = (
   }
   // A name-keyed font's one Font DICT is its Top DICT, whose font operators the Top DICT already holds.
   const fontOperators = fontDicts.map(dict => (layout.keying === 'cid' ? kept(dict.operators, FONT_OPERATORS) : []));
-  // Private (18) takes the size and offset as two five-byte operands.
+  // Private takes the size and offset as two five-byte operands.
   const fontLengths = fontOperators.map(operators => operatorsLength(operators) + 11);
   const privateOperators = privates.map(privateDict => kept(privateDict.operators, PRIVATE_OPERATORS));
-  // Subrs (19) takes a five-byte offset.
+  // Subrs takes a five-byte offset.
   const privateLengths = privates.map((privateDict, index) => operatorsLength(privateOperators[index] ?? []) + (subrsOf(privateDict) === undefined ? 0 : 6));
 
   const header = 4;
@@ -227,7 +231,16 @@ export const cffSubset = (
     for (const operator of topOperators) {
       writer.copy(operator.start, operator.end);
     }
-    writer.write([...dictOffset(charsetAt), 15, ...dictOffset(charStringsAt), 17, ...dictOffset(fdArrayAt), 12, 36, ...dictOffset(fdSelectAt), 12, 37]);
+    writer.write([
+      ...dictOffset(charsetAt),
+      CHARSET,
+      ...dictOffset(charStringsAt),
+      CHAR_STRINGS,
+      ...dictOffset(fdArrayAt),
+      ...operatorBytes(FD_ARRAY),
+      ...dictOffset(fdSelectAt),
+      ...operatorBytes(FD_SELECT),
+    ]);
   });
   writeIndex(
     writer,
@@ -253,7 +266,7 @@ export const cffSubset = (
     }
     const privateDict = fontDicts[index]?.privateDict;
     const privateIndex = privateDict === undefined ? 0 : (privateNumbers.get(privateDict) ?? 0);
-    writer.write([...dictOffset(privateLengths[privateIndex] ?? 0), ...dictOffset(privateOffsets[privateIndex] ?? 0), 18]);
+    writer.write([...dictOffset(privateLengths[privateIndex] ?? 0), ...dictOffset(privateOffsets[privateIndex] ?? 0), PRIVATE]);
   });
   for (const [index, privateDict] of privates.entries()) {
     for (const operator of privateOperators[index] ?? []) {
@@ -262,7 +275,7 @@ export const cffSubset = (
     const subrs = subrsOf(privateDict);
     // Adobe Technical Note #5176, 16: the Subrs offset counts from the start of the Private DICT.
     if (subrs !== undefined) {
-      writer.write([...dictOffset((subrOffsets.get(subrs) ?? 0) - (privateOffsets[index] ?? 0)), 19]);
+      writer.write([...dictOffset((subrOffsets.get(subrs) ?? 0) - (privateOffsets[index] ?? 0)), SUBRS]);
     }
   }
   for (const subrs of subrIndexes) {

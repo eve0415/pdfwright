@@ -6,6 +6,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 
 import { cffFontMatrixReader, shearsWithinTolerance } from './cffFontMatrix.ts';
+import { DEFAULT_WIDTH_X, NOMINAL_WIDTH_X } from './cffFormat.ts';
 import { fdIndexOf, objectAt } from './cffTable.ts';
 
 // A Type 2 charstring interpreter (Adobe Technical Note #5177, The Type 2 Charstring Format). Every offset an error reports is in the CFF table.
@@ -149,9 +150,6 @@ const FLEX_NAMES = new Map([
   [36, 'hflex1'],
   [37, 'flex1'],
 ]);
-
-const DEFAULT_WIDTH_X = 20;
-const NOMINAL_WIDTH_X = 21;
 
 const growBox = (box: Box | undefined, x: number, y: number): Box =>
   box === undefined ? [x, y, x, y] : [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)];
