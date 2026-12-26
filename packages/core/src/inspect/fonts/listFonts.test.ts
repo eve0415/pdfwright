@@ -71,6 +71,23 @@ const fontResources = (numbers: ReadonlyArray<number>): string =>
 
 const codes = (entry: FontEntry): Array<string> => entry.problems.map(problem => problem.code);
 
+// Fonts named by `names` in turn, the odd ones with a program of 1,000 bytes and the even ones with one of 3,000 bytes, which differ in their first byte.
+const chargedPrograms = (names: ReadonlyArray<string>, programs: ReadonlyArray<number>): readonly [number, Array<Array<string>>] => {
+  const numbers = names.map((_, index) => 100 + index);
+  const objects = [
+    ...names.map((name, index) => ({
+      number: 100 + index,
+      body: `<</Type/Font/Subtype/TrueType/BaseFont/${name}/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor ${String(programs[index] ?? 0)} 0 R>>`,
+    })),
+    ...embedded(120, 'FontFile2', [`a${'x'.repeat(999)}`]),
+    ...embedded(130, 'FontFile2', [`b${'x'.repeat(2999)}`]),
+  ];
+  const document = loadDocument(textPdfBytes({ pages: [{ resources: fontResources(numbers) }], objects }));
+  const budget = createBudget([document]);
+  const { fonts } = budget.run(() => listFonts(document));
+  return [budget.processedBytes.spent, fonts.map(font => codes(font))];
+};
+
 describe('font inventory', () => {
   it('distinguishes omissions from an unreadable AcroForm resource', () => {
     const bytes = textPdfBytes({
@@ -337,6 +354,15 @@ describe('font inventory', () => {
       [[], []],
       [[], []],
     ]);
+  });
+
+  it('reads the programs of a reused tag alone, each once for the call however many fonts and tags name it, charging their length', () => {
+    const reused = ['subset-tag-reused'];
+    const both = [120, 130, 120, 130, 120, 130];
+    // One tag for each program, the names as long as those of the fonts that share two tags.
+    const [apart, none] = chargedPrograms(['AAAAAA+T', 'BBBBBB+T', 'AAAAAA+T', 'BBBBBB+T', 'AAAAAA+T', 'BBBBBB+T'], both);
+    const [together, all] = chargedPrograms(['AAAAAA+T', 'AAAAAA+T', 'BBBBBB+T', 'BBBBBB+T', 'BBBBBB+T', 'BBBBBB+T'], both);
+    expect([none, all, together - apart]).toStrictEqual([both.map(() => []), both.map(() => reused), 4000]);
   });
 
   it('reports a Type 3 font by its descriptor name, with embedding and subset not applicable', () => {

@@ -21,8 +21,9 @@ import { FontCache } from '../../font/fontCache.ts';
 import { fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
-import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { walkAcroFormResources, walkResources } from '../../resourceGraph/walkResources.ts';
 
 import { readType3Glyphs } from './type3Glyphs.ts';
@@ -204,17 +205,18 @@ class EntryReader {
 
 interface Program {
   readonly embedding: FontEmbedding;
-  /** Tells programs apart for the subset tag rule: a digest of the stored program bytes. */
-  readonly identity: string | undefined;
+  /** The font file stream, always an indirect object (ISO 32000-1:2008, 7.3.8.1), whose stored bytes tell programs apart for the subset tag rule. */
+  readonly stream: PdfReference | undefined;
 }
 
 // Table 122: "At most, only one of the FontFile, FontFile2, and FontFile3 entries shall be present"; the first present is taken.
 const programOf = (reader: EntryReader, font: FontModel, descriptor: PdfDictionaryEntries | undefined): Program => {
   const standard14 = font.subtype === 'Type1' && font.baseFont !== undefined && STANDARD_14.has(latin1(font.baseFont));
   for (const file of FONT_FILES) {
-    const stream = reader.read(descriptor?.get(pdfName(file).bytes), `the ${file} program`);
+    const value = descriptor?.get(pdfName(file).bytes);
+    const stream = reader.read(value, `the ${file} program`);
     if (stream === UNREAD) {
-      return { embedding: { state: 'unreadable', file }, identity: undefined };
+      return { embedding: { state: 'unreadable', file }, stream: undefined };
     }
     if (stream?.kind !== 'stream') {
       continue;
@@ -224,9 +226,9 @@ const programOf = (reader: EntryReader, font: FontModel, descriptor: PdfDictiona
     const type = font.subtype === 'Type0' ? font.descendant?.subtype : font.subtype;
     const form = fileSubtype === undefined ? file : `${file}/${latin1(fileSubtype)}`;
     const matchesFontType = ACCEPTED.get(type ?? '')?.includes(form) ?? false;
-    return { embedding: { state: 'embedded', file, fileSubtype, matchesFontType }, identity: hexText(streamMd5(stream.data)) };
+    return { embedding: { state: 'embedded', file, fileSubtype, matchesFontType }, stream: value?.kind === 'reference' ? value : undefined };
   }
-  return { embedding: { state: 'not-embedded', standard14 }, identity: undefined };
+  return { embedding: { state: 'not-embedded', standard14 }, stream: undefined };
 };
 
 interface SubsetReading {
@@ -304,7 +306,8 @@ const problemsOf = ({ model, descriptor, program, malformed, glyphs }: Described
 
 interface Built {
   readonly entry: FontEntry;
-  readonly identity: string | undefined;
+  /** The font file stream of its program, as `Program` gives it. */
+  readonly program: PdfReference | undefined;
 }
 
 const sorted = (pages: ReadonlySet<number>): Array<number> => [...pages].toSorted((a, b) => a - b);
@@ -317,7 +320,7 @@ const buildEntry = (document: DocumentInternals, { model, pages, shownOn, pageRe
   const type3 = model.subtype === 'Type3';
   const fontName = reader.object(descriptor?.get(FONT_NAME), 'the FontName');
   const name = type3 && fontName?.kind === 'name' ? fontName.bytes : model.baseFont;
-  const program: Program = type3 ? { embedding: { state: 'not-applicable' }, identity: undefined } : programOf(reader, model, descriptor);
+  const program: Program = type3 ? { embedding: { state: 'not-applicable' }, stream: undefined } : programOf(reader, model, descriptor);
   const { subset, malformed } = subsetOf(name, type3);
   const glyphs = model.type3 === undefined ? undefined : readType3Glyphs(document, model.type3, pageResources);
   const subtypeValue = reader.object(model.dictionary.get(SUBTYPE), 'the Subtype');
@@ -339,23 +342,45 @@ const buildEntry = (document: DocumentInternals, { model, pages, shownOn, pageRe
     shownOn: sorted(shownOn),
     problems: problemsOf({ model, descriptor, program, malformed, glyphs }, reader.problems),
   };
-  return { entry, identity: program.identity };
+  return { entry, program: program.stream };
 };
 
-// 9.6.4: "different subsets in the same PDF file shall have different tags".
-const reusedTags = (built: ReadonlyArray<Built>): Array<FontEntry> => {
-  const programs = new Map<string, Set<string>>();
-  for (const { entry, identity } of built) {
-    if (entry.subset.state !== 'subset' || identity === undefined) {
+// Tells font file streams apart by their stored bytes, reading each stream once for the call however many fonts and tags name it, its length charged before it is hashed (CWE-770).
+const programDigests = (document: DocumentInternals): ((program: PdfReference) => string | undefined) => {
+  const digests = new Map<string, string | undefined>();
+  return program => {
+    const key = referenceKey(program);
+    if (!digests.has(key)) {
+      const stream = document.objects.deref(program);
+      if (stream?.kind === 'stream') {
+        currentMeter().charge(stream.data.byteLength);
+      }
+      digests.set(key, stream?.kind === 'stream' ? hexText(streamMd5(stream.data)) : undefined);
+    }
+    return digests.get(key);
+  };
+};
+
+// 9.6.4: "different subsets in the same PDF file shall have different tags". Only the streams of a tag that names two or more are read.
+const reusedTags = (document: DocumentInternals, built: ReadonlyArray<Built>): Array<FontEntry> => {
+  const programs = new Map<string, Map<string, PdfReference>>();
+  for (const { entry, program } of built) {
+    if (entry.subset.state !== 'subset' || program === undefined) {
       continue;
     }
-    const known = programs.get(entry.subset.tag) ?? new Set<string>();
-    known.add(identity);
+    const known = programs.get(entry.subset.tag) ?? new Map<string, PdfReference>();
+    known.set(referenceKey(program), program);
     programs.set(entry.subset.tag, known);
   }
-  return built.map(({ entry, identity }) => {
-    const reused = entry.subset.state === 'subset' && identity !== undefined && (programs.get(entry.subset.tag)?.size ?? 0) > 1;
-    if (!reused) {
+  const digest = programDigests(document);
+  const reused = new Set<string>();
+  for (const [tag, streams] of programs) {
+    if (streams.size > 1 && new Set(Array.from(streams.values(), digest)).size > 1) {
+      reused.add(tag);
+    }
+  }
+  return built.map(({ entry, program }) => {
+    if (entry.subset.state !== 'subset' || program === undefined || !reused.has(entry.subset.tag)) {
       return entry;
     }
     return {
@@ -588,5 +613,5 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
         listing.problems.add(Math.min(...font.pages, ...font.shownOn), `font ${font.model.key} cannot be read: ${error.message}`);
       }
     }
-    return { fonts: reusedTags(built).toSorted(order), unreadable: listing.problems.result() };
+    return { fonts: reusedTags(parts, built).toSorted(order), unreadable: listing.problems.result() };
   });
