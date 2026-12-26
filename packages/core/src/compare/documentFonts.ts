@@ -30,7 +30,7 @@ const ascii = new TextEncoder();
 const encodingDigests = operationMemo<string>(digest => digest.length * 2);
 
 /**
- * The fonts of one document, with each font's identity worked out once however many pages use it.
+ * The fonts of one document, with each font's identity worked out once however many pages use it, until the document is edited.
  */
 export class DocumentFonts {
   readonly document: DocumentInternals;
@@ -105,22 +105,28 @@ export class DocumentFonts {
     return nameOf(encoding) ?? '';
   }
 
-  identity(font: PdfDictionaryEntries, value: PdfDirectObject): FontIdentity {
-    const key = value.kind === 'reference' ? referenceKey(value) : undefined;
-    const identities = this.identities();
-    const known = key === undefined ? undefined : identities.get(key);
-    if (known !== undefined) {
-      return known;
-    }
-    const identity: FontIdentity = {
-      subtype: nameOf(this.resolve(font.get(SUBTYPE))) ?? '',
-      baseFont: nameOf(this.resolve(font.get(BASE_FONT))) ?? '',
-      encoding: this.encoding(font),
-      program: this.program(font),
+  /**
+   * What gives the identity of each font read after this call.
+   * An identity is kept with those given before the call, since an edit made after it may have come after the font was read.
+   */
+  reader(): (font: PdfDictionaryEntries, value: PdfDirectObject) => FontIdentity {
+    const before = this.identities();
+    return (font, value) => {
+      const key = value.kind === 'reference' ? referenceKey(value) : undefined;
+      const known = key === undefined ? undefined : this.identities().get(key);
+      if (known !== undefined) {
+        return known;
+      }
+      const identity: FontIdentity = {
+        subtype: nameOf(this.resolve(font.get(SUBTYPE))) ?? '',
+        baseFont: nameOf(this.resolve(font.get(BASE_FONT))) ?? '',
+        encoding: this.encoding(font),
+        program: this.program(font),
+      };
+      if (key !== undefined) {
+        before.set(key, identity);
+      }
+      return identity;
     };
-    if (key !== undefined) {
-      identities.set(key, identity);
-    }
-    return identity;
   }
 }

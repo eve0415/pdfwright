@@ -120,7 +120,7 @@ const produced = (data: string): LoadedDocument => {
 };
 
 // A document whose pages have the given entries, each page with its own.
-const withPages = (entries: ReadonlyArray<string>, objects: ReadonlyArray<TestObject>, limits: { maxProcessedBytes?: number } = {}): LoadedDocument =>
+const withPages = (entries: ReadonlyArray<string>, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
     pdf([
       catalog(''),
@@ -131,7 +131,7 @@ const withPages = (entries: ReadonlyArray<string>, objects: ReadonlyArray<TestOb
       ...entries.map((entry, page) => ({ number: 100 + page, body: `<</Type/Page/Parent 2 0 R${entry}>>` })),
       ...objects,
     ]),
-    limits,
+    options,
   );
 
 // Three pages, each with one widget of the same field, whose values are given.
@@ -228,8 +228,8 @@ const objectGraphs: fc.Arbitrary<ObjectGraph> = fc
 
 const graphValue = (object: number, item: number): string => String(object * 10 + item);
 
-// The graph's objects, with a page for each object in `starts`. The second document numbers them in reverse, adds 1000 to each changed value, and holds each wrapped item in an object of its own where the first writes an array.
-const graphDocument = (graph: ObjectGraph, starts: ReadonlyArray<number>, second: boolean): LoadedDocument => {
+// The graph's objects, with a page for each object in `starts`. The second document numbers them in reverse and adds 1000 to each changed value. A wrapped item is an array that one document writes in place and the other holds in an object of its own, the first document at even positions and the second at odd ones.
+const graphDocument = (graph: ObjectGraph, starts: ReadonlyArray<number>, second: boolean, options: LoadOptions = {}): LoadedDocument => {
   const numberOf = (object: number): number => 20 + (second ? graph.length - 1 - object : object);
   const wrappers: Array<TestObject> = [];
   const objects = graph.map((items, object) => {
@@ -241,7 +241,7 @@ const graphDocument = (graph: ObjectGraph, starts: ReadonlyArray<number>, second
       if (item.kind === 'object') {
         return reference;
       }
-      if (!second) {
+      if (second === (index % 2 === 1)) {
         return `[${reference}]`;
       }
       wrappers.push({ number: 30 + wrappers.length, body: `[${reference}]` });
@@ -252,7 +252,39 @@ const graphDocument = (graph: ObjectGraph, starts: ReadonlyArray<number>, second
   return withPages(
     starts.map(object => `/Foo ${String(numberOf(object))} 0 R`),
     [{ number: 10, body: streamBody('/Subtype/Image/Width 1/Height 1', 'abc') }, ...objects, ...wrappers],
+    options,
   );
+};
+
+// Whether two documents whose catalogs lead to object 20, with the given bodies from object 20 on, compare equal when reads of objects during the comparison edit object 5 of the other document, which nothing leads to: the second document's first read of object 4 alone, or every read of either, with no parsed object kept.
+const equalWhileEdited = (a: ReadonlyArray<string>, b: ReadonlyArray<string>, everyRead: boolean): { readonly equal: boolean; readonly edited: boolean } => {
+  let armed = false;
+  let edits = 0;
+  const load = (bodies: ReadonlyArray<string>, second: boolean): LoadedDocument =>
+    loadDocument(
+      pdf([
+        catalog('/Data 20 0 R'),
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 4, body: '[]' },
+        { number: 5, body: '0' },
+        ...bodies.map((body, index) => ({ number: 20 + index, body })),
+      ]),
+      {
+        maxProcessedBytes: 1_000_000,
+        ...(everyRead ? { parsedObjectCacheBytes: 0 } : null),
+        beforeRead: ({ kind, objectNumber }) => {
+          if (armed && kind === 'object' && (everyRead || (second && objectNumber === 4))) {
+            armed = everyRead;
+            edits++;
+            (second ? first : other).set(pdfReference(5, 0), pdfInteger(edits));
+          }
+        },
+      },
+    );
+  const [first, other] = [load(a, false), load(b, true)];
+  armed = true;
+  const { equal } = compareDocuments(first, other, { include: ['documentAttributes'] });
+  return { equal, edited: edits > 0 };
 };
 
 // The text of the value that a path leads to in the graph's first document from an object, or undefined when it leads to none.
@@ -382,6 +414,34 @@ describe('value graph comparison', () => {
       2,
       { kind: 'page-attribute', page: 0, path: ['Foo', ...Array.from({ length: 81 }, () => 0)], ...change },
     ]);
+  });
+
+  // Each pair the walk opens after the edit has a value written in place on one side.
+  it.each<{ readonly name: string; readonly a: ReadonlyArray<string>; readonly b: ReadonlyArray<string>; readonly everyRead: boolean }>([
+    {
+      name: 'ends a cycle after an edit',
+      a: ['<</E 4 0 R/F 21 0 R>>', '<</K<</K 21 0 R>>>>'],
+      b: ['<</E 4 0 R/F<</K 21 0 R>>>>', '<</K<</K 21 0 R>>>>'],
+      everyRead: false,
+    },
+    {
+      name: 'compares a value once after an edit however many ways lead to it',
+      a: ['<</E 4 0 R/F 21 0 R>>', ...Array.from({ length: 40 }, (_, index) => `<</K[${String(22 + index)} 0 R ${String(22 + index)} 0 R]>>`), '<</K 1>>'],
+      b: [
+        '<</E 4 0 R/F<</K 21 0 R>>>>',
+        ...Array.from({ length: 40 }, (_, index) => `[<</K ${String(22 + index)} 0 R>><</K ${String(22 + index)} 0 R>>]`),
+        '1',
+      ],
+      everyRead: false,
+    },
+    {
+      name: 'ends cycles while every read is followed by an edit',
+      a: ['[[[[20 0 R 21 0 R][20 0 R]][[20 0 R 21 0 R]]][[[20 0 R 21 0 R][20 0 R]]]]', '[[[20 0 R 21 0 R][[20 0 R 21 0 R]]]]'],
+      b: ['[[[[20 0 R 21 0 R]21 0 R][[20 0 R 21 0 R]]][20 0 R]]', '[20 0 R]'],
+      everyRead: true,
+    },
+  ])('$name', ({ a, b, everyRead }) => {
+    expect(equalWhileEdited(a, b, everyRead)).toStrictEqual({ equal: true, edited: true });
   });
 
   // The paths of the items are 3.6 billion characters long together.
@@ -671,6 +731,53 @@ describe('properties', () => {
           ),
         ).toStrictEqual(reported.map(found => found.map(difference => (difference.kind === 'page-attribute' ? difference.a.text : ''))));
       }),
+    );
+  });
+
+  // One document's first read of an object edits the other document, where an object of the graph then leads to others than before.
+  // Two pages start at each object, so every object is read, and the edit made, before the second page of any.
+  it('reports on a page after an edit what a comparison of documents edited before it reports there', async () => {
+    const editedGraphs = objectGraphs.chain(graph => {
+      const object = fc.nat(graph.length - 1);
+      return fc.record({ graph: fc.constant(graph), second: fc.boolean(), read: object, changed: object, by: object });
+    });
+    await fc.assert(
+      fc.property(editedGraphs, ({ graph, second, read, changed, by }) => {
+        const starts = [...graph.keys(), ...graph.keys()];
+        const leadingElsewhere = graph.map((items, object) =>
+          object === changed ? items.map(item => (item.kind === 'value' ? item : { ...item, to: (item.to + by) % graph.length })) : items,
+        );
+        const reference = pdfReference(20 + (second ? graph.length - 1 - changed : changed), 0);
+        const value = graphDocument(leadingElsewhere, starts, second).get(reference);
+        const reported = (during: boolean): ReadonlyArray<string> => {
+          let armed = false;
+          const edit = (): void => {
+            armed = false;
+            (second ? b : a).set(reference, value);
+          };
+          const load = (side: boolean): LoadedDocument =>
+            graphDocument(graph, starts, side, {
+              maxProcessedBytes: 5_000_000,
+              beforeRead: ({ kind, objectNumber }) => {
+                if (armed && side !== second && kind === 'object' && objectNumber === 20 + read) {
+                  edit();
+                }
+              },
+            });
+          const [a, b] = [load(false), load(true)];
+          armed = true;
+          if (!during) {
+            edit();
+          }
+          const { differences } = compareDocuments(a, b, { include: ['pageAttributes'] });
+          expect(armed).toBe(false);
+          return differences
+            .flatMap(each => (each.kind === 'page-attribute' && each.page >= graph.length ? [`${String(each.page)} ${each.a.text} ${each.b.text}`] : []))
+            .toSorted();
+        };
+        expect(reported(true)).toStrictEqual(reported(false));
+      }),
+      { numRuns: 200 },
     );
   });
 });
