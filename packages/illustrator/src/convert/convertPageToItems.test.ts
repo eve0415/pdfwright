@@ -345,6 +345,21 @@ const ROWS: ReadonlyArray<{
     kept: { ...SQUARE_ITEM, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, overprint: true } },
     refuses: gs('/op true/OPM 0'),
   },
+  // The visible page's five fraction digits write 0.000006 as 0.00001 and 0.000004 as 0, and mode 1 leaves white on no plate, which the writer refuses.
+  {
+    case: 'an overprinting colour under OPM 1 that the page writes as white, against one with a component it does not write as 0',
+    construct: 'overprint-mode',
+    converts: { ...gs('/op true/OPM 1'), content: `/G gs 0.000004 0 0 0.000006 k ${SQUARE}` },
+    kept: { ...SQUARE_ITEM, fill: { paint: { kind: 'process', cmyk: [0.000004, 0, 0, 0.000006] }, overprint: true } },
+    refuses: { ...gs('/op true/OPM 1'), content: `/G gs 0.000004 0 0 0.000004 k ${SQUARE}` },
+  },
+  {
+    case: 'an overprinting DeviceCMYK white under OPM 1, against one that knocks out',
+    construct: 'overprint-mode',
+    converts: { ...gs('/op false/OPM 1'), content: `/G gs 0 0 0 0 k ${SQUARE}` },
+    kept: { ...SQUARE_ITEM, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 0] } } },
+    refuses: { ...gs('/op true/OPM 1'), content: `/G gs 0 0 0 0 k ${SQUARE}` },
+  },
   {
     case: 'a miter limit of 0.9, against 1',
     construct: 'stroke-style',
@@ -1385,7 +1400,7 @@ describe('convertPageToItems', () => {
       ]);
     });
 
-    it('refuses an overprinting ICCBased CMYK fill under OPM 0 and carries its overprint under OPM 1', () => {
+    it('refuses an overprinting ICCBased CMYK fill under OPM 0 and carries its overprint under OPM 1, but for white, which no plate would hold', () => {
       expect(convert(overprintingIcc(0)).placements).toStrictEqual([
         { item: undefined, refused: [{ construct: 'overprint-mode', count: 1 }], approximated: [] },
       ]);
@@ -1398,6 +1413,9 @@ describe('convertPageToItems', () => {
           ],
         ),
       );
+      expect(convert(overprintingIcc(1, '0 0 0 0')).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'overprint-mode', count: 1 }], approximated: [] },
+      ]);
       // ISO 32000-1:2008, 8.6.7: mode 1 leaves the plates of components of 0 alone, so that a colour without one paints every plate in any reader.
       expect(convert(overprintingIcc(1, '0.5 0.25 0.75 0.125')).placements).toStrictEqual(
         placed([paintedSquare({ kind: 'process', cmyk: [0.5, 0.25, 0.75, 0.125] }, true)], [{ approximation: 'icc-profile-dropped', count: 1 }]),
