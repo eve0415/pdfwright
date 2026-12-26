@@ -65,7 +65,7 @@ export const OUTLINE_STEP_BYTES = 16;
 
 /**
  * Why a glyph cannot be drawn from the font's program:
- * - a MissingFontReason, which for one glyph also gives `unsupported-program` for the predefined Expert charsets or encoding, or a TrueType program with neither a cmap subtable that is read nor post names, and `damaged` for the cmap table a code that selects no glyph is looked up in, or the glyph's charstring or glyf entry;
+ * - a MissingFontReason, which also gives `unsupported-program` for a program read in place of a Type 0 font's that is not a CID-keyed CFF program, and for one glyph gives `unsupported-program` for the predefined Expert charsets or encoding, or a TrueType program with neither a cmap subtable that is read nor post names, and `damaged` for the cmap table a code that selects no glyph is looked up in, or the glyph's charstring or glyf entry;
  * - `cid-unknown`: the code's CID depends on a predefined CMap that was not supplied.
  */
 export type CannotDrawReason = MissingFontReason | 'cid-unknown';

@@ -3,7 +3,7 @@
  * - `not-embedded` — The font descriptor holds no font program, as for the standard 14 fonts.
  * - `type1` — The program is a Type 1 program (FontFile), which is not read.
  * - `cff2` — The program has CFF2 outlines, which are not read.
- * - `unsupported-program` — The program is of another kind, such as a FontFile3 stream that starts as neither an sfnt nor CFF under a Subtype other than Type1C, CIDFontType0C and OpenType, or uses a feature that is not read, such as a synthetic CFF font; or a program read in place of a Type 0 font's is not a CID-keyed CFF program.
+ * - `unsupported-program` — The program is of another kind, such as a FontFile3 stream that starts as neither an sfnt nor CFF under a Subtype other than Type1C, CIDFontType0C and OpenType, or uses a feature that is not read, such as a synthetic CFF font.
  * - `damaged` — The program, or the object or stream that holds it, cannot be read.
  */
 export type MissingFontReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged';
