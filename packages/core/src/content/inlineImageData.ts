@@ -179,18 +179,28 @@ export class InlineImageEnds {
     if (byteAt(bytes, start) !== MARKER || byteAt(bytes, start + 1) !== 0xd8) {
       return undefined;
     }
-    const markers: Array<number> = [];
-    let position = start + 2;
-    let found: number | undefined;
+    const found = this.walkMarkers(start + 2, false);
+    if (found === undefined) {
+      // The same walk again, which notes each position it passes: a list of them would hold a number for each fill byte or RSTm.
+      this.walkMarkers(start + 2, true);
+    }
+    return found;
+  }
+
+  // Follows the markers from `from` to an EOI and the EI after it; undefined where they lead to none, or to a position an earlier walk failed from. With `failing`, each position passed is recorded as one a walk fails from.
+  private walkMarkers(from: number, failing: boolean): number | undefined {
+    const { bytes } = this;
+    let position = from;
     while (position + 1 < bytes.length && !this.failedFrom(position)) {
-      markers.push(position);
+      if (failing) {
+        this.fail(position);
+      }
       const code = byteAt(bytes, position + 1) ?? 0;
       if (byteAt(bytes, position) !== MARKER) {
-        break;
+        return undefined;
       }
       if (code === 0xd9) {
-        found = this.eiAfter(position + 2);
-        break;
+        return this.eiAfter(position + 2);
       }
       // B.1.1.2: "Any marker may optionally be preceded by any number of fill bytes, which are bytes assigned code X'FF'".
       if (code === MARKER) {
@@ -203,28 +213,23 @@ export class InlineImageEnds {
       }
       const length = (byteAt(bytes, position + 2) ?? 0) * 256 + (byteAt(bytes, position + 3) ?? 0);
       if (position + 3 >= bytes.length || length < 2) {
-        break;
+        return undefined;
       }
       position += 2 + length;
       if (code === 0xda && position < bytes.length) {
         position = this.scans.end(position);
       }
     }
-    if (found === undefined) {
-      this.fail(markers);
-    }
-    return found;
+    return undefined;
   }
 
   private failedFrom(position: number): boolean {
     return this.failed !== undefined && ((this.failed[position >> 3] ?? 0) & (1 << (position & 7))) !== 0;
   }
 
-  private fail(markers: ReadonlyArray<number>): void {
+  private fail(position: number): void {
     const failed = (this.failed ??= new Uint8Array(Math.ceil(this.bytes.length / 8) + 1));
-    for (const position of markers) {
-      failed[position >> 3] = (failed[position >> 3] ?? 0) | (1 << (position & 7));
-    }
+    failed[position >> 3] = (failed[position >> 3] ?? 0) | (1 << (position & 7));
   }
 }
 
