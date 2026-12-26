@@ -207,7 +207,7 @@ const checkProfile: Check = context => {
     }
     if (error instanceof ResourceLimitError) {
       return unchecked(
-        `ISO 15930-7:2010 sets output-profile requirements, and this rule cannot check them because the profile exceeds the 24 MiB parsing limit: ${error.message}`,
+        `ISO 15930-7:2010 sets output-profile requirements, and this rule cannot check them because the profile exceeds a parsing limit: ${error.message}`,
       );
     }
     if (error instanceof PdfwrightError) {

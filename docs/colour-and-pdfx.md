@@ -353,14 +353,14 @@ An entry that cannot be read, such as a reference to another generation or an ob
 
 These rules also report `not-checked` in the following cases:
 
-| Rule                                            | Also reports `not-checked` when                                                                                 |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `X4-OI-ENTRIES`                                 | no GTS_PDFX output intent is present                                                                            |
-| `X4-OI-PROFILE`                                 | no GTS_PDFX output intent is present                                                                            |
-| `X4-OI-PROFILE`                                 | the profile exceeds the 24 MiB parsing limit, is not output class, or lacks AToB1 for an unregistered condition |
-| `X4-FORMS`                                      | `Fields` is not a readable array                                                                                |
-| `X4-JS`                                         | non-JavaScript additional actions are present                                                                   |
-| `X4-JS`, `X4-LZW`, `X4-EMBEDDED`, `X4-EXTERNAL` | any reachable object cannot be read                                                                             |
+| Rule                                            | Also reports `not-checked` when                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `X4-OI-ENTRIES`                                 | no GTS_PDFX output intent is present                                                                   |
+| `X4-OI-PROFILE`                                 | no GTS_PDFX output intent is present                                                                   |
+| `X4-OI-PROFILE`                                 | the profile exceeds a parsing limit, is not output class, or lacks AToB1 for an unregistered condition |
+| `X4-FORMS`                                      | `Fields` is not a readable array                                                                       |
+| `X4-JS`                                         | non-JavaScript additional actions are present                                                          |
+| `X4-JS`, `X4-LZW`, `X4-EMBEDDED`, `X4-EXTERNAL` | any reachable object cannot be read                                                                    |
 
 A `no-violation-found-by-these-rules` summary means only that the implemented checks found no violation. Nothing here certifies PDF/X-4.
 

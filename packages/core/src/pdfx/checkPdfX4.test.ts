@@ -527,12 +527,26 @@ describe('pdfx structural checker', () => {
 
     it.each<[number, 'violation' | 'not-checked', RegExp]>([
       [24 * 1024 * 1024, 'violation', /invalid or unsupported/],
-      [24 * 1024 * 1024 + 1, 'not-checked', /24 MiB/],
+      [24 * 1024 * 1024 + 1, 'not-checked', /exceeds a parsing limit: ICC profile exceeds maxIccProfileBytes$/],
     ])('parses a %i-byte profile only up to the 24 MiB limit', (size, status, detail) => {
       const document = withIntents(document => [pdfxIntent(document, [], new Uint8Array(size))], { maxDecodedBytes: 32 * 1024 * 1024 });
       const entry = finding(document, 'X4-OI-PROFILE');
       expect(entry?.status).toBe(status);
       expect(entry?.detail).toMatch(detail);
+    });
+
+    it('names the limit that a small profile with too many tags exceeds', () => {
+      // ICC.1:2022, 7.3.1: the tag count follows the 128-byte header.
+      const bytes = Uint8Array.from(profile);
+      new DataView(bytes.buffer).setUint32(128, 8193);
+      const entry = finding(
+        withIntents(document => [pdfxIntent(document, [], bytes)]),
+        'X4-OI-PROFILE',
+      );
+      expect([entry?.status, entry?.detail.split(' because ')[1]]).toStrictEqual([
+        'not-checked',
+        'the profile exceeds a parsing limit: ICC tag count exceeds 8192',
+      ]);
     });
   });
 
