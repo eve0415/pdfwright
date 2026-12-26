@@ -11,6 +11,7 @@ import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { vectorLength } from '../../number/vectorLength.ts';
 import { clipCoverage } from '../clip.ts';
 import { Flattener, flattenPath } from '../flatten.ts';
 import { guardBandFlat } from '../guardBand.ts';
@@ -147,7 +148,7 @@ const unitOf = ({ x, y }: Point): Point => {
   const scale = Math.max(Math.abs(x), Math.abs(y));
   const u = x / scale;
   const v = y / scale;
-  const length = Math.sqrt(u * u + v * v);
+  const length = vectorLength(u, v);
   return { x: u / length, y: v / length };
 };
 
