@@ -639,6 +639,12 @@ describe('pdfFunctionReferences', () => {
     expect([numbersOf(pdfReference(1, 0)), numbersOf(shared), resolved.toSorted((a, b) => a - b)]).toStrictEqual([[1], [10, 11, 12], [1, 10, 11, 12]]);
   });
 
+  it('lists the reference of an array longer than a call takes arguments', () => {
+    const items: Array<PdfDirectObject> = Array.from({ length: 200_000 }, () => pdfInteger(0));
+    items.push(pdfReference(7, 0));
+    expect(pdfFunctionReferences(functionObject(2, { C0: pdfArray(items) }), () => ({ kind: 'null' }))).toStrictEqual([pdfReference(7, 0)]);
+  });
+
   it('lists references inside a function stream dictionary', () => {
     const objects = new Map<number, PdfObject>([
       [2, streamFunction(4, { Domain: pdfReference(3, 0), Range: pdfReference(4, 0) }, new TextEncoder().encode('{ }'))],

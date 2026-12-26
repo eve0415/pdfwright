@@ -314,7 +314,9 @@ export const pdfFunctionReferences = (value: PdfDirectObject, resolve: FunctionR
       found.set(id, item);
       pending.push(resolve(item));
     } else if (item.kind === 'array') {
-      pending.push(...item.items);
+      for (const entry of item.items) {
+        pending.push(entry);
+      }
     } else if (item.kind === 'dictionary') {
       for (const [, entry] of item.entries.entries()) {
         pending.push(entry);
