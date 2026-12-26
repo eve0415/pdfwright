@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { EncryptedDocumentError } from '../error/encryptedDocumentError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -20,17 +21,20 @@ const ignore = (): void => {
 
 const chainOf = (trailers: ReadonlyArray<string>, xref: 'classic' | 'stream' = 'classic'): SectionChain => {
   const pdf = buildPdf(trailers.map((trailer, index) => ({ xref, objects: [{ number: index + 1, body: '<<>>' }], trailer })));
-  const context = {
-    warn: ignore,
-    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-    maxObjectBytes: Number.POSITIVE_INFINITY,
-    names: new Map(),
-    maxNesting: 256,
-    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-    maxDecodedBytes: 1_048_576,
-  };
-  return readSectionChain(new ByteSource(pdf.bytes), { startxref: pdf.sections.at(-1) ?? 0, shift: 0 }, context);
+  const source = new ByteSource(pdf.bytes);
+  return readSectionChain(source, { startxref: pdf.sections.at(-1) ?? 0, shift: 0 }, contextOf(source));
 };
+
+const contextOf = (source: ByteSource) => ({
+  endstreams: new EndstreamIndex(source),
+  warn: ignore,
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
+  names: new Map<string, Uint8Array>(),
+  maxNesting: 256,
+  maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+  maxDecodedBytes: 1_048_576,
+});
 
 const refuse = (chain: SectionChain): string => {
   refuseEncryption(searchOrder(chain).map(section => section.trailer));
@@ -53,19 +57,7 @@ describe('encryption detection', () => {
     const chain = (text: string): SectionChain => {
       const source = new ByteSource(latin1Bytes(text));
       // The entry moves the classic table 14 bytes on, which the startxref correction allows; every offset the file gives lies before it.
-      return readSectionChain(
-        source,
-        { startxref: pdf.sections.at(-1) ?? 0, shift: 0 },
-        {
-          warn: ignore,
-          maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-          maxObjectBytes: Number.POSITIVE_INFINITY,
-          names: new Map(),
-          maxNesting: 256,
-          maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-          maxDecodedBytes: 1_048_576,
-        },
-      );
+      return readSectionChain(source, { startxref: pdf.sections.at(-1) ?? 0, shift: 0 }, contextOf(source));
     };
     const encrypted = pdf.text.replace('/Type/XRef/Size', '/Type/XRef/Encrypt 9 0 R/Size');
     expect(refuse(chain(pdf.text))).toBe('not encrypted');

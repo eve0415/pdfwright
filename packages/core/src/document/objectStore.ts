@@ -3,6 +3,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { CallbackResult } from '../operation/deferredResult.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
+import type { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -21,7 +22,6 @@ import { pdfName } from '../object/pdfObject.ts';
 import { heldContiguousBytes, isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { absorbRejection, deferred } from '../operation/deferredResult.ts';
 import { askLevel, currentMeter, mustPropagate, operationKey } from '../operation/operation.ts';
-import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { MAX_LOAD_WARNINGS } from '../parse/loadWarning.ts';
@@ -36,6 +36,8 @@ export type Aside = <R>(read: () => R) => R;
 
 export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
+  /** The index of the source's endstream keywords, which the load and the document's reads share. */
+  readonly endstreams: EndstreamIndex;
   /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the object streams used last are kept decoded outside both. */
   readonly parsedObjectCacheBytes: number;
   /** Approximate budget, in bytes, of the at most four decoded object streams used last, counted as the spare pool counts them; a stream that alone costs more is kept only for the rest of the operation that read it. */
@@ -213,7 +215,7 @@ export class ObjectStore {
   private readonly dangling = new Map<number, number>();
   // The number of calls on the document begun so far, which dates what the store keeps.
   private calls = 0;
-  /** Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own. */
+  /** Where each stream whose Length does not hold ends, as the context gives it. */
   readonly endstreams: EndstreamIndex;
   // The count of the call running that the parsed objects, the spare streams and the pinned streams take through, and what it has taken.
   private holding: { readonly count: ElasticCount; taken: number } | undefined = undefined;
@@ -229,7 +231,7 @@ export class ObjectStore {
     this.source = source;
     this.index = index;
     this.context = context;
-    this.endstreams = context.endstreams ?? new EndstreamIndex(source);
+    this.endstreams = context.endstreams;
     this.beforeRead = context.beforeRead;
   }
 

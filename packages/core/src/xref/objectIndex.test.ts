@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -342,7 +343,11 @@ describe('an index over a fixed file', () => {
   // ISO 32000-1:2008, 7.5.4 and 7.5.8: the entries of every section, the newest first and a hybrid section's stream after its table (7.5.8.4), recorded before the entries were packed as they are parsed.
   it('answers every number as the section chain gives it', () => {
     const warnings: Array<LoadWarning> = [];
-    const chain = readSectionChain(source, { startxref: chainPdf.sections.at(-1) ?? 0, shift: 3 }, chainContext(warnings));
+    const chain = readSectionChain(
+      source,
+      { startxref: chainPdf.sections.at(-1) ?? 0, shift: 3 },
+      { ...chainContext(warnings), endstreams: new EndstreamIndex(source) },
+    );
     const index = ObjectIndex.fromSections(searchOrder(chain), 3);
     const listed = [
       [0, FREE, 9, 65_535],
@@ -493,7 +498,8 @@ describe('properties', () => {
     await fc.assert(
       fc.property(fc.array(sectionOf, { minLength: 1, maxLength: 3 }), fc.integer({ min: 0, max: 64 }), (sections, shift) => {
         const { text, startxref } = written(sections);
-        const chain = readSectionChain(new ByteSource(latin1Bytes(`${'J'.repeat(shift)}${text}`)), { startxref, shift }, chainContext([]));
+        const source = new ByteSource(latin1Bytes(`${'J'.repeat(shift)}${text}`));
+        const chain = readSectionChain(source, { startxref, shift }, { ...chainContext([]), endstreams: new EndstreamIndex(source) });
         const index = ObjectIndex.fromSections(searchOrder(chain), shift);
         const model = new Map<number, IndexEntry>();
         for (const section of sections.toReversed()) {
