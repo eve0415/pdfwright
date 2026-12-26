@@ -18,6 +18,7 @@ import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertOtherCarriers as convertOtherCarriersRaw } from './convertOtherCarriers.ts';
+import { convertToCmyk } from './convertToCmyk.ts';
 
 const decodedData = inOperationOf(decodedDataRaw);
 
@@ -87,6 +88,44 @@ const convertedGlyph = (select: string, objects: ReadonlyArray<TestObject>, subt
   const { glyphs } = convertOtherCarriers(document, OPTIONS);
   return { glyphs, content: streamText(document, 6) };
 };
+
+describe('appearances without Resources whose conversion adds overprint states', () => {
+  it.each([
+    [
+      'this pass alone',
+      (document: LoadedDocument): void => {
+        convertOtherCarriers(document, OPTIONS);
+      },
+    ],
+    [
+      'the whole conversion',
+      (document: LoadedDocument): void => {
+        convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
+      },
+    ],
+  ])('take one Resources object when one page paints them, in %s', (_, convert) => {
+    const content = '/GS gs 1 0 0 rg 0 0 5 5 re f';
+    const document = carrierPdf('/Resources<</ExtGState<</GS<</op true/OPM 1>>>>>>/Annots[5 0 R 6 0 R]', [
+      { number: 5, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<</N 7 0 R>>>>' },
+      { number: 6, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP<</N 8 0 R>>>>' },
+      { number: 7, body: streamBody(FORM, content) },
+      { number: 8, body: streamBody(FORM, `q ${content} Q`) },
+    ]);
+    convert(document);
+    const [first, second] = [7, 8].map(number => {
+      const stream = document.get(pdfReference(number, 0));
+      return stream.kind === 'stream' ? stream.dictionary.get(pdfName('Resources').bytes) : undefined;
+    });
+    expect(first?.kind).toBe('reference');
+    expect(second).toStrictEqual(first);
+    const resources = first?.kind === 'reference' ? document.get(first) : undefined;
+    const states = resources?.kind === 'dictionary' ? resources.entries.get(pdfName('ExtGState').bytes) : undefined;
+    const category = states?.kind === 'reference' ? document.get(states) : undefined;
+    const names = category?.kind === 'dictionary' ? [...category.entries.entries()].map(([name]) => latin1Text(name)) : [];
+    expect(names).toStrictEqual(['GS', 'PWOPM0', 'PWOPM1']);
+    expect(streamText(document, 7)).toMatch(/^\/GS gs (?:[\d.]+ ){4}k \/PWOPM0 gs\n0 0 5 5 re f\n\/PWOPM1 gs$/u);
+  });
+});
 
 describe('Type 3 fonts whose Subtype is an indirect name', () => {
   it.each(routes)('converts the glyph colours of a font reached through $route', ({ select, objects }) => {

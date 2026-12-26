@@ -763,6 +763,42 @@ describe('forms drawn from converted pages', () => {
     ]);
   });
 
+  it('gives forms without Resources that paint one copy of a form one Resources object that names it', () => {
+    const form = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]';
+    const document = loadDocument(
+      documentBytes(
+        [
+          {
+            resources: '/ColorSpace<</CR[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>/XObject<</Fm 5 0 R/A 6 0 R/B 7 0 R>>',
+            content: '0.2 0.4 0.6 rg /Fm Do /CR cs 0.1 0.2 0.3 sc /A Do /B Do',
+          },
+        ],
+        [
+          { number: 5, body: streamBody(`${form}/Resources<<>>`, '0.9 0.5 0.1 sc 0 0 10 10 re f') },
+          { number: 6, body: streamBody(form, '/Fm Do') },
+          { number: 7, body: streamBody(form, 'q /Fm Do Q') },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const [first, second] = [6, 7].map(number => {
+      const stream = document.get(pdfReference(number, 0));
+      return stream.kind === 'stream' ? stream.dictionary.get(pdfName('Resources').bytes) : undefined;
+    });
+    expect(first?.kind).toBe('reference');
+    expect(second).toStrictEqual(first);
+    const name = /^\/(\w+) Do$/u.exec(streamText(document, 6))?.[1] ?? '';
+    expect(streamText(document, 7)).toBe(`q /${name} Do Q`);
+    const resources = resolved(document, first);
+    const forms = resources?.kind === 'dictionary' ? resolved(document, resources.entries.get(pdfName('XObject').bytes)) : undefined;
+    const copy = forms?.kind === 'dictionary' ? forms.entries.get(pdfName(name).bytes) : undefined;
+    const original = streamText(document, 5);
+    const drawn = copy?.kind === 'reference' ? streamText(document, copy.objectNumber) : 'no form';
+    expect(original).toBe(`${pageCmyk('rg', '0.9 0.5 0.1')}sc 0 0 10 10 re f`);
+    expect(drawn).toMatch(/^(?:[\d.]+ ){4}sc 0 0 10 10 re f$/u);
+    expect(drawn).not.toBe(original);
+  });
+
   // Operands left on the stack before BI are discarded with the inline image.
   it.each([
     { name: 'an inline image', before: '' },

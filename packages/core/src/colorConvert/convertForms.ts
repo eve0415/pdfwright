@@ -5,6 +5,7 @@ import type { PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { PaintPlan, PlannedForm } from './paintScan.ts';
+import type { ResourceCopy } from './resourceCopies.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -16,17 +17,16 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
-import { addInlineXObjects } from './inlineResources.ts';
-import { addOverprintStates } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { referenceKey } from './resourceCarriers.ts';
+import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
 export interface FormConversionReport {
@@ -41,6 +41,8 @@ interface Assignment {
 
 interface Scope {
   readonly resources: PdfDictionaryEntries;
+  /** The identity of `resources` in the paint plan. */
+  readonly scope: number;
   /** Names that content without Resources of its own looks up in `resources`, which keep the forms they name. */
   readonly kept: ReadonlySet<string>;
   readonly assignments: Map<string, Assignment>;
@@ -150,6 +152,7 @@ const NOTHING_KEPT: ReadonlySet<string> = new Set();
 
 const newScope = (planned: { readonly resources: PdfDictionaryEntries; readonly scope: number }, source: () => StreamBytes, plan: PaintPlan): Scope => ({
   resources: planned.resources,
+  scope: planned.scope,
   kept: plan.borrowed.get(planned.scope) ?? NOTHING_KEPT,
   assignments: new Map(),
   source,
@@ -168,12 +171,16 @@ class FormWriter {
   private readonly plan: PaintPlan;
   /** The decoded content of each stream that renaming edits, decoded once however many copies of it are renamed. */
   private readonly sources = new Map<PdfStream, StreamBytes>();
+  /** The Resources that forms, pages and carriers are given, for those that need new ones. */
+  private readonly copies = new Map<Scope, ResourceCopy>();
+  private readonly resourceCopies: ResourceCopies;
 
   constructor(document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions, plan: PaintPlan) {
     this.document = document;
     this.internals = internals;
     this.options = options;
     this.plan = plan;
+    this.resourceCopies = new ResourceCopies(document, internals);
     const byPlanned = new Map<PlannedForm, FormPlan>();
     for (const planned of plan.forms) {
       const form: FormPlan = {
@@ -255,28 +262,35 @@ class FormWriter {
     return combineContentStreams(content.streams);
   }
 
-  private mappedResources(scope: Scope): PdfDictionaryEntries | undefined {
+  // The names of the scope's XObject category that must name another form, which are none while each names the form it did.
+  private remapped(scope: Scope): ResourceCopy['forms'] {
     const category = this.internals.objects.deref(scope.resources.get(XOBJECT));
     if (category?.kind !== 'dictionary') {
-      return undefined;
+      return [];
     }
-    const mapped = new PdfDictionaryEntries(category.entries.entries());
-    let changed = false;
-    for (const { name, plan } of scope.assignments.values()) {
+    return [...scope.assignments.values()].flatMap(({ name, plan }) => {
       const reference = outputReference(plan);
       const original = category.entries.get(name);
-      if (original?.kind === 'reference' && original.objectNumber === reference.objectNumber && original.generation === reference.generation) {
-        continue;
-      }
-      mapped.set(name, reference);
-      changed = true;
+      const kept = original?.kind === 'reference' && original.objectNumber === reference.objectNumber && original.generation === reference.generation;
+      return kept ? [] : [[name, reference] as const];
+    });
+  }
+
+  /** Plans new Resources for `scope` when a name in it must name another form, or when `needed`. */
+  private planResources(scope: Scope, needed: boolean, added: Partial<Pick<ResourceCopy, 'overprint' | 'images'>> = {}): void {
+    const forms = this.remapped(scope);
+    if (forms.length === 0 && !needed) {
+      return;
     }
-    if (!changed) {
-      return undefined;
-    }
-    const resources = new PdfDictionaryEntries(scope.resources.entries());
-    resources.set(XOBJECT, pdfDictionary(mapped));
-    return resources;
+    const copy: ResourceCopy = {
+      resources: scope.resources,
+      identity: String(scope.scope),
+      forms,
+      overprint: added.overprint,
+      images: added.images ?? [],
+    };
+    this.copies.set(scope, copy);
+    this.resourceCopies.plan(copy);
   }
 
   private finalFormData(plan: FormPlan): StreamBytes {
@@ -305,9 +319,9 @@ class FormWriter {
 
   private writeForm(plan: FormPlan, data: StreamBytes): PdfReference | undefined {
     const dictionary = new PdfDictionaryEntries(plan.stream.dictionary.entries());
-    const mapped = this.mappedResources(plan);
+    const copy = this.copies.get(plan);
     let discarded: PdfReference | undefined;
-    if (mapped !== undefined || plan.overprintAdjustments > 0 || plan.newInlineImages.length > 0) {
+    if (copy !== undefined) {
       const old = dictionary.get(RESOURCES);
       if (old?.kind === 'reference') {
         discarded = old;
@@ -316,12 +330,7 @@ class FormWriter {
       if (this.internals.objects.deref(old)?.kind !== 'dictionary') {
         this.plan.inherited.add(referenceKey(outputReference(plan)));
       }
-      const resources = new PdfDictionaryEntries((mapped ?? plan.resources).entries());
-      if (plan.overprintAdjustments > 0) {
-        addOverprintStates(this.document, resources, plan.overprintNames);
-      }
-      addInlineXObjects(this.document, resources, plan.newInlineImages);
-      dictionary.set(RESOURCES, pdfDictionary(resources));
+      dictionary.set(RESOURCES, this.resourceCopies.write(copy));
     }
     dictionary.set(FILTER, pdfName('FlateDecode'));
     dictionary.delete(DECODE_PARMS);
@@ -331,8 +340,8 @@ class FormWriter {
   }
 
   private writePage(scope: PageScope, renamed: Uint8Array | undefined): Array<PdfReference> {
-    const resources = this.mappedResources(scope);
-    if (resources === undefined && renamed === undefined) {
+    const copy = this.copies.get(scope);
+    if (copy === undefined && renamed === undefined) {
       return [];
     }
     const page = this.document.get(scope.reference);
@@ -340,12 +349,12 @@ class FormWriter {
       throw new ValidationError('page is not a dictionary', 'color-operator');
     }
     const discarded: Array<PdfReference> = [];
-    if (resources !== undefined) {
+    if (copy !== undefined) {
       const oldResources = page.entries.get(RESOURCES);
       if (oldResources?.kind === 'reference') {
         discarded.push(oldResources);
       }
-      page.entries.set(RESOURCES, pdfDictionary(resources));
+      page.entries.set(RESOURCES, this.resourceCopies.write(copy));
     }
     if (renamed !== undefined) {
       const old = page.entries.get(CONTENTS);
@@ -373,18 +382,18 @@ class FormWriter {
   }
 
   private writeCarrier(scope: CarrierScope, renamed: Uint8Array | undefined): Array<PdfReference> {
-    const resources = this.mappedResources(scope) ?? (scope.copiesResources ? new PdfDictionaryEntries(scope.resources.entries()) : undefined);
-    if (resources === undefined && renamed === undefined) {
+    const copy = this.copies.get(scope);
+    if (copy === undefined && renamed === undefined) {
       return [];
     }
     const dictionary = new PdfDictionaryEntries(scope.stream.dictionary.entries());
     const discarded: Array<PdfReference> = [];
-    if (resources !== undefined) {
+    if (copy !== undefined) {
       const old = dictionary.get(RESOURCES);
       if (old?.kind === 'reference') {
         discarded.push(old);
       }
-      dictionary.set(RESOURCES, pdfDictionary(resources));
+      dictionary.set(RESOURCES, this.resourceCopies.write(copy));
     }
     let { data } = scope.stream;
     if (renamed !== undefined) {
@@ -415,6 +424,18 @@ class FormWriter {
     const carrierData = new Map(this.carriers.map(carrier => [carrier, this.renamed(carrier, 'carrier')] as const));
     for (const plan of this.plans) {
       plan.output = plan.clone ? this.document.object({ kind: 'null' }) : plan.original;
+    }
+    for (const plan of this.plans) {
+      this.planResources(plan, plan.overprintAdjustments > 0 || plan.newInlineImages.length > 0, {
+        overprint: plan.overprintAdjustments > 0 ? plan.overprintNames : undefined,
+        images: plan.newInlineImages,
+      });
+    }
+    for (const page of this.pages) {
+      this.planResources(page, false);
+    }
+    for (const carrier of this.carriers) {
+      this.planResources(carrier, carrier.copiesResources);
     }
     const discarded: Array<PdfReference> = [];
     for (const plan of this.plans) {
