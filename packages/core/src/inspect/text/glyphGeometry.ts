@@ -14,6 +14,7 @@ export interface GlyphGeometry {
   readonly quad: Quad;
   /**
    * The box a cut into the glyph is measured against, in the quad's corner order: the glyph's ink box where the font gives one, the bounding box of an embedded TrueType glyph or the d1 box of a Type 3 glyph; otherwise the core box, in horizontal writing the advance box from 0.12 em below the baseline to 0.88 em above it, within the font's extent, and in vertical writing one em across the column, centred on the glyph, and its vertical advance.
+   * Where the em of a Type 3 glyph is not the unit of text space, as in a font drawn in device pixels, the core box is the advance box, or the em box of the font's own em where the font gives no extent.
    */
   readonly core: Quad;
   /** The core box inset by CORE_BOX_TOLERANCE on every side, or to its centre line where it is narrower than twice that: what a cut must reach to count. */
@@ -102,14 +103,11 @@ const EM_TOP = 0.88;
 /** [left bottom right top] in text space. */
 type TextRectangle = readonly [number, number, number, number];
 
-// An ink box wider or taller than this many ems, and than this many times its glyph's width, is taken as damage.
+// An ink box wider or taller than this many ems is taken as damage.
 const MAX_INK_EMS = 16;
 
-// The most units of text space the ink of a glyph `width` wide may span: MAX_INK_EMS, or as many times the width where that is more, since a Type 3 font drawn in device pixels, whose FontMatrix maps each to a unit of text space, has glyphs and widths of many units.
-const inkLimit = (width: number): number => MAX_INK_EMS * Math.max(1, Math.abs(width));
-
-// The box of glyph-space corners in text space, through the font's glyph matrix, which may flip or rotate them; undefined where it is wider or taller than `limit`.
-const textBoxOf = (font: FontModel, [left, bottom, right, top]: Rectangle, limit: number): TextRectangle | undefined => {
+// The box of glyph-space corners in text space, through the font's glyph matrix, which may flip or rotate them.
+const textBoxOf = (font: FontModel, [left, bottom, right, top]: Rectangle): TextRectangle => {
   const points = [
     transformPoint(font.glyphMatrix, left, bottom),
     transformPoint(font.glyphMatrix, right, bottom),
@@ -118,47 +116,76 @@ const textBoxOf = (font: FontModel, [left, bottom, right, top]: Rectangle, limit
   ];
   const xs = points.map(([x]) => x);
   const ys = points.map(([, y]) => y);
-  const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as const;
-  return box[2] - box[0] > limit || box[3] - box[1] > limit ? undefined : box;
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 };
 
-// Whether a glyph can be seen for its size under the text rendering matrix, with a unit of user space `userUnit` points long.
-const seenAt = (font: FontModel, glyph: FontGlyph | undefined, { trm, userUnit }: { trm: Matrix; userUnit: number }): boolean => {
+// The longer side of a text-space box.
+const longerSide = ([left, bottom, right, top]: TextRectangle): number => Math.max(right - left, top - bottom);
+
+// The widest a glyph of a font whose em is one unit of text space is taken to be, in ems: twice the em, over the 1.5 em or so of the widest dashes and ligatures and under the widths of a font of a few pixels.
+const MAX_EM_WIDTH = 2;
+
+// The em of a Type 3 font in units of text space, one where its glyphs do not say otherwise.
+// A font drawn in device pixels, whose FontMatrix maps each to a unit of text space, has glyphs many units wide. The widest of the font tells it from a font whose em is the unit and one of whose boxes is damaged, and a narrow or zero-width glyph of it from a damaged box; where every width is 0, the FontBBox does, or the glyph's own box.
+const type3Em = (font: FontModel, glyph: FontGlyph | undefined): number => {
+  if (font.type3 === undefined) {
+    return 1;
+  }
+  const { widest, fontBBox } = font.type3;
+  const box = fontBBox ?? glyph?.type3Box;
+  const em = widest > 0 || box === undefined ? widest : longerSide(textBoxOf(font, box));
+  return em > MAX_EM_WIDTH ? em : 1;
+};
+
+// What a glyph can be seen by at its size under the text rendering matrix, with a unit of user space `userUnit` points long: its em square, or for a Type 3 glyph too small by that, a box; undefined when it cannot be seen. A box of any size counts, since what of it shows is for the page to bound.
+const seenBy = (font: FontModel, glyph: FontGlyph | undefined, { trm, userUnit }: { trm: Matrix; userUnit: number }): 'em' | 'box' | undefined => {
   if (!flattens(trm, userUnit)) {
-    return true;
+    return 'em';
   }
   if (font.type3 === undefined) {
-    return false;
+    return undefined;
   }
   // ISO 32000-1:2008, 9.2.4: "for a Type 3 font, the transformation from glyph space to text space shall be defined by a font matrix".
   const toPage = multiply(font.glyphMatrix, trm);
-  return [glyph?.type3Box, font.type3.fontBBox].some(box => {
-    if (box === undefined || !hasArea(box) || textBoxOf(font, box, inkLimit(glyph?.width ?? 0)) === undefined) {
-      return false;
-    }
-    return !flattens(toPage, userUnit * Math.max(box[2] - box[0], box[3] - box[1]));
-  });
+  const seen = [glyph?.type3Box, font.type3.fontBBox].some(box => box !== undefined && hasArea(box) && !flattens(toPage, userUnit * longerSide(box)));
+  return seen ? 'box' : undefined;
 };
 
-// Whether a glyph cannot be seen for its size, as GlyphGeometry's `degenerate` says. The UserUnit is asked for only where one above 1 could make the glyph large enough.
-const degenerate = (font: FontModel, glyph: FontGlyph | undefined, { trm, userUnit }: { trm: Matrix; userUnit: () => number }): boolean => {
-  if (seenAt(font, glyph, { trm, userUnit: 1 })) {
-    return false;
+// What a glyph can be seen by at its size, undefined where GlyphGeometry's `degenerate` is set. The UserUnit is asked for only where one above 1 could make the glyph large enough.
+const seenOnPaper = (font: FontModel, glyph: FontGlyph | undefined, { trm, userUnit }: { trm: Matrix; userUnit: () => number }): 'em' | 'box' | undefined => {
+  const seen = seenBy(font, glyph, { trm, userUnit: 1 });
+  if (seen !== undefined) {
+    return seen;
   }
   const unit = userUnit();
-  return !(unit > 1 && seenAt(font, glyph, { trm, userUnit: unit }));
+  return unit > 1 ? seenBy(font, glyph, { trm, userUnit: unit }) : undefined;
+};
+
+// The scale a glyph's boxes are measured at: the units of text space its em spans, and whether that is one, so that limits in ems suit the glyph. They do not suit a glyph seen by its box alone either, whose em square is too small to see.
+interface Scale {
+  readonly em: number;
+  readonly unit: boolean;
+}
+
+const scaleOf = (font: FontModel, glyph: FontGlyph | undefined, seen: 'em' | 'box' | undefined): Scale => {
+  const em = type3Em(font, glyph);
+  return { em, unit: em === 1 && seen !== 'box' };
 };
 
 /**
  * The glyph's ink box in text space relative to its origin 0, where the font gives one: a Type 3 glyph's d1 bounding box (ISO 32000-1:2008, 9.6.5, Table 113) through its FontMatrix, or the `glyf` bounding box of an embedded TrueType glyph, whose em is one unit of text space.
  * Undefined for a glyph that paints nothing, a d0 glyph, a font without such a program, and a program or entry that cannot be read.
  */
-const inkOf = (font: FontModel, glyph: FontGlyph | undefined): TextRectangle | undefined => {
+const inkOf = (font: FontModel, glyph: FontGlyph | undefined, { unit }: Scale): TextRectangle | undefined => {
   if (glyph === undefined || glyph.empty) {
     return undefined;
   }
   if (font.type3 !== undefined) {
-    return glyph.type3Box !== undefined && hasArea(glyph.type3Box) ? textBoxOf(font, glyph.type3Box, inkLimit(glyph.width ?? 0)) : undefined;
+    if (glyph.type3Box === undefined || !hasArea(glyph.type3Box)) {
+      return undefined;
+    }
+    const box = textBoxOf(font, glyph.type3Box);
+    return unit && longerSide(box) > MAX_INK_EMS ? undefined : box;
   }
   if (glyph.gid === undefined) {
     return undefined;
@@ -183,13 +210,12 @@ const inset = ([left, bottom, right, top]: TextRectangle): TextRectangle => {
 };
 
 // Horizontal writing: the glyph's origin is text-space (0, 0) and its box spans the width w0 and the font's descent to ascent; the core box keeps the part of that extent inside the em box, or the whole extent when none is.
-// It is the whole extent too for a Type 3 glyph over MAX_INK_EMS tall whose width is in proportion, since the em of such a font, drawn in device pixels, is not the unit of text space.
-const horizontalBox = (font: FontModel, glyph: FontGlyph | undefined, state: GraphicsState): TextBox => {
+// It is the whole extent too where the em is not the unit of text space, and the em box of that em where the extent is a guess.
+const horizontalBox = (font: FontModel, glyph: FontGlyph | undefined, { state, scale }: { state: GraphicsState; scale: Scale }): TextBox => {
   const width = glyph?.width ?? 0;
   const { range, estimated } = textExtent(font, glyph);
   const [descent, ascent] = range;
-  const inPixels = font.type3 !== undefined && ascent - descent > MAX_INK_EMS && ascent - descent <= inkLimit(width);
-  const [bottom, top] = inPixels ? [descent, ascent] : [Math.max(descent, EM_BOTTOM), Math.min(ascent, EM_TOP)];
+  const [bottom, top] = scale.unit || estimated ? [Math.max(descent, EM_BOTTOM * scale.em), Math.min(ascent, EM_TOP * scale.em)] : [descent, ascent];
   return {
     rectangle: [0, descent, width, ascent],
     core: bottom < top ? [0, bottom, width, top] : [0, descent, width, ascent],
@@ -231,11 +257,13 @@ export const glyphGeometry = (
   // The text rendering matrix of 9.4.4, Trm = [Tfs×Th 0 0 Tfs 0 Trise] × Tm × CTM, mapping text space to the page's default user space.
   const toPage = multiplyAt(textMatrix, at, state.ctm);
   const trm = multiply([state.fontSize * state.horizontalScaling, 0, 0, state.fontSize, 0, state.rise], toPage);
-  const box = font.writingMode === 1 ? verticalBox(glyph, state) : horizontalBox(font, glyph, state);
+  const seen = seenOnPaper(font, glyph, { trm, userUnit });
+  const scale = scaleOf(font, glyph, seen);
+  const box = font.writingMode === 1 ? verticalBox(glyph, state) : horizontalBox(font, glyph, { state, scale });
   const [dx, dy] = box.displacement ?? [0, 0];
   // In vertical writing the glyph's origin 0 lies at −v from the text position (9.2.4).
   const [vx, vy] = font.writingMode === 1 ? [glyph?.vertical?.vx ?? 0, glyph?.vertical?.vy ?? 0] : [0, 0];
-  const ink = inkOf(font, glyph);
+  const ink = inkOf(font, glyph, scale);
   const measured: TextRectangle = ink === undefined ? box.core : [ink[0] - vx, ink[1] - vy, ink[2] - vx, ink[3] - vy];
   return {
     origin: transformPoint(trm, 0, 0),
@@ -244,7 +272,7 @@ export const glyphGeometry = (
     core: quadOf(trm, measured),
     coreInner: quadOf(trm, inset(measured)),
     fontSize: vectorLength(trm[2], trm[3]),
-    degenerate: degenerate(font, glyph, { trm, userUnit }),
+    degenerate: seen === undefined,
     extentEstimated: box.estimated,
   };
 };

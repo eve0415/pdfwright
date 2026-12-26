@@ -128,6 +128,7 @@ export interface PageGlyph {
    * The edge of the page is the CropBox reduced to the MediaBox (ISO 32000-1:2008, 14.11.2.1); a glyph that reaches no more than CORE_BOX_TOLERANCE into it is hidden `entirely`, and a glyph in a tiling pattern's cell, whose place is unknown, is not tested against it.
    * The ink box is the bounding box of an embedded TrueType glyph or the d1 box of a Type 3 glyph, so that a cut through the blank part of a glyph's em, such as the space beside a punctuation mark, does not count.
    * Where the font gives no ink box (other font programs, d0 glyphs, glyphs without outlines, damaged programs), the core box stands in: the advance box limited, in horizontal writing, to the ideographic em box from 0.12 em below the baseline to 0.88 em above it, and in vertical writing to one em across the column centred on the glyph. An ascent above the em box and a Latin descender below 0.12 em lie outside it.
+   * In a Type 3 font drawn in device pixels, whose glyphs are more than two units of text space wide, or whose em square is too small to see, the box is the glyph's whole d1 box or FontBBox extent, and the tolerance 0.1 units of text space.
    */
   readonly coreHidden: 'none' | 'partly' | 'entirely';
   /** How the advance box lies against the clipping path it was painted under; `unknown` past the clip's limit of 10,000 vertices, under a clip made from glyph outlines (render modes 4 to 7), which are not read, and in a tiling pattern's cell, whose placement depends on where the pattern is painted. */

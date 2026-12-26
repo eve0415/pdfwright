@@ -1269,12 +1269,14 @@ describe('text extraction', () => {
     });
 
     // A font drawn in device pixels, as Ghostscript writes bitmap fonts: an identity FontMatrix under a tiny Tf, so that a glyph of 48 units is seen where one unit of text space is not.
-    it.each<[string, string, { bbox?: string; procedure: string }, boolean]>([
+    it.each<[string, string, { bbox?: string; width?: number; procedure: string }, boolean]>([
       ['a d1 box half a point high', '0.0105 Tf', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, true],
       ['a d1 box under half a point high', '0.0104 Tf', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, false],
       ['a d1 box longer than it is high, as of a hyphen', '0.12 Tf', { procedure: '30 0 2 14 22 18 d1 2 14 20 4 re f' }, true],
       ['a small d1 box in a FontBBox of its font, as of a full stop', '0.12 Tf', { bbox: '0 0 48 48', procedure: '15 0 5 0 8 3 d1 5 0 3 3 re f' }, true],
       ['a FontBBox alone, after d0', '0.12 Tf', { bbox: '0 0 48 48', procedure: '60 0 d0 0 0 48 48 re f' }, true],
+      ['the d1 box of a glyph with no width', '0.12 Tf', { width: 0, procedure: '0 0 0 0 48 48 d1 0 0 48 48 re f' }, true],
+      ['a d1 box 19 times as high as the glyph is wide', '0.12 Tf', { width: 5, procedure: '5 0 0 0 5 96 d1 0 0 5 96 re f' }, true],
       ['no box at all, after d0', '0.12 Tf', { procedure: '60 0 d0 0 0 48 48 re f' }, false],
       ['a box flattened sideways', '0.12 Tf 0.1 Tz', { procedure: '60 0 0 0 48 48 d1 0 0 48 48 re f' }, false],
     ])('sees a Type 3 glyph many units of text space high by its boxes: %s', (_, size, font, visible) => {
@@ -1289,6 +1291,45 @@ describe('text extraction', () => {
       // At 0.12 Tf from (100, 200) the glyph spans 200 to 205.76, and the fill hides it above 201.
       const glyph = one(type3Glyphs('BT /T 0.12 Tf 100 200 Td (a) Tj ET 0 201 600 20 re f', { matrix: '1 0 0 1 0 0', width: 60, ...font }));
       expect([glyph.covered, glyph.coreHidden]).toStrictEqual([false, 'partly']);
+    });
+
+    // Glyphs of a font drawn in device pixels, each shown from (100, 200) and hidden from 1/6 of its height up, or only in its lowest pixel.
+    it.each<[string, { size: string; from: string; to: string }, { bbox?: string; width: number; procedure: string }]>([
+      ['no width', { size: '0.12', from: '201', to: '200.12' }, { width: 0, procedure: '0 0 0 0 48 48 d1 0 0 48 48 re f' }],
+      ['a box far higher than its width', { size: '0.12', from: '202', to: '200.12' }, { width: 5, procedure: '5 0 0 0 5 96 d1 0 0 5 96 re f' }],
+      ['a box far higher than its width of a pixel', { size: '0.12', from: '202', to: '200.12' }, { width: 1, procedure: '1 0 0 0 1 96 d1 0 0 1 96 re f' }],
+      [
+        '12 pixels and no box of its own',
+        { size: '0.72', from: '201.44', to: '200.72' },
+        { bbox: '0 0 10 12', width: 10, procedure: '10 0 d0 0 0 10 12 re f' },
+      ],
+    ])('measures a cut into a Type 3 glyph drawn in device pixels by its whole height: a glyph with %s', (_, { size, from, to }, font) => {
+      const shown = [`0 ${from} 600 20 re f`, `0 190 600 ${String(Number(to) - 190)} re f`].map(
+        fill => one(type3Glyphs(`BT /T ${size} Tf 100 200 Td (a) Tj ET ${fill}`, { matrix: '1 0 0 1 0 0', ...font })).coreHidden,
+      );
+      expect(shown).toStrictEqual(['partly', 'partly']);
+    });
+
+    it('tells a font drawn in device pixels by the widest of its glyphs, for a glyph one pixel wide', () => {
+      const font: ReadonlyArray<TestObject> = [
+        {
+          number: 105,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 10 12]/FontMatrix[1 0 0 1 0 0]/CharProcs<</i 106 0 R>>/Encoding<</Differences[105/i 109/m]>>/FirstChar 105/LastChar 109/Widths[1 0 0 0 -10]>>',
+        },
+        { number: 106, body: streamBody('', '1 0 d0 0 0 1 12 re f') },
+      ];
+      // At 0.72 Tf from (100, 200) the glyph rises to 208.64, and the fill leaves its lowest two pixels.
+      const shown = glyphs('BT /T 0.72 Tf 100 200 Td (i) Tj ET 0 201.44 600 20 re f', font, '/Font<</T 105 0 R>>');
+      expect(one(shown).coreHidden).toBe('partly');
+    });
+
+    it('measures a Type 3 glyph drawn in device pixels without any box by the em box of the widest glyph', () => {
+      // The font's width of 10 pixels stands for its em, so that at 0.72 Tf the box spans 0.864 below the baseline at 200 to 6.336 above it.
+      const shown = ['0 0 600 206.3 re W n', '0 0 600 203 re W n', '0 0 600 199.1 re W n'].map(
+        clip =>
+          one(type3Glyphs(`${clip} BT /T 0.72 Tf 100 200 Td (a) Tj ET`, { matrix: '1 0 0 1 0 0', width: 10, procedure: '10 0 d0 0 0 10 12 re f' })).coreHidden,
+      );
+      expect(shown).toStrictEqual(['none', 'partly', 'entirely']);
     });
 
     it('measures a Type 3 glyph by what its font matrix makes of it, not by its glyph units', () => {

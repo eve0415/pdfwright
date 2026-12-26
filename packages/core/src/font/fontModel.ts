@@ -41,6 +41,8 @@ export interface Type3Parts {
   readonly chromium: boolean;
   /** The font dictionary's FontBBox in glyph space, normalised (ISO 32000-1:2008, 7.9.5); undefined when absent or all zero, which Table 112 says gives no size. */
   readonly fontBBox: Rectangle | undefined;
+  /** The largest horizontal displacement the font's Widths give a code, in text space and without its sign; 0 when they give none. */
+  readonly widest: number;
 }
 
 /** The vertical extent of the font's glyphs in glyph space, for advance boxes; `estimated` when neither the descriptor nor the font's bounding box gives one. Like any glyph-space value, it is mapped to text space by the font's `glyphMatrix` before it is combined with a text-space width. */

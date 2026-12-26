@@ -410,6 +410,7 @@ const standardWidths = (metrics: Standard14Metrics | undefined, names: EncodingT
       return name === undefined ? undefined : metrics.width(name);
     },
     entries: 0,
+    widest: 0,
   };
 };
 
@@ -610,6 +611,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
           // The shape of the Type 3 fonts Chromium prints, whose glyph `g0` is taken to be the source font's .notdef glyph as a house rule, since the file does not say so: a FontDescriptor, and every Differences name `g` followed by uppercase hexadecimal digits, the source font's glyph index.
           chromium: glyphIndexNames && descriptor.dictionary !== undefined,
           fontBBox: fontBBoxOf(context, dictionary),
+          widest: Math.abs((widths?.widest ?? 0) * glyphMatrix[0]),
         }
       : undefined;
   const fontName = loaded.baseFont === undefined ? undefined : withoutSubsetTag(latin1(loaded.baseFont));

@@ -184,8 +184,8 @@ export const simpleGlyphNames = ({ source, font, subtype, descriptor }: SimpleFo
   return { names, differences, glyphIndexNames, kept, problems };
 };
 
-/** A simple font's width for each code in glyph space, undefined for a code whose width is unknown, and the number of Widths entries it keeps; the whole is undefined when the font gives no widths. */
-export type SimpleWidths = { readonly width: (code: number) => number | undefined; readonly entries: number } | undefined;
+/** A simple font's width for each code in glyph space, undefined for a code whose width is unknown, the number of Widths entries it keeps and the largest of them without its sign, 0 for none; the whole is undefined when the font gives no widths. */
+export type SimpleWidths = { readonly width: (code: number) => number | undefined; readonly entries: number; readonly widest: number } | undefined;
 
 /**
  * Widths from FirstChar, LastChar and Widths (Table 111): "For character codes outside the range FirstChar to LastChar, the value of MissingWidth from the FontDescriptor entry for this font shall be used"; for a Type 3 font "the width shall be 0" there (Table 112).
@@ -202,5 +202,6 @@ export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontIn
   const outside = subtype === 'Type3' ? 0 : descriptor.missingWidth;
   const start = Math.max(0, -first);
   const kept = Number.isInteger(first) ? widths.slice(start, Math.max(start, 256 - first)) : [];
-  return { width: code => (code >= first && code <= last ? (kept[code - first - start] ?? outside) : outside), entries: kept.length };
+  const widest = kept.reduce((most, width) => Math.max(most, Math.abs(width)), 0);
+  return { width: code => (code >= first && code <= last ? (kept[code - first - start] ?? outside) : outside), entries: kept.length, widest };
 };
