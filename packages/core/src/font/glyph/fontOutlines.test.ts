@@ -1577,7 +1577,7 @@ describe('the charge for outline work', () => {
 });
 
 describe('an outline past a glyph-outline limit', () => {
-  // Glyph 1 is a box and glyph k + 1 places glyph k, so glyph 18 has 16 levels of composites below it, glyphs 17 to 2, MAX_COMPONENT_DEPTH, and glyph 19 has 17.
+  // Glyph 1 is a box and glyph k + 1 places glyph k, so glyph 18 has 16 levels of composites below it, glyphs 17 to 2, MAX_OUTLINE_COMPONENT_DEPTH, and glyph 19 has 17.
   const chain = Array.from({ length: 18 }, (_, index): SyntheticGlyph => ({ advance: 300, components: [{ glyph: index + 1 }] }));
   const bytes = syntheticTrueType({ name: 'Test', glyphs: [TRUE_TYPE_GLYPHS[0], { advance: 300, box: [0, 0, 200, 300] }, ...chain], characters: [] });
   // The CIDToGIDMap gives CID 0 glyph 0, CIDs 1 and 2 glyph 19 and CID 3 glyph 18.

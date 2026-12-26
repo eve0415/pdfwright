@@ -8,7 +8,7 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
-import { glyphClosure, MAX_COMPONENT_DEPTH } from './glyphClosure.ts';
+import { glyphClosure, MAX_SUBSET_COMPONENT_DEPTH } from './glyphClosure.ts';
 
 const box = (advance: number): SyntheticGlyph => ({ advance, box: [10, 0, advance - 10, 700] });
 
@@ -101,8 +101,8 @@ describe('glyphClosure', () => {
     expectInvalid(() => glyphClosure(internals, glyphCount, [2]), (offsets[2] ?? 0) + 10);
   });
 
-  it(`accepts composites nested ${String(MAX_COMPONENT_DEPTH)} deep and refuses one more level`, () => {
-    expect(MAX_COMPONENT_DEPTH).toBe(32);
+  it(`accepts composites nested ${String(MAX_SUBSET_COMPONENT_DEPTH)} deep and refuses one more level`, () => {
+    expect(MAX_SUBSET_COMPONENT_DEPTH).toBe(32);
     expect(closure(chain(33), [33])).toHaveLength(34);
     const { internals, glyphCount } = read(chain(34));
     expect(() => glyphClosure(internals, glyphCount, [34])).toThrow(ResourceLimitError);
