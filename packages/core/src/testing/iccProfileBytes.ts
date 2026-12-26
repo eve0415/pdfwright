@@ -227,3 +227,16 @@ export const rawIccProfileBytes = (input: RawIccProfileInput): Uint8Array => {
   }
   return bytes;
 };
+
+/** A copy of `profile` whose cprt tag holds data of no known type, so that only its copyright text is malformed. */
+export const withMalformedCopyright = (profile: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const bytes = Uint8Array.from(profile);
+  const view = new DataView(bytes.buffer);
+  for (let record = 132; record < 132 + view.getUint32(128) * 12; record += 12) {
+    if (String.fromCodePoint(...bytes.subarray(record, record + 4)) === 'cprt') {
+      bytes.set(signature('zzzz'), view.getUint32(record + 4));
+      return bytes;
+    }
+  }
+  throw new RangeError('the profile has no cprt tag');
+};

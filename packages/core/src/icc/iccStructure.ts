@@ -37,10 +37,12 @@ export interface IccTagRecord {
   readonly size: number;
 }
 
-/** A nonfatal ICC trailing-data, alignment, or profile-ID finding with its byte offset under ICC.1:2022, 7.2–7.3. */
+/** A nonfatal ICC trailing-data, alignment, profile-ID, or unreadable-tag finding with its byte offset under ICC.1:2022, 7.2–7.3; `tag-unreadable` means the data of a tag no colour transform reads, `desc`, `cprt`, `bkpt` or `chad`, is malformed, so its value is undefined. */
 export interface IccWarning {
-  readonly code: 'trailing-data' | 'tag-misaligned' | 'profile-id-mismatch';
+  readonly code: 'trailing-data' | 'tag-misaligned' | 'profile-id-mismatch' | 'tag-unreadable';
   readonly offset: number;
+  /** The signature of the tag that `tag-unreadable` reports, such as `cprt`; absent from the other warnings. */
+  readonly tag?: string;
 }
 
 export interface IccStructure<Buffer extends ArrayBufferLike> {

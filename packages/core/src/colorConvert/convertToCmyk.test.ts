@@ -24,7 +24,7 @@ import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { comparison } from '../testing/byteComparison.ts';
-import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
+import { gammaCurveTag, iccProfileBytes, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -275,6 +275,24 @@ describe('shared function subtrees', () => {
     const shading = { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function 22 0 R>>' };
     expect(convert('/Shading<</Sh 5 0 R>>', '/Sh sh', [shading, ...sharedChain(16, 3)])).toStrictEqual({ shadings: 1, meshes: 0, separations: 0 });
   });
+});
+
+it('converts a colour in an ICCBased space whose profile has a malformed copyright tag as with the sound profile', () => {
+  const convertedContent = (profile: Uint8Array): string => {
+    const { document } = converted('/ColorSpace<</CS0[/ICCBased 5 0 R]>>', '/CS0 cs 1 0.5 0.25 sc 0 0 10 10 re f', [
+      { number: 5, body: streamBody('/N 3', latin1Text(profile)) },
+    ]);
+    const internals = internalsOf(document);
+    const page = document.get(pdfReference(3, 0));
+    const content = page.kind === 'dictionary' ? internals?.objects.deref(page.entries.get(pdfName('Contents').bytes)) : undefined;
+    if (internals === undefined || content?.kind !== 'stream') {
+      throw new Error('the page has no content stream');
+    }
+    return latin1Text(decodedData(internals, content));
+  };
+  const content = convertedContent(withMalformedCopyright(srgbBytes));
+  expect(content).toMatch(/^\/DeviceCMYK cs (?:[\d.]+ ){4}sc 0 0 10 10 re f/u);
+  expect(content).toBe(convertedContent(srgbBytes));
 });
 
 // Object numbers 6 to 12 that are still in use after converting, saving and loading again.

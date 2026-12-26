@@ -29,7 +29,7 @@ import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { comparison } from '../testing/byteComparison.ts';
-import { iccProfileBytes } from '../testing/iccProfileBytes.ts';
+import { iccProfileBytes, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { checkPdfX4 } from './checkPdfX4.ts';
@@ -436,6 +436,14 @@ describe('gts pdfx output intent', () => {
     expect(write).toThrow(ValidationError);
     expect(write).toThrow(expect.objectContaining({ reason: 'color-space' }));
     expect(document.save().mode).toBe('incremental');
+  });
+
+  it('refuses a profile whose copyright tag is malformed before editing', () => {
+    const document = loadDocument(base().bytes);
+    const write = () => writeGtsPdfxOutputIntent(document, { outputProfile: withMalformedCopyright(profile), outputConditionIdentifier: 'FOGRA39' });
+    expect(write).toThrow(InvalidProfileError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'bad-tag-data', tag: 'cprt' }));
+    expect(document.save().toBytes()).toStrictEqual(loadDocument(base().bytes).save().toBytes());
   });
 
   it.each<[string, Partial<OutputIntentOptions>]>([
