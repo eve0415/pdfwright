@@ -380,6 +380,16 @@ describe('text matching', () => {
         status: 'unverified',
       },
       {
+        // A span of 129 units over 128 glyphs of 511 units past one and one of 128 past one.
+        label: 'the text of the glyphs in an ActualText span',
+        proof: past => ({
+          texts: [FULL, 'A'.repeat(129 + past)],
+          content: `BT /T 1 Tf 0 700 Td ${span('B'.repeat(129), show(...Array.from({ length: 128 }, () => 1), 2))} ET`,
+        }),
+        intended: 'A'.repeat(128 * 512 + 129),
+        status: 'unverified',
+      },
+      {
         label: 'the text of a span none of whose glyphs is compared',
         proof: past => ({
           texts: ['A'],
