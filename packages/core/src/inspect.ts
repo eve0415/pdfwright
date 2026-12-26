@@ -48,6 +48,7 @@ export { walkGeometry } from './inspect/paints/walkGeometry.ts';
 export type {
   GeometryClip,
   GeometryPaint,
+  PaintCell,
   PaintClip,
   PaintGlyph,
   PaintGlyphOutline,

@@ -291,6 +291,26 @@ describe('transparency', () => {
     expect(refused(alphas('/ca 0.5/CA 1', 1))).toStrictEqual([]);
   });
 
+  // The walk gives the paints of the pattern's cell in place of the stroke, and no area for text.
+  it.each([
+    { case: 'mode 2 at CA 0.5', text: '2 Tr (l) Tj', constant: '0.5', kept: false },
+    { case: 'mode 2 at CA 1', text: '2 Tr (l) Tj', constant: '1', kept: true },
+    { case: 'mode 0, before a string in mode 1, at CA 0.5', text: '0 Tr (l) Tj 1 Tr (l) Tj', constant: '0.5', kept: true },
+  ])("refuses the fill of text in $case with its stroke in a tiling pattern's colour, unless it is kept: $kept", ({ text, constant, kept }) => {
+    const result = convert({
+      content: `/G gs 0 0 1 0 k /Pattern CS /P SCN BT /T 16 Tf 10 20 Td ${text} ET`,
+      resources: `${FONTS}/Pattern<</P 15 0 R>>/ExtGState<</G<</CA ${constant}>>>>`,
+      objects: [
+        ...TEXT_OBJECTS,
+        { number: 15, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 1 0 0 k 0 0 5 5 re f') },
+      ],
+    });
+    const tiled = { construct: 'tiling-pattern', count: 1 };
+    expect([refused(result), rounded(items(result))]).toStrictEqual(
+      kept ? [[tiled], [{ kind: 'path', geometry: letterL(10, 20), fill: inks([0, 0, 1, 0]) }]] : [[{ construct: 'knockout', count: 1 }, tiled], undefined],
+    );
+  });
+
   it('converts text at alpha constant 1 inside a transparency group drawn at 0.5 inside a group of that opacity', () => {
     const result = convert({
       content: '/G gs /X Do',
