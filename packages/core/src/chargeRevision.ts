@@ -105,5 +105,6 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
+ * They include `readMetadata` of a catalog XMP packet and of a file one of whose objects does not parse and holds several packet headers, `setMetadata` of that packet with a derived and with a given InstanceID, and the save that derives the InstanceID again.
  */
-export const CHARGE_REVISION: number = 95;
+export const CHARGE_REVISION: number = 96;
