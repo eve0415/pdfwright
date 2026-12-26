@@ -129,10 +129,9 @@ describe('simple fonts', () => {
     expect(font.warnings.map(warning => warning.code)).toStrictEqual(['widths-unknown']);
   });
 
-  it('reports unknown widths for a font whose Widths has an item that is not a number past the codes it can reach', () => {
-    const widths = [...Array.from({ length: 299 }, () => '500'), '/x'].join(' ');
-    const font = fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/FirstChar 0/Widths[${widths}]/FontDescriptor 11 0 R>>`, [descriptorObject(32)]);
-    expect(pick(glyphsOf(font, 'A'), 'width')).toStrictEqual([undefined]);
+  it('reports unknown widths for a font whose Widths has an item that is not a number for a code, and keeps the others', () => {
+    const font = fontOf('<</Type/Font/Subtype/Type1/BaseFont/Test/FirstChar 65/Widths[500 null 600]/FontDescriptor 11 0 R>>', [descriptorObject(32)]);
+    expect(pick(glyphsOf(font, 'ABC'), 'width')).toStrictEqual([0.5, 0.25, 0.6]);
     expect(font.warnings.map(warning => warning.code)).toStrictEqual(['widths-unknown']);
   });
 
@@ -581,9 +580,9 @@ describe('simple font encodings and widths', () => {
     expect(pick(glyphsOf(font, '@ABC'), 'width')).toStrictEqual(widths);
   });
 
-  it('reports unknown widths for a Widths array without FirstChar', () => {
+  it('reports unknown widths for a Widths array without FirstChar, whose first item is taken as the width of code 0', () => {
     const font = fontOf('<</Type/Font/Subtype/Type1/BaseFont/Test/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>', [descriptorObject(32)]);
-    expect([pick(glyphsOf(font, 'A'), 'width'), warningCodes(font)]).toStrictEqual([[undefined], ['widths-unknown']]);
+    expect([pick(glyphsOf(font, '\u0000A'), 'width'), warningCodes(font)]).toStrictEqual([[0.5, 0.25], ['widths-unknown']]);
   });
 
   it('gives a font without a descriptor a MissingWidth of 0', () => {

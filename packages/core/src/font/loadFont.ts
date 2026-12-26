@@ -481,6 +481,7 @@ const standardWidths = (metrics: Standard14Metrics | undefined, names: EncodingT
       return name === undefined ? undefined : metrics.width(name);
     },
     entries: 0,
+    problems: [],
   };
 };
 
@@ -701,8 +702,8 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   // Table 111 exempts the standard 14 fonts from Widths, and their widths then come from the bundled AFM metrics by glyph name; a Widths array, when present, is used as it is.
   const standard = subtype === 'Type1' && loaded.baseFont !== undefined ? standard14Metrics(latin1(loaded.baseFont)) : undefined;
   const widths = simpleWidths(input) ?? standardWidths(standard, names);
-  if (widths === undefined) {
-    context.warnings.push({ code: 'widths-unknown', detail: 'the font has no Widths array with a FirstChar' });
+  for (const detail of widths?.problems ?? ['the font has no Widths array that holds a number']) {
+    context.warnings.push({ code: 'widths-unknown', detail });
   }
   context.held((widths?.entries ?? 0) * WIDTH_BYTES);
   const glyphMatrix = subtype === 'Type3' ? fontMatrixOf(context, dictionary) : THOUSANDTH;

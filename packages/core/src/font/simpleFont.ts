@@ -4,9 +4,8 @@ import type { Descriptor } from './fontDescriptor.ts';
 import type { FontSubtype } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
-import { latin1, nameOf, numberOf, numbersOf, presentValue } from '../object/objectValues.ts';
+import { latin1, nameOf, numberOf, presentValue } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { STANDARD_ENCODING, SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING, namedEncoding } from './encoding/simpleEncodings.ts';
@@ -188,29 +187,37 @@ export const simpleGlyphNames = ({ source, font, subtype, descriptor }: SimpleFo
   return { names, differences, glyphIndexNames, kept, problems };
 };
 
-/** A simple font's width for each code in glyph space, undefined for a code whose width is unknown, and the number of Widths entries it keeps; the whole is undefined when the font gives no widths. */
-export type SimpleWidths = { readonly width: (code: number) => number | undefined; readonly entries: number } | undefined;
+/** A simple font's width for each code in glyph space, undefined for a code whose width is unknown, the number of Widths entries it keeps, and the damage found reading them; the whole is undefined when the font gives no widths. */
+export type SimpleWidths =
+  | { readonly width: (code: number) => number | undefined; readonly entries: number; readonly problems: ReadonlyArray<string> }
+  | undefined;
 
 /**
  * Widths from FirstChar, LastChar and Widths (Table 111): "For character codes outside the range FirstChar to LastChar, the value of MissingWidth from the FontDescriptor entry for this font shall be used"; for a Type 3 font "the width shall be 0" there (Table 112).
- * Only the widths of codes 0 to 255, the "single-byte character codes" that select a simple font's glyphs (9.6.1), are kept, none when FirstChar is not an integer, although every item of Widths must be a number for the font to have widths.
- * Any number of fonts can name one Widths array, so its items past the 256 a font can use are charged before the array is read.
+ * Only the widths of codes 0 to 255, the "single-byte character codes" that select a simple font's glyphs (9.6.1), are read and kept, none when FirstChar is not an integer.
+ * An item that is not a number gives its code no width, so that the code takes what a code outside the range takes, and a FirstChar that is absent or not a number is taken as 0, as other readers take it; each is a problem. A font none of whose codes has a width that is a number gives no widths.
  */
 export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontInput): SimpleWidths => {
   const array = source.objects.deref(font.get(WIDTHS));
   if (array?.kind !== 'array') {
     return undefined;
   }
-  chargeItems(Math.max(0, array.items.length - CODES));
-  const widths = numbersOf(source, array);
-  const first = numberOf(source.objects.deref(font.get(FIRST_CHAR)));
-  if (widths === undefined || first === undefined) {
-    return undefined;
-  }
+  const firstChar = numberOf(source.objects.deref(font.get(FIRST_CHAR)));
+  const first = firstChar ?? 0;
   const lastChar = numberOf(source.objects.deref(font.get(LAST_CHAR))) ?? Number.POSITIVE_INFINITY;
-  const last = Math.min(lastChar, first + widths.length - 1);
+  const last = Math.min(lastChar, first + array.items.length - 1);
   const outside = subtype === 'Type3' ? 0 : descriptor.missingWidth;
   const start = Math.max(0, -first);
-  const kept = Number.isInteger(first) ? widths.slice(start, Math.max(start, CODES - first)) : [];
-  return { width: code => (code >= first && code <= last ? (kept[code - first - start] ?? outside) : outside), entries: kept.length };
+  const kept = Number.isInteger(first) ? array.items.slice(start, Math.max(start, CODES - first)).map(item => numberOf(source.objects.deref(item))) : [];
+  if (kept.length > 0 && kept.every(width => width === undefined)) {
+    return undefined;
+  }
+  const problems = firstChar === undefined ? ['the font has Widths but no FirstChar, which is taken as 0'] : [];
+  const damaged = kept.filter((width, index) => width === undefined && first + start + index <= last).length;
+  if (damaged > 0) {
+    problems.push(
+      `the Widths array holds ${String(damaged)} ${damaged === 1 ? 'item that is not a number' : 'items that are not numbers'} for codes the font has`,
+    );
+  }
+  return { width: code => (code >= first && code <= last ? (kept[code - first - start] ?? outside) : outside), entries: kept.length, problems };
 };
