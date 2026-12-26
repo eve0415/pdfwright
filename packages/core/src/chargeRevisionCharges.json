@@ -1,5 +1,5 @@
 {
-  "revision": 95,
+  "revision": 96,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -156,6 +156,8 @@
     "listFonts.text": 14228,
     "listFonts.keptFonts": 128725972,
     "listFonts.sharedCMapProblems": 1261582,
+    "listFonts.reusedTags": 20779,
+    "listFonts.heldFonts": 322301538,
     "placePage.paints": 72444,
     "placePage.structureBytes": 1089,
     "placePage.parts": 22608,
