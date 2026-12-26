@@ -3,7 +3,7 @@ import type { Rectangle } from '../fontModel.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { MAX_GLYPH_EMS } from '../fontModel.ts';
 
-import { findTable, locaOffsets, sfntReader } from './sfnt.ts';
+import { findTable, locaOffsets, sfntReader, signed16 } from './sfnt.ts';
 
 // The OpenType specification's head chapter: unitsPerEm is "Set to a value from 16 to 16384".
 export const MIN_UNITS_PER_EM = 16;
@@ -23,8 +23,6 @@ export type GlyphBoundsReading =
   | { readonly kind: 'bounds'; readonly bounds: TrueTypeGlyphBounds }
   | { readonly kind: 'absent' }
   | { readonly kind: 'unreadable'; readonly reason: string };
-
-const signed = (value: number): number => (value >= 32_768 ? value - 65_536 : value);
 
 /** A `glyf` entry's offset in `glyf`, its numberOfContours, negative for a composite glyph, and its box [xMin yMin xMax yMax] in font units as its header stores it, even with a minimum above its maximum (OpenType 1.9.1, glyf, Glyph Headers), or `empty` for a glyph whose `loca` entry has no length. */
 export type TrueTypeGlyphHeader = { readonly offset: number; readonly contours: number; readonly box: Rectangle } | 'empty';
@@ -65,7 +63,7 @@ export const glyphHeaders = (loca: Uint8Array, glyf: Uint8Array, long: boolean):
     if (start + 10 > end) {
       throw new ParseError('the glyph ends before the end of its header', end, 'font-truncated');
     }
-    const field = (at: number): number => signed(outlines.u16(start + at));
+    const field = (at: number): number => signed16(outlines.u16(start + at));
     return { offset: start, contours: field(0), box: [field(2), field(4), field(6), field(8)] };
   };
 };

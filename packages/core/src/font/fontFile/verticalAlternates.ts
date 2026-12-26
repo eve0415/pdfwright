@@ -2,6 +2,8 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
+import { positiveInteger } from './fontTables.ts';
+
 // The vertical alternates of a font: the single substitutions of the GSUB `vert` feature, read on first use and nothing else of GSUB.
 // Citations are to OpenType 1.9.1: "Common" is the OpenType Layout Common Table Formats chapter and "GSUB" the GSUB chapter.
 
@@ -30,13 +32,6 @@ export interface VerticalLayoutLimitOptions {
 const DEFAULT_MAX_VERTICAL_LOOKUPS = 256;
 const DEFAULT_MAX_COVERAGE_RECORDS = 16_384;
 const DEFAULT_MAX_VERTICAL_SUBSTITUTIONS = 131_072;
-
-const positiveInteger = (value: number, name: string): number => {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new InvalidArgumentError(`${name} must be a positive integer`);
-  }
-  return value;
-};
 
 /** The limits the options set, with the defaults for those they leave out; a limit that is not a positive integer throws InvalidArgumentError. */
 export const verticalLayoutLimits = (options: VerticalLayoutLimitOptions): VerticalLayoutLimits => ({
