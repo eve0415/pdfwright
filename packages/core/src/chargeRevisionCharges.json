@@ -459,6 +459,8 @@
     "renderPage.blendedBackdropGroup": 6229,
     "renderPage.maskImageInBuffer": 17692,
     "renderPage.directTransferPastBuild": 4200484,
-    "walkGeometry.imageDefaults": 19375
+    "walkGeometry.imageDefaults": 19375,
+    "walkPaints.tintsInObjectStreams": 52949,
+    "compareDocuments.contentAgain": 81719
   }
 }
