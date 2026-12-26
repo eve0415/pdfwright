@@ -15,6 +15,7 @@ import { currentMeter } from '../../operation/operation.ts';
 import { compositeArea, compositeBand, compositeColours, compositeKnockout, compositeLayer, compositeNonIsolated, underlayBackdrop } from '../composite.ts';
 import { bufferLimitName } from '../page/renderWarnings.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, intersectBounds, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
+import { pastRenderBytes } from '../renderMemory.ts';
 
 import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMaskArea } from './softMasks.ts';
 
@@ -37,6 +38,38 @@ export const FILL_HEADROOM_BYTES = 9;
  * A fill of more segments holds more, so it can still be refused inside a buffer granted at that margin.
  */
 export const FILL_RECORD_BYTES: number = 4 * SUBPATH_POINT_BYTES + 5 * SUBPATH_RECORD_BYTES + FLAT_SUBPATH_BYTES + 3 * HELD_SEGMENT_BYTES;
+
+// The bytes that stay free beside a buffer over `pixels` pixels, so that a fill over its whole box still fits.
+const fillHeadroom = (pixels: number): number => FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES;
+
+/**
+ * Grants a buffer of four bytes a pixel over `pixels` pixels, which a group, a soft mask's group or a tiling pattern's tile is drawn into: the render memory must have room for it and its record of BUFFER_RECORD_BYTES, for the bytes `beside` it that `beside.take` then reserves, and for FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES free beside them all.
+ * The buffer and its record are then reserved, the pixels charged as composited, and `make` is given the bytes reserved, which are released if the charge or `make` throws; the bytes `beside` took stay with their holder.
+ * Throws ResourceLimitError `max-render-bytes`, or `max-held-bytes`, when the memory refuses, having reserved nothing.
+ */
+export const grantBuffer = <T>(
+  memory: RenderMemory,
+  charges: RenderCharges,
+  pixels: number,
+  make: (reserved: number) => T,
+  beside?: { readonly bytes: number; readonly take: () => void },
+): T => {
+  const reserved = 4 * pixels + BUFFER_RECORD_BYTES;
+  const needed = reserved + (beside?.bytes ?? 0) + fillHeadroom(pixels);
+  if (!Number.isSafeInteger(needed)) {
+    throw pastRenderBytes();
+  }
+  memory.ensure(needed);
+  beside?.take();
+  memory.reserve(reserved);
+  try {
+    charges.cells(pixels);
+    return make(reserved);
+  } catch (error: unknown) {
+    memory.release(reserved);
+    throw error;
+  }
+};
 
 /** An alpha constant clamped to 0 to 1, the range ISO 32000-1:2008, 11.3.7.2 gives every shape and opacity input; a value that is not a number is 0. */
 export const clampAlpha = (alpha: number): number => (alpha > 0 ? Math.min(alpha, 1) : 0);
@@ -263,11 +296,7 @@ export class Frames {
       this.readyBackdrop();
     }
     const pixels = bandPixels(box);
-    const reserved = 4 * pixels + BUFFER_RECORD_BYTES;
-    this.memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
-    this.memory.reserve(reserved);
-    try {
-      this.charges.cells(pixels);
+    return grantBuffer(this.memory, this.charges, pixels, reserved => {
       const raster = { rgba: allocate(Uint8ClampedArray, 4 * pixels, "a transparency group's buffer"), box };
       const { colourMode, colorants } = this.frame;
       return {
@@ -288,10 +317,7 @@ export class Frames {
           build: undefined,
         },
       };
-    } catch (error: unknown) {
-      this.memory.release(reserved);
-      throw error;
-    }
+    });
   }
 
   /**
@@ -300,45 +326,48 @@ export class Frames {
    */
   maskEntry(box: Bounds, build: MaskBuild): FrameEntry {
     const pixels = bandPixels(box);
-    const reserved = 4 * pixels + BUFFER_RECORD_BYTES;
     const kept = pixels + KEPT_MASK_RECORD_BYTES;
-    this.memory.ensure(reserved + kept + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
-    this.masks.hold(build.begin, build.mask, kept);
-    this.memory.reserve(reserved);
-    try {
-      this.charges.cells(pixels);
-      const rgba = allocate(Uint8ClampedArray, 4 * pixels, "a soft mask's group buffer");
-      if (build.luminosity) {
-        const [red, green, blue] = build.backdrop;
-        if (red === 255 && green === 255 && blue === 255) {
-          rgba.fill(255);
-        } else {
-          const packed = LITTLE_ENDIAN ? ((255 << 24) | (blue << 16) | (green << 8) | red) >>> 0 : ((red << 24) | (green << 16) | (blue << 8) | 255) >>> 0;
-          new Uint32Array(rgba.buffer, rgba.byteOffset, pixels).fill(packed);
+    return grantBuffer(
+      this.memory,
+      this.charges,
+      pixels,
+      reserved => {
+        const rgba = allocate(Uint8ClampedArray, 4 * pixels, "a soft mask's group buffer");
+        if (build.luminosity) {
+          const [red, green, blue] = build.backdrop;
+          if (red === 255 && green === 255 && blue === 255) {
+            rgba.fill(255);
+          } else {
+            const packed = LITTLE_ENDIAN ? ((255 << 24) | (blue << 16) | (green << 8) | red) >>> 0 : ((red << 24) | (green << 16) | (blue << 8) | 255) >>> 0;
+            new Uint32Array(rgba.buffer, rgba.byteOffset, pixels).fill(packed);
+          }
         }
-      }
-      return {
-        kind: 'buffer',
-        frame: {
-          kind: 'mask',
-          raster: { rgba, box },
-          dirty: undefined,
-          alpha: 255,
-          blendMode: 'Normal',
-          isolated: true,
-          groupAlpha: undefined,
-          backdropRefused: false,
-          reserved,
-          colourMode: build.colourMode,
-          colorants: 'drawn',
-          mask: undefined,
-          build,
+        return {
+          kind: 'buffer',
+          frame: {
+            kind: 'mask',
+            raster: { rgba, box },
+            dirty: undefined,
+            alpha: 255,
+            blendMode: 'Normal',
+            isolated: true,
+            groupAlpha: undefined,
+            backdropRefused: false,
+            reserved,
+            colourMode: build.colourMode,
+            colorants: 'drawn',
+            mask: undefined,
+            build,
+          },
+        };
+      },
+      {
+        bytes: kept,
+        take: () => {
+          this.masks.hold(build.begin, build.mask, kept);
         },
-      };
-    } catch (error: unknown) {
-      this.memory.release(reserved);
-      throw error;
-    }
+      },
+    );
   }
 
   /** Pushes an entry, which takes over the reservation it holds. */
@@ -447,7 +476,7 @@ export class Frames {
       }
       const pixels = bandPixels(frame.raster.box);
       try {
-        this.memory.ensure((GROUP_ALPHA_BYTES + FILL_HEADROOM_BYTES) * pixels + FILL_RECORD_BYTES);
+        this.memory.ensure(GROUP_ALPHA_BYTES * pixels + fillHeadroom(pixels));
       } catch (error: unknown) {
         if (!(error instanceof ResourceLimitError)) {
           throw error;

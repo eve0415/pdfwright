@@ -41,16 +41,7 @@ import { drawImage } from '../image/drawImage.ts';
 import { bandPixels, GeometryError, intersectBounds, pixelBounds } from '../path.ts';
 import { shadeBand } from '../shading/shadeBand.ts';
 import { foldTile, overlaps, sampleTile, tileLayout } from '../tiling/tile.ts';
-import {
-  BUFFER_RECORD_BYTES,
-  DISCARD,
-  FILL_HEADROOM_BYTES,
-  FILL_RECORD_BYTES,
-  FRAME_CHARGE_BYTES,
-  Frames,
-  alphaByte,
-  clampAlpha,
-} from '../transparency/frames.ts';
+import { DISCARD, FRAME_CHARGE_BYTES, Frames, grantBuffer, alphaByte, clampAlpha } from '../transparency/frames.ts';
 import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, SoftMasks } from '../transparency/softMasks.ts';
 
 import { ClipChain } from './clipChain.ts';
@@ -922,14 +913,7 @@ export class PageDrawer {
     const { colours, warn, text } = this.parts;
     const { memory, charges } = this.parts.surface;
     currentMeter().charge(FRAME_CHARGE_BYTES);
-    const reserved = 4 * pixels + BUFFER_RECORD_BYTES;
-    if (!Number.isSafeInteger(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES)) {
-      throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
-    }
-    memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
-    memory.reserve(reserved);
-    try {
-      charges.cells(pixels);
+    return grantBuffer(memory, charges, pixels, reserved => {
       const rgba = allocate(Uint8ClampedArray, 4 * pixels, "a tiling pattern's tile");
       const box = { left: 0, top: 0, right: width, bottom: height };
       const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory), pageBox: box, warn });
@@ -948,10 +932,7 @@ export class PageDrawer {
       });
       const tile = { ...layout, rgba, colour: held.tiling.uncoloured ? held.tiling.flat : undefined };
       return { drawer, frames, chain, tile, reserved, held, distorted: cell.tilingType === 2 && layout.stretched };
-    } catch (error: unknown) {
-      memory.release(reserved);
-      throw error;
-    }
+    });
   }
 
   // Ends a cell drawn into a tile: the tile's drawer finishes, its frames and chain are released, a tile whose copies overlap is folded within one period (foldTile), its fold reserved and charged as composited, and the paint that waited for it is drawn through it (`tiled`); the tile's reservation is released whatever that throws.

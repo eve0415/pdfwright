@@ -26,6 +26,7 @@ import { CONVERSION_BYTES } from '../page/renderCharges.ts';
 import { errorReason } from '../page/renderWarnings.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels, GeometryError } from '../path.ts';
+import { pastRenderBytes } from '../renderMemory.ts';
 
 import { gridLine, gridTolerance, imageBand, pastLine, squareMeetsBand, withImageCoverage } from './imageCoverage.ts';
 import { describeImage, producerAt } from './imageDescription.ts';
@@ -729,7 +730,7 @@ const drawCovered = (
     }
     // Buffers whose bytes pass 2^53 pass any reservation, and are refused as one that does not fit.
     if (!Number.isSafeInteger(reserved)) {
-      throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
+      throw pastRenderBytes();
     }
     page.memory.reserve(reserved);
     try {

@@ -22,6 +22,9 @@ const checkBytes = (bytes: number): void => {
   }
 };
 
+/** The refusal of render buffers that would pass `maxRenderBytes`, or whose bytes no safe integer holds, which pass any reservation. */
+export const pastRenderBytes = (): ResourceLimitError => new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
+
 /**
  * Tracks peak buffer bytes independently of the area limit on pixel buffers.
  * `maxRenderBytes` is a sub-limit of the call's HeldBytes ledger: each reservation counts against both, and one that does not fit is refused by the one with less room left, the ledger's room counted once its elastic holders have dropped what they keep, with its own reason, `max-render-bytes` for this one, which also refuses where the two have the same room. The ledger counts these reservations as one paint's own, so that its refusal skips the paint as this one's does. Without a ledger given it reserves through one with no bound, so that `maxRenderBytes` decides alone.
@@ -68,7 +71,7 @@ export class RenderMemory {
     checkBytes(bytes);
     const room = this.maxRenderBytes - this.used + this.keptBytes;
     if (bytes > room && room <= this.held.roomAfterDropping) {
-      throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
+      throw pastRenderBytes();
     }
     this.held.ensure(bytes, 'The render buffers', 'paint');
     this.dropKept(bytes - (this.maxRenderBytes - this.used));
