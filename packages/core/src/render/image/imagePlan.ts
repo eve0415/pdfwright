@@ -140,19 +140,16 @@ export const planOf = (
   return { description, space, channels, decode, stencilDecode: decodePair(stencil ? decode : undefined), mask, colourKey };
 };
 
-/** The Matte of a soft mask in the image's 8-bit codes: a component m maps onto the code 255 × (m − Dmin) / (Dmax − Dmin) through the image's Decode (8.9.5.2), undefined when it is not one number for each component or a Decode range is empty. */
-export const matteCodes = (matte: ReadonlyArray<number> | undefined, decode: ReadonlyArray<number>, channels: number): ReadonlyArray<number> | undefined => {
-  if (matte?.length !== channels) {
-    return undefined;
-  }
+/** The Matte of a soft mask, one number for each of the image's components (planOf), in the image's 8-bit codes: a component m maps onto the code 255 × (m − Dmin) / (Dmax − Dmin) through the image's Decode (8.9.5.2), undefined when a Decode range is empty. */
+export const matteCodes = (matte: ReadonlyArray<number>, decode: ReadonlyArray<number>): ReadonlyArray<number> | undefined => {
   const codes: Array<number> = [];
-  for (let channel = 0; channel < channels; channel++) {
+  for (const [channel, component] of matte.entries()) {
     const low = decode[channel * 2] ?? 0;
     const high = decode[channel * 2 + 1] ?? 1;
     if (high === low) {
       return undefined;
     }
-    codes.push((255 * ((matte[channel] ?? 0) - low)) / (high - low));
+    codes.push((255 * (component - low)) / (high - low));
   }
   return codes;
 };

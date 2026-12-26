@@ -712,9 +712,7 @@ const drawCovered = (
     const indices = space?.readsIndices === true;
     const reduced = grid.columns < source.width || grid.rows < source.height;
     const matte =
-      mask?.matte !== undefined && lockStep !== undefined && !indices && space !== undefined
-        ? matteCodes(mask.matte, plan.decode ?? space.ranges, channels)
-        : undefined;
+      mask?.matte !== undefined && lockStep !== undefined && !indices && space !== undefined ? matteCodes(mask.matte, plan.decode ?? space.ranges) : undefined;
     // One component of 1, 2 or 4 bits drawn at its size or enlarged converts its 2^n codes rather than 256, its cells being its samples.
     const ownBits = space !== undefined && !indices && channels === 1 && source.bits < 8 && !reduced && matte === undefined;
     const reducerChannels = space === undefined ? 1 : indices ? 3 : channels;
