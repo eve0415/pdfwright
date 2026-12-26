@@ -66,6 +66,8 @@ Tests are colocated with the code they test, and the file suffix decides where a
 - `X.oracle.test.ts` runs only in the oracle project, on Node with the external tools installed.
 - `X.node.test.ts` runs only in the node project; scripts are tested this way.
 
+What only tests import, the fixtures and the source files of the README examples among them, stands in the nearest `testing/` directory. `scripts/shippedModules.node.test.ts` fails when a module outside one is reached from no package entry, and when an entry other than `@pdfwright/core/testing` reaches a module inside one.
+
 | Level       | What it checks                                                                                            | Where                                                    | Runs in                             |
 | ----------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ----------------------------------- |
 | Static      | types and lint                                                                                            | oxlint with `typeCheck`, and `check:type-aware-coverage` | the gate                            |
