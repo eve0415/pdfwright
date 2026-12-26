@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { BoxName, EffectiveBoxes } from '../document/loadedPage.ts';
+import type { EffectiveBoxes } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Differences } from './differenceList.ts';
@@ -12,6 +12,7 @@ import type { Place } from './valuePlace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, inherited } from '../document/loadedPage.ts';
+import { PAGE_BOXES } from '../document/pageTree.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
@@ -42,7 +43,6 @@ const AREAS: ReadonlyArray<DifferenceArea> = [
   'pageAttributes',
   'documentAttributes',
 ];
-const BOXES: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'];
 // The areas that read the page's resources: the resources themselves, the fonts they reach, and the forms whose PieceInfo and LastModified are compared.
 const RESOURCE_AREAS: ReadonlyArray<DifferenceArea> = ['resources', 'fonts', 'pieceInfo', 'lastModified'];
 const RESOURCES = pdfName('Resources').bytes;
@@ -95,7 +95,7 @@ const sameNumbers = (left: ReadonlyArray<number>, right: ReadonlyArray<number>):
 
 // ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.7.3.4: the five boxes with inheritance and defaults, and the inheritable Rotate and non-inheritable UserUnit.
 const compareBoxes = (page: number, [left, right]: readonly [EffectiveBoxes, EffectiveBoxes], differences: Differences): void => {
-  for (const box of BOXES) {
+  for (const box of PAGE_BOXES) {
     const a = left[box];
     const b = right[box];
     if (!sameNumbers(a.rect, b.rect) || a.explicit !== b.explicit) {

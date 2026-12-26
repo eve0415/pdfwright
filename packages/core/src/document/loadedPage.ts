@@ -25,13 +25,13 @@ import { currentMeter } from '../operation/operation.ts';
 import { appendPageContent } from './appendContent.ts';
 import { pageGeometry } from './pageGeometry.ts';
 import { addPageResource } from './pageResources.ts';
-import { nodeEntries, pageDictionary } from './pageTree.ts';
+import { nodeEntries, PAGE_BOXES, pageDictionary } from './pageTree.ts';
 import { rect } from './rect.ts';
 
 /** One of the five page boundaries defined by ISO 32000-1:2008, 7.7.3.3, Table 30. */
 export type BoxName = 'MediaBox' | 'CropBox' | 'BleedBox' | 'TrimBox' | 'ArtBox';
 
-const BOX_NAMES: ReadonlySet<unknown> = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
+const BOX_NAMES: ReadonlySet<unknown> = new Set(PAGE_BOXES);
 
 /** Whether a value a caller without type checking passed is one of the five page boundaries (ISO 32000-1:2008, 14.11.2). */
 export const isBoxName = (value: unknown): value is BoxName => BOX_NAMES.has(value);

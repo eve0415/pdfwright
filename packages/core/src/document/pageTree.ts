@@ -1,6 +1,7 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { BoxName } from './loadedPage.ts';
 import type { ObjectStore } from './objectStore.ts';
 
 import { ParseError } from '../error/parseError.ts';
@@ -67,7 +68,10 @@ export const pageDictionary = (objects: { readonly get: (reference: PdfReference
 
 type PendingNode = PageEntry & { readonly depth: number };
 
-const BOX_KEYS = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'].map(name => pdfName(name).bytes);
+/** The names of the page boundaries, in the order of ISO 32000-1:2008, 7.7.3.3, Table 30. */
+export const PAGE_BOXES: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'];
+
+const BOX_KEYS = PAGE_BOXES.map(name => pdfName(name).bytes);
 
 // ISO 32000-1:2008, 7.7.3.3, Table 30: the page boundaries, two of them inheritable (7.7.3.4). A boundary is read through its own reference and those of its items.
 const holdsNoBoxReference = (entries: PdfDictionaryEntries): boolean =>
