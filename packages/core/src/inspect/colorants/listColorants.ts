@@ -44,7 +44,7 @@ import { currentMeter } from '../../operation/operation.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
 import { invisibleAlpha, isType3Text, paintsInTextColour } from '../paints/paintMark.ts';
 
-import { colorSpaceColorants } from './colorSpaceColorants.ts';
+import { colorSpaceColorants, separationKind } from './colorSpaceColorants.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -160,8 +160,6 @@ const DECLARED_ORDER: ReadonlyArray<DeclaredOnlyReason> = [
   'nchannel-colorants',
   'separation-info',
 ];
-
-const PROCESS_NAMES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
 
 interface Use {
   readonly name: Uint8Array;
@@ -514,14 +512,7 @@ class PageScan {
     if (colorant?.kind === 'name' || colorant?.kind === 'string') {
       // Any number of pages can refer to one name (CWE-770).
       currentMeter().charge(colorant.bytes.length);
-      const text = latin1(colorant.bytes);
-      let kind: ColorantKind = PROCESS_NAMES.has(text) ? 'process' : 'spot';
-      if (text === 'All') {
-        kind = 'all';
-      } else if (text === 'None') {
-        kind = 'none';
-      }
-      this.use(colorant.bytes, kind, true).declared.add('separation-info');
+      this.use(colorant.bytes, separationKind(latin1(colorant.bytes)), true).declared.add('separation-info');
     }
     this.each(objects.deref(info.get(COLOR_SPACE)), 'separation-info', use => {
       use.declared.add('separation-info');

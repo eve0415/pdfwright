@@ -85,7 +85,7 @@ interface DeviceNAttributes {
 }
 
 // 8.6.6.4: "The special colorant name All shall refer collectively to all colorants available on an output device"; "The special colorant name None shall not produce any visible output".
-const separationKind = (text: string): ColorantKind => {
+export const separationKind = (text: string): ColorantKind => {
   if (text === 'All') {
     return 'all';
   }
