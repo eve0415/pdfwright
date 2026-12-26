@@ -125,6 +125,16 @@ export const comparableText = (value: XmpValue): string | undefined => {
   return (value.kind === 'array' && value.type === 'Alt' ? items.find(item => item.language === 'x-default') : undefined)?.text ?? items[0]?.text;
 };
 
+// The creators a list separated by semicolons names, each without the white space next to a semicolon; the white space before the first and after the last is part of the name.
+// Each part is trimmed by itself, since a pattern that takes the white space with the semicolon looks for one again from every character of a run that has none.
+const listedCreators = (list: string): ReadonlyArray<string> => {
+  const parts = list.split(';');
+  return parts.map((part, index) => {
+    const start = index === 0 ? part : part.trimStart();
+    return index === parts.length - 1 ? start : start.trimEnd();
+  });
+};
+
 class RowMapper {
   readonly findings: Array<MetadataFinding> = [];
 
@@ -206,7 +216,7 @@ class RowMapper {
     }
     // Table 20: Author maps to "the first of the creators" or to "a concatenated list of the creators … separated by a standard separator character such as semicolon".
     const items = textItems(xmp);
-    if (row.kind === 'creators' && items !== undefined && info.split(/\s*;\s*/u).join('\n') === items.map(item => item.text).join('\n')) {
+    if (row.kind === 'creators' && items !== undefined && listedCreators(info).join('\n') === items.map(item => item.text).join('\n')) {
       return 'agree';
     }
     return 'differ';
