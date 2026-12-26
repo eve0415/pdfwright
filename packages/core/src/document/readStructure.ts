@@ -14,6 +14,7 @@ import { unreadable } from '../error/unreadable.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { refuseEncryption } from '../xref/encryption.ts';
+import { linearizationDictionary } from '../xref/linearization.ts';
 import { loadHolders } from '../xref/loadHeld.ts';
 import { hasDataAfter, locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, IN_FILE, ObjectIndex, validateHeaders } from '../xref/objectIndex.ts';
@@ -54,17 +55,6 @@ export interface LoadSession {
   readonly names: Map<string, Uint8Array>;
 }
 
-/** A version such as 1.7 as a number such as 17, for comparison; 0 when the text is not a version. */
-export const versionNumber = (text: string): number => {
-  const match = /^(\d+)\.(\d+)$/u.exec(text);
-  return match === null ? 0 : Number(match[1]) * 10 + Number(match[2]);
-};
-
-/** The version PDF/X-4 version lowering writes, as a header and a catalog Version spell it (ISO 15930-7:2010 is based on PDF 1.6). */
-export const PDF_X4_VERSION_NAME = '1.6';
-/** That version as `versionNumber` writes it: a later one is lowered to it, and text strings are read as it holds them. */
-export const PDF_X4_VERSION: number = versionNumber(PDF_X4_VERSION_NAME);
-
 /** Where the newest cross-reference section's trailer is, for copying it into an update; absent when reconstructed. */
 export interface SaveBase {
   readonly trailerStart: number;
@@ -86,7 +76,6 @@ export interface ReadStructure {
 const ROOT = pdfName('Root').bytes;
 const SIZE = pdfName('Size').bytes;
 const PAGES = pdfName('Pages').bytes;
-const LINEARIZED = pdfName('Linearized').bytes;
 
 // The most distinct names the document shares arrays for, each of at most 127 bytes, so that what it holds for them across its reads is bounded; the names past them are arrays of their own, equal by their bytes.
 const MAX_DOCUMENT_NAMES = 4096;
@@ -119,21 +108,6 @@ const checkEntryLengths = (chain: SectionChain, log: AttemptLog): void => {
       log.note({ code: 'xref-entry-length', detail: 'cross-reference entries of 19 bytes instead of 20', offset: section.offset });
     }
   }
-};
-
-/** The file's linearization parameter dictionary, or undefined when its first object is not one (ISO 32000-1:2008, Annex F: it is the first indirect object in the file). */
-export const linearizationDictionary = (store: ObjectStore): { readonly objectNumber: number; readonly entries: PdfDictionaryEntries } | undefined => {
-  let first: number | undefined;
-  let offset = Number.POSITIVE_INFINITY;
-  for (const number of store.index.inUse()) {
-    const entry = store.index.get(number);
-    if (entry.type === IN_FILE && entry.location < offset) {
-      offset = entry.location;
-      first = number;
-    }
-  }
-  const value = first === undefined ? undefined : store.load(first)?.value;
-  return first !== undefined && value?.kind === 'dictionary' && value.entries.has(LINEARIZED) ? { objectNumber: first, entries: value.entries } : undefined;
 };
 
 const linearized = (store: ObjectStore): boolean => {

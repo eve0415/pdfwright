@@ -4,8 +4,7 @@ import type { DocumentInternals } from './documentInternals.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
-
-import { PDF_X4_VERSION, versionNumber } from './readStructure.ts';
+import { PDF_X4_VERSION, versionNumber } from '../xref/pdfVersion.ts';
 
 const ROOT = pdfName('Root').bytes;
 const VERSION = pdfName('Version').bytes;

@@ -74,6 +74,7 @@ import { MAX_TABLE_GENERATION, refuseObjectNumber } from '../save/xrefWriter.ts'
 import { holdLoad } from '../xref/loadHeld.ts';
 import { locateHeader } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
+import { PDF_X4_VERSION, PDF_X4_VERSION_NAME, versionNumber } from '../xref/pdfVersion.ts';
 import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 
 import { materializeFonts } from './appendContent.ts';
@@ -93,7 +94,7 @@ import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
 import { enumeratePages } from './pageTree.ts';
-import { PDF_X4_VERSION, PDF_X4_VERSION_NAME, readFromChain, reconstruct, versionNumber } from './readStructure.ts';
+import { readFromChain, reconstruct } from './readStructure.ts';
 import { ResourceSharing } from './resourceSharing.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
 import { optionalContentGroupObject, optionalContentGroupState, optionalContentOrderRecord } from './writeOptionalContent.ts';

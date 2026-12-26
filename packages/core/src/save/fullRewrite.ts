@@ -11,7 +11,6 @@ import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { linearizationDictionary, versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
@@ -20,8 +19,10 @@ import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../operation/operation.ts';
 import { STREAM_END, STREAM_START } from '../serialize/serializeObject.ts';
+import { linearizationDictionary } from '../xref/linearization.ts';
 import { hasDataAfter, locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
+import { versionNumber } from '../xref/pdfVersion.ts';
 
 import { PdfEmitter } from './emitter.ts';
 import { writeFooter, writeHeader } from './fileFrame.ts';

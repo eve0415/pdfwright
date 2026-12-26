@@ -21,7 +21,6 @@ const TWO_WAY = [
   'content <-> font',
   'document <-> font',
   'document <-> metadata',
-  'document <-> save',
   'font <-> inspect',
 ] as const;
 
