@@ -21,7 +21,7 @@ import { atCuts, cutPositions } from '../testing/streamCuts.ts';
 import { zeroRunZlib } from '../testing/zeroRunZlib.ts';
 
 import { decodeStream, readStreamFilters } from './decodeStream.ts';
-import { streamedChunks } from './streamedChunks.ts';
+import { streamedChunks, undecodableFilter } from './streamedChunks.ts';
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
@@ -506,6 +506,23 @@ const twoStageArbitrary = fc.record({
   cut: fc.nat(),
   earlier: fc.constantFrom<LayerKind>('AHx', 'RL', 'Fl'),
   size: fc.integer({ min: 1, max: 9 }),
+});
+
+describe('undecodableFilter', () => {
+  it.each([
+    [['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'Crypt'], undefined],
+    [['DCTDecode'], undefined],
+    [['ASCIIHexDecode', 'DCTDecode'], undefined],
+    // The JPEG decoder reads its data whole and decodes it to samples, so no filter can follow it.
+    [['DCTDecode', 'FlateDecode'], 'DCTDecode'],
+    [['ASCIIHexDecode', 'DCTDecode', 'FlateDecode'], 'DCTDecode'],
+    [['FlateDecode', 'JPXDecode'], 'JPXDecode'],
+    [['JBIG2Decode'], 'JBIG2Decode'],
+    [['CCITTFaxDecode', 'JPXDecode'], 'CCITTFaxDecode'],
+    [['ASCIIHexDecode', 'Unknown'], 'Unknown'],
+  ])('names the first filter of %j that keeps it from being read as rows: %s', (names, expected) => {
+    expect(undecodableFilter(names)).toBe(expected);
+  });
 });
 
 describe('streamedChunks', () => {

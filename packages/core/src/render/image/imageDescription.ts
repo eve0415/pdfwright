@@ -7,14 +7,13 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { LONGEST_FILTER_NAME, readStreamFilterChain } from '../../filter/decodeStream.ts';
-import { MAX_FILTER_STAGES } from '../../filter/streamedChunks.ts';
+import { MAX_FILTER_STAGES, undecodableFilter } from '../../filter/streamedChunks.ts';
 import { nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { MAX_QUOTED_NAME_BYTES } from '../page/renderWarnings.ts';
 
 import { maskWords } from './imagePlan.ts';
-import { undecodableFilter } from './sampleRows.ts';
 
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;

@@ -21,7 +21,7 @@ import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 
-import { jpegScaleOf, openSampleRows, undecodableFilter } from './sampleRows.ts';
+import { jpegScaleOf, openSampleRows } from './sampleRows.ts';
 
 const UNLIMITED = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
 
@@ -262,18 +262,6 @@ const pagedSource = (bytes: Uint8Array, reads: Array<readonly [number, number]>,
     target.set(bytes.subarray(offset, offset + target.length));
     return target.length;
   },
-});
-
-describe('undecodableFilter', () => {
-  it.each([
-    [['DCTDecode'], undefined],
-    [['ASCIIHexDecode', 'DCTDecode'], undefined],
-    [['DCTDecode', 'FlateDecode'], 'DCTDecode'],
-    [['ASCIIHexDecode', 'DCTDecode', 'FlateDecode'], 'DCTDecode'],
-  ])('judges DCTDecode decodable only as the last filter of %j, naming %s', (names, expected) => {
-    // The JPEG decoder reads its data whole and decodes it to samples, so no filter can follow it.
-    expect(undecodableFilter(names)).toBe(expected);
-  });
 });
 
 describe('jpegScaleOf', () => {

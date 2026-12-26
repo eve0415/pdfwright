@@ -23,21 +23,6 @@ import { rowBytes } from '../../resample/samples.ts';
 
 const PREDICTOR = pdfName('Predictor').bytes;
 
-// ISO 32000-1:2008, 7.4.1, Table 6: the filters that decode only to images, of which only DCTDecode is decoded here.
-const UNDECODED_IMAGE_FILTERS: ReadonlySet<string> = new Set(['JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode']);
-// The filters the stream decoding implements, beside DCTDecode.
-const STREAM_FILTERS: ReadonlySet<string> = new Set(['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'Crypt']);
-
-/** The first filter of a chain that cannot be decoded here: JPXDecode, JBIG2Decode, CCITTFaxDecode, a filter this library does not implement, or DCTDecode anywhere but last; undefined when every filter can be. */
-export const undecodableFilter = (filters: ReadonlyArray<string>): string | undefined => {
-  for (const [index, name] of filters.entries()) {
-    if (UNDECODED_IMAGE_FILTERS.has(name) || (name !== 'DCTDecode' && !STREAM_FILTERS.has(name)) || (name === 'DCTDecode' && index !== filters.length - 1)) {
-      return name;
-    }
-  }
-  return undefined;
-};
-
 /** What decoding a sample stream gives: its rows, top first, each `rowBytes(width, channels, bits)` bytes of packed samples valid until the next step. */
 export interface SampleRows {
   readonly kind: 'rows';
@@ -154,7 +139,7 @@ const producedChunks = function* (produce: StreamProducer, declared: number, mem
 };
 
 /**
- * Decodes the rows of one sample stream as they are read, inside the running operation, its filter chain one every filter of which can be decoded (undecodableFilter, which readImageEntries applies to an image and its mask), charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for the filters before DCTDecode:
+ * Decodes the rows of one sample stream as they are read, inside the running operation, its filter chain one every filter of which can be decoded (undecodableFilter of filter/streamedChunks.ts, which readImageEntries applies to an image and its mask), charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for the filters before DCTDecode:
  * - no filter: rows cut from the data;
  * - a lone FlateDecode without a predictor: inflated once as rows are read, each inflated chunk charged to the processed-bytes meter as it is made, and no row read past the last one asked for;
  * - DCTDecode, alone or after other filters, which are decoded whole first within the document's maxDecodedBytes, charged as the stream decoding charges, since the JPEG decoder reads its data whole; data alone in a source read in pages across pages is read a page at a time instead, keeping the two pages read last and reading none after the one that holds the EOI marker, its scans read again from the first one's start for the rows, which reads again the pages from there to the last scan's end that it no longer keeps: through decodeJpeg, at the scale jpegScaleOf picks for `cells` once its frame header is read, with DecodeParms ColorTransform, row by row, holding one MCU row, which is reserved against `memory`, and its coefficients, which `maxCoefficientBytes` bounds, with no bound on its samples, which are not held; each MCU row's output rows are charged before it is decoded, and a frame that keeps its coefficients is charged its coefficient bytes for each scan before its first row;

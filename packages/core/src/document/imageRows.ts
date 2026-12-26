@@ -21,7 +21,7 @@ import { cutRows } from '../filter/cutRows.ts';
 import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
 import { jpegRows, openJpegRows, readColorTransform } from '../filter/jpegRows.ts';
 import { predictorRowBytes } from '../filter/predictor.ts';
-import { chainHeldBytes, checkedPredictors, streamedChunks } from '../filter/streamedChunks.ts';
+import { chainHeldBytes, checkedPredictors, streamedChunks, undecodableFilter } from '../filter/streamedChunks.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -170,9 +170,6 @@ const HEIGHT = pdfName('Height').bytes;
 const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
-
-// ISO 32000-1:2008, 7.4.1, Table 6: the filters a row read decodes as a stream; of the filters that decode only to images, DCTDecode is read as the last filter, and JPXDecode, JBIG2Decode and CCITTFaxDecode are refused, as is any filter this library does not implement.
-const STREAM_FILTERS: ReadonlySet<string> = new Set(['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'Crypt']);
 
 // What the read holds besides the rows it is cutting: each filter's working bytes, a predictor's rows and the JPEG's MCU row, which the call counted in heldBytes and checked against maxHeldBytes before the read starts, so nothing is refused here.
 const HELD = { reserve: (): void => undefined, release: (): void => undefined };
@@ -498,9 +495,9 @@ export const openImageRows = (
   const stream = resolveStream(objects, reference, follow);
   const filters = readStreamFilters(stream, follow);
   const dct = filters.at(-1)?.name === 'DCTDecode';
-  const refused = filters.find(({ name }, index) => !STREAM_FILTERS.has(name) && !(dct && index === filters.length - 1));
+  const refused = undecodableFilter(filters.map(({ name }) => name));
   if (refused !== undefined) {
-    throw new UnsupportedFeatureError(`the ${refused.name} filter is not supported for reading rows`, 'stream-filter');
+    throw new UnsupportedFeatureError(`the ${refused} filter is not supported for reading rows`, 'stream-filter');
   }
   const { width, height, components, bitsPerComponent, colorSpaceFamily: family } = readGeometry(follow, deref, stream.dictionary, colorSpaceResources);
   if (dct) {
