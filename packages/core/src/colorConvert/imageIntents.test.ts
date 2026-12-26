@@ -197,7 +197,7 @@ const convertedPages = (pages: ReadonlyArray<SpacePage>, objects: ReadonlyArray<
     ]).bytes,
   );
   convertToCmyk(document, OPTIONS);
-  return pages.map((_, index) => [...renderPage(document, index).rgba.subarray(0, 4)]);
+  return pages.map((_, index) => [...renderPage(document, index, { size: { kind: 'fit', width: 4, height: 4 } }).rgba.subarray(0, 4)]);
 };
 
 const spaceResource = (space: string): string => `/ColorSpace<</C ${space}>>`;
