@@ -4,12 +4,12 @@ import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { countedObject } from '../../content/tintTransform.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
+import { countedObject } from '../../function/functionCost.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';

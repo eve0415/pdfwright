@@ -12,7 +12,6 @@ import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts
 import type { HoldingStream } from './warningSubject.ts';
 
 import { IDENTITY, multiply } from '../../content/matrix.ts';
-import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { HeldMirror } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -20,11 +19,11 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
+import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../function/functionCost.ts';
 import { pdfFunctionReader } from '../../function/pdfFunction.ts';
 import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { GRID_SAMPLES, LINE_SAMPLES } from '../shading/shadeBand.ts';
 

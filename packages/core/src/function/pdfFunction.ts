@@ -93,7 +93,7 @@ interface FunctionEntries {
   readonly optionalArray: (name: string, fallback: Array<number>) => Array<number>;
 }
 
-/** The most inputs a sampled function can have for one evaluation to be charged beforehand for all 2^m samples of its m inputs (`evaluationCost`); one of more inputs, whose 2^m can be millions, charges as it is evaluated for the samples that evaluation weighs. */
+/** The most inputs a sampled function can have for one evaluation to be charged beforehand for all 2^m samples of its m inputs (`functionEvaluationCost`); one of more inputs, whose 2^m can be millions, charges as it is evaluated for the samples that evaluation weighs. */
 export const PRECHARGED_INPUTS = 8;
 
 /** The processed bytes each of the samples an output interpolates charges for each of its bits and of the inputs it is weighed by. */

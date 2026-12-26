@@ -3,12 +3,12 @@ import type { HeldCount } from '../../error/heldCount.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { RenderWarningReason } from '../page/renderWarnings.ts';
 
-import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { HeldMirror } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionCost.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { chargedFunction } from '../colour/renderColour.ts';
