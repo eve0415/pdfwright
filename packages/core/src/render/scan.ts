@@ -472,6 +472,32 @@ const reachingEdges = (path: FlatPath, box: Bounds, count: number, sorter: Index
   return { topX, topY, bottomX, bottomY, signs, order };
 };
 
+// Adds the spans the fill rule gives the `activeLen` crossings, ordered by x, to the cells, each weighted as `weight` samples (ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3).
+const addFilledSpans = (
+  cells: RowCells,
+  box: Bounds,
+  activeX: Float64Array,
+  activeSign: Int8Array,
+  activeLen: number,
+  evenOdd: boolean,
+  weight: number,
+): void => {
+  let winding = 0;
+  let inside = false;
+  let from = 0;
+  for (let i = 0; i < activeLen; i++) {
+    const x = activeX[i] ?? 0;
+    winding += activeSign[i] ?? 0;
+    const filled = evenOdd ? (winding & 1) !== 0 : winding !== 0;
+    if (inside && !filled) {
+      addWeightedSpan(cells, box, from, x, weight);
+    } else if (!inside && filled) {
+      from = x;
+    }
+    inside = filled;
+  }
+};
+
 /** The overlapping scan's subrow midpoints along the path's nonhorizontal edges within the band. A path clipped to a thin last page row can have one visit at `thinSample` in that row, where no regular midpoint reaches it. */
 export const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number): number => {
   let visits = 0;
@@ -577,28 +603,21 @@ const scanOverlaps = (
     const visibleMidpoint = row === thinRow ? thinSample : undefined;
     const yLast = row + (SUBROWS - 0.5) / SUBROWS;
 
-    // Fast path when a full 64-sample row has a fixed active list (no edge enters or leaves across all 64 midpoints).
-    if (visibleMidpoint === undefined && activeLen > 0 && minBottom > yLast && (next >= edgeCount || (topY[next] ?? 0) > yLast)) {
+    // Fast paths for a full row of 64 samples whose active list is fixed, no edge entering or leaving across its midpoints: crossings that are all vertical are taken once for the row, and two crossings need no ordering.
+    if (
+      visibleMidpoint === undefined &&
+      activeLen > 0 &&
+      (nonVertical === 0 || activeLen === 2) &&
+      minBottom > yLast &&
+      (next >= edgeCount || (topY[next] ?? 0) > yLast)
+    ) {
       if (nonVertical === 0) {
         for (let i = 0; i < activeLen; i++) {
           activeX[i] = topX[active[i] ?? 0] ?? 0;
         }
         orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
-        let winding = 0;
-        let inside = false;
-        let from = 0;
-        for (let i = 0; i < activeLen; i++) {
-          const x = activeX[i] ?? 0;
-          winding += activeSign[i] ?? 0;
-          const filled = evenOdd ? (winding & 1) !== 0 : winding !== 0;
-          if (inside && !filled) {
-            addWeightedSpan(cells, box, from, x, SUBROWS);
-          } else if (!inside && filled) {
-            from = x;
-          }
-          inside = filled;
-        }
-      } else if (activeLen === 2) {
+        addFilledSpans(cells, box, activeX, activeSign, activeLen, evenOdd, SUBROWS);
+      } else {
         const e0 = active[0] ?? 0;
         const e1 = active[1] ?? 0;
         const tx0 = topX[e0] ?? 0;
@@ -638,29 +657,6 @@ const scanOverlaps = (
           active[1] = e0;
           activeSign[0] = s1;
           activeSign[1] = s0;
-        }
-      } else {
-        for (let sample = 0; sample < SUBROWS; sample++) {
-          const y = row + (sample + 0.5) / SUBROWS;
-          for (let i = 0; i < activeLen; i++) {
-            const e = active[i] ?? 0;
-            activeX[i] = (isVert[e] ?? 0) !== 0 ? (topX[e] ?? 0) : xAt(topX[e] ?? 0, topY[e] ?? 0, botX[e] ?? 0, botY[e] ?? 0, y);
-          }
-          orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
-          let winding = 0;
-          let inside = false;
-          let from = 0;
-          for (let i = 0; i < activeLen; i++) {
-            const x = activeX[i] ?? 0;
-            winding += activeSign[i] ?? 0;
-            const filled = evenOdd ? (winding & 1) !== 0 : winding !== 0;
-            if (inside && !filled) {
-              addWeightedSpan(cells, box, from, x, 1);
-            } else if (!inside && filled) {
-              from = x;
-            }
-            inside = filled;
-          }
         }
       }
     } else {
@@ -727,21 +723,7 @@ const scanOverlaps = (
           activeX[i] = (isVert[e] ?? 0) !== 0 ? (topX[e] ?? 0) : xAt(topX[e] ?? 0, topY[e] ?? 0, botX[e] ?? 0, botY[e] ?? 0, y);
         }
         orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
-        let winding = 0;
-        let inside = false;
-        let from = 0;
-        for (let i = 0; i < activeLen; i++) {
-          const x = activeX[i] ?? 0;
-          winding += activeSign[i] ?? 0;
-          // ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3.
-          const filled = evenOdd ? (winding & 1) !== 0 : winding !== 0;
-          if (inside && !filled) {
-            addWeightedSpan(cells, box, from, x, 1);
-          } else if (!inside && filled) {
-            from = x;
-          }
-          inside = filled;
-        }
+        addFilledSpans(cells, box, activeX, activeSign, activeLen, evenOdd, 1);
       }
     }
 
