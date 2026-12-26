@@ -36,10 +36,6 @@ export interface SourceRange {
   readonly end: number;
 }
 
-/**
- * Stream data still in a source read in pages: the bytes from `start` to `end`, read only when a reader asks for them.
- * It stands for what the same file given as an array of page-sized segments holds: one array within a page, else one span per page it touches. The public StreamBytes never holds one.
- */
 // Every SourceStreamBytes made, so that one is told from other stream data without instanceof.
 const sources = new WeakSet<object>();
 
@@ -49,6 +45,10 @@ export const isSourceStreamBytes = (value: StreamBytes): value is SourceStreamBy
 // Whether a value a caller passed is stream data still in a source read in pages, which only the library makes.
 const isHeldSource = (value: unknown): value is SourceStreamBytes => typeof value === 'object' && value !== null && sources.has(value);
 
+/**
+ * Stream data still in a source read in pages: the bytes from `start` to `end`, read only when a reader asks for them.
+ * It stands for what the same file given as an array of page-sized segments holds: one array within a page, else one span per page it touches. The public StreamBytes never holds one.
+ */
 export class SourceStreamBytes {
   readonly byteLength: number;
   /** The spans the data has as views of page-sized segments. */
