@@ -167,6 +167,7 @@ interface RewriteContext {
   readonly textUses: Array<TextUse>;
   readonly newInlineImages: Array<ConvertedInlineImage & { readonly name: string }>;
   readonly overprintNames: OverprintNames | undefined;
+  readonly patternSpace: PdfName | undefined;
   readonly inlineNames: InlineNames | undefined;
   /** The index of the last name an image XObject that this content's inline images move to took, or -1. */
   lastImageName: number;
@@ -332,7 +333,13 @@ const setColorSpace = (context: RewriteContext, operation: SpannedContentOperati
     setConvertedZero(context, stroke, [0, 0, 0, 1]);
     return `/DeviceCMYK ${operation.operator}`;
   }
-  return undefined;
+  // ISO 32000-1:2008, 8.7.3.3: the operands of scn and SCN give the colour of an uncoloured tiling pattern in the underlying space, so the space over DeviceCMYK takes the place of one whose colours are converted.
+  return context.patternSpace !== undefined &&
+    space.kind === 'pattern' &&
+    space.underlying !== undefined &&
+    convertsToCmyk(context.options.deviceGray, space.underlying)
+    ? `${nameToken(context.patternSpace)} ${operation.operator}`
+    : undefined;
 };
 
 /** The DeviceCMYK components of the colour that `operands` give in `space`, or undefined for a space whose colours stay as they are. */
@@ -351,7 +358,7 @@ const setComponents = (context: RewriteContext, operation: SpannedContentOperati
   if (space.kind === 'pattern') {
     // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern takes its colour, in the underlying colour space of the Pattern space, from the operands before its name; a coloured one has none.
     const converted =
-      space.underlying === undefined || operands.length < 2 || last?.kind !== 'name'
+      context.patternSpace === undefined || space.underlying === undefined || operands.length < 2 || last?.kind !== 'name'
         ? undefined
         : convertedColor(context, space.underlying, operands.slice(0, -1));
     setConvertedZero(context, stroke, converted ?? []);
@@ -716,6 +723,8 @@ interface ContextConfig {
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly overprintNames?: OverprintNames | undefined;
+  /** The name of the Pattern space over DeviceCMYK that content selects in place of one whose colours are converted, which `resources` must hold wherever they hold such a space; without it, the colours of uncoloured tiling patterns stay as they are. */
+  readonly patternSpace?: PdfName | undefined;
   /** Skip images that the page rewrite converts separately. */
   readonly skipInlineImages?: boolean;
   /** Finds the names of the image XObjects that inline images move to without searching the XObject category; it searches when absent. */
@@ -740,6 +749,7 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: { 
   textUses: [],
   newInlineImages: [],
   overprintNames: config.overprintNames,
+  patternSpace: config.patternSpace,
   inlineNames: config.inlineNames,
   lastImageName: -1,
   kOnly: 0,

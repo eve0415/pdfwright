@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import { loadDocument } from '../document/loadDocument.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
@@ -111,7 +111,6 @@ describe('resources that pages share', () => {
   it.each([
     ['a Separation space', { ColorSpace: `/A[/Separation/Ink/DeviceRGB${rgbTint}]` }],
     ['an Indexed space', { ColorSpace: '/A[/Indexed/DeviceRGB 0<FF0000>]' }],
-    ['a Pattern space', { ColorSpace: '/A[/Pattern/DeviceRGB]' }],
     ['a shading', { Shading: `/A<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function${rgbTint}>>` }],
   ])('are written once for all pages when conversion changes %s in them', (_, categories) => {
     const document = loadDocument(sharing('a page tree node', 3, categories));
@@ -122,6 +121,20 @@ describe('resources that pages share', () => {
     const [category = ''] = Object.keys(categories);
     const names = namesIn(entry(document, entry(document, resources[0], category), 'A'));
     expect([names.includes('DeviceCMYK'), names.includes('DeviceRGB')]).toStrictEqual([true, false]);
+  });
+
+  // ISO 32000-1:2008, 8.7.3.3: converted content gives the colours of uncoloured tiling patterns in DeviceCMYK.
+  it('are given a Pattern space over DeviceCMYK where the page tree holds them, beside the one that conversion reads', () => {
+    const document = loadDocument(sharing('a page tree node', 3, { ColorSpace: '/A[/Pattern/DeviceRGB]' }));
+    convertToCmyk(document, OPTIONS);
+    const spaces = [0, 1, 2].map(page => pdfDictionary(document.page(page).resources())).map(resources => entry(document, resources, 'ColorSpace'));
+    expect(spaces.map(space => [namesIn(entry(document, space, 'A')), namesIn(entry(document, space, 'PWPATTERN0'))])).toStrictEqual(
+      Array.from({ length: 3 }, () => [
+        ['Pattern', 'DeviceRGB'],
+        ['Pattern', 'DeviceCMYK'],
+      ]),
+    );
+    expect([0, 1, 2].map(page => entry(document, document.page(page).reference, 'Resources'))).toStrictEqual([undefined, undefined, undefined]);
   });
 
   it('are written apart for pages that paint one shading under different intents', () => {

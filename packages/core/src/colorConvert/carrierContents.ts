@@ -32,7 +32,9 @@ export interface CarrierContent {
 
 export interface CarrierVisitor {
   /** Called once for each page and stream. */
-  readonly content: (content: CarrierContent) => void;
+  readonly content?: (content: CarrierContent) => void;
+  /** Called once for each resource dictionary, those of soft-mask groups and of forms that nothing draws included. */
+  readonly resources?: (resources: PlacedResources) => void;
   /** Called once for each graphics state parameter dictionary, whether or not content selects it. */
   readonly state?: (state: PlacedResources) => void;
 }
@@ -98,7 +100,7 @@ class CarrierWalk {
 
   private visit(content: CarrierContent): void {
     for (const visitor of this.visitors) {
-      visitor.content(content);
+      visitor.content?.(content);
     }
   }
 
@@ -146,6 +148,9 @@ class CarrierWalk {
   private resources(resources: PlacedResources): void {
     if (!this.first('Resources', placeKey(resources.place))) {
       return;
+    }
+    for (const visitor of this.visitors) {
+      visitor.resources?.(resources);
     }
     this.forms(resources);
     const patterns = this.category(resources, PATTERN);

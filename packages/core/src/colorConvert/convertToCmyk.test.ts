@@ -2069,12 +2069,9 @@ describe('indirect numbers and arrays', () => {
   });
 });
 
-// The space that ColorSpace resource P of `resources` holds.
-const spaceP = (document: LoadedDocument, resources: PdfDirectObject | undefined): Expanded => {
-  const entries = resolved(document, resources);
-  const spaces = entries?.kind === 'dictionary' ? resolved(document, entries.entries.get(pdfName('ColorSpace').bytes)) : undefined;
-  return spaces?.kind === 'dictionary' ? expanded(document, spaces.entries.get(pdfName('P').bytes)) : undefined;
-};
+// The space that ColorSpace resource `name` of `resources` holds.
+const spaceOf = (document: LoadedDocument, resources: PdfDirectObject | undefined, name = 'P'): Expanded =>
+  expanded(document, entryAt(document, resources, ['ColorSpace', name]));
 
 const resourcesOf = (document: LoadedDocument, number: number): PdfDirectObject | undefined => {
   const holder = document.get(pdfReference(number, 0));
@@ -2090,7 +2087,10 @@ const pageText = (document: LoadedDocument): string => {
 
 const TILE = { number: 5, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 0 3 3 re f') };
 
-const paintTile = (operands: string): string => `/P cs ${operands} /T scn 0 0 10 10 re f`;
+const paintTile = (operands: string, space = 'P'): string => `/${space} cs ${operands} /T scn 0 0 10 10 re f`;
+
+// The name that conversion gives the Pattern space over DeviceCMYK that it adds.
+const ADDED = 'PWPATTERN0';
 
 // The four operands that conversion gives the fill colour `operands` of the colour space `space`.
 const cmykIn = (space: string, operands: string): string => {
@@ -2103,24 +2103,25 @@ const cmykIn = (space: string, operands: string): string => {
 const convertedTile = (space: string): { readonly content: string; readonly space: Expanded } => {
   const document = loadDocument(documentBytes([{ resources: `/ColorSpace<</P ${space}>>/Pattern<</T 5 0 R>>`, content: paintTile('1') }], [TILE]));
   convertToCmyk(document, cmykOptions);
-  return { content: pageText(document), space: spaceP(document, pdfDictionary(document.page(0).resources())) };
+  return { content: pageText(document), space: spaceOf(document, pdfDictionary(document.page(0).resources())) };
 };
 
 // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern takes its colour from the operands that scn or SCN gives before its name, in the underlying colour space of the Pattern space.
 describe('the colours of uncoloured tiling patterns', () => {
   const calRgb = '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]>>]';
   const DEVICE_CMYK = [pdfName('Pattern'), pdfName('DeviceCMYK')];
+  const DEVICE_RGB = [pdfName('Pattern'), pdfName('DeviceRGB')];
 
   it.each([
     ['DeviceRGB', '[/Pattern/DeviceRGB]', '/DeviceRGB', '1 0 0'],
     ['DeviceRGB black', '[/Pattern/DeviceRGB]', '/DeviceRGB', '0 0 0'],
     ['CalRGB', `[/Pattern${calRgb}]`, calRgb, '0.9 0.5 0.1'],
     ['CalGray', `[/Pattern${calGray}]`, calGray, '0.4'],
-  ])('converts one given in an underlying %s space, in the content and in the resources', (_, space, underlying, operands) => {
+  ])('converts one given in an underlying %s space, in a space that the resources are given', (_, space, underlying, operands) => {
     const document = loadDocument(documentBytes([{ resources: `/ColorSpace<</P ${space}>>/Pattern<</T 5 0 R>>`, content: paintTile(operands) }], [TILE]));
     convertToCmyk(document, cmykOptions);
-    expect([pageText(document), spaceP(document, pdfDictionary(document.page(0).resources())), streamText(document, 5)]).toStrictEqual([
-      paintTile(cmykIn(underlying, operands)),
+    expect([pageText(document), spaceOf(document, pdfDictionary(document.page(0).resources()), ADDED), streamText(document, 5)]).toStrictEqual([
+      paintTile(cmykIn(underlying, operands), ADDED),
       DEVICE_CMYK,
       '0 0 3 3 re f',
     ]);
@@ -2133,9 +2134,11 @@ describe('the colours of uncoloured tiling patterns', () => {
     const page = { resources: `/ColorSpace<</P[/Pattern${underlying}]>>/Pattern<</T 5 0 R>>`, content: paintTile(operands) };
     const document = loadDocument(documentBytes([page], [TILE]));
     convertToCmyk(document, cmykOptions);
-    expect([pageText(document), spaceP(document, pdfDictionary(document.page(0).resources()))]).toStrictEqual([
+    const resources = pdfDictionary(document.page(0).resources());
+    expect([pageText(document), spaceOf(document, resources), spaceOf(document, resources, ADDED)]).toStrictEqual([
       paintTile(operands),
       [pdfName('Pattern'), pdfName(underlying.slice(1))],
+      undefined,
     ]);
   });
 
@@ -2143,7 +2146,10 @@ describe('the colours of uncoloured tiling patterns', () => {
     const page = { resources: '/ColorSpace<</P[/Pattern/DeviceGray]>>/Pattern<</T 5 0 R>>', content: paintTile('0.25') };
     const document = loadDocument(documentBytes([page], [TILE]));
     convertToCmyk(document, { ...cmykOptions, deviceGray: 'promote-to-cmyk' });
-    expect([pageText(document), spaceP(document, pdfDictionary(document.page(0).resources()))]).toStrictEqual([paintTile('0 0 0 0.75'), DEVICE_CMYK]);
+    expect([pageText(document), spaceOf(document, pdfDictionary(document.page(0).resources()), ADDED)]).toStrictEqual([
+      paintTile('0 0 0 0.75', ADDED),
+      DEVICE_CMYK,
+    ]);
   });
 
   it.each([
@@ -2163,7 +2169,7 @@ describe('the colours of uncoloured tiling patterns', () => {
       documentBytes(
         [
           {
-            resources: '/XObject<</Fm 6 0 R/Unused 12 0 R>>/Pattern<</C 7 0 R>>/Font<</F 8 0 R>>>>/Annots[10 0 R]/Extra<<',
+            resources: '/XObject<</Fm 6 0 R/Unused 12 0 R/Stamp 11 0 R>>/Pattern<</C 7 0 R>>/Font<</F 8 0 R>>>>/Annots[10 0 R]/Extra<<',
             content: '/Fm Do /Pattern cs /C scn 0 0 10 10 re f BT /F 1 Tf (A) Tj ET',
           },
         ],
@@ -2184,11 +2190,11 @@ describe('the colours of uncoloured tiling patterns', () => {
       ),
     );
     convertToCmyk(document, cmykOptions);
-    const converted = paintTile(pageCmyk('rg', '1 0 0').trimEnd());
+    const converted = paintTile(pageCmyk('rg', '1 0 0').trimEnd(), ADDED);
     expect([6, 7, 11, 13].map(number => streamText(document, number))).toStrictEqual([converted, converted, converted, `1 0 d0 ${converted}`]);
-    expect([6, 7, 8, 11].map(number => spaceP(document, resourcesOf(document, number)))).toStrictEqual(Array.from({ length: 4 }, () => DEVICE_CMYK));
+    expect([6, 7, 8, 11].map(number => spaceOf(document, resourcesOf(document, number), ADDED))).toStrictEqual(Array.from({ length: 4 }, () => DEVICE_CMYK));
     // Nothing draws form 12, so its content keeps its colour, which is in the space its resources keep.
-    expect([streamText(document, 12), spaceP(document, resourcesOf(document, 12))]).toStrictEqual([content, [pdfName('Pattern'), pdfName('DeviceRGB')]]);
+    expect([streamText(document, 12), spaceOf(document, resourcesOf(document, 12))]).toStrictEqual([content, DEVICE_RGB]);
   });
 
   it('converts one in the group of an alpha mask and in the resources of the group', () => {
@@ -2196,7 +2202,55 @@ describe('the colours of uncoloured tiling patterns', () => {
     const group = maskGroup('/ColorSpace<</P[/Pattern/DeviceRGB]>>/Pattern<</T 5 0 R>>', paintTile('1 0 0'));
     const document = loadDocument(documentBytes([page], [TILE, group]));
     convertToCmyk(document, cmykOptions);
-    expect([streamText(document, 6), spaceP(document, resourcesOf(document, 6))]).toStrictEqual([paintTile(pageCmyk('rg', '1 0 0').trimEnd()), DEVICE_CMYK]);
+    expect([streamText(document, 6), spaceOf(document, resourcesOf(document, 6), ADDED)]).toStrictEqual([
+      paintTile(pageCmyk('rg', '1 0 0').trimEnd(), ADDED),
+      DEVICE_CMYK,
+    ]);
+  });
+
+  // ISO 32000-1:2008, 7.8.3: a mask group and a form without Resources look their names up in those of the content that uses them.
+  it('leaves one in a mask group that keeps its colours, and the space that the group shares with the converted content of the page', () => {
+    const page = {
+      resources: '/ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R>>>>>>/ColorSpace<</P[/Pattern/DeviceRGB]>>/Pattern<</T 5 0 R>>/XObject<</Fm 7 0 R>>',
+      content: `/GS gs ${paintTile('0 0 1')} /Fm Do`,
+    };
+    const group = {
+      number: 6,
+      body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS${calRgb}>>`, `${paintTile('0 1 0')} /Fm Do`),
+    };
+    const form = { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', paintTile('1 0 0')) };
+    const document = loadDocument(documentBytes([page], [TILE, group, form]));
+    expect(convertToCmyk(document, cmykOptions).groups.keptLuminosityGroups).toBe(1);
+    const resources = pdfDictionary(document.page(0).resources());
+    expect([pageText(document), streamText(document, 6), streamText(document, 7)]).toStrictEqual([
+      `/GS gs ${paintTile(pageCmyk('rg', '0 0 1').trimEnd(), ADDED)} /Fm Do`,
+      `${paintTile('0 1 0')} /Fm Do`,
+      paintTile(pageCmyk('rg', '1 0 0').trimEnd(), ADDED),
+    ]);
+    expect([resourcesOf(document, 6), spaceOf(document, resources), spaceOf(document, resources, ADDED)]).toStrictEqual([undefined, DEVICE_RGB, DEVICE_CMYK]);
+  });
+
+  it('gives the added space one name that is free in every resource dictionary that is given it, and shares one that is already there', () => {
+    const page = (added: string): TestPage => ({ resources: `/ColorSpace<</P[/Pattern/DeviceRGB]${added}>>/Pattern<</T 5 0 R>>`, content: paintTile('1 0 0') });
+    const pages = [page('/PWPATTERN0/DeviceGray'), page('/PWPATTERN1[/Pattern/DeviceCMYK]'), page('')];
+    const document = loadDocument(documentBytes(pages, [TILE]));
+    convertToCmyk(document, cmykOptions);
+    const names = [0, 1, 2].map(index => {
+      const colors = resolved(document, document.page(index).resources().get(pdfName('ColorSpace').bytes));
+      return colors?.kind === 'dictionary' ? [...colors.entries.entries()].map(([name]) => latin1Text(name)) : [];
+    });
+    expect([pageText(document), ...names]).toStrictEqual([
+      paintTile(pageCmyk('rg', '1 0 0').trimEnd(), 'PWPATTERN1'),
+      ['P', 'PWPATTERN0', 'PWPATTERN1'],
+      ['P', 'PWPATTERN1'],
+      ['P', 'PWPATTERN1'],
+    ]);
+  });
+
+  it('ignores a Pattern space of a mask group that cannot be read when nothing selects it', () => {
+    const page = { resources: '/ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };
+    const document = loadDocument(documentBytes([page], [maskGroup('/ColorSpace<</Bad[/Pattern/Unknown]>>', '0 g 0 0 10 10 re f')]));
+    expect(convertToCmyk(document, cmykOptions).groups.groups).toBe(1);
   });
 
   // 8.6.7: overprint mode 1 leaves the ink below a zero DeviceCMYK component, which the converted colour has and the RGB colour had not.
@@ -2208,7 +2262,7 @@ describe('the colours of uncoloured tiling patterns', () => {
     };
     const document = loadDocument(documentBytes([page], [TILE, coloured]));
     convertToCmyk(document, cmykOptions);
-    expect(pageText(document)).toBe(`/GS gs /P cs ${pageCmyk('rg', '1 0 0')}/T scn /PWOPM0 gs\n0 0 10 10 re f\n/PWOPM1 gs /C scn 0 0 10 10 re f`);
+    expect(pageText(document)).toBe(`/GS gs /PWPATTERN0 cs ${pageCmyk('rg', '1 0 0')}/T scn /PWOPM0 gs\n0 0 10 10 re f\n/PWOPM1 gs /C scn 0 0 10 10 re f`);
   });
 });
 

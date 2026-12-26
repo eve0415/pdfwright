@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfReference } from '../object/pdfObject.ts';
+import type { PdfName, PdfReference } from '../object/pdfObject.ts';
 import type { CarrierContent } from './carrierContents.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SpaceCache } from './sourceSpace.ts';
@@ -17,6 +17,7 @@ import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
 import { walkCarrierContents } from './carrierContents.ts';
 import { luminosityScan } from './luminosityMasks.ts';
+import { patternSpaceScan } from './patternSpaces.ts';
 import { resolveSourceSpace, spaceCache } from './sourceSpace.ts';
 
 export interface GroupConversionReport {
@@ -24,6 +25,14 @@ export interface GroupConversionReport {
   readonly blendingSpaceChanges: Readonly<Record<'blendMode' | 'alpha' | 'softMask', number>>;
   readonly keptLuminosityGroups: number;
   readonly approximateLuminosityGroups: number;
+}
+
+/** What the pass finds for the passes after it. */
+export interface GroupFindings {
+  /** A refusal that is the caller's to raise after its later passes. */
+  refusal: UnsupportedFeatureError | undefined;
+  /** The name under which the pass added a Pattern space over DeviceCMYK to the ColorSpace resources, as `patternSpaceScan` does, for the content that later passes convert; undefined when no Pattern space needs it. */
+  patternSpace: PdfName | undefined;
 }
 
 interface Compositing {
@@ -132,18 +141,15 @@ const applyGroup = (scan: Scan, plan: GroupPlan): void => {
   }
 };
 
-/** Converts explicit RGB transparency group spaces after checking their compositing effects. A refusal that `refusals` receives is the caller's to raise after its later passes; without it, the refusal is thrown here. */
-export const convertTransparencyGroups = (
-  document: LoadedDocument,
-  options: RewriteColorOptions,
-  refusals?: Array<UnsupportedFeatureError>,
-): GroupConversionReport => {
+/** Converts explicit RGB transparency group spaces after checking their compositing effects. Without `findings`, a refusal is thrown here and no Pattern space is added. */
+export const convertTransparencyGroups = (document: LoadedDocument, options: RewriteColorOptions, findings?: GroupFindings): GroupConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
   const scan: Scan = { document, internals, options, plans: new Map(), spaces: spaceCache() };
   const luminosity = luminosityScan(document, internals, options);
+  const patterns = findings === undefined ? undefined : patternSpaceScan(document, internals, options);
   // Both read every content the pages reach, so one walk decodes each for both.
   walkCarrierContents(internals, [
     luminosity.visitor,
@@ -152,17 +158,22 @@ export const convertTransparencyGroups = (
         planGroup(scan, visited);
       },
     },
+    ...(patterns === undefined ? [] : [patterns.visitor]),
   ]);
   const masks = luminosity.prepare();
   if (masks.refusal !== undefined) {
-    if (refusals === undefined) {
+    if (findings === undefined) {
       throw masks.refusal;
     }
-    refusals.push(masks.refusal);
+    findings.refusal = masks.refusal;
   }
   const plans = [...scan.plans.values()].filter(({ owner }) => !masks.groupNumbers.has(owner.objectNumber));
   if (options.blendingSpace === 'refuse' && plans.some(({ flags }) => flags.blendMode || flags.alpha || flags.softMask)) {
     throw new ValidationError('RGB group compositing would change in DeviceCMYK', 'blend-space-change');
+  }
+  // Added first, so that the copies of resources that the masks are given hold it too.
+  if (findings !== undefined) {
+    findings.patternSpace = patterns?.add();
   }
   for (const plan of plans) {
     applyGroup(scan, plan);

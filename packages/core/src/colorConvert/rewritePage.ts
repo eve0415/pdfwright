@@ -1,5 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
@@ -102,8 +102,8 @@ const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<Pr
   internals.objects.requireFullRewrite('color-conversion');
 };
 
-/** Rewrites page colour operators, then switches each changed page to one content stream. */
-export const rewritePageColors = (document: LoadedDocument, options: RewriteColorOptions): PageRewriteReport => {
+/** Rewrites page colour operators, with `patternSpace` as `rewriteContentColors` takes it, then switches each changed page to one content stream. */
+export const rewritePageColors = (document: LoadedDocument, options: RewriteColorOptions, patternSpace?: PdfName): PageRewriteReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
@@ -121,7 +121,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
     }
     const decoded = combineContentStreams(content.streams);
     const names = chooseOverprintNames(document, resources);
-    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names, cache });
+    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names, patternSpace, cache });
     if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
       continue;
     }

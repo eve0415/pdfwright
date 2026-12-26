@@ -6,7 +6,7 @@ import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
 import type { Descriptor } from '../font/fontDescriptor.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
@@ -123,6 +123,8 @@ export interface PaintPlan {
   readonly cache: SpaceCache;
   /** The forms, by `referenceKey`, that had no Resources and to which the form pass gave Resources made from those of the content that paints them; a pattern found in them was defined in that content's resources, so it keeps starting in the state of their painter's owner. */
   readonly inherited: Set<string>;
+  /** The name of the Pattern space over DeviceCMYK that converted content selects, as `rewriteContentColors` takes it. */
+  readonly patternSpace: PdfName | undefined;
 }
 
 /** The rendering intents that content paints each shading with: indirect shadings by object number, direct shadings by `useKey` of the scope that holds them, and the direct shadings of shading patterns by the pattern's object number. */
@@ -826,6 +828,7 @@ class PaintScan {
   private readonly imageNames = new Map<string, InlineNameIndex>();
   private outputCount = 0;
   private readonly inherited: ReadonlySet<string>;
+  private readonly patternSpace: PdfName | undefined;
   phase: 'painted' | 'fallback' = 'painted';
 
   constructor(
@@ -837,6 +840,7 @@ class PaintScan {
       readonly budget: WorkBudget;
       readonly cache: SpaceCache;
       readonly inherited?: ReadonlySet<string> | undefined;
+      readonly patternSpace?: PdfName | undefined;
     },
   ) {
     this.document = document;
@@ -846,6 +850,7 @@ class PaintScan {
     this.budget = run.budget;
     this.cache = run.cache;
     this.inherited = run.inherited ?? new Set();
+    this.patternSpace = run.patternSpace;
   }
 
   intern(text: string): number {
@@ -1478,6 +1483,7 @@ class PaintScan {
         options: this.options,
         initialState: state,
         overprintNames: names,
+        patternSpace: this.patternSpace,
         inlineNames: start => this.imageNamesIn(scope).free(start),
         lookUp,
         cache: this.cache,
@@ -3099,10 +3105,11 @@ export const scanPaint = (
   document: LoadedDocument,
   options: RewriteColorOptions,
   budget: WorkBudget = carrierScanBudget(options.maxCarrierScanSteps),
+  patternSpace?: PdfName,
 ): PaintPlan => {
   const internals = internalsFor(document);
   const cache = spaceCache();
-  const scan = new PaintScan(document, internals, { options, mode: 'plan', budget, cache });
+  const scan = new PaintScan(document, internals, { options, mode: 'plan', budget, cache, patternSpace });
   for (let index = 0; index < document.pageCount; index++) {
     scan.visitPage(index);
   }
@@ -3180,5 +3187,5 @@ export const scanPaint = (
   const painted = scan.reaches.flatMap(({ invocation, interpretation }) =>
     invocation.fallback ? [] : [{ resources: invocation.scope.entries, uses: interpretation.uses.formUses }],
   );
-  return { forms: planner.forms, pages, carriers, borrowed, painted, budget, cache, inherited: new Set() };
+  return { forms: planner.forms, pages, carriers, borrowed, painted, budget, cache, inherited: new Set(), patternSpace };
 };

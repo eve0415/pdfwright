@@ -301,6 +301,7 @@ class FormWriter {
         options: this.options,
         initialState: plan.entry,
         overprintNames: plan.overprintNames,
+        patternSpace: this.plan.patternSpace,
         cache: this.plan.cache,
       });
       data = rewritten.bytes;

@@ -3,7 +3,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { CarrierContent, CarrierVisitor } from './carrierContents.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
@@ -34,7 +34,6 @@ import { chargeItems } from '../operation/itemWork.ts';
 import { chargeImage } from '../operation/operation.ts';
 
 import { stencilRow } from './convertImages.ts';
-import { convertedPatternResources } from './convertIndexed.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { imageByteRows, readImageSample } from './imageRows.ts';
 import { numbersIn } from './indirectNumbers.ts';
@@ -44,6 +43,7 @@ import { deviceRgbLuminosity, rewriteDeviceRgbLuminosity } from './luminosityCon
 import { grayInlineImage } from './luminosityInline.ts';
 import { grayFunctionShading } from './luminosityShading.ts';
 import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
+import { addPatternSpace, patternSpaceIn } from './patternSpaces.ts';
 import { dictionaryAt, placeKey, placeOf, PlaceEdits } from './resourcePlace.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
@@ -79,7 +79,8 @@ interface GrayGroup extends GroupForm {
 interface CmykGroup extends GroupForm {
   readonly outputSpace: 'DeviceCMYK';
   readonly data: StreamBytes;
-  readonly colorSpaces: PdfDictionaryEntries | undefined;
+  /** The name of the Pattern space over DeviceCMYK that its content selects, when its resources hold a Pattern space whose colours conversion turns into DeviceCMYK. */
+  readonly patternSpace: PdfName | undefined;
   readonly overprintNames: OverprintNames | undefined;
   readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
 }
@@ -759,7 +760,8 @@ const planAlphaMask = (scan: MaskScan, groupForm: GroupForm): void => {
   }
   const resources = placed.entries;
   const names = chooseOverprintNames(scan.document, resources);
-  const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), { resources, options: scan.options, overprintNames: names });
+  const patternSpace = patternSpaceIn({ document: scan.document, internals: scan.internals, options: scan.options, cache: spaceCache() }, resources);
+  const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), { resources, options: scan.options, overprintNames: names, patternSpace });
   // The image pass converts the images of the group, but no pass converts the forms that only a mask draws.
   const xobjects = dictionaryOf(scan.internals.objects.deref(resources.get(XOBJECT)));
   for (const { name } of rewritten.formUses) {
@@ -775,8 +777,7 @@ const planAlphaMask = (scan: MaskScan, groupForm: GroupForm): void => {
     ...groupForm,
     outputSpace: 'DeviceCMYK',
     data: deflateStreamBytes(rewritten.bytes),
-    // The passes that convert ColorSpace resources leave those of a soft-mask group, so the Pattern spaces whose colours the content now gives in DeviceCMYK are converted here.
-    colorSpaces: convertedPatternResources(scan.document, scan.options, resources),
+    patternSpace,
     overprintNames: rewritten.overprintAdjustments > 0 ? names : undefined,
     newInlineImages: rewritten.newInlineImages,
   });
@@ -1091,8 +1092,8 @@ class MaskWriter {
   private cmykResources(plan: CmykGroup): PdfDictionaryEntries {
     const { document, internals } = this.scan;
     const resources = new Entries((dictionaryAt(internals, plan.resources.place) ?? plan.resources.entries).entries());
-    if (plan.colorSpaces !== undefined) {
-      resources.set(COLOR_SPACE_ENTRY, pdfDictionary(plan.colorSpaces));
+    if (plan.patternSpace !== undefined) {
+      addPatternSpace(internals, resources, plan.patternSpace);
     }
     if (plan.overprintNames !== undefined) {
       addOverprintStates(document, resources, plan.overprintNames);

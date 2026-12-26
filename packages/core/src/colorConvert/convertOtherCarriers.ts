@@ -6,7 +6,6 @@ import type { InlineNameIndex } from './inlineResources.ts';
 import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
-import type { SpaceCache } from './sourceSpace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -123,7 +122,7 @@ const planOutput = (scan: Scan, carrier: PlannedCarrier, stream: PdfStream = car
  * Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and gives it Resources of its own when it renames them or when its conversion adds overprint states or image XObjects, and the Indexed and spot passes replace its Resources.
  * A carrier that still has no Resources of its own takes the conversion the plan made, because no earlier pass changes its content or what its operators convert to; when the plan was made for this pass alone, the resources it was made in are still those its names resolve in.
  */
-const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceCache; current: boolean }): void => {
+const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { plan: PaintPlan; current: boolean }): void => {
   const stream = scan.document.get(carrier.reference);
   if (stream.kind !== 'stream') {
     throw new ValidationError(`${carrier.kind} is not a stream`, 'color-space');
@@ -153,7 +152,8 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
     initialState: carrier.start,
     overprintNames: names,
     inlineNames: start => imageNames().free(start),
-    cache: place.cache,
+    patternSpace: place.plan.patternSpace,
+    cache: place.plan.cache,
   });
   if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', `converted ${carrier.kind} exceeds maxDecodedBytes`);
@@ -303,7 +303,7 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
     if (carrier.kind === 'glyph') {
       planOutput(scan, carrier);
     } else {
-      planCurrent(scan, carrier, { cache: painted.cache, current: plan === undefined });
+      planCurrent(scan, carrier, { plan: painted, current: plan === undefined });
     }
   }
   const annotated = new Set<string>();
