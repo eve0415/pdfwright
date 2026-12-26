@@ -2692,6 +2692,19 @@ describe('text in a Type 3 font under overprint mode 1', () => {
     it.each([
       { name: 'DefaultRGB is missing', glyph: `1 0 d0 1 0 0 rg ${square} f`, alike: (index: number) => ({ rest: `/Font<</Unused${String(index)} 5 0 R>>` }) },
       {
+        name: 'the black of the glyph is K in every DefaultRGB',
+        glyph: `1 0 d0 0 0 0 rg ${square} f`,
+        alike: (index: number) => ({
+          rest: `/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[.9505 1 1.089]/Gamma[${String(1 + index)} 1 1]>>]>>`,
+        }),
+      },
+      {
+        name: 'a font has glyphs that need the same',
+        glyph: '1 0 d0 /G 1 Tf (A) Tj',
+        alike: (index: number) => ({ objects: maskOf(index), rest: `/Font<</G ${String(40 + index)} 0 R>>` }),
+        other: { objects: PLAIN_IMAGE, rest: '/Font<</G 40 0 R>>' },
+      },
+      {
         name: 'a colour space is equal',
         glyph: `1 0 d0 /S cs 1 scn ${square} f`,
         alike: (index: number) => ({ rest: `/ColorSpace<</S[/CalGray<</WhitePoint[.9505 1 1.089]>>]/Unused${String(index)}/DeviceGray>>` }),
@@ -2730,7 +2743,7 @@ describe('text in a Type 3 font under overprint mode 1', () => {
             [
               { number: 5, body: oneGlyphFont(6) },
               { number: 6, body: streamBody('', glyph) },
-              { number: 7, body: oneGlyphFont(8) },
+              ...[7, 40, 41, 42, 43].map(number => ({ number, body: oneGlyphFont(8) })),
               { number: 8, body: streamBody('', '1 0 d0 /Im Do') },
               { number: 9, body: streamBody(`${FORM}<<${OVERPRINT}/Font<</F 5 0 R>>>>`, `/On gs 0 0 0 rg /F 1 Tf (A) Tj ${padding}`) },
               ...[20, 21, 22, 23].map(number => ({ number, body: oneRowImage('/ImageMask true') })),

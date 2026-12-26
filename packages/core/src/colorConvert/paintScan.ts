@@ -8,7 +8,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
-import type { NameRead, PageNames } from './nameReads.ts';
+import type { NameRead, NotedReads, PageNames } from './nameReads.ts';
 import type { OverprintSearch } from './overprintResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type {
@@ -16,8 +16,8 @@ import type {
   ContentUses,
   ConvertedColor,
   FormUse,
-  KeptGlyphs,
   OverprintNames,
+  PageNeed,
   RewriteColorOptions,
   SelectedFont,
   SiteColor,
@@ -55,7 +55,7 @@ import { combineContentStreams } from './combinedContent.ts';
 import { asReadText } from './functionText.ts';
 import { inlineNameIndex, movedImageEntries } from './inlineResources.ts';
 import { namedIntent } from './namedIntent.ts';
-import { FORM_VALUE, NameMemo, NotedNames, readKey, readValue, spaceReads, spaceSteps, stateFont } from './nameReads.ts';
+import { PageMemo, readKey, readValue, spaceReads, spaceSteps, stateFont } from './nameReads.ts';
 import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
@@ -63,6 +63,7 @@ import {
   COLOR_OPERATORS,
   contentUses,
   DEFAULT_STATE,
+  keptGlyphs,
   noteStartUse,
   REWRITE_MAX_NESTING,
   rewriteContentColors,
@@ -341,7 +342,7 @@ interface Interpretation {
   readonly output: Conversion | undefined;
   /** A site's children depend on the font the content starts with. */
   readonly needsFont: boolean;
-  /** Its conversion depends on names of the page, which glyphs of its text or forms they draw look up, and so serves only the pages that give them the same values. */
+  /** Its conversion depends on what glyphs of its text need where names of the page decide that, and so serves only the pages where they need the same. */
   readonly readsPage: boolean;
   /** Its sites have been resolved once, so resolving them again, in another scope or for another page, is charged. */
   entered: boolean;
@@ -851,9 +852,9 @@ class PaintScan {
   private readonly formIntents = new Map<string, StartIntents>();
   /** The uses that content which selects rendering intents, or fonts by a graphics state, makes of the colours it starts with, by its facts and what its graphics states select. */
   private readonly intentUses = new Map<string, ReadonlyArray<StartUse>>();
-  /** The interpretations of streams, by what their conversion depends on beside names of the page. */
-  private readonly interpretations = new Map<string, NameMemo<Interpretation>>();
-  private readonly keptGlyphs: KeptGlyphs = new WeakMap();
+  /** The interpretations of streams, by what their conversion depends on beside the page. */
+  private readonly interpretations = new Map<string, PageMemo<Interpretation, PageNeed>>();
+  private readonly keptGlyphs = keptGlyphs();
   private readonly reachKeys = new Map<string, Reach>();
   /** The value each read takes in each category, as the small integer of its text. */
   private readonly values = new Map<string, number>();
@@ -1567,15 +1568,10 @@ class PaintScan {
       // A Type 3 font stored directly has no reference, so the category that holds it and its name there tell it.
       return { text: `${this.categoryId(scope, FONT)} ${readKey(read)}`, steps };
     }
-    const entry = (category: Uint8Array, name: Uint8Array): string =>
-      String(this.entryValue(scope, { category, name, slot: this.intern(lookupText(category, name)) }).id);
-    if (read.kind === 'drawn' && value.startsWith(FORM_VALUE)) {
-      // Pages can draw equal forms by one name; the names of the page that a form without Resources looks up are reads of their own.
-      return { text: `${FORM_VALUE}${entry(XOBJECT, read.name)}`, steps };
-    }
     if (read.kind === 'image-space' && space !== undefined && convertsTint(space)) {
       // An inline image that moves to an image XObject takes the whole definition with it.
-      return { text: `${value} of ${entry(COLOR_SPACE, read.name)}`, steps };
+      const lookup = { category: COLOR_SPACE, name: read.name, slot: this.intern(lookupText(COLOR_SPACE, read.name)) };
+      return { text: `${value} of ${String(this.entryValue(scope, lookup).id)}`, steps };
     }
     return { text: value, steps };
   }
@@ -1663,11 +1659,11 @@ class PaintScan {
     return id;
   }
 
-  /** Converts the content of `invocation` as content that starts in `state`, asking `page` for the names of the page that its conversion depends on, while its inline images in `keptImages` keep the space they name; without the output for a page, whose content the page rewrite converts. */
+  /** Converts the content of `invocation` as content that starts in `state`, noting in `pageNeeds` what its conversion depends on of the page, while its inline images in `keptImages` keep the space they name; without the output for a page, whose content the page rewrite converts. */
   private convert(
     invocation: Invocation,
     facts: Facts,
-    { state, page, keptImages }: { readonly state: ColorEntryState; readonly page: PageNames; readonly keptImages: ReadonlySet<number> },
+    { state, pageNeeds, keptImages }: { readonly state: ColorEntryState; readonly pageNeeds?: NotedReads<PageNeed>; readonly keptImages: ReadonlySet<number> },
   ): { readonly uses: ContentUses; readonly output: Conversion | undefined } {
     const { kind, scope } = invocation;
     const again = facts.bytes === undefined;
@@ -1682,7 +1678,8 @@ class PaintScan {
     const rewritten = rewriteContentColors(this.document, memoryStreamBytes(content), {
       skipInlineImages: kind === 'page',
       resources: scope.entries,
-      page,
+      page: this.pageNames(invocation.page.scope),
+      pageNeeds,
       glyphs: this.keptGlyphs,
       options: this.options,
       initialState: state,
@@ -1720,13 +1717,11 @@ class PaintScan {
   /** What the interpretation of `reach` writes when its inline images in `keptImages` keep the space they name, which reads its content again. */
   convertedKeeping({ invocation, interpretation }: Reach, keptImages: ReadonlySet<number>): Conversion | undefined {
     const facts = this.facts.get(factsKey(invocation));
-    return facts === undefined
-      ? undefined
-      : this.convert(invocation, facts, { state: interpretation.start, page: this.pageNames(invocation.page.scope), keptImages }).output;
+    return facts === undefined ? undefined : this.convert(invocation, facts, { state: interpretation.start, keptImages }).output;
   }
 
-  /** Reads the content of `invocation` as content that starts in `state`, noting in `page` the names of the page that its conversion depends on. */
-  private interpret(invocation: Invocation, facts: Facts, state: ColorEntryState, page: NotedNames): Interpretation {
+  /** Reads the content of `invocation` as content that starts in `state`, noting in `pageNeeds` what its conversion depends on of the page. */
+  private interpret(invocation: Invocation, facts: Facts, state: ColorEntryState, pageNeeds: NotedReads<PageNeed>): Interpretation {
     const reading =
       this.mode === 'intents'
         ? {
@@ -1738,7 +1733,7 @@ class PaintScan {
             }),
             output: undefined,
           }
-        : this.convert(invocation, facts, { state, page, keptImages: NO_IMAGES });
+        : this.convert(invocation, facts, { state, pageNeeds, keptImages: NO_IMAGES });
     const { uses, output } = reading;
     const font = state.font;
     // A pattern that the content or what it paints paints with starts with the start of the content's owner, its font included.
@@ -1746,7 +1741,7 @@ class PaintScan {
       uses.patternUses.length > 0 ||
       uses.textUses.some(use => use.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke)) ||
       uses.formUses.some(use => use.entry.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke));
-    return { id: this.nextNumber++, uses, start: state, output, needsFont, readsPage: page.noted.size > 0, entered: false };
+    return { id: this.nextNumber++, uses, start: state, output, needsFont, readsPage: pageNeeds.size > 0, entered: false };
   }
 
   /** The font that `font`, held by a use of `interpretation`, names for `invocation`: the font the invocation starts with, or one its content selects in its own scope. */
@@ -2266,18 +2261,23 @@ class PaintScan {
     };
     const colors = again.fill || again.stroke ? `|${colorKey(recolored.fillColor)}|${colorKey(recolored.strokeColor)}` : '';
     const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}${kept}${shown}${colors}`;
-    const known = this.interpretations.get(conversion) ?? new NameMemo<Interpretation>();
+    const known = this.interpretations.get(conversion) ?? new PageMemo<Interpretation, PageNeed>();
     this.interpretations.set(conversion, known);
-    const page = new NotedNames(this.pageNames(invocation.page.scope));
-    let interpretation = known.find(read => {
-      // As the names of its own resources are, those of the page behind the conversion are looked up again.
-      this.budget.charge(1);
-      return page.valueOf(read);
-    });
+    const { entries, valueOf } = this.pageNames(invocation.page.scope);
+    // As the names of its own resources are, those of the page behind the conversion are looked up again.
+    const charged: PageNames = {
+      entries,
+      valueOf: read => {
+        this.budget.charge(1);
+        return valueOf(read);
+      },
+    };
+    let interpretation = known.find(need => need(charged));
     if (interpretation === undefined) {
       const start = keptZeros ? recolored : { ...recolored, fillKeptZero: false, strokeKeptZero: false };
-      interpretation = this.interpret(invocation, facts, start, page);
-      known.keep(page.noted, interpretation);
+      const pageNeeds: NotedReads<PageNeed> = new Map();
+      interpretation = this.interpret(invocation, facts, start, pageNeeds);
+      known.keep(pageNeeds, interpretation);
     }
     const key = [
       // An annotation names its appearance by the original object, which a form that Do paints alike need not keep, so the two are kept apart.

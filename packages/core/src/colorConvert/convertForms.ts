@@ -5,7 +5,7 @@ import type { PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PaintPlan, PlannedCarrier, PlannedForm, PlannedOutput } from './paintScan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
-import type { FormUse, KeptGlyphs, RewriteColorOptions } from './rewriteContent.ts';
+import type { FormUse, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { pageContent } from '../content/pageContent.ts';
@@ -27,7 +27,7 @@ import { scanPaint } from './paintScan.ts';
 import { replacePageContents } from './replacePageContents.ts';
 import { referenceKey } from './resourceCarriers.ts';
 import { ResourceCopies } from './resourceCopies.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
+import { keptGlyphs, rewriteContentColors } from './rewriteContent.ts';
 
 export interface FormConversionReport {
   readonly forms: number;
@@ -161,7 +161,7 @@ class FormWriter {
   /** The Resources that forms, pages and carriers are given, for those that need new ones. */
   private readonly copies = new Map<Scope, ResourceCopy>();
   private readonly resourceCopies: ResourceCopies;
-  private readonly glyphs: KeptGlyphs = new WeakMap();
+  private readonly glyphs = keptGlyphs();
 
   constructor(document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions, plan: PaintPlan) {
     this.document = document;

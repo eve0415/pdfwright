@@ -6,7 +6,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
-import { NameMemo, NotedNames, readKey, spaceReads } from './nameReads.ts';
+import { NotedNames, PageMemo, readKey, spaceReads } from './nameReads.ts';
 
 const drawn = (name: string): NameRead => ({ kind: 'drawn', name: pdfName(name).bytes });
 
@@ -37,7 +37,7 @@ const compute = ({ valueOf }: PageNames): string => {
 
 describe('results kept by the names of the page that they depend on', () => {
   it('serve the pages that give each of those names the same value, whatever they give others, and ask for each name once', () => {
-    const memo = new NameMemo<string>();
+    const memo = new PageMemo<string>();
     const resultOn = (a: string, b: string, c: string): readonly [result: string, found: boolean, asked: ReadonlyArray<string>] => {
       const { page, asked } = pageOf({ 'drawn A': a, 'drawn B': b, 'drawn C': c });
       const names = new NotedNames(page);
@@ -64,7 +64,7 @@ describe('results kept by the names of the page that they depend on', () => {
   });
 
   it('serve every page where they depend on no name', () => {
-    const memo = new NameMemo<string>();
+    const memo = new PageMemo<string>();
     memo.keep(new Map(), 'kept');
     const { page, asked } = pageOf({});
     expect([memo.find(page.valueOf), asked]).toStrictEqual(['kept', []]);

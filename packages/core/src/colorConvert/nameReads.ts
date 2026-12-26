@@ -31,8 +31,8 @@ export interface PageNames {
   readonly valueOf: (read: NameRead) => NameValue;
 }
 
-/** Reads with the values that a page gave them, by `readKey`, in the order in which they were asked for. */
-type NotedReads = Map<string, { readonly read: NameRead; readonly value: NameValue }>;
+/** Reads with the values that a page gave them, by a key that tells each read from the others, in the order in which they were asked for. */
+export type NotedReads<Read = NameRead> = Map<string, { readonly read: Read; readonly value: NameValue }>;
 
 /** The names of `page`, noting each read with its value the first time it is asked for. */
 export class NotedNames implements PageNames {
@@ -57,24 +57,24 @@ export class NotedNames implements PageNames {
   };
 }
 
-type Step<Result> = { readonly kind: 'result'; readonly result: Result } | ReadStep<Result>;
+type Step<Result, Read> = { readonly kind: 'result'; readonly result: Result } | ReadStep<Result, Read>;
 
-interface ReadStep<Result> {
+interface ReadStep<Result, Read> {
   readonly kind: 'read';
   readonly key: string;
-  readonly read: NameRead;
-  readonly next: Map<NameValue, Step<Result>>;
+  readonly read: Read;
+  readonly next: Map<NameValue, Step<Result, Read>>;
 }
 
 /**
- * The results of one computation on pages that give the names it reads different values.
+ * The results of one computation on pages that give what it reads of them, their names or what is found from those, different values.
  * What it reads next depends only on the values it read before, so the results are kept in a tree, whose steps ask a page for one read after another, and a page takes a result that was found on another only where every read behind it has the same value.
  */
-export class NameMemo<Result> {
+export class PageMemo<Result, Read = NameRead> {
   /** The first step, under a value of its own. */
-  private readonly start = new Map<NameValue, Step<Result>>();
+  private readonly start = new Map<NameValue, Step<Result, Read>>();
 
-  find(valueOf: PageNames['valueOf']): Result | undefined {
+  find(valueOf: (read: Read) => NameValue): Result | undefined {
     let step = this.start.get('');
     while (step?.kind === 'read') {
       step = step.next.get(valueOf(step.read));
@@ -82,13 +82,13 @@ export class NameMemo<Result> {
     return step?.result;
   }
 
-  /** Keeps `result`, found on a page whose names gave the values of `noted`. */
-  keep(noted: NotedReads, result: Result): void {
+  /** Keeps `result`, found on a page that gave the values of `noted`. */
+  keep(noted: NotedReads<Read>, result: Result): void {
     let steps = this.start;
     let taken: NameValue = '';
     for (const [key, { read, value }] of noted) {
       const known = steps.get(taken);
-      const step: ReadStep<Result> = known?.kind === 'read' && known.key === key ? known : { kind: 'read', key, read, next: new Map() };
+      const step: ReadStep<Result, Read> = known?.kind === 'read' && known.key === key ? known : { kind: 'read', key, read, next: new Map() };
       steps.set(taken, step);
       steps = step.next;
       taken = value;
@@ -155,9 +155,6 @@ export const spaceSteps = (space: SourceSpace): number => {
   return 1;
 };
 
-/** How the value of a form that a shape draws starts, which its `referenceKey` follows. */
-export const FORM_VALUE = 'form ';
-
 /** What reading names in a resource dictionary takes. */
 interface ReadPlace {
   readonly resources: PdfDictionaryEntries;
@@ -218,7 +215,7 @@ export const readValue = (read: NameRead, place: ReadPlace): FoundValue => {
   if (read.kind === 'image-mask') {
     return { value: String(kind === 'mask'), steps: 1 };
   }
-  return { value: kind === 'form' && object?.kind === 'reference' ? `${FORM_VALUE}${referenceKey(object)}` : kind, steps: 1 };
+  return { value: kind === 'form' && object?.kind === 'reference' ? `form ${referenceKey(object)}` : kind, steps: 1 };
 };
 
 /** The names of a page with the resources `entries`, each read once. */

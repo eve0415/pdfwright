@@ -75,8 +75,8 @@ interface ShapePlace {
   readonly page: PdfDictionaryEntries;
   /** Told each name before it is looked up in the resources of the page. */
   readonly inPage: (name: Uint8Array) => void;
-  /** The shape of a form, or undefined for one that cannot be read. */
-  readonly read: (form: PdfStream) => Shape | undefined;
+  /** The shape of the form with `referenceKey` `key`, or undefined for one that cannot be read. */
+  readonly read: (form: PdfStream, key: string) => Shape | undefined;
 }
 
 /** What `shape` paints with the colours of the text that shows it, itself and through the image masks and forms that it draws at any depth, and whether each thing it draws could be told. */
@@ -103,7 +103,7 @@ export const drawnPaints = (shape: Shape, { lookUp, resources, page, inPage, rea
         fill ||= kind === 'mask';
         continue;
       }
-      const drawn = object.kind === 'stream' && kind === 'form' ? read(object) : undefined;
+      const drawn = object.kind === 'stream' && kind === 'form' ? read(object, key) : undefined;
       if (object.kind !== 'stream' || drawn === undefined) {
         known = false;
         continue;
