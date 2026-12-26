@@ -5,7 +5,6 @@ import type { LexLimits, Lexer, Token } from './lexer.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { LongNameKeys } from '../object/longNameKeys.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -350,10 +349,10 @@ class DirectObjectParser {
   }
 }
 
-/** Charges a lexer's work to `meter`: VALUE_WEIGHT per value and key parsed from it plus every byte it scanned, and gives back what its strings took from a bounded load. Call it once per lexer, after its last token, also when parsing failed. */
+/** Charges a lexer's `work` to `meter`, and gives back what its strings took from a bounded load. Call it once per lexer, after its last token, also when parsing failed. */
 export const chargeLexer = (meter: WorkBudget, lexer: Lexer): void => {
   lexer.releaseHeld();
-  meter.charge(VALUE_WEIGHT * lexer.values + lexer.scanned);
+  meter.charge(lexer.work);
 };
 
 /** Parses one direct object at the lexer's position; the lexer shares one array among equal names up to the bound of its table, and repeated keys are found by their decoded bytes, shared or not. Containers deeper than `recursionDepth` are parsed without recursion, with the same result; tests lower it to reach that path with small inputs. */
