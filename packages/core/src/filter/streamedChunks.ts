@@ -10,11 +10,10 @@ import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { updateAdler32 } from '../flate/adler32.ts';
 import { ChunkedInflateOutput } from '../flate/chunkedInflateOutput.ts';
 import { huffmanEntry } from '../flate/huffman.ts';
-import { decodeCompressedChunks, dynamicTrees, fixedTrees, inflateStreamChunksOnce } from '../flate/inflate.ts';
+import { checkZlibHeader, decodeCompressedChunks, inflateStreamChunksOnce, readBlockHeader, trailerFindings } from '../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
 import { hexValue, isWhitespace } from '../parse/characterClass.ts';
@@ -485,58 +484,41 @@ class SourceBits {
   }
 }
 
-// RFC 1950, 2.2: the four-byte Adler-32 of the inflated data, most significant byte first, follows the deflate blocks; decodeStream warns about a missing or wrong one and about bytes after it, in that order.
+// RFC 1950, 2.2: the four-byte Adler-32 of the inflated data, most significant byte first, follows the deflate blocks. It is read, and one byte past it, before trailerFindings judges it.
 const readTrailer = (reader: SourceBits, checksum: number, warnings: Array<LoadWarning>): void => {
   reader.alignByte();
   const offset = reader.bitPosition / 8 + 2;
   let expected = 0;
-  for (let index = 0; index < 4; index++) {
+  let following = 0;
+  for (; following < 4; following++) {
     const byte = reader.byte();
     if (byte === undefined) {
-      warnings.push(flateWarning({ code: 'truncated-trailer', offset }));
-      return;
+      break;
     }
     expected = expected * 256 + byte;
   }
-  if (expected !== checksum) {
-    warnings.push(flateWarning({ code: 'checksum-mismatch', offset }));
+  if (following === 4 && reader.byte() !== undefined) {
+    following++;
   }
-  if (reader.byte() !== undefined) {
-    warnings.push(flateWarning({ code: 'trailing-data', offset: offset + 4 }));
-  }
+  warnings.push(...trailerFindings(offset, following, () => expected === checksum).map(flateWarning));
 };
 
-// RFC 1950, 2.2 and RFC 1951, 3.2.3 to 3.2.7, for a FlateDecode stage that reads the chunks of the stage before it, with inflate.ts's block decoder and output; a failure yields what was inflated before it, as inflateStreamChunksOnce does.
+// RFC 1950, 2.2 and RFC 1951, 3.2.3 to 3.2.7, for a FlateDecode stage that reads the chunks of the stage before it, with inflate.ts's header reader, block decoder and output; a failure yields what was inflated before it, as inflateStreamChunksOnce does.
 const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, stops: Pick<WorkMeter, 'poll'>): Generator<Uint8Array> {
   const cmf = source.byte();
   const flg = source.byte();
-  if (cmf === undefined || flg === undefined) {
-    throw truncatedInputError('truncated zlib header', source.consumed);
-  }
-  if ((cmf & 15) !== 8 || cmf >>> 4 > 7 || (cmf * 256 + flg) % 31 !== 0) {
-    throw new ParseError('invalid zlib header', 0, 'stream-data');
-  }
-  if ((flg & 0x20) !== 0) {
-    throw new UnsupportedFeatureError('preset dictionaries are unsupported');
-  }
+  checkZlibHeader(source.consumed, cmf ?? 0, flg ?? 0);
   const reader = new SourceBits(source, 2);
   const output = new ChunkedInflateOutput(Number.MAX_SAFE_INTEGER, stops);
   let checksum = 1;
   try {
-    let last = 0;
-    while (last === 0) {
-      last = reader.readBits(1);
-      const blockType = reader.readBits(2);
-      if (blockType === 0) {
-        // RFC 1951, 3.2.4: a stored block is byte-aligned, and LEN is checked against its complement NLEN; the bytes present are kept before a missing one is reported.
-        reader.alignByte();
-        const length = reader.readBits(16);
-        const complement = reader.readBits(16);
-        if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
-          throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8), 'stream-data');
-        }
+    let final = false;
+    while (!final) {
+      const block = readBlockHeader(reader, 'oversubscribed');
+      ({ final } = block);
+      if (block.type === 0) {
         // The bit buffer is empty after NLEN: it holds at most 16 bits after aligning, and filling it reads no byte past the bits a read needs.
-        let remaining = length;
+        let remaining = block.length;
         while (remaining > 0) {
           const bytes = source.take(Math.min(remaining, CHUNK));
           if (bytes.length === 0) {
@@ -549,13 +531,11 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
             yield chunk;
           }
         }
-      } else if (blockType === 1 || blockType === 2) {
-        for (const chunk of decodeCompressedChunks(reader, output, blockType === 1 ? fixedTrees() : dynamicTrees(reader, 'oversubscribed'))) {
+      } else {
+        for (const chunk of decodeCompressedChunks(reader, output, block.trees)) {
           checksum = updateAdler32(checksum, chunk);
           yield chunk;
         }
-      } else {
-        throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8), 'stream-data');
       }
       output.endBlock();
     }
@@ -563,13 +543,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
     if (error instanceof ResourceLimitError) {
       throw error;
     }
-    for (let chunk = output.take(); chunk !== undefined; chunk = output.take()) {
-      yield chunk;
-    }
-    const rest = output.finish();
-    if (rest.length > 0) {
-      yield rest;
-    }
+    yield* output.unyielded();
     throw error;
   }
   const rest = output.finish();
