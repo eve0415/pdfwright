@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -15,25 +16,19 @@ import { ChunkedInflateOutput } from '../flate/chunkedInflateOutput.ts';
 import { huffmanEntry } from '../flate/huffman.ts';
 import { decodeCompressedChunks, dynamicTrees, fixedTrees, inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
-import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { eachStreamSpan } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 import { MAX_FILTER_STAGES } from './decodeStream.ts';
 import { cryptError, flateWarning, integerParameter, planFilters, predictorParameters, unsupportedFilter } from './filterPlan.ts';
 import { predictorRowBytes, undoPngBytes, undoTiffComponents, wholeTiffComponents } from './predictor.ts';
 
-/** Where decoding counts the bytes it holds: `reserve` refuses bytes that do not fit before counting any of them, and `release` gives back bytes a reservation counted. */
-export interface ChunkMemory {
-  reserve(bytes: number): void;
-  release(bytes: number): void;
-}
-
 /** What decoding a chain as a stream charges and reserves, and how its decode parameters are read. */
 export interface StreamedChunksOptions {
   /** Charged the byte length of each chunk a stage yields, before it yields it; the caller charges the encoded bytes. */
   readonly meter: WorkMeter;
   /** Where each stage's working bytes and the rows a predictor keeps are reserved while the chunks are read; returning the generator releases them. */
-  readonly memory: ChunkMemory;
+  readonly memory: HeldCount;
   /** Follows an indirect reference in a filter's decode parameters, one step. */
   readonly deref: Deref;
   /** Receives the FlateDecode trailer warnings decodeStream reports, of each stage that has read all of its input, in chain order when the chunks end, are returned or throw. */
@@ -214,7 +209,7 @@ interface PendingEnd {
 /** What a stage charges, reserves and reports to. */
 interface StageContext {
   readonly meter: WorkMeter;
-  readonly memory: ChunkMemory;
+  readonly memory: HeldCount;
   readonly maxPredictorRowBytes: number;
   readonly readOn: () => boolean;
   /** The warnings each stage has reported, one array for each stage in chain order, since the stages are made in that order, so that they go to `warn` in chain order whichever stage reaches the end of its input first. */
@@ -673,7 +668,7 @@ const inflate = function* (source: ByteSource, warnings: Array<LoadWarning>, sto
   readTrailer(reader, checksum, warnings);
 };
 
-const reserveRows = (memory: ChunkMemory, bytes: number): void => {
+const reserveRows = (memory: HeldCount, bytes: number): void => {
   if (!Number.isSafeInteger(bytes)) {
     throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
   }
@@ -698,10 +693,10 @@ const rowBufferPeak = (size: number): number => {
 /** A row buffer that grows towards `size` only as far as the bytes read need, reserving against `memory` what it holds, the old buffer included while it is copied. */
 class RowBuffer {
   bytes: Uint8Array = EMPTY;
-  private readonly memory: ChunkMemory;
+  private readonly memory: HeldCount;
   private readonly size: number;
 
-  constructor(memory: ChunkMemory, size: number) {
+  constructor(memory: HeldCount, size: number) {
     this.memory = memory;
     this.size = size;
   }
@@ -730,7 +725,7 @@ class RowBuffer {
  * Each byte is undone in place in the tagged row as it arrives, from the bytes before it and the row above, and written, so that the work done is proportional to the bytes read, however long the row; a partial last row is undone as far as it goes, as decodeStream's predictor does, and a tag is checked as soon as it arrives, even when no byte follows it.
  * The tagged row grows as its bytes arrive and the row above is kept from the end of the first whole row, so that a long row of which only part arrives holds only that part.
  */
-const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
+const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: HeldCount): Generator<Uint8Array> {
   const size = predictorRowBytes(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const taggedRow = new RowBuffer(memory, size + 1);
@@ -781,7 +776,7 @@ const pngRows = function* (source: ByteSource, writer: ChunkWriter, parameters: 
 };
 
 // ISO 32000-1:2008, 7.4.4.4, NOTE 1: TIFF Predictor 2 predicts each colour component from the same component of the sample to its left. Each component is undone as its last bit arrives and written, so that the work done is proportional to the bytes read, however long the row; a partial last row is undone as far as its whole components go, as decodeStream's predictor does, and the bytes of a row grow as they arrive.
-const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: ChunkMemory): Generator<Uint8Array> {
+const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters: PredictorParameters, memory: HeldCount): Generator<Uint8Array> {
   const { colors, bitsPerComponent: bits } = parameters;
   const size = predictorRowBytes(parameters);
   const buffer = new RowBuffer(memory, size);
@@ -835,22 +830,8 @@ const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters
 /** The input of the next stage: the stream's encoded data, or the chunks the stage before it yields. */
 type StageInput = { readonly kind: 'raw'; readonly data: StreamBytes } | { readonly kind: 'chunks'; readonly chunks: Generator<Uint8Array> };
 
-// The stream's own data, a span at a time; data still in a source read in pages is read a page at a time as the next stage asks for it.
-const rawChunks = function* (data: StreamBytes): Generator<Uint8Array> {
-  if (isSourceStreamBytes(data)) {
-    for (let index = 0; index < data.spanCount; index++) {
-      yield data.span(index);
-    }
-    return;
-  }
-  for (const span of streamSpans(data)) {
-    if (span.length > 0) {
-      yield span;
-    }
-  }
-};
-
-const sourceOf = (input: StageInput): ByteSource => (input.kind === 'raw' ? new ByteSource(rawChunks(input.data), true) : new ByteSource(input.chunks, false));
+const sourceOf = (input: StageInput): ByteSource =>
+  input.kind === 'raw' ? new ByteSource(eachStreamSpan(input.data), true) : new ByteSource(input.chunks, false);
 
 // A stage that throws `error` before reading its input.
 const refused = (input: StageInput, error: Error, context: StageContext): StageInput => {
@@ -1036,7 +1017,7 @@ export const streamedChunks = function* (data: StreamBytes, filters: ReadonlyArr
     input = decoderStage(step, input, context);
   }
   try {
-    yield* input.kind === 'raw' ? rawChunks(input.data) : input.chunks;
+    yield* input.kind === 'raw' ? eachStreamSpan(input.data) : input.chunks;
     // A read-on reads the inputs of the stages that ended before them, the one nearest the last filter first, and reports each stage's warnings once its input has ended.
     if (options.readOn()) {
       for (let pending = context.pending.at(-1); pending !== undefined; pending = context.pending.at(-1)) {
