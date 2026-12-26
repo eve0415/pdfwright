@@ -129,6 +129,8 @@ Embedding a font, drawing a progressive JPEG and creating an ICCBased colour spa
 
 `compareDocuments` reports what differs between two documents by page count, page box, content, resources, fonts, page and document attributes and page-piece data, never by object number. Its `include` option selects those areas. A page's `Resources` that cannot be parsed is reported only when `include` names `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it.
 
+The document attributes include the PDF version, the later of the header's and the catalog's `Version`, as a difference at the path `Version`. A changed catalog `Version` is also a difference of that entry, at `Root`, `Version`.
+
 The `path` and `where` of a difference are getters that spell the path as a new array at each read, so a caller that reads one more than once keeps the array it got. `maxDifferences`, 262,144 by default, bounds the differences one call collects, past which it throws `ResourceLimitError` with reason `max-differences`; pages that share an object each report a difference within it.
 
 Stream data in resources and attributes compares by its decoded bytes, and the content streams among it, those of forms, tiling patterns and Type 3 glyph procedures, by their operations. Data behind an image filter such as `DCTDecode` compares as encoded, so another JPEG file is a difference of the resource; it is `undecodable` only where the two documents encode it with different image filters or parameters.

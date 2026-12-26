@@ -9,6 +9,7 @@ import type { Owner } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
 import type { Place } from './valuePlace.ts';
 
+import { documentVersion } from '../document/documentVersion.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -102,13 +103,26 @@ export const comparePageAttributes = (
   graph(sides, { differences, within: rootPlace(['page', pages.page]), push }).entries({ left, right, path: [], skip: PAGE_COMPARED_ELSEWHERE });
 };
 
-/** Compares the catalog, apart from the page tree and page-piece data, and the document information dictionary (ISO 32000-1:2008, 7.7.2 and 14.3.3). */
+// The PDF version a document conforms to, 0 in documentVersion when neither its header nor its catalog names one.
+const versionSummary = (document: DocumentInternals): ValueSummary => {
+  const version = documentVersion(document);
+  return version === 0 ? { kind: 'absent', text: '' } : { kind: 'version', text: `${String(Math.floor(version / 10))}.${String(version % 10)}` };
+};
+
+/**
+ * Compares the version, the catalog, apart from the page tree and page-piece data, and the document information dictionary (ISO 32000-1:2008, 7.5.2, 7.7.2 and 14.3.3).
+ * The version is the later of the header's and the catalog's, so documents that write one version in different places have the same; the catalog's Version is also compared as the entry it is.
+ */
 export const compareDocumentAttributes = (sides: GraphContext, differences: Differences): void => {
   const push = (place: Place, { a, b }: Summaries): void => {
     differences.push(withPath({ kind: 'document-attribute', a, b }, place));
   };
   const left = catalogDictionary(sides.a);
   const right = catalogDictionary(sides.b);
+  const [versionA, versionB] = [versionSummary(sides.a), versionSummary(sides.b)];
+  if (versionA.text !== versionB.text) {
+    push(rootPlace(['Version']), { a: versionA, b: versionB });
+  }
   const values = graph(sides, { differences, within: rootPlace([]), push });
   if (left !== undefined && right !== undefined) {
     values.entries({ left, right, path: ['Root'], skip: CATALOG_COMPARED_ELSEWHERE });

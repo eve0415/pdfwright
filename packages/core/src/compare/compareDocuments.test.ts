@@ -249,6 +249,14 @@ const duplicated = (resources: string): Uint8Array =>
 
 const emptyPages = { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' };
 
+// A document with no pages, whose header and catalog entry write its version.
+const versioned = (header: string, entry: string) =>
+  loadDocument(
+    buildPdf([{ xref: 'classic', objects: [{ ...catalog, body: `<</Type/Catalog/Pages 2 0 R${entry}>>` }, emptyPages], trailer: '/Root 1 0 R' }], {
+      header,
+    }).bytes,
+  );
+
 const holding = (pages: string, page: string, objects: ReadonlyArray<TestObject>): Uint8Array =>
   pdf([
     { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]${pages}>>` },
@@ -426,6 +434,23 @@ describe('document comparison: results and areas', () => {
     expect(() => compareDocuments(source, source, { maxDifferences })).toThrow(
       expect.objectContaining({ name: 'InvalidArgumentError', reason: 'compare-options', argument: 'options.maxDifferences' }),
     );
+  });
+
+  // ISO 32000-1:2008, 7.5.2 and Table 28: the catalog's Version counts when it is later than the header's.
+  it('compares the version each document conforms to, wherever it is written, and the catalog entry as it is', () => {
+    const compare = (b: LoadedDocument) => compareDocuments(versioned('%PDF-1.3', ''), b).differences;
+    const [absent, name] = [
+      { kind: 'absent', text: '' },
+      { kind: 'name', text: '/1.7' },
+    ];
+    const raised = { kind: 'document-attribute', path: ['Version'], a: { kind: 'version', text: '1.3' }, b: { kind: 'version', text: '1.7' } };
+    const entry = { kind: 'document-attribute', path: ['Root', 'Version'], a: absent, b: name };
+    expect([
+      compare(versioned('%PDF-1.3', '')),
+      compare(versioned('%PDF-1.7', '')),
+      compare(versioned('%PDF-1.3', '/Version/1.7')),
+      compareDocuments(versioned('%PDF-1.7', ''), versioned('%PDF-1.3', '/Version/1.7')).differences,
+    ]).toStrictEqual([[], [raised], [raised, entry], [entry]]);
   });
 
   it('compares no page beyond the shorter page count', () => {
