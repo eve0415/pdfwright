@@ -160,6 +160,8 @@ When the packet is replaced in place, for a key the input leaves out, these are 
 
 An Info value of the wrong type or a date that does not parse is kept unless the packet or the input gives the key a value.
 
+Info text can hold characters that XML 1.0 cannot carry, such as U+0000. When the packet takes its value from such text, those characters are dropped and the same text is written to both sides, with the `info-characters-dropped` finding. Text that holds nothing else gives no value, so the packet's value is taken, or the key is removed when the packet has none.
+
 ### Legacy duplicates and orphans
 
 - Legacy duplicates such as `pdf:Author` are removed (`removedLegacy`).
@@ -188,7 +190,7 @@ With `revisions: 'keep'`, `supersededPackets` counts the packets an incremental 
 ### Errors
 
 - A packet that cannot be read throws `ValidationError` `xmp-unreadable` unless `unreadableXmp: 'replace'`.
-- A value XML 1.0 cannot carry throws `ValidationError` `xmp-unrepresentable`.
+- A value of the input that XML 1.0 cannot carry throws `ValidationError` `xmp-unrepresentable`.
 - A text value holding U+001B throws `InvalidArgumentError` instead, here and wherever the library writes a text string, since that character opens a language escape and no text string can hold it.
 
 Everything is validated before anything changes.
@@ -201,6 +203,7 @@ Its `findings` say what else a caller may need to know:
 
 - a direct Info dictionary made indirect (`info-not-indirect`)
 - a packet re-encoded as UTF-8 (`xmp-transcoded`)
+- characters dropped from stored Info text (`info-characters-dropped`)
 - values left as they were stored (`info-value-kept`, `xmp-value-kept`, `opaque-property-kept`)
 
 ## Cost of an edit

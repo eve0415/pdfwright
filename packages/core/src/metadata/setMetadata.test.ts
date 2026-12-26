@@ -19,6 +19,7 @@ import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { walkedPackets } from '../testing/walkedPackets.ts';
 
 import { formatUuid } from './identifiers.ts';
+import { comparableText } from './mapping.ts';
 import { readMetadata } from './readMetadata.ts';
 import { setMetadata } from './setMetadata.ts';
 
@@ -961,6 +962,33 @@ describe('setting document metadata', () => {
       ['opaque-property-kept'],
       true,
     ]);
+  });
+
+  // XML 1.0, 2.2, production [2] Char leaves out U+0000, U+001B and U+FFFE. The dates give no authoritative side, so Info is taken where the two differ.
+  it.each([
+    ['alone', '<FEFF0041000000420020001BD83DDE00FFFE>', undefined, 'AB \u{1F600}', ['info-characters-dropped'], []],
+    ['beside the same title in the packet', '<FEFF004100420000>', 'AB', 'AB', ['info-characters-dropped'], []],
+    ['beside another title in the packet', '<FEFF004100420000>', 'C', 'AB', ['info-characters-dropped'], [{ key: 'Title', from: 'info', discarded: 'C' }]],
+    ['holding nothing else', '<FEFF00000001>', undefined, undefined, ['info-characters-dropped'], []],
+    ['holding nothing else beside a title in the packet', '<FEFF00000001>', 'C', 'C', [], [{ key: 'Title', from: 'xmp', discarded: '\u{0}\u{1}' }]],
+  ])('drops the characters XML cannot carry from a stored title %s', (_, stored, title, expected, findings, reconciled) => {
+    const xmp = title === undefined ? '' : `<dc:title><rdf:Alt><rdf:li xml:lang="x-default">${title}</rdf:li></rdf:Alt></dc:title>`;
+    const document = load(
+      '/Metadata 4 0 R',
+      [
+        { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet(xmp)) },
+        { number: 5, body: `<</Title${stored}>>` },
+      ],
+      `${ID}/Info 5 0 R`,
+    );
+    const change = setMetadata(document, { modificationDate: MODIFIED });
+    const row = readMetadata(saved(document)).properties.find(property => property.key === 'Title');
+    expect([
+      row?.info,
+      row?.xmp === undefined ? undefined : comparableText(row.xmp),
+      change.findings.map(finding => finding.code),
+      change.reconciled,
+    ]).toStrictEqual([expected, expected, findings, reconciled]);
   });
 
   it('writes a managed property that occurs twice once', () => {

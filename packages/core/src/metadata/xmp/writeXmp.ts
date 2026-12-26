@@ -25,6 +25,11 @@ export interface ManagedValues {
 // XML 1.0 (Fifth Edition), 2.2, production [2] Char: C0 controls other than tab, line feed and carriage return, surrogates, U+FFFE and U+FFFF cannot appear in XML text, even as references.
 const UNREPRESENTABLE = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/u;
 
+const EVERY_UNREPRESENTABLE = new RegExp(UNREPRESENTABLE, 'gu');
+
+/** `value` without the characters XML 1.0 cannot carry. */
+export const representable = (value: string): string => value.replaceAll(EVERY_UNREPRESENTABLE, '');
+
 // XML 1.0, 2.4: & and < are escaped in character data, and > so that ]]> cannot occur; 2.11: a carriage return is written as a reference, since a literal one reads back as a line feed.
 const escapeText = (value: string): string => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\r', '&#13;');
 

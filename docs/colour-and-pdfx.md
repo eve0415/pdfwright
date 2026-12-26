@@ -271,6 +271,7 @@ With `pdfx`, the pass:
 - preserves an existing XMP `DocumentID`, `VersionID` and `RenditionClass`
 - writes `VersionID` `1` and `RenditionClass` `default` when the packet has none
 - derives `InstanceID` deterministically from the edit
+- makes the other values of Info and XMP agree, dropping the characters XML 1.0 cannot carry from Info text it writes to both, as [Metadata](metadata.md#values-the-input-leaves-out) describes
 
 `metadataDate` and `trapped` are required because neither can be inferred from page colours.
 
