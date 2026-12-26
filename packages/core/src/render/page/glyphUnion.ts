@@ -13,6 +13,7 @@ import { isPaintRefusal } from '../../error/heldCount.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { mustPropagate } from '../../error/workBudget.ts';
 import { blendModeOf } from '../blend.ts';
+import { uniteBytes } from '../coverageBytes.ts';
 import { bandPixels, intersectBounds } from '../path.ts';
 
 type Colour = readonly [red: number, green: number, blue: number, alpha: number];
@@ -24,18 +25,6 @@ export const GLYPH_UNION_DETAIL =
 /** The procedure of the outermost Type 3 glyph described with d1 that a paint lies in, the same object for every paint of one showing of that glyph, the forms and glyphs it runs included, or undefined for a paint outside one. */
 export const d1GlyphOf = (event: PaintEvent): ContentSource | undefined =>
   event.context.colour === 'd1-glyph' ? event.context.sources.find(source => source.kind === 'type3-glyph' && source.described === 'd1') : undefined;
-
-// ISO 32000-1:2008, 11.3.7.3: Union(b, s) = b + s − b × s, on coverage bytes, rounded half up.
-const unite = (backdrop: number, source: number): number => {
-  if (source === 0 || backdrop === 255) {
-    return backdrop;
-  }
-  if (backdrop === 0 || source === 255) {
-    return source;
-  }
-  const product = source * (255 - backdrop) + 128;
-  return backdrop + ((product + (product >> 8)) >> 8);
-};
 
 const sameColour = (a: Colour, b: Colour): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
 
@@ -226,7 +215,7 @@ export class GlyphUnion {
       let at = (y - box.top) * width + area.left - box.left;
       let from = (y - band.top) * bandWidth + area.left - band.left;
       for (let x = area.left; x < area.right; x++) {
-        bytes[at] = unite(bytes[at] ?? 0, coverage[from] ?? 0);
+        bytes[at] = uniteBytes(bytes[at] ?? 0, coverage[from] ?? 0);
         at++;
         from++;
       }

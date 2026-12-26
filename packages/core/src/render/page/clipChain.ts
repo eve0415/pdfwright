@@ -17,6 +17,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { pathBytes } from '../../font/glyph/glyphPath.ts';
 import { intersectMask } from '../clip.ts';
+import { uniteBytes } from '../coverageBytes.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { guardBandPath } from '../guardBand.ts';
 import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, rectangle, subpathBytes } from '../path.ts';
@@ -45,11 +46,6 @@ interface FlatGlyph {
 }
 
 const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
-
-const multiplyByte = (a: number, b: number): number => {
-  const product = a * b + 128;
-  return (product + (product >> 8)) >> 8;
-};
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
 
@@ -405,8 +401,7 @@ export class ClipChain {
         for (let x = band.left; x < band.right; x++) {
           const b = coverage[source] ?? 0;
           if (b !== 0) {
-            const a = mask.coverage[target] ?? 0;
-            mask.coverage[target] = b === 255 || a === 255 ? 255 : a === 0 ? b : a + b - multiplyByte(a, b);
+            mask.coverage[target] = uniteBytes(mask.coverage[target] ?? 0, b);
           }
           source++;
           target++;

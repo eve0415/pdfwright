@@ -13,6 +13,7 @@ import { allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { vectorLength } from '../../number/vectorLength.ts';
 import { clipCoverage } from '../clip.ts';
+import { multiplyBytes } from '../coverageBytes.ts';
 import { Flattener, flattenPath } from '../flatten.ts';
 import { guardBandFlat } from '../guardBand.ts';
 import {
@@ -513,12 +514,6 @@ export interface StrokePart {
 
 const roundByte = (value: number): number => Math.floor(value + 0.5);
 
-// The stroke coverage fs at a pixel the clip covers by k, both of 255, cut by the clip: k × fs.
-const clippedStroke = (k: number, fs: number): number => {
-  const product = k * fs + 128;
-  return (product + (product >> 8)) >> 8;
-};
-
 /**
  * Cuts the unclipped coverages of a fill and a stroke by the clip once, in place, so that the knockout of the two cut coverages is the knockout of the unclipped ones cut by the clip (ISO 32000-1:2008, 8.5.4 and 11.7.4.4).
  * With the clip's coverage k at a pixel, found over the union of the two bands as clipCoverage multiplies in a rectangle's area, as a share of the page box's while a soft mask's group is drawn (CompositeTarget.partialPage), and a mask, the stroke becomes fs' = k × fs and the fill ff' = k × ff × (1 − fs) / (1 − fs'), which leaves k × (1 − fs) × ff of the fill beside k × fs of the stroke, each rounded to a byte; where k is 255 both are unchanged.
@@ -570,7 +565,7 @@ const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stro
           continue;
         }
         const fs = strokeRow !== undefined && x >= strokeBand.left && x < strokeBand.right ? (stroke.coverage[strokeRow + x] ?? 0) : 0;
-        const cut = clippedStroke(k, fs);
+        const cut = multiplyBytes(k, fs);
         fill.coverage[index] = cut === 255 ? ff : Math.min(255, roundByte((k * ff * (255 - fs)) / (255 * (255 - cut))));
       }
     }
@@ -582,7 +577,7 @@ const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stro
         if (k === 255) {
           continue;
         }
-        stroke.coverage[index] = k === 0 ? 0 : clippedStroke(k, stroke.coverage[index] ?? 0);
+        stroke.coverage[index] = k === 0 ? 0 : multiplyBytes(k, stroke.coverage[index] ?? 0);
       }
     }
   });
