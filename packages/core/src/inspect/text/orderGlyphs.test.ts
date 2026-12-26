@@ -130,17 +130,30 @@ describe('glyph order', () => {
   ] as const)('reads glyphs in a column whose tops are %s', (_, top, expected) => {
     expect(indexes(orderGlyphs([boxed(0, [0, 90, 10, 100]), boxed(1, [2, 90, 12, top])], 'columns-rtl'))).toStrictEqual(expected);
   });
+
+  it('measures a shared top from the highest glyph, so that a chain of close tops does not make its ends equal', () => {
+    // Glyphs 0 and 1, and 1 and 2, lie 0.006 apart, but 0 and 2 lie 0.012 apart: 2 and 1 share a top and read left to right, and 0 follows them.
+    expect(indexes(orderGlyphs([boxed(0, [0, 90, 10, 100]), boxed(1, [1, 90, 11, 100.006]), boxed(2, [2, 90, 12, 100.012])], 'columns-rtl'))).toStrictEqual([
+      1, 2, 0,
+    ]);
+  });
 });
 
-// Integer boxes, so that tops are equal or at least a point apart and comparing them is transitive; crowded boxes often share edges and tops.
-const boxIn = (extent: number, size: number): fc.Arbitrary<readonly [number, number, number, number]> =>
+// Crowded boxes often share edges and tops, and tops moved up by thousandths make chains of tops closer than 0.01 whose ends are further apart.
+const boxIn = (extent: number, size: number, thousandths = 0): fc.Arbitrary<readonly [number, number, number, number]> =>
   fc
-    .tuple(fc.integer({ min: 0, max: extent }), fc.integer({ min: 0, max: extent }), fc.integer({ min: 1, max: size }), fc.integer({ min: 1, max: size }))
-    .map(([left, bottom, width, height]) => [left, bottom, left + width, bottom + height] as const);
+    .tuple(
+      fc.integer({ min: 0, max: extent }),
+      fc.integer({ min: 0, max: extent }),
+      fc.integer({ min: 1, max: size }),
+      fc.integer({ min: 1, max: size }),
+      fc.integer({ min: 0, max: thousandths }),
+    )
+    .map(([left, bottom, width, height, raised]) => [left, bottom, left + width, bottom + height + raised / 1000] as const);
 
 describe('properties', () => {
   const shuffled = fc
-    .oneof(fc.array(boxIn(60, 12), { maxLength: 24 }), fc.array(boxIn(4, 3), { maxLength: 24 }))
+    .oneof(fc.array(boxIn(60, 12), { maxLength: 24 }), fc.array(boxIn(4, 3), { maxLength: 24 }), fc.array(boxIn(2, 3, 20), { maxLength: 24 }))
     .map(boxes => boxes.map((rectangle, index) => boxed(index, rectangle)))
     .chain(placed => fc.tuple(fc.constant(placed), fc.shuffledSubarray(placed, { minLength: placed.length, maxLength: placed.length })));
   const layout = fc.constantFrom(...LAYOUTS);
