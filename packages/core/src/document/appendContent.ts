@@ -107,6 +107,25 @@ const EXISTING = {
   graphicsState: 'ExtGState',
   initialState: 'ExtGState',
 } as const satisfies Record<RegisteredResource['kind'], ResourceCategory>;
+// The prefix of a name given in each category to a resource whose own name the page came to give another.
+const PREFIX = {
+  ExtGState: 'GS',
+  ColorSpace: 'CS',
+  Shading: 'Sh',
+  XObject: 'Im',
+  Font: 'F',
+  Properties: 'MC',
+} as const satisfies Record<Exclude<ResourceCategory, 'Pattern'>, ResourcePrefix>;
+// ISO 32000-1:2008, 7.8.3, Table 33: the category in which each operator the content builder writes looks a name up.
+const NAMING: ReadonlyMap<string, ResourceCategory> = new Map([
+  ['gs', 'ExtGState'],
+  ['cs', 'ColorSpace'],
+  ['CS', 'ColorSpace'],
+  ['sh', 'Shading'],
+  ['Do', 'XObject'],
+  ['Tf', 'Font'],
+  ['BDC', 'Properties'],
+]);
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
 // Raw content has no builder state, so what it leaves open would take in, or be ended by, whatever is appended after it: a path is not part of the graphics state (ISO 32000-1:2008, 8.4.1), so not even a later Q drops it. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
@@ -278,9 +297,13 @@ export const materializeFonts = (state: FontState): void => {
   }
 };
 
-// The resources of appended content as additions to its page; `found` has each name the page gave one of them already, after its category and a space.
-const additions = (resources: PdfDirectObject | undefined, found: ReadonlySet<string>): Array<ResourceAddition> => {
-  const list: Array<ResourceAddition> = [];
+interface NamedResource extends ResourceAddition {
+  readonly category: keyof typeof PREFIX;
+}
+
+// The resources of appended content by the names it gives them.
+const namedResources = (resources: PdfDirectObject | undefined): Array<NamedResource> => {
+  const list: Array<NamedResource> = [];
   if (resources?.kind !== 'dictionary') {
     return list;
   }
@@ -293,7 +316,7 @@ const additions = (resources: PdfDirectObject | undefined, found: ReadonlySet<st
       throw new ValidationError(`unexpected resource category ${name}`);
     }
     for (const [key, value] of entries.entries.entries()) {
-      list.push({ category: name, name: key, value, found: found.has(`${name} ${latin1(key)}`) });
+      list.push({ category: name, name: key, value });
     }
   }
   return list;
@@ -428,14 +451,38 @@ const resourceValue = (context: ContentContext, resource: RegisteredResource): P
   return value;
 };
 
+// How the numbers of a category's values are compared: a colour space matches one an earlier save rounded, while the numbers of a graphics state compare exactly, since a save can write more fraction digits than the content has.
+const numberReader = (context: ContentContext, category: ResourceCategory): NumberReader =>
+  category === 'ExtGState' ? numberOf : item => writtenNumber(item, context.fractionDigits);
+
+// Drawn content with resource names replaced, each given after its category and a space. The builder writes each operation on a line of its own, its operands and operator parted by single spaces and its strings in hexadecimal, so a name is a whole word of the line its operator ends.
+const renamedContent = (data: Uint8Array, renamed: ReadonlyMap<string, string>): Uint8Array =>
+  new TextEncoder().encode(
+    latin1(data)
+      .split('\n')
+      .map(line => {
+        const category = NAMING.get(line.slice(line.lastIndexOf(' ') + 1));
+        if (category === undefined) {
+          return line;
+        }
+        return line
+          .split(' ')
+          .map(word => {
+            const name = word.startsWith('/') ? renamed.get(`${category} ${word.slice(1)}`) : undefined;
+            return name === undefined ? word : `/${name}`;
+          })
+          .join(' ');
+      })
+      .join('\n'),
+  );
+
 // The name the page's resources of a category already give the resource, if any.
 const existingName = (context: ContentContext, category: ResourceCategory, taken: TakenNames, resource: RegisteredResource): string | undefined => {
   const value = resourceValue(context, resource);
   if (value === undefined) {
     return undefined;
   }
-  // A colour space matches one an earlier save rounded. The numbers of a graphics state compare exactly, since a save can write more fraction digits than the content has.
-  const numberIn = category === 'ExtGState' ? numberOf : (item: PdfDirectObject): number | undefined => writtenNumber(item, context.fractionDigits);
+  const numberIn = numberReader(context, category);
   const key = valueKey(value, numberIn);
   if (key === undefined) {
     return undefined;
@@ -457,14 +504,14 @@ const formObjects = (objects: ContentContext['objects'], placed: ResourceNumbers
   },
 });
 
-// Content drawn with the content builder, with resource names that the page does not use yet; `write` then writes the objects it uses and adds them to the page's resources.
+// Content drawn with the content builder, with resource names that the page does not use yet or gives the same resource; `write` then writes the objects it uses, adds them to the page's resources, and gives the content's bytes.
 const built = (
   context: ContentContext,
   page: PageEntry,
   render: (content: ContentBuilder) => void,
   isolate: boolean,
   catalogEdits: Set<FormCatalogEdit>,
-): { readonly data: Uint8Array; readonly write: () => void } => {
+): (() => Uint8Array) => {
   const taken = new Map<ResourceCategory, TakenNames>();
   // Read again only when an edit was made since, and indexed again only when that edit replaced the category.
   const takenIn = (category: ResourceCategory): TakenNames => {
@@ -489,31 +536,26 @@ const built = (
   // For each prefix, the ordinals of one run whose names are all taken, so that the names a page holds are passed once and not once for each new name.
   const runs = new Map<ResourcePrefix, { readonly from: number; readonly to: number }>();
   const record = createResourceRecord();
-  // The names the page already gives resources of the content, each after its category and a space.
-  const found = new Set<string>();
+  const freeName = (prefix: ResourcePrefix, ordinal: number): string => {
+    const { names } = takenIn(CATEGORY[prefix]);
+    const run = runs.get(prefix);
+    const joins = run !== undefined && ordinal >= run.from && ordinal <= run.to + 1;
+    let number = joins ? run.to + 1 : ordinal;
+    while (names.has(`${prefix}${String(number)}`)) {
+      number++;
+    }
+    const name = `${prefix}${String(number)}`;
+    names.add(name);
+    runs.set(prefix, { from: joins ? run.from : ordinal, to: number });
+    return name;
+  };
   const hooks = createContentHooks(record, context.handles.records, {
     blendingSpace: blendingSpace(context, page),
     existing: resource => {
       const category = EXISTING[resource.kind];
-      const name = existingName(context, category, takenIn(category), resource);
-      if (name !== undefined) {
-        found.add(`${category} ${name}`);
-      }
-      return name;
+      return existingName(context, category, takenIn(category), resource);
     },
-    name: (prefix, ordinal) => {
-      const { names } = takenIn(CATEGORY[prefix]);
-      const run = runs.get(prefix);
-      const joins = run !== undefined && ordinal >= run.from && ordinal <= run.to + 1;
-      let number = joins ? run.to + 1 : ordinal;
-      while (names.has(`${prefix}${String(number)}`)) {
-        number++;
-      }
-      const name = `${prefix}${String(number)}`;
-      names.add(name);
-      runs.set(prefix, { from: joins ? run.from : ordinal, to: number });
-      return name;
-    },
+    name: freeName,
   });
   // As for created pages, the content is wrapped in q and Q, which counts as one level of the 28 that ISO 32000-1:2008, Annex C allows.
   hooks.maxDepth = 27;
@@ -522,7 +564,7 @@ const built = (
   render(session.content);
   refuseUndone(context.handles.records, record);
   const data = isolateContent(session.finish().data);
-  const write = (): void => {
+  return () => {
     // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
     for (const { options } of record.graphicsStates.values()) {
       if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {
@@ -530,9 +572,26 @@ const built = (
       }
     }
     place(context, record, formObjects(context.objects, context.placed, catalogEdits));
-    addPageResources(context, page, additions(resourceDictionary(record, context.placed), found));
+    // The page can have come to give one of the content's names another resource since, by an edit the callback made or an append inside it. Both then keep what they name (ISO 32000-1:2008, 7.8.3): the content's resource takes a new name.
+    const added: Array<ResourceAddition> = [];
+    const renamed = new Map<string, string>();
+    for (const { category, name, value } of namedResources(resourceDictionary(record, context.placed))) {
+      const current = takenIn(category).entries.get(name);
+      if (current === undefined) {
+        added.push({ category, name, value });
+        continue;
+      }
+      const numberIn = numberReader(context, category);
+      const key = valueKey(value, numberIn);
+      if (key === undefined || valueKey(current, numberIn) !== key) {
+        const fresh = freeName(PREFIX[category], 1);
+        renamed.set(`${category} ${latin1(name)}`, fresh);
+        added.push({ category, name: pdfName(fresh).bytes, value });
+      }
+    }
+    addPageResources(context, page, added);
+    return renamed.size === 0 ? data : renamedContent(data, renamed);
   };
-  return { data, write };
 };
 
 const contentStream = (context: ContentContext, data: Uint8Array, compress: boolean): PdfReference => {
@@ -590,19 +649,20 @@ const settledCount = (context: ContentContext, page: PageEntry, existing: Readon
  */
 export const appendPageContent = (context: ContentContext, page: PageEntry, request: AppendRequest): void => {
   const catalogEdits = new Set<FormCatalogEdit>();
-  let data: Uint8Array;
-  let write: (() => void) | undefined;
+  let write: () => Uint8Array;
+  const drawn = typeof request.content === 'function';
   if (typeof request.content === 'function') {
-    ({ data, write } = built(context, page, request.content, request.isolate, catalogEdits));
+    write = built(context, page, request.content, request.isolate, catalogEdits);
   } else {
     // One copy, so the bytes written are the bytes checked; set reads indexed bytes and never calls the content's own iterator.
     const { length } = request.content;
     if (!Number.isSafeInteger(length) || length < 0) {
       throw new InvalidArgumentError('raw content must be a Uint8Array', 'invalid-stream-data');
     }
-    data = allocate(Uint8Array, length, 'the raw content');
-    data.set(request.content);
-    checkRawContent(data, request.isolate);
+    const raw = allocate(Uint8Array, length, 'the raw content');
+    raw.set(request.content);
+    checkRawContent(raw, request.isolate);
+    write = () => raw;
   }
   // Read before anything the content uses is written, so that a page whose content is refused has cost no walk of the other pages' resources.
   const existing = existingContents(context, page);
@@ -610,7 +670,7 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   const settled = existing.slice(0, settledCount(context, page, existing));
   const following = existing.slice(settled.length);
   const isolation = request.isolate && following.length > 0 ? context.isolation(following) : undefined;
-  write?.();
+  const data = write();
   const appended = existing.length > 0 && !request.isolate ? allocate(Uint8Array, data.length + 1, 'the appended content') : data;
   if (appended !== data) {
     appended[0] = 0x0a;
@@ -629,7 +689,7 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   }
   if (isolation !== undefined || following.length === 0) {
     // Drawn content is a q and Q of its own, while raw content is written as given and can leave the state changed.
-    const settledNow = write === undefined ? before : streams;
+    const settledNow = drawn ? streams : before;
     context.settledStreams.set(
       page.reference.objectNumber,
       settledNow.map(item => settledStream(context, item)),

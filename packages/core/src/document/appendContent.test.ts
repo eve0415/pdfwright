@@ -21,7 +21,7 @@ import { embedFont } from '../font/embed/embedFont.ts';
 import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
@@ -531,6 +531,13 @@ const fillBox = (builder: ContentBuilder, options?: { acknowledgeInvisibleOverpr
   builder.fill('nonzero', options);
 };
 
+// The content of a layer that paints in one separation, a shading, an image and one glyph of a font, by their names.
+const drawing = (spot: string, shading: string, image: string, font: string, layer: string): string =>
+  `q\n/OC /${layer} BDC\n/${spot} cs\n1 scn\n/${spot} CS\n1 SCN\n/${shading} sh\nq\n1 0 0 1 0 0 cm\n/${image} Do\nQ\nBT\n/${font} 10 Tf\n<0001> Tj\nET\nEMC\nQ\n`;
+
+const alphaState = (fillAlpha: number): Extract<PdfObject, { kind: 'dictionary' }> =>
+  pdfDictionary(new PdfDictionaryEntries([[pdfName('ca').bytes, pdfReal(fillAlpha)]]));
+
 // A PDF 1.3 file with one page and no content.
 const loadPdf13 = (): LoadedDocument =>
   loadDocument(
@@ -722,6 +729,131 @@ describe('appending built content', () => {
       { isolate: false },
     );
     expect(content(document, 5)).toBe('\nq\n0 0 5 5 re\nf\n0 0 0 0 k\n0 0 5 5 re\nf\n0 0 0 1 k\n0 0 5 5 re\nf\nQ\n');
+  });
+
+  // ISO 32000-1:2008, 7.8.3: a name means what the page's resources give it when the content runs, so content must not be left with a name that came to name something else while its callback ran.
+  it.each<[string, string, (document: LoadedDocument) => void, string, Array<[string, string]>]>([
+    [
+      'gives the name it reused another state',
+      '/Own<</ca 0.5>>',
+      document => {
+        document.set(pdfReference(5, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('Own').bytes, alphaState(0.25)]])));
+      },
+      'GS1',
+      [
+        ['Own', '<</ca 0.25>>'],
+        ['GS1', '<</ca 0.5>>'],
+      ],
+    ],
+    [
+      'removes the name it reused',
+      '/Own<</ca 0.5>>',
+      document => {
+        document.set(pdfReference(5, 0), pdfDictionary());
+      },
+      'Own',
+      [['Own', '<</ca 0.5>>']],
+    ],
+    [
+      'gives the new name it was given to another resource',
+      '',
+      document => {
+        document.page(0).addResource('ExtGState', alphaState(0.25));
+      },
+      'GS2',
+      [
+        ['GS1', '<</ca 0.25>>'],
+        ['GS2', '<</ca 0.5>>'],
+      ],
+    ],
+    [
+      'appends content selecting another state',
+      '',
+      document => {
+        document.page(0).appendContent(inner => {
+          inner.graphicsState({ fillAlpha: 0.25 });
+        });
+      },
+      'GS2',
+      [
+        ['GS1', '<</ca 0.25>>'],
+        ['GS2', '<</ca 0.5>>'],
+      ],
+    ],
+    [
+      'appends content selecting the same state',
+      '',
+      document => {
+        document.page(0).appendContent(inner => {
+          inner.graphicsState({ fillAlpha: 0.5 });
+        });
+      },
+      'GS1',
+      [['GS1', '<</ca 0.5>>']],
+    ],
+  ])('keeps the state content selected when its callback %s', (_, states, edit, name, expected) => {
+    const document = load([...page('/Resources<</ExtGState 5 0 R>>'), { number: 5, body: `<<${states}>>` }]);
+    document.page(0).appendContent(builder => {
+      builder.graphicsState({ fillAlpha: 0.5 });
+      edit(document);
+    });
+    const held = resolved(document, document.page(0).resources().get(pdfName('ExtGState').bytes));
+    expect([
+      latin1Text(document.page(0).contentStreams().streams.at(-1)?.data ?? new Uint8Array()),
+      held.kind === 'dictionary' && [...held.entries.entries()].map(([key, value]) => [latin1Text(key), text(value)]),
+    ]).toStrictEqual([`q\n/${name} gs\nQ\n`, expected]);
+  });
+
+  it('gives new names in every category to what content uses under names an append inside its callback took', () => {
+    const document = load(page('/Resources<<>>'));
+    const [outer, inner] = ['A', 'B'].map((name, index) => {
+      const separation = document.separation({ name, alternate: cmyk(0, 0.5, 0, 0) });
+      const shading = document.shading(gradient(gray(index), gray(1 - index)));
+      const image = document.image({ width: 1, height: 1, colorSpace: 'DeviceGray', bitsPerComponent: 8, samples: Uint8Array.of(index) });
+      const font = embedFont(document, parseOpenTypeFont(syntheticTrueType({ name, characters: [[0x41, 1]], glyphs: [{ advance: 500 }, { advance: 600 }] })));
+      const layer = document.optionalContentGroup(name);
+      return (builder: ContentBuilder): void => {
+        builder.optionalContent(layer, layered => {
+          layered.fillColor(separation, 1);
+          layered.strokeColor(separation, 1);
+          layered.shading(shading);
+          layered.image(image, [1, 0, 0, 1, 0, 0]);
+          layered.text(shown => {
+            shown.font(font, 10);
+            shown.show('A');
+          });
+        });
+      };
+    });
+    if (outer === undefined || inner === undefined) {
+      throw new Error('two drawings are made');
+    }
+    document.page(0).appendContent(builder => {
+      outer(builder);
+      document.page(0).appendContent(inner);
+    });
+    const resources = pdfDictionary(document.page(0).resources());
+    const part = (category: string, name: string): ReturnType<typeof entry> => entry(document, entry(document, resources, category), name);
+    const found = (category: string, names: ReadonlyArray<string>, pattern: RegExp): Array<string | undefined> =>
+      names.map(name => pattern.exec(objectText(part(category, name)))?.[1]);
+    expect([
+      document
+        .page(0)
+        .contentStreams()
+        .streams.map(stream => latin1Text(stream.data)),
+      found('ColorSpace', ['CS1', 'CS2'], /\/Separation \/(\w)/u),
+      ['Im1', 'Im2'].map(name => [...streamBytes(part('XObject', name))]),
+      found('Font', ['F1', 'F2'], /\+(\w)/u),
+      found('Properties', ['MC0', 'MC1'], /\/Name\((\w)\)/u),
+      found('Shading', ['Sh1', 'Sh2'], /\/C0\[(\d)/u),
+    ]).toStrictEqual([
+      [drawing('CS1', 'Sh1', 'Im1', 'F1', 'MC0'), drawing('CS2', 'Sh2', 'Im2', 'F2', 'MC1')],
+      ['B', 'A'],
+      [[1], [0]],
+      ['B', 'A'],
+      ['B', 'A'],
+      ['1', '0'],
+    ]);
   });
 
   // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are PDF 1.4 features, while op, OP and OPM are not; 11.1 makes groups and soft masks PDF 1.4 too.
