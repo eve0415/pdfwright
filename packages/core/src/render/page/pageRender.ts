@@ -140,7 +140,7 @@ export const chargedFlatten = (charges: RenderCharges, path: DevicePath, held?: 
 const SUBROWS = 64;
 
 /** The overlapping scan's subrow midpoints along the path's nonhorizontal edges within the band. A path clipped to a thin last page row can have one visit at `thinSample` in that row, where no regular midpoint reaches it. */
-export const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number): number => {
+const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number): number => {
   let visits = 0;
   const bandTop = band.top;
   const bandBottom = band.bottom;
@@ -311,13 +311,7 @@ export const withPartCoverage = <T>(surface: FillSurface, clip: Clip, source: Fl
 /**
  * Computes the coverage of a device-space path under `clip` as withPartCoverage computes the part flatDevicePart makes of it, the path itself taken at subpathBytes while its coverage is scanned.
  */
-export const withCoverage = <T>(
-  surface: FillSurface,
-  path: DevicePath,
-  mode: CoverageMode | undefined,
-  clip: Clip,
-  use: (part: PartCoverage | undefined) => T,
-): T =>
+const withCoverage = <T>(surface: FillSurface, path: DevicePath, mode: CoverageMode | undefined, clip: Clip, use: (part: PartCoverage | undefined) => T): T =>
   withPartCoverage(
     surface,
     clip,

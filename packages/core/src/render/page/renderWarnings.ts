@@ -219,7 +219,7 @@ export class PendingWarnings {
     }
   }
 
-  /** The warnings held, at most MAX_RENDER_WARNINGS. */
+  /** The warnings held, at most MAX_RENDER_WARNINGS. Read by tests alone. */
   get held(): number {
     return this.first.size;
   }

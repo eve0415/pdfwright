@@ -152,17 +152,17 @@ export class TextDrawer {
     this.outlines.refresh();
   }
 
-  /** The keys of the fonts whose entries are kept (`instanceKey`), least recently used first: at most 1,024 at the default keptStateScaleBytes. */
+  /** The keys of the fonts whose entries are kept (`instanceKey`), least recently used first: at most 1,024 at the default keptStateScaleBytes. Read by tests alone. */
   get keptFonts(): ReadonlyArray<string> {
     return this.outlines.keptFonts;
   }
 
-  /** The bytes of the programs fontProvider gave that its kept answers hold: those of the programs drawn from, and none of a program not used. */
+  /** The bytes of the programs fontProvider gave that its kept answers hold: those of the programs drawn from, and none of a program not used. Read by tests alone. */
   get providedBytes(): number {
     return this.outlines.providedBytes;
   }
 
-  /** The bytes the kept font programs count for. */
+  /** The bytes the kept font programs count for. Read by tests alone. */
   get programBytes(): number {
     return this.outlines.programBytes;
   }

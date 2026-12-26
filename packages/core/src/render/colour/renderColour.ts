@@ -835,7 +835,7 @@ export class RenderColours {
     this.ledger.releaseHeld();
   }
 
-  /** The bytes the kept spaces' conversions are counted as holding, at most KEPT_SPACE_BYTES scaled by the keptStateScaleBytes option, 16 MiB by default. */
+  /** The bytes the kept spaces' conversions are counted as holding, at most KEPT_SPACE_BYTES scaled by the keptStateScaleBytes option, 16 MiB by default. Read by tests alone. */
   get keptBytes(): number {
     return this.ledger.counted;
   }

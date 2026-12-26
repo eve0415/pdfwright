@@ -23,7 +23,7 @@ export const GLYPH_UNION_DETAIL =
   'the paths of a Type 3 glyph described with d1 are composited through their soft mask in parts, since their union could not be widened, so the mask applies more than once where paths of different parts overlap';
 
 /** The procedure of the outermost Type 3 glyph described with d1 that a paint lies in, the same object for every paint of one showing of that glyph, the forms and glyphs it runs included, or undefined for a paint outside one. */
-export const d1GlyphOf = (event: PaintEvent): ContentSource | undefined =>
+const d1GlyphOf = (event: PaintEvent): ContentSource | undefined =>
   event.context.colour === 'd1-glyph' ? event.context.sources.find(source => source.kind === 'type3-glyph' && source.described === 'd1') : undefined;
 
 const sameColour = (a: Colour, b: Colour): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];

@@ -126,7 +126,7 @@ export const checkRecordedSegments = (path: RawPath): void => {
 const mapPoint = ([a, b, c, d, e, f]: Matrix, { x, y }: Point): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
 /** The subpaths with every point and control point mapped by `matrix` (ISO 32000-1:2008, 8.3.4). */
-export const mapSubpaths = (subpaths: ReadonlyArray<PathSubpath>, matrix: Matrix): ReadonlyArray<PathSubpath> =>
+const mapSubpaths = (subpaths: ReadonlyArray<PathSubpath>, matrix: Matrix): ReadonlyArray<PathSubpath> =>
   subpaths.map(({ start, segments, closed }) => ({
     start: mapPoint(matrix, start),
     segments: segments.map(segment =>

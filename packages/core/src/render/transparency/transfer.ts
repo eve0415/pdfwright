@@ -111,7 +111,7 @@ export class TransferTables {
     return this.tables.size;
   }
 
-  /** The bytes the kept entries are counted as holding: at most KEPT_TRANSFER_BYTES, scaled. */
+  /** The bytes the kept entries are counted as holding: at most KEPT_TRANSFER_BYTES, scaled. Read by tests alone. */
   get keptBytes(): number {
     return this.heldBytes;
   }

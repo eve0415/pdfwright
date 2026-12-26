@@ -364,7 +364,7 @@ export interface PageDrawerParts {
  * Paints in the colorants `omitColorants` names are left out, as if the page did not paint them, except while a soft mask's group is drawn, with the forms, groups and soft masks it draws, where ISO 32000-1:2008, 11.7.3 makes no spot colorant available and they are drawn as without the option.
  */
 export class PageDrawer {
-  readonly page: PageRender;
+  private readonly page: PageRender;
   private readonly parts: PageDrawerParts;
   private clip: Clip;
   // The soft masks that failed for the clip in force at their gs: every paint and group under one lies under that failed clip and draws nothing, so none of them is warned of for the mask. Held weakly, for the call.

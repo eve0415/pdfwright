@@ -80,7 +80,7 @@ export class MissingAppearances {
     this.revision = document.objects.objectRevision;
   }
 
-  /** The parent fields read to find the field types of widgets: each of the first 1,024 at the default keptStateScaleBytes read through a reference once in a render however many widgets share it, and every other parent each time a widget's Parent chain reaches it. */
+  /** The parent fields read to find the field types of widgets: each of the first 1,024 at the default keptStateScaleBytes read through a reference once in a render however many widgets share it, and every other parent each time a widget's Parent chain reaches it. Read by tests alone. */
   get parentsRead(): number {
     return this.parentReads;
   }

@@ -236,7 +236,7 @@ export class PaintColours {
     this.held.to(0);
   }
 
-  /** The bytes the kept outputs of shadings are counted as holding: at most 4 MiB, in at most 64 shadings, at the default keptStateScaleBytes. */
+  /** The bytes the kept outputs of shadings are counted as holding: at most 4 MiB, in at most 64 shadings, at the default keptStateScaleBytes. Read by tests alone. */
   get keptBytes(): number {
     return this.heldBytes;
   }
