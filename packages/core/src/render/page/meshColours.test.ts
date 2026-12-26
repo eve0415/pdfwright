@@ -37,19 +37,26 @@ interface Drawn extends RenderedPage {
   readonly peak: number;
 }
 
-// The page of 100 by 70 pixels drawn with `content`, /S being the mesh `body`, /P its shading pattern and /G a transparency group over the whole page, with what the call charged and what its render memory held after it and at most.
+// The page of 100 by 70 pixels drawn with `content`, /S being the mesh `body`, /P its shading pattern, /G a transparency group over the whole page and /D a form that paints the mesh with sh eight times, its DeviceRGB being a CalRGB space, with what the call charged and what its render memory held after it and at most.
 const draw = (body: string, content: string, options: RenderPageOptions = {}): Drawn => {
   const objects: ReadonlyArray<TestObject> = [
     { number: 10, body: '<</PatternType 2/Shading 11 0 R>>' },
     { number: 11, body },
     { number: 12, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 ${String(WIDTH)} ${String(HEIGHT)}]/Group<</S/Transparency/I true>>`, '0 0 1 1 re f') },
+    {
+      number: 13,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 ${String(WIDTH)} ${String(HEIGHT)}]/Resources<</Shading<</S 11 0 R>>/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.95 1 1.09]/Gamma[3 3 3]>>]>>>>`,
+        'q 10 10 20 20 re W n /S sh Q '.repeat(8),
+      ),
+    },
   ];
   const document = loadDocument(
     textPdfBytes({
       pages: [
         {
           mediaBox: `0 0 ${String(WIDTH)} ${String(HEIGHT)}`,
-          resources: '/Shading<</S 11 0 R>>/Pattern<</P 10 0 R>>/XObject<</G 12 0 R>>',
+          resources: '/Shading<</S 11 0 R>>/Pattern<</P 10 0 R>>/XObject<</G 12 0 R/D 13 0 R>>',
           content: `/Pattern cs /P scn ${content}`,
         },
       ],
@@ -96,6 +103,16 @@ describe('a mesh painted again and again', () => {
     const whole = 'q 60 50 20 20 re W n /S sh Q '.repeat(8);
     const mixed = `${fills(24)}${halves}${corners}${whole}${fills(24)}`;
     expect(draw(body, mixed).rgba).toStrictEqual(draw(body, mixed, { maxRenderBytes: 14_000 }).rgba);
+  });
+
+  it('tells the mesh painted in the DefaultRGB space of a form from the one it keeps for the page', () => {
+    // ISO 32000-1:2008, 8.6.5.6: the DefaultRGB of the form's own Resources stands for the DeviceRGB of the mesh there, and the page has none.
+    const onPage = 'q 60 10 20 20 re W n /S sh Q '.repeat(8);
+    const mixed = `${onPage}/D Do q 35 40 20 20 re W n /S sh Q`;
+    const alone = draw(lattice(20, 1), mixed, { maxRenderBytes: 14_000 });
+    const together = draw(lattice(20, 1), mixed);
+    expect({ rgba: together.rgba, warnings: together.warnings }).toStrictEqual({ rgba: alone.rgba, warnings: [] });
+    expect([alone.peak <= 14_000, together.peak >= 28_000]).toStrictEqual([true, true]);
   });
 
   it('gives the bytes of the colours it keeps to a transparency group that needs them, and holds none after the call', () => {
