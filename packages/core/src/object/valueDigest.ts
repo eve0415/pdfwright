@@ -3,6 +3,7 @@ import type { PdfObject } from './pdfObject.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
+import { realNumber } from './objectValues.ts';
 import { DEFAULT_WALK_LIMITS, singleItemArrayRun } from './valueWalk.ts';
 
 // 32-bit FNV-1a.
@@ -83,7 +84,7 @@ class Digest {
         return mixNumber(hash, value.value);
       case 'real':
         // An exact length counts as the double nearest to it, as equality compares it.
-        return mixNumber(hash, typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator));
+        return mixNumber(hash, realNumber(value.value));
       case 'name':
       case 'invalid':
         return mixBytes(hash, value.bytes);

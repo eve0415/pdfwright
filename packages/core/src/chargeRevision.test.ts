@@ -43,7 +43,7 @@ import {
   walkGeometry,
   walkPaints,
 } from '@pdfwright/core/inspect';
-import { checkPdfX4, convertToCmyk, writeGtsPdfxOutputIntent } from '@pdfwright/core/print';
+import { checkPdfX4, convertToCmyk, preparePdfX4Pages, writeGtsPdfxOutputIntent } from '@pdfwright/core/print';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
@@ -73,6 +73,10 @@ const expectedInputs = {
   convertedImageFallbackSource: '1d6212172f56eb73d28d043e864ce07166fadbb6abc6b443b0d74e973baeb3cc',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
+  sharedAnnotsSource: '1e743672d2bff78aeaaa07d197d0e536904061bfa72aecd59c15fe8e0fa1d210',
+  pageDependentAnnotsSource: '34eafa0e79c5f83baf2019657cb8c089dc92b5b42d966e9893415954c71a74f8',
+  utf8TextSource: 'f330aba0aff8fcdd20b6bb7a82cdd54361c19f990ec127f47bc786e1f1455518',
+  severalIntentsSource: 'e70d3878817e12bb42ab44dad8f4a62ff17b165105e5747a3732df47de250f7a',
   javascriptNameTreeSource: 'c0bb8e72b255c1685e7934745149e87ff127ef2a6f65ea231a754200c004e962',
   lzwFilterFoundSource: 'c2f81658c53fab91e44720fbb23725061e13990c991f158f6d8b0a2b01011aaf',
   xmpPacketSource: '3a640695742a18361fc166d8d2818447df8c1f3bd931c699a146b46d62b47e48',
@@ -432,6 +436,65 @@ const sharedAppearancesSource = () =>
       body: ['<</Subtype/Square/AP 7 0 R>>', '<</Subtype/Square/AP<</N 7 0 R>>>>', '<</Subtype/Type3/CharProcs 7 0 R>>'][index % 3] ?? '',
     })),
   ]);
+
+// Two opaque pages that share one Annots array of three annotations, whose appearances are one dictionary of two states, both one form of the given entries. The first page's content selects a state with two blend modes twice.
+const sharedAnnotsSource = (form: string) =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 9 9]/Resources<</ExtGState<</GS 9 0 R>>>>>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/TrimBox[0 0 9 9]/Annots 5 0 R/Contents 8 0 R>>' },
+        { number: 4, body: '<</Type/Page/Parent 2 0 R/TrimBox[0 0 9 9]/Annots 5 0 R>>' },
+        { number: 5, body: '[6 0 R 6 0 R 6 0 R]' },
+        { number: 6, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 1 1]/AP<</N<</On 7 0 R/Off 7 0 R>>>>>>' },
+        { number: 7, body: streamBody(`/Subtype/Form/BBox[0 0 1 1]${form}`, '0 0 1 1 re f') },
+        { number: 8, body: streamBody('', '/GS gs /GS gs') },
+        { number: 9, body: '<</BM[/Normal/Compatible]>>' },
+      ],
+    },
+  ]).bytes;
+
+// A PDF 2.0 file whose Info and outline name one string marked as UTF-8, and one of whose fields has options in an array of its own and a text stream as its value, both marked as UTF-8.
+const utf8TextSource = () =>
+  buildPdf(
+    [
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R/Info 5 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Outlines 4 0 R/AcroForm<</Fields[8 0 R]>>>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Resources<<>>>>' },
+          { number: 4, body: '<</First 7 0 R/Last 7 0 R/Count 1>>' },
+          { number: 5, body: '<</Title 6 0 R/Author<EFBBBFE38182>>>' },
+          { number: 6, body: '<EFBBBFE38182>' },
+          { number: 7, body: '<</Title 6 0 R/Parent 4 0 R>>' },
+          { number: 8, body: '<</FT/Ch/T(a)/Opt 9 0 R/V 10 0 R>>' },
+          { number: 9, body: '[(b)<EFBBBFE38182>]' },
+          { number: 10, body: streamBody('/Filter/ASCIIHexDecode', 'EFBBBFE38182>') },
+        ],
+      },
+    ],
+    { header: '%PDF-2.0' },
+  ).bytes;
+
+// Three GTS_PDFX output intents, of which the PDF/X-4 rules check the first and find that there is a second.
+const severalIntentsSource = () =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OutputIntents[4 0 R 5 0 R 6 0 R]>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/TrimBox[0 0 9 9]/Resources<<>>>>' },
+        ...[4, 5, 6].map(number => ({ number, body: '<</S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)>>' })),
+      ],
+    },
+  ]).bytes;
 
 // A JavaScript name tree, which decides the PDF/X-4 JavaScript rule before the rule reads actions, beside 20 actions whose S entries are one indirect name.
 const javascriptNameTreeSource = () =>
@@ -4444,6 +4507,10 @@ const inputs = {
   convertedImageFallbackSource: convertedImageFallbackSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   sharedAppearancesSource: sharedAppearancesSource(),
+  sharedAnnotsSource: sharedAnnotsSource('/Resources<<>>'),
+  pageDependentAnnotsSource: sharedAnnotsSource(''),
+  utf8TextSource: utf8TextSource(),
+  severalIntentsSource: severalIntentsSource(),
   javascriptNameTreeSource: javascriptNameTreeSource(),
   lzwFilterFoundSource: lzwFilterFoundSource(),
   xmpPacketSource: xmpPacketSource(),
@@ -6329,6 +6396,26 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    'checkPdfX4.severalIntentsWithoutCache': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.severalIntentsSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            checkPdfX4(document);
+          },
+        };
+      }),
+    // The second page finds the shared array opaque without reading it.
+    'preparePdfX4Pages.sharedAnnots': () =>
+      charged(inputs.sharedAnnotsSource, document => {
+        expect(preparePdfX4Pages(document).addedPageGroups, 'Both pages must be read to their end.').toStrictEqual([]);
+      }),
+    // The form takes the resources of the page, so each page reads the shared array.
+    'preparePdfX4Pages.pageDependentAnnots': () =>
+      charged(inputs.pageDependentAnnotsSource, document => {
+        expect(preparePdfX4Pages(document).addedPageGroups, 'Both pages must be read to their end.').toStrictEqual([]);
+      }),
     'checkPdfX4.javascriptNameTreeWithoutCache': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.javascriptNameTreeSource, { parsedObjectCacheBytes: 0 });
@@ -6459,6 +6546,16 @@ const chargeMeasurements = () => {
       charged(inputs.pageProfileSource, document => {
         const { profile } = writeGtsPdfxOutputIntent(document, { outputProfile: outputProfileBytes, ...conversionOptions.outputIntent });
         expect(profile, 'The intent must share the page space stream that holds the profile.').toStrictEqual(pdfReference(12, 0));
+      }),
+    'writeGtsPdfxOutputIntent.utf8Text': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.utf8TextSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            writeGtsPdfxOutputIntent(document, { outputProfile: outputProfileBytes, ...conversionOptions.outputIntent });
+          },
+        };
       }),
     // The second page reaches object 4 through the reference the first page searched, so with no parsed-object cache the search still parses object 4 and its entries, and decodes object 12, once.
     'writeGtsPdfxOutputIntent.sharedColorSpace': () =>

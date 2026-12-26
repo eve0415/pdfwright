@@ -1,5 +1,5 @@
 {
-  "revision": 118,
+  "revision": 119,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -430,6 +430,10 @@
     "readMetadata.packetHeadersInOneObject": 674,
     "setMetadata.xmpPacket": 36668,
     "setMetadata.givenInstanceId": 21964,
-    "save.afterSetMetadata": 19791
+    "save.afterSetMetadata": 19791,
+    "checkPdfX4.severalIntentsWithoutCache": 25845,
+    "preparePdfX4Pages.sharedAnnots": 7088,
+    "preparePdfX4Pages.pageDependentAnnots": 7470,
+    "writeGtsPdfxOutputIntent.utf8Text": 22878
   }
 }

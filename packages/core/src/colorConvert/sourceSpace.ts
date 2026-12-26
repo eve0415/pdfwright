@@ -12,6 +12,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 export type SourceSpace =
@@ -79,16 +80,7 @@ const dictionary = (context: ResolveContext, value: PdfDirectObject | undefined)
   return found?.kind === 'dictionary' ? found.entries : undefined;
 };
 
-const number = (context: ResolveContext, value: PdfDirectObject | undefined): number | undefined => {
-  const found = deref(context, value);
-  if (found?.kind === 'integer') {
-    return found.value;
-  }
-  if (found?.kind === 'real' && typeof found.value === 'number') {
-    return found.value;
-  }
-  return undefined;
-};
+const number = (context: ResolveContext, value: PdfDirectObject | undefined): number | undefined => numberOf(deref(context, value));
 
 const numbers = (context: ResolveContext, value: PdfDirectObject | undefined, length: number): Array<number> | undefined => {
   const items = array(context, value);

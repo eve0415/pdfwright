@@ -9,7 +9,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 
-import { pdfTextString, readInfoValues, decodeTextString } from './documentInfo.ts';
+import { pdfTextString, readInfoValues, decodeTextString, utf16FromUtf8 } from './documentInfo.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
@@ -175,7 +175,10 @@ describe('reading text strings', () => {
     ['a code point above U+10FFFF', [0xf4, 0x90, 0x80, 0x80], { text: '����', replaced: 4 }],
     ['the largest code point', [0xf4, 0x8f, 0xbf, 0xbf], { text: '\u{10FFFF}', replaced: 0 }],
   ])('decodes UTF-8 after the bytes 239, 187 and 191: %s', (_name, bytes, expected) => {
-    expect(decodeTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes), PDF_20)).toStrictEqual({ encoding: 'utf8', languages: [], ...expected });
+    const utf8 = Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes);
+    expect(decodeTextString(utf8, PDF_20)).toStrictEqual({ encoding: 'utf8', languages: [], ...expected });
+    // The replacements are written as U+FFFD, which is text of its own there.
+    expect(decodeTextString(utf16FromUtf8(utf8), PDF_17)).toStrictEqual({ encoding: 'utf-16be', languages: [], ...expected, replaced: 0 });
   });
 
   it.each([
@@ -198,7 +201,9 @@ describe('reading text strings', () => {
     ['an escape the UTF-16BE form of', [0x00, 0x1b, 0x6a, 0x61, 0x00, 0x1b], { text: '\u0000\u001Bja\u0000\u001B', languages: [], replaced: 0 }],
     ['an escape after an unfinished sequence', [0xe5, 0x1b, 0x6a, 0x61, 0x1b, 0x41], { text: '�A', languages: ['ja'], replaced: 1 }],
   ])('removes UTF-8 language escapes: %s', (_name, bytes, expected) => {
-    expect(decodeTextString(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes), PDF_20)).toStrictEqual({ encoding: 'utf8', ...expected });
+    const utf8 = Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes);
+    expect(decodeTextString(utf8, PDF_20)).toStrictEqual({ encoding: 'utf8', ...expected });
+    expect(decodeTextString(utf16FromUtf8(utf8), PDF_17)).toStrictEqual({ encoding: 'utf-16be', ...expected, replaced: 0 });
   });
 
   // ISO 32000-1:2008, 7.9.2.2: before PDF 2.0 a text string is "encoded in either PDFDocEncoding or the UTF-16BE Unicode character encoding scheme", so the bytes that mark UTF-8 in PDF 2.0 are the PDFDocEncoding characters ï»¿ and the byte 27 is ˙.

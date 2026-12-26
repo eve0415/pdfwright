@@ -13,6 +13,7 @@ import type { CopiedObject } from './placementHost.ts';
 import type { SelectedPlacement } from './selectedLayers.ts';
 
 import { compareBytes } from '../bytes/compareBytes.ts';
+import { isSoftMaskedImage, isTransparentState } from '../content/compositing.ts';
 import { selectedGroups } from '../content/optionalContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
@@ -219,15 +220,6 @@ const deref = (page: Copies, value: PdfDirectObject | undefined): PdfDirectObjec
 
 const enabled = (value: PdfDirectObject | undefined): boolean => value?.kind === 'boolean' && value.value;
 
-const blends = (page: Copies, value: PdfDirectObject | undefined): boolean => {
-  const mode = deref(page, value);
-  const modes = mode?.kind === 'array' ? mode.items : [mode];
-  return modes.some(item => {
-    const name = nameOf(deref(page, item));
-    return name !== undefined && name !== 'Normal' && name !== 'Compatible';
-  });
-};
-
 interface Features {
   readonly transparency: boolean;
   readonly membership: boolean;
@@ -254,8 +246,9 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
   let membership = false;
   let expression = false;
   const layers = new Set<number | undefined>();
+  const resolve = (value: PdfDirectObject | undefined): PdfDirectObject | undefined => deref(page, value);
   const scan = (entries: PdfDictionaryEntries, isStream: boolean, id?: number): void => {
-    const entry = (name: Uint8Array): PdfDirectObject | undefined => deref(page, entries.get(name));
+    const entry = (name: Uint8Array): PdfDirectObject | undefined => resolve(entries.get(name));
     const type = nameOf(entry(TYPE));
     membership ||= type === 'OCMD';
     expression ||= type === 'OCMD' && entries.has(key('VE'));
@@ -265,21 +258,11 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
     // ISO 32000-1:2008, Tables 58, 89, 95 and 147: graphics states, images and nested forms can introduce transparency.
     if (isStream) {
       const subtype = nameOf(entry(SUBTYPE));
-      transparency ||=
-        subtype === 'Image' &&
-        ((entry(key('SMask'))?.kind ?? 'null') !== 'null' ||
-          // SMask is a stream reference; deref only resolves direct objects.
-          entries.get(key('SMask'))?.kind === 'reference' ||
-          (numberOf(entry(key('SMaskInData'))) ?? 0) > 0);
+      transparency ||= subtype === 'Image' && isSoftMaskedImage(entries, resolve);
       const group = entry(GROUP);
       transparency ||= subtype === 'Form' && group?.kind === 'dictionary' && nameOf(deref(page, group.entries.get(S))) === 'Transparency';
     } else {
-      const mask = entry(key('SMask'));
-      transparency ||=
-        blends(page, entries.get(key('BM'))) ||
-        (numberOf(entry(key('CA'))) ?? 1) < 1 ||
-        (numberOf(entry(key('ca'))) ?? 1) < 1 ||
-        (mask !== undefined && mask.kind !== 'null' && nameOf(mask) !== 'None');
+      transparency ||= isTransparentState(entries, resolve);
       overprint ||= enabled(entry(key('OP'))) || enabled(entry(key('op')));
     }
     // Both indirect and direct resource dictionaries can carry these values.

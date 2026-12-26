@@ -17,12 +17,14 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
-import { pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
+import { PDF_2_0, pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
+import { latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
 import { registeredPrintingConditions } from './printingConditions.ts';
+import { rewriteUtf8Text } from './rewriteUtf8Text.ts';
 
 /** Embeds a CMYK output profile and printing-condition identifier; conflicting intents are refused and PDF/X version handling defaults on, with ValidationError reasons `output-intent-conflict`, `color-space`, or, when lowering the version for PDF/X, `pdf-extensions` under ISO 32000-1:2008, 14.11.5, Table 365. */
 export interface OutputIntentOptions {
@@ -38,7 +40,7 @@ export interface OutputIntentOptions {
   readonly registryName?: string;
   /** Whether to refuse or replace a conflicting intent; defaults to refuse. */
   readonly existing?: 'refuse' | 'replace';
-  /** Whether to write PDF version 1.6 in place of a higher catalog Version and header version, for PDF/X-4, refusing a catalog with Extensions; defaults to true. */
+  /** Whether to write PDF version 1.6 in place of a higher catalog Version and header version, for PDF/X-4, rewriting the text strings a PDF 2.0 file stores as UTF-8 as UTF-16BE and refusing a catalog with Extensions; defaults to true. */
   readonly pdfx?: boolean;
 }
 
@@ -60,8 +62,6 @@ interface ExistingIntent {
 }
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const latin1 = new TextDecoder('latin1');
-const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? latin1.decode(value.bytes) : undefined);
 const sameIdentity = (a: IccProfile, b: IccProfile): boolean => a.identity.every((byte, index) => byte === b.identity[index]);
 
 interface ReadExistingInput {
@@ -69,7 +69,7 @@ interface ReadExistingInput {
   readonly catalog: PdfDictionaryEntries;
   readonly destination: IccProfile;
   readonly replacement: boolean;
-  /** The PDF version as which a kept intent's identifier is read, which decides how its text string is decoded. */
+  /** The PDF version of the document, which decides how the text string of a kept intent's identifier is decoded. */
   readonly version: number;
 }
 
@@ -171,6 +171,8 @@ interface Prepared {
   readonly catalog: PdfDictionaryEntries;
   readonly condition: PrintingCondition | undefined;
   readonly existing: ReadonlyArray<ExistingIntent>;
+  /** The PDF version of the document before the call lowers it. */
+  readonly version: number;
 }
 
 // pdfTextString writes ASCII or UTF-16BE, which every PDF version reads alike, so text is compared as it reads back once written, as checkPdfX4 reads it.
@@ -215,10 +217,9 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
   if (options.pdfx !== false && catalog.entries.has(key('Extensions'))) {
     throw new ValidationError('PDF extensions prevent PDF/X-4 version lowering', 'pdf-extensions');
   }
-  // With PDF/X version lowering, the identifier is compared as PDF 1.6, the version lowering writes, reads text strings (ISO 32000-1:2008, 7.9.2.2), so that descriptions stored as UTF-8 are not kept where the lowered file reads them as PDFDocEncoding.
-  const version = options.pdfx === false ? documentVersion(internals) : Math.min(documentVersion(internals), 16);
+  const version = documentVersion(internals);
   const existing = readExisting({ internals, catalog: catalog.entries, destination, replacement: options.existing === 'replace', version });
-  return { internals, root, catalog: catalog.entries, condition, existing };
+  return { internals, root, catalog: catalog.entries, condition, existing, version };
 };
 
 interface NewEntriesInput {
@@ -259,16 +260,14 @@ interface PlaceInput {
   readonly document: LoadedDocument;
   readonly prepared: Prepared;
   readonly sameGts: ExistingIntent | undefined;
+  readonly removed: ReadonlyArray<ExistingIntent>;
   readonly profile: PdfReference;
   readonly options: OutputIntentOptions;
 }
 
-const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): boolean => {
-  const { catalog, root, existing, internals, condition } = prepared;
-  const unparsed = unparsedBehind(
-    internals,
-    existing.filter(intent => !intent.matches),
-  );
+const place = ({ document, prepared, sameGts, removed, profile, options }: PlaceInput): boolean => {
+  const { catalog, root, existing, internals, condition, version } = prepared;
+  const unparsed = unparsedBehind(internals, removed);
   const entries = newEntries({ options, condition, sameGts, profile });
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
@@ -278,12 +277,12 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
   const items: Array<PdfDirectObject> = [updated];
   for (const intent of existing) {
     // ISO 32000-1:2008, Table 28 and 7.3.10: OutputIntents holds output intent dictionaries, each written directly or as an indirect reference.
-    if (intent.matches && intent !== sameGts) {
+    if (intent.matches && intent.subtype !== 'GTS_PDFX') {
       items.push(intent.reference ?? pdfDictionary(intent.entries));
     }
   }
   catalog.set(key('OutputIntents'), pdfArray(items));
-  const catalogVersion = nameOf(catalog.get(key('Version')));
+  const catalogVersion = nameOf(internals.objects.deref(catalog.get(key('Version'))));
   const catalogLowered = options.pdfx !== false && catalogVersion !== undefined && versionNumber(catalogVersion) > 16;
   if (catalogLowered) {
     catalog.set(key('Version'), pdfName('1.6'));
@@ -299,15 +298,18 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
       }
     }
   };
-  for (const intent of existing) {
+  for (const intent of removed) {
     if (!intent.matches && intent.reference !== undefined) {
       remove(intent.reference);
     }
   }
   const reachable = reachableObjects(internals).objects;
-  for (const intent of existing) {
-    if (!intent.matches && intent.profile !== undefined && !reachable.has(intent.profile.objectNumber)) {
-      remove(intent.profile);
+  for (const intent of removed) {
+    // An intent with the caller's profile can still be read, so one that something else references stays for it.
+    for (const reference of [intent.matches ? intent.reference : undefined, intent.profile]) {
+      if (reference !== undefined && !reachable.has(reference.objectNumber)) {
+        remove(reference);
+      }
     }
   }
   for (const reference of unparsed) {
@@ -315,10 +317,14 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
       remove(reference);
     }
   }
+  // The version lowering writes is one that reads a string stored as UTF-8 as PDFDocEncoding (ISO 32000-1:2008, 7.9.2.2).
+  if (options.pdfx !== false && version >= PDF_2_0) {
+    rewriteUtf8Text(internals, reachable);
+  }
   return catalogLowered;
 };
 
-/** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile: a kept intent's profile stream, else the first stream of a page ICCBased colour space (8.6.5.5) in page order whose N is 4, whose entries are only Length, Filter, DecodeParms, DL, N and Alternate, and whose data decodes to exactly the profile's bytes, decoded and charged within the call, else a new stream; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed within the limits and that nothing else references, so that the document can still be saved. */
+/** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile: a kept intent's profile stream, else the first stream of a page ICCBased colour space (8.6.5.5) in page order whose N is 4, whose entries are only Length, Filter, DecodeParms, DL, N and Alternate, and whose data decodes to exactly the profile's bytes, decoded and charged within the call, else a new stream; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed within the limits and that nothing else references, so that the document can still be saved. The intent written is the only GTS_PDFX one the file keeps: of several with the caller's profile, the first that names `outputConditionIdentifier`, or else the first, is updated and the others are removed, while intents of other subtypes with that profile stay. */
 export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange =>
   withDocumentOperation(document, () => {
     const internals = internalsOf(document);
@@ -364,7 +370,7 @@ const pageProfileStream = (internals: DocumentInternals, profile: Uint8Array): P
     const spaces = tolerated(() => {
       const value = effectiveResources(objects, entry, cache)?.get(key('ColorSpace'));
       if (value?.kind === 'reference') {
-        const text = `${String(value.objectNumber)} ${String(value.generation)}`;
+        const text = referenceKey(value);
         if (searchedReferences.has(text)) {
           return undefined;
         }
@@ -383,13 +389,13 @@ const pageProfileStream = (internals: DocumentInternals, profile: Uint8Array): P
         if (space?.kind !== 'array' || nameOf(objects.deref(space.items[0])) !== 'ICCBased' || stream?.kind !== 'reference') {
           return undefined;
         }
-        const text = `${String(stream.objectNumber)} ${String(stream.generation)}`;
+        const text = referenceKey(stream);
         if (seen.has(text)) {
           return undefined;
         }
         seen.add(text);
         const object = objects.deref(stream);
-        if (object?.kind !== 'stream' || [...object.dictionary.entries()].some(([name]) => !sharedProfileKeys.has(latin1.decode(name)))) {
+        if (object?.kind !== 'stream' || [...object.dictionary.entries()].some(([name]) => !sharedProfileKeys.has(latin1(name)))) {
           return undefined;
         }
         const components = objects.deref(object.dictionary.get(key('N')));
@@ -411,8 +417,13 @@ const writeIntent = (document: LoadedDocument, options: OutputIntentOptions): Ou
   const prepared = prepare(document, options);
   const { existing, internals } = prepared;
   const retained = existing.filter(intent => intent.matches);
-  const sameGts = retained.find(intent => intent.subtype === 'GTS_PDFX');
-  const reused = retained.find(intent => intent.profile !== undefined)?.profile;
+  const sameSubtype = retained.filter(intent => intent.subtype === 'GTS_PDFX');
+  const sameGts = sameSubtype.find(intent => intent.identifier === options.outputConditionIdentifier) ?? sameSubtype[0];
+  // The file names one PDF/X printing condition, the one written, so every other GTS_PDFX intent goes, except that a second reference to the one written is only not listed again.
+  const relisted = (intent: ExistingIntent): boolean =>
+    intent.reference !== undefined && sameGts?.reference !== undefined && referenceKey(intent.reference) === referenceKey(sameGts.reference);
+  const removed = existing.filter(intent => !intent.matches || (intent.subtype === 'GTS_PDFX' && intent !== sameGts && !relisted(intent)));
+  const reused = sameGts?.profile ?? retained.find(intent => intent.profile !== undefined)?.profile;
   const shared = reused === undefined ? pageProfileStream(internals, options.outputProfile) : undefined;
   const compressed = reused === undefined && shared === undefined ? deflateZlib(options.outputProfile) : undefined;
   const profile =
@@ -434,9 +445,8 @@ const writeIntent = (document: LoadedDocument, options: OutputIntentOptions): Ou
     stream.dictionary.set(key('N'), pdfInteger(4));
     document.set(reused, stream);
   }
-  const catalogLowered = place({ document, prepared, sameGts, profile, options });
-  const removed = existing.filter(intent => !intent.matches);
-  internals.objects.requireFullRewrite('color-conversion');
+  const catalogLowered = place({ document, prepared, sameGts, removed, profile, options });
+  internals.objects.requireFullRewrite('pdfx-preparation');
   if (options.pdfx !== false) {
     internals.lowerPdfX4Version(catalogLowered);
   }

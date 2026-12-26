@@ -13,6 +13,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
+import { dictionaryOf, numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -67,21 +68,12 @@ const XOBJECT = pdfName('XObject').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const MK = pdfName('MK').bytes;
 
-const dictionaryOf = (value: PdfDirectObject | PdfStream | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
+const colorComponent = (value: PdfDirectObject): number => {
+  const component = numberOf(value);
+  if (component === undefined) {
+    throw new ValidationError('annotation colour component is not numeric', 'color-space');
   }
-  return value?.kind === 'stream' ? value.dictionary : undefined;
-};
-
-const numberOf = (value: PdfDirectObject): number => {
-  if (value.kind === 'integer') {
-    return value.value;
-  }
-  if (value.kind === 'real' && typeof value.value === 'number') {
-    return value.value;
-  }
-  throw new ValidationError('annotation colour component is not numeric', 'color-space');
+  return component;
 };
 
 /** The identity of category `key` of `resources`, which `value` names, when carriers can share it: an indirect category, or a direct one in an indirect resource dictionary. */
@@ -190,7 +182,7 @@ const annotationColor = (scan: Scan, value: PdfDirectObject | undefined): PdfDir
   if (value?.kind !== 'array' || value.items.length !== 3) {
     return undefined;
   }
-  const rgb = value.items.map(item => numberOf(item));
+  const rgb = value.items.map(item => colorComponent(item));
   if (rgb.every(component => component === 0) && scan.options.pureBlack !== 'convert') {
     return pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(0), pdfInteger(1)]);
   }

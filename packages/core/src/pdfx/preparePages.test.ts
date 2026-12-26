@@ -1,5 +1,5 @@
 import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import * as fc from 'fast-check';
@@ -8,10 +8,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pt } from '../length/length.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfDictionary, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { checkPdfX4 } from './checkPdfX4.ts';
@@ -225,6 +226,30 @@ const otherGenerationFonts = (content: string) =>
     { number: 8, body: '<</T 5 0 R>>' },
   ]);
 
+/** One page for each graphics state GS given, all naming one Annots array of `count` references to annotation 6, whose appearance dictionary is object 7, whose 200 states name the form in object 8, which selects GS. */
+const sharing = (states: ReadonlyArray<string>, count: number, form: string, options: LoadOptions = {}) =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[${states.map((_, index) => `${String(10 + index)} 0 R`).join(' ')}]/Count ${String(states.length)}>>` },
+          { number: 5, body: `[${Array.from({ length: count }, () => '6 0 R').join(' ')}]` },
+          { number: 6, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/AP 7 0 R>>' },
+          { number: 7, body: `<</N<<${Array.from({ length: 200 }, (_, index) => `/S${String(index)} 8 0 R`).join('')}>>>>` },
+          { number: 8, body: streamBody(`/Subtype/Form/BBox[0 0 10 10]${form}`, '/GS gs 0 0 10 10 re f') },
+          ...states.map((state, index) => ({
+            number: 10 + index,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/TrimBox[0 0 100 100]/Resources<</ExtGState<</GS<<${state}>>>>>>/Annots 5 0 R>>`,
+          })),
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+    options,
+  );
+
 const grow = ([left, bottom, right, top]: readonly [number, number, number, number], [dl, db, dr, dt]: readonly [number, number, number, number]) =>
   [left - dl, bottom - db, right + dr, top + dt] as const;
 
@@ -266,6 +291,14 @@ describe('pdfx page preparation', () => {
     const document = single('<</ExtGState<</GS1 5 0 R>>>>', streamBody('', '/GS1 gs'), [{ number: 5, body: state }]);
     preparePdfX4Pages(document);
     expect(document.save().mode).toBe(mode);
+  });
+
+  it('refuses an incremental save of added page boxes as PDF/X preparation', () => {
+    const document = boxed('');
+    preparePdfX4Pages(document);
+    const save = () => document.save({ mode: 'incremental' });
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'pdfx-preparation' }));
   });
 
   it('defaults the TrimBox to the CropBox, reduced to the MediaBox and to an explicit BleedBox', () => {
@@ -353,12 +386,25 @@ describe('pdfx page preparation', () => {
     expect(addedGroups(document)).toStrictEqual(groups);
   });
 
+  it.each<[string, 'ca' | 'CA', PdfDirectObject, Array<number>]>([
+    ['one half', 'ca', pdfReal(pt(0.5)), [0]],
+    ['one half', 'CA', pdfReal(pt(0.5)), [0]],
+    ['one', 'ca', pdfReal(pt(1)), []],
+  ])('reads an alpha that an edit gives as the exact length %s in %s', (_, name, alpha, groups) => {
+    const document = single('<</ExtGState<</GS1 5 0 R>>>>', streamBody('', '/GS1 gs 0 0 10 10 re f'), [{ number: 5, body: '<<>>' }]);
+    document.set(pdfReference(5, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName(name).bytes, alpha]])));
+    const saved = reloaded(document);
+    expect([addedGroups(document), addedGroups(saved)]).toStrictEqual([groups, groups]);
+  });
+
   it.each<[string, string, Array<number>]>([
     ['a plain image', '', []],
     ['an image with SMask', '/SMask 6 0 R', [0]],
+    ['a JPEG 2000 image whose data holds opacity', '/Filter/JPXDecode/SMaskInData 1', [0]],
+    ['a JPEG 2000 image whose opacity is ignored', '/Filter/JPXDecode/SMaskInData 0', []],
     ['an image with Mask', '/Mask[0 0]', [0]],
   ])('reads %s', (_, mask, groups) => {
-    // ISO 32000-1:2008, 11.6.5.3: an SMask entry gives an image a soft mask; preparePdfX4Pages also counts a Mask entry (8.9.6) as needing a page group.
+    // ISO 32000-1:2008, 11.6.5.3 and Table 89: an SMask entry, or an SMaskInData of 1 or 2, gives an image a soft mask; preparePdfX4Pages also counts a Mask entry (8.9.6) as needing a page group.
     const document = single('<</XObject<</Im1 5 0 R>>>>', streamBody('', '/Im1 Do'), [
       { number: 5, body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8${mask}`, 'x') },
       { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'x') },
@@ -1142,6 +1188,46 @@ describe('pdfx page preparation', () => {
       '/Annots[5 0 R]',
     );
     expect(addedGroups(document)).toStrictEqual(groups);
+  });
+
+  describe('annotations that pages share', () => {
+    const opaque = Array.from({ length: 20 }, () => '/ca 1');
+    const ownResources = '/Resources<</ExtGState<</GS<</ca 1>>>>>>';
+
+    it('are read for the first page only when their appearances take no resources from it', () => {
+      // 500 annotations on each of 20 pages, or 200 appearance states for each of 500 annotations, would be charged more than the budget.
+      const document = sharing(opaque, 500, ownResources, { maxProcessedBytes: 500_000 });
+      const parts = internalsOf(document);
+      if (parts === undefined) {
+        throw new Error('document internals are unavailable');
+      }
+      const resolve = vi.spyOn(parts.objects, 'resolve');
+      expect(addedGroups(document)).toStrictEqual([]);
+      expect(resolve.mock.calls.filter(([objectNumber]) => objectNumber === 6)).toHaveLength(500);
+    });
+
+    it('are read for each page, and charged, when an appearance without Resources takes the resources of the page', () => {
+      // ISO 32000-1:2008, 7.8.3: a form without Resources uses "the resource dictionary of the page on which they are used".
+      expect(addedGroups(sharing(['/ca 1', '/ca 0.5', '/ca 1'], 2, ''))).toStrictEqual([1]);
+      const document = sharing(opaque, 500, '', { maxProcessedBytes: 500_000 });
+      const prepare = () => preparePdfX4Pages(document);
+      expect(prepare).toThrow(ResourceLimitError);
+      expect(prepare).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+  });
+
+  it('charges the names of a blend mode array each time content selects its state', () => {
+    // 1,000 names at 128 bytes for each of 10 selections.
+    const document = single(
+      '<</ExtGState<</GS 5 0 R>>>>',
+      streamBody('', '/GS gs '.repeat(10)),
+      [{ number: 5, body: `<</BM[${'/Normal'.repeat(1000)}]>>` }],
+      '',
+      { maxProcessedBytes: 1_000_000 },
+    );
+    const prepare = () => preparePdfX4Pages(document);
+    expect(prepare).toThrow(ResourceLimitError);
+    expect(prepare).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('refuses an appearance stream without Subtype whose content cannot be decoded', () => {

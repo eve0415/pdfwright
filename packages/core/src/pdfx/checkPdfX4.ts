@@ -23,7 +23,7 @@ import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/mapping.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals, nameOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
@@ -67,7 +67,6 @@ interface Context {
 }
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
 const textOf = (value: PdfObject | undefined, version: number): string | undefined =>
   value?.kind === 'string' ? decodeTextString(value.bytes, version).text : undefined;
 const passed = (detail: string): Outcome => ({ status: 'passed', detail });
@@ -113,20 +112,34 @@ const unlessUnreadable = (run: () => Outcome): Outcome => {
   }
 };
 
-// The first GTS_PDFX intent. An intent before it that cannot be read is passed over, and throws only when no other is found.
-const outputIntent = (context: Context): PdfDictionaryEntries | undefined => {
+interface PdfxIntent {
+  /** The entries of the first GTS_PDFX intent. */
+  readonly entries: PdfDictionaryEntries;
+  /** Whether OutputIntents holds another GTS_PDFX intent, not only another reference to the first. */
+  readonly several: boolean;
+}
+
+// The first GTS_PDFX intent. An intent that cannot be read is passed over, and throws only when no other is found.
+const outputIntent = (context: Context): PdfxIntent | undefined => {
   const value = context.internals.objects.deref(context.catalog.get(key('OutputIntents')));
   if (value?.kind !== 'array') {
     return undefined;
   }
   let refused: Error | undefined;
+  let first: { readonly entries: PdfDictionaryEntries; readonly item: PdfDirectObject } | undefined;
   for (const item of value.items) {
+    if (first?.item.kind === 'reference' && item.kind === 'reference' && referenceKey(first.item) === referenceKey(item)) {
+      continue;
+    }
     try {
       const entries = entriesOf(context, item);
-      const subtype = context.internals.objects.deref(entries?.get(key('S')));
-      if (nameOf(subtype) === 'GTS_PDFX') {
-        return entries;
+      if (entries === undefined || !nameEquals(context.internals.objects.deref(entries.get(key('S'))), 'GTS_PDFX')) {
+        continue;
       }
+      if (first !== undefined) {
+        return { entries: first.entries, several: true };
+      }
+      first = { entries, item };
     } catch (error: unknown) {
       if (!isUnreadableObject(error)) {
         throw error;
@@ -134,17 +147,38 @@ const outputIntent = (context: Context): PdfDictionaryEntries | undefined => {
       refused ??= error;
     }
   }
+  if (first !== undefined) {
+    return { entries: first.entries, several: false };
+  }
   if (refused !== undefined) {
     throw refused;
   }
   return undefined;
 };
 
-const checkIntentEntries: Check = context => {
+const checkIntentPresent: Check = context => {
   const intent = outputIntent(context);
   if (intent === undefined) {
-    return unchecked('ISO 15930-7:2010 sets output-intent requirements, and this rule cannot check them because no GTS_PDFX intent is present');
+    return violation('no GTS_PDFX output intent is present');
   }
+  return intent.several
+    ? unchecked('ISO 15930-7:2010 sets output-intent requirements, and this rule does not check whether they permit the several GTS_PDFX intents present')
+    : passed('GTS_PDFX output intent is present');
+};
+
+// A check of the first GTS_PDFX intent, whose pass says nothing of the others.
+const ofFirstIntent =
+  (check: (context: Context, intent: PdfDictionaryEntries) => Outcome): Check =>
+  context => {
+    const intent = outputIntent(context);
+    if (intent === undefined) {
+      return unchecked('ISO 15930-7:2010 sets output-intent requirements, and this rule cannot check them because no GTS_PDFX intent is present');
+    }
+    const outcome = check(context, intent.entries);
+    return intent.several && outcome.status === 'passed' ? unchecked('this rule checks only the first of the several GTS_PDFX intents present') : outcome;
+  };
+
+const checkIntentEntries = ofFirstIntent((context, intent) => {
   const identifier = resolvedText(context, intent, 'OutputConditionIdentifier');
   if (identifier === undefined || identifier.length === 0) {
     return violation('OutputConditionIdentifier is missing or not a text string');
@@ -159,13 +193,9 @@ const checkIntentEntries: Check = context => {
     return passed('required entries are present; CGATS Application Notes (2006), 3.3 recommends RegistryName for this registered identifier');
   }
   return passed('required output intent entries are present');
-};
+});
 
-const checkProfile: Check = context => {
-  const intent = outputIntent(context);
-  if (intent === undefined) {
-    return unchecked('ISO 15930-7:2010 sets output-intent requirements, and this rule cannot check them because no GTS_PDFX intent is present');
-  }
+const checkProfile = ofFirstIntent((context, intent) => {
   let bytes: Uint8Array | string;
   try {
     const value = context.internals.objects.deref(intent.get(key('DestOutputProfile')));
@@ -211,7 +241,7 @@ const checkProfile: Check = context => {
     }
     if (error instanceof ResourceLimitError) {
       return unchecked(
-        `ISO 15930-7:2010 sets output-profile requirements, and this rule cannot check them because the profile exceeds the 24 MiB parsing limit: ${error.message}`,
+        `ISO 15930-7:2010 sets output-profile requirements, and this rule cannot check them because the profile exceeds a parsing limit: ${error.message}`,
       );
     }
     if (error instanceof PdfwrightError) {
@@ -219,7 +249,7 @@ const checkProfile: Check = context => {
     }
     throw error;
   }
-};
+});
 
 const within = (inner: ReadonlyArray<number>, outer: ReadonlyArray<number>): boolean =>
   (inner[0] ?? 0) >= (outer[0] ?? 0) && (inner[1] ?? 0) >= (outer[1] ?? 0) && (inner[2] ?? 0) <= (outer[2] ?? 0) && (inner[3] ?? 0) <= (outer[3] ?? 0);
@@ -513,8 +543,8 @@ const embeddedFile: Forbidden = (value, name) => {
   );
 };
 
-const externalContent: Forbidden = value =>
-  value.kind === 'stream' && (value.dictionary.has(key('Ref')) || value.dictionary.has(key('Alternates')) || value.dictionary.has(key('OPI')));
+// ISO 32000-1:2008, 7.3.8.2, Table 5: F names "the file containing the stream data", which the file at hand then does not hold.
+const externalContent: Forbidden = value => value.kind === 'stream' && ['Ref', 'Alternates', 'OPI', 'F'].some(name => value.dictionary.has(key(name)));
 
 interface Walk {
   readonly javascript: () => Scan;
@@ -532,10 +562,13 @@ const walkReachable = (context: Context): Walk => {
   const actionTypeKey = key('S');
   const actionTypes: Array<PdfReference> = [];
   let javascriptAction = false;
-  const lzwFilter = search(context, (value, name) => value.kind === 'stream' && hasName(context, value.dictionary.get(key('Filter')), 'LZWDecode', name));
+  // ISO 32000-1:2008, 7.3.8.2, Table 5: FFilter names the filters of external stream data, as Filter does those of the stream's own. Each is searched by itself, so that one that cannot be read does not hide the other.
+  const lzwIn = (entry: string): Search =>
+    search(context, (value, name) => value.kind === 'stream' && hasName(context, value.dictionary.get(key(entry)), 'LZWDecode', name));
+  const lzwFilters = [lzwIn('Filter'), lzwIn('FFilter')];
   const embedded = search(context, embeddedFile);
   const external = search(context, externalContent);
-  const searches = [lzwFilter, embedded, external];
+  const searches = [...lzwFilters, embedded, external];
   const streams = contentStreams(context);
   let additionalActions = false;
   for (const [objectNumber, generation] of context.reachable) {
@@ -567,7 +600,10 @@ const walkReachable = (context: Context): Walk => {
       return javascript.scan();
     },
     additionalActions,
-    lzw: lzwFilter.scan(),
+    lzw: {
+      found: lzwFilters.some(filter => filter.scan().found),
+      unresolved: lzwFilters.reduce((count, filter) => count + filter.scan().unresolved, 0),
+    },
     embedded: embedded.scan(),
     external: external.scan(),
     contentStreams: streams.streams,
@@ -701,8 +737,7 @@ const checks: Readonly<Record<PdfX4RuleId, Check>> = {
     unchecked(`ISO 15930-7:2010, 6.1 sets the version requirement, and this rule does not check it; the header is ${context.document.structure.headerVersion}`),
   'X4-PDF17-KEYS': () => unchecked('ISO 15930-7:2010, 6.1 and 6.25 set the requirements for PDF 1.7-only keys, and this rule does not check them'),
   'X4-ENCRYPT': context => (context.document.structure.trailer.has(key('Encrypt')) ? violation('Encrypt is present') : passed('no Encrypt entry')),
-  'X4-OI-PRESENT': context =>
-    outputIntent(context) === undefined ? violation('no GTS_PDFX output intent is present') : passed('GTS_PDFX output intent is present'),
+  'X4-OI-PRESENT': checkIntentPresent,
   'X4-OI-ENTRIES': checkIntentEntries,
   'X4-OI-PROFILE': checkProfile,
   'X4-OI-PROFILE-VERSION': () => needsClause('6.4 (permitted ICC profile versions)'),
@@ -717,7 +752,7 @@ const checks: Readonly<Record<PdfX4RuleId, Check>> = {
   'X4-TRANSFER': () => needsClause('6.13 (whether TR2 /Default is permitted)'),
   'X4-LZW': lzw,
   'X4-EMBEDDED': context => globalCheck(context, walk => walk.embedded, 'embedded file or FileAttachment annotation'),
-  'X4-EXTERNAL': context => globalCheck(context, walk => walk.external, 'reference XObject, alternate image or OPI entry'),
+  'X4-EXTERNAL': context => globalCheck(context, walk => walk.external, 'reference XObject, alternate image, OPI entry or external stream data'),
   'X4-FONTS': () => needsClause('6.5 (font embedding exemptions, including invisible text)'),
   'X4-SPOT-ALTERNATE': () => needsClause('6.4 (what counts as the same spot alternate)'),
   'X4-PS': () => needsClause('6.14 (PostScript XObjects)'),

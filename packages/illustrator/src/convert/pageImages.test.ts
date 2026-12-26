@@ -2,7 +2,7 @@ import type { Item, PathGeometry, RasterBounds, RasterItem, SpotColor } from '..
 import type { AffineMatrix, ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convertPageToItems.ts';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { InvalidArgumentError, ResourceLimitError, createBudget, loadDocument, pdfDate } from '@pdfwright/core';
+import { InvalidArgumentError, ResourceLimitError, createBudget, loadDocument, pdfArray, pdfDate, pdfReal, pdfReference, pt } from '@pdfwright/core';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -476,6 +476,26 @@ describe('convertPageToItems images', () => {
           drawn(`${ONE_BY_ONE}/ColorSpace[/ICCBased 7 0 R]`, [1, 2, 3, 4], { objects: [{ number: 7, body: streamBody('/N 4/Range[0 2 0 2 0 2 0 2]', '') }] }),
         ).placements,
       ).toStrictEqual(refusedAs('colour-space'));
+    });
+
+    it.each<[string, SourcePage, ReadonlyArray<number>, ReadonlyArray<PlacedItems>]>([
+      [
+        'Decode array',
+        drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK/Decode 7 0 R`, [255, 254, 1, 0]),
+        [1, 0, 1, 0, 1, 0, 1, 0],
+        placed([cmykRaster([0, 1, 254, 255], [255], AT_10_40, [1, 1])]),
+      ],
+      [
+        'Range of an ICCBased space',
+        drawn(`${ONE_BY_ONE}/ColorSpace[/ICCBased 6 0 R]`, [1, 2, 3, 4], { objects: [{ number: 6, body: streamBody('/N 4/Range 7 0 R', '') }] }),
+        [0, 1, 0, 1, 0, 1, 0, 1],
+        placed([cmykRaster([1, 2, 3, 4], [255], AT_10_40, [1, 1])], [], [{ approximation: 'icc-profile-dropped', count: 1 }]),
+      ],
+    ])('reads the numbers of a %s that an edit gives as exact lengths', (_, page, numbers, expected) => {
+      const document = loadDocument(sourcePdf({ ...page, objects: [...(page.objects ?? []), { number: 7, body: '[]' }] }));
+      document.set(pdfReference(7, 0), pdfArray(numbers.map(number => pdfReal(pt(number)))));
+      const reloaded = loadDocument(document.save().toBytes());
+      expect([convertDocument(document).placements, convertDocument(reloaded).placements]).toStrictEqual([expected, expected]);
     });
 
     it('converts a DCTDecode CMYK image as its frame decodes and refuses one whose frame has one component under DeviceCMYK', () => {

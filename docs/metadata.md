@@ -118,7 +118,7 @@ Language escapes are removed and listed in `languages`, and `replaced` counts th
 It reads the document's version only for bytes that start with `EF BB BF`: a catalog `Version` that cannot be read counts as absent, a limit that refuses the read throws its `ResourceLimitError`, and other bytes charge nothing.
 Bytes that are not a `Uint8Array` throw `InvalidArgumentError`.
 
-`checkPdfX4` and `writeGtsPdfxOutputIntent` read output intent text the same way, except that with PDF/X version lowering (the default) `writeGtsPdfxOutputIntent` compares a kept intent's identifier as PDF 1.6 reads text strings, as PDFDocEncoding after `EF BB BF`.
+`checkPdfX4` and `writeGtsPdfxOutputIntent` read output intent text the same way. When `writeGtsPdfxOutputIntent` lowers a PDF 2.0 file for PDF/X, it [rewrites the text stored as UTF-8](colour-and-pdfx.md#pdf-version), so that it reads the same afterwards.
 
 ## Writing metadata with `setMetadata`
 
@@ -164,7 +164,7 @@ Info text can hold characters that XML 1.0 cannot carry, such as U+0000. It is c
 
 ### Legacy duplicates and orphans
 
-- Legacy duplicates such as `pdf:Author` are removed (`removedLegacy`).
+- Legacy duplicates such as `pdf:Author` are removed (`removedLegacy`). With `pdfxVersion`, so are `pdfx:GTS_PDFXVersion` and `pdfx:GTS_PDFXConformance`, which would name an earlier PDF/X version.
 - Orphaned metadata streams are deleted (`deletedOrphans`).
 
 ### Document and instance IDs
@@ -204,6 +204,7 @@ Its `findings` say what else a caller may need to know:
 - a direct Info dictionary made indirect (`info-not-indirect`)
 - a packet re-encoded as UTF-8 (`xmp-transcoded`)
 - characters dropped from stored Info text (`info-characters-dropped`)
+- with `pdfxVersion`, an Info `GTS_PDFXConformance` removed (`info-conformance-removed`)
 - values left as they were stored (`info-value-kept`, `xmp-value-kept`, `opaque-property-kept`)
 
 ## Cost of an edit

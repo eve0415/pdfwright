@@ -11,6 +11,7 @@ import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
@@ -38,13 +39,11 @@ export type GrayFunctionPlan =
   | { readonly kind: 'stitched'; readonly dictionary: PdfDictionaryEntries; readonly children: ReadonlyArray<GrayFunctionPlan> };
 
 const numeric = (value: PdfDirectObject): number => {
-  if (value.kind === 'integer') {
-    return value.value;
+  const number = numberOf(value);
+  if (number === undefined) {
+    throw new ValidationError('luminosity shading number is invalid', 'color-space');
   }
-  if (value.kind === 'real' && typeof value.value === 'number') {
-    return value.value;
-  }
-  throw new ValidationError('luminosity shading number is invalid', 'color-space');
+  return number;
 };
 
 const integer = (dictionary: PdfDictionaryEntries, key: Uint8Array): number => {

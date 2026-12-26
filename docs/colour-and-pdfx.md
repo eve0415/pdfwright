@@ -258,6 +258,7 @@ For an existing output intent and catalog:
 
 - An existing output intent whose embedded profile differs or is absent is refused with the same reason, `output-intent-conflict`, unless `existing: 'replace'` is selected.
 - An identical indirect profile object is reused.
+- The intent written is the only GTS_PDFX one the file keeps. Of several with this profile, the first that names `outputConditionIdentifier`, or else the first, is updated and the others are removed and listed in `removedSubtypes`. Intents of other subtypes with this profile, such as `GTS_PDFA1`, stay.
 - Otherwise, a page `ICCBased` colour space whose profile stream has N 4 and decodes to exactly the bytes of `outputProfile` shares that stream, so the file carries the profile once. Only the `ColorSpace` resources of pages are searched, not those of forms or annotations, so a space created with `iccBased` is found once a page draws with it. A `ColorSpace` dictionary that several pages share is searched once when it is an indirect object, or when it is written directly in a `Resources` that is itself written directly in the page tree node the pages inherit it from (ISO 32000-1:2008, 7.7.3.4). A direct one inside an indirect `Resources` that the parsed-object cache does not keep is parsed again with that object for each page that reaches it, and each parse is charged and searched. A stream is decoded only when its N is 4, once however many pages name it, and a stream with any entry other than `Length`, `Filter`, `DecodeParms`, `DL`, `N` and `Alternate`, such as `Range` or `Metadata`, is not shared (ISO 32000-1:2008, 8.6.5.5, Table 66).
 - With `pdfx`, a catalog with `Extensions` is refused with `pdf-extensions`.
 
@@ -274,6 +275,7 @@ The optional `pdfx.version` accepts only `'PDF/X-4'` and does not change the out
 With `pdfx`, the pass:
 
 - writes Info `/GTS_PDFXVersion` and XMP `pdfxid:GTS_PDFXVersion`
+- removes the identification of an earlier PDF/X version: Info `/GTS_PDFXConformance` and XMP `pdfx:GTS_PDFXVersion` and `pdfx:GTS_PDFXConformance`
 - preserves an existing XMP `DocumentID`, `VersionID` and `RenditionClass`
 - writes `VersionID` `1` and `RenditionClass` `default` when the packet has none
 - derives `InstanceID` deterministically from the edit
@@ -285,6 +287,14 @@ With `pdfx`, the pass:
 
 The pass lowers a header or catalog version above 1.6 to 1.6, the version ISO 15930-7:2010, Table 1 gives for PDF/X-4, and the next `save()` reports `version-lowered` in its warnings.
 
+PDF 2.0 has text strings in UTF-8, which PDF 1.6 reads as other characters (ISO 32000-1:2008, 7.9.2.2), so lowering a PDF 2.0 file writes them as UTF-16BE: every value of Info, and the titles of outlines, the text of annotations and form fields, layer names, page label prefixes, file specification names, collection items, the units of measurements, the language and alternate text of structure elements, the metadata of document parts and the text of output intents. That includes strings in an array, strings and arrays that are objects of their own, and text streams, such as a long field value or a script.
+
+These stay as they are stored:
+
+- strings in the property lists of content streams
+- strings of entries that PDF does not define as text, such as the keys of name trees, and the `Script` of a requirement handler, which names such a key
+- text streams that cannot be decoded
+
 Placing optional content requires PDF 1.5, or PDF 1.6 when it writes visibility expressions or locked groups.
 
 ### Page boxes
@@ -294,6 +304,8 @@ On a page with neither TrimBox nor ArtBox, the default adds a TrimBox equal to t
 ### Transparency
 
 Pages whose content invokes transparency gain an isolated DeviceCMYK page group when they have no group already.
+
+An image invokes it with an `SMask` entry or with `SMaskInData` 1 or 2, which says that its JPEG 2000 data holds opacity (ISO 32000-1:2008, Table 89). An image with a `Mask` entry, a stencil or colour key mask, counts here too, although it paints opaquely.
 
 An annotation's normal appearance stream is read as a form XObject whatever its `Subtype`, unless that marks it as an image, because [ISO 32000-1:2008, 12.5.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) makes every appearance stream a form XObject. One whose content cannot be decoded is refused with `ValidationError` `unreadable-resource`, as a form is.
 
@@ -328,7 +340,7 @@ On readable objects it checks for:
 - Info Trapped `True` or `False`
 - matching XMP `pdf:Trapped`, as a separate house-policy rule
 - one print-area box per page within its MediaBox, BleedBox and CropBox
-- the absence of JavaScript actions, XFA and form fields, LZW filters in reachable streams and inline images, embedded files and file attachments, reference XObjects, alternate images and OPI entries
+- the absence of JavaScript actions, XFA and form fields, LZW filters in reachable streams and inline images, embedded files and file attachments, reference XObjects, alternate images, OPI entries and streams whose data is in another file
 
 It reports the presence of `xmpMM:DocumentID`, `VersionID` and `RenditionClass` but does not check their PDF/X-4 requirement.
 
@@ -357,14 +369,14 @@ An entry that cannot be read, such as a reference to another generation or an ob
 
 These rules also report `not-checked` in the following cases:
 
-| Rule                                            | Also reports `not-checked` when                                                                                 |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `X4-OI-ENTRIES`                                 | no GTS_PDFX output intent is present                                                                            |
-| `X4-OI-PROFILE`                                 | no GTS_PDFX output intent is present                                                                            |
-| `X4-OI-PROFILE`                                 | the profile exceeds the 24 MiB parsing limit, is not output class, or lacks AToB1 for an unregistered condition |
-| `X4-FORMS`                                      | `Fields` is not a readable array                                                                                |
-| `X4-JS`                                         | non-JavaScript additional actions are present                                                                   |
-| `X4-JS`, `X4-LZW`, `X4-EMBEDDED`, `X4-EXTERNAL` | any reachable object cannot be read                                                                             |
+| Rule                                            | Also reports `not-checked` when                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `X4-OI-PRESENT`                                 | several GTS_PDFX output intents are present                                                            |
+| `X4-OI-ENTRIES`, `X4-OI-PROFILE`                | no GTS_PDFX output intent is present, or several are and the first shows no violation                  |
+| `X4-OI-PROFILE`                                 | the profile exceeds a parsing limit, is not output class, or lacks AToB1 for an unregistered condition |
+| `X4-FORMS`                                      | `Fields` is not a readable array                                                                       |
+| `X4-JS`                                         | non-JavaScript additional actions are present                                                          |
+| `X4-JS`, `X4-LZW`, `X4-EMBEDDED`, `X4-EXTERNAL` | any reachable object cannot be read                                                                    |
 
 A `no-violation-found-by-these-rules` summary means only that the implemented checks found no violation. Nothing here certifies PDF/X-4.
 

@@ -1,3 +1,4 @@
+import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from './pdfObject.ts';
 
@@ -55,15 +56,15 @@ export const dottedReferenceKey = ({ objectNumber, generation }: PdfReference): 
 /** The key of an indirect object in a Map or Set, its object number and generation as `12 0`. */
 export const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
-/** An integer or real value as a number; a real a created document holds as an exact rational is divided out. */
+/** The number a real holds: itself, or an exact length divided out to the nearest double, which is the value a parsed real holds. */
+export const realNumber = (value: number | Length): number => (typeof value === 'number' ? value : Number(value.numerator) / Number(value.denominator));
+
+/** An integer or real value as a number, a real by `realNumber`. */
 export const numberOf = (value: PdfObject | undefined): number | undefined => {
   if (value?.kind === 'integer') {
     return value.value;
   }
-  if (value?.kind !== 'real') {
-    return undefined;
-  }
-  return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
+  return value?.kind === 'real' ? realNumber(value.value) : undefined;
 };
 
 /** The numbers of an array, resolving references to its items, or undefined when it is not an array of numbers. Given `length`, the count the format fixes, an array of any other length gives undefined without any of its items being read. */
