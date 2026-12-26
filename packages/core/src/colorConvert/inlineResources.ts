@@ -1,12 +1,15 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
+import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
+
+import { noteAmbiguousJpeg } from './conversionTransforms.ts';
 
 export interface NamedInlineImage extends ConvertedInlineImage {
   readonly name: string;
@@ -64,7 +67,13 @@ export const inlineNameIndex = (category: PdfDictionaryEntries | undefined): Inl
   };
 };
 
-export const addInlineXObjects = (document: LoadedDocument, resources: PdfDictionaryEntries, images: ReadonlyArray<NamedInlineImage>): void => {
+/** Adds each image that inline images of a content moved to as an image XObject of `resources`, noting those of a JPEG whose colour transform was assumed in the conversion `options` scope. */
+export const addInlineXObjects = (
+  document: LoadedDocument,
+  resources: PdfDictionaryEntries,
+  images: ReadonlyArray<NamedInlineImage>,
+  options: RewriteColorOptions,
+): void => {
   if (images.length === 0) {
     return;
   }
@@ -101,6 +110,9 @@ export const addInlineXObjects = (document: LoadedDocument, resources: PdfDictio
       image.produce === undefined
         ? document.object({ kind: 'stream', dictionary, data: memoryStreamBytes(image.data) })
         : internals.objects.addProduced(dictionary, image.produce);
+    if (image.ambiguousTransform === true) {
+      noteAmbiguousJpeg(options, reference);
+    }
     mapped.set(name, reference);
   }
   resources.set(XOBJECT, pdfDictionary(mapped));

@@ -69,6 +69,7 @@
  * They include `imageRows` with `onWarning` of an image behind FlateDecode then ASCIIHexDecode whose last row ends on a chunk boundary before 256 KiB of spaces, whose step past the last row decodes one more chunk and is refused the next.
  * They include the `imageRows` call and a read of every row, inside one entry, of a grey baseline JPEG of 64 by 64 samples alone behind DCTDecode and behind FlateDecode then DCTDecode, whose call decodes the FlateDecode data and reads the JPEG's headers.
  * They include `renderPage` of a page that draws a grey JPEG under a DecodeParms ColorTransform of -1, which is charged its data and refused before its headers are read.
+ * They include `renderPage` of a page that draws a progressive grey JPEG whose data ends inside its AC scan, charged its coefficients for both scans and every row its DC scan gives.
  * They include `renderPage` under a `maxHeldBytes` of 30,000 of a page that draws a form before and after a string of 200 glyphs, whose own arrays the bound counts, so that the document's caches drop the form and the second draw parses it again.
  * They include `get` of an object whose parse runs out of the page it starts in and goes on over the pages of such a source, charged each byte once as in one array, and the same `get` under a budget whose `maxProcessedBytes` it passes once the source's first read of the object's second page has decoded another document's stream under the same budget, refused one byte past the limit when the parse charges what it read, and `get` of a longer object under a budget whose `maxProcessedBytes` that decode leaves short of the bytes before the second page, refused once that read returns, before the parse reads another page.
  * They include `get` of a dictionary whose string runs over seven pages of such a source under a cache larger than the file, charged its processed bytes once, and the bytes that `get` asks of the source, which count each page of the string past the cache twice, since the string is read once to count its decoded bytes and once to decode them.
@@ -111,4 +112,4 @@
  * They include `get` of a member of an object stream whose Filter is an array, taken from the spare streams a document keeps, which reads and charges the item of that array without decoding the stream again.
  * They include a glyph outline reader whose `maxFontBytes` is below the document's `maxDecodedBytes`, for a font whose program's Filter is an array, whose items are charged when they are read under the document's limits and again by the decode.
  */
-export const CHARGE_REVISION: number = 98;
+export const CHARGE_REVISION: number = 99;

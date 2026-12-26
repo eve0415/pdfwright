@@ -261,7 +261,7 @@ const apply = (scan: Scan): OtherCarrierReport => {
       if (plan.overprintAdjustments > 0) {
         addOverprintStates(scan.document, resources, plan.names);
       }
-      addInlineXObjects(scan.document, resources, plan.inlineImages);
+      addInlineXObjects(scan.document, resources, plan.inlineImages, scan.options);
       const oldResources = dictionary.get(RESOURCES);
       if (oldResources?.kind === 'reference') {
         discarded.push(oldResources);

@@ -407,7 +407,6 @@ const openJpegImage = (image: JpegImage): OpenedImageRows => {
   }
   const opened = openJpegRows(data, {
     colorTransform,
-    maxDecodedBytes,
     maxCoefficientBytes: image.maxCoefficientBytes,
     maxScans: image.maxScans,
     channels: image.components,

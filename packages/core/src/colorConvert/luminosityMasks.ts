@@ -1063,7 +1063,7 @@ const applyGroups = (scan: MaskScan, shared: ReadonlySet<number>, discarded: Arr
       if (plan.overprintAdjustments !== undefined && plan.overprintAdjustments > 0 && plan.overprintNames !== undefined) {
         addOverprintStates(scan.document, resources, plan.overprintNames);
       }
-      addInlineXObjects(scan.document, resources, plan.newInlineImages ?? []);
+      addInlineXObjects(scan.document, resources, plan.newInlineImages ?? [], scan.options);
       if (plan.grayXObjects !== undefined && plan.grayXObjects.length > 0) {
         const mapped = grayXObjects(scan, resources, plan.grayXObjects, discarded);
         const xobjects = mapped.get(XOBJECT);

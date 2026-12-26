@@ -691,6 +691,80 @@ const DC_SCAN = sos([1], 0, 0, 0, 0);
 const withSelectors = (dc: number, refine: number, ac: number): Uint8Array =>
   grayScans([sos([1], 0, 0, 0, 1, dc), sos([1], 0, 0, 1, 0, refine), sos([1], 1, 63, 0, 0, ac)]);
 
+// A DC first scan of one block whose DC is 0, which an AC scan must follow (ITU-T T.81 (1992), G.1.1.1.1).
+const DC_TERMS = [sos([1], 0, 0, 0, 0), entropyBytes(DC.code(0))];
+const SEQUENTIAL = 0xc0;
+
+describe('the offset of a damaged code', () => {
+  it.each<{ readonly name: string; readonly parts: ReadonlyArray<ReadonlyArray<number>>; readonly bits: string; readonly after?: ReadonlyArray<number> }>([
+    { name: 'a sequential run of 1 with size 0', parts: [sof(8, 8, [[1, 0x11, 0]], SEQUENTIAL), sos([1], 0, 63, 0, 0)], bits: DC.code(0) + AC.code(0x10) },
+    {
+      name: 'a sequential run past the block',
+      parts: [sof(8, 8, [[1, 0x11, 0]], SEQUENTIAL), sos([1], 0, 63, 0, 0)],
+      bits: DC.code(0) + AC.code(0xf0).repeat(4),
+    },
+    {
+      // Sixteen differences of 2,047 make 32,752, which a seventeenth takes past 32,767.
+      name: 'a sequential DC past 16 bits',
+      parts: [
+        sof(
+          8,
+          136,
+          [1, 2, 3].map(id => [id, 0x11, 0]),
+          SEQUENTIAL,
+        ),
+        sos([1], 0, 63, 0, 0),
+      ],
+      bits: `${DC.code(11)}${'1'.repeat(11)}${AC.code(0)}`.repeat(16) + DC.code(11) + '1'.repeat(11),
+      after: [...sos([2, 3], 0, 63, 0, 0), ...entropyBytes((DC.code(0) + AC.code(0)).repeat(34))],
+    },
+    { name: 'a DC past 16 bits', parts: [sof(8, 8, [[1, 0x11, 0]]), sos([1], 0, 0, 0, 13)], bits: `${DC.code(3)}100` },
+    { name: 'a ZRL past the band', parts: [sof(8, 8, [[1, 0x11, 0]]), ...DC_TERMS, sos([1], 1, 10, 0, 0)], bits: AC.code(0xf0) },
+    { name: 'a run past the band', parts: [sof(8, 8, [[1, 0x11, 0]]), ...DC_TERMS, sos([1], 1, 10, 0, 0)], bits: AC.code(0xa1) },
+    { name: 'a magnitude category of 11', parts: [sof(8, 8, [[1, 0x11, 0]]), ...DC_TERMS, sos([1], 1, 10, 0, 0)], bits: AC.code(0x0b) },
+    { name: 'an AC coefficient past 16 bits', parts: [sof(8, 8, [[1, 0x11, 0]]), ...DC_TERMS, sos([1], 1, 10, 0, 13)], bits: `${AC.code(0x03)}100` },
+    {
+      name: 'a refinement of size 2',
+      parts: [sof(8, 8, [[1, 0x11, 0]]), ...DC_TERMS, sos([1], 1, 10, 0, 1), entropyBytes(AC.code(0)), sos([1], 1, 10, 1, 0)],
+      bits: AC.code(0x02),
+    },
+    {
+      name: 'a refinement run past the band',
+      parts: [sof(8, 8, [[1, 0x11, 0]]), ...DC_TERMS, sos([1], 1, 10, 0, 1), entropyBytes(AC.code(0)), sos([1], 1, 10, 1, 0)],
+      bits: `${AC.code(0xa1)}1`,
+    },
+    {
+      // −4 at Al 13 is −32,768, whose next bit takes it past 16 bits.
+      name: 'a correction past 16 bits',
+      parts: [sof(8, 8, [[1, 0x11, 0]]), ...DC_TERMS, sos([1], 1, 10, 0, 13), entropyBytes(`${AC.code(0x03)}011${AC.code(0)}`), sos([1], 1, 10, 13, 12)],
+      bits: `${AC.code(0)}1`,
+    },
+    {
+      name: 'an EOB run of two blocks in an interval of one',
+      parts: [
+        dri(1),
+        sof(8, 16, [[1, 0x11, 0]]),
+        sos([1], 0, 0, 0, 0),
+        [...entropyBytes(DC.code(0)), 0xff, 0xd0, ...entropyBytes(DC.code(0))],
+        sos([1], 1, 10, 0, 0),
+      ],
+      bits: `${AC.code(0x10)}0`,
+      after: [0xff, 0xd0, ...entropyBytes(AC.code(0))],
+    },
+    { name: 'an EOB run of two blocks in a scan of one', parts: [sof(8, 8, [[1, 0x11, 0]]), ...DC_TERMS, sos([1], 1, 10, 0, 0)], bits: `${AC.code(0x10)}0` },
+  ])('is that of the byte after $name', ({ parts, bits, after = [] }) => {
+    const before = [Q_EIGHT, DC.segment, AC.segment, ...parts];
+    const image = decodeJpeg(jpeg([...before, entropyBytes(bits), after]));
+    const refused = (): void => {
+      for (const row of image.rows()) {
+        expect(row).toBeInstanceOf(Uint8Array);
+      }
+    };
+    expect(refused).toThrow(ParseError);
+    expect(refused).toThrow(expect.objectContaining({ reason: 'image-invalid', offset: 2 + before.flat().length + entropyBytes(bits).length }));
+  });
+});
+
 describe('jpeg progression rules', () => {
   it.each([
     // ITU-T T.81 (1992), Table B.3: Ss 0 to 63, Se Ss to 63 and 0 when Ss is 0, Ah and Al 0 to 13.

@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
 import type { Deref } from '../../filter/filterPlan.ts';
-import type { JpegScale, JpegScaleChooser } from '../../jpeg/decodeJpeg.ts';
+import type { JpegScale, JpegScaleChooser, RowByRowJpeg } from '../../jpeg/decodeJpeg.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SampleStream } from './imageDescription.ts';
@@ -45,6 +45,8 @@ export type SampleRows =
       readonly channels: number;
       readonly bits: number;
       readonly rows: Iterator<Uint8Array, unknown>;
+      /** The JPEG the rows are decoded from, with the damage they passed over so far, or undefined for any other data. */
+      readonly jpeg: RowByRowJpeg | undefined;
     }
   | { readonly kind: 'undecodable'; readonly filter: string };
 
@@ -82,20 +84,27 @@ export interface SampleRowsOptions {
   readonly predictorRows: 'within-image-row' | 'any';
 }
 
-const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
+const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, options: SampleRowsOptions, deref: Deref): SampleRows => {
   const colorTransform = readColorTransform(filter.parameters, deref);
   const { width, height, cells } = options;
   const scaleOf: JpegScaleChooser = components => (cells === undefined ? 'full' : jpegScaleOf(width, height, cells, components));
   const opened = openJpegRows(encoded, {
     colorTransform,
-    maxDecodedBytes: document.maxDecodedBytes,
     maxCoefficientBytes: options.maxCoefficientBytes,
     maxScans: undefined,
     channels: options.channels,
     scaleOf,
   });
   const { jpeg } = opened;
-  return { kind: 'rows', width: jpeg.width, height: jpeg.height, channels: jpeg.components, bits: 8, rows: jpegRows(opened, currentMeter(), options.memory) };
+  return {
+    kind: 'rows',
+    width: jpeg.width,
+    height: jpeg.height,
+    channels: jpeg.components,
+    bits: 8,
+    rows: jpegRows(opened, currentMeter(), options.memory),
+    jpeg: opened,
+  };
 };
 
 // The renderer consumes a row before pulling the next, so whole rows can borrow a decoder chunk and all splits can share one buffer.
@@ -155,7 +164,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     const meter = currentMeter();
     if (dct === 0) {
       chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
-      return jpegRowsOf(stream.data, filter, document, options, deref);
+      return jpegRowsOf(stream.data, filter, options, deref);
     }
     // The stream decoding charges the encoded bytes and each filter's output, so only the declared size is charged here.
     chargeImage(stream.key, options.declared);
@@ -165,11 +174,11 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
       true,
       undefined,
     );
-    return jpegRowsOf(data, filter, document, options, deref);
+    return jpegRowsOf(data, filter, options, deref);
   }
   const { width, height, channels, bits } = options;
   const size = rowBytes(width, channels, bits);
-  const shape = { kind: 'rows', width, height, channels, bits } as const;
+  const shape = { kind: 'rows', width, height, channels, bits, jpeg: undefined } as const;
   chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
   if (filters.length === 0) {
     return { ...shape, rows: sampleRows(imageByteRows(stream.data, size), size, height, false) };

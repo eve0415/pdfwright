@@ -1751,6 +1751,19 @@ describe('imageRows', () => {
       expect(read.error).toMatchObject({ reason: 'image-truncated' });
     });
 
+    it('yields every row of a progressive frame whose data ends before its AC coefficients, then throws image-truncated', () => {
+      // GREY's frame of 2 by 3 blocks in one progressive DC first scan (ITU-T T.81 (1992), G.1.2.1).
+      const progressive = jpeg(
+        [Q_EIGHT, DC_CATEGORIES, sof({ height: 24, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0x00]], [0, 0, 0])],
+        entropyBytes([20, -35, 50, -12, 9, 30].map(difference => dcBits(difference)).join('')),
+      );
+      const document = load();
+      const read = readUntilError(document, addImage(document, dct('DeviceGray', 16, 24), progressive.subarray(0, -2)));
+      expect(read.rows).toStrictEqual(decoded(progressive));
+      expect(read.error).toBeInstanceOf(ParseError);
+      expect(read.error).toMatchObject({ reason: 'image-truncated', offset: progressive.length - 2 });
+    });
+
     it('gives onWarning the FlateDecode trailer warnings of a filter before DCTDecode once every row is yielded', () => {
       const document = load();
       const reference = addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), damagedLast(deflateZlib(GREY)));

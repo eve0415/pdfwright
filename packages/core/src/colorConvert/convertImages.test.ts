@@ -7,10 +7,11 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { streamDescriptorBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -318,5 +319,91 @@ describe('the image bytes of saving a converted image', () => {
         ['ResourceLimitError max-image-bytes', 0],
       ]);
     });
+  });
+});
+
+// An APP2 ICC_PROFILE segment holding chunk `sequence` of `count`, as long as the one `jpeg` holds after its SOI marker (ICC.1:2022, Annex B.4).
+const iccChunk = (sequence: number, count: number): Array<number> =>
+  segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, sequence, count, 19, 41, 57]);
+// `jpeg` without that segment.
+const BARE_JPEG = Uint8Array.of(0xff, 0xd8, ...jpeg.subarray(2 + iccChunk(1, 1).length));
+
+const transcoded = (bytes: Uint8Array): Uint8Array => {
+  const document = loadDocument(bytes);
+  convertToCmyk(document, { ...CONVERSION, compressedRgbImages: 'transcode' });
+  return document.save().toBytes();
+};
+
+describe.each([
+  ['an image XObject', (data: Uint8Array) => drawing('/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode', data)],
+  ['an inline image', (data: Uint8Array) => page(`BI /W 8 /H 8 /BPC 8 /CS /RGB /F /DCT ID\n${latin1Text(data)}\nEI`, '', [])],
+] as const)('transcoding the JPEG of %s for its samples alone', (_place, drawn) => {
+  // The scan's one entropy-coded byte is cut off with the EOI marker.
+  const cut = (): Uint8Array => transcoded(drawn(BARE_JPEG.subarray(0, -3)));
+
+  it.each([
+    ['a chunk of its ICC profile missing', Uint8Array.of(0xff, 0xd8, ...iccChunk(1, 2), ...BARE_JPEG.subarray(2))],
+    ['two bytes after its last block', Uint8Array.of(...BARE_JPEG.subarray(0, -2), 0, 0, 0xff, 0xd9)],
+    ['a comment after its last scan', Uint8Array.of(...BARE_JPEG.subarray(0, -2), ...segment(0xfe, [104, 105]), 0xff, 0xd9)],
+    ['no EOI marker', BARE_JPEG.subarray(0, -2)],
+  ])('gives one with %s the file of the whole JPEG alone', (_name, data) => {
+    expect(transcoded(drawn(data))).toStrictEqual(transcoded(drawn(BARE_JPEG)));
+  });
+
+  it('refuses one whose data ends before its last block, as image-truncated', () => {
+    expect(cut).toThrow(ParseError);
+    expect(cut).toThrow(expect.objectContaining({ reason: 'image-truncated' }));
+  });
+});
+
+// `BARE_JPEG` with its three components labelled R, G and B in its frame and scan headers, after the segment `before`.
+const labelledRgb = (before: ReadonlyArray<number> = []): Uint8Array =>
+  Uint8Array.of(
+    0xff,
+    0xd8,
+    ...before,
+    ...segment(0xdb, [0, ...new Uint8Array(64).fill(1)]),
+    ...table(0),
+    ...table(0x10),
+    ...segment(0xc0, [8, 0, 8, 0, 8, 3, 82, 0x11, 0, 71, 0x11, 0, 66, 0x11, 0]),
+    ...segment(0xda, [3, 82, 0, 71, 0, 66, 0, 0, 63, 0]),
+    0x03,
+    0xff,
+    0xd9,
+  );
+
+const inline = (data: Uint8Array): Uint8Array => page(`BI /W 8 /H 8 /BPC 8 /CS /RGB /F /DCT ID\n${latin1Text(data)}\nEI`, '', []);
+const ambiguous = (bytes: Uint8Array, compressedRgbImages: 'keep-icc-tagged' | 'transcode' = 'transcode') => {
+  const document = loadDocument(bytes);
+  const { ambiguousJpegs } = convertToCmyk(document, { ...CONVERSION, compressedRgbImages });
+  return { document, ambiguousJpegs };
+};
+
+describe('the report of a JPEG converted under an assumed colour transform', () => {
+  const JPEG_ENTRIES = '/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode';
+  it('names the image XObject whose components are labelled R, G and B with nothing that gives their transform', () => {
+    expect(ambiguous(drawing(JPEG_ENTRIES, labelledRgb())).ambiguousJpegs).toStrictEqual([pdfReference(5, 0)]);
+  });
+
+  it('names the image XObject an inline image moved to', () => {
+    const { document, ambiguousJpegs } = ambiguous(inline(labelledRgb()));
+    expect(ambiguousJpegs).toHaveLength(1);
+    const [reference] = ambiguousJpegs;
+    const image = reference === undefined ? undefined : document.get(reference);
+    expect(image).toMatchObject({ kind: 'stream' });
+    expect(image?.kind === 'stream' ? image.dictionary.get(latin1Bytes('Subtype')) : undefined).toStrictEqual(pdfName('Image'));
+  });
+
+  it.each([
+    ['whose components are 1, 2 and 3', drawing(JPEG_ENTRIES, BARE_JPEG)],
+    ['whose dictionary gives ColorTransform', drawing(`${JPEG_ENTRIES}/DecodeParms<</ColorTransform 1>>`, labelledRgb())],
+    ['with a JFIF segment', drawing(JPEG_ENTRIES, labelledRgb(segment(0xe0, [0x4a, 0x46, 0x49, 0x46, 0, 1, 2, 0, 0, 1, 0, 1, 0, 0])))],
+    ['of an inline image whose components are 1, 2 and 3', inline(BARE_JPEG)],
+  ])('names none for a JPEG %s', (_name, bytes) => {
+    expect(ambiguous(bytes).ambiguousJpegs).toStrictEqual([]);
+  });
+
+  it('names none for a JPEG kept encoded, whose samples it does not convert', () => {
+    expect(ambiguous(drawing(JPEG_ENTRIES, labelledRgb()), 'keep-icc-tagged').ambiguousJpegs).toStrictEqual([]);
   });
 });

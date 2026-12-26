@@ -10,7 +10,7 @@ import { assert, expect, it } from 'vitest';
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import { largeCidPage } from '../font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from '../font/testing/nonFiniteOutlinePage.ts';
-import { dcJpeg } from '../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';
 import { syntheticCffTable } from '../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
@@ -39,6 +39,7 @@ const expectedInputs = {
   stencilMask: '07fd5948ab67bf84816b2966e5954a254f7c445950e6bb253000332b2a3acfad',
   sixteenBit: '91c40cd8aad269b6109aec2b7a7b1f87bedd0c3dc2ed21fff200fca3435ace55',
   jpegImage: 'af135fe0d54800421413319e2e897c57827260e933b4976bd8dcde77c61ecab8',
+  unendedJpeg: 'fc27515a36131d7d67e1a10b2531fba70d7eaf48f74766707b963961dc86b169',
   groupAlpha: '2ecdc7cd23009cd320e5dfc2e885369413d509485751252b73dcbccaa58eaced',
   nestedGroups: '1cba8ff383d1e00fafb3b81a4f7a967db265251ae72800f21a3632d09df71159',
   luminosityMask: '21844219851e6dc8f79527d5edd699fe354aa9473bbd8252e28dc7ef70c4c29f',
@@ -389,6 +390,28 @@ const jpegImage = (): Uint8Array<ArrayBuffer> =>
       10,
       '/Width 24/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
       dcJpeg({ width: 24, height: 16, differences: [20, -35, 12, 30, -50, 9] }),
+    ),
+  ]);
+
+// The data units of jpegImage as a progressive JPEG in a DC scan and an AC scan whose blocks each hold only an end of block, with a comment after the scans and no EOI marker (ITU-T T.81 (1992), B.2.1, G.1.2.1 and G.1.2.2).
+const unendedJpeg = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 40 28]', '/XObject<</Im 10 0 R>>', 'q 36 0 0 24 2 2 cm /Im Do Q', [
+    imageObject(
+      10,
+      '/Width 24/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
+      Uint8Array.of(
+        0xff,
+        0xd8,
+        ...Q_EIGHT,
+        ...DC_CATEGORIES,
+        ...AC_EOB,
+        ...sof({ height: 16, width: 24, components: [[1, 0x11, 0]], marker: 0xc2 }),
+        ...sos([[1, 0x00]], [0, 0, 0]),
+        ...entropyBytes([20, -35, 12, 30, -50, 9].map(dcBits).join('')),
+        ...sos([[1, 0x00]], [1, 63, 0]),
+        ...entropyBytes('000000'),
+        ...segment(0xfe, [0]),
+      ),
     ),
   ]);
 
@@ -938,6 +961,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     stencilMask: stencilMask(),
     sixteenBit: sixteenBit(),
     jpegImage: jpegImage(),
+    unendedJpeg: unendedJpeg(),
     groupAlpha: groupAlpha(),
     nestedGroups: nestedGroups(),
     luminosityMask: luminosityMask(),
