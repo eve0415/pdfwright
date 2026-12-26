@@ -36,7 +36,7 @@ import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { imageIntents } from './imageIntents.ts';
 import { convertImageRow, readImageSample } from './imageRows.ts';
-import { jpxColorFamily } from './jpxColor.ts';
+import { jpxStreamFamily } from './jpxColor.ts';
 import { pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
 import { bareSpace, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
@@ -583,7 +583,7 @@ const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; ima
   if (scan.seen.has(reference.objectNumber)) {
     return;
   }
-  const family = jpxColorFamily(image.data, Math.min(scan.internals.maxDecodedBytes, CONVERSION_WORKING_BYTES));
+  const family = jpxStreamFamily(scan.internals, image, Math.min(scan.internals.maxDecodedBytes, CONVERSION_WORKING_BYTES));
   if (family === undefined) {
     throw new UnsupportedFeatureError('JPX image has no classifiable colour space', 'jpx-color-space');
   }

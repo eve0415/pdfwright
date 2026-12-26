@@ -42,7 +42,7 @@ import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts
 import { grayImageRow, imageByteRows } from './imageRows.ts';
 import { numbersIn } from './indirectNumbers.ts';
 import { addInlineXObjects } from './inlineResources.ts';
-import { jpxColorFamily } from './jpxColor.ts';
+import { jpxStreamFamily } from './jpxColor.ts';
 import { deviceRgbLuminosity, rewriteDeviceRgbLuminosity } from './luminosityContent.ts';
 import { grayInlineImage } from './luminosityInline.ts';
 import { grayFunctionShading } from './luminosityShading.ts';
@@ -255,7 +255,7 @@ const isCompressedRgb = (scan: MaskScan, value: PdfDirectObject | undefined, res
   }
   const color = image.dictionary.get(COLOR_SPACE_ENTRY);
   return color === undefined
-    ? filter === 'JPXDecode' && jpxColorFamily(image.data, scan.internals.maxDecodedBytes) === 'rgb'
+    ? filter === 'JPXDecode' && jpxStreamFamily(scan.internals, image, scan.internals.maxDecodedBytes) === 'rgb'
     : spaceOf(scan, color, resources).kind === 'rgb';
 };
 

@@ -2046,6 +2046,14 @@ describe('luminosity soft masks', () => {
     expect(convertTransparencyGroups(document, { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) }).groups).toBe(1);
   });
 
+  // A JP2 file (ISO/IEC 15444-1, Annex I) of its signature and a colr box that names sRGB, which the first filter decodes (ISO 32000-1:2008, 7.4.1).
+  it('refuses an RGB JPX image without a ColorSpace that an RGB luminosity mask draws behind an ASCII filter', () => {
+    const jp2 = '0000000c6a5020200d0a870a000000176a7032680000000f636f6c7201000000000010>';
+    const image = { number: 9, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/Filter[/ASCIIHexDecode/JPXDecode]', jp2) };
+    const document = loadDocument(documentBytes([maskPage], [maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'), image]));
+    expect(refusal(document, cmykOptions).error).toMatchObject({ name: 'UnsupportedFeatureError', reason: 'luminosity-compressed-rgb-image' });
+  });
+
   const alphaPage = { resources: '/ExtGState<</GS<</SMask<</S/Alpha/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };
 
   // ISO 32000-1:2008, 8.8: the name of a Do operator can name an image as well as a form.

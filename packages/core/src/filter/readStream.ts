@@ -8,7 +8,7 @@ import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { decodeStream, decodeStreamBytes } from './decodeStream.ts';
+import { decodeStream, decodeStreamBytes, decodeToImageFilter } from './decodeStream.ts';
 
 /** What decoding a stream needs of its document: the reads of the objects its dictionary names, the join of its spans and the limit of its decoded data. */
 export interface StreamSource {
@@ -59,6 +59,10 @@ export const decodedDataOrError = (source: StreamSource, stream: PdfStream, held
 /** Decoded bytes for readers that can read an unfiltered stream directly from its spans; `meter`, the operation's by default, is charged the raw data and each filter's output, and the objects Filter and DecodeParms name are read under the operation's. `held` takes what decodedData takes through it, and nothing for an unfiltered stream, whose data is the document's. */
 export const decodedBytes = (source: StreamSource, stream: PdfStream, meter?: WorkMeter, held?: HeldCount): StreamBytes | string =>
   messageOf(decode(source, stream, decodeStreamBytes, meter, held));
+
+/** The data that a stream's first image filter decodes, which the filters before that one give, or the reason they cannot; charged as `decodedBytes` charges. */
+export const imageFilterBytes = (source: StreamSource, stream: PdfStream): StreamBytes | string =>
+  messageOf(decode(source, stream, (value, context): StreamBytes => decodeToImageFilter(value, context).data));
 
 /** Decoded bytes as decodedBytes reads them, or the error that stopped the decoding, for a reader that reports the error's reason. */
 export const decodedBytesOrError = (source: StreamSource, stream: PdfStream, meter?: WorkMeter): StreamBytes | ParseError | UnsupportedFeatureError =>
