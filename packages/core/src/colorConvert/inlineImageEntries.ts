@@ -4,27 +4,28 @@ import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
 import { directValues } from '../content/contentOperations.ts';
 import { inlineParameter } from '../content/inlineImageData.ts';
+import { inlineImageDictionary } from '../content/inlineImageDictionary.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
-// ISO 32000-1:2008, 8.9.7, Table 93: inline image keys have the meanings of image dictionary keys and may be abbreviated.
-const SPELLINGS = {
-  BitsPerComponent: ['BPC', 'BitsPerComponent'],
-  ColorSpace: ['CS', 'ColorSpace'],
-  Decode: ['D', 'Decode'],
-  DecodeParms: ['DP', 'DecodeParms'],
-  Filter: ['F', 'Filter'],
-  Height: ['H', 'Height'],
-  ImageMask: ['IM', 'ImageMask'],
-  Width: ['W', 'Width'],
-} as const;
+type InlineKey = 'BitsPerComponent' | 'ColorSpace' | 'Decode' | 'DecodeParms' | 'Filter' | 'Height' | 'Width';
 
-type InlineKey = keyof typeof SPELLINGS;
+/**
+ * Reads the entries of an inline image under their full key names (ISO 32000-1:2008, 8.9.7, Table 93).
+ * Of a key written more than once, in either spelling, it gives the value `renderPage` draws with, so that conversion keeps the colours drawn: the first ColorSpace, and the last of any other key.
+ */
+export const inlineValues = (parameters: ReadonlyArray<ContentOperand>): ((key: InlineKey) => PdfDirectObject | undefined) => {
+  const dictionary = inlineImageDictionary(parameters);
+  const space = inlineParameter(directValues(parameters), ['CS', 'ColorSpace']);
+  return key => (key === 'ColorSpace' ? space : dictionary.get(pdfName(key).bytes));
+};
 
-/** The value of the entry `key` of an inline image, however its key is spelled, and the first where it is written twice, as the content reader and the renderer read it. */
-export const inlineValue = (parameters: ReadonlyArray<ContentOperand>, key: InlineKey): PdfDirectObject | undefined =>
-  inlineParameter(directValues(parameters), SPELLINGS[key]);
+/** Whether an inline image is an image mask, which has no colour space and paints with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2). `renderPage` takes the first ImageMask, in either spelling. */
+export const isInlineImageMask = (parameters: ReadonlyArray<ContentOperand>): boolean => {
+  const mask = inlineParameter(directValues(parameters), ['IM', 'ImageMask']);
+  return mask?.kind === 'boolean' && mask.value;
+};
 
 /** The entries of an inline image that conversion reads. */
 export interface InlineEntries {
@@ -57,7 +58,7 @@ export const inlineEntries = (image: InlineImage<MemoryStreamBytes>, what: strin
     }
     pairs.push([key, value]);
   }
-  const value = (key: InlineKey): PdfDirectObject | undefined => inlineValue(parameters, key);
+  const value = inlineValues(parameters);
   return {
     pairs,
     value,

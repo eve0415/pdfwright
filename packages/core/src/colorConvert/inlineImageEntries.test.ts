@@ -15,13 +15,13 @@ const entriesOf = (parameters: string): ReturnType<typeof inlineEntries> => {
 };
 
 describe('the entries of a converted inline image', () => {
-  // ISO 32000-1:2008, 8.9.7, Table 93. Renderers take the first of two entries, so a second one does not change what is converted.
+  // ISO 32000-1:2008, 8.9.7, Table 93. 7.3.7 leaves the value of a repeated key undefined, and conversion reads the one renderPage draws with.
   it.each([
     { written: 'abbreviated', parameters: '/W 3', width: 3 },
     { written: 'in full', parameters: '/Width 3', width: 3 },
-    { written: 'twice, abbreviated first', parameters: '/W 3 /Width 4', width: 3 },
-    { written: 'twice, in full first', parameters: '/Width 3 /W 4', width: 3 },
-    { written: 'twice in one spelling', parameters: '/W 3 /W 4', width: 3 },
+    { written: 'twice, abbreviated first', parameters: '/W 3 /Width 4', width: 4 },
+    { written: 'twice, in full first', parameters: '/Width 3 /W 4', width: 4 },
+    { written: 'twice in one spelling', parameters: '/W 3 /W 4', width: 4 },
   ])('reads a width written $written', ({ parameters, width }) => {
     expect(entriesOf(parameters).size('Width')).toBe(width);
   });

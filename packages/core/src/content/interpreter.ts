@@ -24,7 +24,7 @@ import type { RawPath } from './rawPath.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
-import { allocate, copiedBytes } from '../error/allocation.ts';
+import { allocate } from '../error/allocation.ts';
 import { HeldMirror } from '../error/heldCount.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -36,7 +36,7 @@ import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
-import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
+import { nullEntriesOf, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
 import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
@@ -48,6 +48,7 @@ import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
+import { INLINE_KEYS, inlineImageDictionary } from './inlineImageDictionary.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
@@ -1165,22 +1166,6 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
 
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
 const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
-
-// 8.9.7, Table 93: the abbreviations of inline image keys.
-const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
-  ['BPC', 'BitsPerComponent'],
-  ['CS', 'ColorSpace'],
-  ['D', 'Decode'],
-  ['DP', 'DecodeParms'],
-  ['F', 'Filter'],
-  ['H', 'Height'],
-  ['IM', 'ImageMask'],
-  ['I', 'Interpolate'],
-  ['W', 'Width'],
-]);
-
-// The bytes of the longest abbreviation, BPC.
-const LONGEST_INLINE_KEY = 3;
 
 // 7.8.3, Table 33: what each resource category holds.
 const RESOURCE_KINDS: ReadonlyMap<string, ReadonlyArray<PdfObject['kind']>> = new Map<string, ReadonlyArray<PdfObject['kind']>>([
@@ -4705,19 +4690,12 @@ class Interpreter {
   }
 }
 
-// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays. A key the table does not abbreviate keeps its own bytes, which need not make a name a writer may write (7.3.5, Annex C, Table C.1), so that such a key is ignored as any unknown key is.
-const inlineShape = (image: InlineImage<MemoryStreamBytes>): DrawShape => {
-  const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
-  for (let index = 0; index + 1 < image.parameters.length; index += 2) {
-    const key = image.parameters[index];
-    const value = image.parameters[index + 1];
-    if (key?.kind === 'name' && value !== undefined && value.kind !== 'stray-delimiter') {
-      const full = key.bytes.length <= LONGEST_INLINE_KEY ? INLINE_KEYS.get(latin1(key.bytes)) : undefined;
-      entries.push([full === undefined ? copiedBytes(key.bytes, 'the bytes of a name') : pdfName(full).bytes, value]);
-    }
-  }
-  return { kind: 'inline-image', image: { ...image, parameters: [...image.parameters] }, parameters: parsedDictionaryEntries(entries) };
-};
+// An inline image with its parameters as a dictionary, copied, since the reader reuses its operand arrays.
+const inlineShape = (image: InlineImage<MemoryStreamBytes>): DrawShape => ({
+  kind: 'inline-image',
+  image: { ...image, parameters: [...image.parameters] },
+  parameters: inlineImageDictionary(image.parameters),
+});
 
 interface PageResources {
   readonly resources: PdfDictionaryEntries | undefined;

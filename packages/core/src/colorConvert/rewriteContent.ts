@@ -24,6 +24,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
+import { isInlineImageMask } from './inlineImageEntries.ts';
 import { inlineNamesOf } from './inlineResources.ts';
 import { convertsToCmyk, resolveSourceSpace } from './sourceSpace.ts';
 
@@ -571,17 +572,8 @@ const recordText = (context: RewriteContext, operation: SpannedContentOperation<
   markCodes(use.codes, operation.operands.at(-1));
 };
 
-const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boolean => {
-  const parameters = operation.inlineImage?.parameters ?? [];
-  for (let index = 0; index + 1 < parameters.length; index += 2) {
-    const key = parameters[index];
-    const value = parameters[index + 1];
-    if (key?.kind === 'name' && (nameText(key.bytes) === 'IM' || nameText(key.bytes) === 'ImageMask') && value?.kind === 'boolean' && value.value) {
-      return true;
-    }
-  }
-  return false;
-};
+const isImageMask = ({ inlineImage }: SpannedContentOperation<MemoryStreamBytes>): boolean =>
+  inlineImage !== undefined && isInlineImageMask(inlineImage.parameters);
 
 /** Whether the XObject that `name` names in `resources` is an image mask, which paints with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2). */
 export const drawsImageMask = (lookUp: LookUp, resources: PdfDictionaryEntries, name: ContentOperand | undefined): boolean => {

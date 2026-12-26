@@ -14,7 +14,7 @@ import { chargeImage, currentMeter } from '../operation/operation.ts';
 
 import { grayImageRow, imageByteRows } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
-import { inlineEntries } from './inlineImageEntries.ts';
+import { inlineEntries, isInlineImageMask } from './inlineImageEntries.ts';
 
 const isRgb = (entries: InlineEntries): boolean => {
   const color = entries.value('ColorSpace');
@@ -56,8 +56,7 @@ export const grayInlineImage = (
   maxDecodedBytes: number,
 ): Uint8Array | null => {
   const entries = inlineEntries(image, 'luminosity inline image');
-  const mask = entries.value('ImageMask');
-  if ((mask?.kind === 'boolean' && mask.value) || !isRgb(entries)) {
+  if (isInlineImageMask(image.parameters) || !isRgb(entries)) {
     return null;
   }
   const width = entries.size('Width');

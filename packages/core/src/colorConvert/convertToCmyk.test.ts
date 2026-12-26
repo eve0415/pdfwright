@@ -24,6 +24,7 @@ import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
+import { renderPage } from '../render/renderPage.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -1219,6 +1220,40 @@ const preblendedImage = (entries: string, data: string): ReadonlyArray<TestObjec
     body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Matte[1 0 0]', String.fromCodePoint(128)),
   },
 ];
+
+const middlePixel = (document: LoadedDocument): Array<number> => {
+  const { width, height, rgba } = renderPage(document, 0);
+  const offset = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+  return [...rgba.subarray(offset, offset + 4)];
+};
+
+// The colour of an inline image of one pixel as the page is written and as conversion leaves it.
+const inlineColors = (parameters: string): { source: Array<number>; converted: Array<number> } => {
+  const content = `0 0 1 rg 100 0 0 100 0 0 cm BI /W 1 /H 1 /F /AHx ${parameters} ID FF0000> EI`;
+  const document = loadDocument(documentBytes([{ resources: '', content }], []));
+  const source = middlePixel(document);
+  convertToCmyk(document, cmykOptions);
+  return { source, converted: middlePixel(document) };
+};
+
+// ISO 32000-1:2008, 7.3.7 leaves the value of a repeated key undefined, and 8.9.7, Table 93 gives each key of an inline image two spellings.
+describe('inline images that write a key more than once', () => {
+  const inverted = '[1 0 1 0 1 0]';
+
+  it.each([
+    { twice: `/BPC 8 /CS /RGB /D [0 1 0 1 0 1] /D ${inverted}`, drawn: `/BPC 8 /CS /RGB /D ${inverted}`, other: '/BPC 8 /CS /RGB' },
+    { twice: `/BPC 8 /CS /RGB /D [0 1 0 1 0 1] /Decode ${inverted}`, drawn: `/BPC 8 /CS /RGB /D ${inverted}`, other: '/BPC 8 /CS /RGB' },
+    { twice: `/BPC 8 /CS /RGB /Decode [0 1 0 1 0 1] /D ${inverted}`, drawn: `/BPC 8 /CS /RGB /D ${inverted}`, other: '/BPC 8 /CS /RGB' },
+    { twice: '/BPC 8 /CS /RGB /CS /G', drawn: '/BPC 8 /CS /RGB', other: '/BPC 8 /CS /G' },
+    { twice: '/BPC 8 /ColorSpace /G /CS /RGB', drawn: '/BPC 8 /CS /G', other: '/BPC 8 /CS /RGB' },
+    { twice: '/BPC 8 /CS /RGB /IM false /IM true', drawn: '/BPC 8 /CS /RGB', other: '/BPC 8 /CS /RGB /IM true' },
+    { twice: '/BPC 1 /CS /RGB /D [1 0] /IM true /ImageMask false', drawn: '/BPC 1 /D [1 0] /IM true', other: '/BPC 1 /CS /G /D [1 0]' },
+  ])('converts the value that renderPage draws of $twice', ({ twice, drawn, other }) => {
+    const alone = inlineColors(drawn);
+    expect(inlineColors(twice)).toStrictEqual(alone);
+    expect(inlineColors(other).source).not.toStrictEqual(alone.source);
+  });
+});
 
 describe('luminosity soft masks', () => {
   // ISO 32000-1:2008, 11.6.5.2, Table 144: a Luminosity soft mask derives its values from its group, which becomes DeviceGray, so red, green and blue paint becomes 0.3, 0.59 and 0.11 gray.
