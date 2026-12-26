@@ -24,7 +24,7 @@ import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { comparison } from '../testing/byteComparison.ts';
-import { gammaCurveTag, iccProfileBytes, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
+import { gammaCurveTag, iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -277,22 +277,38 @@ describe('shared function subtrees', () => {
   });
 });
 
-it('converts a colour in an ICCBased space whose profile has a malformed copyright tag as with the sound profile', () => {
-  const convertedContent = (profile: Uint8Array): string => {
-    const { document } = converted('/ColorSpace<</CS0[/ICCBased 5 0 R]>>', '/CS0 cs 1 0.5 0.25 sc 0 0 10 10 re f', [
-      { number: 5, body: streamBody('/N 3', latin1Text(profile)) },
-    ]);
-    const internals = internalsOf(document);
-    const page = document.get(pdfReference(3, 0));
-    const content = page.kind === 'dictionary' ? internals?.objects.deref(page.entries.get(pdfName('Contents').bytes)) : undefined;
-    if (internals === undefined || content?.kind !== 'stream') {
-      throw new Error('the page has no content stream');
-    }
-    return latin1Text(decodedData(internals, content));
-  };
-  const content = convertedContent(withMalformedCopyright(srgbBytes));
-  expect(content).toMatch(/^\/DeviceCMYK cs (?:[\d.]+ ){4}sc 0 0 10 10 re f/u);
-  expect(content).toBe(convertedContent(srgbBytes));
+// The converted content of a page that fills with `color` in an ICCBased RGB space of `profile`.
+const convertedIccContent = (profile: Uint8Array, color: string): string => {
+  const { document } = converted('/ColorSpace<</CS0[/ICCBased 5 0 R]>>', `/CS0 cs ${color} sc 0 0 10 10 re f`, [
+    { number: 5, body: streamBody('/N 3', latin1Text(profile)) },
+  ]);
+  const internals = internalsOf(document);
+  const page = document.get(pdfReference(3, 0));
+  const content = page.kind === 'dictionary' ? internals?.objects.deref(page.entries.get(pdfName('Contents').bytes)) : undefined;
+  if (internals === undefined || content?.kind !== 'stream') {
+    throw new Error('the page has no content stream');
+  }
+  const decoded = decodedData(internals, content);
+  if (typeof decoded === 'string') {
+    throw new TypeError(decoded);
+  }
+  return latin1Text(decoded);
+};
+
+describe('colours in an ICCBased space', () => {
+  it('converts through a profile with a malformed copyright tag as through the sound profile', () => {
+    const content = convertedIccContent(withMalformedCopyright(srgbBytes), '1 0.5 0.25');
+    expect(content).toMatch(/^\/DeviceCMYK cs (?:[\d.]+ ){4}sc 0 0 10 10 re f/u);
+    expect(content).toBe(convertedIccContent(srgbBytes, '1 0.5 0.25'));
+  });
+
+  // ICC.1:2022, 10.18, Table 68: type 3 with g = 2, a = 1, b = -0.25 and d = 0.125 gives (x - 0.25)², 0 where x - 0.25 is negative, so these components are 0.0625, 0.25 and 0 in linear light.
+  it('converts through a parametric curve whose power takes a negative base', () => {
+    const curve = parametricCurveTag(3, [2, 1, -0.25, 0.5, 0.125]);
+    expect(convertedIccContent(rgbProfileWithCurve(curve), '0.5 0.75 0.1875')).toBe(
+      convertedIccContent(rgbProfileWithCurve(gammaCurveTag(1)), '0.0625 0.25 0'),
+    );
+  });
 });
 
 // Object numbers 6 to 12 that are still in use after converting, saving and loading again.
