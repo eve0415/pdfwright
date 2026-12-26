@@ -66,3 +66,26 @@ export const numbersOf = (source: Dereferencer, value: PdfDirectObject | undefin
   }
   return numbers;
 };
+
+/** The first `count` items of the array `value`, or all of a shorter one, each a finite number, or undefined for a value that is not an array or where one of them is not; the items after them are not read, so that a longer array costs no more. */
+export const leadingNumbersOf = (source: Dereferencer, value: PdfDirectObject | undefined, count: number): Array<number> | undefined => {
+  const array = source.objects.deref(value);
+  if (array?.kind !== 'array') {
+    return undefined;
+  }
+  const numbers: Array<number> = [];
+  for (const item of array.items.slice(0, count)) {
+    const number = numberOf(source.objects.deref(item));
+    if (number === undefined || !Number.isFinite(number)) {
+      return undefined;
+    }
+    numbers.push(number);
+  }
+  return numbers;
+};
+
+/** An array of exactly `count` finite numbers, or undefined for any other value; one of another length is not read. */
+export const finiteNumbersOf = (source: Dereferencer, value: PdfDirectObject | undefined, count: number): Array<number> | undefined => {
+  const array = source.objects.deref(value);
+  return array?.kind === 'array' && array.items.length === count ? leadingNumbersOf(source, array, count) : undefined;
+};

@@ -19,7 +19,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
-import { dictionaryOf, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, finiteNumbersOf, leadingNumbersOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { BuildBytes, builtFunctions, isFunctionFailure, meteredFunctionStream, pastBuildBytes, rethrowUndecodable } from '../functionBuild.ts';
@@ -147,6 +147,12 @@ export const paintStream = (document: DocumentInternals, event: PaintEvent): Hol
     }
     return holdingStream(document, event.context, []);
   }
+};
+
+// The matrix of six numbers, or the identity where there are not six, as `finiteNumbersOf` gives them.
+const matrixOf = (numbers: ReadonlyArray<number> | undefined): Matrix => {
+  const [a, b, c, d, e, f] = numbers ?? [];
+  return a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined ? IDENTITY : [a, b, c, d, e, f];
 };
 
 // The value at `index` of `count` evenly spaced from `start` to `end`, both included, (start × (count − 1 − index) + end × index) / (count − 1), so that the ends are exact and the middle of an odd count is (start + end) / 2.
@@ -365,11 +371,8 @@ export class PaintColours {
     }
     if (type === 2) {
       // ISO 32000-1:2008, 8.7.2 and 8.7.4.1, Table 76: the pattern matrix maps pattern space, where the shading lies, to the default space of the pattern's parent content stream.
-      const matrix = this.numbers(dictionary?.get(MATRIX), 6);
-      const toPage = multiply(
-        matrix !== undefined ? [matrix[0] ?? 0, matrix[1] ?? 0, matrix[2] ?? 0, matrix[3] ?? 0, matrix[4] ?? 0, matrix[5] ?? 0] : IDENTITY,
-        pattern.parentState.ctm,
-      );
+      const matrix = finiteNumbersOf(this.document, dictionary?.get(MATRIX), 6);
+      const toPage = multiply(matrixOf(matrix), pattern.parentState.ctm);
       const shading = dictionary?.get(SHADING);
       const shadingUse = painted.kind === 'listed' ? paintedUse : this.shadingSpace(shading);
       return shadingUse === undefined
@@ -415,7 +418,7 @@ export class PaintColours {
     if (type !== 1 && type !== 2 && type !== 3 && type !== 4 && type !== 5 && type !== 6 && type !== 7) {
       throw new ParseError('the ShadingType is not 1 to 7', 0);
     }
-    const background = pattern === undefined ? undefined : this.numbers(dictionary.get(BACKGROUND), space.components);
+    const background = pattern === undefined ? undefined : finiteNumbersOf(this.document, dictionary.get(BACKGROUND), space.components);
     const options: ShadeOptions = {
       background: background !== undefined ? this.convert(space, background) : undefined,
       box: pattern === undefined ? undefined : this.shadingBox(shading),
@@ -430,7 +433,7 @@ export class PaintColours {
       if (object?.kind !== 'stream') {
         throw new ParseError('the mesh shading is not a stream', 0);
       }
-      const decode = this.leading(dictionary.get(DECODE), 4 + 2 * space.components) ?? [];
+      const decode = leadingNumbersOf(this.document, dictionary.get(DECODE), 4 + 2 * space.components) ?? [];
       // ISO 32000-1:2008, 8.7.4.5.5, Table 82: with a Function each vertex carries one parametric value t, whose Decode range is the Function's input.
       const line = entry === undefined ? undefined : this.line(key, entry, space, [decode[4] ?? 0, decode[5] ?? 1]);
       const bits = (name: Uint8Array): number => numberOf(this.read(dictionary.get(name))) ?? 0;
@@ -454,8 +457,8 @@ export class PaintColours {
       throw new ParseError('the shading has no Function', 0);
     }
     if (type === 1) {
-      const [x0 = 0, x1 = 1, y0 = 0, y1 = 1] = this.leading(dictionary.get(DOMAIN), 4) ?? [];
-      const matrix = this.numbers(dictionary.get(MATRIX), 6);
+      const [x0 = 0, x1 = 1, y0 = 0, y1 = 1] = leadingNumbersOf(this.document, dictionary.get(DOMAIN), 4) ?? [];
+      const matrix = finiteNumbersOf(this.document, dictionary.get(MATRIX), 6);
       // ISO 32000-1:2008, 8.7.4.5.2, Table 79: Domain gives the rectangle [x0 x1 y0 y1] of the Function's inputs, and Matrix maps it to shading space.
       const grid = this.sampled(key, entry, space, {
         count: GRID_SAMPLES * GRID_SAMPLES,
@@ -466,18 +469,18 @@ export class PaintColours {
         {
           kind: 'function',
           domain: [x0, x1, y0, y1],
-          matrix: matrix !== undefined ? [matrix[0] ?? 0, matrix[1] ?? 0, matrix[2] ?? 0, matrix[3] ?? 0, matrix[4] ?? 0, matrix[5] ?? 0] : IDENTITY,
+          matrix: matrixOf(matrix),
           grid,
         },
         [grid[centre] ?? 0, grid[centre + 1] ?? 0, grid[centre + 2] ?? 0],
       );
     }
-    const coords = this.numbers(dictionary.get(COORDS), type === 2 ? 4 : 6);
+    const coords = finiteNumbersOf(this.document, dictionary.get(COORDS), type === 2 ? 4 : 6);
     // ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4, Tables 80 and 81: Coords holds [x0 y0 x1 y1] for an axial shading and [x0 y0 r0 x1 y1 r1] for a radial one.
     if (coords === undefined) {
       throw new ParseError(`the Coords of a shading of type ${String(type)} are not ${type === 2 ? '4' : '6'} numbers`, 0);
     }
-    const [t0 = 0, t1 = 1] = this.leading(dictionary.get(DOMAIN), 2) ?? [];
+    const [t0 = 0, t1 = 1] = leadingNumbersOf(this.document, dictionary.get(DOMAIN), 2) ?? [];
     const extend = this.read(dictionary.get(EXTEND));
     const extended = (index: number): boolean => {
       const value = extend?.kind === 'array' ? this.read(extend.items[index]) : undefined;
@@ -548,33 +551,10 @@ export class PaintColours {
   shadingBox(shading: PdfObject | undefined): readonly [number, number, number, number] | undefined {
     const object = this.read(shading);
     const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
-    const [x0, y0, x1, y1] = this.numbers(dictionary?.get(BBOX), 4) ?? [];
+    const [x0, y0, x1, y1] = finiteNumbersOf(this.document, dictionary?.get(BBOX), 4) ?? [];
     return x0 !== undefined && y0 !== undefined && x1 !== undefined && y1 !== undefined
       ? [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]
       : undefined;
-  }
-
-  // An array of `count` finite numbers, or undefined for any other value; one of another length is not read.
-  private numbers(value: PdfObject | undefined, count: number): Array<number> | undefined {
-    const array = this.read(value);
-    return array?.kind === 'array' && array.items.length === count ? this.leading(array, count) : undefined;
-  }
-
-  // The first `count` items of an array, or all of a shorter one, where each is a finite number, or undefined; the items after them are not read, so that a longer array costs a paint no more.
-  private leading(value: PdfObject | undefined, count: number): Array<number> | undefined {
-    const array = this.read(value);
-    if (array?.kind !== 'array') {
-      return undefined;
-    }
-    const values: Array<number> = [];
-    for (const item of array.items.slice(0, count)) {
-      const number = numberOf(this.read(item));
-      if (number === undefined || !Number.isFinite(number)) {
-        return undefined;
-      }
-      values.push(number);
-    }
-    return values;
   }
 
   // The outputs of the Function of a shading at each of `inputs`, `components` numbers for each. The first paint builds the functions, evaluates them at each input, charging what the content interpreter charges for one evaluation of each function it holds, and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work and charges one evaluation of each function; `key` names the entry and adds what holding it takes.

@@ -1,9 +1,11 @@
+import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
+
 import { describe, expect, it } from 'vitest';
 
 import { mm } from '../length/length.ts';
 
-import { latin1, nameEquals, nameOf, numberOf, referenceKey } from './objectValues.ts';
-import { pdfInteger, pdfName, pdfNameFromBytes, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
+import { finiteNumbersOf, latin1, leadingNumbersOf, nameEquals, nameOf, numberOf, referenceKey } from './objectValues.ts';
+import { pdfArray, pdfInteger, pdfName, pdfNameFromBytes, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
 
 // `length` bytes counting up from 0 and wrapping after 250, so that a byte out of place changes the text.
 const cycledBytes = (length: number): Uint8Array => Uint8Array.from({ length }, (_, index) => index % 251);
@@ -53,5 +55,40 @@ describe('object values', () => {
 
   it('gives references a key that keeps the object number and generation apart', () => {
     expect([referenceKey(pdfReference(12, 0)), referenceKey(pdfReference(1, 20))]).toStrictEqual(['12 0', '1 20']);
+  });
+});
+
+// Resolves a reference to object 1 to the integer 7, counting what it resolves.
+const counting = () => {
+  const read: Array<PdfDirectObject | undefined> = [];
+  const source = {
+    objects: {
+      deref: (value: PdfDirectObject | undefined): PdfObject | undefined => {
+        read.push(value);
+        return value?.kind === 'reference' ? pdfInteger(7) : value;
+      },
+    },
+  };
+  return { source, read };
+};
+
+describe('arrays of finite numbers', () => {
+  const array = pdfArray([pdfInteger(1), pdfReference(1, 0), pdfReal(0.5), pdfName('x')]);
+
+  it('reads the leading items alone, references resolved, and nothing after them', () => {
+    const { source, read } = counting();
+    expect(leadingNumbersOf(source, array, 3)).toStrictEqual([1, 7, 0.5]);
+    expect(read).toHaveLength(4);
+    expect(leadingNumbersOf(source, array, 4)).toBeUndefined();
+    expect([leadingNumbersOf(source, pdfArray([pdfInteger(2)]), 3), leadingNumbersOf(source, pdfInteger(2), 1)]).toStrictEqual([[2], undefined]);
+    // A real the reader could not hold as a finite number.
+    expect(leadingNumbersOf(source, pdfArray([pdfReal(Number.MAX_VALUE), { kind: 'real', value: Number.POSITIVE_INFINITY }]), 2)).toBeUndefined();
+  });
+
+  it('reads an array of exactly the count, and none of the items of one of another length', () => {
+    const { source, read } = counting();
+    expect([finiteNumbersOf(source, array, 3), finiteNumbersOf(source, array, 5)]).toStrictEqual([undefined, undefined]);
+    expect(read).toHaveLength(2);
+    expect(finiteNumbersOf(source, pdfArray([pdfInteger(1), pdfInteger(2)]), 2)).toStrictEqual([1, 2]);
   });
 });

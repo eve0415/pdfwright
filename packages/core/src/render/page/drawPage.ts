@@ -31,7 +31,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { dictionaryOf, numberOf, numbersOf } from '../../object/objectValues.ts';
+import { dictionaryOf, finiteNumbersOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { blendModeOf } from '../blend.ts';
@@ -823,10 +823,10 @@ export class PageDrawer {
   // The cell's BBox, ordered, its XStep and YStep, and its TilingType where it can be read as a number (ISO 32000-1:2008, Table 75), or undefined when the BBox is not four numbers or a step is not a number other than 0.
   private cellOf(pattern: PdfStream): TilingCell | undefined {
     const { document } = this.parts;
-    const box = numbersOf(document, pattern.dictionary.get(BBOX));
+    const box = finiteNumbersOf(document, pattern.dictionary.get(BBOX), 4);
     const xStep = numberOf(document.objects.deref(pattern.dictionary.get(X_STEP)));
     const yStep = numberOf(document.objects.deref(pattern.dictionary.get(Y_STEP)));
-    if (box?.length !== 4 || !box.every(value => Number.isFinite(value)) || xStep === undefined || yStep === undefined) {
+    if (box === undefined || xStep === undefined || yStep === undefined) {
       return undefined;
     }
     if (!Number.isFinite(xStep) || !Number.isFinite(yStep) || xStep === 0 || yStep === 0) {
