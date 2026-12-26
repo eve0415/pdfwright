@@ -94,6 +94,8 @@ export const jpegRows = function* (opened: RowByRowJpeg, meter: WorkMeter, memor
       }
       yield step.value;
     }
+    // Rows made without scans that the data ends before are followed by the error that says so.
+    decoded.next();
   } finally {
     memory.release(bandBytes);
   }

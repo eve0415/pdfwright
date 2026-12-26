@@ -92,9 +92,9 @@ it.each([
 });
 
 it('refuses a restart marker of another number, or none, when tolerant too', () => {
-  for (const [bytes, offset] of [
-    [[0x7f, 0x35, 0xff, 0xd1, 0x7f], 4],
-    [[0x7f, 0x35, 0x7f], 3],
+  for (const [bytes, reason, offset] of [
+    [[0x7f, 0x35, 0xff, 0xd1, 0x7f], 'image-invalid', 4],
+    [[0x7f, 0x35, 0x7f], 'image-truncated', 3],
   ] as const) {
     const whole = Uint8Array.from(bytes);
     for (const data of [whole, ...atEveryCut(whole)]) {
@@ -103,7 +103,7 @@ it('refuses a restart marker of another number, or none, when tolerant too', () 
       const restart = (): void => {
         reader.restart(0);
       };
-      expect(restart).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'image-invalid', offset }));
+      expect(restart).toThrow(expect.objectContaining({ name: 'ParseError', reason, offset }));
     }
   }
 });

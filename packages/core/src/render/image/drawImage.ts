@@ -117,7 +117,11 @@ const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
 // The damage that decoding the rows of a stream passed over so far, if any.
 const passedOver = (source: Extract<SampleRows, { readonly kind: 'rows' }>): ReadonlyArray<Failure> => {
   const error = source.jpeg?.passed.error;
-  return error === undefined ? [] : [{ kind: 'passed', why: error.message, reason: error.reason }];
+  if (error === undefined) {
+    return [];
+  }
+  const { message, reason } = error;
+  return [{ kind: 'passed', why: reason === 'image-truncated' ? `it is drawn from the scans its data holds: ${message}` : message, reason }];
 };
 
 // What a mask's data came to, its detail naming the mask.

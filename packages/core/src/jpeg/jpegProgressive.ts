@@ -1,5 +1,5 @@
 import type { ByteView } from '../object/spanView.ts';
-import type { ScanOutcome } from './jpegCoefficients.ts';
+import type { ScanProgress } from './jpegCoefficients.ts';
 import type { Component, EntropyReader, Frame, HuffmanTable } from './jpegSyntax.ts';
 
 import { nonInterleavedGrid, paddedGrids } from './jpegCoefficients.ts';
@@ -154,7 +154,7 @@ const kindOf = (scan: ProgressiveScan): ScanKind => {
 /**
  * Decodes one scan of a progressive frame into the coefficient buffers of its components, whose quantized values earlier scans have stored. A buffer with one coefficient per block receives only DC scans.
  * ITU-T T.81 (1992), G.1.1.1.1 and A.2.2–A.2.3: a DC scan may interleave components and walk the frame's MCUs. A scan of one component walks its own grid of blocks. Restart intervals count the scan's own MCUs with RSTm numbered modulo 8 from 0 (B.2.1), and reset the DC predictions (F.2.1.3.1). An EOB run is coded within its restart interval (G.1.2.2), so one still pending at a restart marker or at the end of the scan is refused.
- * With `tolerant`, bits and bytes that no block codes before a restart marker or at the scan's end are passed over.
+ * With `tolerant`, bits and bytes that no block codes before a restart marker or at the scan's end are passed over. `progress` is filled in as the scan is decoded.
  */
 export const decodeProgressiveScan = (
   scan: ProgressiveScan,
@@ -162,7 +162,8 @@ export const decodeProgressiveScan = (
   buffers: ReadonlyArray<Int16Array>,
   coefficientsPerBlock: 1 | 64,
   tolerant: boolean,
-): ScanOutcome => {
+  progress: ScanProgress,
+): void => {
   const grids = paddedGrids(frame);
   const reader = entropyReader(scan.data, scan.start, scan.end, tolerant);
   const kind = kindOf(scan);
@@ -218,10 +219,11 @@ export const decodeProgressiveScan = (
       }
       decodedMcus++;
     }
+    progress.mcuRows = mcuRow + 1;
   }
   if (run > 0) {
     return reader.refuse('EOB run continues past the end of the scan');
   }
   reader.finish();
-  return { stray: reader.stray };
+  progress.stray = reader.stray;
 };

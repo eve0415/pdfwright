@@ -39,6 +39,7 @@ The transcode setting:
 - limits total decoded JPEG samples to `loadDocument`'s `maxDecodedBytes` (16 MiB by default)
 - ignores an ICC profile in the JPEG's APP2 segments, damaged or not, since the image's `ColorSpace` gives its colour
 - passes over pad bits of any value, and bytes that no block codes, before a restart marker or at the end of a scan, where `decodeJpeg` refuses them
+- accepts a JPEG that lacks only its EOI marker or has table or miscellaneous segments after its last scan, and refuses one whose data ends before its image is complete with `ParseError` `image-truncated`
 - refuses JPEG 2000 under this setting
 
 Unsupported JPEG processes throw `UnsupportedFeatureError` with a `jpeg-*` reason.

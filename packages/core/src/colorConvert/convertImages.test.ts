@@ -7,6 +7,7 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
@@ -337,10 +338,20 @@ describe.each([
   ['an image XObject', (data: Uint8Array) => drawing('/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode', data)],
   ['an inline image', (data: Uint8Array) => page(`BI /W 8 /H 8 /BPC 8 /CS /RGB /F /DCT ID\n${latin1Text(data)}\nEI`, '', [])],
 ] as const)('transcoding the JPEG of %s for its samples alone', (_place, drawn) => {
+  // The scan's one entropy-coded byte is cut off with the EOI marker.
+  const cut = (): Uint8Array => transcoded(drawn(BARE_JPEG.subarray(0, -3)));
+
   it.each([
     ['a chunk of its ICC profile missing', Uint8Array.of(0xff, 0xd8, ...iccChunk(1, 2), ...BARE_JPEG.subarray(2))],
     ['two bytes after its last block', Uint8Array.of(...BARE_JPEG.subarray(0, -2), 0, 0, 0xff, 0xd9)],
-  ])('gives one with %s the file of the same JPEG without that', (_name, data) => {
+    ['a comment after its last scan', Uint8Array.of(...BARE_JPEG.subarray(0, -2), ...segment(0xfe, [104, 105]), 0xff, 0xd9)],
+    ['no EOI marker', BARE_JPEG.subarray(0, -2)],
+  ])('gives one with %s the file of the whole JPEG alone', (_name, data) => {
     expect(transcoded(drawn(data))).toStrictEqual(transcoded(drawn(BARE_JPEG)));
+  });
+
+  it('refuses one whose data ends before its last block, as image-truncated', () => {
+    expect(cut).toThrow(ParseError);
+    expect(cut).toThrow(expect.objectContaining({ reason: 'image-truncated' }));
   });
 });

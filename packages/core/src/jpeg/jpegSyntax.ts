@@ -298,7 +298,10 @@ export class EntropyReader {
 
   restart(number: number): void {
     this.endInterval(this.data);
-    if (this.position >= this.end || byteAt(this.data, this.position++) !== 0xff) {
+    if (this.position >= this.end) {
+      return fail(this.position, 'truncated entropy data', 'image-truncated');
+    }
+    if (byteAt(this.data, this.position++) !== 0xff) {
       return fail(this.position, 'restart marker is missing');
     }
     while (this.position < this.end && this.data[this.position] === 0xff) {
@@ -412,7 +415,10 @@ class SpanEntropyReader extends EntropyReader {
       return;
     }
     this.endInterval(this.source);
-    if (this.position >= this.end || byte(this.source, this.position++) !== 0xff) {
+    if (this.position >= this.end) {
+      return fail(this.position, 'truncated entropy data', 'image-truncated');
+    }
+    if (byte(this.source, this.position++) !== 0xff) {
       return fail(this.position, 'restart marker is missing');
     }
     while (this.position < this.end && this.source.at(this.position) === 0xff) {
