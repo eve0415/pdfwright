@@ -315,6 +315,15 @@ describe('the part of a cell a tile holds', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it('holds only the part of a large cell the paint reaches where its BBox is as wide as its step and neither is a whole number of pixels', () => {
+    // The step 9008.5 takes 9009 pixels, and so does the BBox, 8982.6 + 25.9 wide, whatever its product with 9009 / 9008.5 rounds to; the whole tile would pass the default maxRenderBytes.
+    const page = drawn(100, 100, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 100 100 re f', [
+      tiling(10, 1, '/BBox[-25.9 -25.9 8982.6 8982.6]/XStep 9008.5/YStep 9008.5', '1 0 0 rg -30 -30 9100 9100 re f'),
+    ]);
+    expect(pixels(page)).toStrictEqual(expectedPixels(100, 100, () => RED));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('holds the part of the cell the paint reaches along an axis its copies do not overlap along, and the whole along one they overlap along', () => {
     // The cell, red over u 0 to 1 and blue over u 2 to 3, repeats every 2 along u, overlapping, and every 200 along v, which Matrix [1 0 0 1 0 −50] places so that the page shows v 50 to 60 of each copy: the red of each copy lies over the blue of the one before.
     const page = drawn(8, 10, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 8 10 re f', [

@@ -40,6 +40,12 @@ const length = (x: number, y: number): number => Math.sqrt(x * x + y * y);
 // The tile pixel a device position maps to along one axis of `fromDevice`, as sampleTile computes it.
 const tileAt = (scale: number, shear: number, shift: number, x: number, y: number): number => Math.floor(scale * x + shear * y + shift);
 
+// The part of a pixel at the end of a BBox that a tile holds no pixel for: at most half a level of 8-bit alpha, and far more than the rounding that can put the length of a BBox as wide as its step just past the whole number of pixels the step takes.
+const TILE_SLACK = 1 / 512;
+
+// The whole pixels a BBox `length` pixels long takes along one axis of its tile, at least one unless it has no length.
+const tilePixels = (length: number): number => Math.max(length > 0 ? 1 : 0, Math.ceil(length - TILE_SLACK));
+
 // The pixels kept along one axis of a tile `length` pixels long repeated every `period`, `[offset, length)` from `from` to `to`, the least and greatest tile pixel a paint reaches: those reached where they lie within one period and the copies do not overlap along the axis, and else the whole tile.
 const kept = (length: number, period: number, from: number, to: number): readonly [offset: number, length: number] => {
   if (length > period || Math.floor(from / period) !== Math.floor(to / period)) {
@@ -79,8 +85,8 @@ export const tileLayout = (cell: TilingCell, cellCtm: Matrix, device: Matrix, re
   const xs = [reach.left + 0.5, reach.right - 0.5];
   const ys = [reach.top + 0.5, reach.bottom - 0.5];
   const corners = xs.flatMap(x => ys.map(y => [tileAt(sa, sc, se, x, y), tileAt(ta, tc, te, x, y)] as const));
-  const [offsetS, width] = kept(Math.ceil((right - left) * kx), columns, Math.min(...corners.map(([s]) => s)), Math.max(...corners.map(([s]) => s)));
-  const [offsetT, height] = kept(Math.ceil((top - bottom) * ky), rows, Math.min(...corners.map(([, t]) => t)), Math.max(...corners.map(([, t]) => t)));
+  const [offsetS, width] = kept(tilePixels((right - left) * kx), columns, Math.min(...corners.map(([s]) => s)), Math.max(...corners.map(([s]) => s)));
+  const [offsetT, height] = kept(tilePixels((top - bottom) * ky), rows, Math.min(...corners.map(([, t]) => t)), Math.max(...corners.map(([, t]) => t)));
   return {
     width,
     height,
