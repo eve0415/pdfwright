@@ -4,7 +4,9 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
 
 import { undoPngBytes, undoPredictor as undoPredictorMetered } from './predictor.ts';
@@ -256,6 +258,56 @@ const bytesOf = (length: number, seed: number, range: number): Array<number> => 
     return Math.floor(state / 65_536) % range;
   });
 };
+
+describe('the stop checks of the meter', () => {
+  // 150,000 bytes of rows: the charge of the whole output runs the checks once, and the output passes a multiple of 65,536 bytes twice while its rows are undone.
+  it.each([
+    ['one PNG row', 15, 8, 150_000],
+    ['PNG rows of 3 bytes', 15, 8, 3],
+    ['one TIFF row of 8-bit components', 2, 8, 150_000],
+    ['TIFF rows of 3 bytes', 2, 8, 3],
+    ['one TIFF row of 16-bit components', 2, 16, 75_000],
+    ['one TIFF row of 4-bit components', 2, 4, 300_000],
+  ])('run for every 65,536 bytes undone of %s', (_, predictor, bitsPerComponent, columns) => {
+    const rowBytes = (columns * bitsPerComponent) / 8;
+    const bytes = bytesOf(150_000, 7, 256);
+    const rows = Array.from({ length: bytes.length / rowBytes }, (_row, index) => bytes.slice(index * rowBytes, (index + 1) * rowBytes));
+    const encoded =
+      predictor === 2
+        ? tiffEncode(rows, 1, bitsPerComponent, columns)
+        : pngEncode(
+            rows,
+            rows.map((_row, index) => index % 5),
+            1,
+          );
+    let checks = 0;
+    const meter = processedBytesBudget(150_000, [], 'maxProcessedBytes', [
+      () => {
+        checks++;
+      },
+    ]);
+    const undone = undoPredictorMetered(encoded, { predictor, colors: 1, bitsPerComponent, columns }, meter);
+    expect(undone).toStrictEqual(Uint8Array.from(bytes));
+    expect([checks, meter.used]).toStrictEqual([3, 150_000]);
+  });
+
+  it('can stop a predictor before it has undone every row', () => {
+    // The unknown tag of the last row is never reached.
+    const encoded = new Uint8Array(200_000);
+    encoded[199_998] = 9;
+    let checks = 0;
+    const meter = processedBytesBudget(200_000, [], 'maxProcessedBytes', [
+      () => {
+        checks++;
+        if (checks === 2) {
+          throw new ResourceLimitError('stopped', 'stopped');
+        }
+      },
+    ]);
+    const undo = () => undoPredictorMetered(encoded, { predictor: 10, colors: 1, bitsPerComponent: 8, columns: 1 }, meter);
+    expect(undo).toThrow(expect.objectContaining({ reason: 'stopped' }));
+  });
+});
 
 describe('undoPngBytes', () => {
   const LAYOUTS: ReadonlyArray<Layout> = ['in place', 'separate', 'above in target'];

@@ -811,7 +811,7 @@ const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters:
       const read = source.read(row, filled, row.length - filled);
       filled += read;
       const whole = wholeTiffComponents(parameters, filled);
-      undoTiffComponents(row, colors, bits, undone, whole);
+      undoTiffComponents(row, 0, colors, bits, undone, whole);
       undone = whole;
       // The bytes of the components undone, and at the end of a row or of the data every byte read, the bits after the last component included.
       const end = filled === size || read === 0 ? filled : Math.floor((whole * bits) / 8);
