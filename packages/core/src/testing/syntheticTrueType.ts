@@ -294,7 +294,8 @@ const format4 = (characters: ReadonlyArray<readonly [number, number]>): Array<nu
   // One segment per character, with the delta that maps it to its glyph, and the terminal 0xFFFF segment.
   const segments = [...bmp.map(([codePoint, glyph]) => [codePoint, (glyph - codePoint + 65_536) % 65_536] as const), [0xff_ff, 1] as const];
   const count = segments.length;
-  const power = 2 ** Math.floor(Math.log2(count));
+  const exponent = 31 - Math.clz32(count);
+  const power = 2 ** exponent;
   const body = [
     ...u16(...segments.map(([codePoint]) => codePoint)),
     ...u16(0),
@@ -302,7 +303,7 @@ const format4 = (characters: ReadonlyArray<readonly [number, number]>): Array<nu
     ...u16(...segments.map(([, delta]) => delta)),
     ...u16(...segments.map(() => 0)),
   ];
-  return [...u16(4, 14 + body.length, 0, 2 * count, 2 * power, Math.log2(power), 2 * count - 2 * power), ...body];
+  return [...u16(4, 14 + body.length, 0, 2 * count, 2 * power, exponent, 2 * count - 2 * power), ...body];
 };
 
 const format12 = (characters: ReadonlyArray<readonly [number, number]>): Array<number> => {
@@ -602,11 +603,9 @@ export const syntheticFontTables = (options: SyntheticFontOptions, flavor: 'true
 export const syntheticSfnt = (tables: ReadonlyArray<SyntheticTable>, flavor: 'truetype' | 'cff'): Uint8Array => {
   // OpenType font file, Table Directory.
   const sorted = tables.toSorted(([left], [right]) => (left < right ? -1 : 1));
-  const power = 2 ** Math.floor(Math.log2(sorted.length));
-  const header = [
-    ...(flavor === 'cff' ? tag('OTTO') : u32(0x00_01_00_00)),
-    ...u16(sorted.length, 16 * power, Math.log2(power), 16 * sorted.length - 16 * power),
-  ];
+  const exponent = 31 - Math.clz32(sorted.length);
+  const power = 2 ** exponent;
+  const header = [...(flavor === 'cff' ? tag('OTTO') : u32(0x00_01_00_00)), ...u16(sorted.length, 16 * power, exponent, 16 * sorted.length - 16 * power)];
   let offset = header.length + 16 * sorted.length;
   const directory: Array<number> = [];
   const bodies: Array<number> = [];

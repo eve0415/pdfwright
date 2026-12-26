@@ -117,6 +117,18 @@ const type3Page = (prefix: string): Uint8Array =>
   });
 const type3 = type3Page('');
 
+// A page showing A, AA and A in three marked-content sequences that name one property list, whose ActualText is a string of `length` characters (ISO 32000-1:2008, 14.9.4).
+const sharedSpans = (length: number): Uint8Array =>
+  textPdfBytes({
+    pages: [
+      {
+        content: `BT /F1 10 Tf 1 1 Td ${['A', 'AA', 'A'].map(text => `/Span /P BDC (${text}) Tj EMC`).join(' ')} ET`,
+        resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/Properties<</P 120 0 R>>',
+      },
+    ],
+    objects: [{ number: 120, body: `<</ActualText(${'x'.repeat(length)})>>` }],
+  });
+
 // `bytes` as a RandomAccessSource, which the document reads in pages on demand.
 const randomAccess = (bytes: Uint8Array): RandomAccessSource => ({
   byteLength: bytes.length,
@@ -270,15 +282,15 @@ describe('extractText under a held-bytes ledger with a bound', () => {
 
   it('counts the texts and marked content of a record, and the Type 3 glyphs waiting for their procedure', () => {
     expect(holders(type3)).toStrictEqual({
-      peak: 18_576,
+      peak: 18_336,
       holders: {
         ...documentHolders(112),
         'The font metrics lookups': [0, 0],
         'The font cache': [9710, 0],
         'The font programs': [0, 0],
         'The optional content': [0, 0],
-        // 733 bytes a glyph: 608, a byte of code, two bytes for each of its text and its encoding text, a, and 120 for its one marked-content sequence.
-        'The glyph records': [2199, 0],
+        // 613 bytes a glyph: 608, a byte of code and two bytes for each of its text and its encoding text, a; and 120 once for the one marked-content sequence the three glyphs are shown in.
+        'The glyph records': [1959, 0],
         // 336 bytes a glyph, and 48 for each of the three shows, whose procedures can paint spot colorants.
         'The glyph boxes': [1152, 0],
         // 768 bytes for the clip of the page's one path, and 32 for each of its 4 edges.
@@ -307,6 +319,14 @@ describe('extractText under a held-bytes ledger with a bound', () => {
     expect(refusal(type3Page(`${group} Q ${group} Q `), { maxHeldBytes: 1_000_000 })).toStrictEqual(heldBy('The clips of the glyphs'));
   });
 
+  it('counts the text spans share once, with each span and each glyph it lists', () => {
+    // Beside three spans of 256 bytes, the four glyphs they list at 20, the four records at 613 and a list of one sequence for each span at 120, the string of 1,000 characters takes 6,000 bytes while it is decoded for the first span and 2,000 after.
+    // At the peak the first span's text is decoding with the first record taken, or every span is kept, whichever is more.
+    const { holders: held } = holders(sharedSpans(1000));
+    expect(held['The glyph records']).toStrictEqual([613 + 6000, 0]);
+    expect(holders(sharedSpans(200)).holders['The glyph records']).toStrictEqual([3 * 256 + 4 * 20 + 4 * 613 + 3 * 120 + 400, 0]);
+  });
+
   it('counts a Type 3 glyph left out because its place is not finite as one waiting for its procedure', () => {
     // 34 `cm` operators of 2 × 10^9 overflow the CTM (ISO 32000-1:2008, 8.3.4), so no glyph is recorded.
     const { holders: held } = holders(type3Page('2000000000 0 0 2000000000 0 0 cm '.repeat(34)));
@@ -331,7 +351,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
       [glyphs(3), 14_162],
       [largeMapWidthGlyphs, 116_160],
       [covers, 46_811],
-      [type3, 18_575],
+      [type3, 18_335],
     ] as const) {
       const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'extractText' });
       expect(() => extracted(bytes, {}, held)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));

@@ -432,7 +432,58 @@ describe('text matching', () => {
   });
 
   it('leaves out glyphs outside the CropBox', () => {
-    expect(statusOf({ texts: ['山', '田'], content: line(2), entries: '/CropBox[0 0 105 800]' }, '山')).toBe('match');
+    expect(statusOf({ texts: ['山', '田'], content: line(2), entries: '/CropBox[0 0 110 800]' }, '山')).toBe('match');
+  });
+
+  it('compares each glyph the edge of the page cuts, and leaves a match with one unverified', () => {
+    // 山 spans 100 to 110 and 田 110 to 120, so an edge at 114 shows the smaller part of 田 and one at 104 cuts 山 and hides 田.
+    const cuts = [
+      [114, '山田'],
+      [114, '山'],
+      [104, '山'],
+    ] as const;
+    const results = cuts.map(([edge, intended]) =>
+      summaryOf({ texts: ['山', '田'], content: line(2), entries: `/CropBox[0 0 ${String(edge)} 800]` }, intended),
+    );
+    expect(results).toStrictEqual([
+      ['unverified', '山田', [{ kind: 'partly-hidden', glyphs: [1] }]],
+      [
+        'mismatch',
+        '山田',
+        [
+          { kind: 'extra', found: '田', glyphs: [1] },
+          { kind: 'partly-hidden', glyphs: [1] },
+        ],
+      ],
+      ['unverified', '山', [{ kind: 'partly-hidden', glyphs: [0] }]],
+    ]);
+  });
+
+  it('compares a glyph far larger than the page that shows on it', () => {
+    // At 800 points the core box of 山 spans −271 to 529 and −229 to 571, so that all of the card lies in it and between four points of a 5 × 5 grid over it.
+    const proof = { texts: ['山'], content: `BT /T 800 Tf -271 -133 Td ${show(1)} ET`, entries: '/CropBox[0 0 120 155]' };
+    expect(summaryOf(proof, '')).toStrictEqual([
+      'mismatch',
+      '山',
+      [
+        { kind: 'extra', found: '山', glyphs: [0] },
+        { kind: 'partly-hidden', glyphs: [0] },
+      ],
+    ]);
+  });
+
+  it('matches capitals on a page cropped to them', () => {
+    // Capitals 0.7 em high from (100, 700); the box that stands in for their ink reaches 0.12 em below the baseline and 0.88 em above it.
+    expect(statusOf({ texts: ['A', 'H'], content: line(2), entries: '/CropBox[100 700 120 707]' }, 'AH')).toBe('match');
+  });
+
+  it('says nothing of a space the edge of the page cuts unless white space is compared', () => {
+    // The space spans 110 to 120.
+    const proof = { texts: ['山', ' '], content: line(2), entries: '/CropBox[0 0 114 800]' };
+    expect([summaryOf(proof, '山'), summaryOf(proof, '山 ', { whitespace: 'exact' })]).toStrictEqual([
+      ['match', '山', []],
+      ['unverified', '山 ', [{ kind: 'partly-hidden', glyphs: [1] }]],
+    ]);
   });
 
   it('leaves out glyphs outside the MediaBox, to which a larger CropBox is reduced', () => {
@@ -942,6 +993,33 @@ describe('text matching', () => {
       const bytes = textPdfBytes({ pages: [{ content: 'BT /S 10 Tf 100 700 Td (A) Tj ET', resources: '/Font<</S 120 0 R>>' }], objects });
       const result = matchText(extractText(loadDocument(bytes), 0), 'B');
       expect([result.status, result.differences.map(difference => difference.kind)]).toStrictEqual(['mismatch', ['encoding-disagrees']]);
+    });
+
+    it.each([
+      // ISO 32000-1:2008, D.2: MacRomanEncoding names code DE fi; WinAnsiEncoding names A0 space, AD hyphen and B5 mu.
+      ['a ligature by its letters', 'MacRomanEncoding', 'DE', 'fi', 'ignore'],
+      ['a no-break space, ignored', 'WinAnsiEncoding', 'A0', '\u00A0', 'ignore'],
+      ['a no-break space, compared', 'WinAnsiEncoding', 'A0', '\u00A0', 'exact'],
+      ['a soft hyphen', 'WinAnsiEncoding', 'AD', '\u00AD', 'ignore'],
+      ['a Greek mu', 'WinAnsiEncoding', 'B5', '\u03BC', 'ignore'],
+    ] as const)('matches simple TrueType text whose ToUnicode gives %s', (_, encoding, shown, text, whitespace) => {
+      const objects: ReadonlyArray<TestObject> = [
+        {
+          number: 120,
+          body: `<</Type/Font/Subtype/TrueType/BaseFont/Test/FirstChar 0/LastChar 0/Widths[1000]/Encoding/${encoding}/FontDescriptor 122 0 R/ToUnicode 121 0 R>>`,
+        },
+        {
+          number: 121,
+          body: streamBody('', `begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <${shown}> <${utf16(text)}> endbfchar endcmap`),
+        },
+        {
+          number: 122,
+          body: '<</Type/FontDescriptor/FontName/Test/Flags 32/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 800/Descent 0/CapHeight 700/StemV 80/MissingWidth 1000>>',
+        },
+      ];
+      const bytes = textPdfBytes({ pages: [{ content: `BT /S 10 Tf 100 700 Td <${shown}> Tj ET`, resources: '/Font<</S 120 0 R>>' }], objects });
+      const result = matchText(extractText(loadDocument(bytes), 0), text, { whitespace });
+      expect([result.status, result.differences]).toStrictEqual(['match', []]);
     });
 
     it('confirms glyphs the embedded cmap maps their text to', () => {

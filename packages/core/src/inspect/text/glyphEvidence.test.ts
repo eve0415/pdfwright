@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { readTrueTypeCmap } from '../../font/trueType/cmapTable.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
-import { cmapEvidence, variantConfirmed } from './glyphEvidence.ts';
+import { cmapEvidence, namesText, variantConfirmed } from './glyphEvidence.ts';
 
 // A cmap that maps 葛 (U+845B) to glyph 4 and a (U+0061) to glyph 9; its format 14 entries give 葛 with U+E0100 glyph 5, with U+E0101 the default glyph and, as a malformed subtable may list, with a (not a variation selector) glyph 9, and 辻 (U+8FBB), which it does not map, with U+E0100 glyph 6.
 const GLYPHS: ReadonlyMap<number, number> = new Map([
@@ -72,5 +72,35 @@ describe('glyph evidence', () => {
     ['a sequence not listed, against the base character’s glyph', 0x84_5b, 0xfe_00, 4, false],
   ] as const)('confirms a variation sequence by %s', (_, base, selector, drawn, expected) => {
     expect(variantConfirmed(CMAP, drawn, [base, selector])).toBe(expected);
+  });
+});
+
+describe('the text a glyph name stands for', () => {
+  it.each([
+    ['fi', '\uFB01', true],
+    ['\uFB03', 'ffi', true],
+    ['\u00A0', ' ', true],
+    ['\u00AD', '-', true],
+    ['\u03BC', '\u00B5', true],
+    ['\u03A9', '\u2126', true],
+    ['\u0394', '\u2206', true],
+    ['\u2219', '\u00B7', true],
+    ['\u02C9', '\u00AF', true],
+    ['\u2215', '\u2044', true],
+    ['\u021A', '\u0162', true],
+    ['\u021B', '\u0163', true],
+    // A hyphen is not a dash or a minus sign, and a ligature is not one of its letters or another ligature.
+    ['\u2013', '-', false],
+    ['f', '\uFB01', false],
+    ['fl', '\uFB01', false],
+    ['A', ' ', false],
+    [' ', 'A', false],
+  ])('reads ToUnicode %j as the name of %j: %s', (toUnicode, encodingText, agrees) => {
+    expect([namesText(toUnicode, encodingText, 'ignore'), namesText(toUnicode, encodingText, 'exact')]).toStrictEqual([agrees, agrees]);
+  });
+
+  it('sets white space aside only where it is ignored', () => {
+    // An ideographic space is white space, but no character a glyph named space stands for.
+    expect(['ignore', 'exact'].map(whitespace => namesText('\u3000', ' ', whitespace === 'ignore' ? 'ignore' : 'exact'))).toStrictEqual([true, false]);
   });
 });

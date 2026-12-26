@@ -1,5 +1,5 @@
 {
-  "revision": 114,
+  "revision": 115,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -416,6 +416,11 @@
     "listFonts.reusedTags": 21547,
     "listFonts.heldFonts": 322302434,
     "embedFont.fontNames": 6111,
-    "placePage.fontNames": 43762
+    "placePage.fontNames": 43762,
+    "extractText.sharedActualText": 3908,
+    "extractText.reparsedActualText": 31554,
+    "extractText.smallText": 26388,
+    "extractText.pageEdgeClip": 2239,
+    "extractText.capHeight": 5861
   }
 }

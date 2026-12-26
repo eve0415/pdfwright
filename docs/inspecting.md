@@ -297,7 +297,7 @@ Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and
 - render modes 3 and 7 (for a Type 3 font only 3)
 - alpha 0 (for a `d1` Type 3 glyph the fill alpha, and for any other the alpha of every paint its description makes)
 - a soft mask's group
-- a degenerate size
+- a degenerate size, an em square under half a point across on paper with the page's `UserUnit` applied; a Type 3 glyph is also measured by its `d1` box and the font's `FontBBox`, since its `FontMatrix` can make it many ems large
 - an empty glyph
 
 `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
@@ -308,6 +308,12 @@ A fill painted with overprint on (`op true`) leaves the plates it does not paint
 - in an Indexed space based on one of those, under the same mode
 
 Any other overprinting fill paints every process plate: it hides text in a device, CIE-based or ICCBased colour, and leaves text in a Pattern colour, Type 3 text, and text in a Separation or DeviceN colour that names a colorant other than Cyan, Magenta, Yellow, Black and None.
+
+`coreHidden` also counts what the edge of the page hides, the `CropBox` reduced to the `MediaBox`.
+It is measured on the glyph's ink box where the font gives one, as embedded TrueType programs of Type 0 fonts and `d1` Type 3 glyphs do.
+Elsewhere, as with Type 1, CFF and standard 14 fonts, a box from 0.12 em below the baseline to 0.88 em above it stands in for the ink.
+The edge of the page cuts a Latin letter, a digit or common punctuation in such a font only past the heights the character reaches in most typefaces, so text on a page cropped to it is not cut.
+Other characters keep the whole box, so on a page cropped tightly to them they can be reported as cut where only blank space is.
 
 ### Optional content and renderer differences
 
@@ -373,7 +379,7 @@ The README example accepts the first page of a proof only when it matches the na
 
 ### Which glyphs are compared
 
-By default the glyphs compared are those that paint (or are empty Type 3 glyphs, which count as missing where they stand for text) and are not covered, not entirely hidden, not clipped out and not under a clip whose shape is unknown, and whose box's centre lies inside the CropBox clipped to the MediaBox (ISO 32000-1:2008, 14.11.2).
+By default the glyphs compared are those that paint (or are empty Type 3 glyphs, which count as missing where they stand for text) and are not covered, not entirely hidden, by the edge of the page included, not clipped out and not under a clip whose shape is unknown (ISO 32000-1:2008, 14.11.2).
 A visible glyph whose clip is unknown, as in a tiling pattern's cell or under a clip made of text, may still print, so it leaves the result `unverified` (`clip-unknown`), unless it is ignored white space.
 A later opaque rectangle or the CropBox that hides such a glyph takes it out of that list, except in a tiling pattern's cell, directly or in a form the cell draws, because the cell is painted again at other places.
 `select` replaces that choice, `clip-unknown` included, and `order` reads them in another layout.
@@ -406,7 +412,7 @@ The status is `mismatch` when:
 The two font-evidence reasons mean:
 
 - `glyph-disagrees`: the embedded cmap or glyph width contradicts the text. The cmap maps it to another glyph, maps only its unfolded text to the drawn glyph, or cannot confirm a full-width character drawn half an em wide in a font without proportional widths for such characters.
-- `encoding-disagrees`: a simple TrueType font's ToUnicode text contradicts its encoding text.
+- `encoding-disagrees`: a simple TrueType font's ToUnicode text contradicts its encoding text. A ligature written as its letters, or the other character of a glyph name that stands for two, such as a no-break space for `space`, does not contradict it.
 
 It is `unverified`, which a person must check, when the texts agree only on weaker evidence:
 
@@ -414,7 +420,7 @@ It is `unverified`, which a person must check, when the texts agree only on weak
 - `variant-unverified`: only an ActualText span carries an intended variation selector.
 - `glyph-unchecked`: a Type 0 font with a `CIDFontType2` descendant embeds a TrueType program without a usable Unicode cmap, so nothing confirms which glyph a code shows.
 - `no-glyph-evidence`: an ActualText span none of whose glyphs is compared lies between compared glyphs.
-- `partly-hidden`: the clip or later opaque rectangles cut more than 0.1 em into compared glyphs.
+- `partly-hidden`: the clip, later opaque rectangles or the edge of the page cut more than 0.1 em into compared glyphs, measured as `coreHidden` is.
 - `clip-unknown`: visible glyphs that are not compared because their clip is unknown may print beside the compared text.
 - `page-incomplete`: some of the page's content could not be read, so what it would have drawn is unknown.
 

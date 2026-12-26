@@ -63,6 +63,17 @@ it('marks an em thinner than half a unit as degenerate', () => {
   expect(seen).toStrictEqual([false, true]);
 });
 
+it('measures the font size by a square root, which every runtime rounds alike', () => {
+  // The vertical axis maps to (0.1, 0.4), whose length Math.hypot gives as 0.41231056256176607 on V8 and the correctly rounded square root as 0.4123105625617661.
+  const sizes: Array<number> = [];
+  inOperationOf(interpretPage)(verticalGlyph, 0, {
+    text: ({ font, state, shown }) => {
+      sizes.push(glyphGeometry(font, shown.glyphs[0], { state, textMatrix: [1, 0, 0.1, 0.4, 0, 0] }).fontSize);
+    },
+  });
+  expect(sizes).toStrictEqual([0.4123105625617661]);
+});
+
 it('uses a Type 3 ink box up to 16 em tall and falls back for oversized or zero-area boxes', () => {
   // ISO 32000-1:2008, Table 113: d1 provides glyph-space bounds, which the font matrix maps to text space.
   const document = textPdf({

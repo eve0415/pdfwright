@@ -32,11 +32,13 @@ export const writeSfnt = (tables: ReadonlyArray<SfntTable>): Uint8Array => {
   }
   const font = allocateBytes(size, 'a font program');
   const view = new DataView(font.buffer);
-  const power = sorted.length === 0 ? 0 : 2 ** Math.floor(Math.log2(sorted.length));
+  // entrySelector is the binary logarithm of the greatest power of two that the number of tables reaches; searchRange is 16 times that power.
+  const exponent = sorted.length === 0 ? 0 : 31 - Math.clz32(sorted.length);
+  const power = sorted.length === 0 ? 0 : 2 ** exponent;
   view.setUint32(0, 0x00_01_00_00);
   view.setUint16(4, sorted.length);
   view.setUint16(6, 16 * power);
-  view.setUint16(8, power === 0 ? 0 : Math.log2(power));
+  view.setUint16(8, exponent);
   view.setUint16(10, 16 * sorted.length - 16 * power);
   let offset = directory;
   let head: number | undefined;

@@ -87,6 +87,10 @@ describe('glyph procedures of Type 3 fonts', () => {
     ['/Sh0 sh', true],
     ['/CS0 cs', true],
     ['/CS0 CS', true],
+    // Table 94's abbreviations name colour spaces in an inline image alone, as Indexed does by itself, so after cs they are resource names.
+    ['/G cs', true],
+    ['/I CS', true],
+    ['/Indexed cs', true],
     ['1 /P0 scn', true],
     ['/P0 SCN', true],
     ['/OC /MC0 BDC EMC', true],
@@ -101,6 +105,8 @@ describe('glyph procedures of Type 3 fonts', () => {
     // Of a key written twice, the last value holds.
     ['BI /CS /CS0 /ColorSpace /G /W 1 /H 1 /BPC 8 ID \u0000 EI', false],
     ['BI /ColorSpace /G /CS /CS0 /W 1 /H 1 /BPC 8 ID \u0000 EI', true],
+    // Pattern is no colour space an image can be in (8.9.5.1), so there it is a resource name.
+    ['BI /CS /Pattern /W 1 /H 1 /BPC 8 ID \u0000 EI', true],
     ['0 0 1 1 re f', false],
   ])('reports a font without Resources whose procedure runs %s as inheriting the page resources: %s', (operations, inherits) => {
     const font = type3([streamBody('', `1000 0 d0 ${operations}`)]);
