@@ -448,6 +448,70 @@ describe('content.text', () => {
     expect([0, 1].map(index => extractText(saved, index).glyphs.map(glyph => [glyph.text, glyph.cid]))).toStrictEqual([[['A', 2]], [['B', 1]]]);
   });
 
+  // Content still being drawn can be drawn on inside the callback of other content, and goes on when that content fails. The failed content's U+20BB7, recorded first, keeps CID 1.
+  it.each<[string, (text: TextBuilder) => void, (text: TextBuilder) => void, Array<[string, number]>]>([
+    [
+      'shows text',
+      text => {
+        text.show('A');
+      },
+      text => {
+        text.show('B');
+      },
+      [
+        ['A', 2],
+        ['B', 3],
+      ],
+    ],
+    // The font alone is named, and the characters shown later need that name.
+    [
+      'names its font',
+      () => undefined,
+      text => {
+        text.show('B');
+      },
+      [['B', 2]],
+    ],
+  ])('keeps the font of content around content that fails when the outer content %s inside it', (_, during, after, expected) => {
+    const failing = (inner: ContentBuilder, outer: TextBuilder, font: PdfFont): void => {
+      inner.text(text => {
+        text.font(font, 9);
+        text.show('\u{20BB7}');
+      });
+      outer.font(font, 9);
+      during(outer);
+      throw new RangeError('inner');
+    };
+    const created = createDocument();
+    const blank = createDocument();
+    blank.addPage(PAGE);
+    const loaded = loadDocument(blank.save().toBytes());
+    const [createdFont, loadedFont] = [embedFont(created, FONT), embedFont(loaded, FONT)];
+    const page = created.addPage(PAGE);
+    page.draw(content => {
+      content.text(text => {
+        expect(() => {
+          page.draw(inner => {
+            failing(inner, text, createdFont);
+          });
+        }).toThrow(RangeError);
+        after(text);
+      });
+    });
+    loaded.page(0).appendContent(content => {
+      content.text(text => {
+        expect(() =>
+          loaded.group({ bbox: PAGE.mediaBox }, inner => {
+            failing(inner, text, loadedFont);
+          }),
+        ).toThrow(RangeError);
+        after(text);
+      });
+    });
+    const shown = [created, loaded].map(document => extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.cid]));
+    expect(shown).toStrictEqual([expected, expected]);
+  });
+
   it('leaves no font in the page or the file after a draw that fails', () => {
     expect(failedDrawSave(true)).toStrictEqual(failedDrawSave(false));
   });

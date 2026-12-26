@@ -376,36 +376,34 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         draw: (render): void => {
           // Writer policy: without a page group the blending space is the device's own, and print devices are DeviceCMYK.
           const commitResources: Array<() => void> = [];
-          const hooks = createContentHooks(record, records, {
-            blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK',
-            useResource: use => {
-              if (!use.drawn) {
-                commitResources.push(() => {
-                  use.drawn = true;
-                });
-              }
-            },
-          });
-          hooks.maxDepth = 27;
-          const session = createContentBuilder(fractionDigits, hooks);
-          // A draw that fails leaves nothing in the page's resources, unless other content of the page may name what was registered since: a draw it made on this page that committed, or one it runs inside, whose content can be drawn on meanwhile. The committed one may name a font only when it showed text, and then the fonts keep their units too.
+          // A draw that fails leaves nothing in the page's resources, unless other content of the page may name what was registered since: a draw it made on this page that committed, or one it runs inside, whose content can be drawn on meanwhile. Then only its fonts are dropped, and only where their units are, since a font without units would be written for nothing.
           const forgetResources = checkpointResources(record);
           const forgetFonts = dropAdded(record.fonts);
           const drawn = record.contents.length;
           const outermost = drawing === 0;
-          const { draws } = handles.fontHost.commits;
           let data: Uint8Array;
           drawing++;
           try {
-            data = undoUnitsOnFailure(handles.fontHost, 'draw', () => {
+            const draw = (): Uint8Array => {
+              const hooks = createContentHooks(record, records, {
+                blendingSpace: normalized.group?.colorSpace ?? 'DeviceCMYK',
+                useResource: use => {
+                  if (!use.drawn) {
+                    commitResources.push(() => {
+                      use.drawn = true;
+                    });
+                  }
+                },
+              });
+              hooks.maxDepth = 27;
+              const session = createContentBuilder(fractionDigits, hooks);
               render(session.content);
               return session.finish().data;
-            });
+            };
+            data = undoUnitsOnFailure(handles.fontHost, 'draw', draw, forgetFonts);
           } catch (error: unknown) {
             if (outermost && record.contents.length === drawn) {
               forgetResources();
-            } else if (handles.fontHost.commits.draws === draws) {
-              forgetFonts();
             }
             throw error;
           } finally {
