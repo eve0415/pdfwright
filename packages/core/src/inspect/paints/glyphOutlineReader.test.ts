@@ -602,6 +602,27 @@ describe('the bounds of what the reader keeps', () => {
     expect(keys).toStrictEqual(['direct:glyph-outlines:0', 'direct:glyph-outlines:1025']);
   });
 
+  it('drops the least recently used of 1,024 direct forms, not the oldest one that has been used since', () => {
+    const document = loadDocument(
+      textPdfBytes({ pages: [], objects: [{ number: 129, body: `[${Array.from({ length: 1025 }, (_, index) => padded(index)).join(' ')}]` }] }),
+    );
+    const forms = arrayFonts(document).map(font => ownedCopy(font));
+    const keys = withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      const directKeys = new DirectKeys();
+      const keyOf = (index: number): string | undefined => {
+        const form = forms[index];
+        return form === undefined ? undefined : directKeys.keyOf(form);
+      };
+      for (let index = 0; index < 1024; index++) {
+        keyOf(index);
+      }
+      keyOf(0);
+      keyOf(1024);
+      return [keyOf(0), keyOf(1)];
+    });
+    expect(keys).toStrictEqual(['direct:glyph-outlines:0', 'direct:glyph-outlines:1025']);
+  });
+
   it('reads a direct font again once 1,025 direct fonts were read, as the reads of 1,024 fonts are kept', () => {
     const figures = [1024, 1025].map(count =>
       chargedAfterEach(
