@@ -655,8 +655,6 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     options: { iccGray: scan.options.iccGray ?? 'convert' },
     cache: scan.cache,
   });
-  // The Indexed pass reads the lookups, which this one only passes over.
-  scan.cache.lookups.clear();
   if (resolved.kind !== 'rgb' && resolved.kind !== 'gray') {
     if (scan.survey !== undefined && resolved.kind !== 'deviceGray' && resolved.kind !== 'deviceCmyk' && resolved.kind !== 'untouched') {
       scan.survey.colorSpaces = true;
@@ -812,5 +810,6 @@ export const convertImages = (
   scan.plans.length = 0;
   scan.spaces.clear();
   scan.cache.profiles.clear();
+  scan.cache.lookups.clear();
   return report;
 };
