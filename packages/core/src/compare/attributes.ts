@@ -4,7 +4,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { Differences } from './differenceList.ts';
 import type { ValueSummary } from './pdfDifference.ts';
-import type { GraphContext } from './valueGraph.ts';
+import type { GraphContext, GraphReport } from './valueGraph.ts';
 import type { Place } from './valuePlace.ts';
 
 import { documentVersion } from '../document/documentVersion.ts';
@@ -65,15 +65,17 @@ interface GraphOutput {
   readonly push: (place: Place, summaries: Summaries) => void;
 }
 
-const graph = (sides: GraphContext, { differences, within, push }: GraphOutput): ValueGraph =>
-  new ValueGraph(sides, {
+const graph = (sides: GraphContext, { differences, within, push }: GraphOutput, pages?: readonly [PageEntry, PageEntry]): ValueGraph => {
+  const report: GraphReport = {
     mismatch: ({ place, a, b }) => {
       push(place, { a, b });
     },
     found: found => {
       differences.push(findingDifference(found, within));
     },
-  });
+  };
+  return new ValueGraph(sides, report, 'value', pages);
+};
 
 /** Compares the page entries no other area covers (ISO 32000-1:2008, 7.7.3.3, Table 30), such as Group, Annots, Metadata or SeparationInfo. */
 export const comparePageAttributes = (
@@ -89,7 +91,8 @@ export const comparePageAttributes = (
   const push = (place: Place, { a, b }: Summaries): void => {
     differences.push(withPath({ kind: 'page-attribute', page: pages.page, a, b }, place));
   };
-  graph(sides, { differences, within: rootPlace(['page', pages.page]), push }).entries({ left, right, path: [], skip: PAGE_COMPARED_ELSEWHERE });
+  const output = { differences, within: rootPlace(['page', pages.page]), push };
+  graph(sides, output, [pages.a, pages.b]).entries({ left, right, path: [], skip: PAGE_COMPARED_ELSEWHERE });
 };
 
 // The PDF version a document conforms to, 0 in documentVersion when neither its header nor its catalog names one.

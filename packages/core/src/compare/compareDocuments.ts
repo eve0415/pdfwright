@@ -7,7 +7,7 @@ import type { Differences } from './differenceList.ts';
 import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { CompareOptions, DifferenceArea, DocumentComparison, FontIdentity, PieceOwner, ValuePath } from './pdfDifference.ts';
 import type { OwnerPair } from './pieceInfo.ts';
-import type { GraphContext } from './valueGraph.ts';
+import type { GraphContext, GraphReport } from './valueGraph.ts';
 import type { Place } from './valuePlace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -212,20 +212,21 @@ class Comparison {
     }
   }
 
-  private resources(page: number, [resourcesA, resourcesB]: readonly [PageResources, PageResources]): void {
+  private resources(page: number, entries: readonly [PageEntry, PageEntry], [resourcesA, resourcesB]: readonly [PageResources, PageResources]): void {
     // As for any value that cannot be parsed, the undecodable difference is all there is to say.
     if (resourcesA === UNREADABLE || resourcesB === UNREADABLE) {
       return;
     }
     const { differences } = this;
-    new ValueGraph(this.sides, {
+    const report: GraphReport = {
       mismatch: ({ place, a, b }) => {
         differences.push(withPath({ kind: 'page-resources', page, a, b }, place));
       },
       found: found => {
         differences.push(findingDifference(found, rootPlace(['page', page])));
       },
-    }).compare(resourcesA, resourcesB, ['Resources']);
+    };
+    new ValueGraph(this.sides, report, 'value', entries).compare(resourcesA, resourcesB, ['Resources']);
   }
 
   // The fonts of one page of one document, with objects that cannot be read reported.
@@ -270,7 +271,7 @@ class Comparison {
       ? ([this.pageResources('a', page, entryA), this.pageResources('b', page, entryB)] as const)
       : ([undefined, undefined] as const);
     if (include.has('resources')) {
-      this.resources(page, resources);
+      this.resources(page, [entryA, entryB], resources);
     }
     const [resourcesA, resourcesB] = [usable(resources[0]), usable(resources[1])];
     if (include.has('pieceInfo') || include.has('lastModified')) {

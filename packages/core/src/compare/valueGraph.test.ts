@@ -96,6 +96,47 @@ const xObject = (subtype: string, data: string): LoadedDocument =>
 // A page whose resources, as given, lead to a stream with the given data, object 10.
 const sharedStream = (data: string, resources: string): LoadedDocument => withPage(`/Resources<<${resources}>>`, [{ number: 10, body: streamBody('', data) }]);
 
+// A colour space of two components, whose tint transform is object 9.
+const SPACE_OF_TWO = '[/DeviceN[/A/B]/DeviceGray 9 0 R]';
+
+interface PagesOptions {
+  readonly own?: string;
+  readonly entries?: ReadonlyArray<string>;
+  readonly objects?: ReadonlyArray<TestObject>;
+  readonly content?: string;
+}
+
+// Pages with the Resources given, and `entries` besides, which lead to form 10, with `own` in its dictionary, or to it as the glyph procedure of CharProcs 11. Unless `content` is given, it draws one pixel of `data` in the space /Z right before EI.
+const pagesWith = (
+  resources: ReadonlyArray<string>,
+  data: string,
+  { own = '', entries = [], objects = [], content = `BI /W 1 /H 1 /BPC 8 /CS /Z ID ${data}EI` }: PagesOptions = {},
+): LoadedDocument =>
+  loadDocument(
+    pdf([
+      catalog(''),
+      {
+        number: 2,
+        body: `<</Type/Pages/Kids[${resources.map((_, index) => `${String(100 + index)} 0 R`).join(' ')}]/Count ${String(resources.length)}/MediaBox[0 0 10 10]>>`,
+      },
+      ...resources.map((each, index) => ({ number: 100 + index, body: `<</Type/Page/Parent 2 0 R/Resources<<${each}>>${entries[index] ?? ''}>>` })),
+      { number: 9, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{add}') },
+      { number: 10, body: streamBody(`/Subtype/Form/BBox[0 0 1 1]${own}`, content) },
+      { number: 11, body: '<</a 10 0 R>>' },
+      ...objects,
+    ]),
+  );
+
+const type3Font = (resources = ''): string => `<</Subtype/Type3/CharProcs 11 0 R${resources}>>`;
+
+const inSpace = (space: string): string => `/ColorSpace<</Z ${space}>>`;
+
+// The page and path of each difference between the documents `build` makes of the data of two pixels, which by default differ in a white-space byte right before EI.
+const placesDiffering = (build: (data: string) => LoadedDocument, first = '\u00FD@\n', second = '\u00FD@\r'): Array<string> =>
+  compareDocuments(build(first), build(second)).differences.map(each =>
+    'page' in each && 'path' in each ? `${String(each.page)} ${each.path.join('/')}` : each.kind,
+  );
+
 // The summary of the first document's side of a page attribute whose serialized text has the given length.
 const summary = (length: number): ValueSummary | undefined => {
   const [difference] = compareDocuments(withPage(`/Foo(${'a'.repeat(length - 2)})`), withPage('/Foo 1')).differences;
@@ -479,6 +520,103 @@ describe('value graph comparison', () => {
         },
       ],
     ]);
+  });
+
+  // ISO 32000-1:2008, 7.8.3, 8.9.7 and 9.6.5, Table 112: an inline image names its space in the resources of its content, those of the form or the font, or without either those of the page. The third byte after ID is a sample where the space has three components, and separates the data from EI where it has two.
+  describe('with inline images in spaces the resources name', () => {
+    const [two, three] = [SPACE_OF_TWO, '/DeviceRGB'];
+    const form = '/XObject<</X 10 0 R>>';
+
+    it.each<[string, (space: string) => readonly [resources: string, ownResources: string], string]>([
+      ['a form with Resources', space => [form, `/Resources<<${inSpace(space)}>>`], 'XObject/X'],
+      ['a form without Resources', space => [`${form}${inSpace(space)}`, ''], 'XObject/X'],
+      ['a glyph procedure of a font with Resources', space => [`/Font<</F ${type3Font(`/Resources<<${inSpace(space)}>>`)}>>`, ''], 'Font/F/CharProcs/a'],
+      ['a glyph procedure of a font without Resources', space => [`/Font<</F ${type3Font()}>>${inSpace(space)}`, ''], 'Font/F/CharProcs/a'],
+    ])('tells samples from white space in %s', (_, resourcesOf, path) => {
+      const [ofTwo, ofThree] = [two, three].map(space => (data: string) => {
+        const [resources, own] = resourcesOf(space);
+        return pagesWith([resources], data, { own });
+      });
+      if (ofTwo === undefined || ofThree === undefined) {
+        throw new Error('a space is missing');
+      }
+      // One white-space character after the samples or none is the same image.
+      expect([placesDiffering(ofTwo), placesDiffering(ofThree), placesDiffering(ofThree, '\u00FD@\n', '\u00FD@\n ')]).toStrictEqual([
+        [],
+        [`0 Resources/${path}`],
+        [],
+      ]);
+    });
+
+    it('compares a form without Resources for each page that gives the space another size, whichever comes first', () => {
+      const pages = [
+        [two, three, two, three],
+        [three, two],
+      ].map(spaces => spaces.map(space => `/XObject 12 0 R${inSpace(space)}`));
+      // Form Y leads to the same form, whose difference each page reports once.
+      const objects = [
+        { number: 12, body: '<</X 10 0 R/Y 13 0 R>>' },
+        { number: 13, body: streamBody(`/Subtype/Form/Resources<<${form}>>`, '/X Do') },
+      ];
+      expect(pages.map(resources => placesDiffering(data => pagesWith(resources, data, { objects })))).toStrictEqual([
+        ['1 Resources/XObject/X', '3 Resources/XObject/X'],
+        ['0 Resources/XObject/X'],
+      ]);
+    });
+
+    // Glyph procedure 12 names another space than form 10, which it leads to and the page paints as well.
+    it('reports a form once on each page where content met after it names another space', () => {
+      const resources = `${form}/Font<</F ${type3Font('').replace('11 0 R', '13 0 R')}>>/ColorSpace<</Y ${three}/Z ${three}>>`;
+      const objectsWith = (data: string): Array<TestObject> => [
+        { number: 12, body: streamBody(`/Resources<<${form}>>`, `BI /W 1 /H 1 /BPC 8 /CS /Y ID ${data}EI`) },
+        { number: 13, body: '<</a 12 0 R>>' },
+      ];
+      expect(placesDiffering(data => pagesWith([resources, resources], data, { objects: objectsWith(data) }))).toStrictEqual([
+        '0 Resources/XObject/X',
+        '0 Resources/Font/F/CharProcs/a',
+        '1 Resources/XObject/X',
+        '1 Resources/Font/F/CharProcs/a',
+      ]);
+    });
+
+    // Of one component, the data ends before a hexadecimal string that cannot be read. A page can name a form it does not paint.
+    it('leaves a form that a page names and cannot read to the pages that can, and reports one that none can', () => {
+      const [one, other] = ['/DeviceGray', three].map(space => `${form}${inSpace(space)}`);
+      const content = 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI';
+      const differing = (pages: ReadonlyArray<string | undefined>, second: string): Array<string> =>
+        placesDiffering(data => pagesWith(pages.map(String), '', { content: data }), `q ${content}`, second);
+      expect([differing([one, other], `q\n${content}`), differing([one, other], `Q ${content}`), differing([one, one], `q\n${content}`)]).toStrictEqual([
+        [],
+        ['1 Resources/XObject/X'],
+        ['undecodable', 'undecodable', 'undecodable', 'undecodable'],
+      ]);
+    });
+
+    it('compares a glyph procedure that fonts share with the Resources of each', () => {
+      const pages = [
+        [two, three],
+        [three, two],
+      ].map(spaces => {
+        const [first, second] = spaces.map(space => type3Font(`/Resources<<${inSpace(space)}>>`));
+        return `/Font<</F ${String(first)}/G ${String(second)}>>`;
+      });
+      expect(pages.map(resources => placesDiffering(data => pagesWith([resources], data)))).toStrictEqual([
+        ['0 Resources/Font/G/CharProcs/a'],
+        ['0 Resources/Font/F/CharProcs/a'],
+      ]);
+    });
+
+    it('compares an appearance without Resources with those of the page whose annotation has it, not of a page that leads to it through the field', () => {
+      const field = {
+        entries: ['/Annots[20 0 R]', '/Annots[21 0 R]'],
+        objects: [
+          { number: 19, body: '<</FT/Btn/Kids[20 0 R 21 0 R]>>' },
+          { number: 20, body: '<</Subtype/Widget/Parent 19 0 R>>' },
+          { number: 21, body: '<</Subtype/Widget/Parent 19 0 R/AP<</N 10 0 R>>>>' },
+        ],
+      };
+      expect(placesDiffering(data => pagesWith([inSpace(two), inSpace(three)], data, field))).toStrictEqual(['1 Annots/0/AP/N']);
+    });
   });
 
   it('compares a stream by operations as a glyph procedure and by decoded bytes elsewhere, whichever comes first', () => {
