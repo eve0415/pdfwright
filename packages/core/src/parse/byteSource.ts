@@ -1,14 +1,14 @@
-import type { LocatedSpan } from '../bytes/spanView.ts';
 import type { WorkBudget, WorkMeter } from '../error/workBudget.ts';
+import type { LocatedSpan } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, LexWindow } from './lexer.ts';
 import type { RandomAccessSource, SourcePaging } from './sourcePages.ts';
 
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { SpanView } from '../bytes/spanView.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { SpanView } from '../object/spanView.ts';
 import { SourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 
 import { isWhitespace } from './characterClass.ts';

@@ -25,6 +25,8 @@ import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { copyPage } from '../place/copyPage.ts';
+import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { gammaCurveTag, iccProfileBytes, sampledCurveTag } from '../testing/iccProfileBytes.ts';
 import { dcJpeg } from '../testing/jpegFixture.ts';
@@ -34,8 +36,6 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { createBudget } from './budget.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
-import { copyPage } from './place/copyPage.ts';
-import { placePage } from './place/placePage.ts';
 import { rect } from './rect.ts';
 
 const PAGE = 4096;

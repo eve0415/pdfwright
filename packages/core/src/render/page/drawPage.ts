@@ -21,6 +21,7 @@ import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from 
 import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
 
 import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
+import { inverse } from '../../content/inverseMatrix.ts';
 import { multiply } from '../../content/matrix.ts';
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
@@ -35,7 +36,6 @@ import { currentMeter } from '../../operation/operation.ts';
 import { blendModeOf } from '../blend.ts';
 import { luminosityByte } from '../composite.ts';
 import { drawImage } from '../image/drawImage.ts';
-import { inverse } from '../inverseMatrix.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
 import { shadeBand } from '../shading/shadeBand.ts';
 import { foldTile, overlaps, sampleTile, tileLayout } from '../tiling/tile.ts';

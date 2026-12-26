@@ -1,4 +1,4 @@
-import type { Matrix } from '../content/matrix.ts';
+import type { Matrix } from './matrix.ts';
 
 /** A matrix's 2 × 2 part divided by its largest entry, that entry, and the determinant of the divided part. */
 interface Normalised {

@@ -2,11 +2,11 @@ import type { ContentOperand, InlineImage, SpannedContentOperation } from '../co
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { byteView, writeByteRange } from '../bytes/spanView.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
+import { byteView, writeByteRange } from '../object/spanView.ts';
 
 interface ColourState {
   readonly fillRgb: boolean;

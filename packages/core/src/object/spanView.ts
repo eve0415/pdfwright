@@ -1,11 +1,11 @@
-import type { MemoryStreamBytes, SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
-import type { ByteWriter } from './byteWriter.ts';
+import type { ByteWriter } from '../bytes/byteWriter.ts';
+import type { MemoryStreamBytes, SegmentedStreamBytes, StreamBytes } from './streamBytes.ts';
 
+import { checkByteLength } from '../bytes/fixedBytes.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
-import { isSourceStreamBytes, memoryStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
-import { checkByteLength } from './fixedBytes.ts';
-import { isUint8Array } from './isUint8Array.ts';
+import { isSourceStreamBytes, memoryStreamBytes, streamBytesFromSpans, streamSpans } from './streamBytes.ts';
 
 export interface LocatedSpan {
   readonly bytes: Uint8Array;

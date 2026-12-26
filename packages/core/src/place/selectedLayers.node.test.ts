@@ -1,10 +1,10 @@
-import type { PlacePageOptions } from '../../index.ts';
+import type { PlacePageOptions } from '../index.ts';
 
 import { expect, it } from 'vitest';
 
-import { createDocument, loadDocument, pdfReference, placePage } from '../../index.ts';
-import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
-import { internalsOf } from '../documentInternals.ts';
+import { internalsOf } from '../document/documentInternals.ts';
+import { createDocument, loadDocument, pdfReference, placePage } from '../index.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
 

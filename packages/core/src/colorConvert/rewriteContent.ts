@@ -10,7 +10,6 @@ import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { byteView, writeByteRange } from '../bytes/spanView.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -19,6 +18,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { byteView, writeByteRange } from '../object/spanView.ts';
 
 import { convertInlineImage } from './convertInlineImage.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';

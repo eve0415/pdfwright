@@ -1,8 +1,8 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { Bounds } from '../path.ts';
 
+import { inverse } from '../../content/inverseMatrix.ts';
 import { multiply } from '../../content/matrix.ts';
-import { inverse } from '../inverseMatrix.ts';
 
 import { rasteriseMesh } from './meshTriangles.ts';
 

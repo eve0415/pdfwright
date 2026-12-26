@@ -1,9 +1,9 @@
-import type { ByteView } from '../bytes/spanView.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
-import { SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
+import { SpanView } from '../object/spanView.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 

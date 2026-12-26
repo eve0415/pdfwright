@@ -22,7 +22,6 @@ import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
 
-import { byteAt, byteView } from '../bytes/spanView.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { allocate, copiedBytes } from '../error/allocation.ts';
@@ -39,6 +38,7 @@ import { nameIs } from '../object/nameBytes.ts';
 import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { byteAt, byteView } from '../object/spanView.ts';
 import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 

@@ -1,13 +1,12 @@
-import type { ByteView, LocatedSpan } from '../bytes/spanView.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { ByteView, LocatedSpan } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ContentTokenReader } from './contentTokens.ts';
 import type { PdfDifference } from './pdfDifference.ts';
 import type { ResolvedTexts } from './resolvedText.ts';
 
-import { byteView, SpanView } from '../bytes/spanView.ts';
 import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -15,6 +14,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { byteView, SpanView } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { isWhitespace } from '../parse/characterClass.ts';

@@ -1,14 +1,14 @@
-import type { ByteView, LocatedSpan } from '../bytes/spanView.ts';
 import type { HeldCount } from '../error/heldCount.ts';
 import type { InvalidObjectReason } from '../object/pdfObject.ts';
+import type { ByteView, LocatedSpan } from '../object/spanView.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
-import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { parseStringsCount } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { STOP_POLL_BYTES } from '../error/workBudget.ts';
+import { byteAt, SpanView } from '../object/spanView.ts';
 
 import { isRegular, isWhitespace } from './characterClass.ts';
 import { REGULAR_NUMBER_LENGTH } from './numberSpelling.ts';

@@ -1,15 +1,15 @@
-import type { ByteView } from '../bytes/spanView.ts';
 import type { DecodeContext, FilterStep } from '../filter/decodeStream.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
-import { byteAt, byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeWithEnds } from '../filter/decodeStream.ts';
 import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
+import { byteAt, byteView } from '../object/spanView.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 import { endsAtFirstEi, inlineParameter, isRestart, MARKER, scanContinues } from './inlineImageData.ts';

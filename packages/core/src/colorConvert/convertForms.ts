@@ -8,7 +8,6 @@ import type { PaintPlan, PlannedForm } from './paintScan.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { byteView, writeByteRange } from '../bytes/spanView.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
@@ -18,6 +17,7 @@ import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { byteView, writeByteRange } from '../object/spanView.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { combineContentStreams } from './combinedContent.ts';

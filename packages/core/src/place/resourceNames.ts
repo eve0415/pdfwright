@@ -1,10 +1,10 @@
-import type { InlineImage } from '../../content/contentOperations.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
+import type { InlineImage } from '../content/contentOperations.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
-import { latin1 } from '../../object/objectValues.ts';
-import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import { pdfName } from '../../object/pdfObject.ts';
+import { latin1 } from '../object/objectValues.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfName } from '../object/pdfObject.ts';
 
 /** A category of a resource dictionary that content operators name entries of (ISO 32000-1:2008, 7.8.3, Table 33). */
 export type ResourceCategory = 'XObject' | 'Font' | 'ExtGState' | 'ColorSpace' | 'Pattern' | 'Shading' | 'Properties';

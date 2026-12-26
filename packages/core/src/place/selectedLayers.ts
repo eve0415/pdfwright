@@ -1,18 +1,18 @@
-import type { Membership, SelectedGroups } from '../../content/optionalContent.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { StreamBytes } from '../../object/streamBytes.ts';
+import type { Membership, SelectedGroups } from '../content/optionalContent.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PageCopy } from './copyPage.ts';
 import type { FilteredContent, FormVariant, LayerFilterBudget } from './filterLayers.ts';
 import type { CopiedObject } from './placementHost.ts';
 
-import { MAX_EXPRESSION_DEPTH, OptionalContent } from '../../content/optionalContent.ts';
-import { unreadable } from '../../error/unreadable.ts';
-import { deflateStreamBytes } from '../../flate/deflateStreamBytes.ts';
-import { latin1, nameOf } from '../../object/objectValues.ts';
-import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import { pdfName } from '../../object/pdfObject.ts';
-import { currentMeter } from '../../operation/operation.ts';
-import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { MAX_EXPRESSION_DEPTH, OptionalContent } from '../content/optionalContent.ts';
+import { unreadable } from '../error/unreadable.ts';
+import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { latin1, nameOf } from '../object/objectValues.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
+import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
 import { filterLayers, LayerPlan, layerResources } from './filterLayers.ts';
 

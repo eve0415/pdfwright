@@ -1,9 +1,9 @@
-import type { ByteView } from '../bytes/spanView.ts';
+import type { ByteView } from '../object/spanView.ts';
 
-import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { byteAt, SpanView } from '../object/spanView.ts';
 
 /** The eight values of the TIFF and Exif Orientation tag: 1 is upright, 2 to 8 name a mirror and/or rotation of the stored rows (TIFF 6.0, Section 8, Orientation). */
 export type ExifOrientation = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;

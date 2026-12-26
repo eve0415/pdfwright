@@ -2,11 +2,11 @@ import type { InlineImageSpace } from './inlineImageEnd.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { byteRange, byteView } from '../bytes/spanView.ts';
 import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { byteRange, byteView } from '../object/spanView.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 

@@ -5,9 +5,9 @@ import type { LoadWarning } from './loadWarning.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
-import { byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { byteView } from '../object/spanView.ts';
 import { allocatedLengths } from '../testing/allocatedLengths.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';

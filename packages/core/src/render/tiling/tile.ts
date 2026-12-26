@@ -1,8 +1,8 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { Bounds } from '../path.ts';
 
+import { inverse } from '../../content/inverseMatrix.ts';
 import { multiply } from '../../content/matrix.ts';
-import { inverse } from '../inverseMatrix.ts';
 
 /** A tiling pattern's cell as its dictionary gives it: the BBox [left bottom right top], ordered, XStep and YStep, each a finite number that is not 0, and the TilingType where it is a number (ISO 32000-1:2008, 8.7.3.1, Table 75). */
 export interface TilingCell {

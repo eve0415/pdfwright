@@ -19,7 +19,7 @@ const examples = [
   ['## Colorant names and overprint', 'colorantExample.ts'],
   ['## Page-piece data', 'pieceInfoExample.ts'],
   ['## Editing an existing file', 'editExample.ts'],
-  ['## Placing chosen layers', 'place/whitePlateExample.ts'],
+  ['## Placing chosen layers', '../place/whitePlateExample.ts'],
   ['### Paints', '../inspect/paints/paintsOnlyWhiteExample.ts'],
   ['### Paint geometry', '../inspect/paints/cutContourExample.ts'],
   ['### Optional content groups', '../inspect/optionalContent/layersPanelExample.ts'],

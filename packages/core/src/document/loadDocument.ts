@@ -125,8 +125,8 @@ export interface LoadOptions {
   /** Most bytes loading may process, counted as `maxProcessedBytes` counts them, a reconstruction of a damaged file's index included. It may be smaller or larger than `maxProcessedBytes`, which still bounds every later call and budget; default `maxProcessedBytes`. Past it, ResourceLimitError with reason `max-processed-bytes`. */
   maxLoadProcessedBytes?: number;
   /**
-   * Most decoded image bytes that colour conversion may read in one operation, each image counted once at its declared size (rows times row bytes) before any of it is decoded, however many times the conversion reads its rows; default 4 GiB or 64 times the file's length, whichever is larger.
-   * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again. Past it, ResourceLimitError with reason `max-image-bytes`.
+   * Most decoded image bytes that colour conversion and `renderPage` may read in one operation, each image counted once at its declared size (rows times row bytes) before any of it is decoded, however many times the operation reads its rows; default 4 GiB or 64 times the file's length, whichever is larger.
+   * Soft masks and inline images count as images; an image converted again in another call or another read of a streamed save counts again, and so does one `renderPage` draws again after the parsed-object cache dropped it. Past it, ResourceLimitError with reason `max-image-bytes`.
    */
   maxImageBytes?: number;
   /**

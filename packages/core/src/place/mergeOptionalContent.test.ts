@@ -1,8 +1,9 @@
-import type { ContentBuilder, LoadedDocument, PdfForm, PdfObject, PdfOptionalContentGroup, PlacePageOptions } from '../../index.ts';
-import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { ContentBuilder, LoadedDocument, PdfForm, PdfObject, PdfOptionalContentGroup, PlacePageOptions } from '../index.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { expect, it } from 'vitest';
 
+import { withDocumentOperation } from '../document/documentInternals.ts';
 import {
   PdfDictionaryEntries,
   ResourceLimitError,
@@ -20,11 +21,10 @@ import {
   pt,
   rect,
   walkPaints,
-} from '../../index.ts';
-import { dictionaryOf } from '../../object/objectValues.ts';
-import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../../operation/operation.ts';
-import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
-import { withDocumentOperation } from '../documentInternals.ts';
+} from '../index.ts';
+import { dictionaryOf } from '../object/objectValues.ts';
+import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../operation/operation.ts';
+import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const box = rect(pt(0), pt(0), pt(100), pt(100));

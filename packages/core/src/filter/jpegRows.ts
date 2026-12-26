@@ -4,12 +4,12 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ChunkMemory } from './streamedChunks.ts';
 
-import { SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodeJpegRows, decodeViewRows } from '../jpeg/decodeJpeg.ts';
 import { numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { SpanView } from '../object/spanView.ts';
 import { isSourceStreamBytes, memoryStreamBytes } from '../object/streamBytes.ts';
 
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;

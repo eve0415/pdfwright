@@ -1,16 +1,16 @@
-import type { ByteView } from '../bytes/spanView.ts';
 import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { Keyword, LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
 
-import { byteRange, byteView, checkCurrentBytes } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
+import { byteRange, byteView, checkCurrentBytes } from '../object/spanView.ts';
 import { heldContiguousBytes, retainStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';

@@ -8,8 +8,8 @@ import type { LexContext, LexWindow, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 import type { FileParseLimits } from './parseObject.ts';
 
-import { byteRange } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
+import { byteRange } from '../object/spanView.ts';
 
 import { isWhitespace } from './characterClass.ts';
 import { Lexer } from './lexer.ts';

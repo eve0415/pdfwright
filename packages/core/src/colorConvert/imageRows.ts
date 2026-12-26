@@ -3,8 +3,8 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { SpanCursor } from '../bytes/spanCursor.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
+import { SpanCursor } from '../object/spanCursor.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 /** The matte a row was preblended with and the decoded soft-mask alpha of each of its pixels. */

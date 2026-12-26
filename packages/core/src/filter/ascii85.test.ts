@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 
-import { byteView } from '../bytes/spanView.ts';
+import { byteView } from '../object/spanView.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 

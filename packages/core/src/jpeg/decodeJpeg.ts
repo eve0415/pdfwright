@@ -1,4 +1,4 @@
-import type { ByteView } from '../bytes/spanView.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { CoefficientScan } from './jpegCoefficients.ts';
 import type { ExifOrientation, IccAssembly, IccChunks } from './jpegMetadata.ts';
@@ -7,12 +7,12 @@ import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent, Segm
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { byteAt, byteView, SpanView } from '../bytes/spanView.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
+import { byteAt, byteView, SpanView } from '../object/spanView.ts';
 import { retainStreamBytes } from '../object/streamBytes.ts';
 
 import {

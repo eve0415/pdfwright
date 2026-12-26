@@ -1,4 +1,4 @@
-import type { SpanCursor } from '../bytes/spanCursor.ts';
+import type { SpanCursor } from '../object/spanCursor.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';

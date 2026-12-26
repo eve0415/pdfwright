@@ -3,8 +3,8 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { byteView, SpanView } from '../bytes/spanView.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
+import { byteView, SpanView } from '../object/spanView.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer, lexerForView } from '../parse/lexer.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';

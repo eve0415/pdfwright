@@ -10,7 +10,7 @@ import { workspacePackages } from './packageEntries.ts';
 const ROOT = path.dirname(import.meta.dirname);
 const SOURCE = path.join(ROOT, 'packages', 'core', 'src');
 const EMBED = `${path.join(SOURCE, 'font', 'embed')}${path.sep}`;
-const PLACE = `${path.join(SOURCE, 'document', 'place')}${path.sep}`;
+const PLACE = `${path.join(SOURCE, 'place')}${path.sep}`;
 const LINE_BREAK = `${path.join(SOURCE, 'font', 'lineBreak')}${path.sep}`;
 
 // The calls a caller makes without embedding a font: loading, creating, reading text and fonts, and reading a font file.
@@ -66,7 +66,7 @@ const bundledFile = async (name: string, file: string): Promise<Bundled> => {
 
 describe('font writer reachability', () => {
   it.each(Object.entries(ROOTS))(
-    'keeps font/embed, line breaking and the page copier in document/place out of the module graph and the bundle of %s',
+    'keeps font/embed, line breaking and the page copier in place out of the module graph and the bundle of %s',
     async (name, module) => {
       const { modules, code } = await bundled(name, module);
       // The graph is the one the bundler walked: every root reaches the error classes.

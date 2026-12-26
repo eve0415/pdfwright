@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { SpanCursor } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
+import { SpanCursor } from '../object/spanCursor.ts';
 
 import { BitReader, SpanBitReader } from './bitReader.ts';
 import { Huffman } from './huffman.ts';

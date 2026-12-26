@@ -18,6 +18,7 @@ import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
+import { placePage } from '../place/placePage.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -26,7 +27,6 @@ import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { internalsOf } from './documentInternals.ts';
 import { entry, keys, objectText, pageContent, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
-import { placePage } from './place/placePage.ts';
 
 const generate = { objectStreams: 'generate' } as const;
 const full = { mode: 'full', ...generate } as const;

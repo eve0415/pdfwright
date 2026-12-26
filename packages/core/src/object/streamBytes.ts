@@ -1,7 +1,7 @@
-import type { LocatedSpan } from '../bytes/spanView.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { SourceReader } from '../parse/sourcePages.ts';
 import type { StreamBytes as MemoryStreamBytes } from './publicObject.ts';
+import type { LocatedSpan } from './spanView.ts';
 
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
