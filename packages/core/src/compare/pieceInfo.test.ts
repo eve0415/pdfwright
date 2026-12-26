@@ -268,6 +268,13 @@ const nested = (data: string): LoadedDocument =>
     { number: 13, body: streamBody('', data) },
   ]);
 
+// A form whose Subtype is an indirect object, with page-piece data of the given value.
+const indirectSubtype = (value: number) =>
+  withForms('<</XObject<</X1 12 0 R>>>>', [
+    { number: 12, body: streamBody(`/Subtype 13 0 R/PieceInfo<</App<</V ${String(value)}>>>>`, '') },
+    { number: 13, body: '/Form' },
+  ]);
+
 const recursive = (value: number): LoadedDocument =>
   withForms('<</XObject<</X1 12 0 R>>>>', [form(12, `/Resources<</XObject<</Self 12 0 R>>>>/PieceInfo<</App<</V ${String(value)}>>>>`)]);
 
@@ -344,6 +351,13 @@ describe('page-piece data of forms', () => {
     expect(compareDocuments(nested('x'), nested('y'), { include: ['pieceInfo'] }).differences).toMatchObject([
       { kind: 'piece-info', owner, aspect: 'value' },
       { kind: 'piece-info', owner, aspect: 'stream-bytes' },
+    ]);
+  });
+
+  it('finds a form whose Subtype is an indirect object', () => {
+    expect(compareDocuments(indirectSubtype(1), indirectSubtype(2), { include: ['pieceInfo'] }).differences).toMatchObject([
+      { kind: 'piece-info', owner: { kind: 'form', path: ['Resources', 'XObject', 'X1'] }, aspect: 'value', path: ['PieceInfo', 'App', 'V'] },
+      { kind: 'piece-info', aspect: 'source-bytes' },
     ]);
   });
 

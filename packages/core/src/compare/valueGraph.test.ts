@@ -83,6 +83,9 @@ const cycle = (value: string): LoadedDocument =>
 const xObject = (subtype: string, data: string): LoadedDocument =>
   withPage('/Resources<</XObject<</X1 10 0 R>>>>', [{ number: 10, body: streamBody(`/Subtype/${subtype}/BBox[0 0 1 1]/Width 1/Height 1`, data) }]);
 
+// A page whose resources, as given, lead to a stream with the given data, object 10.
+const sharedStream = (data: string, resources: string): LoadedDocument => withPage(`/Resources<<${resources}>>`, [{ number: 10, body: streamBody('', data) }]);
+
 // The summary of the first document's side of a page attribute whose serialized text has the given length.
 const summary = (length: number): ValueSummary | undefined => {
   const [difference] = compareDocuments(withPage(`/Foo(${'a'.repeat(length - 2)})`), withPage('/Foo 1')).differences;
@@ -400,7 +403,51 @@ describe('value graph comparison', () => {
     ]);
   });
 
-  // ISO 32000-1:2008, 8.10: a form's data is a content stream, so only a form compares operation by operation.
+  // ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5: the data of a form, of a tiling pattern and of a Type 3 glyph procedure is a content stream.
+  it.each([
+    { name: 'a form whose Subtype is an indirect object', resources: '/XObject<</X 10 0 R>>', dictionary: '/Subtype 11 0 R', path: ['XObject', 'X'] },
+    { name: 'a tiling pattern', resources: '/Pattern<</P 10 0 R>>', dictionary: '/PatternType 1', path: ['Pattern', 'P'] },
+    {
+      name: 'a glyph procedure of a Type 3 font',
+      resources: '/Font<</F<</Subtype/Type3/CharProcs 12 0 R>>>>',
+      dictionary: '',
+      path: ['Font', 'F', 'CharProcs', 'a'],
+    },
+  ])('compares the data of $name by operations', ({ resources, dictionary, path }) => {
+    const holding = (data: string) =>
+      withPage(`/Resources<<${resources}>>`, [
+        { number: 10, body: streamBody(dictionary, data) },
+        { number: 11, body: '/Form' },
+        { number: 12, body: '<</a 10 0 R>>' },
+      ]);
+    expect([
+      compareDocuments(holding('0 0 m S'), holding('0  0 m\nS')).differences,
+      compareDocuments(holding('0 0 m S'), holding('0 1 m S')).differences,
+    ]).toStrictEqual([
+      [],
+      [
+        {
+          kind: 'page-resources',
+          page: 0,
+          path: ['Resources', ...path],
+          a: { kind: 'stream', text: '7 decoded bytes' },
+          b: { kind: 'stream', text: '7 decoded bytes' },
+        },
+      ],
+    ]);
+  });
+
+  it('compares a stream by operations as a glyph procedure and by decoded bytes elsewhere, whichever comes first', () => {
+    const [font, other] = ['/Font<</F<</Subtype/Type3/CharProcs<</a 10 0 R>>>>>>', '/Properties<</CharProcs<</a 10 0 R>>>>'];
+    const paths = [`${font}${other}`, `${other}${font}`].map(resources =>
+      compareDocuments(sharedStream('0 0 m S', resources), sharedStream('0  0 m S', resources)).differences.map(each =>
+        each.kind === 'page-resources' ? each.path : [],
+      ),
+    );
+    const path = ['Resources', 'Properties', 'CharProcs', 'a'];
+    expect(paths).toStrictEqual([[path], [path]]);
+  });
+
   it('compares the data of a form by operations and of other streams by decoded bytes', () => {
     expect([
       compareDocuments(xObject('Form', '0 0 m'), xObject('Form', '0  0 m')).differences,

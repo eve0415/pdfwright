@@ -178,7 +178,9 @@ export const compareFormPieces = (
   };
   const formDictionary = (side: Side, value: PdfDirectObject | undefined, place: Place): PdfDictionaryEntries | undefined => {
     const resolved = read(side, value, place);
-    return resolved?.kind === 'stream' && nameEquals(resolved.dictionary.get(SUBTYPE), 'Form') ? resolved.dictionary : undefined;
+    return resolved?.kind === 'stream' && nameEquals(read(side, resolved.dictionary.get(SUBTYPE), linkPlace(place, 'Subtype')), 'Form')
+      ? resolved.dictionary
+      : undefined;
   };
   const pending: Array<{ readonly a: PdfDirectObject | undefined; readonly b: PdfDirectObject | undefined; readonly place: Place }> = [
     { a, b, place: rootPlace(['Resources']) },

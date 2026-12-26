@@ -10,7 +10,7 @@ import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
-import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
+import { latin1, nameEquals, numberOf, referenceKey } from '../object/objectValues.ts';
 import { nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
@@ -50,6 +50,8 @@ const pageNumbers = (document: DocumentInternals): Map<string, number> => new Ma
 
 const STREAM_KEYS = new Set(['Length', 'Filter', 'DecodeParms', 'DL']);
 const SUBTYPE = pdfName('Subtype').bytes;
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const CHAR_PROCS = 'CharProcs';
 
 // A view of the same bytes, as unchanged stream data is after a save that shares the source buffer, is equal without a byte comparison.
 const sameViewedBytes = (left: Uint8Array, right: Uint8Array): boolean =>
@@ -264,11 +266,16 @@ interface EntryPair {
   readonly right: PdfDictionaryEntries;
   readonly place: Place;
   readonly skip?: ReadonlySet<string>;
+  /** The role of the value under a key. */
+  readonly roleOf?: ((key: string) => Role | undefined) | undefined;
 }
 
+/** What a value is only by where it is: a Type 3 font's CharProcs dictionary, or a glyph procedure in one. */
+type Role = 'glyphs' | 'glyph';
+
 type Task =
-  | { readonly kind: 'compare'; readonly left: Value; readonly right: Value; readonly place: Place }
-  | { readonly kind: 'data'; readonly left: StreamObject; readonly right: StreamObject; readonly place: Place }
+  | { readonly kind: 'compare'; readonly left: Value; readonly right: Value; readonly place: Place; readonly role?: Role | undefined }
+  | { readonly kind: 'data'; readonly left: StreamObject; readonly right: StreamObject; readonly place: Place; readonly role: Role | undefined }
   | { readonly kind: 'close' };
 
 const UNREADABLE = Symbol('unreadable');
@@ -338,15 +345,15 @@ export class ValueGraph {
       if (task.kind === 'close') {
         this.close();
       } else if (task.kind === 'data') {
-        this.data([task.left, task.right], task.place);
+        this.data([task.left, task.right], task.place, task.role);
       } else {
-        this.step(task.left, task.right, task.place);
+        this.step([task.left, task.right], task.place, task.role);
       }
     }
   }
 
   // Entries are pushed in reverse so that they are compared, and reported, in order.
-  private pushEntries({ left, right, place, skip = new Set() }: EntryPair): void {
+  private pushEntries({ left, right, place, skip = new Set(), roleOf }: EntryPair): void {
     chargeItems(Math.max(entryCount(left), entryCount(right)));
     const keys = new Map<string, Uint8Array>();
     for (const [key] of left.entries()) {
@@ -358,7 +365,7 @@ export class ValueGraph {
     const tasks: Array<Task> = [];
     for (const [name, key] of keys) {
       if (!skip.has(name)) {
-        tasks.push({ kind: 'compare', left: left.get(key), right: right.get(key), place: linkPlace(place, name) });
+        tasks.push({ kind: 'compare', left: left.get(key), right: right.get(key), place: linkPlace(place, name), role: roleOf?.(name) });
       }
     }
     this.tasks.push(...tasks.toReversed());
@@ -427,12 +434,13 @@ export class ValueGraph {
   }
 
   // The place from which to compare a pair, or undefined when it needs no comparing; a pair that many places can lead to is opened, and closed once everything it leads to has been compared.
-  private enter(left: Value, right: Value, place: Place): Place | undefined {
+  private enter([left, right]: readonly [Value, Value], place: Place, role: Role | undefined): Place | undefined {
     const sites = this.sites(left, right, place);
     if (sites === undefined) {
       return place;
     }
-    const key = sites.join('|');
+    // A stream is compared as content in one role and by its bytes in another.
+    const key = [...sites, role].join('|');
     const known = this.pairs.get(key);
     if (known === EQUAL) {
       return undefined;
@@ -565,11 +573,11 @@ export class ValueGraph {
     }
   }
 
-  private step(left: Value, right: Value, at: Place): void {
+  private step([left, right]: readonly [Value, Value], at: Place, role: Role | undefined): void {
     if (this.samePage(left, right, at)) {
       return;
     }
-    const place = this.enter(left, right, at);
+    const place = this.enter([left, right], at, role);
     if (place === undefined) {
       return;
     }
@@ -582,15 +590,44 @@ export class ValueGraph {
       this.duplicates(left, right, place);
     }
     if (a?.kind === 'dictionary' && b?.kind === 'dictionary') {
-      this.pushEntries({ left: a.entries, right: b.entries, place });
+      this.pushEntries({ left: a.entries, right: b.entries, place, roleOf: this.rolesIn(a.entries, role) });
     } else if (a?.kind === 'array' && b?.kind === 'array') {
       this.items([a.items, b.items], place);
     } else if (a?.kind === 'stream' && b?.kind === 'stream') {
       // Streams compare by dictionary, apart from the keys that describe the encoding, then by data.
-      this.tasks.push({ kind: 'data', left: a, right: b, place });
+      this.tasks.push({ kind: 'data', left: a, right: b, place, role });
       this.pushEntries({ left: a.dictionary, right: b.dictionary, place, skip: STREAM_KEYS });
     } else if (!this.sameScalar(a, b)) {
       this.mismatch({ place, a: summarize(a), b: summarize(b) });
+    }
+  }
+
+  // The roles of a dictionary's entries: the CharProcs of a Type 3 font hold its glyph procedures (ISO 32000-1:2008, 9.6.5, Table 112).
+  private rolesIn(entries: PdfDictionaryEntries, role: Role | undefined): ((key: string) => Role | undefined) | undefined {
+    if (role === 'glyphs') {
+      return () => 'glyph';
+    }
+    return nameEquals(this.readable('a', entries.get(SUBTYPE)), 'Type3') ? key => (key === CHAR_PROCS ? 'glyphs' : undefined) : undefined;
+  }
+
+  // Whether a stream's data is a content stream: a form's (ISO 32000-1:2008, 8.10.1), a tiling pattern's (8.7.3.1) or a glyph procedure's (9.6.5).
+  private isContent(side: 'a' | 'b', stream: StreamObject, role: Role | undefined): boolean {
+    return (
+      role === 'glyph' ||
+      nameEquals(this.readable(side, stream.dictionary.get(SUBTYPE)), 'Form') ||
+      numberOf(this.readable(side, stream.dictionary.get(PATTERN_TYPE))) === 1
+    );
+  }
+
+  // A value that tells what holds it; one that cannot be parsed tells nothing, and is reported where it is compared.
+  private readable(side: 'a' | 'b', value: PdfDirectObject | undefined): PdfObject | undefined {
+    try {
+      return this.context[side].objects.deref(value);
+    } catch (error: unknown) {
+      if (isUnreadableObject(error)) {
+        return undefined;
+      }
+      throw error;
     }
   }
 
@@ -632,8 +669,8 @@ export class ValueGraph {
     this.tasks.push(...tasks.toReversed());
   }
 
-  // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes; a form's content compares operation by operation (ISO 32000-1:2008, 8.10).
-  private data([left, right]: readonly [StreamObject, StreamObject], place: Place): void {
+  // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes, or operation by operation where both are content streams.
+  private data([left, right]: readonly [StreamObject, StreamObject], place: Place, role: Role | undefined): void {
     const { a, b } = this.context;
     const produced = producedData(this.context, [left, right], sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right)));
     if (produced !== undefined) {
@@ -674,8 +711,7 @@ export class ValueGraph {
     if (!decodedA.ok || !decodedB.ok || sameStreamBytes(decodedA.bytes, decodedB.bytes)) {
       return;
     }
-    const subtype = left.dictionary.get(SUBTYPE);
-    if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'Form') {
+    if (this.isContent('a', left, role) && this.isContent('b', right, role)) {
       const operationsA = readOperations(decodedA.bytes, a.maxNesting, currentMeter());
       const operationsB = readOperations(decodedB.bytes, b.maxNesting, currentMeter());
       if (!operationsA.ok) {
