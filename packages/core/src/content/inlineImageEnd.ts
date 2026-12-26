@@ -2,6 +2,7 @@ import type { DecodeContext, FilterStep } from '../filter/decodeStream.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { InlineImageParameters } from './inlineImageParameters.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -12,7 +13,8 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-import { endsAtFirstEi, inlineParameter, isRestart, MARKER, scanContinues } from './inlineImageData.ts';
+import { endsAtFirstEi, isRestart, MARKER, scanContinues } from './inlineImageData.ts';
+import { inlineImageParameters } from './inlineImageParameters.ts';
 
 const hasEi = (bytes: ByteView): boolean => {
   for (let index = 0; index + 1 < bytes.length; index++) {
@@ -49,14 +51,14 @@ const integral = (value: PdfDirectObject | undefined): number | undefined => {
 };
 
 // The readings each class was seen to give, a trap of operators placed inside the data or after its length telling them apart.
-const reading = (parameters: ReadonlyArray<PdfDirectObject>, space: InlineImageSpace): Reading => {
-  const mask = inlineParameter(parameters, ['IM', 'ImageMask']);
+const reading = (parameters: InlineImageParameters, space: InlineImageSpace): Reading => {
+  const mask = parameters.get('ImageMask');
   // Ghostscript and Poppler end the data of an image whose ImageMask is not a boolean at the first EI, and MuPDF reads it by a length or draws nothing.
   if (mask !== undefined && mask.kind !== 'boolean') {
     return { kind: 'differs' };
   }
-  const width = inlineParameter(parameters, ['W', 'Width']);
-  const height = inlineParameter(parameters, ['H', 'Height']);
+  const width = parameters.get('Width');
+  const height = parameters.get('Height');
   // All three refuse an image without a positive width and height, and end its data at the first EI.
   const across = numberOf(width);
   const down = numberOf(height);
@@ -69,7 +71,7 @@ const reading = (parameters: ReadonlyArray<PdfDirectObject>, space: InlineImageS
   if (columns === undefined || rows === undefined) {
     return { kind: 'differs' };
   }
-  const bits = inlineParameter(parameters, ['BPC', 'BitsPerComponent']);
+  const bits = parameters.get('BitsPerComponent');
   let components = 1;
   let perComponent = 1;
   if (mask?.kind === 'boolean' && mask.value) {
@@ -207,13 +209,14 @@ export const endsWhereRenderersEnd = (
   stream: ByteView,
   start: number,
   data: StreamBytes,
-  parameters: ReadonlyArray<PdfDirectObject>,
+  operands: ReadonlyArray<PdfDirectObject>,
   space: InlineImageSpace,
   context: DecodeContext,
 ): boolean => {
   // The data is read a bounded number of times below, besides what decoding it charges.
   const length = data.byteLength;
   context.meter.charge(length);
+  const parameters = inlineImageParameters(operands);
   const found = reading(parameters, space);
   if (found.kind === 'differs') {
     return false;
@@ -224,7 +227,7 @@ export const endsWhereRenderersEnd = (
   if (!endsAtFirstEi(stream, start + length, 0)) {
     return false;
   }
-  const filter = inlineParameter(parameters, ['F', 'Filter']);
+  const filter = parameters.get('Filter');
   const filters = filter?.kind === 'array' ? filter.items : filter === undefined ? [] : [filter];
   if (filters.length === 0) {
     return length === found.length;
@@ -238,7 +241,7 @@ export const endsWhereRenderersEnd = (
     return false;
   }
   const dictionary = new PdfDictionaryEntries([[pdfName('Filter').bytes, pdfArray(names)]]);
-  const parms = inlineParameter(parameters, ['DP', 'DecodeParms']);
+  const parms = parameters.get('DecodeParms');
   if (parms !== undefined) {
     dictionary.set(pdfName('DecodeParms').bytes, parms);
   }

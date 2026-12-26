@@ -1,4 +1,5 @@
 import type { InlineImage } from '../content/contentOperations.ts';
+import type { InlineImageParameters } from '../content/inlineImageParameters.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -7,6 +8,8 @@ import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { directValues } from '../content/contentOperations.ts';
+import { inlineImageKey, inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -66,9 +69,8 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const parameters = (image: InlineImage<MemoryStreamBytes>): Map<string, PdfDirectObject> => {
+const parameters = (image: InlineImage<MemoryStreamBytes>): InlineImageParameters => {
   // ISO 32000-1:2008, 8.9.7, Table 93: inline image keys have the meanings of image dictionary keys and may use the listed abbreviations.
-  const values = new Map<string, PdfDirectObject>();
   if (image.parameters.length % 2 !== 0) {
     return invalid('inline image parameters are unpaired');
   }
@@ -78,9 +80,8 @@ const parameters = (image: InlineImage<MemoryStreamBytes>): Map<string, PdfDirec
     if (key?.kind !== 'name' || value === undefined || value.kind === 'stray-delimiter') {
       return invalid('inline image parameter is malformed');
     }
-    values.set(new TextDecoder('latin1').decode(key.bytes), value);
   }
-  return values;
+  return inlineImageParameters(directValues(image.parameters));
 };
 
 const number = (value: PdfDirectObject | undefined, name: string): number => {
@@ -115,10 +116,10 @@ const latin1 = (bytes: Uint8Array): string => {
   return text;
 };
 
-const filterDictionary = (values: ReadonlyMap<string, PdfDirectObject>): PdfDictionaryEntries => {
+const filterDictionary = (values: InlineImageParameters): PdfDictionaryEntries => {
   const dictionary = new PdfDictionaryEntries();
-  const filter = values.get('F') ?? values.get('Filter');
-  const decodeParameters = values.get('DP') ?? values.get('DecodeParms');
+  const filter = values.get('Filter');
+  const decodeParameters = values.get('DecodeParms');
   if (filter !== undefined) {
     dictionary.set(pdfName('Filter').bytes, filter);
   }
@@ -128,10 +129,10 @@ const filterDictionary = (values: ReadonlyMap<string, PdfDirectObject>): PdfDict
   return dictionary;
 };
 
-const geometry = (values: ReadonlyMap<string, PdfDirectObject>, ceiling: number): InlineGeometry => {
-  const width = number(values.get('W') ?? values.get('Width'), 'Width');
-  const height = number(values.get('H') ?? values.get('Height'), 'Height');
-  const bits = number(values.get('BPC') ?? values.get('BitsPerComponent'), 'BitsPerComponent');
+const geometry = (values: InlineImageParameters, ceiling: number): InlineGeometry => {
+  const width = number(values.get('Width'), 'Width');
+  const height = number(values.get('Height'), 'Height');
+  const bits = number(values.get('BitsPerComponent'), 'BitsPerComponent');
   if (![1, 2, 4, 8, 16].includes(bits)) {
     return invalid('inline RGB image bit depth is unsupported');
   }
@@ -144,14 +145,14 @@ const geometry = (values: ReadonlyMap<string, PdfDirectObject>, ceiling: number)
   return { width, height, bits, inputRow, outputBits };
 };
 
-const indexedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDirectObject>, color: PdfDirectObject): ConvertedInlineImage | undefined => {
+const indexedImage = (config: InlineConfig, values: InlineImageParameters, color: PdfDirectObject): ConvertedInlineImage | undefined => {
   const converted = convertIndexedColorSpace({ document: config.document, resources: config.resources, options: config.options }, color);
   if (converted === undefined) {
     return undefined;
   }
-  const width = number(values.get('W') ?? values.get('Width'), 'Width');
-  const height = number(values.get('H') ?? values.get('Height'), 'Height');
-  const bits = number(values.get('BPC') ?? values.get('BitsPerComponent'), 'BitsPerComponent');
+  const width = number(values.get('Width'), 'Width');
+  const height = number(values.get('Height'), 'Height');
+  const bits = number(values.get('BitsPerComponent'), 'BitsPerComponent');
   const tokens: Array<string> = [];
   for (let index = 0; index < config.image.parameters.length; index += 2) {
     const key = config.image.parameters[index];
@@ -159,8 +160,7 @@ const indexedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDirec
     if (key?.kind !== 'name' || value === undefined || value.kind === 'stray-delimiter') {
       return invalid('inline Indexed parameters are malformed');
     }
-    const name = new TextDecoder('latin1').decode(key.bytes);
-    const entry = name === 'CS' || name === 'ColorSpace' ? converted : value;
+    const entry = inlineImageKey(key.bytes) === 'ColorSpace' ? converted : value;
     tokens.push(latin1(serializeObject(key, { fractionDigits: 5 })), latin1(serializeObject(entry, { fractionDigits: 5 })));
   }
   return {
@@ -175,8 +175,8 @@ const indexedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDirec
   };
 };
 
-const inlineColorTransform = (values: ReadonlyMap<string, PdfDirectObject>): 0 | 1 | undefined => {
-  const decodeParameters = values.get('DP') ?? values.get('DecodeParms');
+const inlineColorTransform = (values: InlineImageParameters): 0 | 1 | undefined => {
+  const decodeParameters = values.get('DecodeParms');
   const dictionary = decodeParameters?.kind === 'array' ? decodeParameters.items[0] : decodeParameters;
   if (dictionary === undefined || dictionary.kind === 'null') {
     return undefined;
@@ -194,11 +194,11 @@ const inlineColorTransform = (values: ReadonlyMap<string, PdfDirectObject>): 0 |
   return value.value;
 };
 
-const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<string, PdfDirectObject>): ConvertedInlineImage => {
+const transcodeCompressedInline = (config: InlineConfig, values: InlineImageParameters): ConvertedInlineImage => {
   const { document, image, resources, options } = config;
-  const width = number(values.get('W') ?? values.get('Width'), 'Width');
-  const height = number(values.get('H') ?? values.get('Height'), 'Height');
-  const bits = number(values.get('BPC') ?? values.get('BitsPerComponent'), 'BitsPerComponent');
+  const width = number(values.get('Width'), 'Width');
+  const height = number(values.get('Height'), 'Height');
+  const bits = number(values.get('BitsPerComponent'), 'BitsPerComponent');
   if (bits !== 8) {
     return invalid('inline JPEG BitsPerComponent must be 8');
   }
@@ -224,7 +224,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
     return invalid('DefaultRGB is not RGB');
   }
   const intent = options.intent === undefined || options.intent === 'document' ? config.intent : options.intent;
-  const decode = decodeValues(values.get('D') ?? values.get('Decode'));
+  const decode = decodeValues(values.get('Decode'));
   const produce: StreamProducer = Object.assign(
     function* () {
       const transform = conversionTransform(options, space.source, intent);
@@ -250,9 +250,9 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   };
 };
 
-const compressedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDirectObject>): ConvertedInlineImage | undefined => {
+const compressedImage = (config: InlineConfig, values: InlineImageParameters): ConvertedInlineImage | undefined => {
   const { document, image, resources, options } = config;
-  const filter = values.get('F') ?? values.get('Filter');
+  const filter = values.get('Filter');
   let filters: ReadonlyArray<PdfDirectObject> = [];
   if (filter?.kind === 'array') {
     filters = filter.items;
@@ -277,9 +277,9 @@ const compressedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDi
   if (space.kind !== 'rgb' || space.source.kind !== 'icc') {
     throw new UnsupportedFeatureError('compressed RGB inline image has no ICC profile to keep', 'compressed-rgb-image');
   }
-  const width = number(values.get('W') ?? values.get('Width'), 'Width');
-  const height = number(values.get('H') ?? values.get('Height'), 'Height');
-  const bits = number(values.get('BPC') ?? values.get('BitsPerComponent'), 'BitsPerComponent');
+  const width = number(values.get('Width'), 'Width');
+  const height = number(values.get('Height'), 'Height');
+  const bits = number(values.get('BitsPerComponent'), 'BitsPerComponent');
   const aliases = new Map([
     ['AHx', 'ASCIIHexDecode'],
     ['A85', 'ASCII85Decode'],
@@ -306,7 +306,7 @@ const compressedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDi
     asXObject: true,
     keptProfile: space.source.profile.bytes,
     keptFilter,
-    keptDecodeParms: values.get('DP') ?? values.get('DecodeParms'),
+    keptDecodeParms: values.get('DecodeParms'),
   };
 };
 
@@ -314,7 +314,7 @@ const compressedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDi
 export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage | undefined => {
   const { document, image, resources, options } = config;
   const values = parameters(image);
-  const color = values.get('CS') ?? values.get('ColorSpace');
+  const color = values.get('ColorSpace');
   if (color?.kind === 'array') {
     return indexedImage(config, values, color);
   }
@@ -353,7 +353,7 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   }
   const intent = options.intent === undefined || options.intent === 'document' ? config.intent : options.intent;
   const transform = conversionTransform(options, space.source, intent);
-  const decode = decodeValues(values.get('D') ?? values.get('Decode'));
+  const decode = decodeValues(values.get('Decode'));
   const writer = new ByteWriter();
   for (const row of imageByteRows(data, inputRow)) {
     writer.writeBytes(convertImageRow(row, { width, channels: 3, bits, transform, decode }));

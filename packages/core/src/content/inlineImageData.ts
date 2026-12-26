@@ -6,16 +6,7 @@ import { byteAt, byteRange } from '../object/spanView.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-/** The value of the first key among `names` in the key and value operands of an inline image. */
-export const inlineParameter = (values: ReadonlyArray<PdfDirectObject>, names: ReadonlyArray<string>): PdfDirectObject | undefined => {
-  for (let index = 0; index + 1 < values.length; index += 2) {
-    const key = values[index];
-    if (key?.kind === 'name' && names.includes(new TextDecoder('latin1').decode(key.bytes))) {
-      return values[index + 1];
-    }
-  }
-  return undefined;
-};
+import { inlineImageParameters } from './inlineImageParameters.ts';
 
 const COMPONENTS = new Map([
   ['G', 1],
@@ -43,15 +34,16 @@ const imageBits = (mask: PdfDirectObject | undefined, bits: PdfDirectObject | un
 };
 
 // ISO 32000-1:2008, 8.9.3 pads each sample row to a byte boundary; 8.9.7, Table 93 gives inline image width, height, bits, colour space and filter keys.
-export const unfilteredImageLength = (parameters: ReadonlyArray<PdfDirectObject>): number | undefined => {
-  if (parameters.length % 2 !== 0 || inlineParameter(parameters, ['F', 'Filter']) !== undefined) {
+export const unfilteredImageLength = (operands: ReadonlyArray<PdfDirectObject>): number | undefined => {
+  const parameters = inlineImageParameters(operands);
+  if (operands.length % 2 !== 0 || parameters.has('Filter')) {
     return undefined;
   }
-  const width = inlineParameter(parameters, ['W', 'Width']);
-  const height = inlineParameter(parameters, ['H', 'Height']);
-  const mask = inlineParameter(parameters, ['IM', 'ImageMask']);
-  const bits = inlineParameter(parameters, ['BPC', 'BitsPerComponent']);
-  const space = inlineParameter(parameters, ['CS', 'ColorSpace']);
+  const width = parameters.get('Width');
+  const height = parameters.get('Height');
+  const mask = parameters.get('ImageMask');
+  const bits = parameters.get('BitsPerComponent');
+  const space = parameters.get('ColorSpace');
   const components = imageComponents(mask, space);
   const perComponent = imageBits(mask, bits);
   if (width?.kind !== 'integer' || height?.kind !== 'integer' || components === undefined || perComponent === undefined) {
@@ -67,7 +59,7 @@ export const unfilteredImageLength = (parameters: ReadonlyArray<PdfDirectObject>
 
 // ISO 32000-1:2008, 8.9.7, Table 94 abbreviates DCTDecode as DCT; the first filter of a chain is the one the stored bytes are encoded with (7.4.1).
 const firstFilterIsDct = (parameters: ReadonlyArray<PdfDirectObject>): boolean => {
-  const filter = inlineParameter(parameters, ['F', 'Filter']);
+  const filter = inlineImageParameters(parameters).get('Filter');
   const first = filter?.kind === 'array' ? filter.items[0] : filter;
   if (first?.kind !== 'name') {
     return false;

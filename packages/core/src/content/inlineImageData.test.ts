@@ -170,6 +170,19 @@ describe('inline image data', () => {
     expect(read(text, parameters)).toStrictEqual(expected);
   });
 
+  // The first width given measures the data to the first EI, and the last one past it.
+  it.each([
+    ['the same spelling', ['W', 'W']],
+    ['its abbreviation and then its full name', ['W', 'Width']],
+    ['its full name and then its abbreviation', ['Width', 'W']],
+  ] as const)('measures the data by the last value of a key written twice in %s', (_, [first, last]) => {
+    expect(read('ID\nA EI B EI Q', [pdfName(first), integer(1), ...gray(6, 1, 8).slice(2), pdfName(last), integer(6)])).toStrictEqual(['A EI B', ' Q']);
+  });
+
+  it('measures the data without an entry whose value is null, which is absent', () => {
+    expect(read('ID\nA EI B EI Q', [...gray(6, 1, 8), pdfName('F'), { kind: 'null' }])).toStrictEqual(['A EI B', ' Q']);
+  });
+
   // Each set of parameters, if it were measured, would end the data exactly at an EI that the scan for EI passes over.
   it.each([
     ['an odd number of parameters', 'ID\nA EI B EI Q', [...gray(6, 1, 8), pdfName('D')], ['A', ' B EI Q']],

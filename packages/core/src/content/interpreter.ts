@@ -13,7 +13,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
-import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
+import type { ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
 import type { FontSelection } from './fontSelections.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
 import type { InspectWarning, InspectWarningCode, InspectWarningReason } from './inspectWarning.ts';
@@ -49,6 +49,7 @@ import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
+import { inlineImageKey, inlineImageParameters } from './inlineImageParameters.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
@@ -1165,22 +1166,6 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
 
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
 const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
-
-// 8.9.7, Table 93: the abbreviations of inline image keys.
-const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
-  ['BPC', 'BitsPerComponent'],
-  ['CS', 'ColorSpace'],
-  ['D', 'Decode'],
-  ['DP', 'DecodeParms'],
-  ['F', 'Filter'],
-  ['H', 'Height'],
-  ['IM', 'ImageMask'],
-  ['I', 'Interpolate'],
-  ['W', 'Width'],
-]);
-
-// The bytes of the longest abbreviation, BPC.
-const LONGEST_INLINE_KEY = 3;
 
 // 7.8.3, Table 33: what each resource category holds.
 const RESOURCE_KINDS: ReadonlyMap<string, ReadonlyArray<PdfObject['kind']>> = new Map<string, ReadonlyArray<PdfObject['kind']>>([
@@ -4631,8 +4616,8 @@ class Interpreter {
   }
 
   // What the colour space of an inline image that is not an image mask gives its data, from the operand and the space it names.
-  private inlineSpace(operand: ContentOperand | undefined, use: ColorSpaceUse | undefined): InlineImageSpace {
-    if (operand === undefined || operand.kind === 'stray-delimiter') {
+  private inlineSpace(operand: PdfDirectObject | undefined, use: ColorSpaceUse | undefined): InlineImageSpace {
+    if (operand === undefined) {
       return { kind: 'absent' };
     }
     // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the name Pattern as the family, not as a resource.
@@ -4653,20 +4638,11 @@ class Interpreter {
 
   private inlineImage(step: Step, image: InlineImage<MemoryStreamBytes>): void {
     const { scope } = step;
-    const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
-      for (let index = 0; index + 1 < image.parameters.length; index += 2) {
-        const key = image.parameters[index];
-        if (key?.kind === 'name' && keys.includes(latin1(key.bytes))) {
-          return image.parameters[index + 1];
-        }
-      }
-      return undefined;
-    };
-    const mask = parameter(['IM', 'ImageMask']);
+    const parameters = inlineImageParameters(directValues(image.parameters));
+    const mask = parameters.get('ImageMask');
     const isMask = mask?.kind === 'boolean' && mask.value;
-    const bits = parameter(['BPC', 'BitsPerComponent']);
-    const maskBits = bits?.kind === 'stray-delimiter' ? undefined : bits;
-    const space = isMask ? undefined : parameter(['CS', 'ColorSpace']);
+    const maskBits = parameters.get('BitsPerComponent');
+    const space = isMask ? undefined : parameters.get('ColorSpace');
     let use: ColorSpaceUse | undefined;
     if (space?.kind === 'name') {
       const family = INLINE_FAMILIES.get(latin1(space.bytes));
@@ -4675,7 +4651,7 @@ class Interpreter {
         family === undefined
           ? { space: this.deref(this.resource(step, COLOR_SPACE, space.bytes)), resourceName: space.bytes, components: [], pattern: undefined }
           : { space: pdfName(family), resourceName: undefined, components: [], pattern: undefined };
-    } else if (space !== undefined && space.kind !== 'stray-delimiter') {
+    } else if (space !== undefined) {
       use = this.imageUse(space);
     }
     // An image mask of other than 1 bit a sample, whose data renderers also end in other places, is reported as such below.
@@ -4687,7 +4663,7 @@ class Interpreter {
     const counts = new Map<string, number>();
     for (let index = 0; index + 1 < image.parameters.length; index += 2) {
       const key = image.parameters[index];
-      const name = key?.kind === 'name' ? (INLINE_KEYS.get(latin1(key.bytes)) ?? latin1(key.bytes)) : '';
+      const name = key?.kind === 'name' ? (inlineImageKey(key.bytes) ?? latin1(key.bytes)) : '';
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
     for (const count of counts.values()) {
@@ -4713,7 +4689,7 @@ const inlineShape = (image: InlineImage<MemoryStreamBytes>): DrawShape => {
     const key = image.parameters[index];
     const value = image.parameters[index + 1];
     if (key?.kind === 'name' && value !== undefined && value.kind !== 'stray-delimiter') {
-      const full = key.bytes.length <= LONGEST_INLINE_KEY ? INLINE_KEYS.get(latin1(key.bytes)) : undefined;
+      const full = inlineImageKey(key.bytes);
       entries.push([full === undefined ? copiedBytes(key.bytes, 'the bytes of a name') : pdfName(full).bytes, value]);
     }
   }
