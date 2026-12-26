@@ -957,7 +957,7 @@ class PaintWalker<G extends object, E extends object> {
       return this.resolveUse(use, chain);
     }
     // A family name is the same space however often the content spells it. The reference a space was read from is one `colourIn` hands the tint transforms while no edit has changed it.
-    const space = use.space?.kind === 'name' ? latin1(use.space.bytes) : use.space;
+    const space = use.space?.kind === 'name' ? (colorSpaceFamily(this.read, use.space) ?? use.space) : use.space;
     const live =
       use.reference !== undefined && use.revision === this.objects.objectRevision
         ? `${String(use.reference.objectNumber)} ${String(use.reference.generation)}`

@@ -1056,7 +1056,7 @@ const enterGroup = (state: GraphicsState): GraphicsState => ({
   softMask: undefined,
 });
 
-const isNone = (value: PdfObject | undefined): boolean => value?.kind === 'name' && latin1(value.bytes) === 'None';
+const isNone = (value: PdfObject | undefined): boolean => nameEquals(value, 'None');
 
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}.${String(reference.generation)}`;
 
@@ -3958,7 +3958,7 @@ class Interpreter {
       this.stateOperands.release(previous);
       return [];
     }
-    const name = latin1(family.bytes);
+    const name = colorSpaceFamily(value => value, family) ?? '';
     const fixed = INITIAL_COMPONENTS.get(name);
     if (fixed !== undefined) {
       this.stateOperands.release(previous);
@@ -4352,24 +4352,23 @@ class Interpreter {
   // A colour that paints over what is below: not a pattern, whose cells may leave gaps, and not only None colorants, since 8.6.6.4 says "The special colorant name None shall not produce any visible output" and 8.6.6.5 that a None component "shall never be painted"; an Indexed space paints in its base (8.6.6.3).
   private opaque(space: PdfObject | undefined, depth = 0): boolean {
     if (space?.kind === 'name') {
-      return space.bytes.length !== PATTERN.length || latin1(space.bytes) !== 'Pattern';
+      return !nameEquals(space, 'Pattern');
     }
     if (space?.kind !== 'array' || depth > 2) {
       return false;
     }
     const [family, second] = space.items;
-    const familyName = family?.kind === 'name' ? latin1(family.bytes) : undefined;
-    if (familyName === 'Separation') {
+    if (nameEquals(family, 'Separation')) {
       return !isNone(this.deref(second));
     }
-    if (familyName === 'DeviceN') {
+    if (nameEquals(family, 'DeviceN')) {
       const names = this.deref(second);
       return !(names?.kind === 'array' && names.items.every(name => isNone(this.deref(name))));
     }
-    if (familyName === 'Indexed') {
+    if (nameEquals(family, 'Indexed')) {
       return this.opaque(this.deref(second), depth + 1);
     }
-    return familyName !== undefined && familyName !== 'Pattern';
+    return family?.kind === 'name' && !nameEquals(family, 'Pattern');
   }
 
   // Only fills that mark the page count: not those in a pattern cell, a glyph procedure or a soft mask's group.
