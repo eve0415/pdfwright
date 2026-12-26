@@ -319,7 +319,7 @@ describe('page resources', () => {
   });
 
   // Page 3 has the indirect resources 8, whose ColorSpace is the indirect object 7, and the other pages name object 9 as their Resources, which does not parse.
-  it.each([3, 5])('parses Resources that do not parse once per addition when %i other pages name them', pages => {
+  it.each([3, 5])('parses Resources that do not parse once over two additions when %i other pages name them', pages => {
     const others = Array.from({ length: pages }, (_, index) => 10 + index);
     const document = load([
       {
@@ -338,11 +338,11 @@ describe('page resources', () => {
     });
     document.page(0).addResource('ColorSpace', spot);
     document.page(0).addResource('ColorSpace', spot);
-    expect(parse.mock.calls.filter(([objectNumber]) => objectNumber === 9).length).toBe(2);
+    expect(parse.mock.calls.filter(([objectNumber]) => objectNumber === 9).length).toBe(1);
   });
 
-  // The first of 100 pages and the 51st name the resources 200, whose ColorSpace is the indirect object 201; the other pages have resources of their own. With no parsed-object cache, every page read is a parse, and nothing read for one check is kept for the next.
-  it('reads the other pages once per sharing check and only up to one that shares the resources being changed', () => {
+  // The first of 100 pages and the 51st name the resources 200, whose ColorSpace is the indirect object 201; the other pages have resources of their own. With no parsed-object cache, every page read is a parse.
+  it('reads the other pages once over both sharing checks and only up to one that shares the resources being changed', () => {
     const pages = Array.from({ length: 100 }, (_, index) => 3 + index);
     const document = loadDocument(
       buildPdf([
@@ -367,7 +367,7 @@ describe('page resources', () => {
     expect(name(document.page(0).addResource('ColorSpace', spot))).toBe('CS2');
     const parses = pages.slice(1).map(page => parse.mock.calls.filter(([objectNumber]) => objectNumber === page).length);
     expect([parses, object(document, 200), object(document, 201)]).toStrictEqual([
-      [...Array.from({ length: 50 }, () => 2), ...Array.from({ length: 49 }, () => 0)],
+      [...Array.from({ length: 50 }, () => 1), ...Array.from({ length: 49 }, () => 0)],
       '<</ColorSpace 201 0 R>>',
       '<</CS1[/DeviceGray]>>',
     ]);

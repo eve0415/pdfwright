@@ -6,9 +6,10 @@ import type { PdfObject as PublicPdfObject, ReadonlyPdfObject as PublicReadonlyP
 import type { ContentContext } from './appendContent.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { PageGeometry } from './pageGeometry.ts';
-import type { ResourceCategory, ResourceObjects } from './pageResources.ts';
+import type { ResourceObjects } from './pageResources.ts';
 import type { PageEntry, TreeNode } from './pageTree.ts';
 import type { PdfRect } from './rect.ts';
+import type { ResourceCategory } from './resourceSharing.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { ParseError } from '../error/parseError.ts';

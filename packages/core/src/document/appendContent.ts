@@ -4,9 +4,10 @@ import type { DocumentHandles } from './documentHandles.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { FontNumbers, FontObjects, FontRecord } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects, OptionalContentVersion } from './formRecord.ts';
-import type { ResourceAddition, ResourceCategory, ResourceContext } from './pageResources.ts';
+import type { ResourceAddition, ResourceContext } from './pageResources.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecord } from './resourceRecord.ts';
+import type { ResourceCategory } from './resourceSharing.ts';
 
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { checkOperands } from '../content/operands.ts';
