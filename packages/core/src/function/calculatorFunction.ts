@@ -164,8 +164,9 @@ const int = (value: number): number => {
   return Math.trunc(value);
 };
 
-const unsigned32 = (value: number): number => ((int(value) % 2 ** 32) + 2 ** 32) % 2 ** 32;
-const signed32 = (pattern: number): number => (pattern >= 2 ** 31 ? pattern - 2 ** 32 : pattern);
+// ECMA-262 converts an integer to 32 bits modulo 2^32, so the shifts and `|` give the unsigned and signed readings of a pattern exactly.
+const unsigned32 = (value: number): number => int(value) >>> 0;
+const signed32 = (pattern: number): number => pattern | 0;
 
 const unary = (operator: string, value: number): number | undefined => {
   switch (operator) {
@@ -382,7 +383,7 @@ const logicalOperation = (operator: string, stack: Array<Value>): boolean => {
     if (Math.abs(shift) >= 32) {
       stack.push(0);
     } else {
-      stack.push(signed32(shift >= 0 ? (pattern * 2 ** shift) % 2 ** 32 : Math.floor(pattern / 2 ** -shift)));
+      stack.push(shift >= 0 ? pattern << shift : signed32(pattern >>> -shift));
     }
     return true;
   }
