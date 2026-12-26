@@ -200,13 +200,6 @@ export const readStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<W
   return copyFilters(filterChain(stream, deref, spell, meter));
 };
 
-/**
- * The names a stream's or an inline image's Filter entry gives, in decoding order, each item read through `deref`, with an abbreviation expanded and a name that names no filter as an error quotes it; undefined for an item that is not a name, which a decode refuses.
- * An array of more than MAX_FILTER_ENTRIES items throws ResourceLimitError `render-filter-stages` before its items are read. DecodeParms is not read, and nothing is charged.
- */
-export const streamFilterNames = (filter: PdfDirectObject | undefined, deref: Deref): ReadonlyArray<string | undefined> =>
-  asList('Filter', filter, deref, undefined).map(item => (item?.kind === 'name' ? (knownFilterName(item.bytes) ?? quotedName(item.bytes)) : undefined));
-
 const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> =>
   planFilters(
     chain.map((link, index) => filterStep(link, index)),

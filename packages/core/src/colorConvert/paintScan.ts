@@ -29,7 +29,7 @@ import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
-import { decodeStreamBytes, streamFilterNames } from '../filter/decodeStream.ts';
+import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameEquals, referenceKey } from '../object/objectValues.ts';
@@ -43,7 +43,7 @@ import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { CategoryWalk } from './categoryItems.ts';
 import { combineContentStreams } from './combinedContent.ts';
-import { compressedFilter } from './compressedFilter.ts';
+import { imageEncoding } from './compressedFilter.ts';
 import { takesDocumentIntent } from './conversionIntent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { searchOverprintNames } from './overprintResources.ts';
@@ -1014,8 +1014,9 @@ class PaintScan {
         lookUp: value => this.lookUp(value),
       });
       // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, while the Indexed and spot passes convert the lookup or tint transform of an image over either.
-      const compressed = compressedFilter(streamFilterNames(image.dictionary.get(FILTER), value => this.lookUp(value))) !== undefined;
-      const converted = convertsDefinition(space) || (isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode'));
+      const keepsSamples = (): boolean =>
+        this.options.compressedRgbImages !== 'transcode' && imageEncoding(image.dictionary.get(FILTER), value => this.lookUp(value)).compressed !== undefined;
+      const converted = convertsDefinition(space) || (isConvertible(space) && !keepsSamples());
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.

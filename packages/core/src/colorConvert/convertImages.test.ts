@@ -287,6 +287,22 @@ describe('an image whose data does not decode to its rows', () => {
     expect(() => through(33)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'render-filter-stages' }));
   });
 
+  // ISO 32000-1:2008, 7.3.8.2, Table 5 sets no limit on the filters of a stream.
+  it.each([
+    ['needs no conversion', '/DeviceCMYK', '/FlateDecode', []],
+    ['is a JPEG kept with its profile', '/DeviceRGB', '/DCTDecode', [{ ref: pdfReference(5, 0), filter: 'DCTDecode', tagged: 'added' }]],
+  ])('is left as it is behind any number of filters when it %s', (_, space, last, keptRgbImages) => {
+    const filter = `[${'/ASCIIHexDecode'.repeat(33)}${last}]`;
+    const document = loadDocument(drawing(`/Width 1/Height 1/BitsPerComponent 8/ColorSpace${space}/Filter${filter}`, latin1Bytes('data')));
+    const encoded = () => {
+      const image = document.get(pdfReference(5, 0));
+      return image.kind === 'stream' && [image.dictionary.get(pdfName('Filter').bytes), image.data];
+    };
+    const before = encoded();
+    expect(convertToCmyk(document, CONVERSION).images).toStrictEqual({ converted: 0, keptRgbImages });
+    expect(encoded()).toStrictEqual(before);
+  });
+
   it('is converted from a predictor row of 4 MiB and refused with one a byte longer', () => {
     const predicted = (columns: number): Uint8Array =>
       converted(`/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns ${String(columns)}>>`, deflateZlib(Uint8Array.of(0, ...samples)));

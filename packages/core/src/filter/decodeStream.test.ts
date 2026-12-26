@@ -16,7 +16,7 @@ import { HeldBytes } from '../operation/heldBytes.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
-import { decodeOwnedStream, decodeStream, decodeWithEnds, readDecodeInputs, readStreamFilters, streamFilterNames } from './decodeStream.ts';
+import { decodeOwnedStream, decodeStream, decodeWithEnds, readDecodeInputs, readStreamFilters } from './decodeStream.ts';
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
@@ -633,41 +633,6 @@ describe('the items of Filter and DecodeParms', () => {
     const meter = unlimited();
     expect(readStreamFilters(input, deref, meter)).toStrictEqual([{ name, parameters: undefined }]);
     expect(meter.used).toBe(257);
-  });
-});
-
-const follow = (value: PdfDirectObject | undefined) => (value?.kind === 'reference' ? pdfName('DCT') : value);
-
-// How reading the names of a Filter array of `count` references ends, and how many it follows.
-const namesOfReferences = (count: number) => {
-  let follows = 0;
-  const result = outcome(() => {
-    streamFilterNames(pdfArray(Array.from({ length: count }, () => pdfReference(20, 0))), value => {
-      follows += value?.kind === 'reference' ? 1 : 0;
-      return follow(value);
-    });
-  });
-  return [result, follows];
-};
-
-describe('the names a Filter entry gives', () => {
-  it('are read through references, in order, abbreviations expanded, a longer name cut and an item that is no name undefined', () => {
-    const long: PdfDirectObject = { kind: 'name', bytes: latin1Bytes(`${'N'.repeat(255)}MO`) };
-    expect([
-      streamFilterNames(undefined, follow),
-      streamFilterNames(pdfReference(20, 0), follow),
-      streamFilterNames(pdfArray([pdfName('A85'), pdfReference(20, 0), pdfInteger(1), long, pdfName('Crypt')]), follow),
-    ]).toStrictEqual([[], ['DCTDecode'], ['ASCII85Decode', 'DCTDecode', undefined, `${'N'.repeat(255)}M`, 'Crypt']]);
-  });
-
-  it('are at most 33, more being refused before any is read', () => {
-    const refused = outcome(() => {
-      throw new ResourceLimitError('render-filter-stages', '');
-    });
-    expect([namesOfReferences(33), namesOfReferences(34)]).toStrictEqual([
-      [outcome(() => undefined), 33],
-      [refused, 0],
-    ]);
   });
 });
 

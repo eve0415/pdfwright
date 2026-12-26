@@ -39,6 +39,8 @@ A predictor's rows need not be the image's rows ([ISO 32000-1:2008, 7.4.4.3, Tab
 | More than 32 filters that decode                                                                 | `ResourceLimitError`      | `render-filter-stages` |
 | A predictor's row longer than both the image row and 4 MiB                                       | `ResourceLimitError`      | `predictor-row-bytes`  |
 
+An image that needs no conversion, such as one in DeviceCMYK or DeviceGray, and a compressed image that is kept are not decoded, so they may have any number of filters.
+
 ### Compressed RGB images
 
 RGB `DCTDecode` and `JPXDecode` image XObjects are kept encoded by default and listed in `images.keptRgbImages`. They are tagged with the source profile unless they already carry a colour space or, for JPX, name RGB in their `colr` box. Compressed RGB inline images move to ICC-tagged image XObjects, except those that name a CalRGB space of the ColorSpace resources, which tags them already.

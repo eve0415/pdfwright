@@ -140,7 +140,7 @@ const luminosityPdf = (color: string, subtype = 'Luminosity', backdropColor = '[
     },
   ]);
 
-const compressedMaskPdf = (filter: string) =>
+const filteredMaskPdf = (filter: string, space: string, content = '/Im Do') =>
   buildPdf([
     {
       xref: 'classic',
@@ -154,9 +154,9 @@ const compressedMaskPdf = (filter: string) =>
         { number: 4, body: streamBody('', '/GS gs 1 0 0 rg 0 0 10 10 re f') },
         {
           number: 6,
-          body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</XObject<</Im 9 0 R>>>>', '/Im Do'),
+          body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</XObject<</Im 9 0 R>>>>', content),
         },
-        { number: 9, body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter${filter}`, 'image') },
+        { number: 9, body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace${space}/Filter${filter}`, 'image') },
         { number: 10, body: '/DCTDecode' },
       ],
       trailer: '/Root 1 0 R',
@@ -780,10 +780,22 @@ describe('transparency group conversion', () => {
   });
 
   it.each(['/DCTDecode', '/JPXDecode', '/DCT', '[10 0 R]'])('refuses an RGB image with Filter %s in a luminosity mask with a typed reason', filter => {
-    const document = loadDocument(compressedMaskPdf(filter).bytes);
+    const document = loadDocument(filteredMaskPdf(filter, '/DeviceRGB').bytes);
     expect(() => convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination })).toThrow(
       expect.objectContaining({ constructor: UnsupportedFeatureError, reason: 'luminosity-compressed-rgb-image' }),
     );
+  });
+
+  it('leaves DeviceGray images of a luminosity mask as they are behind more filters than a decode takes', () => {
+    const filter = `[${'/AHx'.repeat(34)}]`;
+    const document = loadDocument(filteredMaskPdf(filter, '/DeviceGray', `/Im Do BI /W 1 /H 1 /BPC 8 /CS /G /F ${filter} ID\n80>\nEI`).bytes);
+    const drawn = () => {
+      const group = document.get(pdfReference(6, 0));
+      return [luminosityContent(document), group.kind === 'stream' && group.dictionary.get(pdfName('Resources').bytes), document.get(pdfReference(9, 0))];
+    };
+    const before = drawn();
+    convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination });
+    expect(drawn()).toStrictEqual(before);
   });
 
   it('converts an RGB image used by a luminosity group into a separate gray image', () => {
