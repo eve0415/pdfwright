@@ -1,6 +1,9 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter } from '../operation/operation.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
+
 import { Clip } from './clip.ts';
 import { IDENTITY } from './matrix.ts';
 import { MAX_CLIP_VERTICES, PathBuilder } from './path.ts';
@@ -24,31 +27,52 @@ const chordDeviations = (points: ReadonlyArray<readonly [number, number]>, contr
 };
 
 describe('path flattening', () => {
-  it('subdivides a cubic segment until every chord lies within 0.05 of the curve', () => {
-    const controls = [0, 0, 0, 552.3, 447.7, 1000, 1000, 1000];
-    const path = new PathBuilder(IDENTITY);
-    path.moveTo(0, 0);
-    path.curveTo([0, 552.3, 447.7, 1000, 1000, 1000]);
-    const points = path.polygons().flat();
-    const steps = points.length - 1;
-    const deviations = chordDeviations(points, controls);
-    expect([steps > 10, Math.max(...deviations) <= 0.05]).toStrictEqual([true, true]);
-  });
+  it(
+    'subdivides a cubic segment until every chord lies within 0.05 of the curve',
+    inOperationOf(() => {
+      const controls = [0, 0, 0, 552.3, 447.7, 1000, 1000, 1000];
+      const path = new PathBuilder(IDENTITY);
+      path.moveTo(0, 0);
+      path.curveTo([0, 552.3, 447.7, 1000, 1000, 1000]);
+      const points = path.polygons().flat();
+      const steps = points.length - 1;
+      const deviations = chordDeviations(points, controls);
+      expect([steps > 10, Math.max(...deviations) <= 0.05]).toStrictEqual([true, true]);
+    }),
+  );
 
-  it('stops keeping points past the clip vertex limit but goes on counting them', () => {
-    const path = new PathBuilder(IDENTITY);
-    path.moveTo(0, 0);
-    for (let index = 0; index < 4000; index++) {
-      path.curveTo([100_000, 100_000, -100_000, 100_000, 0, 0]);
-    }
-    const kept = path.polygons().flat().length;
-    expect([
-      kept <= MAX_CLIP_VERTICES + 1,
-      path.vertices > 4000 * 1000,
-      Clip.NONE.intersect(path, 'nonzero').classifyPoint(0, 0),
-      path.axisAlignedRectangles(),
-    ]).toStrictEqual([true, true, 'unknown', undefined]);
-  });
+  it(
+    'stops keeping points past the clip vertex limit but goes on counting them',
+    inOperationOf(() => {
+      const path = new PathBuilder(IDENTITY);
+      path.moveTo(0, 0);
+      for (let index = 0; index < 4000; index++) {
+        path.curveTo([100_000, 100_000, -100_000, 100_000, 0, 0]);
+      }
+      const kept = path.polygons().flat().length;
+      expect([
+        kept <= MAX_CLIP_VERTICES + 1,
+        path.vertices > 4000 * 1000,
+        Clip.NONE.intersect(path, 'nonzero').classifyPoint(0, 0),
+        path.axisAlignedRectangles(),
+      ]).toStrictEqual([true, true, 'unknown', undefined]);
+    }),
+  );
+
+  it(
+    'charges 16 bytes for each chord it computes, and nothing for those past the vertex limit',
+    inOperationOf(() => {
+      const path = new PathBuilder(IDENTITY);
+      path.moveTo(0, 0);
+      const before = currentMeter().used;
+      const charged = [1, 2, 3, 4].map(() => {
+        path.curveTo([1e9, 0, -1e9, 0, 0, 0]);
+        return currentMeter().used - before;
+      });
+      // Each curve takes 4,096 chords, and the third passes the 10,000 vertices of the limit.
+      expect(charged).toStrictEqual([65_536, 131_072, 196_608, 196_608]);
+    }),
+  );
 
   it('transforms points by the matrix in force when the path is built', () => {
     const path = new PathBuilder([2, 0, 0, 2, 10, 0]);
@@ -63,22 +87,28 @@ describe('path flattening', () => {
     ]);
   });
 
-  it('replaces one curve by at most 4,096 chords however far its control points lie', () => {
-    const path = new PathBuilder(IDENTITY);
-    path.moveTo(0, 0);
-    path.curveTo([1e9, 0, -1e9, 0, 0, 0]);
-    expect(path.vertices).toBe(4097);
-  });
+  it(
+    'replaces one curve by at most 4,096 chords however far its control points lie',
+    inOperationOf(() => {
+      const path = new PathBuilder(IDENTITY);
+      path.moveTo(0, 0);
+      path.curveTo([1e9, 0, -1e9, 0, 0, 0]);
+      expect(path.vertices).toBe(4097);
+    }),
+  );
 
-  it('counts 4,096 chords for a curve whose control points overflow, to infinity or to a difference that is not a number', () => {
-    const vertices = [1, 10].map(scale => {
-      const path = new PathBuilder([scale, 0, 0, scale, 0, 0]);
-      path.moveTo(1e308, 0);
-      path.curveTo([1e308, 0, 1e308, 0, 1e308, 0]);
-      return path.vertices;
-    });
-    expect(vertices).toStrictEqual([4097, 4097]);
-  });
+  it(
+    'counts 4,096 chords for a curve whose control points overflow, to infinity or to a difference that is not a number',
+    inOperationOf(() => {
+      const vertices = [1, 10].map(scale => {
+        const path = new PathBuilder([scale, 0, 0, scale, 0, 0]);
+        path.moveTo(1e308, 0);
+        path.curveTo([1e308, 0, 1e308, 0, 1e308, 0]);
+        return path.vertices;
+      });
+      expect(vertices).toStrictEqual([4097, 4097]);
+    }),
+  );
 
   it('keeps no vestige of an m that another m or a re follows, and no polygon of a single point', () => {
     // ISO 32000-1:2008, 8.5.2.1, Table 59.
@@ -213,15 +243,18 @@ const coordinate = fc.integer({ min: -1000, max: 1000 });
 describe('properties', () => {
   it('places the vertices of a flattened cubic on the curve at equal parameter steps from its start to its end', async () => {
     await fc.assert(
-      fc.property(fc.tuple(coordinate, coordinate, coordinate, coordinate, coordinate, coordinate, coordinate, coordinate), controls => {
-        const [x0, y0, x1, y1, x2, y2, x3, y3] = controls;
-        const path = new PathBuilder(IDENTITY);
-        path.moveTo(x0, y0);
-        path.curveTo([x1, y1, x2, y2, x3, y3]);
-        const points = path.polygons().flat();
-        const steps = points.length - 1;
-        expect(rounded(points)).toStrictEqual(rounded(points.map((_, index) => cubic(controls, index / steps))));
-      }),
+      fc.property(
+        fc.tuple(coordinate, coordinate, coordinate, coordinate, coordinate, coordinate, coordinate, coordinate),
+        inOperationOf(controls => {
+          const [x0, y0, x1, y1, x2, y2, x3, y3] = controls;
+          const path = new PathBuilder(IDENTITY);
+          path.moveTo(x0, y0);
+          path.curveTo([x1, y1, x2, y2, x3, y3]);
+          const points = path.polygons().flat();
+          const steps = points.length - 1;
+          expect(rounded(points)).toStrictEqual(rounded(points.map((_, index) => cubic(controls, index / steps))));
+        }),
+      ),
     );
   });
 

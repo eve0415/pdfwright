@@ -1,8 +1,10 @@
 import type { Matrix } from './matrix.ts';
 
 import { vectorLength } from '../number/vectorLength.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 import { transformPoint } from './matrix.ts';
+import { PATH_POINT_BYTES } from './rawPath.ts';
 
 export type Point = readonly [number, number];
 
@@ -42,7 +44,7 @@ export const rectangleOf = (polygon: ReadonlyArray<Point>): Rectangle | undefine
 // Whether the interiors of two rectangles meet; rectangles that only touch do not.
 const overlap = (a: Rectangle, b: Rectangle): boolean => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
-/** Collects a path's subpaths in page space as polygons, with the points, which ISO 32000-1:2008, 8.5.2.1, Table 59 gives in user space, transformed by the CTM in force when the path is built, and curves flattened. */
+/** Collects a path's subpaths in page space as polygons, with the points, which ISO 32000-1:2008, 8.5.2.1, Table 59 gives in user space, transformed by the CTM in force when the path is built, and curves flattened, each point of one charged PATH_POINT_BYTES to the running operation. */
 export class PathBuilder {
   private readonly matrix: Matrix;
   private readonly subpaths: Array<Array<Point>> = [];
@@ -118,6 +120,8 @@ export class PathBuilder {
     const chords = needed < MAX_CHORDS ? Math.max(1, needed) : MAX_CHORDS;
     // Past the limit the points would not be kept, so they are only counted.
     const computed = this.count > MAX_CLIP_VERTICES ? 0 : chords;
+    // One curve of a few bytes can make thousands of points, each charged as a point the content writes out is.
+    currentMeter().charge(computed * PATH_POINT_BYTES);
     this.count += chords - computed;
     for (let step = 1; step <= computed; step++) {
       const t = step / chords;

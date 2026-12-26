@@ -25,7 +25,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 import { UNREADABLE_CONTENT_WARNINGS, unreadableContentInternals } from '../testing/unreadableContent.ts';
@@ -735,6 +735,21 @@ describe('transparency', () => {
       [80, 0, 100, 10],
       [0, 0, 10, 10],
     ]);
+  });
+
+  it('flattens curves only for a cover handler', () => {
+    const further = [{ paint: () => undefined }, { text: () => undefined }, { draw: () => undefined }, { cover: () => undefined }].map(options => {
+      // The two pages are of one length; the curve of the first takes 4,096 chords, each charged 16 bytes, and that of the second 68.
+      const [far, near] = ['999999999', '000000100'].map(y => {
+        const document = textPdf({ pages: [{ content: `0 0 m 0 ${y} 0 -${y} 0 0 c f` }] });
+        return inOperation(() => {
+          interpretPageRaw(document, 0, options);
+          return currentMeter().used;
+        });
+      });
+      return (far ?? 0) - (near ?? 0);
+    });
+    expect(further).toStrictEqual([0, 0, 0, 4028 * 16]);
   });
 
   it('reports a filled rectangle with an m before or after it, which leaves no mark', () => {

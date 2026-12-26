@@ -298,7 +298,7 @@ export interface FoundFont {
 /** The graphics state parameters the interpreter keeps (ISO 32000-1:2008, 8.4.1), including the text state (9.3.1), which q and Q save and restore with the rest. */
 export interface GraphicsState {
   readonly ctm: Matrix;
-  /** The current clipping path in page space (8.5.4). Text render modes that add glyphs to the clip (4 to 7) do not change it, since glyph outlines are not read. */
+  /** The current clipping path in page space (8.5.4), with its curves flattened, evaluated only for a cover handler: for any other it stays the clip the content starts with, whatever W, W* or a form's BBox does. The glyphs that text render modes 4 to 7 add make it unknown, since glyph outlines are not read. */
   readonly clip: Clip;
   readonly fill: ColorSpaceUse;
   readonly stroke: ColorSpaceUse;
@@ -2883,7 +2883,7 @@ class Interpreter {
     const { base, source } = drawing;
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, base.ctm);
     const box = this.rectangleOf(stream.dictionary.get(BBOX));
-    const clip = box === undefined ? base.clip : base.clip.intersect(rectanglePath(box, ctm), 'nonzero');
+    const clip = box === undefined || this.handlers.cover === undefined ? base.clip : base.clip.intersect(rectanglePath(box, ctm), 'nonzero');
     const group = this.isTransparencyGroup(stream, where);
     let state: GraphicsState = group ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
     let boxClip: DrawClip | undefined;
@@ -3186,7 +3186,7 @@ class Interpreter {
   // A string that could not be read adds no glyph that is known, though its outlines would clip, so the clip is marked `lost`.
   private endText(scope: Scope): void {
     this.positionKnown = true;
-    if (this.textClip) {
+    if (this.textClip && this.handlers.cover !== undefined) {
       this.state = { ...this.state, clip: this.state.clip.intersectUnknown() };
     }
     const lost = this.textClipLost;
@@ -4154,13 +4154,17 @@ class Interpreter {
     if (!CONSTRUCTION.has(operator)) {
       return false;
     }
-    // The path takes the CTM when its first segment is added; cm may not appear inside a path object (8.2; Annex L, Figure 9).
-    this.path ??= new PathBuilder(this.state.ctm);
-    const { path } = this;
     const at = (index: number): number => number(values, index);
     if (this.draw !== undefined) {
       this.record(operator, at);
     }
+    // Only a cover handler is told of the path flattened, and of the clips made of such paths.
+    if (this.handlers.cover === undefined) {
+      return true;
+    }
+    // The path takes the CTM when its first segment is added; cm may not appear inside a path object (8.2; Annex L, Figure 9).
+    this.path ??= new PathBuilder(this.state.ctm);
+    const { path } = this;
     if (operator === 'm') {
       path.moveTo(at(0), at(1));
     } else if (operator === 'l') {
@@ -4234,8 +4238,10 @@ class Interpreter {
 
   // 8.5.4: "After the path has been painted, the clipping path in the graphics state shall be set to the intersection of the current clipping path and the newly constructed path."
   private endPath(scope: Scope): void {
-    if (this.pendingClip !== undefined && this.path !== undefined) {
-      this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
+    if (this.pendingClip !== undefined) {
+      if (this.path !== undefined) {
+        this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
+      }
       if (this.rawPath !== undefined) {
         this.addDrawClip(
           {
