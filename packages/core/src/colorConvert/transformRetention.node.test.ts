@@ -8,35 +8,15 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { collect, heldArrayBuffers } from '../testing/heldHeap.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
 
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// Node's process.memoryUsage takes no arguments and returns an object.
-const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
-
-// The ArrayBuffer bytes still held after collections that each run in a later task; the node project starts its workers with --expose-gc.
+// The ArrayBuffer bytes still held after collections that each run in a later task.
 const heldBuffers = async (): Promise<number> => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  // Node defines globalThis.process with a getter.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
-  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
-  if (!isCollector(gc) || typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
-    throw new Error('the node project must expose gc and process.memoryUsage');
-  }
-  for (let pass = 0; pass < 3; pass += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
-    gc();
-  }
-  const usage = node.memoryUsage();
-  if (!('arrayBuffers' in usage) || typeof usage.arrayBuffers !== 'number') {
-    throw new Error('process.memoryUsage gives no arrayBuffers');
-  }
-  return usage.arrayBuffers;
+  await collect();
+  return heldArrayBuffers();
 };
 
 const SOURCES = 100;

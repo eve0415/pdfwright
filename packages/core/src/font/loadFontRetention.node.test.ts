@@ -11,6 +11,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
+import { collect, heldBytes } from '../testing/heldHeap.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -22,47 +23,6 @@ import { FontCache } from './fontCache.ts';
 import { fontDictionaryForm } from './fontValueComparison.ts';
 import { fontKey, MAX_CACHED_CODES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// The node project starts its workers with --expose-gc.
-const collect = async (): Promise<void> => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  // A WeakRef keeps its target until the job that made or read it has ended, so each collection runs in a later task.
-  for (let pass = 0; pass < 5; pass += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
-    gc();
-  }
-};
-
-// Node's process.memoryUsage takes no arguments and returns an object.
-const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
-
-// The bytes of the heap and of ArrayBuffers in use after two collections, which only the node project can count.
-const heldBytes = (): number => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  gc();
-  gc();
-  // Node defines globalThis.process with a getter.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
-  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
-  if (typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
-    throw new Error('process.memoryUsage is not available');
-  }
-  const usage = node.memoryUsage();
-  if (!('heapUsed' in usage) || typeof usage.heapUsed !== 'number' || !('arrayBuffers' in usage) || typeof usage.arrayBuffers !== 'number') {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  return usage.heapUsed + usage.arrayBuffers;
-};
 
 // heldBytes after collections that each run in a later task, as in `collect`: in the task that ran the work, two collections sometimes still counted the 3.4 MB of W entries a call had just released, or about 25 MB that a test before had released.
 const settledBytes = async (): Promise<number> => {

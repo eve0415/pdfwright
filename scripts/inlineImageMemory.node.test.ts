@@ -1,22 +1,8 @@
-import { memoryUsage } from 'node:process';
-
 import { expect, it } from 'vitest';
 
 import { InlineImageEnds } from '../packages/core/src/content/inlineImageData.ts';
 import { SpanView } from '../packages/core/src/object/spanView.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// The node project starts its workers with --expose-gc.
-const heldBytes = (): number => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  gc();
-  const { heapUsed, arrayBuffers } = memoryUsage();
-  return heapUsed + arrayBuffers;
-};
+import { heldBytes } from '../packages/core/src/testing/heldHeap.ts';
 
 // ITU-T T.81 (1992), B.1.1.2 and B.1.1.3: a marker is any number of 0xFF bytes and a code, and TEM, 0xFF01, stands alone, so either run is a JPEG's markers without end.
 it.each([

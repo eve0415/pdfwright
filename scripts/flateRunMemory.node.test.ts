@@ -3,22 +3,7 @@ import { memoryUsage } from 'node:process';
 import { expect, it } from 'vitest';
 
 import { createFlateRunEncoder } from '../packages/core/src/flate/flateRun.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// The node project starts its workers with --expose-gc.
-const collect = async (): Promise<void> => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  for (let pass = 0; pass < 5; pass += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
-    gc();
-  }
-};
+import { collect } from '../packages/core/src/testing/heldHeap.ts';
 
 // A whole block of zeros compresses to a few hundred bytes, while its encoder, given it in two pieces, joins them in a 256 KiB block.
 const runOfZeros = () => {

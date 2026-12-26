@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
+import { heldBytes } from '../../testing/heldHeap.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { FontCache } from '../fontCache.ts';
@@ -10,33 +11,6 @@ import { fontDocument } from '../testing/fontDocument.ts';
 import { CMap } from './cmap.ts';
 import { CMapResolver } from './cmapResolver.ts';
 import { parseCMap } from './parseCMap.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// Node's process.memoryUsage takes no arguments and returns an object.
-const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
-
-// The heap and ArrayBuffer bytes still held after two collections; the node project starts its workers with --expose-gc.
-const heldBytes = (): number => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  // Node defines globalThis.process with a getter.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
-  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
-  if (!isCollector(gc) || typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
-    throw new Error('the node project must expose gc and process.memoryUsage');
-  }
-  gc();
-  gc();
-  const usage = node.memoryUsage();
-  if (!('heapUsed' in usage) || !('arrayBuffers' in usage)) {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  const { heapUsed, arrayBuffers } = usage;
-  if (typeof heapUsed !== 'number' || typeof arrayBuffers !== 'number') {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  return heapUsed + arrayBuffers;
-};
 
 // heldBytes after collections that each run in a later task, so that what the work just released is not counted.
 const settledBytes = async (): Promise<number> => {
