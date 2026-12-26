@@ -1,4 +1,3 @@
-import type { PdfDate } from '../date/pdfDate.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
@@ -18,8 +17,6 @@ import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 import { pageResources, pagesWalk } from './pageResources.ts';
 
 export interface ConversionPreflightPolicy {
-  readonly applicationData?: 'refuse' | 'remove' | { readonly invalidate: PdfDate };
-  readonly removeDefaultGray?: boolean;
   readonly outputIntent?: { readonly existing?: 'refuse' | 'replace' };
 }
 
@@ -59,11 +56,8 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 
 const sameIdentity = (identity: Uint8Array, profile: IccProfile): boolean => identity.every((byte, index) => byte === profile.identity[index]);
 
-/** Checks every reachable owner because ISO 32000-1:2008, 14.5 permits private PieceInfo on the catalog, pages and form XObjects. Returns whether any reachable dictionary can be a ColorSpace category that remaps DeviceGray or DeviceCMYK, true when none was read. */
-const checkApplicationData = (document: LoadedDocument, policy: ConversionPreflightPolicy): boolean => {
-  if (policy.applicationData !== undefined && policy.applicationData !== 'refuse') {
-    return true;
-  }
+/** Checks every reachable owner because ISO 32000-1:2008, 14.5 permits private PieceInfo on the catalog, pages and form XObjects. Returns whether any reachable dictionary can be a ColorSpace category that remaps DeviceGray or DeviceCMYK. */
+const checkApplicationData = (document: LoadedDocument): boolean => {
   const internals = requireInternals(document);
   const found = { pieceInfo: false, defaults: false };
   const reachable = reachableObjects(internals, (dictionary, indirect) => {
@@ -137,7 +131,7 @@ const checkDefaultCmyk = (document: LoadedDocument, destination: IccProfile, pro
 };
 
 /** ISO 32000-1:2008, 8.6.5.6 remaps device colours through DefaultGray and DefaultCMYK in the current resources. Returns the profile of every DefaultCMYK, each reference once. */
-const checkResources = (document: LoadedDocument, destination: IccProfile, policy: ConversionPreflightPolicy): Array<PdfReference> => {
+const checkResources = (document: LoadedDocument, destination: IccProfile): Array<PdfReference> => {
   const internals = requireInternals(document);
   const profiles = new Map<string, PdfReference>();
   const visit = (resource: ResourceVisit): void => {
@@ -145,7 +139,7 @@ const checkResources = (document: LoadedDocument, destination: IccProfile, polic
     if (colorSpaces === undefined) {
       return;
     }
-    if (colorSpaces.has(DEFAULT_GRAY) && policy.removeDefaultGray !== true) {
+    if (colorSpaces.has(DEFAULT_GRAY)) {
       throw new ValidationError('DefaultGray would remap DeviceGray colours', 'default-gray');
     }
     const defaultCmyk = internals.objects.deref(colorSpaces.get(DEFAULT_CMYK));
@@ -175,9 +169,9 @@ export const checkConversionRefusals = (document: LoadedDocument, destination: I
   if (destination.header.profileClass !== 'output' || destination.header.colorSpace !== 'CMYK') {
     throw new ValidationError('colour conversion requires an output-class CMYK profile', 'color-space');
   }
-  const remapped = checkApplicationData(document, policy);
+  const remapped = checkApplicationData(document);
   checkOutputIntents(document, destination, policy);
-  const profiles = remapped ? checkResources(document, destination, policy) : [];
+  const profiles = remapped ? checkResources(document, destination) : [];
   return () => {
     checkOutputIntents(document, destination, {});
     for (const profile of profiles) {
