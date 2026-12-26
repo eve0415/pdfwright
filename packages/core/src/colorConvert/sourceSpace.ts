@@ -5,6 +5,7 @@ import type { Xyz } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { NAMED_FAMILIES } from '../content/nameUses.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
@@ -361,8 +362,6 @@ export const resolveSourceSpace = (
     value,
   );
 
-const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 // ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", and conversion reads only those bytes of an RGB or gray lookup and none of any other, so bytes past them do not tell spaces apart; the length does, because conversion refuses a lookup of another length.
 const lookupKey = (space: Extract<SourceSpace, { kind: 'indexed' }>): string => {
   let channels = 0;
@@ -371,19 +370,19 @@ const lookupKey = (space: Extract<SourceSpace, { kind: 'indexed' }>): string => 
   } else if (space.base.kind === 'gray') {
     channels = 1;
   }
-  return `${String(space.lookup.length)}:${bytesKey(space.lookup.subarray(0, channels * (space.hival + 1)))}`;
+  return `${String(space.lookup.length)}:${hexText(space.lookup.subarray(0, channels * (space.hival + 1)))}`;
 };
 
 const computeSpaceKey = (space: SourceSpace, cache: SpaceCache | undefined): string => {
   if (space.kind === 'rgb' || space.kind === 'gray') {
     const { source } = space;
-    return `${space.kind}:${source.kind === 'icc' ? bytesKey(source.profile.identity) : JSON.stringify(source)}`;
+    return `${space.kind}:${source.kind === 'icc' ? hexText(source.profile.identity) : JSON.stringify(source)}`;
   }
   if (space.kind === 'indexed') {
     return `indexed:${spaceKey(space.base, cache)}:${String(space.hival)}:${lookupKey(space)}`;
   }
   if (space.kind === 'separation' || space.kind === 'deviceN') {
-    return `${space.kind}:${space.names.map(name => bytesKey(name)).join(',')}:${spaceKey(space.alternate, cache)}`;
+    return `${space.kind}:${space.names.map(name => hexText(name)).join(',')}:${spaceKey(space.alternate, cache)}`;
   }
   if (space.kind === 'pattern') {
     return `pattern:${space.underlying === undefined ? '' : spaceKey(space.underlying, cache)}`;

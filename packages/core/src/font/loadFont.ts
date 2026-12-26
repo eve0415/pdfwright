@@ -32,6 +32,7 @@ import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 import type { ProcedureSummary } from './type3Procedures.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { TakenCount } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
@@ -81,8 +82,6 @@ const STANDARD_ORDERINGS = new Set(['GB1', 'CNS1', 'Japan1', 'Korea1']);
 
 const latin1Bytes = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 const codeBytes = (code: CMapCode): Uint8Array => {
   const bytes = new Uint8Array(code.length);
   let { value } = code;
@@ -100,7 +99,7 @@ const subtypeOf = (name: string | undefined): FontSubtype =>
  * The key a font is cached and reported under: `objectNumber.generation` for an indirect font; for a font dictionary written directly in a resource dictionary, `direct:` followed by the caller's name for the resource dictionary's owner and the resource name in hexadecimal.
  */
 export const fontKey = (value: PdfDirectObject, owner: string, name: Uint8Array): string =>
-  value.kind === 'reference' ? dottedReferenceKey(value) : `direct:${owner}:${hex(name)}`;
+  value.kind === 'reference' ? dottedReferenceKey(value) : `direct:${owner}:${hexText(name)}`;
 
 /**
  * The owner that names direct fonts in a page's resource dictionary (see `fontKey`): the dictionary's own reference, else the page or page tree node it is written in, as `inherited` in `document/loadedPage.ts` found it.

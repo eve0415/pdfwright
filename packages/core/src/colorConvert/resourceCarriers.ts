@@ -2,6 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -107,15 +108,13 @@ const readsAsNull = (internals: DocumentInternals, seen: CarrierSeen, value: Pdf
   return known;
 };
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 /** The key of page `index` as the holder of its resources, which `directFontKey` takes for a font in the page's direct Font category. */
 export const pageHolderKey = (index: number): string => `page ${String(index)}`;
 
 const holderKey = (holder: CarrierHolder): string => (holder.kind === 'page' ? pageHolderKey(holder.index) : holder.key);
 
 /** The key of the carrier of a directly stored Type 3 font whose Resources is direct, the entry `name` of a Font category: `place` is `referenceKey` of an indirect category, or for a direct one the key of the holder whose resources hold it, `pageHolderKey` for a page and the carrier's key for a carrier. */
-export const directFontKey = (place: string, name: Uint8Array): string => `${place} Font ${hex(name)}`;
+export const directFontKey = (place: string, name: Uint8Array): string => `${place} Font ${hexText(name)}`;
 
 // ISO 32000-1:2008, Tables 95, 75, 112 and 168: a form XObject, a tiling pattern, a Type 3 font and an appearance stream may each hold a Resources dictionary.
 const carrierRole = (internals: DocumentInternals, object: PdfObject): 'form' | 'tiling-pattern' | 'type3' | undefined => {
@@ -514,7 +513,7 @@ export class CarrierReplacement {
 
   // The working copy of a directly stored font, inside the working copy of its Font category.
   private font(slot: FontSlot, name: Uint8Array): PdfDictionaryEntries {
-    const key = `${slot.kind === 'holder' ? holderKey(slot.holder) : referenceKey(slot.reference)} ${slot.kind} ${hex(name)}`;
+    const key = `${slot.kind === 'holder' ? holderKey(slot.holder) : referenceKey(slot.reference)} ${slot.kind} ${hexText(name)}`;
     const known = this.fonts.get(key);
     if (known !== undefined) {
       return known;

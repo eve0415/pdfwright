@@ -1,3 +1,5 @@
+import { hexText } from '../../bytes/hexText.ts';
+
 import { GrowingArray } from './codeMappings.ts';
 
 /** Damage a CMap parse found: `damaged` for an entry or token it skipped, `range-overflow` for a bfrange string destination past the bound of 9.10.3. */
@@ -6,13 +8,13 @@ export interface CMapProblem {
   readonly detail: string;
 }
 
-const hexOf = (bytes: ArrayLike<number>): string => `<${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`;
+const hexOf = (bytes: Uint8Array): string => `<${hexText(bytes)}>`;
 
 // The code units of the bytes a detail shows, a leading odd byte counted as a unit of its own.
 const unitsShown = (shown: ArrayLike<number>): number => Math.ceil(shown.length / 2);
 
 // A destination in a problem's detail: its bytes in hexadecimal, and for one cut to the units shown also its length.
-const destinationHex = (shown: ArrayLike<number>, count: number): string =>
+const destinationHex = (shown: Uint8Array, count: number): string =>
   count <= unitsShown(shown) ? hexOf(shown) : `${hexOf(shown)} (the first ${String(unitsShown(shown))} of ${String(count)} code units)`;
 
 // The details of the problems whose text is fixed, by their code in a ProblemLog.
@@ -81,7 +83,7 @@ class ProblemReader {
     const low = this.next();
     return {
       kind: 'damaged',
-      detail: `a CID mapping at ${hexOf(Array.from({ length }, (_, index) => Math.floor(low / 256 ** (length - 1 - index)) % 256))} is malformed`,
+      detail: `a CID mapping at <${length === 0 ? '' : low.toString(16).padStart(2 * length, '0')}> is malformed`,
     };
   }
 

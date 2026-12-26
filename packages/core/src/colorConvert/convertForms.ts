@@ -9,6 +9,7 @@ import type { ResourceCopy } from './resourceCopies.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -92,8 +93,6 @@ const XOBJECT = pdfName('XObject').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const LENGTH = pdfName('Length').bytes;
 
-const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 const outputReference = (plan: FormPlan): PdfReference => {
   if (plan.output === undefined) {
     throw new ValidationError('converted form has no output reference', 'color-operator');
@@ -102,7 +101,7 @@ const outputReference = (plan: FormPlan): PdfReference => {
 };
 
 const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: FormPlan): void => {
-  const key = bytesKey(use.name);
+  const key = hexText(use.name);
   const existing = scope.assignments.get(key);
   // A copy takes a generated name where the name already names another conversion, or where other content looks the name up for the original.
   if ((existing !== undefined && existing.plan !== plan) || (existing === undefined && plan.clone && scope.kept.has(key))) {
@@ -115,7 +114,7 @@ const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: 
     const used = category?.kind === 'dictionary' ? category.entries : undefined;
     for (let index = scope.generated.next; ; index++) {
       const name = pdfName(`PWFORM${String(index)}`).bytes;
-      const generatedKey = bytesKey(name);
+      const generatedKey = hexText(name);
       if (used?.has(name) === true || scope.assignments.has(generatedKey)) {
         continue;
       }

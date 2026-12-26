@@ -3,6 +3,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { operationKey } from '../operation/operation.ts';
 
@@ -36,15 +37,13 @@ const keptTransforms = (options: RewriteColorOptions): Map<string, ColorTransfor
   return kept.transforms;
 };
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 // Object.is tells -0 from 0, which String and JSON print alike.
 const numbers = (values: ReadonlyArray<number>): string => values.map(value => (Object.is(value, -0) ? '-0' : String(value))).join(',');
 
 const sourceKey = (source: ColorSource): string => {
   switch (source.kind) {
     case 'icc': {
-      return `icc:${hex(source.profile.identity)}`;
+      return `icc:${hexText(source.profile.identity)}`;
     }
     case 'calRGB': {
       const { whitePoint, gamma, matrix } = source;

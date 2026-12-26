@@ -11,6 +11,7 @@ import type { Separation, SeparationOptions } from './separation.ts';
 import type { PdfShading, ShadingOptions } from './shading.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -21,7 +22,7 @@ import { createIccBased, iccSpaceStream } from './iccBased.ts';
 import { createImageRecord } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { colorSpaceValue, createContentHooks, createResourceRecord, groupRecord, iccSpaceRecord, refuseUndone, separationRecord } from './resourceRecord.ts';
-import { colorantKey, createSeparationRecord } from './separation.ts';
+import { createSeparationRecord } from './separation.ts';
 import { shadingObject } from './shading.ts';
 
 export interface HandleOptions {
@@ -185,7 +186,7 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
     },
     separation: (separationOptions): Separation => {
       const record = createSeparationRecord(separationOptions, options.asciiOnlyColorants);
-      const key = colorantKey(record.name);
+      const key = hexText(record.name);
       const existing = documentSeparations.get(key);
       if (existing !== undefined) {
         if (JSON.stringify(separationRecord(records, existing).alternate) !== JSON.stringify(record.alternate)) {

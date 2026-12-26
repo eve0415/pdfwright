@@ -15,6 +15,7 @@ import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColo
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
@@ -176,10 +177,8 @@ const NULL = { kind: 'null' } as const satisfies PdfDirectObject;
 const OPERAND_SPACES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceCMYK', 'Pattern']);
 const INLINE_SPACES: ReadonlySet<string> = new Set([...OPERAND_SPACES, 'G', 'CMYK']);
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 // A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
-export const useKey = (scope: string, name: Uint8Array): string => `${scope} ${hex(name)}`;
+export const useKey = (scope: string, name: Uint8Array): string => `${scope} ${hexText(name)}`;
 
 /** A resource dictionary that content's names resolve in, with the identity the scan memoises by and the keys that the resource carrier listing gives its holder. */
 interface Scope {
@@ -405,7 +404,7 @@ const shapeOf = (bytes: StreamBytes, maxNesting: number): Shape => {
     stroke ||= SHAPE_STROKE.has(operator);
     const [name] = operands;
     if (operator === 'Do' && name?.kind === 'name') {
-      names.set(hex(name.bytes), name.bytes);
+      names.set(hexText(name.bytes), name.bytes);
     }
   }
   return { paints: { fill, stroke }, names: [...names.values()] };
@@ -529,7 +528,7 @@ const pageDiscoveryContent = (data: StreamBytes, maxNesting: number): StreamByte
 };
 
 const nameRead = (reads: Map<string, Read>, intern: Intern, kind: 'space' | 'state' | 'image-mask', name: Uint8Array): void => {
-  const text = `${kind} ${hex(name)}`;
+  const text = `${kind} ${hexText(name)}`;
   if (!reads.has(text)) {
     reads.set(text, { kind, name, slot: intern(text) });
   }
@@ -573,7 +572,7 @@ const lookupAdd = (lookups: Map<string, Lookup>, intern: Intern, category: Uint8
   if (value?.kind !== 'name') {
     return;
   }
-  const text = `${latin1(category)} ${hex(value.bytes)}`;
+  const text = `${latin1(category)} ${hexText(value.bytes)}`;
   if (!lookups.has(text)) {
     lookups.set(text, { category, name: value.bytes, slot: intern(`lookup ${text}`) });
   }
@@ -740,7 +739,7 @@ const entryParts = (entries: PdfDictionaryEntries): Parts => {
   let steps = 0;
   const parts = [...entries.entries()].map(([key, item]) => {
     steps += 1 + key.length;
-    return [`${hex(key)}=`, item] as const;
+    return [`${hexText(key)}=`, item] as const;
   });
   return { parts: parts.toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)), steps };
 };
@@ -1040,7 +1039,7 @@ class PaintScan {
       const intents = new Map<string, Set<string>>();
       if (this.options.intent === undefined || this.options.intent === 'document') {
         for (const use of interpretation.uses.formUses) {
-          const name = hex(use.name);
+          const name = hexText(use.name);
           const set = intents.get(name) ?? new Set();
           set.add(use.entry.intent);
           intents.set(name, set);
@@ -1189,7 +1188,7 @@ class PaintScan {
     }
     this.budget.charge(value.bytes.length);
     const kind = value.kind === 'name' ? '/' : value.kind === 'string' ? '(' : '?';
-    return `${kind}${String(this.intern(`scalar ${kind}${hex(value.bytes)}`))}`;
+    return `${kind}${String(this.intern(`scalar ${kind}${hexText(value.bytes)}`))}`;
   }
 
   /** The small integer that equal stream data shares, found once for the data of each stream, which the scan reads once as an object of its own however many values name it (ISO 32000-1:2008, 7.3.8.1). */
@@ -1198,7 +1197,7 @@ class PaintScan {
     if (known !== undefined) {
       return known;
     }
-    const key = `${hex(streamMd5(bytes))}|${String(bytes.byteLength)}`;
+    const key = `${hexText(streamMd5(bytes))}|${String(bytes.byteLength)}`;
     const group = this.data.get(key) ?? [];
     // Equal digests group data, and the bytes decide, so that a collision cannot make different data equal.
     let id = group.find(item => sameStreamBytes(item.bytes, bytes))?.id;
@@ -1254,7 +1253,7 @@ class PaintScan {
       const intents = this.intentsAtDo(top.reach.interpretation);
       const values = lookups.map(lookup => {
         const { id, image } = this.entryValue(invocation.scope, lookup);
-        return image ? `${String(id)}:${intents.get(hex(lookup.name)) ?? ''}` : String(id);
+        return image ? `${String(id)}:${intents.get(hexText(lookup.name)) ?? ''}` : String(id);
       });
       // A pattern or form that paints the content that paints it is told by its place in the scan, which separates any two reaches that do not share it.
       const children = inheriting.map(child => (child.footprint === undefined ? `@${String(child.index)}` : String(child.footprint)));
@@ -1353,7 +1352,7 @@ class PaintScan {
         const found = this.lookUp(state.get(pdfName(key).bytes));
         if (found?.kind === 'name') {
           steps += found.bytes.length;
-          return `/${hex(found.bytes)}`;
+          return `/${hexText(found.bytes)}`;
         }
         return found?.kind === 'boolean' || found?.kind === 'integer' ? String(found.value) : '-';
       };
@@ -1436,10 +1435,10 @@ class PaintScan {
     const imageText = images
       .map(
         image =>
-          `${image.name}:${hex(streamMd5(image.data))}:${image.keptProfile === undefined ? '' : hex(image.keptProfile.identity)}:${image.produced ?? ''}`,
+          `${image.name}:${hexText(streamMd5(image.data))}:${image.keptProfile === undefined ? '' : hexText(image.keptProfile.identity)}:${image.produced ?? ''}`,
       )
       .join(',');
-    const key = `${hex(streamMd5(bytes))}|${String(bytes.byteLength)}|${String(adjustments)}|${imageText}`;
+    const key = `${hexText(streamMd5(bytes))}|${String(bytes.byteLength)}|${String(adjustments)}|${imageText}`;
     const group = this.outputs.get(key) ?? [];
     // Equal digests group outputs, and the bytes decide, so that a collision cannot merge different content.
     const found = group.find(item => sameStreamBytes(item.bytes, bytes));
@@ -1716,7 +1715,7 @@ class PaintScan {
 
   /** `useKey` of a direct shading or pattern `name` in `scope`, built once for each scope and name, as a carrier key can be as long as the name of a font. */
   private directKey(scope: Scope, name: Uint8Array): string {
-    const key = `${String(scope.uid)} ${hex(name)}`;
+    const key = `${String(scope.uid)} ${hexText(name)}`;
     let found = this.shadingKeys.get(key);
     if (found === undefined) {
       found = useKey(scope.useScope, name);
@@ -1843,7 +1842,7 @@ class PaintScan {
 
   /** The distinct glyph procedures that the codes `codes` of `font` name, each code looked up in the font's Encoding and CharProcs once for the scan and each set of codes resolved once. */
   private glyphsShown(font: ShownFont, entries: PdfDictionaryEntries, charProcs: PdfDictionaryEntries, codes: Uint8Array): ReadonlyArray<PdfReference> {
-    const key = `${String(font.uid)} ${hex(codes)}`;
+    const key = `${String(font.uid)} ${hexText(codes)}`;
     const known = this.shownGlyphs.get(key);
     if (known !== undefined) {
       return known;
@@ -2133,7 +2132,7 @@ class PaintScan {
         frame.reach.dos.push({ use: child.use, child: reach });
       }
       if (frame.first && child.edge === 'pattern' && child.name !== undefined) {
-        frame.reach.patterns.push({ name: hex(child.name), child: reach });
+        frame.reach.patterns.push({ name: hexText(child.name), child: reach });
       }
       // A tiling pattern without Resources, which this scan accepts although ISO 32000-1:2008, Table 75 requires them, looks its names up in the scope of the content that paints it, and so in Resources written for that content, and so does a form without them in content that nothing paints; one that content paints looks them up in the page's resources whatever Resources the content that paints it is given (7.8.3).
       if (
@@ -2261,11 +2260,11 @@ class PaintScan {
       return false;
     }
     const { uses } = frame.reach.interpretation;
-    const followed = new Set(uses.patternUses.map(name => hex(name)));
+    const followed = new Set(uses.patternUses.map(name => hexText(name)));
     const names: Array<Uint8Array> = [];
     const add = (color: SiteColor, paints: boolean): void => {
-      if (paints && isPattern(color) && !followed.has(hex(color))) {
-        followed.add(hex(color));
+      if (paints && isPattern(color) && !followed.has(hexText(color))) {
+        followed.add(hexText(color));
         names.push(color);
       }
     };
@@ -3166,7 +3165,7 @@ export const scanPaint = (
     }
     const names = borrowed.get(invocation.scope.uid) ?? new Set();
     for (const { use } of dos) {
-      names.add(hex(use.name));
+      names.add(hexText(use.name));
     }
     borrowed.set(invocation.scope.uid, names);
   }

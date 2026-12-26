@@ -6,6 +6,7 @@ import type { ContentNumber, PaintOptions } from './contentBuilder.ts';
 import type { DrawGlyphsOptions } from './drawGlyphs.ts';
 import type { PdfFont } from './fontRecord.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { missingGlyphMode } from '../font/fontFile/horizontalRun.ts';
 import { isVariationSelector } from '../font/fontFile/openTypeInternals.ts';
@@ -107,13 +108,7 @@ const RESETS = [
   ['renderMode', '0', 'Tr'],
 ] as const;
 
-const hexBytes = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += byte.toString(16).toUpperCase().padStart(2, '0');
-  }
-  return text;
-};
+const hexBytes = (bytes: Uint8Array): string => hexText(bytes).toUpperCase();
 
 const showCommands = (run: PreparedText, spacing: string, rise: string, size: number, number: TextObjectContext['number']): Array<string> => {
   const commands: Array<string> = [];
