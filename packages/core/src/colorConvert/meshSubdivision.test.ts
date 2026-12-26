@@ -146,3 +146,30 @@ describe('the order of the triangles of a refined mesh', () => {
     expect(quads).toStrictEqual(quads.toSorted(([v = 0, u = 0], [otherV = 0, otherU = 0]) => v - otherV || u - otherU));
   });
 });
+
+// ISO 32000-1:2008, 8.7.4.5.7: the sides of a patch are Bézier curves in the shading's own coordinates, which cm or a pattern's Matrix can scale to any size.
+describe('the shape of a curved patch', () => {
+  const curved = (size: number): SubdividedMesh => subdivided(patch(90, WHITE), { type: 6, decode: [0, size, 0, size, 0, 1, 0, 1, 0, 1] });
+  // Two sides that each reach across the patch and back.
+  const pinched = Uint8Array.from(
+    [[0], [0, 0, 255, 85, 255, 170, 0, 255], [85, 255, 170, 255, 255, 255], [0, 170, 0, 85, 255, 0], [170, 0, 85, 0], WHITE].flat(),
+  );
+  const pinchedAt = (size: number): SubdividedMesh => subdivided(pinched, { type: 6, decode: [0, size, 0, size, 0, 1, 0, 1, 0, 1] });
+
+  // Powers of two, by which scaling rounds nothing.
+  it.each([
+    [1, 64],
+    [16_384, 131_072],
+  ])('is followed as closely in coordinates up to %d as up to %d', (small, large) => {
+    const mesh = curved(small);
+    expect(mesh.triangles).toBeGreaterThan(32);
+    expect(mesh).toStrictEqual(curved(large));
+  });
+
+  it('counts the triangles that are still off it at the deepest split as capped', () => {
+    const [near, far] = [pinchedAt(100), pinchedAt(10_000)];
+    expect(near.cappedTriangles).toBe(0);
+    expect(far.cappedTriangles).toBeGreaterThan(0);
+    expect(far.cappedTriangles).toBeLessThan(far.triangles);
+  });
+});

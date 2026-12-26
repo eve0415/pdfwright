@@ -6,6 +6,7 @@ import { xyzToLab } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { vectorLength } from '../number/vectorLength.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { MeshBitReader } from './meshBits.ts';
@@ -47,6 +48,12 @@ interface VertexRecord {
 
 type Triangle = readonly [Vertex, Vertex, Vertex];
 
+/** A triangle to refine, and whether the part of a patch it stands for could not be split until its shape is right. */
+interface SourceTriangle {
+  readonly triangle: Triangle;
+  readonly misshapen: boolean;
+}
+
 export interface MeshSubdivisionOptions {
   readonly type: 4 | 5 | 6 | 7;
   readonly coordinateBits: number;
@@ -64,6 +71,7 @@ export interface SubdividedMesh {
   readonly coordinateBits: number;
   readonly componentBits: number;
   readonly triangles: number;
+  /** The triangles whose colour or shape is still off at the deepest split. */
   readonly cappedTriangles: number;
 }
 
@@ -257,12 +265,38 @@ const tensorPoints = (patch: Patch, type: 6 | 7): ReadonlyArray<Point> => {
   ];
 };
 
-const bernstein = (value: number): ReadonlyArray<number> => [(1 - value) ** 3, 3 * value * (1 - value) ** 2, 3 * value * value * (1 - value), value ** 3];
+const bernstein = (value: number): ReadonlyArray<number> => {
+  const rest = 1 - value;
+  return [rest * rest * rest, 3 * value * rest * rest, 3 * value * value * rest, value * value * value];
+};
 
-const distance = (actual: Point, x: number, y: number): number => Math.hypot(actual.x - x, actual.y - y);
+const distance = (actual: Point, x: number, y: number): number => vectorLength(actual.x - x, actual.y - y);
 
-const patchTriangles = (patch: Patch, type: 6 | 7, transform: Pick<ColorTransform, 'convert'>): ReadonlyArray<Triangle> => {
-  const control = tensorPoints(patch, type);
+/**
+ * How far the triangles of the patches of a mesh can be from their shape: 0.1 units, a tenth of a point where the mesh is painted as large as it is given.
+ * Because cm or the Matrix of a pattern can paint a mesh at any scale (ISO 32000-1:2008, 8.7.4.5.1), it is no more than a thousandth and no less than a ten-thousandth of the larger side of the box of the control points.
+ */
+const shapeTolerance = (meshPatches: ReadonlyArray<Patch>): number => {
+  let [left, bottom, right, top] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const { points } of meshPatches) {
+    for (const { x, y } of points) {
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      bottom = Math.min(bottom, y);
+      top = Math.max(top, y);
+    }
+  }
+  const extent = Math.max(right - left, top - bottom);
+  // What rounding makes of the shape of a patch in one point is no error.
+  return extent === 0 ? Infinity : Math.max(Math.min(0.1, extent / 1000), extent / 10_000);
+};
+
+const patchTriangles = (
+  patch: Patch,
+  { type, transform }: Pick<MeshSubdivisionOptions, 'type' | 'transform'>,
+  tolerance: number,
+): ReadonlyArray<SourceTriangle> => {
+  const control = tensorPoints(patch, type === 6 ? 6 : 7);
   const position = (u: number, v: number): Point => {
     const bu = bernstein(u);
     const bv = bernstein(v);
@@ -290,7 +324,7 @@ const patchTriangles = (patch: Patch, type: 6 | 7, transform: Pick<ColorTransfor
     );
     return { ...position(u, v), rgb, cmyk: converted(transform, rgb), parameter: { u, v, surface: sample } };
   };
-  const quads: Array<Quad> = [];
+  const quads: Array<Quad & { readonly misshapen: boolean }> = [];
   const refine = (quad: Quad, depth: number): void => {
     const { u0, v0, u1, v1 } = quad;
     // The nine positions of a quad take about as long as converting a colour.
@@ -309,30 +343,31 @@ const patchTriangles = (patch: Patch, type: 6 | 7, transform: Pick<ColorTransfor
       distance(position(u0, vm), (a.x + c.x) / 2, (a.y + c.y) / 2),
       distance(position(u1, vm), (b.x + d.x) / 2, (b.y + d.y) / 2),
     );
-    if (geometryError > 0.1 && depth < MAX_MESH_SUBDIVISION_DEPTH) {
+    const misshapen = geometryError > tolerance;
+    if (misshapen && depth < MAX_MESH_SUBDIVISION_DEPTH) {
       refine({ u0, v0, u1: um, v1: vm }, depth + 1);
       refine({ u0: um, v0, u1, v1: vm }, depth + 1);
       refine({ u0, v0: vm, u1: um, v1 }, depth + 1);
       refine({ u0: um, v0: vm, u1, v1 }, depth + 1);
       return;
     }
-    quads.push(quad);
+    quads.push({ ...quad, misshapen });
   };
   refine({ u0: 0, v0: 0, u1: 1, v1: 1 }, 0);
   // ISO 32000-1:2008, 8.7.4.5.7: of the points of a folded patch that share a place, the one with the largest v is painted, and of those with that v the one with the largest u.
   return quads
     .toSorted((left, right) => left.v0 - right.v0 || left.u0 - right.u0)
-    .flatMap(({ u0, v0, u1, v1 }): ReadonlyArray<Triangle> => {
+    .flatMap(({ u0, v0, u1, v1, misshapen }): ReadonlyArray<SourceTriangle> => {
       const corners = [sample(u1, v0), sample(u0, v1)] as const;
       return [
-        [sample(u0, v0), ...corners],
-        [...corners, sample(u1, v1)],
+        { triangle: [sample(u0, v0), ...corners], misshapen },
+        { triangle: [...corners, sample(u1, v1)], misshapen },
       ];
     });
 };
 
-const patches = (reader: MeshBitReader, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<Triangle> => {
-  const triangles: Array<Triangle> = [];
+const readPatches = (reader: MeshBitReader, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<Patch> => {
+  const read: Array<Patch> = [];
   let previous: Patch | undefined;
   while (reader.remainingBits > 0) {
     const flag = reader.read(options.flagBits) % 4;
@@ -350,27 +385,35 @@ const patches = (reader: MeshBitReader, options: MeshSubdivisionOptions, maxTria
     }
     reader.alignByte();
     previous = { points, colors };
-    const patch = patchTriangles(previous, options.type === 6 ? 6 : 7, options.transform);
-    if (triangles.length + patch.length > maxTriangles) {
+    // Each patch becomes two triangles or more.
+    if ((read.length + 1) * 2 > maxTriangles) {
       throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
     }
-    triangles.push(...patch);
+    read.push(previous);
   }
   if (previous === undefined) {
     throw new ParseError('patch mesh is empty', 0);
   }
-  return triangles;
+  return read;
 };
 
-const trianglesOf = (data: Uint8Array, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<Triangle> => {
+const trianglesOf = (data: Uint8Array, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<SourceTriangle> => {
   const reader = new MeshBitReader(data);
-  if (options.type === 5) {
-    return latticeTriangles(reader, options, maxTriangles);
+  if (options.type === 4 || options.type === 5) {
+    const read = options.type === 4 ? freeTriangles : latticeTriangles;
+    return read(reader, options, maxTriangles).map(triangle => ({ triangle, misshapen: false }));
   }
-  if (options.type === 4) {
-    return freeTriangles(reader, options, maxTriangles);
+  const patches = readPatches(reader, options, maxTriangles);
+  const tolerance = shapeTolerance(patches);
+  const triangles: Array<SourceTriangle> = [];
+  for (const patch of patches) {
+    const refined = patchTriangles(patch, options, tolerance);
+    if (triangles.length + refined.length > maxTriangles) {
+      throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
+    }
+    triangles.push(...refined);
   }
-  return patches(reader, options, maxTriangles);
+  return triangles;
 };
 
 const midpoint = (a: Vertex, b: Vertex, transform: Pick<ColorTransform, 'convert'>): Vertex => {
@@ -442,10 +485,10 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
   };
   // ISO 32000-1:2008, 8.7.4.5.5: a later triangle is painted over an earlier one, so the next one to write is kept last.
   const pending = trianglesOf(data, options, maxTriangles)
-    .map(triangle => ({ triangle, depth: 0 }))
+    .map(source => ({ ...source, depth: 0 }))
     .toReversed();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
-    const { triangle, depth } = current;
+    const { triangle, misshapen, depth } = current;
     const [a, b, c] = triangle;
     const ab = midpoint(a, b, options.transform);
     const bc = midpoint(b, c, options.transform);
@@ -463,13 +506,13 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
         throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
       }
       pending.push(
-        { triangle: [ca, bc, c], depth: depth + 1 },
-        { triangle: [ab, bc, ca], depth: depth + 1 },
-        { triangle: [ab, b, bc], depth: depth + 1 },
-        { triangle: [a, ab, ca], depth: depth + 1 },
+        { triangle: [ca, bc, c], misshapen, depth: depth + 1 },
+        { triangle: [ab, bc, ca], misshapen, depth: depth + 1 },
+        { triangle: [ab, b, bc], misshapen, depth: depth + 1 },
+        { triangle: [a, ab, ca], misshapen, depth: depth + 1 },
       );
     } else {
-      if (error > 0.5) {
+      if (error > 0.5 || misshapen) {
         cappedTriangles++;
       }
       emit(triangle);

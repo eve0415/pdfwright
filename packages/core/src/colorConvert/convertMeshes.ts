@@ -42,7 +42,7 @@ export interface MeshConversionReport {
   readonly approximations: ReadonlyArray<{
     readonly shading: PdfReference;
     readonly kind: 'mesh-interpolation' | 'function-sampling';
-    /** The triangles still above the colour error at the deepest split; absent for a calibrated gray mesh, whose vertices alone are converted and between which no error is measured. */
+    /** The triangles still above the colour error at the deepest split, or of a patch still off its shape there; absent for a calibrated gray mesh, whose vertices alone are converted and between which no error is measured. */
     readonly cappedTriangles?: number;
   }>;
 }
