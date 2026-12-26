@@ -747,6 +747,15 @@ const sameFirst = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean 
 // Objects that each name the next, the last holding the given body, one thousand references from the first.
 const chain = (last: string): Array<string> => [...Array.from({ length: 1000 }, (_, index) => `[${referenceTo(index + 1)}]`), last];
 
+// Whether the pages of two one-page documents are the same in every value they lead to, each with the given entries.
+const samePages = (a: string, b: string): boolean => {
+  const [left, right] = [internalsOf(withPage(a)), internalsOf(withPage(b))];
+  if (left === undefined || right === undefined) {
+    throw new Error('a document has no internals');
+  }
+  return inOperation(() => sameValues(graphContext(left, right), [[pdfReference(3, 0), pdfReference(3, 0)]]));
+};
+
 describe('values that must be the same in all they lead to', () => {
   it.each([
     { name: 'dictionaries in another order, with a null entry', a: ['<</A 1/B 2.0>>'], b: ['<</B 2/A 1/C null>>'], same: true },
@@ -762,6 +771,10 @@ describe('values that must be the same in all they lead to', () => {
     { name: 'a value that cannot be read and itself', a: ['[21 0 R]', '<</A [ 1 2'], b: ['[21 0 R]', '<</A [ 1 2'], same: false },
   ])('takes $name as the same: $same', ({ a, b, same }) => {
     expect([sameFirst(a, b), sameFirst(b, a)]).toStrictEqual([same, same]);
+  });
+
+  it('compares a page as any other value, not by its position', () => {
+    expect([samePages('/X 1', '/X 1'), samePages('/X 1', '/X 2')]).toStrictEqual([true, false]);
   });
 
   it('follows a chain of references to its end however long it is', () => {

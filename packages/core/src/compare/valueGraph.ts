@@ -196,8 +196,8 @@ type Pairs = Map<string, Pair | typeof EQUAL>;
 /**
  * What a walk asks of two values:
  * - `value`: whether they mean the same, with stream data compared decoded and page references by position.
- * - `raw`: only whether the data of each stream they lead to is stored the same, as private application data must survive byte for byte; data is never decoded.
- * - `exact`: whether they are the same in every value they lead to, as what names a stream's filters must be: each stream by all of its dictionary but Length and by its stored data.
+ * - `raw`: only whether the data of each stream they lead to, other than through a page, is stored the same, as private application data must survive byte for byte; data is never decoded.
+ * - `exact`: whether they are the same in every value they lead to, pages included, as what names a stream's filters must be: each stream by all of its dictionary but Length and by its stored data.
  */
 type GraphMode = 'value' | 'raw' | 'exact';
 
@@ -600,7 +600,7 @@ export class ValueGraph {
   }
 
   private step([left, right]: readonly [Value, Value], at: Place, role: Role | undefined): void {
-    if (this.samePage(left, right, at)) {
+    if (this.mode !== 'exact' && this.samePage(left, right, at)) {
       return;
     }
     const place = this.enter([left, right], at, role);
