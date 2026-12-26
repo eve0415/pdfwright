@@ -25,7 +25,7 @@ import { undoPredictor } from '../filter/predictor.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { inflateStreamChunks } from '../flate/inflate.ts';
-import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { bandBytesOf, decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
@@ -621,6 +621,7 @@ const transcodeJpegImage = (
   if (jpeg.components !== 3 || jpeg.width !== geometry.width || jpeg.height !== geometry.height) {
     return invalid('JPEG frame geometry differs from the image dictionary');
   }
+  const held = { coefficientBytes: jpeg.coefficientBytes, bandBytes: bandBytesOf(jpeg) };
   const rows = chargedRows(read, () => jpeg.rows());
   drainRows(rows);
   const { matte } = geometry;
@@ -639,7 +640,7 @@ const transcodeJpegImage = (
       }
       yield deflater.finish();
     },
-    { images: declaredImages(read, matte) },
+    { images: declaredImages(read, matte), jpeg: held },
   );
   const { ranges } = geometry;
   const stencil: StreamProducer | undefined =
@@ -653,7 +654,7 @@ const transcodeJpegImage = (
             }
             yield deflater.finish();
           },
-          { images: [read] },
+          { images: [read], jpeg: held },
         );
   return { data, bits: 8, stencil, matte };
 };

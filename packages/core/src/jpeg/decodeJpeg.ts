@@ -1422,6 +1422,9 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, rowByRow: boolea
  */
 export const decodeJpeg = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(inputView(input), options, false);
 
+/** The bytes each iteration of `rows` of a JPEG this module read holds while one MCU row is decoded, the row planes of one MCU row and one output row, beside its coefficients. */
+export const bandBytesOf = (jpeg: DecodedJpeg): number => bands.get(jpeg)?.bytes ?? 0;
+
 /** A JPEG read by decodeJpegRows, the bytes its rows hold while one MCU row is decoded, the row planes of one MCU row and one output row, and the output rows one MCU row gives, which `rows` decodes together before yielding the first of them. */
 export interface RowByRowJpeg {
   readonly jpeg: DecodedJpeg;
@@ -1440,6 +1443,5 @@ export const decodeJpegRows = (input: MemoryStreamBytes, options: DecodeJpegOpti
 /** decodeJpegRows over a byte view the library made, such as a SpanView that reads data in a source read in pages a page at a time as the decoder reaches it, so that no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1). */
 export const decodeViewRows = (data: ByteView, options: DecodeJpegOptions, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
   const jpeg = decodeWith(data, options, true, scaleOf);
-  const band = bands.get(jpeg);
-  return { jpeg, bandBytes: band?.bytes ?? 0, bandRows: band?.rows ?? 1 };
+  return { jpeg, bandBytes: bandBytesOf(jpeg), bandRows: bands.get(jpeg)?.rows ?? 1 };
 };

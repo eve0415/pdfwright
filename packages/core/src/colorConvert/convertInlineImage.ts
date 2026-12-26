@@ -14,7 +14,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream, deflateZlib } from '../flate/deflate.ts';
-import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { bandBytesOf, decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
@@ -234,7 +234,7 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
       }
       yield deflater.finish();
     },
-    { images: [read] },
+    { images: [read], jpeg: { coefficientBytes: jpeg.coefficientBytes, bandBytes: bandBytesOf(jpeg) } },
   );
   return {
     replacement: `/${config.xObjectName} Do`,

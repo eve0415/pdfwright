@@ -10,8 +10,9 @@ import { convertToCmyk } from '../../colorConvert/convertToCmyk.ts';
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
+import { decodeJpegRows } from '../../jpeg/decodeJpeg.ts';
 import { imageObject, PLACEHOLDER, streamObject } from '../../testing/imagePage.ts';
-import { dcJpeg } from '../../testing/jpegFixture.ts';
+import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 import { latin1Text } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -21,6 +22,23 @@ const SAMPLES = Uint8Array.of(255, 0, 0, 0, 255, 0, 0, 0, 255, 200, 100, 50);
 const IMAGE = '/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8';
 const MASK_ENTRIES = '/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8';
 const JPEG = dcJpeg({ width: 8, height: 8, sampling: [0x11, 0x11, 0x11], differences: [40, -30, 25] });
+
+// JPEG as a progressive frame (SOF2) with one interleaved DC first scan (ITU-T T.81 (1992), G.1.2.1), which keeps 128 bytes of coefficients for its one data unit of each component until its rows are read.
+const JPEG_COMPONENTS = [1, 2, 3];
+const PROGRESSIVE = jpeg(
+  [
+    Q_EIGHT,
+    DC_CATEGORIES,
+    sof({ height: 8, width: 8, components: JPEG_COMPONENTS.map(id => [id, 0x11, 0]), marker: 0xc2 }),
+    sos(
+      JPEG_COMPONENTS.map(id => [id, 0x00]),
+      [0, 0, 0],
+    ),
+  ],
+  entropyBytes([40, -30, 25].map(dcBits).join('')),
+);
+const JPEG_IMAGE = '/Width 8/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode';
+const inlineJpeg = (data: Uint8Array): string => `2 0 0 2 0 0 cm BI /W 8 /H 8 /CS /RGB /BPC 8 /F /DCT ID ${latin1Text(data)} EI`;
 
 // A page of 2 by 2 points that runs `content` with `objects`, its RGB converted to CMYK.
 const converted = (objects: ReadonlyArray<TestObject>, content = '2 0 0 2 0 0 cm /Im1 Do'): LoadedDocument => {
@@ -54,6 +72,21 @@ const spent = (document: LoadedDocument): number => {
   return budget.processedBytes.spent;
 };
 
+// The least maxRenderBytes under which the page is drawn without a warning.
+const leastRenderBytes = (document: LoadedDocument): number => {
+  let refused = 0;
+  let least = 1_048_576;
+  while (refused + 1 < least) {
+    const middle = Math.floor((refused + least) / 2);
+    if (render(document, { maxRenderBytes: middle }).warnings.length === 0) {
+      least = middle;
+    } else {
+      refused = middle;
+    }
+  }
+  return least;
+};
+
 describe('an image a colour conversion made, drawn before the document is saved', () => {
   it.each<{ readonly image: string; readonly objects: ReadonlyArray<TestObject>; readonly content?: string }>([
     { image: 'an image', objects: [imageObject(100, IMAGE, SAMPLES)] },
@@ -64,8 +97,8 @@ describe('an image a colour conversion made, drawn before the document is saved'
       image: 'an image with a soft mask that has a Matte',
       objects: [imageObject(100, `${IMAGE}/SMask 101 0 R`, SAMPLES), streamObject(101, `${MASK_ENTRIES}/Matte[0 0 0]`, Uint8Array.of(255, 128, 200, 60))],
     },
-    { image: 'a JPEG', objects: [imageObject(100, '/Width 8/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode', JPEG)] },
-    { image: 'an inline JPEG', objects: [], content: `2 0 0 2 0 0 cm BI /W 8 /H 8 /CS /RGB /BPC 8 /F /DCT ID ${latin1Text(JPEG)} EI` },
+    { image: 'a JPEG', objects: [imageObject(100, JPEG_IMAGE, JPEG)] },
+    { image: 'an inline JPEG', objects: [], content: inlineJpeg(JPEG) },
   ])('is drawn as it is once saved and loaded: $image', ({ objects, content }) => {
     const document = converted(objects, content);
     const unsaved = shown(render(document));
@@ -85,17 +118,7 @@ describe('an image a colour conversion made, drawn before the document is saved'
   it('reserves 6 bytes for each byte of samples its encoder gathers, 1 MiB of them at most, and draws the placeholder where that does not fit', () => {
     // Images 100 samples wide, 400 bytes a row in CMYK, that differ in their height alone, so that what else is held while each is drawn is the same.
     const low = flat(10, 100);
-    // The least maxRenderBytes under which the image of 10 rows is drawn.
-    let refused = 0;
-    let least = 1_048_576;
-    while (refused + 1 < least) {
-      const middle = Math.floor((refused + least) / 2);
-      if (render(low, { maxRenderBytes: middle }).warnings.length === 0) {
-        least = middle;
-      } else {
-        refused = middle;
-      }
-    }
+    const least = leastRenderBytes(low);
     const reasons = (height: number, maxRenderBytes: number) =>
       render(flat(height, 100), { maxRenderBytes }).warnings.map(({ kind, reason }) => [kind, reason]);
     const eleven = least + 6 * 400;
@@ -106,5 +129,30 @@ describe('an image a colour conversion made, drawn before the document is saved'
       [],
       [['image-over-limit', 'max-render-bytes']],
     ]);
+  });
+
+  // Three data units of 128 bytes each; the stencil mask made from a colour key decodes the JPEG for itself, under the same limit.
+  it.each<{ readonly image: string; readonly objects: ReadonlyArray<TestObject>; readonly content?: string }>([
+    { image: 'an image', objects: [imageObject(100, JPEG_IMAGE, PROGRESSIVE)] },
+    { image: 'an image with a colour key', objects: [imageObject(100, `${JPEG_IMAGE}/Mask[0 1 0 1 0 1]`, PROGRESSIVE)] },
+    { image: 'an inline image', objects: [], content: inlineJpeg(PROGRESSIVE) },
+  ])('draws a progressive JPEG with maxCoefficientBytes at its 384 coefficient bytes and the placeholder one below: $image', ({ objects, content }) => {
+    const document = converted(objects, content);
+    const under = (maxCoefficientBytes: number) => {
+      const { rgba, warnings } = render(document, { maxCoefficientBytes });
+      return { placeholder: [...rgba.subarray(0, 4)].join() === PLACEHOLDER.join(), warnings: warnings.map(({ kind, reason }) => [kind, reason]) };
+    };
+    expect([under(384), under(383)]).toStrictEqual([
+      { placeholder: false, warnings: [] },
+      { placeholder: true, warnings: [['image-over-limit', 'max-coefficient-bytes']] },
+    ]);
+  });
+
+  it('reserves the row of blocks the source JPEG is decoded in, beside what its encoder gathers', () => {
+    // Both images convert to the same 256 bytes of CMYK, so that only the decoding of the source differs.
+    const samples = converted([imageObject(100, '/Width 8/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8', new Uint8Array(192))]);
+    const band = decodeJpegRows(JPEG).bandBytes;
+    expect(band).toBeGreaterThan(0);
+    expect(leastRenderBytes(converted([imageObject(100, JPEG_IMAGE, JPEG)])) - leastRenderBytes(samples)).toBe(band);
   });
 });
