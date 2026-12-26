@@ -336,15 +336,6 @@ export class Lexer {
     return this.spans === undefined ? this.bytes[position] : this.spans.at(position);
   }
 
-  /** The first position from `from` on in the window that holds `byte`, or -1. */
-  indexOf(byte: number, from: number): number {
-    const { spans } = this;
-    if (spans === undefined) {
-      return this.bytes.indexOf(byte, from);
-    }
-    return from < spans.length ? spans.indexOf(byte, Math.max(from, 0), spans.length) : -1;
-  }
-
   /** Copies the spelling of a token. */
   slice(start: number, end: number): Uint8Array {
     if (this.spans !== undefined) {
