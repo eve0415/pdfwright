@@ -100,7 +100,7 @@ const colorPlane = ({ color }: RasterItem, { width, height }: RasterSize, planes
       const complement = color.samplesAre === 'complement';
       const inverted = color.spot.alternate.space === 'rgb' ? complement : compatibility === 'illustrator-17';
       return {
-        samples: color.samples ?? planes.fullTint(width, height),
+        samples: color.samples ?? planes.fullTint(width, height, compatibility),
         components: 1,
         kind: inverted ? '2' : '3',
         complement,

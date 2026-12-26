@@ -842,6 +842,17 @@ describe('illustrator document validation', () => {
         candidate: withItems([{ ...raster, color: { space: 'spot', spot: varnish, samples: new Uint8Array(2) } }]),
         outcome: 'accepted',
       },
+      {
+        case: 'no spot samples for 2^32 pixels',
+        candidate: withItems([{ kind: 'raster', width: 2 ** 16, height: 2 ** 16, bounds: raster.bounds, color: { space: 'spot', spot: varnish } }]),
+        outcome: 'accepted',
+      },
+      {
+        // 2^32 + 1 = 641 × 6700417.
+        case: 'no spot samples for 2^32 + 1 pixels',
+        candidate: withItems([{ kind: 'raster', width: 641, height: 6_700_417, bounds: raster.bounds, color: { space: 'spot', spot: varnish } }]),
+        outcome: 'model',
+      },
       { case: 'no spot samples', candidate: withItems([{ ...raster, color: { space: 'spot', spot: varnish } }]), outcome: 'accepted' },
       {
         case: 'one spot sample short',

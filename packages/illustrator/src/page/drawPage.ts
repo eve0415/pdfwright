@@ -160,7 +160,7 @@ const rasterColor = (
     case 'spot': {
       return {
         colorSpace: resources.separation.spot(color.spot),
-        samples: color.samples ?? resources.planes.fullTint(item.width, item.height),
+        samples: color.samples ?? resources.planes.fullTint(item.width, item.height, resources.compatibility),
         complement: color.samplesAre === 'complement',
       };
     }

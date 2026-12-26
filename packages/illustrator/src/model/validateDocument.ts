@@ -48,6 +48,9 @@ const MIDPOINT_RANGE = [0.13, 0.87] as const;
 /** The largest artboard width or height, in points. */
 export const ARTBOARD_SIZE_LIMIT = 14_400;
 
+// The most pixels of a spot raster given without samples: no array or plane its caller made bounds them, and writing them digests one byte for each (CWE-400).
+const FULL_TINT_PIXEL_LIMIT = 2 ** 32;
+
 /** Whether a stroke width, in points, is wider than the writer writes. */
 export const exceedsStrokeWidthLimit = (width: number): boolean => width > 14_400;
 
@@ -729,6 +732,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         throw new IllustratorValidationError('a spot raster without samples cannot give them as complements', 'illustrator-model');
       }
       checkSpot(item.color.spot);
+      if (item.color.samples === undefined && pixels > FULL_TINT_PIXEL_LIMIT) {
+        throw new IllustratorValidationError('raster pixel count is too large', 'illustrator-model');
+      }
       if (item.color.samples !== undefined && !fills(item.color.samples, item, 1)) {
         throw new IllustratorValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }
