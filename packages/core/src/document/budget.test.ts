@@ -4,12 +4,9 @@ import {
   InvalidArgumentError,
   PdfDictionaryEntries,
   ResourceLimitError,
-  compareDocuments,
-  convertToCmyk,
   createBudget,
   createDocument,
   createPdfFunction,
-  extractText,
   loadDocument,
   pdfArray,
   pdfInteger,
@@ -20,6 +17,8 @@ import {
   rect,
 } from '@pdfwright/core';
 import { deflateZlib } from '@pdfwright/core/codec';
+import { compareDocuments, extractText } from '@pdfwright/core/inspect';
+import { convertToCmyk } from '@pdfwright/core/print';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 

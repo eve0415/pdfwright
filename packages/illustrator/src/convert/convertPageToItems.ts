@@ -2,13 +2,11 @@ import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterBound
 import type { Cmyk } from './colours.ts';
 import type { ConvertSettings } from './convertOptions.ts';
 import type { DefaultSpace, ImageRefusal, PageImage } from './pageImages.ts';
+import type { BoxName, InspectWarning, LoadedDocument } from '@pdfwright/core';
 import type {
-  BoxName,
   CMapProvider,
   FontProvider,
   GeometryPaint,
-  InspectWarning,
-  LoadedDocument,
   PaintClip,
   PaintColour,
   PaintGlyph,
@@ -19,9 +17,10 @@ import type {
   PaintTransparencyGroup,
   UnknownReason,
   WalkGeometryOptions,
-} from '@pdfwright/core';
+} from '@pdfwright/core/inspect';
 
-import { createBudget, walkGeometry } from '@pdfwright/core';
+import { createBudget } from '@pdfwright/core';
+import { walkGeometry } from '@pdfwright/core/inspect';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
@@ -118,7 +117,7 @@ export interface ConvertPageToItemsOptions {
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
  * - `knockout`: the paint is in a knockout group (11.4.6).
  * - `geometry-not-finite`: the paint's matrix, a glyph's matrix, or a point of a clip around it, is not finite, or the walk gives no glyphs for text, as for a string whose font cannot be read.
- * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB and grey images but not for Lab ones, which it keeps, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray or an ICCBased space of other than four components, for which `convertToCmyk` of `@pdfwright/core` is the route, one in Lab or DeviceN, which it does not make one the model holds, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
+ * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB and grey images but not for Lab ones, which it keeps, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray or an ICCBased space of other than four components, for which `convertToCmyk` of `@pdfwright/core/print` is the route, one in Lab or DeviceN, which it does not make one the model holds, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.

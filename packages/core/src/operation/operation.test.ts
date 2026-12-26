@@ -543,8 +543,8 @@ describe('compareDocuments', () => {
   });
 });
 
-// The package entry as a value, so that its function exports can be listed.
-const core = await import('../index.ts');
+// The main, inspect and print entries as one value, so that their function exports can be listed.
+const core = { ...(await import('../index.ts')), ...(await import('../inspect.ts')), ...(await import('../print.ts')) };
 const codec = await import('../codec.ts');
 
 // What a row of the entry-point table claims: the call can process more than any budget that loading fitted in, or it cannot, and why.
@@ -856,7 +856,7 @@ describe('every public entry point that takes a document', () => {
   // With no parsed-object cache every read parses again, and a parse outside an operation throws OperationScopeError.
   const uncached = (): LoadedDocument => loadDocument(pdf, { maxProcessedBytes: budget, parsedObjectCacheBytes: 0 });
 
-  it('classifies every function the main and codec entries export', () => {
+  it('classifies every function the main, inspect, print and codec entries export', () => {
     const exported = [...Object.entries(core), ...Object.entries(codec)].flatMap(([name, value]) => (typeof value === 'function' ? [name] : []));
     expect([...Object.keys(functionRows), ...takesNoDocument].toSorted()).toStrictEqual(exported.toSorted());
   });

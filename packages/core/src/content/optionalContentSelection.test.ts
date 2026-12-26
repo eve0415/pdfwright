@@ -1,7 +1,9 @@
-import type { LoadedDocument, OptionalContentSelection, PagePaint, PdfReference } from '@pdfwright/core';
+import type { LoadedDocument, OptionalContentSelection, PdfReference } from '@pdfwright/core';
+import type { PagePaint } from '@pdfwright/core/inspect';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { InvalidArgumentError, extractText, listColorants, loadDocument, pdfReference, walkPaints } from '@pdfwright/core';
+import { InvalidArgumentError, loadDocument, pdfReference } from '@pdfwright/core';
+import { extractText, listColorants, walkPaints } from '@pdfwright/core/inspect';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';

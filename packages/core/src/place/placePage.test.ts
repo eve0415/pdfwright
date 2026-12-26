@@ -27,8 +27,8 @@ import {
   pt,
   rect,
   rgb,
-  walkPaints,
 } from '../index.ts';
+import { walkPaints } from '../inspect.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { dictionaryOf, nameOf } from '../object/objectValues.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';

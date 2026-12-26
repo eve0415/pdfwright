@@ -1,9 +1,11 @@
 import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
-import type { GeometryClip, GeometryPaint, LoadedDocument } from '@pdfwright/core';
+import type { LoadedDocument } from '@pdfwright/core';
+import type { GeometryClip, GeometryPaint } from '@pdfwright/core/inspect';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { InvalidArgumentError, createDocument, loadDocument, pdfDate, placePage, pt, rect, walkGeometry } from '@pdfwright/core';
+import { InvalidArgumentError, createDocument, loadDocument, pdfDate, placePage, pt, rect } from '@pdfwright/core';
+import { walkGeometry } from '@pdfwright/core/inspect';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { decompress } from 'fzstd';
 import { describe, expect, it, vi } from 'vitest';

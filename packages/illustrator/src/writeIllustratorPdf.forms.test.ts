@@ -1,7 +1,8 @@
 import type { IllustratorDocument, Item, PathGeometry, PathItem, SpotColor, Stroke, Subpath } from './model/illustratorDocument.ts';
 import type { WriteNativeOptions } from './native/writeNative.ts';
 
-import { UnsupportedFeatureError, ValidationError, listColorants, loadDocument, pdfDate, pdfName, pdfString } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, loadDocument, pdfDate, pdfName, pdfString } from '@pdfwright/core';
+import { listColorants } from '@pdfwright/core/inspect';
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuid } from './native/nameBasedUuid.ts';

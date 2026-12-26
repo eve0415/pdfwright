@@ -1,6 +1,8 @@
-import type { OptionalContentOrderNode, PdfReference } from '@pdfwright/core';
+import type { PdfReference } from '@pdfwright/core';
+import type { OptionalContentOrderNode } from '@pdfwright/core/inspect';
 
-import { listOptionalContent, loadDocument } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { listOptionalContent } from '@pdfwright/core/inspect';
 
 const key = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 

@@ -5,8 +5,6 @@ import {
   InvalidArgumentError,
   UnsupportedFeatureError,
   ValidationError,
-  compareDocuments,
-  listOptionalContent,
   loadDocument,
   pdfDate,
   pdfDateString,
@@ -14,6 +12,7 @@ import {
   serializeObject,
 } from '@pdfwright/core';
 import { md5 } from '@pdfwright/core/codec';
+import { compareDocuments, listOptionalContent } from '@pdfwright/core/inspect';
 import { describe, expect, it } from 'vitest';
 
 import { writeNative } from './native/writeNative.ts';

@@ -20,6 +20,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./codec": "./src/codec.ts",
+    "./inspect": "./src/inspect.ts",
+    "./print": "./src/print.ts",
     "./render": "./src/render.ts",
     "./testing": "./src/testing.ts"
   },
@@ -32,6 +34,14 @@
       "./codec": {
         "types": "./dist/codec.d.ts",
         "default": "./dist/codec.js"
+      },
+      "./inspect": {
+        "types": "./dist/inspect.d.ts",
+        "default": "./dist/inspect.js"
+      },
+      "./print": {
+        "types": "./dist/print.d.ts",
+        "default": "./dist/print.js"
       },
       "./render": {
         "types": "./dist/render.d.ts",

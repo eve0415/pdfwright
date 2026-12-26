@@ -23,7 +23,6 @@ import {
   contiguousStreamBytes,
   createDocument,
   createImagePlaneEncoder,
-  listColorants,
   loadDocument,
   mm,
   pdfArray,
@@ -33,10 +32,9 @@ import {
   pdfName,
   pdfNameFromBytes,
   pdfReal,
-  walkGeometry,
-  walkPaints,
 } from '@pdfwright/core';
 import { inflateZlib } from '@pdfwright/core/codec';
+import { listColorants, walkGeometry, walkPaints } from '@pdfwright/core/inspect';
 import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 

@@ -2,7 +2,8 @@ import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { createDocument, embedFont, extractText, glyphClustersFromShaping, loadDocument, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
+import { createDocument, embedFont, glyphClustersFromShaping, loadDocument, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
+import { extractText } from '@pdfwright/core/inspect';
 import { expect, it } from 'vitest';
 
 import { runChecked, runText } from '../../../../../scripts/readerOracle.ts';

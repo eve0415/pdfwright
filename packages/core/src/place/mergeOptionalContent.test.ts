@@ -10,8 +10,6 @@ import {
   UnsupportedFeatureError,
   ValidationError,
   createDocument,
-  extractText,
-  listColorants,
   loadDocument,
   pdfArray,
   pdfDictionary,
@@ -20,8 +18,8 @@ import {
   placePage,
   pt,
   rect,
-  walkPaints,
 } from '../index.ts';
+import { extractText, listColorants, walkPaints } from '../inspect.ts';
 import { dictionaryOf } from '../object/objectValues.ts';
 import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../operation/operation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';

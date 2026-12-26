@@ -1,6 +1,7 @@
 import type { Anchor, Coordinate, PathGeometry, Point, Segment, Subpath } from '../model/illustratorDocument.ts';
 import type { AffineMatrix, ConvertPageToItemsOptions, PagePlacement } from './convertPageToItems.ts';
-import type { BoxName, ImageRowsOptions, WalkGeometryOptions } from '@pdfwright/core';
+import type { BoxName, ImageRowsOptions } from '@pdfwright/core';
+import type { WalkGeometryOptions } from '@pdfwright/core/inspect';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 

@@ -1,5 +1,7 @@
 # Colour conversion and PDF/X-4
 
+`@pdfwright/core/print` exports the functions this page covers, except `parseIccProfile` and `srgbProfileBytes`, which `@pdfwright/core` exports.
+
 ## Converting to CMYK
 
 `convertToCmyk` takes a caller-supplied RGB source ICC profile and a caller-supplied output-class CMYK ICC profile. No profile is assumed for DeviceRGB, and `srgbProfileBytes()` supplies the bundled sRGB profile when DeviceRGB colours are sRGB. Rendering (`@pdfwright/core/render`) assumes the built-in CMYK profile for DeviceCMYK when a page has no DefaultCMYK and its file has no usable output intent, while conversion to CMYK and the PDF/X checks assume no profile.

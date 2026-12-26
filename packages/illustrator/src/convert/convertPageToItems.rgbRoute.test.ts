@@ -1,10 +1,12 @@
 import type { ClipGroup, PathGeometry } from '../model/illustratorDocument.ts';
 import type { PageItems, PagePlacement } from './convertPageToItems.ts';
-import type { ConvertToCmykOptions, LoadedDocument } from '@pdfwright/core';
+import type { LoadedDocument } from '@pdfwright/core';
+import type { ConvertToCmykOptions } from '@pdfwright/core/print';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { ValidationError, convertToCmyk, loadDocument, parseIccProfile, pdfDate, pdfName, srgbProfileBytes } from '@pdfwright/core';
+import { ValidationError, loadDocument, parseIccProfile, pdfDate, pdfName, srgbProfileBytes } from '@pdfwright/core';
 import { deflateZlib } from '@pdfwright/core/codec';
+import { convertToCmyk } from '@pdfwright/core/print';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 

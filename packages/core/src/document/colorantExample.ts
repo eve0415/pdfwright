@@ -1,6 +1,8 @@
-import type { ColorantNameText, PageColorants, SavedPdf } from '@pdfwright/core';
+import type { SavedPdf } from '@pdfwright/core';
+import type { ColorantNameText, PageColorants } from '@pdfwright/core/inspect';
 
-import { ValidationError, cmyk, createDocument, listColorants, loadDocument, pt, readColorantName, rect } from '@pdfwright/core';
+import { ValidationError, cmyk, createDocument, loadDocument, pt, rect } from '@pdfwright/core';
+import { listColorants, readColorantName } from '@pdfwright/core/inspect';
 
 export interface ColorantExample {
   readonly saved: SavedPdf;

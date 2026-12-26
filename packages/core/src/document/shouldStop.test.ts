@@ -1,19 +1,8 @@
 import type { LoadedDocument, SavedPdf, StreamedSavedPdf } from '@pdfwright/core';
 
-import {
-  InvalidArgumentError,
-  ResourceLimitError,
-  compareDocuments,
-  convertToCmyk,
-  createBudget,
-  createDocument,
-  extractText,
-  loadDocument,
-  pdfReference,
-  pt,
-  readMetadata,
-  rect,
-} from '@pdfwright/core';
+import { InvalidArgumentError, ResourceLimitError, createBudget, createDocument, loadDocument, pdfReference, pt, readMetadata, rect } from '@pdfwright/core';
+import { compareDocuments, extractText } from '@pdfwright/core/inspect';
+import { convertToCmyk } from '@pdfwright/core/print';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { deflate, Z_FIXED } from 'pako';

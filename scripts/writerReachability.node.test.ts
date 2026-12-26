@@ -79,7 +79,7 @@ describe('font writer reachability', () => {
     },
   );
 
-  it('reaches the page copier through the package entries that import core, except the fixture builder, the codecs and the renderer', async () => {
+  it('reaches the page copier through the main entry of each package and no subpath', async () => {
     const entries = (await workspacePackages(ROOT)).flatMap(workspace =>
       workspace.entries.map(entry => [entry.specifier, path.join(workspace.directory, entry.source)] as const),
     );
@@ -92,7 +92,7 @@ describe('font writer reachability', () => {
       entries.map(([specifier]) => [
         specifier,
         true,
-        !['@pdfwright/core/codec', '@pdfwright/core/render', '@pdfwright/core/testing'].includes(specifier)
+        ['@pdfwright/core', '@pdfwright/illustrator'].includes(specifier)
           ? [
               'copyPage.ts',
               'filterLayers.ts',
@@ -191,8 +191,8 @@ describe('fixture builder reachability', () => {
     expect(code.includes(BUILDER_MARKER)).toBe(true);
   });
 
-  it('keeps the builder out of the module graph and the bundle of the main entry', async () => {
-    const { modules, code } = await bundled('*', 'index.ts');
+  it.each(['index.ts', 'inspect.ts', 'print.ts'])('keeps the builder out of the module graph and the bundle of %s', async entry => {
+    const { modules, code } = await bundled('*', entry);
     expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
     expect(sourceModules(modules).filter(file => file === 'testing.ts' || file.startsWith('testing/'))).toStrictEqual([]);
     expect(code.includes(BUILDER_MARKER)).toBe(false);

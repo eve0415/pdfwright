@@ -1,6 +1,8 @@
-import type { ConversionReport, PdfDate, PdfX4Report, SavedPdf } from '@pdfwright/core';
+import type { PdfDate, SavedPdf } from '@pdfwright/core';
+import type { ConversionReport, PdfX4Report } from '@pdfwright/core/print';
 
-import { checkPdfX4, convertToCmyk, loadDocument } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { checkPdfX4, convertToCmyk } from '@pdfwright/core/print';
 
 export interface PrintConversionInput {
   readonly input: Uint8Array;

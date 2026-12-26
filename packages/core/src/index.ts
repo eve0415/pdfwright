@@ -55,18 +55,6 @@ export type { DataColorSpace, IccHeader, IccWarning, ProfileClass, RenderingInte
 export { createColorTransform } from './color/createColorTransform.ts';
 export type { ColorSource, ColorTransform, ColorTransformOptions, IccColorSource } from './color/createColorTransform.ts';
 export { srgbColorSource, srgbProfileBytes } from './color/srgbSource.ts';
-export { convertToCmyk } from './colorConvert/convertToCmyk.ts';
-export type { ConversionReport, ConvertToCmykOptions } from './colorConvert/convertToCmyk.ts';
-export { registeredPrintingConditions } from './pdfx/printingConditions.ts';
-export type { PrintingCondition } from './pdfx/printingConditions.ts';
-export { writeGtsPdfxOutputIntent } from './pdfx/writeOutputIntent.ts';
-export type { OutputIntentChange, OutputIntentOptions } from './pdfx/writeOutputIntent.ts';
-export { writePdfX4Metadata } from './pdfx/writeMetadata.ts';
-export type { PdfX4MetadataOptions } from './pdfx/writeMetadata.ts';
-export { preparePdfX4Pages } from './pdfx/preparePages.ts';
-export type { PdfX4PageChange, PdfX4PageOptions } from './pdfx/preparePages.ts';
-export { checkPdfX4, pdfX4Rules } from './pdfx/checkPdfX4.ts';
-export type { PdfX4Finding, PdfX4Report, PdfX4Rule, PdfX4RuleId, RuleAuthority } from './pdfx/checkPdfX4.ts';
 export {
   PdfDictionaryEntries,
   pdfArray,
@@ -112,93 +100,7 @@ export type { BoxName, EffectiveBox, EffectiveBoxes, LoadedPage, ResourcesEntry 
 export type { PageGeometry } from './document/pageGeometry.ts';
 export type { ResourceCategory } from './document/pageResources.ts';
 export type { SaveWarning, SaveWarningCode } from './save/saveWarning.ts';
-export { compareDocuments } from './compare/compareDocuments.ts';
-export type {
-  BoxValue,
-  CompareOptions,
-  DifferenceArea,
-  DocumentComparison,
-  FontIdentity,
-  PdfDifference,
-  PieceOwner,
-  ValuePath,
-  ValueSummary,
-} from './compare/pdfDifference.ts';
 export type { LoadWarning, LoadWarningCode } from './parse/loadWarning.ts';
-export type { CMapProvider } from './font/cmap/cmapProvider.ts';
-export type { FontProvider, MissingFont, MissingFontReason } from './font/glyph/fontProvider.ts';
-export type { CidFontSubtype, FontEncodingSummary, FontSubtype } from './font/fontModel.ts';
-export { listFonts } from './inspect/fonts/listFonts.ts';
-export type {
-  FontDescendant,
-  FontEmbedding,
-  FontEntry,
-  FontInventory,
-  FontProblem,
-  FontProblemCode,
-  FontSubset,
-  ListFontsOptions,
-} from './inspect/fonts/listFonts.ts';
-export type { Type3Glyphs, Type3Summary } from './inspect/fonts/type3Glyphs.ts';
-export { listColorants } from './inspect/colorants/listColorants.ts';
-export { listOptionalContent } from './inspect/optionalContent/listOptionalContent.ts';
-export type {
-  ListOptionalContentOptions,
-  OptionalContentGroupEntry,
-  OptionalContentInventory,
-  OptionalContentOrderNode,
-} from './inspect/optionalContent/listOptionalContent.ts';
-export type { ColorantUse, DeclaredOnlyReason, ListColorantsOptions, PageColorants, PaintedBy, SelectedBy } from './inspect/colorants/listColorants.ts';
-export type { AlternateSummary, ColorantKind } from './inspect/colorants/colorSpaceColorants.ts';
-export { readColorantName } from './inspect/colorantName.ts';
-export type { ColorantNameText } from './inspect/colorantName.ts';
-export { walkPaints } from './inspect/paints/walkPaints.ts';
-export type {
-  FormReuse,
-  NoMarkReason,
-  PagePaint,
-  PaintColorSpace,
-  PaintColour,
-  PaintCommon,
-  PaintMarkedContent,
-  PaintOperation,
-  PaintSource,
-  PaintWalk,
-  UnknownReason,
-  WalkPaintsOptions,
-} from './inspect/paints/walkPaints.ts';
-export { walkGeometry } from './inspect/paints/walkGeometry.ts';
-export { createGlyphOutlineReader } from './inspect/paints/glyphOutlineReader.ts';
-export type { FontGlyphOutline, GlyphOutlineFont, GlyphOutlineReader, GlyphOutlineReaderOptions } from './inspect/paints/glyphOutlineReader.ts';
-export type {
-  GeometryClip,
-  GeometryPaint,
-  PaintClip,
-  PaintGlyph,
-  PaintGlyphOutline,
-  PaintLine,
-  PaintPath,
-  PaintTransparencyGroup,
-  WalkGeometryOptions,
-} from './inspect/paints/walkGeometry.ts';
-export { extractText } from './inspect/text/extractText.ts';
-export type {
-  ExtractTextOptions,
-  GlyphMarkedContent,
-  GlyphSource,
-  GlyphTextReason,
-  InvisibleBecause,
-  PageGlyph,
-  PageText,
-} from './inspect/text/extractText.ts';
-export type { ActualTextSpan } from './inspect/text/textUnits.ts';
-export { groupGlyphs, orderGlyphs } from './inspect/text/orderGlyphs.ts';
-export type { GlyphLayout } from './inspect/text/orderGlyphs.ts';
-export { matchText } from './inspect/text/matchText.ts';
-export { CORE_BOX_TOLERANCE } from './inspect/text/glyphGeometry.ts';
-export type { DuplicateRuns, FoldApplied, MatchTextOptions, TextDifference, TextMatch } from './inspect/text/matchText.ts';
-export type { TextFold } from './inspect/text/folds.ts';
-export type { EmbeddedCmap } from './inspect/text/glyphEvidence.ts';
 export type { InspectWarning, InspectWarningCode } from './content/inspectWarning.ts';
 export type { OptionalContentSelection } from './content/optionalContent.ts';
 export type { PageContentStreams } from './content/pageContent.ts';

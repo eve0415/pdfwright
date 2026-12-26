@@ -1,6 +1,6 @@
 # Walking paints
 
-`walkPaints(document, pageIndex, visit, options)` calls `visit` with each painting operation of a page in content order, then with those of the annotations its `annotations` option chooses, until `visit` returns `'stop'`.
+`walkPaints(document, pageIndex, visit, options)` of `@pdfwright/core/inspect` calls `visit` with each painting operation of a page in content order, then with those of the annotations its `annotations` option chooses, until `visit` returns `'stop'`.
 
 The result keeps up to 1,024 warnings, giving distinct warnings priority and filling any remaining places with repeats, plus a final `warnings-truncated` entry when warnings were omitted.
 The [inspection warning rules](inspecting.md) also describe how omitted warnings affect `complete`.

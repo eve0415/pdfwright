@@ -1,6 +1,6 @@
 # Inspecting a file
 
-`listFonts`, `listColorants`, `listOptionalContent`, `walkPaints`, `extractText` and `matchText` read a loaded document without changing it.
+`listFonts`, `listColorants`, `listOptionalContent`, `walkPaints`, `extractText` and `matchText` of `@pdfwright/core/inspect` read a loaded document without changing it.
 
 ## Errors, options and limits
 
