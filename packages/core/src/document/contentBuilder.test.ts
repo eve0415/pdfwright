@@ -428,6 +428,32 @@ describe('content builder', () => {
     }).not.toThrow();
   });
 
+  // ISO 32000-1:2008, 8.4.5, Table 58 gives OPM the values 0 and 1, and OP and op booleans.
+  it.each([
+    ['overprintMode', 7],
+    ['overprintMode', 0.5],
+    ['overprintMode', true],
+    ['overprintMode', null],
+    ['overprintFill', 1],
+    ['overprintStroke', 'false'],
+    ['overprintStroke', null],
+  ])('refuses %s %j and keeps the content written and the state set so far', (option, value) => {
+    const { content, finish } = createContentBuilder(5);
+    content.fillColor(cmyk(0, 0, 0, 0));
+    content.graphicsState({ overprintFill: true, overprintMode: 1 });
+    const set = (): void => {
+      content.graphicsState({ overprintFill: false, [option]: value });
+    };
+    expect(set).toThrow(InvalidArgumentError);
+    expect(set).toThrow(expect.objectContaining({ reason: 'graphics-state-options', argument: `options.${option}` }));
+    content.path(path => path.rect(0, 0, 5, 5));
+    expect(() => {
+      content.fill('nonzero');
+    }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    content.clip('nonzero');
+    expect(ascii(finish().data)).toBe('0 0 0 0 k\n/GS1 gs\n0 0 5 5 re\nW\nn\n');
+  });
+
   // ISO 32000-1:2008, 8.4.5, Table 58: OP alone sets both overprint flags, so on a page each flag set alone is written beside the other's current value.
   it.each([
     [{ overprintStroke: true }, '<</OP true/op false>>'],

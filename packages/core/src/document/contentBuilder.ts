@@ -17,6 +17,7 @@ import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { decimalRational, formatRational } from '../number/decimal.ts';
@@ -68,11 +69,11 @@ export interface GraphicsStateOptions {
     | 'Saturation'
     | 'Color'
     | 'Luminosity';
-  /** Whether fills overprint underlying separations. */
+  /** Whether fills overprint underlying separations; a value that is not a boolean is refused as an unknown `blendMode` is, with argument `options.overprintFill`. */
   overprintFill?: boolean;
-  /** Whether strokes overprint underlying separations. */
+  /** Whether strokes overprint underlying separations; a value that is not a boolean is refused with argument `options.overprintStroke`. */
   overprintStroke?: boolean;
-  /** PDF overprint mode 0 or 1. */
+  /** PDF overprint mode 0 or 1 (ISO 32000-1:2008, 8.4.5, Table 58); any other value is refused with argument `options.overprintMode`. */
   overprintMode?: 0 | 1;
   /** Masks subsequent painting, or stops with `'None'`. A luminosity mask whose group has no `colorSpace`, and a `backdrop` that is not a colour of it, throw ValidationError with reason `soft-mask`, and a group of another document throws ValidationError. */
   softMask?: SoftMask | 'None';
@@ -189,7 +190,7 @@ export interface ContentBuilder {
   fillColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
   /** Sets the stroking colour as `fillColor` sets the nonstroking one, with the same refusals. */
   strokeColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
-  /** Sets the graphics state parameters `options` names through an ExtGState (ISO 32000-1:2008, 8.4.5); an unknown `blendMode` throws InvalidArgumentError with reason `graphics-state-options`, and nothing is written. */
+  /** Sets the graphics state parameters `options` names through an ExtGState (ISO 32000-1:2008, 8.4.5); an unknown `blendMode` or `overprintMode`, or an overprint flag that is not a boolean, throws InvalidArgumentError with reason `graphics-state-options`, and nothing is written. */
   graphicsState: (options: GraphicsStateOptions) => void;
   /**
    * Paints a gradient over everything the current clipping path admits, in the current user space and without the current colour (ISO 32000-1:2008, 8.7.4.2), so clip to the shape it fills first, inside a `save` and `restore`.
@@ -274,6 +275,14 @@ export const softMaskKey = <Group extends object>(
   return JSON.stringify([mask.kind, ordinal, mask.backdrop]);
 };
 
+const graphicsStateOption = optionReader('graphicsState', 'graphics-state-options');
+
+const validFlag = (name: string, value: unknown): void => {
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw graphicsStateOption.refused(name, value, 'true or false');
+  }
+};
+
 const validAlpha = (value: number | undefined): boolean => value === undefined || (Number.isFinite(value) && value >= 0 && value <= 1);
 
 // ISO 32000-1:2008, 8.4.5, Table 58: "Specifying an OP entry shall set both parameters unless there is also an op entry in the same graphics state parameter dictionary", and for op, "If this entry is absent, the OP entry, if any, shall also set this parameter."
@@ -325,6 +334,13 @@ const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGra
   const mode: unknown = options.blendMode;
   if (mode !== undefined && !(typeof mode === 'string' && Object.hasOwn(BLEND_MODES, mode))) {
     throw new InvalidArgumentError('blendMode must be one of the 16 standard blend modes', 'graphics-state-options', 'options.blendMode');
+  }
+  validFlag('overprintFill', options.overprintFill);
+  validFlag('overprintStroke', options.overprintStroke);
+  // ISO 32000-1:2008, 8.4.5, Table 58 and 8.6.7 define overprint modes 0 and 1 alone.
+  const overprintMode: unknown = options.overprintMode;
+  if (overprintMode !== undefined && overprintMode !== 0 && overprintMode !== 1) {
+    throw graphicsStateOption.refused('overprintMode', overprintMode, '0 or 1');
   }
   if (!validAlpha(options.fillAlpha)) {
     throw new ValidationError('fill alpha must be in [0, 1]');
