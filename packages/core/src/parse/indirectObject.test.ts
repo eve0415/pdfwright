@@ -180,6 +180,22 @@ const endobjAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Len
 // A one-byte stream with `spaces` spaces before endstream.
 const endstreamAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Length 1>> stream\nx\n${' '.repeat(spaces)}endstream\nendobj\n`);
 
+// A stream with `blanks` spaces and tabs between the keyword stream and its end-of-line marker, and `ending` after its data.
+const afterBlanks = (blanks: number, ending: string): string => `1 0 obj <</Length 3>> stream${' \t'.repeat(blanks / 2)}\nq Q\n${ending}`;
+
+// How a parse of `afterBlanks` ends, and what it charges.
+const chargedAfterBlanks = (blanks: number, ending: string): readonly [string, number] => {
+  const meter = unlimited();
+  const bytes = encode(afterBlanks(blanks, ending));
+  const context: LexContext = { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY, names: new Map() };
+  try {
+    parseIndirectObject({ bytes, base: 0, final: true }, 0, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, meter);
+    return ['read', meter.used];
+  } catch (error: unknown) {
+    return [error instanceof ParseError ? 'refused' : 'other', meter.used];
+  }
+};
+
 // What a parse of the object at the start of `input` charges, reading as `reading`.
 const chargedReading = (input: ReadonlyArray<Uint8Array>, reading: 'window' | 'source'): number => {
   const source = new ByteSource(input);
@@ -229,6 +245,25 @@ describe('indirect object parser', () => {
     ]);
   });
 
+  it('reads at most 1,024 spaces and tabs between the keyword stream and its end-of-line marker', () => {
+    const atLimit = parse(afterBlanks(1024, 'endstream endobj'));
+    // Past the limit the keyword has no end-of-line marker, so the data starts right after it, where the Length does not hold.
+    const past = parse(afterBlanks(1026, 'endstream endobj'));
+    expect([
+      [data(atLimit), atLimit.warnings.map(warning => warning.code)],
+      [data(past), past.warnings.map(warning => warning.code)],
+    ]).toStrictEqual([
+      ['q Q', ['stream-keyword-eol']],
+      [`${' \t'.repeat(513)}\nq Q`, ['stream-keyword-eol', 'stream-length-recovered']],
+    ]);
+  });
+
+  it('charges the spaces and tabs read after the keyword stream, also when the parse then fails', () => {
+    const [read, bare] = [chargedAfterBlanks(1024, 'endstream endobj'), chargedAfterBlanks(0, 'endstream endobj')];
+    const [failed, bareFailed] = [chargedAfterBlanks(1024, 'nope'), chargedAfterBlanks(0, 'nope')];
+    expect([read[0], read[1] - bare[1], failed[0], failed[1] - bareFailed[1]]).toStrictEqual(['read', 1024, 'refused', 1024]);
+  });
+
   it('accepts a missing endobj before another object or the end of the file', () => {
     const next = parse('1 0 obj 5\n2 0 obj 6 endobj');
     expect([next.object.value, next.object.source.objectEnd, next.warnings.map(warning => warning.code)]).toStrictEqual([
@@ -241,6 +276,37 @@ describe('indirect object parser', () => {
     expect(texts.map(text => parse(text).object.source.clean)).toStrictEqual([false, false, false, false]);
   });
 
+  // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read a stream whatever follows its endstream.
+  it.each(['window', 'source', 'indexed', 'window-indexed'] as const)('reading from the %s, reads a stream with anything where endobj belongs', reading => {
+    const values = ['<</Length 3>>stream\nabc\nendstream', '<<>>stream\nabc\nendstream'];
+    const read = (value: string, after: string) => {
+      const { object, warnings } = parseCollecting(new ByteSource(encode(`%head\n\n1 0 obj ${value}${after}`)), reading);
+      const start = '%head\n\n1 0 obj '.length + value.length;
+      return [
+        object.value.kind,
+        object.source.objectEnd - start,
+        object.source.clean,
+        warnings.filter(({ code }) => code === 'missing-endobj').map(({ offset = 0, objectNumber }) => [offset - start, objectNumber]),
+      ];
+    };
+    for (const value of values) {
+      expect([' endxxx\n', '\n>>\nendobj', '\n12 endobj', '\n2 0 obj', '\n(abc', '\n'].map(after => read(value, after))).toStrictEqual(
+        Array.from({ length: 6 }, () => ['stream', 0, false, [[1, 1]]]),
+      );
+      // The object ends with the keyword, so that a scan goes on from the header that follows it.
+      expect(read(value, '\nendobj5 0 obj')).toStrictEqual(['stream', 7, false, [[1, 1]]]);
+    }
+  });
+
+  it('reads an integer whose endobj runs into the next object', () => {
+    const { object, warnings } = parse('1 0 obj 5 endobj2 0 obj');
+    expect([object.value, object.source.objectEnd, warnings.map(({ code, offset }) => [code, offset])]).toStrictEqual([
+      { kind: 'integer', value: 5 },
+      16,
+      [['missing-endobj', 10]],
+    ]);
+  });
+
   // ParseError carries no reason for PDF syntax, so the words that name the failing construct stand in for one.
   it.each([
     ['a header without the keyword obj', '1 0 5', 0, /header/],
@@ -249,6 +315,7 @@ describe('indirect object parser', () => {
     ['a negative generation', '1 -1 obj 5 endobj', 0, /header/],
     ['a stream after something other than a dictionary', '1 0 obj [1] stream\nx endstream endobj', 12, /dictionary/],
     ['stray content before endobj', '1 0 obj 5 6 endobj', 10, /endobj/],
+    ['stray content after a dictionary', '1 0 obj <</A 1>> 6 endobj', 17, /endobj/],
     ['stream data with no endstream', '1 0 obj <<>> stream\nabc', 20, /endstream/],
   ] as const)('rejects %s at its offset', (_, text, offset, words) => {
     expect(() => parse(text)).toThrow(ParseError);

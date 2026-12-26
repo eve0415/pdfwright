@@ -66,6 +66,7 @@ const expectedInputs = {
   tilingPatterns: 'dcb6d11c2b7a89a69e7f8c91bf70bebc00eab6dbce56e7a0cea887bd03b7811c',
   providedSymbol: '7715d9c177eeeb2f043469c13f937c76e2abb92e1d4f3a13d5b2a93d216d6683',
   nonFiniteOutlines: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
+  damagedStreams: '65a5d32fee1ec1667ec072c9c433fb02dac9e15951e3e83925af6bc5c6e102dd',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -898,6 +899,18 @@ const editedProviderOrdering = (): Uint8Array<ArrayBuffer> =>
     { number: 31, body: '(Korea1)' },
   ]);
 
+const formBody = (content: string): string => streamBody('/Type/XObject/Subtype/Form/BBox[0 0 40 20]', content);
+
+// Three forms drawn side by side: form 10 is followed by the keyword endxxx in place of endobj, and the endobj of form 11 runs into the header of form 12.
+const damagedStreams = (): Uint8Array<ArrayBuffer> => {
+  const file = pagePdf('/MediaBox[0 0 40 20]', '/XObject<</A 10 0 R/B 11 0 R/C 12 0 R>>', '/A Do /B Do /C Do', [
+    { number: 10, body: `${formBody('0.8 0.2 0.1 rg 2 2 10 14 re f')}\nendxxx` },
+    { number: 11, body: formBody('0.1 0.6 0.3 rg 15 4 10 14 re f') },
+    { number: 12, body: formBody('0.1 0.3 0.8 rg 28 2 10 10 re f') },
+  ]);
+  return latin1Bytes(latin1Text(file).replace('endobj\n12 0 obj', 'endobj12 0 obj\n'));
+};
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
@@ -952,6 +965,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     tilingPatterns: tilingPatterns(),
     providedSymbol: providedSymbol(),
     nonFiniteOutlines: nonFiniteOutlinePage(),
+    damagedStreams: damagedStreams(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

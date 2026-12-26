@@ -12,6 +12,7 @@ import type { PlacedOptionalContent } from './mergeOptionalContent.ts';
 import type { CopiedObject } from './placementHost.ts';
 import type { SelectedPlacement } from './selectedLayers.ts';
 
+import { compareBytes } from '../bytes/compareBytes.ts';
 import { selectedGroups } from '../content/optionalContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { formRecordsOf } from '../document/formRecord.ts';
@@ -31,6 +32,7 @@ import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { copyDictionaryWith, copyDirectWith } from '../object/cloneObject.ts';
+import { LongNameKeys } from '../object/longNameKeys.ts';
 import { dictionaryOf, latin1, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
@@ -285,10 +287,11 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
       pending.push(value);
     }
   };
+  const nameKeys = new LongNameKeys();
   const addColorant = (value: PdfDirectObject | undefined): void => {
     const name = deref(page, value);
     if (name?.kind === 'name') {
-      colorants.set(latin1(name.bytes), name.bytes);
+      colorants.set(nameKeys.keyOf(latin1(name.bytes)), name.bytes);
     }
   };
   while (pending.length > 0) {
@@ -330,8 +333,8 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
       }
     }
   }
-  const sorted = [...colorants].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  return { transparency, membership, expression, layers, overprint, colorants: sorted.map(([, bytes]) => copiedBytes(bytes, 'the bytes of a colorant name')) };
+  const sorted = [...colorants.values()].toSorted(compareBytes);
+  return { transparency, membership, expression, layers, overprint, colorants: sorted.map(bytes => copiedBytes(bytes, 'the bytes of a colorant name')) };
 };
 
 interface FormGroup {

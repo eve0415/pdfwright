@@ -135,15 +135,15 @@ class Comparison {
 
   // An attribute a page inherits (ISO 32000-1:2008, 7.7.3.4) is read from the ancestor that holds it, so that ancestor's duplicate keys within it count for the page.
   private inheritedDuplicates(page: number, entries: readonly [PageEntry, PageEntry]): void {
-    const holderDuplicates = (side: 'a' | 'b', key: string): Map<string, DuplicateKey> => {
+    const holderDuplicates = (side: 'a' | 'b', key: string): ReadonlyArray<DuplicateKey> => {
       const entry = side === 'a' ? entries[0] : entries[1];
       try {
         const found = inherited(this.sides[side].objects, entry, { key: pdfName(key).bytes, cache: this.inheritance[side] });
-        return found?.from === undefined ? new Map<string, DuplicateKey>() : withinEntry(duplicateKeys(this.sides[side], found.from.objectNumber), key);
+        return found?.from === undefined ? [] : withinEntry(duplicateKeys(this.sides[side], found.from.objectNumber), key);
       } catch (error: unknown) {
         // The areas that read the attribute report a value that cannot be parsed.
         if (isUnreadableObject(error)) {
-          return new Map<string, DuplicateKey>();
+          return [];
         }
         throw error;
       }

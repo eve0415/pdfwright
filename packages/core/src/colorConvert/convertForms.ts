@@ -10,12 +10,11 @@ import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } fr
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { copiedBytes } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
-import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { PdfDictionaryEntries, readName } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -127,7 +126,7 @@ const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: 
       return;
     }
   }
-  scope.assignments.set(key, { name: copiedBytes(use.name, 'the bytes of a name'), plan });
+  scope.assignments.set(key, { name: readName(use.name), plan });
 };
 
 const applyNameEdits = (bytes: StreamBytes, edits: ReadonlyArray<NameEdit>): Uint8Array => {

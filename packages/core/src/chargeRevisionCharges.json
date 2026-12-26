@@ -1,5 +1,5 @@
 {
-  "revision": 95,
+  "revision": 96,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -378,6 +378,8 @@
     "renderPage.tintBuildRoutes": 217071,
     "renderPage.refusedReparsed": 223951,
     "renderPage.refusedReparsedShading": 243778,
-    "renderPage.keptGraphicsStates": 215447
+    "renderPage.keptGraphicsStates": 215447,
+    "decodeStream.keywordBlanks": 1370,
+    "decodeStream.missingEndobj": 442
   }
 }

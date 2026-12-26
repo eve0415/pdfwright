@@ -80,6 +80,8 @@ const expectedInputs = {
   colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
+  keywordBlanksSource: 'b33f36574d9358c6867339c37f08dec8e3d08a6d42627eab3b4f9a5e945ceaa6',
+  missingEndobjSource: 'dc32e5d0835793513a35a2dcd7c5d05d6c572e3c836fd8eb970f072b2eb462bf',
   afterLastEndstreamSource: '78eb8f7486421b35255daf30999b9c55d78e8c8137e6e0af48357c8e4c5c4912',
   junkBeforeHeaderSource: '23ccaaa794e560435de81abadb5dc6c1836f91e35134c27b9787fa841fd6e56e',
   startxrefBeforeTailSource: '1e6307f9f8161fbf71b3901d914a220723438736008a0b2c6b138d3409d0e731',
@@ -1155,6 +1157,13 @@ const afterLastEndstreamSource = (): Uint8Array<ArrayBuffer> =>
 // A page whose content stream says it is 5 bytes long, where its data holds an endstream keyword in a comment followed by 2,000 spaces, which the search reads to see whether endobj follows, before the endstream that ends it.
 const blankRunSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n0 0 1 rg % endstream${' '.repeat(2000)}\n0 0 1 1 re f\nendstream` }]);
+
+// A page whose content stream has 900 spaces between the keyword stream and its end-of-line marker.
+const keywordBlanksSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', '', [{ number: 4, body: `<</Length 25>>\nstream${' '.repeat(900)}\n0 0 1 rg 0 0 10 10 re f \nendstream` }]);
+
+// A page whose content stream has no endobj before the next object.
+const missingEndobjSource = (): Uint8Array<ArrayBuffer> => onePage('', '', [{ number: 4, body: `${streamBody('', FILL)}\n5 0 obj\n<<>>` }]);
 
 // A page beside an unfiltered stream 22 of 10,000 bytes, whose data runs across three pages of a source read in pages of 4,096 bytes.
 const pagedStreamSource = (): Uint8Array<ArrayBuffer> =>
@@ -3785,6 +3794,8 @@ const inputs = {
   colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
   blankRunSource: blankRunSource(),
+  keywordBlanksSource: keywordBlanksSource(),
+  missingEndobjSource: missingEndobjSource(),
   afterLastEndstreamSource: afterLastEndstreamSource(),
   junkBeforeHeaderSource: junkBeforeHeaderSource(),
   startxrefBeforeTailSource: startxrefBeforeTailSource(),
@@ -4846,6 +4857,8 @@ const chargeMeasurements = () => {
     'contentStreams.unfiltered': () => charged(inputs.filtersSource, document => document.page(0).contentStreams()),
     'decodeStream.wrongLength': () => charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.blankRun': () => charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.keywordBlanks': () => charged(inputs.keywordBlanksSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.missingEndobj': () => charged(inputs.missingEndobjSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.afterLastEndstream': () => charged(inputs.afterLastEndstreamSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.paddedLength': () => charged(inputs.paddedLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.segments': () => charged(segments, document => document.decodeStream(pdfReference(22, 0))),

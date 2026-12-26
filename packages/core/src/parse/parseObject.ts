@@ -6,6 +6,7 @@ import { copiedBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
+import { LongNameKeys } from '../object/longNameKeys.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 
 import { quotedBytes } from './loadWarning.ts';
@@ -96,8 +97,8 @@ type NameToken = Extract<Token, { kind: 'name' }>;
 const spellingOf = (key: NameToken): string => key.spelling ?? latin1(key.bytes);
 
 // ISO 32000-1:2008, 7.3.7: "Multiple entries in the same dictionary shall not have the same key." Records a key in the keys of its dictionary seen so far, warning with a copy of its bytes when it repeats one.
-const noteKey = (lexer: Lexer, seen: Set<string>, key: NameToken): void => {
-  const spelling = spellingOf(key);
+const noteKey = (lexer: Lexer, { seen, longNames }: { readonly seen: Set<string>; readonly longNames: LongNameKeys }, key: NameToken): void => {
+  const spelling = longNames.keyOf(spellingOf(key));
   if (seen.has(spelling)) {
     lexer.warn(
       { code: 'duplicate-key', detail: `duplicate dictionary key /${quotedBytes(key.bytes)}`, key: copiedBytes(key.bytes, 'the bytes of a name') },
@@ -144,6 +145,8 @@ class DirectObjectParser {
   private readonly maxNesting: number;
   private readonly limit: ValueLimit | undefined;
   private nodes = 0;
+  // The keys of the long names its dictionaries hold.
+  private readonly longNames = new LongNameKeys();
   private readonly recursionLimit: number;
 
   constructor(lexer: Lexer, maxNesting: number, limit: ValueLimit | undefined, recursionDepth: number) {
@@ -273,7 +276,7 @@ class DirectObjectParser {
       if (token.kind === 'dictionaryClose') {
         fail(lexer, 'a dictionary key has no value', token);
       }
-      noteKey(lexer, seen, key);
+      noteKey(lexer, { seen, longNames: this.longNames }, key);
       read(key, token);
     }
   }
@@ -339,7 +342,7 @@ class DirectObjectParser {
         if (token.kind === 'dictionaryClose') {
           fail(lexer, 'a dictionary key has no value', token);
         }
-        noteKey(lexer, open.seen, key);
+        noteKey(lexer, { seen: open.seen, longNames: this.longNames }, key);
       }
       const childDepth = depth + parents.length + 1;
       if (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen') {

@@ -8,6 +8,7 @@ import { parseStringsCount } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { STOP_POLL_BYTES, VALUE_WEIGHT } from '../error/workBudget.ts';
+import { HASHED_CHARACTERS } from '../object/longNameKeys.ts';
 import { byteAt, SpanView } from '../object/spanView.ts';
 
 import { isRegular, isWhitespace } from './characterClass.ts';
@@ -61,7 +62,7 @@ export interface LexContext {
   readonly keywordSpelling?: boolean;
   /** Decoded name bytes by their latin1 spelling, so that equal names share one array; absent, every name is an array of its own. */
   readonly names?: Map<string, Uint8Array> | undefined;
-  /** With `names`, the most names it holds, each of at most 127 bytes (ISO 32000-1:2008, Annex C, Table C.1), so that what it holds is bounded: a name not yet in it once it is full, or a longer name, is an array of its own. Absent, every name is added. */
+  /** With `names`, the most names it holds, each of at most 127 bytes (ISO 32000-1:2008, Annex C, Table C.1), so that what it holds is bounded: a name not yet in it once it is full, or a longer name, is an array of its own. Absent, every name of at most 16,383 bytes, the most an engine hashes whole, is added. */
   readonly maxNames?: number | undefined;
   /**
    * Called, for a reader that asks, with the source offset of each token that renderers have been seen to read differently, each time the token is read, and with what it is:
@@ -650,10 +651,14 @@ export class Lexer {
       return { kind: 'name', bytes: candidate, start, end };
     }
     const key = latin1(candidate, 0, candidate.length);
+    // The table never holds a longer name, and looking one up would cost as much as holding it.
+    if (candidate.length > (maxNames === undefined ? HASHED_CHARACTERS : 127)) {
+      return { kind: 'name', bytes: candidate, start, end, spelling: key };
+    }
     let interned = names.get(key);
     if (interned === undefined) {
       interned = candidate;
-      if (maxNames === undefined || (names.size < maxNames && candidate.length <= 127)) {
+      if (maxNames === undefined || names.size < maxNames) {
         names.set(key, interned);
       }
     }

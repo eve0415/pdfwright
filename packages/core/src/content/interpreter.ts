@@ -34,6 +34,7 @@ import { decodedBytesOrError } from '../filter/readStream.ts';
 import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
+import { holdsName } from '../object/longNameKeys.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
@@ -3932,7 +3933,7 @@ class Interpreter {
   // A colour space operand: a family name, or a ColorSpace resource (8.6.3).
   private colorSpace(step: Step, name: Uint8Array, previous: ReadonlyArray<number> | undefined): ColorSpaceUse {
     const family = latin1(name);
-    if (FAMILIES.has(family)) {
+    if (holdsName(FAMILIES, family)) {
       // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources of the content and of every stream drawing it first.
       if (this.handlers.ambiguous !== undefined) {
         const { resourceChain, inherited } = step.scope;
