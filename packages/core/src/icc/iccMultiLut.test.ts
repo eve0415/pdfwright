@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { refusingArray } from '../testing/allocatedLengths.ts';
 import { gammaCurveTag, matrixLutTag, sampledCurveTag } from '../testing/iccProfileBytes.ts';
 
 import { readMultiLut } from './iccMultiLut.ts';
@@ -157,6 +158,14 @@ describe('icc multi-process lut tags', () => {
       clut: undefined,
       a: undefined,
     });
+  });
+
+  it('throws ResourceLimitError allocation-failed with the bytes of a 16-bit CLUT the engine cannot allocate', () => {
+    const clut = { grid: [2, 2, 2], precision: 2, values: Array.from({ length: 24 }, () => 0) };
+    const tag = multiLutTag('mAB ', [3, 3], { b: identities(3), clut, a: identities(3) });
+    const readRefused = (): ReturnType<typeof readMultiLut> => refusingArray(() => read(tag), 'Uint16Array', 24);
+    expect(readRefused).toThrow(ResourceLimitError);
+    expect(readRefused).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 48 }));
   });
 
   it('accepts an unpadded final curve', () => {

@@ -1,9 +1,9 @@
 import type { ColorTransform } from '../color/createColorTransform.ts';
+import type { Lut8LabEncoding } from '../color/pcs.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 
 import { deltaE2000 } from '../color/deltaE2000.ts';
-import { xyzToLab } from '../color/pcs.ts';
-import { sourceEvaluator } from '../color/profilePipeline.ts';
+import { labEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -47,6 +47,8 @@ export interface MeshSubdivisionOptions {
   readonly verticesPerRow?: number | undefined;
   readonly transform: ColorTransform;
   readonly destination: IccProfile;
+  /** How a lut8 tag of `destination` is read when interpolation errors are measured: the choice in the conversion's options, where undefined means `icc`. Required, so that no caller leaves the choice out. */
+  readonly lut8LabEncoding: Lut8LabEncoding | undefined;
   readonly maxBytes: number;
 }
 
@@ -388,11 +390,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
   const coordinateBits = Math.max(options.coordinateBits, 16);
   const componentBits = Math.max(options.componentBits, 8);
   const writer = new MeshBitWriter();
-  const toPcs = sourceEvaluator(options.destination, 'relativeColorimetric', 'icc');
-  const lab = (cmyk: ReadonlyArray<number>): ReadonlyArray<number> => {
-    const pcs = toPcs(cmyk);
-    return pcs.space === 'Lab' ? pcs.values : xyzToLab(pcs.values);
-  };
+  const lab = labEvaluator(options.destination, 'relativeColorimetric', options.lut8LabEncoding ?? 'icc');
   const recordBytes = Math.ceil((8 + 2 * coordinateBits + 4 * componentBits) / 8);
   const maxTriangles = Math.floor(options.maxBytes / (recordBytes * 3));
   let outputBytes = 0;

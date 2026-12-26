@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { md5 } from '../hash/md5.ts';
 
-import { deterministicCbrt, deterministicPow } from './ieeeMath.ts';
+import { deterministicCbrt, deterministicPositivePow } from './ieeeMath.ts';
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -35,11 +35,11 @@ describe('deterministic ICC math', () => {
   it('evaluates standard roots and powers', () => {
     expect(deterministicCbrt(8)).toBe(2);
     expect(deterministicCbrt(-27)).toBe(-3);
-    expect(deterministicPow(0.5, 2)).toBe(0.25);
-    expect(deterministicPow(0, 2.4)).toBe(0);
+    expect(deterministicPositivePow(0.5, 2)).toBe(0.25);
+    expect(deterministicPositivePow(0, 2.4)).toBe(0);
     for (let index = 1; index < 4096; index++) {
       const base = index / 4096;
-      expect(Math.abs(deterministicPow(base, 1 / 2.4) - base ** (1 / 2.4))).toBeLessThan(1e-12);
+      expect(Math.abs(deterministicPositivePow(base, 1 / 2.4) - base ** (1 / 2.4))).toBeLessThan(1e-12);
     }
   });
 
@@ -59,7 +59,7 @@ describe('deterministic ICC math', () => {
     { base: Infinity, exponent: 2.5, expected: Infinity },
     { base: Infinity, exponent: -1.5, expected: 0 },
   ])('gives pow($base, $exponent) = $expected', ({ base, exponent, expected }) => {
-    expect(deterministicPow(base, exponent)).toBe(expected);
+    expect(deterministicPositivePow(base, exponent)).toBe(expected);
   });
 
   it.each([
@@ -83,20 +83,20 @@ describe('deterministic ICC math', () => {
     let worst = 0;
     for (let index = 0; index <= 600; index++) {
       const base = 10 ** (-6 + index / 50) * (1 + (index % 7) / 9);
-      worst = Math.max(worst, ulpsBetween(deterministicPow(base, exponent), base ** exponent));
+      worst = Math.max(worst, ulpsBetween(deterministicPositivePow(base, exponent), base ** exponent));
     }
     expect(worst).toBeLessThanOrEqual(2);
   });
 
   it('raises a subnormal base within 2 ulp', () => {
-    expect(ulpsBetween(deterministicPow(1e-310, 0.3), 1e-310 ** 0.3)).toBeLessThanOrEqual(2);
-    expect(ulpsBetween(deterministicPow(5e-324, 0.25), 5e-324 ** 0.25)).toBeLessThanOrEqual(2);
+    expect(ulpsBetween(deterministicPositivePow(1e-310, 0.3), 1e-310 ** 0.3)).toBeLessThanOrEqual(2);
+    expect(ulpsBetween(deterministicPositivePow(5e-324, 0.25), 5e-324 ** 0.25)).toBeLessThanOrEqual(2);
   });
 
   it('overflows at 2^1024 and not below it', () => {
-    expect(ulpsBetween(deterministicPow(2, 1023.4), 2 ** 1023.4)).toBeLessThanOrEqual(2);
-    expect(deterministicPow(2, 1023)).toBe(powerOfTwo(1023));
-    expect(deterministicPow(2, 1024)).toBe(Infinity);
+    expect(ulpsBetween(deterministicPositivePow(2, 1023.4), 2 ** 1023.4)).toBeLessThanOrEqual(2);
+    expect(deterministicPositivePow(2, 1023)).toBe(powerOfTwo(1023));
+    expect(deterministicPositivePow(2, 1024)).toBe(Infinity);
   });
 
   // Results whose exponent rounds to 1024 or -1075 although the value is a finite double, written as the correctly rounded IEEE 754 results.
@@ -107,16 +107,16 @@ describe('deterministic ICC math', () => {
     { base: 2, exponent: -1074.6, expected: 5e-324 },
     { base: 2, exponent: -1074.99, expected: 5e-324 },
   ])('gives pow($base, $exponent) = $expected at the edges of the double range', ({ base, exponent, expected }) => {
-    expect(deterministicPow(base, exponent)).toBe(expected);
+    expect(deterministicPositivePow(base, exponent)).toBe(expected);
   });
 
   // 2^-1075 lies halfway between 0 and the smallest subnormal and rounds to the even neighbour, 0.
   it.each([-1022, -1030, -1042, -1043, -1050, -1074])('gives 2^%d exactly, across the subnormal ranges of the scale factor', exponent => {
-    expect(deterministicPow(2, exponent)).toBe(powerOfTwo(exponent));
+    expect(deterministicPositivePow(2, exponent)).toBe(powerOfTwo(exponent));
   });
 
   it('underflows to zero below the smallest subnormal', () => {
-    expect(deterministicPow(2, -1075)).toBe(0);
+    expect(deterministicPositivePow(2, -1075)).toBe(0);
   });
 
   it('keeps the same float64 digest in every runtime', () => {
@@ -125,7 +125,7 @@ describe('deterministic ICC math', () => {
     for (let index = 0; index < 4096; index++) {
       const value = (index + 0.5) / 4096;
       view.setFloat64(index * 16, deterministicCbrt(value), true);
-      view.setFloat64(index * 16 + 8, deterministicPow(value, 1 / 2.4), true);
+      view.setFloat64(index * 16 + 8, deterministicPositivePow(value, 1 / 2.4), true);
     }
     expect(hex(md5(bytes))).toBe('42fc2516cd3af7b55a1e3b0431d11c91');
   });
@@ -136,7 +136,7 @@ describe('properties', () => {
   it('raises a positive base to a power within 2 ulp of the engine pow', async () => {
     await fc.assert(
       fc.property(fc.double({ min: 1e-6, max: 1e6, noNaN: true }), fc.double({ min: -8, max: 8, noNaN: true }), (base, exponent) => {
-        expect(ulpsBetween(deterministicPow(base, exponent), base ** exponent)).toBeLessThanOrEqual(2);
+        expect(ulpsBetween(deterministicPositivePow(base, exponent), base ** exponent)).toBeLessThanOrEqual(2);
       }),
     );
   });

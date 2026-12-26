@@ -49,7 +49,6 @@ const ALLOWED = {
     sites: 1,
     why: 'D: two interpolations of at most 15 outputs for each of at most 12 inputs before the last three (ICC.1:2022, 10.10 and 10.11)',
   },
-  'color/clut.ts: new Float64Array(clut.outputChannels)': { sites: 1, why: 'D: one value for each CLUT output, at most 15 (ICC.1:2022, 10.10 and 10.11)' },
   'color/clut.ts: new Float64Array(corners)': { sites: 2, why: 'D: the at most eight corners of a cell of the last three inputs' },
   'color/clut.ts: new Float64Array(inputs)': { sites: 2, why: 'D: one value for each CLUT input, at most 15 (ICC.1:2022, 10.10 and 10.11)' },
   'color/createColorTransform.ts: new Float64Array(outputChannels)': {
@@ -262,18 +261,6 @@ const ALLOWED = {
   },
   'font/loadFont.ts: new Uint8Array(code.length)': { sites: 1, why: 'D: a CMap code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
   'hash/md5.ts: new Uint8Array(pendingLength < 56 ? 64 : 128)': { sites: 1, why: 'A: the 64- or 128-byte tail of the padded message (RFC 1321, 3.1)' },
-  'icc/iccLut.ts: new Uint16Array(clutEntries)': {
-    sites: 1,
-    why: 'D: at most 16,777,216 CLUT entries, checked against icc-clut-entries first (ICC.1:2022, 10.10 to 10.13)',
-  },
-  'icc/iccLut.ts: new Uint16Array(config.count)': {
-    sites: 1,
-    why: 'D: a lut16 curve table of at most 4,096 entries, checked at icc/iccLut.ts:52 (ICC.1:2022, 10.10)',
-  },
-  'icc/iccMultiLut.ts: new Uint16Array(count)': {
-    sites: 1,
-    why: 'D: at most 16,777,216 CLUT entries, checked against icc-clut-entries first (ICC.1:2022, 10.10 to 10.13)',
-  },
   'inspect/colorants/colorSpaceColorants.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
     sites: 1,
     why: 'D: one byte for each code point of a JS string already held',

@@ -54,6 +54,7 @@ export type { MultiLut } from './icc/iccMultiLut.ts';
 export type { DataColorSpace, IccHeader, IccWarning, ProfileClass, RenderingIntent, Xyz } from './icc/iccStructure.ts';
 export { createColorTransform } from './color/createColorTransform.ts';
 export type { ColorSource, ColorTransform, ColorTransformOptions, IccColorSource } from './color/createColorTransform.ts';
+export type { Lut8LabEncoding } from './color/pcs.ts';
 export { srgbColorSource, srgbProfileBytes } from './color/srgbSource.ts';
 export {
   PdfDictionaryEntries,

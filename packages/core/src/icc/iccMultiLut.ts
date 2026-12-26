@@ -5,7 +5,7 @@ import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { iccSignature } from './iccSignature.ts';
-import { readCurve } from './iccTags.ts';
+import { readCurve, readUint16Table } from './iccTags.ts';
 
 /** An ICC lutAtoB or lutBtoA pipeline of curves, optional matrix and CLUT stages under ICC.1:2022, 10.12–10.13; malformed offsets raise InvalidProfileError reason `bad-tag-data`. */
 export interface MultiLut<Buffer extends ArrayBufferLike = ArrayBufferLike> {
@@ -132,12 +132,7 @@ const clutPart = <Buffer extends ArrayBufferLike>(
   if ((width !== 1 && width !== 2) || 20 + count * width > config.end - at) {
     fail(at + 16);
   }
-  const values = width === 1 ? new Uint8Array(view.buffer, view.byteOffset + at + 20, count) : new Uint16Array(count);
-  if (width === 2) {
-    for (let index = 0; index < count; index++) {
-      values[index] = view.getUint16(at + 20 + index * 2);
-    }
-  }
+  const values = width === 1 ? new Uint8Array(view.buffer, view.byteOffset + at + 20, count) : readUint16Table(view, at + 20, count, "an ICC LUT's CLUT");
   return { gridPoints, inputChannels: config.inputChannels, outputChannels: config.outputChannels, values };
 };
 

@@ -1,4 +1,5 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
+import type { Lut8LabEncoding } from '../color/pcs.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
@@ -393,9 +394,9 @@ const checkGrayPaint = (scan: MaskScan, paint: 'image' | 'shading'): void => {
   }
 };
 
-const cieLuminosity = (source: ColorSource, encoding: 'icc' | 'adobe'): ((values: ReadonlyArray<number>) => number) => {
+const cieLuminosity = (source: ColorSource, lut8LabEncoding: Lut8LabEncoding): ((values: ReadonlyArray<number>) => number) => {
   const profile = source.kind === 'icc' ? source.profile : calibratedProfile(source);
-  const toPcs = sourceEvaluator(profile, 'relativeColorimetric', encoding);
+  const toPcs = sourceEvaluator(profile, 'relativeColorimetric', lut8LabEncoding);
   return values => {
     const pcs = toPcs(values);
     return pcs.space === 'XYZ' ? (pcs.values[1] ?? 0) : (labToXyz(pcs.values)[1] ?? 0);

@@ -221,12 +221,12 @@ Other inline RGB images are decoded whole and limited to `maxDecodedBytes` or 4 
 
 ### Deflater and row cache memory
 
-| Buffer                       | Size                           |
-| ---------------------------- | ------------------------------ |
-| Deflater input block         | 1 MiB                          |
-| Deflater LZ77 tokens         | up to 4 MiB                    |
-| Deflater encoded bytes       | one block                      |
-| Shared RGB-to-CMYK row cache | 512 KiB per distinct transform |
+| Buffer                       | Size                                                    |
+| ---------------------------- | ------------------------------------------------------- |
+| Deflater input block         | 1 MiB                                                   |
+| Deflater LZ77 tokens         | up to 4 MiB                                             |
+| Deflater encoded bytes       | one block                                               |
+| Shared RGB-to-CMYK row cache | 512 KiB per distinct transform that converts 8-bit rows |
 
 ## The bundled sRGB profile
 

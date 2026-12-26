@@ -1,6 +1,6 @@
 import type { Curve } from '../icc/iccTags.ts';
 
-import { deterministicPow } from '../number/ieeeMath.ts';
+import { deterministicPositivePow } from '../number/ieeeMath.ts';
 
 import { sampleScale } from './sampleScale.ts';
 
@@ -14,13 +14,13 @@ const table = (values: Uint8Array | Uint16Array, scale: number, input: number): 
 };
 
 // LittleCMS 2.16 cmsgamma.c, DefaultEvalParametricFn: a power whose base a × x + b is not positive is 0, since ICC.1:2022, 10.18 leaves the power of a negative base undefined.
-const segmentPower = (base: number, exponent: number): number => (base > 0 ? deterministicPow(base, exponent) : 0);
+const segmentPower = (base: number, exponent: number): number => (base > 0 ? deterministicPositivePow(base, exponent) : 0);
 
 const parametric = (curve: Extract<Curve, { kind: 'parametric' }>, input: number): number => {
   // ICC.1:2022, 10.18 Table 68 defines five piecewise power functions and clips outputs to [0,1].
   const [g = 1, a = 1, b = 0, c = 0, d = 0, e = 0, f = 0] = curve.params;
   if (curve.functionType === 0) {
-    return deterministicPow(input, g);
+    return deterministicPositivePow(input, g);
   }
   if (curve.functionType === 1) {
     return input >= -b / a ? segmentPower(a * input + b, g) : 0;
@@ -39,7 +39,7 @@ export const evaluateCurve = (curve: Curve, input: number): number => {
     return input;
   }
   if (curve.kind === 'gamma') {
-    return deterministicPow(clip(input), curve.gamma);
+    return deterministicPositivePow(clip(input), curve.gamma);
   }
   if (curve.kind === 'table') {
     return table(curve.values, sampleScale(curve.values), input);
@@ -193,7 +193,7 @@ const compile = (curve: Curve): ((output: number) => number) => {
   }
   if (curve.kind === 'gamma') {
     const exponent = 1 / curve.gamma;
-    return output => deterministicPow(clip(output), exponent);
+    return output => deterministicPositivePow(clip(output), exponent);
   }
   if (curve.kind === 'table' && curve.values.length < 2) {
     return clip;
@@ -217,5 +217,3 @@ export const compileInverse = (curve: Curve): ((output: number) => number) => {
   }
   return inverse;
 };
-
-export const invertCurve = (curve: Curve, output: number): number => compileInverse(curve)(output);

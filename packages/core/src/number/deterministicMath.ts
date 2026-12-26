@@ -9,7 +9,7 @@
  * ====================================================
  */
 
-import { deterministicPow } from './ieeeMath.ts';
+import { deterministicPositivePow } from './ieeeMath.ts';
 
 // ISO 32000-1:2008, 7.10.5 and Annex B use PostScript calculator operators; these kernels follow fdlibm e_log.c, e_log10.c, k_sin.c, k_cos.c and s_atan.c.
 const bits = new DataView(new ArrayBuffer(8));
@@ -241,15 +241,16 @@ const deterministicAtan2 = (y: number, x: number): number => {
 export const deterministicAtanDegrees = (numerator: number, denominator: number): number =>
   ((deterministicAtan2(numerator, denominator) * 180) / Math.PI + 360) % 360;
 
-export const deterministicExp = (base: number, exponent: number): number => {
+/** `base` to the power `exponent`, for finite operands and a base of either sign. A base below zero gives NaN unless the exponent is an integer, and then a result whose sign is negative exactly when the exponent is odd. */
+export const deterministicPow = (base: number, exponent: number): number => {
   // IEEE 754 pow: a negative or negative zero base gives a result whose sign is negative exactly when the exponent is an odd integer.
   if (base > 0 || Object.is(base, 0)) {
-    return deterministicPow(base, exponent);
+    return deterministicPositivePow(base, exponent);
   }
   const integer = Number.isInteger(exponent);
   if (!integer && base !== 0) {
     return Number.NaN;
   }
-  const magnitude = deterministicPow(-base, exponent);
+  const magnitude = deterministicPositivePow(-base, exponent);
   return integer && exponent % 2 !== 0 ? -magnitude : magnitude;
 };

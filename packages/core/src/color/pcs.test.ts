@@ -3,9 +3,20 @@ import type { LutTag } from '../icc/iccProfile.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { decodePcs, encodePcs, labToXyz, xyzToLab } from './pcs.ts';
+import { decodePcsInto, encodePcsInto, labToXyz, xyzToLab } from './pcs.ts';
 import { lut8, PCS_D50 } from './testing/iccProfiles.ts';
 import { largestDifference } from './testing/largestDifference.ts';
+
+// `write`, one of the converter's two writers, into three fresh entries.
+const written =
+  (write: typeof encodePcsInto) =>
+  (values: ReadonlyArray<number>, pcs: 'XYZ' | 'Lab', config: Parameters<typeof encodePcsInto>[2]): Array<number> => {
+    const out = new Float64Array(3);
+    write(values, pcs, config, out);
+    return [...out];
+  };
+const encodePcs = written(encodePcsInto);
+const decodePcs = written(decodePcsInto);
 
 const D50 = [PCS_D50.x, PCS_D50.y, PCS_D50.z] as const;
 
@@ -70,24 +81,30 @@ describe('PCS L*a*b* conversion', () => {
 // ICC.1:2022, 6.3.4.2, Tables 11–13 and 10.10: lut16 keeps the legacy 16-bit PCSLAB encoding, every other tag the v4 encoding, and lut8 optionally a 256-step a and b.
 describe('PCS encoding for LUT tags', () => {
   it.each([
-    { label: 'lut16 white', tag: lut16Tag, option: 'icc' as const, lab: [100, 0, 0], encoded: [65_280 / 65_535, 32_768 / 65_535, 32_768 / 65_535] },
-    { label: 'lut16 colour', tag: lut16Tag, option: 'icc' as const, lab: [50, 20, -30], encoded: [32_640 / 65_535, (148 * 256) / 65_535, (98 * 256) / 65_535] },
+    { label: 'lut16 white', tag: lut16Tag, lut8LabEncoding: 'icc' as const, lab: [100, 0, 0], encoded: [65_280 / 65_535, 32_768 / 65_535, 32_768 / 65_535] },
     {
-      label: 'lut16 colour, adobe',
+      label: 'lut16 colour',
       tag: lut16Tag,
-      option: 'adobe' as const,
+      lut8LabEncoding: 'icc' as const,
       lab: [50, 20, -30],
       encoded: [32_640 / 65_535, (148 * 256) / 65_535, (98 * 256) / 65_535],
     },
-    { label: 'lut8 white', tag: lut8Tag, option: 'icc' as const, lab: [100, 0, 0], encoded: [1, 128 / 255, 128 / 255] },
-    { label: 'lut8 white, adobe', tag: lut8Tag, option: 'adobe' as const, lab: [100, 0, 0], encoded: [1, 0.5, 0.5] },
-    { label: 'lut8 colour', tag: lut8Tag, option: 'icc' as const, lab: [50, 20, -30], encoded: [0.5, 148 / 255, 98 / 255] },
-    { label: 'lut8 colour, adobe', tag: lut8Tag, option: 'adobe' as const, lab: [50, 20, -30], encoded: [0.5, 148 / 256, 98 / 256] },
-    { label: 'lutBtoA colour', tag: lutBtoATag, option: 'icc' as const, lab: [50, 20, -30], encoded: [0.5, 148 / 255, 98 / 255] },
-    { label: 'lutBtoA colour, adobe', tag: lutBtoATag, option: 'adobe' as const, lab: [50, 20, -30], encoded: [0.5, 148 / 255, 98 / 255] },
-  ])('encodes and decodes Lab for $label', ({ tag, option, lab, encoded }) => {
-    expect(largestDifference(encodePcs(lab, 'Lab', { tag, option }), encoded)).toBeLessThan(1e-12);
-    expect(largestDifference(decodePcs(encoded, 'Lab', { tag, option }), lab)).toBeLessThan(1e-9);
+    {
+      label: 'lut16 colour, adobe',
+      tag: lut16Tag,
+      lut8LabEncoding: 'adobe' as const,
+      lab: [50, 20, -30],
+      encoded: [32_640 / 65_535, (148 * 256) / 65_535, (98 * 256) / 65_535],
+    },
+    { label: 'lut8 white', tag: lut8Tag, lut8LabEncoding: 'icc' as const, lab: [100, 0, 0], encoded: [1, 128 / 255, 128 / 255] },
+    { label: 'lut8 white, adobe', tag: lut8Tag, lut8LabEncoding: 'adobe' as const, lab: [100, 0, 0], encoded: [1, 0.5, 0.5] },
+    { label: 'lut8 colour', tag: lut8Tag, lut8LabEncoding: 'icc' as const, lab: [50, 20, -30], encoded: [0.5, 148 / 255, 98 / 255] },
+    { label: 'lut8 colour, adobe', tag: lut8Tag, lut8LabEncoding: 'adobe' as const, lab: [50, 20, -30], encoded: [0.5, 148 / 256, 98 / 256] },
+    { label: 'lutBtoA colour', tag: lutBtoATag, lut8LabEncoding: 'icc' as const, lab: [50, 20, -30], encoded: [0.5, 148 / 255, 98 / 255] },
+    { label: 'lutBtoA colour, adobe', tag: lutBtoATag, lut8LabEncoding: 'adobe' as const, lab: [50, 20, -30], encoded: [0.5, 148 / 255, 98 / 255] },
+  ])('encodes and decodes Lab for $label', ({ tag, lut8LabEncoding, lab, encoded }) => {
+    expect(largestDifference(encodePcs(lab, 'Lab', { tag, lut8LabEncoding }), encoded)).toBeLessThan(1e-12);
+    expect(largestDifference(decodePcs(encoded, 'Lab', { tag, lut8LabEncoding }), lab)).toBeLessThan(1e-9);
   });
 
   it.each([
@@ -95,17 +112,19 @@ describe('PCS encoding for LUT tags', () => {
     { label: 'lut16', tag: lut16Tag },
     { label: 'lutBtoA', tag: lutBtoATag },
   ])('encodes XYZ for $label with 1.0 at 32768/65535 and 1 + 32767/32768 at full scale', ({ tag }) => {
-    const config = { tag, option: 'adobe' as const };
+    const config = { tag, lut8LabEncoding: 'adobe' as const };
     expect(largestDifference(encodePcs([1, 0.5, 1 + 32_767 / 32_768], 'XYZ', config), [32_768 / 65_535, 16_384 / 65_535, 1])).toBeLessThan(1e-12);
     expect(largestDifference(decodePcs([32_768 / 65_535, 16_384 / 65_535, 1], 'XYZ', config), [1, 0.5, 1 + 32_767 / 32_768])).toBeLessThan(1e-12);
   });
 
   it.each([
     { label: 'lut16 XYZ', tag: lut16Tag, space: 'XYZ' as const, values: [-0.1, 2.5, 1.0001], encoded: [0, 1, 1.0001 / (1 + 32_767 / 32_768)] },
+    { label: 'mirrored lut16 XYZ', tag: lut16Tag, space: 'XYZ' as const, values: [2.5, -0.1, -0.1], encoded: [1, 0, 0] },
+    { label: 'lut8 XYZ', tag: lut8Tag, space: 'XYZ' as const, values: [1, 1, 2], encoded: [32_768 / 65_535, 32_768 / 65_535, 1] },
     { label: 'lut16 Lab', tag: lut16Tag, space: 'Lab' as const, values: [-5, -140, 140], encoded: [0, 0, 1] },
     { label: 'lut8 Lab', tag: lut8Tag, space: 'Lab' as const, values: [101, 130, -129], encoded: [1, 1, 0] },
   ])('clamps $label values outside the encodable range', ({ tag, space, values, encoded }) => {
-    expect(largestDifference(encodePcs(values, space, { tag, option: 'icc' }), encoded)).toBeLessThan(1e-12);
+    expect(largestDifference(encodePcs(values, space, { tag, lut8LabEncoding: 'icc' }), encoded)).toBeLessThan(1e-12);
   });
 });
 
@@ -126,21 +145,21 @@ describe('properties', () => {
     );
   });
 
-  it('recovers an in-range PCS value from its LUT encoding for every tag and lut8 option', async () => {
+  it('recovers an in-range PCS value from its LUT encoding for every tag and lut8 Lab encoding', async () => {
     const tag = fc.constantFrom(lut8Tag, lut16Tag, lutBtoATag);
-    const option = fc.constantFrom('icc' as const, 'adobe' as const);
+    const encoding = fc.constantFrom('icc' as const, 'adobe' as const);
     const lab = fc.tuple(component(100), fc.double({ min: -128, max: 127, noNaN: true }), fc.double({ min: -128, max: 127, noNaN: true }));
     const xyz = fc.tuple(component(1 + 32_767 / 32_768), component(1 + 32_767 / 32_768), component(1 + 32_767 / 32_768));
     await fc.assert(
       fc.property(
         tag,
-        option,
+        encoding,
         fc.oneof(
           lab.map(values => ({ space: 'Lab' as const, values })),
           xyz.map(values => ({ space: 'XYZ' as const, values })),
         ),
         (chosen, selected, pcs) => {
-          const config = { tag: chosen, option: selected };
+          const config = { tag: chosen, lut8LabEncoding: selected };
           expect(largestDifference(decodePcs(encodePcs(pcs.values, pcs.space, config), pcs.space, config), pcs.values)).toBeLessThan(1e-9);
         },
       ),

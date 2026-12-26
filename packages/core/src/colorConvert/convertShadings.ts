@@ -166,7 +166,8 @@ const stitchedShading = (context: ShadingContext, source: PdfObject, transform: 
       transform.convert(Float64Array.from(fn(input)), output);
       return output;
     };
-    return sampleCmykFunction({ dimensions: 1, domain, evaluate, destination: context.options.outputProfile, minimumGrid: 2, midpointTolerance: 0.5 });
+    const { outputProfile: destination, lut8LabEncoding } = context.options;
+    return sampleCmykFunction({ dimensions: 1, domain, evaluate, destination, lut8LabEncoding, minimumGrid: 2, midpointTolerance: 0.5 });
   });
 };
 
@@ -196,7 +197,8 @@ const sampledShading = (config: {
     transform.convert(Float64Array.from(fn(values)), output);
     return output;
   };
-  return sampleCmykFunction({ dimensions, domain, evaluate, destination: context.options.outputProfile, grid: 65, minimumGrid: 2, midpointTolerance: 0.5 });
+  const { outputProfile: destination, lut8LabEncoding } = context.options;
+  return sampleCmykFunction({ dimensions, domain, evaluate, destination, lut8LabEncoding, grid: 65, minimumGrid: 2, midpointTolerance: 0.5 });
 };
 
 const discardedFunctions = (document: LoadedDocument, functionValue: PdfDirectObject): Array<PdfReference> => {

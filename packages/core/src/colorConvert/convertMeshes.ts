@@ -244,7 +244,8 @@ const convertedMeshFunction = (
           transform.convert(Float64Array.from(fn(input)), output);
           return output;
         };
-        return sampleCmykFunction({ dimensions: 1, domain: childDomain, evaluate, destination: scan.options.outputProfile });
+        const { outputProfile: destination, lut8LabEncoding } = scan.options;
+        return sampleCmykFunction({ dimensions: 1, domain: childDomain, evaluate, destination, lut8LabEncoding });
       });
     }
   }
@@ -254,7 +255,8 @@ const convertedMeshFunction = (
     transform.convert(Float64Array.from(fn(values)), output);
     return output;
   };
-  return sampleCmykFunction({ dimensions: 1, domain, evaluate, destination: scan.options.outputProfile });
+  const { outputProfile: destination, lut8LabEncoding } = scan.options;
+  return sampleCmykFunction({ dimensions: 1, domain, evaluate, destination, lut8LabEncoding });
 };
 
 const functionMesh = (
@@ -336,6 +338,7 @@ const encodedMesh = (config: { scan: MeshScan; shading: PdfStream; type: 4 | 5 |
           verticesPerRow,
           transform,
           destination: scan.options.outputProfile,
+          lut8LabEncoding: scan.options.lut8LabEncoding,
           maxBytes: parameters.maxBytes,
         })
       : undefined;

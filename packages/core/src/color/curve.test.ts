@@ -3,9 +3,10 @@ import type { Curve } from '../icc/iccTags.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { compileCurve, evaluateCurve, invertCurve } from './curve.ts';
+import { compileCurve, compileInverse, evaluateCurve } from './curve.ts';
 
 const table = (samples: ReadonlyArray<number>): Curve => ({ kind: 'table', values: Uint16Array.from(samples) });
+const invertCurve = (curve: Curve, output: number): number => compileInverse(curve)(output);
 
 describe('icc curve domains', () => {
   it('clips gamma and parametric inputs before exponentiation', () => {

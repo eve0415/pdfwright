@@ -5,6 +5,8 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import { deltaE2000 } from '../color/deltaE2000.ts';
+import { iccProfile, lut8 } from '../color/testing/iccProfiles.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -21,7 +23,14 @@ const entries = (sampled: SampledCmykFunction): Record<string, PdfDirectObject> 
   Object.fromEntries([...sampled.dictionary.entries()].map(([key, value]) => [new TextDecoder('latin1').decode(key), value]));
 
 const oneInput = (evaluate: (input: number) => ReadonlyArray<number>, options?: Partial<CmykFunctionConfig>): SampledCmykFunction =>
-  sampleCmykFunction({ dimensions: 1, domain: [0, 1], evaluate: ([input]) => Float64Array.from(evaluate(input ?? Number.NaN)), destination, ...options });
+  sampleCmykFunction({
+    dimensions: 1,
+    domain: [0, 1],
+    evaluate: ([input]) => Float64Array.from(evaluate(input ?? Number.NaN)),
+    destination,
+    lut8LabEncoding: undefined,
+    ...options,
+  });
 
 const cyanRamp = (input: number): ReadonlyArray<number> => [input, 0, 0, 0];
 const cyanWave = (input: number): ReadonlyArray<number> => [0.5 + 0.5 * Math.sin(40 * input), 0, 0, 0];
@@ -51,6 +60,7 @@ describe('sampled CMYK functions', () => {
       domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
       evaluate: () => new Float64Array(4),
       destination,
+      lut8LabEncoding: undefined,
       grid,
     });
     expect(entries(sampled)['Size']).toStrictEqual(pdfArray(Array.from({ length: dimensions }, () => pdfInteger(grid))));
@@ -66,6 +76,7 @@ describe('sampled CMYK functions', () => {
         domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
         evaluate: () => new Float64Array(4),
         destination,
+        lut8LabEncoding: undefined,
         grid,
       }),
     ).toThrow(ResourceLimitError);
@@ -75,6 +86,7 @@ describe('sampled CMYK functions', () => {
         domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
         evaluate: () => new Float64Array(4),
         destination,
+        lut8LabEncoding: undefined,
         grid,
       }),
     ).toThrow(expect.objectContaining({ reason: 'color-function-samples' }));
@@ -108,6 +120,21 @@ describe('sampled CMYK functions', () => {
     expect(samples(sampled)).toHaveLength(4096 * 4 * 2);
   });
 
+  // A lut8 A2B table whose a and b vary with cyan alone. ICC.1:2022, 6.3.4.2, Table 13 reads them in steps of 255 to the unit; the `adobe` encoding in steps of 256.
+  it.each([
+    { lut8LabEncoding: 'icc', step: 255 },
+    { lut8LabEncoding: 'adobe', step: 256 },
+  ] as const)('measures the midpoint error with the $lut8LabEncoding encoding of a lut8 destination', ({ lut8LabEncoding, step: unit }) => {
+    const lut8Destination = iccProfile({
+      header: { profileClass: 'output', colorSpace: 'CMYK', pcs: 'Lab' },
+      deviceToPcs: { 1: lut8(4, 3, ([cyan = 0]) => [200, 128 + 100 * cyan, 128 - 100 * cyan]) },
+    });
+    const lab = (cyan: number): ReadonlyArray<number> => [(200 / 255) * 100, ((128 + 100 * cyan) / 255) * unit - 128, ((128 - 100 * cyan) / 255) * unit - 128];
+    // On a 2-point grid the midpoint of cyan = input² is 0.25, and the table interpolates its ends to 0.5.
+    const sampled = oneInput(cyanCurve, { destination: lut8Destination, lut8LabEncoding, minimumGrid: 2, midpointTolerance: Number.POSITIVE_INFINITY });
+    expect(sampled.maxDeltaE2000).toBeCloseTo(deltaE2000(lab(0.25), lab(0.5)), 9);
+  });
+
   // ISO 32000-1:2008, 7.10.2 Table 39: samples are BitsPerSample-bit unsigned integers, high-order byte first, each mapped over the output Range.
   it('rounds each channel to 16 bits, high byte first, over the domain the caller gives', () => {
     const sampled = oneInput(pieces, { domain: [0.2, 0.8], minimumGrid: 2, midpointTolerance: Number.POSITIVE_INFINITY });
@@ -130,6 +157,7 @@ describe('sampled CMYK functions', () => {
       domain: [0, 1, 10, 20],
       evaluate: ([first = 0, second = 0]) => Float64Array.of(first, (second - 10) / 10, first < 0.5 ? 0 : 1, 0),
       destination,
+      lut8LabEncoding: undefined,
       grid: 3,
     });
     const levels = [0, 32_768, 65_535];

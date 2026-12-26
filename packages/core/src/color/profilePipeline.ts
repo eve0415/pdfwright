@@ -3,13 +3,14 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { Matrix3 } from '../icc/iccTags.ts';
 import type { CurveInputs } from './curve.ts';
 import type { Values } from './lutPipeline.ts';
+import type { Lut8LabEncoding } from './pcs.ts';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 
 import { compileCurve, compileInverse } from './curve.ts';
 import { compileLutInPlace } from './lutPipeline.ts';
-import { D50, decodePcsInto, encodePcsInto, labToXyzInto, xyzToLabInto } from './pcs.ts';
+import { D50, decodePcsInto, encodePcsInto, labToXyzInto, xyzToLab, xyzToLabInto } from './pcs.ts';
 
 export interface PcsValue {
   readonly space: 'XYZ' | 'Lab';
@@ -85,7 +86,7 @@ export interface CompiledSource {
 }
 
 /** Compiles the device-to-PCS direction of `profile`, its first stage's curves for `inputs`. */
-export const compileSource = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe', inputs: CurveInputs): CompiledSource => {
+export const compileSource = (profile: IccProfile, intent: RenderingIntent, lut8LabEncoding: Lut8LabEncoding, inputs: CurveInputs): CompiledSource => {
   const tag = selected(profile, 'deviceToPcs', intent);
   if (tag !== undefined) {
     const space = pcs(profile);
@@ -93,7 +94,7 @@ export const compileSource = (profile: IccProfile, intent: RenderingIntent, opti
     return {
       space,
       evaluate: (input, out) => {
-        decodePcsInto(evaluate(input), space, { tag, option }, out);
+        decodePcsInto(evaluate(input), space, { tag, lut8LabEncoding }, out);
       },
     };
   }
@@ -149,12 +150,21 @@ export const compileSource = (profile: IccProfile, intent: RenderingIntent, opti
   return missing('ICC device-to-PCS direction is missing');
 };
 
-export const sourceEvaluator = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): ((input: Values) => PcsValue) => {
-  const { space, evaluate } = compileSource(profile, intent, option, 'values');
+export const sourceEvaluator = (profile: IccProfile, intent: RenderingIntent, lut8LabEncoding: Lut8LabEncoding): ((input: Values) => PcsValue) => {
+  const { space, evaluate } = compileSource(profile, intent, lut8LabEncoding, 'values');
   return input => {
     const out = new Float64Array(3);
     evaluate(input, out);
     return { space, values: [...out] };
+  };
+};
+
+/** The PCSLAB value of each device colour of `profile` under `intent`, whichever PCS the profile has. */
+export const labEvaluator = (profile: IccProfile, intent: RenderingIntent, lut8LabEncoding: Lut8LabEncoding): ((input: Values) => ReadonlyArray<number>) => {
+  const toPcs = sourceEvaluator(profile, intent, lut8LabEncoding);
+  return input => {
+    const { space, values } = toPcs(input);
+    return space === 'Lab' ? values : xyzToLab(values);
   };
 };
 
@@ -175,7 +185,7 @@ export interface CompiledDestination {
   readonly evaluate: (input: Float64Array, from: 'XYZ' | 'Lab', out: Float64Array) => void;
 }
 
-export const compileDestination = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): CompiledDestination => {
+export const compileDestination = (profile: IccProfile, intent: RenderingIntent, lut8LabEncoding: Lut8LabEncoding): CompiledDestination => {
   const channels = colorSpaceChannels(profile.header.colorSpace);
   const scratch = new Float64Array(3);
   const tag = selected(profile, 'pcsToDevice', intent);
@@ -186,7 +196,7 @@ export const compileDestination = (profile: IccProfile, intent: RenderingIntent,
       channels,
       evaluate: (input, from, out) => {
         toSpace(input, from, space, scratch);
-        encodePcsInto(scratch, space, { tag, option }, scratch);
+        encodePcsInto(scratch, space, { tag, lut8LabEncoding }, scratch);
         const device = evaluate(scratch);
         for (let index = 0; index < channels; index++) {
           out[index] = device[index] ?? 0;
@@ -248,8 +258,12 @@ export const compileDestination = (profile: IccProfile, intent: RenderingIntent,
   return missing(`ICC ${String(colorSpaceChannels(profile.header.colorSpace))}-channel PCS-to-device direction is missing`);
 };
 
-export const destinationEvaluator = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): ((pcsValue: PcsValue) => Array<number>) => {
-  const { channels, evaluate } = compileDestination(profile, intent, option);
+export const destinationEvaluator = (
+  profile: IccProfile,
+  intent: RenderingIntent,
+  lut8LabEncoding: Lut8LabEncoding,
+): ((pcsValue: PcsValue) => Array<number>) => {
+  const { channels, evaluate } = compileDestination(profile, intent, lut8LabEncoding);
   return input => {
     const values = Float64Array.of(input.values[0] ?? 0, input.values[1] ?? 0, input.values[2] ?? 0);
     const out = new Float64Array(channels);

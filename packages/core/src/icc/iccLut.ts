@@ -4,6 +4,7 @@ import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { iccSignature } from './iccSignature.ts';
+import { readUint16Table } from './iccTags.ts';
 
 /** A colour lookup table with grid dimensions, channel counts, and 8-bit or 16-bit samples; parsing caps it at 16,777,216 entries with ResourceLimitError under ICC.1:2022, 10.10–10.11. */
 export interface Clut<Buffer extends ArrayBufferLike = ArrayBufferLike> {
@@ -29,12 +30,10 @@ const table = <Buffer extends ArrayBufferLike>(
   const result: Array<Curve<Buffer>> = [];
   for (let channel = 0; channel < config.channels; channel++) {
     const start = config.offset + channel * config.count * config.width;
-    const values = config.width === 1 ? new Uint8Array(view.buffer, view.byteOffset + start, config.count) : new Uint16Array(config.count);
-    if (config.width === 2) {
-      for (let index = 0; index < config.count; index++) {
-        values[index] = view.getUint16(start + index * 2);
-      }
-    }
+    const values =
+      config.width === 1
+        ? new Uint8Array(view.buffer, view.byteOffset + start, config.count)
+        : readUint16Table(view, start, config.count, "an ICC LUT's table");
     result.push({ kind: 'table', values });
   }
   return result;
@@ -96,12 +95,7 @@ export const readLut = <Buffer extends ArrayBufferLike>(bytes: Uint8Array<Buffer
   const inputStart = offset + headerSize;
   const clutStart = inputStart + inputBytes;
   const outputStart = clutStart + clutBytes;
-  const values = width === 1 ? bytes.subarray(clutStart, clutStart + clutEntries) : new Uint16Array(clutEntries);
-  if (width === 2) {
-    for (let index = 0; index < clutEntries; index++) {
-      values[index] = view.getUint16(clutStart + index * 2);
-    }
-  }
+  const values = width === 1 ? bytes.subarray(clutStart, clutStart + clutEntries) : readUint16Table(view, clutStart, clutEntries, "an ICC LUT's CLUT");
   return {
     kind: width === 1 ? 'lut8' : 'lut16',
     matrix,

@@ -18,7 +18,7 @@
  * ====================================================
  */
 
-// Adapted from fdlibm s_cbrt.c and e_pow.c for the positive bases used by ICC curves.
+// Adapted from fdlibm s_cbrt.c and e_pow.c: the cube root, and the power of a base that is not negative, which ICC curves, PDF functions, the calculator and ΔE2000 are computed with.
 const bits = new DataView(new ArrayBuffer(8));
 
 const high = (value: number): number => {
@@ -92,7 +92,7 @@ const EXP_COEFFICIENTS = [
   1.66666666666666019037e-1, -2.77777777770155933842e-3, 6.61375632143793436117e-5, -1.6533902205465251539e-6, 4.13813679705723846039e-8,
 ] as const;
 
-/** Computes positive-base powers with the fdlibm split-logarithm and exponential polynomials. */
+// The powers that need no polynomial, and undefined for every other.
 const specialPower = (base: number, exponent: number): number | undefined => {
   if (exponent === 0 || base === 1) {
     return 1;
@@ -118,7 +118,8 @@ const specialPower = (base: number, exponent: number): number | undefined => {
   return undefined;
 };
 
-export const deterministicPow = (base: number, exponent: number): number => {
+/** `base` to the power `exponent`, computed with the fdlibm split-logarithm and exponential polynomials. A negative base gives NaN, except to the power 0, which is 1: `deterministicPow` in `deterministicMath.ts` takes negative bases. */
+export const deterministicPositivePow = (base: number, exponent: number): number => {
   const special = specialPower(base, exponent);
   if (special !== undefined) {
     return special;
