@@ -101,8 +101,8 @@ const expectedInputs = {
   compareSharedSourceB: '3565855dae02056dc82e8c569616391c1c4acf327d3ae50f048cd8e3c16f15cc',
   compareAgainSourceA: 'caab83e6cea5b9004fc6c1536757c9ac09284bb1eb42fdeefc9220a476f8451d',
   compareAgainSourceB: '8201c988afc2a3b7d916dc3b17032e80f7ca6a8dd8ad418661fd7c5b10709b1f',
-  compareEncodedSourceA: '8d7bbd757209b25fafe8ef969a90f5231c8e187e3255da51df39bb9b03fae65b',
-  compareEncodedSourceB: '0a3b21ae7e6028a61b1dda4c7a9a8fe3ba23d4e6c10132aae6844195d9c1ce64',
+  compareEncodedSourceA: 'a42c8a616a662d66c4c283e7cc222eade2bfe8ba1cc96b9a66acba7685914c50',
+  compareEncodedSourceB: 'ebdac799b74fe6aa63533d0c92a74b5940a6bc1ec7b8bbec23aac5873b3dca63',
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
   graphicsStateOperandsSource: '73ee59024984bb9c6ee410b9ecda9440ec774d70ec27fd89e1da3ec9994db53a',
   glyphProcedureTextSource: '496b2bee2da37f169d950dad88c9700f826af5110d86fbd1999204b01108c00a',
@@ -1829,7 +1829,7 @@ const compareAgainSource = (second: boolean): Uint8Array<ArrayBuffer> => {
   ]).bytes;
 };
 
-// A page whose content stream names a filter with parameters, whose font's encoding names one glyph of 2,000 bytes eight times through references, and whose image is behind a DCTDecode filter with parameters and, ahead of it, ASCIIHexDecode data written as given.
+// A page whose content stream names a filter with parameters, whose font's encoding names one glyph of 2,000 bytes eight times through a reference to a reference, and whose image is behind a DCTDecode filter with parameters and, ahead of it, ASCIIHexDecode data written as given.
 const compareEncodedSource = (hex: string): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
@@ -1841,7 +1841,8 @@ const compareEncodedSource = (hex: string): Uint8Array<ArrayBuffer> =>
         { number: 3, body: '<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</Font<</F 5 0 R>>/XObject<</I 7 0 R>>>>>>' },
         { number: 4, body: streamBody('/Filter/ASCIIHexDecode/DecodeParms<</K[1 2 3 4]>>', '71>') },
         { number: 5, body: `<</Type/Font/Subtype/Type1/BaseFont/Custom/Encoding<</Differences[32 ${'6 0 R '.repeat(8)}]>>>>` },
-        { number: 6, body: `/${'n'.repeat(2000)}` },
+        { number: 6, body: '8 0 R' },
+        { number: 8, body: `/${'n'.repeat(2000)}` },
         { number: 7, body: streamBody('/Subtype/Image/Filter[/ASCIIHexDecode/DCTDecode]/DecodeParms[null<</ColorTransform 0>>]', hex) },
       ],
     },
@@ -5579,7 +5580,7 @@ const chargeMeasurements = () => {
           },
         };
       }),
-    // The filters' parameters are compared item by item, and each name the encoding's Differences refers to is charged by its length past the length of both files.
+    // The filters' parameters are compared item by item, each item of the encoding's Differences is charged the second reference it leads through, and its name is charged by its length past the length of both files.
     'compareDocuments.filtersAndEncodings': () =>
       chargedOn(() => {
         const a = loadDocument(inputs.compareEncodedSourceA);
