@@ -165,6 +165,15 @@ const SOFT_MASKED_PAGE: SourcePage = {
 };
 const SOFT_MASKED_RASTER = cmykRaster(sampled(65_536, colour), sampled(16_384, shade), AT_10_40, [128, 128]);
 
+// The placements of a page drawing one black pixel by a matrix, and an image mask `width` pixels across 0.00001 pt.
+const blackPixel = (matrix: string) => convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix })).placements;
+const narrowMask = (width: number) =>
+  convert({
+    content: 'q 0 0 0 1 k 0.00001 0 0 30 10 40 cm /I Do Q',
+    resources: '/XObject<</I 5 0 R>>',
+    objects: [unfiltered(5, `/ImageMask true/BitsPerComponent 1/Width ${String(width)}/Height 1`, Math.ceil(width / 8), () => 0)],
+  }).placements;
+
 // Each image row, as a page whose image converts to `kept` and the nearest page whose image the row refuses.
 const ROWS: ReadonlyArray<{
   readonly case: string;
@@ -601,13 +610,18 @@ describe('convertPageToItems images', () => {
       ).toStrictEqual([cmykRaster(cmykOf([1, 3, 5, 0, 2, 4]), undefined, { x: 70, y: 0, width: 30, height: 20 }, [3, 2])]);
     });
 
-    it('refuses an image drawn so small that the native copy writes its scale as 0, 5e-11 wide, against one drawn 5.000001e-11 wide', () => {
-      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '0.00000000005000001 0 0 30 10 40' })).placements).toStrictEqual(
-        placed([cmykRaster([0, 0, 0, 255], [255], { x: 10, y: 40, width: 5.000001e-11, height: 30 }, [1, 1])]),
+    it('refuses an image with a side the page writes as 0 at five digits, 0.000005 long, against one of 0.0000051', () => {
+      expect(blackPixel('0.0000051 0 0 30 10 40')).toStrictEqual(
+        placed([cmykRaster([0, 0, 0, 255], [255], { x: 10, y: 40, width: 0.0000051, height: 30 }, [1, 1])]),
       );
-      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '0.00000000005 0 0 30 10 40' })).placements).toStrictEqual(
-        refusedAs('image-transform'),
-      );
+      expect(blackPixel('0.000005 0 0 30 10 40')).toStrictEqual(refusedAs('image-transform'));
+      expect(blackPixel('20 0 0 0.000005 10 40')).toStrictEqual(refusedAs('image-transform'));
+    });
+
+    // 0.00001 pt over 200,100 pixels is 4.998e-11 pt a pixel, which the native copy's ten digits round to 0, and over 199,900 pixels 5.003e-11.
+    it('refuses an image drawn so small that the native copy writes its scale as 0, against one of fewer pixels as long', () => {
+      expect(narrowMask(199_900)[0]?.refused).toStrictEqual([]);
+      expect(narrowMask(200_100)).toStrictEqual(refusedAs('image-transform'));
     });
 
     it('refuses an image drawn 1e15 wide as off-canvas, not throwing on its scale, against one drawn inside the canvas', () => {

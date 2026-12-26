@@ -62,8 +62,26 @@ export const ARTBOARD_SIZE_LIMIT = 14_400;
 // The most pixels of a spot raster given without samples: no array or plane its caller made bounds them, and writing them digests one byte for each (CWE-400).
 const FULL_TINT_PIXEL_LIMIT = 2 ** 32;
 
+// A number or exact length as the page writes it with `fractionDigits` fractional digits.
+const pageNumber = (value: Coordinate, fractionDigits: number): number =>
+  Number(typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
+
+const aboveZero = (value: Coordinate): boolean => (typeof value === 'number' ? value > 0 : value.numerator > 0n);
+
 /** Whether a stroke width, in points, is wider than the writer writes. */
 export const exceedsStrokeWidthLimit = (width: number): boolean => width > 14_400;
+
+/** Whether a page with reals of `fractionDigits` fractional digits, 5 by default, writes a positive width or height as 0, where the native copy keeps up to ten digits: a stroke of width 0 is the thinnest line of the device (ISO 32000-1:2008, 8.4.3.2). */
+export const vanishesOnPage = (value: Coordinate, fractionDigits = 5): boolean =>
+  aboveZero(value) && coordinateNumber(value) < 1 && pageNumber(value, fractionDigits) === 0;
+
+/** Whether a page with reals of `fractionDigits` fractional digits writes a raster's placement as a matrix without area, which paints nothing. */
+export const rasterVanishesOnPage = ({ bounds, matrix }: RasterItem, fractionDigits: number): boolean => {
+  const written = (entry: Coordinate): number => pageNumber(entry, fractionDigits);
+  return matrix === undefined
+    ? vanishesOnPage(bounds.width, fractionDigits) || vanishesOnPage(bounds.height, fractionDigits)
+    : singularMatrix([written(matrix[0]), written(matrix[1]), written(matrix[2]), written(matrix[3])]);
+};
 
 // Whether the native copy can write a number, whose whole part it holds to 15 significant digits.
 const fitsNative = (value: Coordinate): boolean => {
@@ -92,11 +110,11 @@ export const strokeStyleProblem = ({ miterLimit = 10, dash }: Pick<Stroke, 'mite
   if (dash === undefined) {
     return undefined;
   }
-  const written = dash.array.map(entry => Number(typeof entry === 'number' ? formatNumber(entry, fractionDigits) : formatLength(entry, fractionDigits)));
+  const written = dash.array.map(entry => pageNumber(entry, fractionDigits));
   if (written.length > 0 && written.every(entry => entry === 0)) {
     return 'dash lengths cannot all round to 0';
   }
-  if (dash.array.some((entry, index) => written[index] === 0 && (typeof entry === 'number' ? entry > 0 : entry.numerator > 0n))) {
+  if (dash.array.some((entry, index) => written[index] === 0 && aboveZero(entry))) {
     return 'a positive dash length cannot round to 0';
   }
   return coordinateNumber(dash.phase) < 0 ? 'dash phase cannot be negative' : undefined;

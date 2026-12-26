@@ -1067,6 +1067,14 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    it('refuses a stroke of a width above 0 that the page writes as 0, 0.000005 pt wide, against one of 0.0000051 pt and one of 0', () => {
+      const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+      expect([wide('0.0000051', 'S'), wide('0', 'S')].map(({ placements }) => placements[0]?.item?.items)).toStrictEqual(
+        [0.0000051, 0].map(width => [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: { paint: black, width } }]),
+      );
+      expect(wide('0.000005', 'S').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-width', count: 1 }], approximated: [] }]);
+    });
+
     it('converts a stroke written 14400 pt wide and refuses one wider, keeping the fill B paints with it', () => {
       expect(wide('14400', 'S').placements[0]?.item?.items).toStrictEqual([
         { kind: 'path', geometry: SQUARE_GEOMETRY, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 14_400 } },

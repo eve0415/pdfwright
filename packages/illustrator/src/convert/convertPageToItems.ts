@@ -25,7 +25,7 @@ import { walkGeometry } from '@pdfwright/core/inspect';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit, strokeStyleProblem } from '../model/validateDocument.ts';
+import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit, strokeStyleProblem, vanishesOnPage } from '../model/validateDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
@@ -108,7 +108,7 @@ export interface ConvertPageToItemsOptions {
  * - `image-data`: an image whose data, or whose soft mask's, the image reader does not decode, JPXDecode, JBIG2Decode or CCITTFaxDecode (7.4), or that is damaged or ends before its last row.
  * - `image-samples`: an image whose samples the model's 8-bit planes cannot hold exactly: 16 bits per component, a Decode array that maps a code off the 256 levels from 0 to 1 or off a whole index (8.9.5.2), an Indexed index past the lookup table (8.6.6.3), or an image mask whose Decode is not [0 1] or [1 0] (8.9.6.2), or whose colour has a process component or a tint that is not a whole number of 255ths, which the raster's 8-bit samples hold.
  * - `image-alpha`: an image with a Mask entry (8.9.6.3, 8.9.6.4), or whose soft mask has a Matte, another size than the image's or another colour space than DeviceGray (11.6.5.3).
- * - `image-transform`: an image the paint's matrix and the placement draw other than upright, turned by a quarter turn or mirrored, with each corner within 0.01 pt of where those draw it, or so small that the native copy's raster matrix rounds to 0.
+ * - `image-transform`: an image the paint's matrix and the placement draw other than upright, turned by a quarter turn or mirrored, with each corner within 0.01 pt of where those draw it, or so small that the native copy's raster matrix, or a side the page writes at the writer's default fractionDigits of 5, rounds to 0.
  * - `image-overprint`: an image or image mask that overprints (8.6.7), which a raster cannot.
  * - `shading`: a shading or a shading pattern (8.7.4).
  * - `transfer-function`: a transfer function applies (10.4).
@@ -123,7 +123,7 @@ export interface ConvertPageToItemsOptions {
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode.
  * - `stroke-style`: a stroke, of a path or of text, whose miter limit or dash the writer refuses at its default fractionDigits of 5: a miter limit below 1 or with more than five decimals, a negative dash phase, a positive dash length that rounds to 0 as the placement scales it, or one of these numbers with a whole part of more than 15 digits; or a round-capped stroke of a closed subpath of a single point, the dot of which the model cannot hold (8.5.3.2).
  * - `stroke-transform`: a stroke whose pen, under the paint's matrix and the placement, is an ellipse whose edge lies more than 0.01 pt from that of the circle of its mean width, which it is written as (8.4.3.2); or one whose dashes or miter joins that pen would put elsewhere: a dash end that could lie more than 0.01 pt from where those draw it (8.4.3.6), or a miter join (8.4.3.5) kept by none of three tests: both miters reach at most 0.01 pt past their bevels, both strokes miter and their tips lie within 0.01 pt of each other, or each mitered tip lies within 0.01 pt of the other stroke's outline along the line from the corner through it, where a stroke that bevels has no tip and its bevel bounds its outline.
- * - `stroke-width`: a stroke written wider than the 14400 points the writer writes.
+ * - `stroke-width`: a stroke written wider than the 14400 points the writer writes, or one of a width above 0 that the page rounds to 0 at the writer's default fractionDigits of 5, a line of the device's thinnest width (8.4.3.2).
  * - `off-canvas`: a paint with a control point, or under a clip or the placement's clip or box with one, outside -991 to 8192 points on either axis, the part of the Illustrator canvas the writer accepts on every artboard size.
  * - `nesting-depth`: the groups and clipping groups around the item would nest it deeper than the visible page's 28 graphics state levels (ISO 32000-1:2008, Annex C, Table C.1), as the writer draws it on a layer at opacity 1.
  */
@@ -378,7 +378,7 @@ const penUnder = (stroke: PageStroke, matrix: AffineMatrix): Pen | 'stroke-trans
   if (width === undefined) {
     return 'stroke-transform';
   }
-  if (exceedsStrokeWidthLimit(width)) {
+  if (exceedsStrokeWidthLimit(width) || vanishesOnPage(width)) {
     return 'stroke-width';
   }
   const { miterLimit, dash, dashPhase: phase } = line;
@@ -866,8 +866,8 @@ const rasterOf = (draw: PageRaster, matrix: AffineMatrix): (RasterItem & { reado
   const width = upright ? image.width : image.height;
   const height = upright ? image.height : image.width;
   const bounds = { x: e + Math.min(across, 0), y: f + Math.min(down, 0), width: Math.abs(across), height: Math.abs(down) };
-  // The writer refuses a raster whose scale the native copy writes as 0. A scale of 1 or more cannot round to 0 and may pass the digits the native copy writes, which leaves it to the canvas check.
-  if (roundsToZero(bounds.width / width) || roundsToZero(bounds.height / height)) {
+  // The writer refuses a raster whose scale the native copy writes as 0, or whose side the page does. A scale of 1 or more cannot round to 0 and may pass the digits the native copy writes, which leaves it to the canvas check.
+  if (roundsToZero(bounds.width / width) || roundsToZero(bounds.height / height) || vanishesOnPage(bounds.width) || vanishesOnPage(bounds.height)) {
     return 'image-transform';
   }
   // Upright, the raster's columns run with u, reversed where a < 0, and its rows, top first, against v, reversed where d < 0. Turned, its columns run with v, so against the image's rows where c > 0, and its rows against u where b > 0.
