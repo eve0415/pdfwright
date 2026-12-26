@@ -58,9 +58,9 @@ export interface ContentContext extends ResourceContext {
   readonly features: ContentFeatures;
   /** For each page appended to, by its object number, the leading streams of its Contents that together leave the graphics state the page starts with. */
   readonly settledStreams: Map<number, ReadonlyArray<SettledStream>>;
-  /** What stands in `settledStreams` and `softMasks` for each edit they name, so that they keep no data of an edit replaced since. */
+  /** What stands for each edit that `settledStreams` and `softMasks` name, so that a replaced edit is told apart without being kept: `settledStreams` holds no data of one. */
   readonly editKeys: WeakMap<ObjectChange, symbol>;
-  /** The soft masks appends wrote, each by its object number and the key of the edit that wrote it, so that a mask edited or undone since is written again. */
+  /** The soft masks appends wrote, each by its object number and the key of the edit that wrote it, so that a mask edited or undone since is written again. The table keeps each mask's encoded data for comparison as long as the document lives, whether or not its object still stands, as `placed` keeps the images that use it. */
   readonly softMasks: SoftMasks<{ readonly number: number; readonly edit: symbol | undefined }>;
   /** The operators that isolate the content the given items of a page's Contents array name from content after it. */
   readonly isolation: (items: ReadonlyArray<PdfDirectObject>) => Isolation;
