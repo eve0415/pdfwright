@@ -15,7 +15,7 @@ import type {
 } from '@pdfwright/core';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunctionReader, ownedCopy, pdfName } from '@pdfwright/core';
-import { allocateBytes } from '@pdfwright/core/codec';
+import { allocateBytes, sampleAt } from '@pdfwright/core/codec';
 
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 
@@ -415,15 +415,6 @@ const decodePairs = (
   return defaults.map((_, at) => [values[at * 2] ?? Number.NaN, values[at * 2 + 1] ?? Number.NaN] as const);
 };
 
-// The code of sample `index` in a row of `bits`-bit samples (ISO 32000-1:2008, 8.9.3).
-const codeAt = (row: Uint8Array, index: number, bits: number): number => {
-  if (bits === 8) {
-    return row[index] ?? 0;
-  }
-  const bit = index * bits;
-  return ((row[bit >> 3] ?? 0) >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
-};
-
 // Writes the bytes of one row's pixels to `output` from `at` on, or gives false at a code that has no byte.
 type RowExpander = (row: Uint8Array, output: Uint8Array, at: number) => boolean;
 
@@ -436,7 +427,7 @@ const levelExpander = (table: Int16Array, samples: number, components: number, b
   return (row, output, at) => {
     for (let index = 0; index < samples; index++) {
       // An image has one component or four here, so the mask gives the component a sample is of.
-      const level = table[((index & mask) << bits) + codeAt(row, index, bits)] ?? -1;
+      const level = table[((index & mask) << bits) + sampleAt(row, index, bits)] ?? -1;
       if (level < 0) {
         return false;
       }
@@ -451,7 +442,7 @@ const indexExpander =
   (table: Int16Array, lookup: Uint8Array, width: number, bits: number): RowExpander =>
   (row, output, at) => {
     for (let x = 0; x < width; x++) {
-      const index = table[codeAt(row, x, bits)] ?? -1;
+      const index = table[sampleAt(row, x, bits)] ?? -1;
       if (index < 0) {
         return false;
       }
