@@ -623,6 +623,25 @@ describe('cross-reference reconstruction', () => {
     ]).toStrictEqual([numbers, { type: IN_FILE, location: text.indexOf(older), generation: 0 }, numbers.length, numbers.length + 5, [5, 6], [8]]);
   });
 
+  // ISO 32000-1:2008, 7.3.10: an object number is a positive integer, and 7.5.4 keeps entry 0 for the head of the free list.
+  it.each([
+    ['an object', '0 0 obj (zero) endobj\n', [1]],
+    ['an object-stream member', oneMemberStreamOf(5, 0, '(member)'), [1, 5]],
+  ])('records %s numbered 0 as unreadable', (_, zero, numbers) => {
+    const { reconstruction } = reconstruct(`%PDF-1.5\n1 0 obj (one) endobj\n${zero}`);
+    expect([located(reconstruction).map(([number]) => number), reconstruction.objects, reconstruction.ambiguous, reconstruction.unreadable]).toStrictEqual([
+      numbers,
+      numbers.length,
+      [],
+      [0],
+    ]);
+  });
+
+  it('keeps the trailer entries of a cross-reference stream numbered 0', () => {
+    const { reconstruction } = reconstruct(`%PDF-1.5\n1 0 obj (one) endobj\n0 0 obj\n${streamBody('/Type/XRef/Root 1 0 R', '')}\nendobj\n`);
+    expect(reconstruction.trailers.map(trailer => trailer.get(pdfName('Root').bytes))).toStrictEqual([{ kind: 'reference', objectNumber: 1, generation: 0 }]);
+  });
+
   // A member nested past the limit raises ResourceLimitError when it is parsed, so one above 2^31 - 1 must be skipped before parsing for the other objects to be recovered.
   it('skips an object-stream member numbered above 2^31 - 1 without parsing it', () => {
     const deep = '['.repeat(257);

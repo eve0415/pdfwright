@@ -266,8 +266,9 @@ export class FullRewriter {
     const unpacked: Array<number> = [];
     for (const number of store.index.inUse()) {
       const entry = store.index.get(number);
+      // ISO 32000-1:2008, 7.5.4 keeps entry 0 for the head of the free list, so an in-use entry the source gives it names nothing the rewrite can write.
       // Cross-reference streams describe the source's layout and are never written; an ordinary object that reuses such a number is.
-      if (changes.has(number) || this.dropped.has(number) || (entry.type === IN_FILE && xrefStreams.get(number) === entry.location)) {
+      if (number === 0 || changes.has(number) || this.dropped.has(number) || (entry.type === IN_FILE && xrefStreams.get(number) === entry.location)) {
         continue;
       }
       if (entry.type === COMPRESSED) {

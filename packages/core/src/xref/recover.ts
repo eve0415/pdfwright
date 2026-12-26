@@ -37,7 +37,7 @@ export interface Reconstruction {
   readonly catalogs: ReadonlyArray<number>;
   /** Object numbers with differing readable copies, or with both readable and unreadable copies. */
   readonly ambiguous: ReadonlyArray<number>;
-  /** Object numbers whose only copies cannot be parsed, decoded or named by a cross-reference entry; they resolve to null. */
+  /** Object numbers whose only copies cannot be parsed, decoded or named by a cross-reference entry, and 0 when an object has that number; they resolve to null. */
   readonly unreadable: ReadonlyArray<number>;
   readonly objects: number;
   readonly objectStreams: number;
@@ -597,6 +597,11 @@ class Scanner {
     if (type === 'XRef' && value.kind === 'stream') {
       this.trailers.push(value.dictionary);
     }
+    // ISO 32000-1:2008, 7.3.10: an object number is "a positive integer", and 7.5.4 keeps entry 0 for the head of the free list, so a save cannot keep an object numbered 0.
+    if (objectNumber === 0) {
+      this.unreadable.add(objectNumber);
+      return source.objectEnd;
+    }
     // An object stream counts once it decodes.
     if (type !== 'ObjStm') {
       this.count();
@@ -725,6 +730,10 @@ class Scanner {
       // Spans are keyed by start, which decides the end, within this stream only.
       const spans = new Map<number, SpanReading>();
       for (const [index, member] of stream.members.entries()) {
+        if (member.objectNumber === 0) {
+          this.unreadable.add(member.objectNumber);
+          continue;
+        }
         // A member numbered above what the object model accepts can never be referenced, so it is skipped before it is parsed, as a readable top-level object with such a number is.
         if (member.objectNumber > MAX_OBJECT_NUMBER) {
           continue;

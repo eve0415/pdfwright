@@ -768,6 +768,33 @@ describe('full rewrite', () => {
     ]).toStrictEqual(['intact', kind, 'intact', header, codes, document.get(reference)]);
   });
 
+  // ISO 32000-1:2008, 7.5.4 keeps entry 0 for the head of the free list, whatever the source gives it.
+  it.each(['preserve', 'generate'] as const)('leaves out an object numbered 0 with objectStreams %s, read through its entry or recovered', objectStreams => {
+    // Object 9 renamed to 0, with the two entries exchanged, and padding that keeps the packed layout.
+    const built = classic([catalog, pages, page, content, { number: 5, body: `(${'x'.repeat(500)})` }, { number: 9, body: '(zero)' }]);
+    const nine = `${String(latin1Text(built).indexOf('9 0 obj')).padStart(10, '0')} 00000 n \n`;
+    const zero = '0000000000 65535 f \n';
+    const intact = latin1Text(built).replace(zero, '\0').replace(nine, zero).replace('\0', nine).replace('9 0 obj', '0 0 obj');
+    const damaged = intact.replace(/startxref\n\d+/u, 'startxref\n1');
+    expect(
+      [intact, damaged].map(source => {
+        const document = loadDocument(latin1Bytes(source));
+        const saved = document.save({ mode: 'full', objectStreams });
+        const reloaded = loadDocument(saved.chunks);
+        return [
+          document.structure.status,
+          text(saved.toBytes()).includes('\n0 0 obj'),
+          reloaded.structure.status,
+          reloaded.pageCount,
+          saved.warnings.map(warning => [warning.code, warning.objectNumber]),
+        ];
+      }),
+    ).toStrictEqual([
+      ['intact', false, 'intact', 1, objectStreams === 'generate' ? [['version-raised', undefined]] : []],
+      ['reconstructed', false, 'intact', 1, [['recovery-object-dropped', 0], ...(objectStreams === 'generate' ? [['version-raised', undefined]] : [])]],
+    ]);
+  });
+
   it('writes a PDF 1.7 header for a source whose header names no version', () => {
     const saved = loadDocument(
       buildPdf([{ xref: 'classic', objects: [catalog, pages, page, content], trailer: '/Root 1 0 R' }], { header: '%PDF-' }).bytes,
