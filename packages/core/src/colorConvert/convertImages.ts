@@ -55,17 +55,20 @@ export interface ResourceSurvey {
   shadings: boolean;
 }
 
-interface ImagePlan {
+interface ImageTarget {
   readonly reference: PdfReference;
   readonly image: PdfStream;
-  readonly source: SourceSpace;
-  readonly filter: 'DCTDecode' | 'JPXDecode' | undefined;
-  readonly converted: StreamProducer | undefined;
-  readonly stencil: StreamProducer | undefined;
-  readonly outputBits: number | undefined;
-  readonly explicitColorSpace: PdfDirectObject | undefined;
-  readonly matte: SoftMaskMatte | undefined;
 }
+
+/** An image whose compressed data stays, tagged where it names no colour space of its own. */
+interface KeptImagePlan extends ImageTarget {
+  readonly kind: 'kept';
+  readonly source: SourceSpace;
+  readonly filter: 'DCTDecode' | 'JPXDecode';
+  readonly explicitColorSpace: PdfDirectObject | undefined;
+}
+
+type ImagePlan = KeptImagePlan | ConvertedImagePlan;
 
 interface ImageScan {
   readonly document: LoadedDocument;
@@ -86,6 +89,11 @@ interface EncodedImageData {
   readonly bits: number;
   readonly stencil: StreamProducer | undefined;
   readonly matte: SoftMaskMatte | undefined;
+}
+
+/** An image whose samples are written anew in DeviceCMYK. */
+interface ConvertedImagePlan extends ImageTarget, EncodedImageData {
+  readonly kind: 'converted';
 }
 
 interface ImageGeometry {
@@ -598,17 +606,7 @@ const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; ima
   if (scan.options.compressedRgbImages === 'refuse' || scan.options.compressedRgbImages === 'transcode') {
     throw new UnsupportedFeatureError('compressed RGB image conversion is unavailable', 'compressed-rgb-image');
   }
-  scan.plans.push({
-    reference,
-    image,
-    source: { kind: 'untouched' },
-    filter: 'JPXDecode',
-    converted: undefined,
-    stencil: undefined,
-    outputBits: undefined,
-    explicitColorSpace: undefined,
-    matte: undefined,
-  });
+  scan.plans.push({ kind: 'kept', reference, image, source: { kind: 'untouched' }, filter: 'JPXDecode', explicitColorSpace: undefined });
 };
 
 const planCompressedRgb = (
@@ -630,18 +628,7 @@ const planCompressedRgb = (
     if (input.filter !== 'DCTDecode' || input.filters.length !== 1) {
       throw new UnsupportedFeatureError('only a single DCTDecode filter can be transcoded', 'compressed-rgb-image');
     }
-    const converted = transcodeJpegImage(scan, input);
-    scan.plans.push({
-      reference: input.reference,
-      image: input.image,
-      source: input.space,
-      filter: undefined,
-      converted: converted.data,
-      stencil: converted.stencil,
-      outputBits: converted.bits,
-      explicitColorSpace: undefined,
-      matte: converted.matte,
-    });
+    scan.plans.push({ kind: 'converted', reference: input.reference, image: input.image, ...transcodeJpegImage(scan, input) });
     return;
   }
   if (input.space.kind === 'rgb' && input.space.source.kind === 'icc' && input.space.source.profile.bytes.length > MAX_IMAGE_WORKING_BYTES) {
@@ -651,17 +638,7 @@ const planCompressedRgb = (
     deref(scan, input.color)?.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'
       ? explicitDefaultRgb(scan, input.resources)
       : undefined;
-  scan.plans.push({
-    reference: input.reference,
-    image: input.image,
-    source: input.space,
-    filter: input.filter,
-    converted: undefined,
-    stencil: undefined,
-    outputBits: undefined,
-    explicitColorSpace,
-    matte: undefined,
-  });
+  scan.plans.push({ kind: 'kept', reference: input.reference, image: input.image, source: input.space, filter: input.filter, explicitColorSpace });
 };
 
 const planImage = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }, resources: PdfDictionaryEntries): void => {
@@ -710,18 +687,7 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     planCompressedRgb(scan, { reference, image, space, filter: compressed, color, resources, filters });
     return;
   }
-  const converted = convertPixels(scan, image, { space, reference });
-  scan.plans.push({
-    reference,
-    image,
-    source: space,
-    filter: undefined,
-    converted: converted.data,
-    stencil: converted.stencil,
-    outputBits: converted.bits,
-    explicitColorSpace: undefined,
-    matte: converted.matte,
-  });
+  scan.plans.push({ kind: 'converted', reference, image, ...convertPixels(scan, image, { space, reference }) });
 };
 
 const scanResources = (scan: ImageScan, visit: ResourceVisit): void => {
@@ -745,7 +711,7 @@ const scanResources = (scan: ImageScan, visit: ResourceVisit): void => {
   }
 };
 
-const addStencil = (scan: ImageScan, plan: ImagePlan): PdfReference | undefined => {
+const addStencil = (scan: ImageScan, plan: ConvertedImagePlan): PdfReference | undefined => {
   if (plan.stencil === undefined) {
     return undefined;
   }
@@ -782,7 +748,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
   let changed = false;
   for (const plan of scan.plans) {
     const dictionary = new PdfDictionaryEntries(plan.image.dictionary.entries());
-    if (plan.filter !== undefined) {
+    if (plan.kind === 'kept') {
       let tagged: 'added' | 'existing' | 'jpx-colr' = 'existing';
       if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && deref(scan, dictionary.get(COLOR_SPACE))?.kind === 'name') {
         dictionary.set(COLOR_SPACE, iccBasedRgb(scan.document, scan.internals, plan.source.source.profile));
@@ -801,11 +767,8 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
       keptRgbImages.push({ ref: plan.reference, filter: plan.filter, tagged });
       continue;
     }
-    if (plan.converted === undefined || plan.outputBits === undefined) {
-      throw new ValidationError('converted image has no data', 'color-space');
-    }
     dictionary.set(COLOR_SPACE, pdfName('DeviceCMYK'));
-    dictionary.set(BITS, pdfInteger(plan.outputBits));
+    dictionary.set(BITS, pdfInteger(plan.bits));
     dictionary.set(FILTER, pdfName('FlateDecode'));
     dictionary.delete(DECODE_PARMS);
     dictionary.delete(DECODE);
@@ -817,7 +780,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
       dictionary.set(SOFT_MASK, unblendedSoftMask(scan, plan.matte, softMaskCopies));
       discarded.push(plan.matte.reference);
     }
-    scan.internals.objects.setProduced(plan.reference, dictionary, plan.converted);
+    scan.internals.objects.setProduced(plan.reference, dictionary, plan.data);
     converted++;
     changed = true;
   }
