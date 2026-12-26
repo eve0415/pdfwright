@@ -256,6 +256,10 @@ const ALLOWED = {
     why: 'D: one flag for each point of a simple glyph of at most MAX_OUTLINE_POINTS (65,536) points, checked just before',
   },
   'font/lineBreak/lineBreaks.ts: new Int32Array(lines.length)': { sites: 2, why: 'A: one entry for each line of a generated Unicode table' },
+  'font/trueType/postNames.ts: new Uint32Array(strings)': {
+    sites: 1,
+    why: 'D: the place of each string a post index names, at most 65,278, since an index is a uint16 past the 258 standard names',
+  },
   'font/loadFont.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
     sites: 1,
     why: 'D: one byte for each code point of a JS string already held',
