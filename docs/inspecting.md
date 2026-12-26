@@ -362,7 +362,8 @@ The README example accepts the first page of a proof only when it matches the na
 ### Which glyphs are compared
 
 By default the glyphs compared are those that paint (or are empty Type 3 glyphs, which count as missing where they stand for text) and are not covered, not entirely hidden, not clipped out and not under a clip whose shape is unknown, and whose box's centre lies inside the CropBox clipped to the MediaBox (ISO 32000-1:2008, 14.11.2).
-`select` replaces that choice and `order` reads them in another layout.
+A visible glyph left out only because its clip is unknown, as in a tiling pattern's cell or under a clip made of text, may still print, so it leaves the result `unverified` (`clip-unknown`), unless it is ignored white space.
+`select` replaces that choice, `clip-unknown` included, and `order` reads them in another layout.
 
 ### Folds
 
@@ -401,6 +402,7 @@ It is `unverified`, which a person must check, when the texts agree only on weak
 - `glyph-unchecked`: a Type 0 font with a `CIDFontType2` descendant embeds a TrueType program without a usable Unicode cmap, so nothing confirms which glyph a code shows.
 - `no-glyph-evidence`: an ActualText span none of whose glyphs is compared lies between compared glyphs.
 - `partly-hidden`: the clip or later opaque rectangles cut more than 0.1 em into compared glyphs.
+- `clip-unknown`: visible glyphs that are not compared because their clip is unknown may print beside the compared text.
 - `page-incomplete`: some of the page's content could not be read, so what it would have drawn is unknown.
 
 A character whose Unicode `Vertical_Orientation` is `Tu` or `Tr` is often drawn in vertical text with a vertical alternate that the cmap does not give.

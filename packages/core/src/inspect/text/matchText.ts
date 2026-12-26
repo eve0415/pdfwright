@@ -88,7 +88,12 @@ export type TextDifference =
   /** Some of the page's content could not be read (`PageText.complete` is false), so what it would have drawn over or beside the text is unknown. */
   | { readonly kind: 'page-incomplete' }
   /** A run of compared glyphs, adjacent in the order compared, whose core boxes the clip or later opaque rectangles hide in part (`PageGlyph.coreHidden`): the print shows only part of each. */
-  | { readonly kind: 'partly-hidden'; readonly glyphs: ReadonlyArray<number> };
+  | { readonly kind: 'partly-hidden'; readonly glyphs: ReadonlyArray<number> }
+  /**
+   * The visible glyphs the default selection leaves out because the clip they are painted under is unknown (`PageGlyph.clip`), such as those of a tiling pattern's cell or under a clip made of text: they may print beside the compared text.
+   * A glyph that is only white space is left out of the list when `whitespace` is `ignore`, and so is one that later opaque rectangles or the CropBox hide wherever its clip lies, unless it is shown in a tiling pattern's cell or a form, which a cell can draw, since the cell is painted again at places the page's text does not give.
+   */
+  | { readonly kind: 'clip-unknown'; readonly glyphs: ReadonlyArray<number> };
 
 /** A fold used on the page's text, with the glyphs it was used for. */
 export interface FoldApplied {
@@ -109,7 +114,7 @@ export interface DuplicateRuns {
 export interface TextMatch {
   /**
    * `match` when every compared glyph is a real, painting glyph of its font whose text, after the folds listed, equals the intended text in the chosen order.
-   * `mismatch` when a glyph is missing or unmapped, the texts differ, or font evidence contradicts a glyph's text; `unverified` when they agree only through ActualText a glyph does not confirm, with glyphs a clip or rectangle hides in part, or on a page whose content could not all be read, which a person must check.
+   * `mismatch` when a glyph is missing or unmapped, the texts differ, or font evidence contradicts a glyph's text; `unverified` when they agree only through ActualText a glyph does not confirm, with glyphs a clip or rectangle hides in part, beside visible glyphs whose clip is unknown, or on a page whose content could not all be read, which a person must check.
    */
   readonly status: 'match' | 'mismatch' | 'unverified';
   readonly intended: string;
@@ -183,17 +188,11 @@ const visibleBox = (cropBox: Box | undefined, mediaBox: Box | undefined): Box | 
   return [Math.max(cropBox[0], mediaBox[0]), Math.max(cropBox[1], mediaBox[1]), Math.min(cropBox[2], mediaBox[2]), Math.min(cropBox[3], mediaBox[3])];
 };
 
-/**
- * The default selection: glyphs that paint (or are empty Type 3 glyphs, which matchText reports as missing), not covered, whose core box is not entirely hidden, not clipped out or under a clip whose shape is unknown, and whose box's centre lies inside the CropBox reduced to the MediaBox.
- * ISO 32000-1:2008, 14.11.2.1: "The crop box defines the region to which the contents of the page shall be clipped (cropped) when displayed or printed".
- */
-const defaultSelection = ({ cropBox, mediaBox }: PageText): ((glyph: PageGlyph) => boolean) => {
+// Whether the page's boxes, later opaque rectangles and the clip leave some of a glyph's core box and the centre of its advance box to see, whatever the clip's class.
+const shownInPlace = ({ cropBox, mediaBox }: PageText): ((glyph: PageGlyph) => boolean) => {
   const box = visibleBox(cropBox, mediaBox);
   return (glyph: PageGlyph): boolean => {
-    if (!(glyph.visible || glyph.invisibleBecause === 'empty-glyph') || glyph.covered || glyph.coreHidden === 'entirely') {
-      return false;
-    }
-    if (glyph.clip === 'outside' || glyph.clip === 'unknown') {
+    if (glyph.covered || glyph.coreHidden === 'entirely') {
       return false;
     }
     if (box === undefined) {
@@ -205,7 +204,37 @@ const defaultSelection = ({ cropBox, mediaBox }: PageText): ((glyph: PageGlyph) 
   };
 };
 
+/**
+ * The default selection: glyphs that paint (or are empty Type 3 glyphs, which matchText reports as missing), not covered, whose core box is not entirely hidden, not clipped out or under a clip whose shape is unknown, and whose box's centre lies inside the CropBox reduced to the MediaBox.
+ * ISO 32000-1:2008, 14.11.2.1: "The crop box defines the region to which the contents of the page shall be clipped (cropped) when displayed or printed".
+ */
+const defaultSelection = (page: PageText): ((glyph: PageGlyph) => boolean) => {
+  const shown = shownInPlace(page);
+  return glyph => (glyph.visible || glyph.invisibleBecause === 'empty-glyph') && glyph.clip !== 'outside' && glyph.clip !== 'unknown' && shown(glyph);
+};
+
 const onlyWhiteSpace = (text: string): boolean => /^\p{White_Space}*$/u.test(text);
+
+// The visible glyphs the default selection leaves out for their unknown clip alone, other than white space when it is ignored.
+// ISO 32000-1:2008, 8.7.3.1: a tiling pattern's cell is replicated over the area painted, so the place of a glyph in it, which a form it draws can show, says nothing about where it prints.
+const clipUnknown = (page: PageText, whitespace: 'ignore' | 'exact'): Array<TextDifference> => {
+  const shown = shownInPlace(page);
+  // By text, which the glyphs of one code share, so that a long one is read once.
+  const blank = new Map<string, boolean>();
+  const ignored = (text: string | null): boolean => {
+    if (whitespace === 'exact' || text === null || text === '') {
+      return false;
+    }
+    const known = blank.get(text) ?? onlyWhiteSpace(text);
+    blank.set(text, known);
+    return known;
+  };
+  const glyphs = page.glyphs.filter(
+    glyph =>
+      glyph.visible && glyph.clip === 'unknown' && (glyph.source.kind === 'pattern' || glyph.source.kind === 'form' || shown(glyph)) && !ignored(glyph.text),
+  );
+  return glyphs.length === 0 ? [] : [{ kind: 'clip-unknown', glyphs: glyphs.map(glyph => glyph.index) }];
+};
 
 type GlyphFailure = NonNullable<FoundCluster['failure']>;
 
@@ -851,6 +880,7 @@ const statusOf = (differences: ReadonlyArray<TextDifference>): TextMatch['status
  * `match` means every compared glyph is a real, painting glyph of its font, visible by the checks of `extractText`, and the glyphs' own text equals the intended text in the chosen order after the listed folds.
  * A mode option (`order`, `whitespace`, `folds`, `actualText`, `variationSelectors`, `duplicates`) outside its type throws InvalidArgumentError, and texts so long and so different that aligning them would take more than 2,000,000 steps of work throw ResourceLimitError.
  * The text read is bounded beside the glyphs compared: it throws ResourceLimitError `matched-text` past 65,536 UTF-16 code units more than one for each glyph, counting each compared glyph's text, what a fold or an equivalent adds to it, and the text of each ActualText span past one for each of its glyphs, each time a span gives it.
+ * Visible glyphs the default selection leaves out because their clip is unknown, such as the text of a tiling pattern's cell, make an otherwise agreeing result `unverified`; a caller that gives `select` decides about them itself.
  * It does not prove that the shapes are right, that no fallback font was used (the result lists the fonts), or anything about sizes, positions, colours, or covering by anything other than opaque rectangles. A caller automating a check treats anything but `match` as a rejection.
  * Known limits, where `match` can be returned for text that does not print:
  * - Text under a soft mask counts as visible, so a mask that hides it entirely, such as a fully transparent mask image, is not detected.
@@ -880,8 +910,9 @@ export const matchText = (page: PageText, intended: string, options: MatchTextOp
     return have !== undefined && have.failure === undefined && (have.text === want || have.plain === want);
   });
   const unchecked = [...found.unchecked].map(([font, glyphs]): TextDifference => ({ kind: 'glyph-unchecked', font, glyphs }));
+  const left = options.select === undefined ? clipUnknown(page, settings.whitespace) : [];
   const incomplete: Array<TextDifference> = page.complete ? [] : [{ kind: 'page-incomplete' }];
-  const differences = [...differencesOf(steps, wanted, found), ...found.notes, ...unchecked, ...partlyHidden(selected), ...incomplete];
+  const differences = [...differencesOf(steps, wanted, found), ...found.notes, ...unchecked, ...partlyHidden(selected), ...left, ...incomplete];
   return {
     status: statusOf(differences),
     intended,
