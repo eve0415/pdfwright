@@ -5,7 +5,7 @@ import type { Dirent } from 'node:fs';
 
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { text } from 'node:stream/consumers';
@@ -26,12 +26,12 @@ const isDirectory = async (repo: string, relative: string): Promise<boolean> => 
   }
 };
 
-// Package tsconfigs exclude oracle tests, which each package's src/tsconfig.json covers with the Node types; untracked files count, so a new directory is checked before its first commit.
+// Package tsconfigs exclude oracle tests, which each package's src/tsconfig.json covers with the Node types; untracked files count, so a new directory is checked before its first commit, and Git lists a deleted file until its deletion is staged, so a file must exist.
 const oracleTestDirectories = async (repo: string): Promise<Array<string>> => {
   const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.oracle.test.ts'], {
     cwd: repo,
   });
-  const files = stdout.split('\0').filter(file => file !== '');
+  const files = stdout.split('\0').filter(file => file !== '' && existsSync(path.join(repo, file)));
   return [...new Set(files.map(file => path.dirname(file)))].toSorted();
 };
 
