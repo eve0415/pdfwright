@@ -689,7 +689,23 @@ const partlyHidden = (selected: ReadonlyArray<PageGlyph>, ignored: (glyph: PageG
   return runs.map(glyphs => ({ kind: 'partly-hidden', glyphs }));
 };
 
-const MISMATCHES = new Set<TextDifference['kind']>(['missing-glyph', 'unmapped', 'substituted', 'missing', 'extra', 'glyph-disagrees', 'encoding-disagrees']);
+// The status each kind of difference gives: `mismatch` where the glyphs or their fonts contradict the intended text, `unverified` where the evidence for it is incomplete.
+const STATUS_OF = {
+  'missing-glyph': 'mismatch',
+  unmapped: 'mismatch',
+  substituted: 'mismatch',
+  missing: 'mismatch',
+  extra: 'mismatch',
+  'actual-text-disagrees': 'unverified',
+  'variant-unverified': 'unverified',
+  'encoding-disagrees': 'mismatch',
+  'glyph-disagrees': 'mismatch',
+  'glyph-unchecked': 'unverified',
+  'no-glyph-evidence': 'unverified',
+  'page-incomplete': 'unverified',
+  'partly-hidden': 'unverified',
+  'clip-unknown': 'unverified',
+} as const satisfies Record<TextDifference['kind'], 'mismatch' | 'unverified'>;
 
 /** A glyph compared on its own, or the compared glyphs of an ActualText span, or a span none of whose glyphs is compared. */
 type Unit =
@@ -844,9 +860,9 @@ const readUnits = (found: FoundText, page: PageText, units: ReadonlyArray<Unit>)
   }
 };
 
-// Font evidence that contradicts the text is a mismatch; incomplete evidence leaves an otherwise agreeing result unverified.
+// One difference that is a mismatch decides over any number that leave the text unverified.
 const statusOf = (differences: ReadonlyArray<TextDifference>): TextMatch['status'] => {
-  if (differences.some(difference => MISMATCHES.has(difference.kind))) {
+  if (differences.some(difference => STATUS_OF[difference.kind] === 'mismatch')) {
     return 'mismatch';
   }
   return differences.length > 0 ? 'unverified' : 'match';
