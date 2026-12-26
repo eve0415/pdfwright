@@ -6,9 +6,10 @@ import type { DefinitionObjects } from './alternateDefinition.ts';
 import { inspectWarning } from '../../content/inspectWarning.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { dictionaryOf, latin1 } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
+import { currentMeter } from '../../operation/operation.ts';
 
 import { alternateDefinition, writtenDefinition } from './alternateDefinition.ts';
 
@@ -94,6 +95,12 @@ const separationKind = (text: string): ColorantKind => {
   return PROCESS_NAMES.has(text) ? 'process' : 'spot';
 };
 
+// The text of a name, charged its bytes: any number of spaces and items can refer to one name, and each page reads the spaces it shares with others again (CWE-770). Every colorant's name is read here, so the charge also bounds what is made of its bytes later, such as the key its uses are kept by.
+const chargedText = (name: Uint8Array): string => {
+  currentMeter().charge(name.length);
+  return latin1(name);
+};
+
 class Reader {
   private readonly resolver: DefinitionObjects;
   private readonly budget: ColorantsBudget;
@@ -135,7 +142,7 @@ class Reader {
       this.unreadable(`the alternate space or tint transform of a colorant cannot be read: ${error.message}`, error.reason);
       definition = writtenDefinition(this.resolver, space, tint);
     }
-    return { family: family?.kind === 'name' ? latin1(family.bytes) : 'unknown', definition };
+    return { family: family?.kind === 'name' ? chargedText(family.bytes) : 'unknown', definition };
   }
 
   read(value: PdfObject | undefined, depth: number): void {
@@ -145,14 +152,13 @@ class Reader {
     }
     const [familyValue, first, second, third, fourth] = space.items;
     const family = this.deref(familyValue);
-    const familyName = family?.kind === 'name' ? latin1(family.bytes) : undefined;
-    if (familyName === 'Separation') {
+    if (nameEquals(family, 'Separation')) {
       this.separation(this.deref(first), { alternate: second, tint: third });
-    } else if (familyName === 'DeviceN') {
+    } else if (nameEquals(family, 'DeviceN')) {
       this.deviceN(this.deref(first), { alternate: second, tint: third, attributes: this.deref(fourth) });
     }
     // 8.6.6.3: an Indexed space's base may be "(PDF 1.3) a Separation or DeviceN space"; 8.7.3.3: an uncoloured pattern paints in the Pattern space's underlying space.
-    else if (familyName === 'Indexed' || familyName === 'Pattern') {
+    else if (nameEquals(family, 'Indexed') || nameEquals(family, 'Pattern')) {
       this.read(first, depth + 1);
     }
   }
@@ -162,7 +168,7 @@ class Reader {
       this.unreadable('the colorant of a Separation space is not a name');
       return;
     }
-    this.colorants.push({ name: name.bytes, kind: separationKind(latin1(name.bytes)), component: true, alternate: this.alternate(alternate, tint) });
+    this.colorants.push({ name: name.bytes, kind: separationKind(chargedText(name.bytes)), component: true, alternate: this.alternate(alternate, tint) });
   }
 
   // Table 71: a Colorants dictionary may be present whatever the Subtype, and is required for an NChannel space with spot colorants; 8.6.6.5 gives the process rules "For colour spaces that have a value of NChannel for the Subtype entry".
@@ -170,7 +176,7 @@ class Reader {
     const dictionary = dictionaryOf(attributes);
     const subtype = this.deref(dictionary?.get(SUBTYPE));
     const names = new Set<string>();
-    if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'NChannel') {
+    if (nameEquals(subtype, 'NChannel')) {
       const process = dictionaryOf(this.deref(dictionary?.get(PROCESS)));
       const components = this.deref(process?.get(COMPONENTS));
       const items = components?.kind === 'array' ? components.items : [];
@@ -178,7 +184,7 @@ class Reader {
       for (const item of items) {
         const component = this.deref(item);
         if (component?.kind === 'name') {
-          names.add(latin1(component.bytes));
+          names.add(chargedText(component.bytes));
         }
       }
     }
@@ -199,7 +205,7 @@ class Reader {
       if (++this.budget.entries > MAX_COLORANTS_ENTRIES) {
         throw new ResourceLimitError('colorants-entries', `the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
       }
-      const text = latin1(key);
+      const text = chargedText(key);
       view.entries.set(text, { key, value, resolved: undefined, alternate: undefined });
       view.unlisted.add(text);
     }
@@ -240,7 +246,7 @@ class Reader {
         this.unreadable('a component of a DeviceN space is not a name');
         continue;
       }
-      const text = latin1(name.bytes);
+      const text = chargedText(name.bytes);
       listed.add(text);
       let kind: ColorantKind = 'spot';
       if (text === 'None') {

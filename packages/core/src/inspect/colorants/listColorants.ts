@@ -40,6 +40,7 @@ import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
+import { currentMeter } from '../../operation/operation.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
 import { invisibleAlpha } from '../paints/paintMark.ts';
 
@@ -513,6 +514,8 @@ class PageScan {
     }
     const colorant = objects.deref(info.get(DEVICE_COLORANT));
     if (colorant?.kind === 'name' || colorant?.kind === 'string') {
+      // Any number of pages can refer to one name (CWE-770).
+      currentMeter().charge(colorant.bytes.length);
       const text = latin1(colorant.bytes);
       let kind: ColorantKind = PROCESS_NAMES.has(text) ? 'process' : 'spot';
       if (text === 'All') {

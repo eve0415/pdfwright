@@ -823,6 +823,12 @@ const spotPage = (count: number, tint: (index: number) => string): TestPage => (
     .join('')}>>`,
 });
 
+// A ColorSpace dictionary of 50 colour spaces written alike.
+const fiftySpaces = (space: string): string =>
+  `<<${upTo(50)
+    .map(index => `/S${String(index)}${space}`)
+    .join('')}>>`;
+
 // How many colorants each page lists, or that the call was refused at `maxProcessedBytes`.
 const countsWithin = (maxProcessedBytes: number, pages: ReadonlyArray<TestPage>, objects: ReadonlyArray<TestObject>): Array<number> | 'refused' => {
   try {
@@ -872,6 +878,33 @@ describe('the work of reading shared colour spaces', () => {
     ];
     const pages = upTo(30).map(() => ({ resources: `/ColorSpace ${spaces}` }));
     expect([countsWithin(100_000_000, pages, objects), countsWithin(3_800_000, pages, objects)]).toStrictEqual([pages.map(() => listed), 'refused']);
+  });
+
+  // One name of 40,000 bytes that 50 items, spaces or pages share: 2,000,000 bytes, where everything else a case charges is under 500,000.
+  it.each([
+    ['the names of a DeviceN space', { spaces: `<</N[/DeviceN 201 0 R/DeviceCMYK ${TINT}]>>`, pages: 1, listed: 1 }],
+    [
+      'the process components of an NChannel space',
+      { spaces: `<</N[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Subtype/NChannel/Process<</Components 201 0 R>>>>]>>`, pages: 1, listed: 1 },
+    ],
+    ['the colorants of Separation spaces', { spaces: fiftySpaces(`[/Separation 200 0 R/DeviceCMYK ${TINT}]`), pages: 1, listed: 1 }],
+    ['the family names of their alternate spaces', { spaces: fiftySpaces(`[/Separation/Gold 202 0 R ${TINT}]`), pages: 1, listed: 1 }],
+    [
+      'the keys of a Colorants dictionary each page reads',
+      { spaces: `<</N[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants 203 0 R>>]>>`, pages: 50, listed: 2 },
+    ],
+    ['the SeparationInfo of each page', { spaces: '<<>>', pages: 50, listed: 1 }],
+  ])('charges the bytes of a shared name for %s', (_, { spaces, pages: count, listed }) => {
+    const name = `/${'n'.repeat(40_000)}`;
+    const objects = [
+      { number: 200, body: name },
+      { number: 201, body: `[${'200 0 R '.repeat(50)}]` },
+      { number: 202, body: '[200 0 R]' },
+      { number: 203, body: `<<${name}[/Separation/Foil/DeviceCMYK ${TINT}]>>` },
+    ];
+    const entries = spaces === '<<>>' ? '/SeparationInfo<</DeviceColorant 200 0 R>>' : '';
+    const pages = upTo(count).map(() => ({ resources: `/ColorSpace ${spaces}`, entries }));
+    expect([countsWithin(100_000_000, pages, objects), countsWithin(2_000_000, pages, objects)]).toStrictEqual([pages.map(() => listed), 'refused']);
   });
 });
 
