@@ -13,7 +13,7 @@ import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { latin1, nameEquals, numberOf, referenceKey } from '../object/objectValues.ts';
-import { nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { forEachEntry, nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -367,20 +367,24 @@ export class ValueGraph {
   // Entries are pushed in reverse so that they are compared, and reported, in order.
   private pushEntries({ left, right, place, skip = new Set(), roleOf }: EntryPair): void {
     chargeItems(Math.max(entryCount(left), entryCount(right)));
-    const keys = new Map<string, Uint8Array>();
-    for (const [key] of left.entries()) {
-      keys.set(latin1(key), key);
-    }
-    for (const [key] of right.entries()) {
-      keys.set(latin1(key), key);
-    }
     const tasks: Array<Task> = [];
-    for (const [name, key] of keys) {
+    const add = (key: Uint8Array, pair: { readonly left: Value; readonly right: Value }): void => {
+      const name = latin1(key);
       if (!skip.has(name)) {
-        tasks.push({ kind: 'compare', left: left.get(key), right: right.get(key), place: linkPlace(place, name), role: roleOf?.(name) });
+        tasks.push({ kind: 'compare', ...pair, place: linkPlace(place, name), role: roleOf?.(name) });
       }
+    };
+    forEachEntry(left, (key, value) => {
+      add(key, { left: value, right: right.get(key) });
+    });
+    forEachEntry(right, (key, value) => {
+      if (left.get(key) === undefined) {
+        add(key, { left: undefined, right: value });
+      }
+    });
+    for (let task = tasks.pop(); task !== undefined; task = tasks.pop()) {
+      this.tasks.push(task);
     }
-    this.tasks.push(...tasks.toReversed());
   }
 
   // Pages are compared page by page elsewhere, so a reference to a page, from an outline, an annotation or the structure tree, compares by the page's position.
