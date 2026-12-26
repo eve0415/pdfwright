@@ -2,7 +2,7 @@ import type { BlendMode } from './blend.ts';
 import type { Bounds } from './path.ts';
 
 import { blendColour } from './blend.ts';
-import { bandPixels, intersectBounds } from './path.ts';
+import { bandPixels, intersectBounds, unionBounds } from './path.ts';
 
 type Srgb = readonly [red: number, green: number, blue: number, alpha: number];
 
@@ -276,12 +276,7 @@ export const compositeKnockout = (target: Raster, fill: KnockoutPart, stroke: Kn
   checkMask(mask);
   checkGroupAlpha(target, blending?.groupAlpha);
   const { rgba, box } = target;
-  const band = {
-    left: Math.min(fill.band.left, stroke.band.left),
-    top: Math.min(fill.band.top, stroke.band.top),
-    right: Math.max(fill.band.right, stroke.band.right),
-    bottom: Math.max(fill.band.bottom, stroke.band.bottom),
-  };
+  const band = unionBounds(fill.band, stroke.band);
   const area = compositeArea(box, band, mask);
   const boxWidth = box.right - box.left;
   const [fillRed, fillGreen, fillBlue, fillAlpha] = fill.colour;

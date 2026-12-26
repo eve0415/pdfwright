@@ -14,7 +14,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { mustPropagate } from '../../error/workBudget.ts';
 import { blendModeOf } from '../blend.ts';
 import { uniteBytes } from '../coverageBytes.ts';
-import { bandPixels, intersectBounds } from '../path.ts';
+import { bandPixels, intersectBounds, unionBounds } from '../path.ts';
 
 type Colour = readonly [red: number, green: number, blue: number, alpha: number];
 
@@ -30,13 +30,6 @@ const sameColour = (a: Colour, b: Colour): boolean => a[0] === b[0] && a[1] === 
 
 const contains = (outer: Bounds, inner: Bounds): boolean =>
   inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom;
-
-const unionBounds = (a: Bounds, b: Bounds): Bounds => ({
-  left: Math.min(a.left, b.left),
-  top: Math.min(a.top, b.top),
-  right: Math.max(a.right, b.right),
-  bottom: Math.max(a.bottom, b.bottom),
-});
 
 // The paints of one showing of a d1 glyph under one built soft mask, and the coverage they have united so far, in one colour.
 interface Run {

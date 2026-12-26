@@ -16,6 +16,8 @@ import { chargedFunction, isFunctionFailure } from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { KEPT_SHADING_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';
 
+import { alphaByte } from './frames.ts';
+
 /** The most transfer tables one renderPage call keeps at the default keptStateScaleBytes, which scales it. */
 export const KEPT_TRANSFER_TABLES = 256;
 
@@ -66,12 +68,6 @@ export type TransferReading =
       readonly errorClass: 'ParseError' | 'UnsupportedFeatureError' | 'ResourceLimitError' | 'InvalidArgumentError' | undefined;
       readonly reason: RenderWarningReason | undefined;
     };
-
-// A function's output as a byte: clamped to 0 to 1, a value that is not a number read as 0, and rounded.
-const outputByte = (value: number | undefined): number => {
-  const unit = value !== undefined && value > 0 ? Math.min(value, 1) : 0;
-  return Math.round(unit * 255);
-};
 
 /**
  * The transfer tables of one renderPage call: a soft mask's TR read as a table of 256 bytes, built once for each transfer function and kept, so that a mask set again with the same TR builds and charges nothing. A function that cannot be used is kept as well, as its refusal, so that a mask set again with it is refused again, with the same reading, without building or charging anything. A refusal holds the kind of refusal, the class name of the error behind it and that error's reason, never the error itself, its message or its stack.
@@ -214,7 +210,7 @@ export class TransferTables {
     for (let index = 0; index < 256; index++) {
       input[0] = index / 255;
       try {
-        table[index] = outputByte(fn(input)[0]);
+        table[index] = alphaByte(fn(input)[0] ?? 0);
       } catch (error: unknown) {
         if (!(isFunctionFailure(error) || error instanceof InvalidArgumentError)) {
           throw error;

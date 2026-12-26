@@ -135,11 +135,6 @@ export interface ImageEntries extends Omit<ImageDescription, 'stream' | 'mask' |
 /** What reading an image's dictionary gives: its entries, or the first of its filters that cannot be decoded, judged before its grid is read, since an image behind one, such as JPXDecode, may omit what the rest of its dictionary would need (8.9.5, Table 89). */
 export type ImageRead = ImageEntries | { readonly kind: 'undecodable'; readonly filter: string };
 
-const derefOf =
-  (document: DocumentInternals): Deref =>
-  value =>
-    value?.kind === 'reference' ? document.objects.deref(value) : value;
-
 const damaged = (message: string): ParseError => new ParseError(message, 0, 'image-invalid');
 
 // A positive integer, the way Table 89 requires Width, Height and BitsPerComponent to be.
@@ -302,7 +297,7 @@ export const readImageEntries = (
   stencil: boolean,
   inline: boolean,
 ): ImageRead => {
-  const deref = derefOf(document);
+  const deref: Deref = value => document.objects.deref(value);
   const filters = filterNames(dictionary, data, deref, 'its');
   const undecodable = undecodableFilter(filters);
   if (undecodable !== undefined) {
@@ -373,7 +368,7 @@ const softMaskImage = (document: DocumentInternals, dictionary: PdfDictionaryEnt
  * The description of an image whose dictionary or inline parameters gave `entries` in the current revision of the document's objects: its sample stream taken from `source`, the image budget keyed to `source.key`, the stream object or an inline image's data, and its SMask or Mask stream taken again from the dictionary, so that no Filter array is read again; each stream's DecodeParms is followed again, with at most one item of it for each of the stream's filters, by position, as is a soft mask's ColorSpace, none of it charged; its Decode, colour key and its mask's Decode and Matte are given with their counts, their items unread (NumberArray).
  */
 export const describeImage = (document: DocumentInternals, entries: ImageEntries, source: StreamSource): ImageDescription => {
-  const deref = derefOf(document);
+  const deref: Deref = value => document.objects.deref(value);
   const { mask } = entries;
   return {
     stream: sampleStream(source, entries.filters, deref),
