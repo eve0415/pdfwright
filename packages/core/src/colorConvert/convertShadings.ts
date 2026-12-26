@@ -211,6 +211,7 @@ const planShading = (
     resources: context.resources,
     sourceRgbProfile: context.options.sourceRgbProfile,
     options: { iccGray: context.options.iccGray ?? 'convert' },
+    cache: context.spots.memo.spaces,
   });
   if (space.kind !== 'rgb' && space.kind !== 'gray') {
     const planned = planShadingSpace(context, color, { resolved: space, intent: context.intent });
@@ -228,7 +229,7 @@ const planShading = (
   }
   const intent = intentOf(context);
   const transform = conversionTransform(context.options, space.source, intent);
-  const conversion = `${intent}|${spaceKey(space)}`;
+  const conversion = `${intent}|${spaceKey(space, context.spots.memo.spaces)}`;
   const key = `${functionText(functionValue)}|${String(dimensions)}|${domain.join(' ')}|${conversion}`;
   let planned = context.functions.get(key);
   if (planned === undefined) {

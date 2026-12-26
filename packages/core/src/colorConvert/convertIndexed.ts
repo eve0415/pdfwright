@@ -7,7 +7,7 @@ import type { ImageIntents } from './imageIntents.ts';
 import type { PageResources } from './pageResources.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
-import type { SourceSpace } from './sourceSpace.ts';
+import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -20,7 +20,7 @@ import { imageIntents } from './imageIntents.ts';
 import { convertedIndexedSpace } from './indexedSpace.ts';
 import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceCache } from './sourceSpace.ts';
 
 /** The Indexed spaces converted, those of a resource dictionary counted once however many pages share it. */
 export interface IndexedConversionReport {
@@ -31,6 +31,7 @@ interface IndexedContext {
   readonly document: LoadedDocument;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
+  readonly cache: SpaceCache;
 }
 
 /** The new resources of the pages whose resources are one dictionary, or undefined when no space in it is replaced. */
@@ -83,11 +84,12 @@ const convertedIndexedResource = (options: RewriteColorOptions, space: SourceSpa
   return converted === undefined ? undefined : pdfArray([pdfName('Pattern'), converted]);
 };
 
-const sourceSpaceOf = ({ document, resources, options }: IndexedContext, value: PdfDirectObject): SourceSpace =>
+const sourceSpaceOf = ({ document, resources, options, cache }: IndexedContext, value: PdfDirectObject): SourceSpace =>
   resolveSourceSpace(document, value, {
     resources,
     sourceRgbProfile: options.sourceRgbProfile,
     options: { iccGray: options.iccGray ?? 'convert' },
+    cache,
   });
 
 const convertedResources = (context: IndexedContext): ResourceResult => {
@@ -244,7 +246,7 @@ export const convertIndexedSpaces = (
   const images = new Map<number, ImageUpdate>();
   const carriers: Array<CarrierUpdate> = [];
   const seen = carrierSeen();
-  const shared = { document, options };
+  const shared = { document, options, cache: spaceCache() };
   const categories = new CategoriesSeen(internals);
   const visit = ({ resources }: ResourceVisit): void => {
     planImages({ ...shared, resources }, { categories, intents }, images);

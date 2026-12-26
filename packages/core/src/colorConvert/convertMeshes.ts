@@ -359,6 +359,7 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
     resources,
     sourceRgbProfile: options.sourceRgbProfile,
     options: { iccGray: options.iccGray ?? 'convert' },
+    cache: scan.spots.memo.spaces,
   });
   const intent =
     options.intent === undefined || options.intent === 'document' ? (usage.indirect.get(reference.objectNumber) ?? 'relativeColorimetric') : options.intent;
@@ -370,7 +371,7 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
   const transform = conversionTransform(options, space.source, intent);
   const background = backgroundFor(internals, shading.dictionary.get(BACKGROUND), { channels, transform });
   if (shading.dictionary.get(FUNCTION) !== undefined) {
-    return functionMesh(scan, { reference, shading, color, channels, transform, key: `${intent}|${spaceKey(space)}`, background });
+    return functionMesh(scan, { reference, shading, color, channels, transform, key: `${intent}|${spaceKey(space, scan.spots.memo.spaces)}`, background });
   }
   const converted = encodedMesh({ scan, shading, type, channels, transform });
   return {

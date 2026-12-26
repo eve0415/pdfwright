@@ -236,7 +236,11 @@ const checkNChannel = (context: SpotContext, original: Extract<PdfDirectObject, 
   if (color === undefined) {
     return;
   }
-  const space = resolveSourceSpace(context.document, color, { resources: context.resources, sourceRgbProfile: context.options.sourceRgbProfile });
+  const space = resolveSourceSpace(context.document, color, {
+    resources: context.resources,
+    sourceRgbProfile: context.options.sourceRgbProfile,
+    cache: context.memo.spaces,
+  });
   if (space.kind === 'rgb') {
     throw new UnsupportedFeatureError('NChannel Process uses an RGB colour space', 'nchannel-process');
   }

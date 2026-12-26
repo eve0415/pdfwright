@@ -11,7 +11,7 @@ import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { ImageIntents } from './imageIntents.ts';
 import type { RowMatte } from './imageRows.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
-import type { SourceSpace } from './sourceSpace.ts';
+import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
@@ -36,7 +36,7 @@ import { imageIntents } from './imageIntents.ts';
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
-import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 export interface ImageConversionReport {
   readonly converted: number;
@@ -78,6 +78,7 @@ interface ImageScan {
   readonly survey: ResourceSurvey | undefined;
   /** The first resolved space of each colour source, by `spaceKey`, so that the images in one ICC profile hold one parsed copy of it. */
   readonly spaces: Map<string, SourceSpace>;
+  readonly cache: SpaceCache;
 }
 
 interface EncodedImageData {
@@ -727,14 +728,17 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     resources,
     sourceRgbProfile: scan.options.sourceRgbProfile,
     options: { iccGray: scan.options.iccGray ?? 'convert' },
+    cache: scan.cache,
   });
+  // The Indexed pass reads the lookups, which this one only passes over.
+  scan.cache.lookups.clear();
   if (resolved.kind !== 'rgb' && resolved.kind !== 'gray') {
     if (scan.survey !== undefined && resolved.kind !== 'deviceGray' && resolved.kind !== 'deviceCmyk' && resolved.kind !== 'untouched') {
       scan.survey.colorSpaces = true;
     }
     return;
   }
-  const key = spaceKey(resolved);
+  const key = spaceKey(resolved, scan.cache);
   const previous = scan.seen.get(reference.objectNumber);
   if (previous !== undefined && previous !== key) {
     throw new ValidationError('shared image has conflicting source colour spaces', 'color-space');
@@ -898,6 +902,7 @@ export const convertImages = (
     categories: new CategoriesSeen(internals),
     survey,
     spaces: new Map(),
+    cache: spaceCache(),
   };
   const visit = (resource: ResourceVisit): void => {
     scanResources(scan, resource);
@@ -910,5 +915,6 @@ export const convertImages = (
   // The producers hold the scan until the document is saved.
   scan.plans.length = 0;
   scan.spaces.clear();
+  scan.cache.profiles.clear();
   return report;
 };
