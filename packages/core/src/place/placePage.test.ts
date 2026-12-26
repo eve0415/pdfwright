@@ -1,12 +1,13 @@
-import type { Length, LoadOptions, ObjectStreamMode, PdfForm, PlacePageOptions } from '../../index.ts';
-import type { PdfDirectObject } from '../../object/pdfObject.ts';
-import type { PdfObject } from '../../object/publicObject.ts';
-import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { LoadedDocument } from '../loadDocument.ts';
-import type { BoxName } from '../loadedPage.ts';
+import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { BoxName } from '../document/loadedPage.ts';
+import type { Length, LoadOptions, ObjectStreamMode, PdfForm, PlacePageOptions } from '../index.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/publicObject.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import {
   InvalidArgumentError,
   ParseError,
@@ -27,15 +28,14 @@ import {
   rect,
   rgb,
   walkPaints,
-} from '../../index.ts';
-import { extractText } from '../../inspect/text/extractText.ts';
-import { dictionaryOf, nameOf } from '../../object/objectValues.ts';
-import { contiguousStreamBytes } from '../../object/streamBytes.ts';
-import { currentMeter, operationBudgets, withOperation, withScope } from '../../operation/operation.ts';
-import { renderPage } from '../../render/renderPage.ts';
-import { serializeObject } from '../../serialize/serializeObject.ts';
-import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
-import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
+} from '../index.ts';
+import { extractText } from '../inspect/text/extractText.ts';
+import { dictionaryOf, nameOf } from '../object/objectValues.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { currentMeter, operationBudgets, withOperation, withScope } from '../operation/operation.ts';
+import { renderPage } from '../render/renderPage.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { placementHostOf } from './placementHost.ts';
 

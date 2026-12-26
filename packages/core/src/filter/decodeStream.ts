@@ -7,7 +7,6 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { PredictorParameters } from './predictor.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -15,6 +14,7 @@ import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { byteView } from '../object/spanView.ts';
 import {
   contiguousStreamBytes,
   copyContiguousStreamBytes,

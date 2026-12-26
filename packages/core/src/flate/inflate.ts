@@ -4,7 +4,6 @@ import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../ob
 
 import { borrowBytes, checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { SpanCursor } from '../bytes/spanCursor.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -12,6 +11,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { STOP_POLL_BYTES, refuseAfter } from '../error/workBudget.ts';
+import { SpanCursor } from '../object/spanCursor.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';

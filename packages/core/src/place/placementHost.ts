@@ -1,10 +1,10 @@
-import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject } from '../../object/pdfObject.ts';
-import type { StreamBytes } from '../../object/streamBytes.ts';
-import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
-import type { LoadedDocument } from '../loadDocument.ts';
-import type { PdfDocument } from '../pdfDocument.ts';
-import type { PdfOptionalContentGroup } from '../writeOptionalContent.ts';
+import type { EditedObjects, ObjectChange } from '../document/editedObjects.ts';
+import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PdfDocument } from '../document/pdfDocument.ts';
+import type { PdfOptionalContentGroup } from '../document/writeOptionalContent.ts';
+import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
 /**
  * An object copied from a source document into a target, kept apart from the target's own objects.

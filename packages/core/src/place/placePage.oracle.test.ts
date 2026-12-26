@@ -1,4 +1,4 @@
-import type { LoadedDocument } from '../../index.ts';
+import type { LoadedDocument } from '../index.ts';
 
 import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { expect, it } from 'vitest';
 
-import { runChecked, runQpdf } from '../../../../../scripts/readerOracle.ts';
+import { runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
 import {
   UnsupportedFeatureError,
   createDocument,
@@ -21,9 +21,9 @@ import {
   pt,
   rect,
   rgb,
-} from '../../index.ts';
-import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
-import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+} from '../index.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 const FONT = parseOpenTypeFont(
   syntheticTrueType({ name: 'Placemark', characters: [[65, 1]], glyphs: [{ advance: 550 }, { advance: 640, box: [40, 0, 500, 690] }] }),

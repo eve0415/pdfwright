@@ -1,4 +1,4 @@
-import type { ByteView } from '../bytes/spanView.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { Component, EntropyReader, Frame, HuffmanTable } from './jpegSyntax.ts';
 
 import { nonInterleavedGrid, paddedGrids } from './jpegCoefficients.ts';

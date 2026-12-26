@@ -20,6 +20,7 @@ import { ownedCopy } from '../object/publicObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { Lexer } from '../parse/lexer.ts';
+import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { allocatedLengths } from '../testing/allocatedLengths.ts';
@@ -31,7 +32,6 @@ import { segmentReads } from '../testing/segmentReads.ts';
 import { createBudget } from './budget.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
-import { placePage } from './place/placePage.ts';
 import { rect } from './rect.ts';
 
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };

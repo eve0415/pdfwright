@@ -2,7 +2,6 @@ import type { RandomAccessSource } from '../parse/sourcePages.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { byteAt, byteRange, byteView, SpanView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
@@ -11,6 +10,7 @@ import { streamMd5 } from '../hash/streamMd5.ts';
 import { SourcePages } from '../parse/sourcePages.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
+import { byteAt, byteRange, byteView, SpanView } from './spanView.ts';
 import { copySourceSpans, heldContiguousBytes, copyStreamBytes, retainStreamBytes, sameStreamBytes, SourceStreamBytes, streamSpans } from './streamBytes.ts';
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });

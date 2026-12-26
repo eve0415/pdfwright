@@ -11,11 +11,9 @@ const ENTRIES = ['index.ts', 'render.ts'] as const;
 // oxlint's `import/no-cycle` keeps the modules themselves free of runtime cycles; this list keeps whole directories from growing into each other, since a module added to one side of a pair can then pull in the other side's code.
 // A change that adds a pair moves the module it needs below both directories instead, as `object/`, `filter/readStream.ts` and `operation/` hold what every reader shares. A change that ends a pair removes it here.
 const TWO_WAY = [
-  'bytes <-> object',
   'content <-> document',
   'content <-> font',
   'document <-> font',
-  'document <-> inspect',
   'document <-> metadata',
   'document <-> save',
   'font <-> inspect',

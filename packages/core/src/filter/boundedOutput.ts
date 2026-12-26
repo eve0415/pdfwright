@@ -1,6 +1,6 @@
-import type { SpanCursor } from '../bytes/spanCursor.ts';
 import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
+import type { SpanCursor } from '../object/spanCursor.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';

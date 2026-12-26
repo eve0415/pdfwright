@@ -16,6 +16,7 @@ import { pt } from '../length/length.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { dictionaryOf, nameOf } from '../object/objectValues.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -24,7 +25,6 @@ import { latin1Text } from '../testing/pdfBuilder.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
-import { placePage } from './place/placePage.ts';
 import { rect } from './rect.ts';
 import { optionalContentGroupObject } from './writeOptionalContent.ts';
 

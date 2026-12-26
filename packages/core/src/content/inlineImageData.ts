@@ -1,8 +1,8 @@
-import type { ByteView } from '../bytes/spanView.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
-import { byteAt, byteRange } from '../bytes/spanView.ts';
+import { byteAt, byteRange } from '../object/spanView.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 

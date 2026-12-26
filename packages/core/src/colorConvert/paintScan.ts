@@ -14,7 +14,6 @@ import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColo
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
-import { byteAt, byteRange, byteView, SpanView } from '../bytes/spanView.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -30,6 +29,7 @@ import { md5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { byteAt, byteRange, byteView, SpanView } from '../object/spanView.ts';
 import { memoryStreamBytes, sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { currentMeter, mustPropagate } from '../operation/operation.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';

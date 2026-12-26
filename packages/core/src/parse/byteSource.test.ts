@@ -7,11 +7,11 @@ import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { byteRange, byteView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
+import { byteRange, byteView } from '../object/spanView.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { allocatedLengths } from '../testing/allocatedLengths.ts';
 import { segmentReads } from '../testing/segmentReads.ts';

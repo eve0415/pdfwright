@@ -1,11 +1,11 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
-import { borrowBytes } from './fixedBytes.ts';
 import { byteView, checkCurrentBytes, SpanView } from './spanView.ts';
+import { contiguousStreamBytes } from './streamBytes.ts';
 
 const fixture = (spans: ReadonlyArray<Uint8Array>) => {
   const data = { byteLength: spans.reduce((total, span) => total + span.length, 0), spans };

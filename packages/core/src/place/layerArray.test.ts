@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { pdfArray, pdfInteger } from '../../object/pdfObject.ts';
-import { currentMeter, withOperation } from '../../operation/operation.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { pdfArray, pdfInteger } from '../object/pdfObject.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 
 import { layerArray, layerArrayLength } from './layerArray.ts';
 

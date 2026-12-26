@@ -3,12 +3,12 @@ import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import { expect, it } from 'vitest';
 
 import { pt } from '../length/length.ts';
+import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
-import { placePage } from './place/placePage.ts';
 import { rect } from './rect.ts';
 
 const PAGE = 4096;

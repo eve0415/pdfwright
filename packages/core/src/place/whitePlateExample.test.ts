@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { createDocument, loadDocument, pdfReference, pt, rect } from '../../index.ts';
-import { renderPage } from '../../render/renderPage.ts';
-import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
+import { createDocument, loadDocument, pdfReference, pt, rect } from '../index.ts';
+import { renderPage } from '../render/renderPage.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { placeLayer } from './whitePlateExample.ts';
 

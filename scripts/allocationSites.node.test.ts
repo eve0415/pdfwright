@@ -14,7 +14,7 @@ const ILLUSTRATOR_SOURCE = path.join(path.dirname(import.meta.dirname), 'package
 // It flags a `new` of a computed length and a copy made with a typed array's static `from` or `of` (ECMA-262 16th edition (ES2025), 23.2.2.1 and 23.2.2.2), which allocates as a `new` does.
 // Two kinds of allocation stay outside the scan on purpose (ECMA-262 16th edition (ES2025), 6.2.9.1 and 25.1.3.1; CWE-770).
 // `new TextEncoder().encode(...)` is tier D: its input is a JS string the engine already holds and its output is at most three times that string's length, while `encodeInto` into an `allocateBytes` buffer would hold three times the string up front.
-// Copies made with prototype methods such as `.slice()` cannot be told from string and array methods by syntax, so the name copies in parse/parseObject.ts, content/interpreter.ts, document/place/placePage.ts and inspect/colorants/listColorants.ts go through `copiedBytes` with nothing here to keep them there.
+// Copies made with prototype methods such as `.slice()` cannot be told from string and array methods by syntax, so the name copies in parse/parseObject.ts, content/interpreter.ts, place/placePage.ts and inspect/colorants/listColorants.ts go through `copiedBytes` with nothing here to keep them there.
 const EXCLUDED = {
   'error/allocation.ts': 'the helper that makes the allocation and reports its refusal',
   'testing/': 'the fixture builder @pdfwright/core/testing publishes, which generates its own input and reads no untrusted input',

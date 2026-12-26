@@ -1,9 +1,9 @@
-import type { ByteView } from '../bytes/spanView.ts';
 import type { ParseReason } from '../error/parseError.ts';
+import type { ByteView } from '../object/spanView.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
-import { byteAt as at, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
+import { byteAt as at, SpanView } from '../object/spanView.ts';
 
 /** One component of a frame header: its identifier, sampling factors and quantization table selector (ITU-T T.81 (1992), B.2.2). */
 export interface Component {

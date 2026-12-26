@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { byteView, SpanView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
+import { byteView, SpanView } from '../object/spanView.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
 import { buildHuffmanTable, EntropyReader, entropyReader, segment } from './jpegSyntax.ts';
