@@ -20,6 +20,7 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
+import { decodedFunctionObject } from './decodedFunctionObject.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
@@ -188,24 +189,7 @@ const outputDecode = (shading: PdfStream): PdfDirectObject => {
   return pdfArray(ranges);
 };
 
-const decodedFunction = (scan: MeshScan, value: PdfObject): PdfObject => {
-  const internals = internalsOf(scan.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const object = value.kind === 'stream' ? value : internals.objects.deref(value);
-  if (object === undefined) {
-    return invalid('mesh Function is missing');
-  }
-  if (object.kind !== 'stream') {
-    return object;
-  }
-  const data = decodedData(internals, object);
-  if (typeof data === 'string') {
-    return invalid(`mesh Function cannot be decoded: ${data}`);
-  }
-  return { kind: 'stream', dictionary: object.dictionary, data };
-};
+const decodedFunction = (scan: MeshScan, value: PdfObject): PdfObject => decodedFunctionObject(internalsOf(scan.document), value, 'mesh Function');
 
 const functionReader = (scan: MeshScan): PdfFunctionReader => pdfFunctionReader(item => decodedFunction(scan, item));
 

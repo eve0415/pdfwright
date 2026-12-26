@@ -13,6 +13,7 @@ import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
+import { decodedFunctionObject } from './decodedFunctionObject.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 
 const FUNCTION = pdfName('Function').bytes;
@@ -74,21 +75,6 @@ const domain = (dictionary: PdfDictionaryEntries, dimensions: 1 | 2): Array<numb
   return value.items.map(item => numeric(item));
 };
 
-const resolvedFunction = (internals: DocumentInternals, value: PdfDirectObject): PdfObject => {
-  const object = internals.objects.deref(value);
-  if (object === undefined) {
-    throw new ValidationError('luminosity shading function is missing', 'color-space');
-  }
-  if (object.kind !== 'stream') {
-    return object;
-  }
-  const data = decodedData(internals, object);
-  if (typeof data === 'string') {
-    throw new ValidationError(`luminosity shading function cannot be decoded: ${data}`, 'color-space');
-  }
-  return { kind: 'stream', dictionary: object.dictionary, data };
-};
-
 const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
   if (value?.kind === 'dictionary') {
     return value.entries;
@@ -100,7 +86,7 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 };
 
 const evaluator = (internals: DocumentInternals, value: PdfDirectObject): ((input: ReadonlyArray<number>) => Array<number>) => {
-  const read = pdfFunctionReader(item => resolvedFunction(internals, item));
+  const read = pdfFunctionReader(item => decodedFunctionObject(internals, item, 'luminosity shading function'));
   if (value.kind !== 'array') {
     return read(value);
   }
@@ -155,7 +141,7 @@ const grayFunction = (
   if (config.depth > internals.maxNesting) {
     throw new ResourceLimitError('max-nesting', 'luminosity function nesting exceeds maxNesting');
   }
-  const source = config.value.kind === 'array' ? undefined : resolvedFunction(internals, config.value);
+  const source = config.value.kind === 'array' ? undefined : decodedFunctionObject(internals, config.value, 'luminosity shading function');
   const dictionary = entriesOf(source);
   const type = dictionary?.get(pdfName('FunctionType').bytes);
   if (type?.kind === 'integer' && type.value === 3 && config.dimensions === 1 && dictionary !== undefined) {
@@ -164,7 +150,7 @@ const grayFunction = (
       throw new ValidationError('luminosity stitching function has no children', 'color-space');
     }
     const children = functions.items.map(value => {
-      const child = resolvedFunction(internals, value);
+      const child = decodedFunctionObject(internals, value, 'luminosity shading function');
       const entries = entriesOf(child);
       if (entries === undefined) {
         throw new ValidationError('luminosity stitching child is invalid', 'color-space');
