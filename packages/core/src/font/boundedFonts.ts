@@ -245,7 +245,7 @@ export class BoundedFonts implements ReadRecorder {
       reads.everything();
     }
     const metricsHeld = this.held === undefined ? undefined : new TakenCount(this.held);
-    const mapHeld = this.held === undefined ? undefined : new TakenCount(this.held);
+    const streamHeld = this.held === undefined ? undefined : new TakenCount(this.held);
     const context: LoadContext = {
       ...this.shared,
       source: this.recordingSource,
@@ -259,7 +259,7 @@ export class BoundedFonts implements ReadRecorder {
       identity,
       metrics,
       metricsHeld,
-      mapHeld,
+      streamHeld,
       programsHeld: this.heldPrograms,
       recording: { reads, recorder: this },
     };
@@ -284,7 +284,7 @@ export class BoundedFonts implements ReadRecorder {
         }
       }
       if (!loaded) {
-        mapHeld?.release(mapHeld.bytes);
+        streamHeld?.release(streamHeld.bytes);
       }
     }
     if (metrics.built !== undefined) {
@@ -305,7 +305,7 @@ export class BoundedFonts implements ReadRecorder {
     }
     this.bytes += counted.bytes;
     // The CIDToGIDMap stays taken until here, where what the model counts, the map among it, is taken in its place.
-    mapHeld?.release(mapHeld.bytes);
+    streamHeld?.release(streamHeld.bytes);
     this.drop(key);
     return model;
   }

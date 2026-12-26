@@ -182,8 +182,8 @@ export interface LoadContext {
   readonly metrics: MetricsSlot;
   // Takes the bytes of the W and W2 lookups the load builds as cidMetrics takes them, for a cache that counts what it holds; undefined counts nothing.
   readonly metricsHeld: HeldCount | undefined;
-  // Takes each buffer a CIDToGIDMap stream's decode writes before it is allocated, as cidToGid takes them, and keeps the decoded map taken for the cache to give back once its count of the model, which includes the map, takes it; undefined counts nothing.
-  readonly mapHeld: HeldCount | undefined;
+  // Takes each buffer a CIDToGIDMap stream's decode writes before it is allocated, as cidToGid takes them, and keeps the decoded map taken for the cache to give back once its count of the model, which includes the map, takes it; and what reading a Type 3 glyph procedure for its summary holds, given back once it is read; undefined counts nothing.
+  readonly streamHeld: HeldCount | undefined;
   // Takes the decoded bytes of each embedded TrueType program the load decodes and the cache's store keeps for the call, for a cache that counts them; undefined counts nothing.
   readonly programsHeld: HeldCount | undefined;
   // The objects whose reads decide the model and the cache that records the model's later reads into them, undefined with `whole-call` retention.
@@ -749,7 +749,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
     if (!procedures.has(name)) {
       const summary = laterWith(context.recording, () => {
         const procedure = source.objects.deref(charProcs?.get(latin1Bytes(name)));
-        return procedure?.kind === 'stream' ? readProcedure(source, procedure) : undefined;
+        return procedure?.kind === 'stream' ? readProcedure(source, procedure, context.streamHeld) : undefined;
       });
       procedures.set(name, summary);
       context.held(PROCEDURE_BYTES);
@@ -1015,7 +1015,7 @@ const gidsOf = (context: LoadContext, descendant: DescendantFont | undefined): (
   if (descendant?.subtype !== 'CIDFontType2') {
     return undefined;
   }
-  const gids = cidToGid(context.source, descendant.dictionary, context.mapHeld);
+  const gids = cidToGid(context.source, descendant.dictionary, context.streamHeld);
   if (typeof gids !== 'string') {
     context.held(gids.bytes);
     return gids.gid;

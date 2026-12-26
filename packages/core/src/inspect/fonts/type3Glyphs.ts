@@ -81,7 +81,7 @@ const readProcedure = (
     names++;
   };
   let first = true;
-  for (const operation of readMeteredContent(data, document.maxNesting, currentMeter())) {
+  for (const operation of readMeteredContent(data, document.maxNesting, currentMeter(), held)) {
     // 9.6.5: a glyph description begins with d0, which sets its own colours, or d1.
     if (first) {
       coloured = operation.operator === 'd0';
@@ -95,7 +95,7 @@ const readProcedure = (
 
 /**
  * Reads each glyph procedure of a Type 3 font (ISO 32000-1:2008, 9.6.5): a procedure that draws an image XObject or an inline image paints an image, any other paints vector shapes.
- * `held`, where given, takes the decoded data of each procedure, each buffer before it is allocated, until the procedure is read.
+ * `held`, where given, takes the decoded data of each procedure, each buffer before it is allocated, and what reading it holds, its operands and the tables that find the ends of its inline images, until the procedure is read.
  * Names are looked up in the font's Resources, or in `pageResources` when the font has none, as Table 112 says: "the names shall be looked up in the resource dictionary of the page on which the font is used".
  */
 export const readType3Glyphs = (

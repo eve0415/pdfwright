@@ -188,7 +188,7 @@ export class WholeCallFonts {
           identity,
           metrics: { kept: undefined, built: undefined },
           metricsHeld: counts ? metricsHeld : undefined,
-          mapHeld: loadHeld,
+          streamHeld: loadHeld,
           programsHeld: undefined,
           recording: undefined,
         },
