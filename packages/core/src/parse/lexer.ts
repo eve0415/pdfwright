@@ -162,16 +162,6 @@ const hexValue = (byte: number | undefined): number => {
   return -1;
 };
 
-// Whether the bytes of a name hold a NUMBER SIGN that two hexadecimal digits do not follow (7.3.5).
-const malformed = (bytes: Uint8Array, start: number, end: number): boolean => {
-  for (let index = start; index < end; index++) {
-    if (bytes[index] === 0x23 && (index + 2 >= end || hexValue(bytes[index + 1]) < 0 || hexValue(bytes[index + 2]) < 0)) {
-      return true;
-    }
-  }
-  return false;
-};
-
 // Whether the spelling bytes[from, to) of a name decodes to itself and raises no warning: at most 127 bytes (ISO 32000-1:2008, Annex C, Table C.1) and no NUMBER SIGN, which starts an escape (7.3.5, rule a). A null byte is white space (7.2.2, Table 1) and ends the spelling, so only an escape can put one in a name.
 const plainName = (bytes: Uint8Array, from: number, to: number): boolean => {
   if (to - from > 127) {
@@ -344,15 +334,6 @@ export class Lexer {
   /** The byte at `position`, or undefined past the window. */
   byte(position: number): number | undefined {
     return this.spans === undefined ? this.bytes[position] : this.spans.at(position);
-  }
-
-  /** The first position from `from` on in the window that holds `byte`, or -1. */
-  indexOf(byte: number, from: number): number {
-    const { spans } = this;
-    if (spans === undefined) {
-      return this.bytes.indexOf(byte, from);
-    }
-    return from < spans.length ? spans.indexOf(byte, Math.max(from, 0), spans.length) : -1;
   }
 
   /** Copies the spelling of a token. */
@@ -619,6 +600,7 @@ export class Lexer {
       return this.plainNameToken(bytes, start + 1 - base, end - base, start, end);
     }
     const decoded: Array<number> = [];
+    let malformed = false;
     for (let index = start + 1; index < end; index++) {
       const byte = bytes[index - base] ?? 0;
       const high = byte === 0x23 && index + 1 < end ? hexValue(bytes[index + 1 - base]) : -1;
@@ -629,6 +611,7 @@ export class Lexer {
         decoded.push(high * 16 + low);
         index += 2;
       } else {
+        malformed = true;
         this.warn({ code: 'malformed-name-escape', detail: 'a NUMBER SIGN in a name is not followed by two hexadecimal digits' }, index);
         decoded.push(byte);
       }
@@ -642,7 +625,7 @@ export class Lexer {
       this.warn({ code: 'name-too-long', detail: `a name has ${String(decoded.length)} bytes` }, start);
     }
     const { names, maxNames, irregularToken } = this.context;
-    if (irregularToken !== undefined && (decoded.includes(0) || decoded.length > 127 || malformed(bytes, start + 1 - base, end - base))) {
+    if (irregularToken !== undefined && (decoded.includes(0) || decoded.length > 127 || malformed)) {
       irregularToken(this.base + start, 'name');
     }
     const candidate = allocateBytes(decoded.length, 'the bytes of a name');

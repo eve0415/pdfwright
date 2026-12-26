@@ -1,7 +1,9 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
-import type { IndirectObjectContext } from '../parse/indirectObject.ts';
+import type { EndstreamIndex } from '../parse/endstreamIndex.ts';
+import type { LexContext } from '../parse/lexer.ts';
+import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { XrefSection } from './xrefSection.ts';
 
 import { ParseError } from '../error/parseError.ts';
@@ -18,8 +20,10 @@ export interface StreamSection extends XrefSection {
   readonly objectNumber: number;
 }
 
-export interface XrefContext extends IndirectObjectContext {
+export interface XrefContext extends LexContext, FileParseLimits {
   readonly maxDecodedBytes: number;
+  /** The index of the source's endstream keywords, as IndirectObjectContext takes it. */
+  readonly endstreams: EndstreamIndex;
 }
 
 const TYPE = pdfName('Type').bytes;
@@ -153,7 +157,7 @@ export const readXrefStream = (source: ByteSource, offset: number, context: Xref
         maxNesting: context.maxNesting,
         maxObjectValues: context.maxObjectValues,
         source,
-        ...(context.endstreams === undefined ? undefined : { endstreams: context.endstreams }),
+        endstreams: context.endstreams,
       },
       parseMeter,
     ),

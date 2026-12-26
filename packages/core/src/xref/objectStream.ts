@@ -2,7 +2,7 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { DecodeContext } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
-import type { XrefContext } from './xrefStream.ts';
+import type { FileParseLimits } from '../parse/parseObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -31,7 +31,8 @@ export interface DecodedObjectStream {
   readonly extends?: number;
 }
 
-export interface ObjectStreamContext extends XrefContext {
+export interface ObjectStreamContext extends LexContext, FileParseLimits {
+  readonly maxDecodedBytes: number;
   readonly maxObjectStreamMembers: number;
   /** Follows an indirect Filter or DecodeParms of the object stream. */
   readonly deref?: (value: PdfDirectObject | undefined) => PdfObject | undefined;

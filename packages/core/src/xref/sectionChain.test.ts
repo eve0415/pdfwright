@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -26,26 +27,25 @@ interface Chain {
   warnings: Array<LoadWarning>;
 }
 
+// The context of a read of `source`, collecting its warnings.
+const contextOf = (source: ByteSource, warnings: Array<LoadWarning>) => ({
+  endstreams: new EndstreamIndex(source),
+  warn: (warning: LoadWarning): void => {
+    warnings.push(warning);
+  },
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
+  names: new Map<string, Uint8Array>(),
+  maxNesting: 256,
+  maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+  maxDecodedBytes: 1_048_576,
+});
+
 const chainOf = (bytes: Uint8Array, shift = 0): Chain => {
   const warnings: Array<LoadWarning> = [];
-  const warn = (warning: LoadWarning): void => {
-    warnings.push(warning);
-  };
   const source = new ByteSource(bytes);
   const startxref = locateStartxref(source)?.offset ?? -1;
-  const chain = readSectionChain(
-    source,
-    { startxref, shift },
-    {
-      warn,
-      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-      maxObjectBytes: Number.POSITIVE_INFINITY,
-      names: new Map(),
-      maxNesting: 256,
-      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-      maxDecodedBytes: 1_048_576,
-    },
-  );
+  const chain = readSectionChain(source, { startxref, shift }, contextOf(source, warnings));
   return { chain, warnings };
 };
 
@@ -190,22 +190,8 @@ interface ChainView {
 // Each section with its offset, entries and trailer span, and the chain's warnings, so that two reads can be compared whole.
 const viewOf = (bytes: Uint8Array | ReadonlyArray<Uint8Array>, startxref: number): ChainView => {
   const warnings: Array<LoadWarning> = [];
-  const warn = (warning: LoadWarning): void => {
-    warnings.push(warning);
-  };
-  const chain = readSectionChain(
-    new ByteSource(bytes),
-    { startxref, shift: 0 },
-    {
-      warn,
-      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-      maxObjectBytes: Number.POSITIVE_INFINITY,
-      names: new Map(),
-      maxNesting: 256,
-      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-      maxDecodedBytes: 1_048_576,
-    },
-  );
+  const source = new ByteSource(bytes);
+  const chain = readSectionChain(source, { startxref, shift: 0 }, contextOf(source, warnings));
   return {
     sections: searchOrder(chain).map(section => [section.kind, section.offset, entryList(section.entries), section.trailerStart, section.trailerEnd] as const),
     mixed: chain.mixed,

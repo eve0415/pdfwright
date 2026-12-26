@@ -1,6 +1,6 @@
 import type { ByteSource } from '../parse/byteSource.ts';
-import type { IndirectObjectContext } from '../parse/indirectObject.ts';
-import type { Token } from '../parse/lexer.ts';
+import type { LexContext, Token } from '../parse/lexer.ts';
+import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { EntryType } from './objectIndex.ts';
 import type { XrefSection } from './xrefSection.ts';
 
@@ -52,7 +52,7 @@ const lineEnd = (lexer: Lexer, from: number, limit: number): number => {
 
 // ISO 32000-1:2008, 7.5.4: "Each cross-reference section shall begin with a line containing the keyword xref. Following this line shall be one or more cross-reference subsections".
 // Entries are read as tokens rather than fixed 20-byte slices, so entries with other line ends parse too; their lengths are reported. Each entry is packed into the section's columns as it is read.
-const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSection => {
+const parseSection = (lexer: Lexer, context: FileParseLimits): ClassicSection => {
   lexer.skipWhitespace();
   const offset = lexer.base + lexer.position;
   if (!isKeyword(lexer.next(), 'xref')) {
@@ -116,7 +116,7 @@ const parseSection = (lexer: Lexer, context: IndirectObjectContext): ClassicSect
 };
 
 /** Reads the classic cross-reference section whose keyword xref is at `offset`, after any white space. */
-export const readClassicSection = (source: ByteSource, offset: number, context: IndirectObjectContext): ClassicSection => {
+export const readClassicSection = (source: ByteSource, offset: number, context: LexContext & FileParseLimits): ClassicSection => {
   const meter = currentMeter();
   return source.parseAt(offset, context, meter, (window, local, lexContext, parseMeter) => {
     const lexer = new Lexer(window, local, lexContext);

@@ -13,6 +13,7 @@ import { pdfDictionary, pdfName, pdfString } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES, parseObject } from '../parse/parseObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -1037,7 +1038,8 @@ describe('properties', () => {
     await fc.assert(
       fc.property(files, pdf => {
         const source = new ByteSource(pdf.bytes);
-        const chain = readSectionChain(source, { startxref: locateStartxref(source)?.offset ?? -1, shift: 0 }, context);
+        const startxref = locateStartxref(source)?.offset ?? -1;
+        const chain = readSectionChain(source, { startxref, shift: 0 }, { ...context, endstreams: new EndstreamIndex(source) });
         const expected = ObjectIndex.fromSections(searchOrder(chain));
         const rebuilt = reconstructIndex(source, context).index;
         const numbers = [...expected.inUse()];

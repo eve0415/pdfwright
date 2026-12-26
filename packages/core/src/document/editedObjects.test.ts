@@ -19,6 +19,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdf
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -502,7 +503,9 @@ describe('object changes', () => {
   });
 
   it('numbers the first new object 1 when the source lists no objects', () => {
+    const empty = new ByteSource(new Uint8Array());
     const context = {
+      endstreams: new EndstreamIndex(empty),
       warn: (): void => undefined,
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
       maxObjectBytes: Number.POSITIVE_INFINITY,
@@ -515,7 +518,7 @@ describe('object changes', () => {
       parsedObjectCacheBytes: 1024,
       maxPinnedObjectStreamBytes: 1024,
     } as const;
-    const objects = new EditedObjects(new ObjectStore(new ByteSource(new Uint8Array()), ObjectIndex.fromSections([]), context));
+    const objects = new EditedObjects(new ObjectStore(empty, ObjectIndex.fromSections([]), context));
     expect([objects.add(pdfInteger(1)), objects.size]).toStrictEqual([ref(1), 2]);
   });
 });

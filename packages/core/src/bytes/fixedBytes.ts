@@ -10,15 +10,14 @@ const bufferOf: ((this: Uint8Array | Uint8ClampedArray) => ArrayBufferLike) | nu
 const offsetOf = prototype && Reflect.getOwnPropertyDescriptor(prototype, 'byteOffset')?.get;
 const lengthOf = prototype && Reflect.getOwnPropertyDescriptor(prototype, 'byteLength')?.get;
 const resizableOf = Reflect.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'resizable')?.get;
-const bufferLengthOf = Reflect.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
 
 const detachedInput = (): InvalidArgumentError =>
   new InvalidArgumentError('an input buffer was detached or resized below the retained byte range', 'detached-input');
 
 const isFixedArrayBuffer = (buffer: ArrayBufferLike): boolean => {
-  // ECMA-262, 25.1.6.1 and 25.1.6.5: both getters reject shared buffers, and resizable reports whether the buffer can resize.
+  // ECMA-262, 25.1.6.5: the resizable getter rejects shared buffers, and reports whether the buffer can resize. A buffer is fixed only when it says so.
   try {
-    return resizableOf === undefined ? typeof bufferLengthOf?.call(buffer) === 'number' : !resizableOf.call(buffer);
+    return resizableOf?.call(buffer) === false;
   } catch (error: unknown) {
     if (error instanceof TypeError) {
       return false;

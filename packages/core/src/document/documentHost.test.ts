@@ -166,6 +166,16 @@ describe('layers of a loaded document', () => {
     expect(texts).toStrictEqual([false, true]);
   });
 
+  // ISO 32000-1:2008, 7.3.7: a key written twice has no one value to extend.
+  it('refuses a catalog that writes OCProperties twice', () => {
+    const document = layered(`${CONFIGURED}/OCProperties<</OCGs[10 0 R]/D<<>>>>`, [{ number: 20, body: '<<>>' }]);
+    const create = (): void => {
+      document.optionalContentGroup('New');
+    };
+    expect(create).toThrow(UnsupportedFeatureError);
+    expect(create).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  });
+
   it('refuses a configuration for another intent and leaves the file as it was', () => {
     const document = layered(CONFIGURED, [{ number: 20, body: '<</Intent/Design/Order[10 0 R]>>' }]);
     const before = properties(document);

@@ -9,6 +9,7 @@ import { ParseError } from '../error/parseError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { fieldWidths, indexRuns, streamData } from '../save/xrefWriter.ts';
@@ -53,7 +54,9 @@ const read = (dictionary: string, data: Uint8Array, prefix = ''): Read => {
     warnings.push(warning);
   };
   const text = `${prefix}9 0 obj\n<<${dictionary}/Length ${String(data.length)}>>\nstream\n${latin1(data)}\nendstream\nendobj\n`;
-  const section = readXrefStream(new ByteSource(encode(text)), prefix.length, {
+  const source = new ByteSource(encode(text));
+  const section = readXrefStream(source, prefix.length, {
+    endstreams: new EndstreamIndex(source),
     warn,
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
     maxObjectBytes: Number.POSITIVE_INFINITY,
@@ -120,7 +123,9 @@ describe('cross-reference streams', () => {
     const readSource = (input: Uint8Array | ReadonlyArray<Uint8Array>) =>
       inOperation(() => {
         const meter = currentMeter();
-        const section = readXrefStreamRaw(new ByteSource(input), 0, {
+        const source = new ByteSource(input);
+        const section = readXrefStreamRaw(source, 0, {
+          endstreams: new EndstreamIndex(source),
           warn: () => undefined,
           maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
           maxObjectBytes: Number.POSITIVE_INFINITY,

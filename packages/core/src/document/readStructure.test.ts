@@ -7,6 +7,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import { operationBudgets, withBudgets } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { buildPdf, latin1Bytes } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
@@ -42,11 +43,13 @@ describe('cross-reference structure', () => {
     const read = (maxProcessedBytes: number) => {
       const log = new LoadLog();
       const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: 0 });
+      const source = new ByteSource(invalid.bytes);
       const session = {
-        source: new ByteSource(invalid.bytes),
+        source,
         log,
         names: new Map<string, Uint8Array>(),
         options: {
+          endstreams: new EndstreamIndex(source),
           maxDecodedBytes: 1_048_576,
           maxNesting: 256,
           maxTokenBytes: 65_536,

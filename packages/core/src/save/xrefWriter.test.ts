@@ -14,6 +14,7 @@ import { inflateZlib } from '../flate/inflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
@@ -40,6 +41,12 @@ const context = {
   maxNesting: 256,
   maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
   maxDecodedBytes: 1 << 26,
+};
+
+// The cross-reference stream at the start of `bytes`, read as a load reads it.
+const readStreamOf = (bytes: Uint8Array) => {
+  const source = new ByteSource(bytes);
+  return readXrefStream(source, 0, { ...context, endstreams: new EndstreamIndex(source) });
 };
 
 const written = (write: (writer: ByteWriter) => void): string => {
@@ -198,7 +205,7 @@ const readPredicted = (entries: ReadonlyMap<number, Entry>, size: number): Reado
     },
     { fractionDigits: 0 },
   );
-  return entryList(readXrefStream(new ByteSource(latin1Bytes(`9 0 obj\n${latin1Text(value)}\nendobj\n`)), 0, context).entries);
+  return entryList(readStreamOf(latin1Bytes(`9 0 obj\n${latin1Text(value)}\nendobj\n`)).entries);
 };
 
 describe('cross-reference stream data', () => {
@@ -292,7 +299,7 @@ describe('properties', () => {
         // ISO 32000-1:2008, 7.5.8.2, Table 17: Size, W and Index describe the rows.
         const dictionary = `/Type/XRef/Size ${String(size)}/W[1 ${String(widths[0])} ${String(widths[1])}]/Index[${integers(indexRuns(entries)).join(' ')}]/Length ${String(data.length)}`;
         const bytes = latin1Bytes(`9 0 obj\n<<${dictionary}>>\nstream\n${data}\nendstream\nendobj\n`);
-        expect(entryList(readXrefStream(new ByteSource(bytes), 0, context).entries)).toStrictEqual(entries.map(entry => asRead(entry)));
+        expect(entryList(readStreamOf(bytes).entries)).toStrictEqual(entries.map(entry => asRead(entry)));
       }),
     );
   });

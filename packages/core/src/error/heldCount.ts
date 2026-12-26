@@ -26,6 +26,11 @@ export class HeldMirror {
     this.held = held;
   }
 
+  /** The bytes taken and not given back. */
+  get bytes(): number {
+    return this.taken;
+  }
+
   /** Takes or gives back the difference between `bytes` and what is taken, so that `bytes` are taken. */
   to(bytes: number): void {
     if (this.held === undefined) {
@@ -66,6 +71,80 @@ export class TakenCount implements HeldCount {
 export interface ElasticCount extends HeldCount {
   /** The bytes that can still be taken without the ledger dropping what another holder keeps or refusing: unbounded without a bound. */
   readonly room: number;
+}
+
+/**
+ * What a cache that can drop what it keeps has taken through the ElasticCount of the call running, and, while a call runs inside another, the counts attached before, each returned to when the one attached after it is released.
+ * While the cache is being brought within a count or drops what it keeps, it is not brought within one again nor asked to drop anything more.
+ */
+export class ElasticHolding {
+  // The bytes the cache keeps.
+  private readonly kept: () => number;
+  // Drops what it can of what the cache keeps past `limit`, the most the count attached has room for.
+  private readonly fit: (limit: number) => void;
+  private attached: { readonly count: ElasticCount; readonly taken: HeldMirror } | undefined = undefined;
+  private busy = false;
+
+  constructor(kept: () => number, fit: (limit: number) => void) {
+    this.kept = kept;
+    this.fit = fit;
+  }
+
+  /** Takes the bytes the cache keeps through `count`, dropping first what does not fit in its room, until the function returned is called, which gives them back and returns to the count attached before. */
+  holdIn(count: ElasticCount): () => void {
+    const previous = this.attached;
+    this.attached = { count, taken: new HeldMirror(count) };
+    this.settle();
+    return () => {
+      const own = this.attached;
+      this.attached = previous;
+      own?.taken.to(0);
+      this.settle();
+    };
+  }
+
+  /** Takes `bytes` more before the cache keeps them; false, taking nothing, when they do not fit the count's room, and true with no count attached. */
+  take(bytes: number): boolean {
+    const { attached } = this;
+    if (attached === undefined) {
+      return true;
+    }
+    if (bytes > attached.count.room) {
+      return false;
+    }
+    attached.taken.to(attached.taken.bytes + bytes);
+    return true;
+  }
+
+  /** Brings what the count attached has taken to the bytes the cache keeps, dropping first what does not fit in its room. */
+  settle(): void {
+    const { attached } = this;
+    if (attached === undefined || this.busy) {
+      return;
+    }
+    this.whileBusy(() => {
+      this.fit(attached.taken.bytes + attached.count.room);
+      attached.taken.to(this.kept());
+    });
+  }
+
+  /** Runs `drop`, which drops what another holder needs room for, and gives it back to the count attached; `drop` is not run with no count attached, or while the cache is busy. */
+  drop(drop: () => void): void {
+    if (this.attached === undefined || this.busy) {
+      return;
+    }
+    this.whileBusy(drop);
+    this.settle();
+  }
+
+  private whileBusy(run: () => void): void {
+    this.busy = true;
+    try {
+      run();
+    } finally {
+      this.busy = false;
+    }
+  }
 }
 
 // The count the strings of each parse in progress take through, while the operation `applies` says is the one it was set for runs.

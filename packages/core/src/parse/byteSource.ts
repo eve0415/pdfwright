@@ -10,6 +10,7 @@ import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { SpanView } from '../object/spanView.ts';
 import { SourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { twoSpanLayout } from '../object/twoSpanLayout.ts';
 
 import { isWhitespace } from './characterClass.ts';
 import { HeldWarnings } from './loadWarning.ts';
@@ -18,11 +19,6 @@ import { StagedBudget } from './stagedBudget.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 const EMPTY = new Uint8Array();
-
-// A span of the source with the index of the segment it lies in.
-interface KeptSpan extends LocatedSpan {
-  readonly index: number;
-}
 
 // Runs `run` with the warnings it reports held as HeldWarnings holds them, and replays them once it returns, so that those of a run that throws are dropped, with LexContext.poll asking `meter` for its stop checks, and with LexContext.checkPending throwing `meter`'s error once the work pending passes what `meter` has left.
 const heldWarnings = <T>(context: LexContext, meter: WorkBudget, run: (context: LexContext) => T): T => {
@@ -255,9 +251,7 @@ export class ByteSource {
   private spanWindow(offset: number, end: number, meter: WorkMeter): { readonly window: LexWindow; readonly exhausted: () => boolean } {
     const { pages } = this;
     let exhausted = false;
-    let last: KeptSpan | undefined;
-    let before: KeptSpan | undefined;
-    const span = (index: number): KeptSpan => {
+    const readSpan = (index: number): LocatedSpan => {
       const base = this.start(index);
       let bytes: Uint8Array;
       if (pages === undefined) {
@@ -271,18 +265,9 @@ export class ByteSource {
         }
       }
       const from = Math.max(offset - base, 0);
-      return { index, bytes: bytes.subarray(from, Math.min(end - base, bytes.length)), start: base + from - offset };
+      return { bytes: bytes.subarray(from, Math.min(end - base, bytes.length)), start: base + from - offset };
     };
-    const spans = new SpanView({
-      byteLength: end - offset,
-      locateSpan: position => {
-        const index = this.segmentIndex(offset + position);
-        if (last?.index !== index) {
-          [last, before] = [before?.index === index ? before : span(index), last];
-        }
-        return last;
-      },
-    });
+    const spans = new SpanView(twoSpanLayout(end - offset, position => this.segmentIndex(offset + position), readSpan));
     return { window: { bytes: EMPTY, spans, base: offset, final: end >= this.length, sourceLength: this.length }, exhausted: () => exhausted };
   }
 

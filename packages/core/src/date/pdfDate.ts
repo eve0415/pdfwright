@@ -31,10 +31,15 @@ const daysInMonth = (year: number, month: number): number => {
   return 31;
 };
 
-/** Validates calendar components and creates an immutable PDF date. */
-export const pdfDate = (components: PdfDateComponents): PdfDate => {
-  // ISO 32000-1:2008, 7.9.4 gives the ranges for month, day, clock fields, and UTC offset fields.
-  const { year, month, day, hour, minute, second, offset } = components;
+// The date of the components, not yet checked. The offset fields are read once and copied, so that a caller changing its object afterwards cannot change the date that was checked.
+const frozenDate = (components: PdfDateComponents): PdfDate => {
+  const { offset } = components;
+  const copy = offset === 'Z' ? offset : Object.freeze({ sign: offset.sign, hours: offset.hours, minutes: offset.minutes });
+  return Object.freeze({ ...components, offset: copy, kind: 'pdfDate' });
+};
+
+// What ISO 32000-1:2008, 7.9.4 rules out in the fields of a date, which gives the ranges for month, day, clock fields and UTC offset fields; undefined for a date it allows.
+const dateProblem = ({ year, month, day, hour, minute, second, offset }: PdfDateComponents): string | undefined => {
   if (
     !inRange(year, 0, 9999) ||
     !inRange(month, 1, 12) ||
@@ -43,20 +48,25 @@ export const pdfDate = (components: PdfDateComponents): PdfDate => {
     !inRange(minute, 0, 59) ||
     !inRange(second, 0, 59)
   ) {
-    throw new ValidationError('PDF date has an out-of-range field');
+    return 'PDF date has an out-of-range field';
   }
   if (day > daysInMonth(year, month)) {
-    throw new ValidationError('Writer policy: PDF date must name an actual calendar day');
+    return 'Writer policy: PDF date must name an actual calendar day';
   }
-  if (offset === 'Z') {
-    return Object.freeze({ ...components, kind: 'pdfDate' });
+  if (offset !== 'Z' && (!['+', '-'].includes(offset.sign) || !inRange(offset.hours, 0, 23) || !inRange(offset.minutes, 0, 59))) {
+    return 'PDF date has an out-of-range UTC offset';
   }
-  // The offset fields are read once and copied, so that a caller changing its object afterwards cannot change the validated date.
-  const { sign, hours, minutes } = offset;
-  if (!['+', '-'].includes(sign) || !inRange(hours, 0, 23) || !inRange(minutes, 0, 59)) {
-    throw new ValidationError('PDF date has an out-of-range UTC offset');
+  return undefined;
+};
+
+/** Validates calendar components and creates an immutable PDF date. */
+export const pdfDate = (components: PdfDateComponents): PdfDate => {
+  const date = frozenDate(components);
+  const problem = dateProblem(date);
+  if (problem !== undefined) {
+    throw new ValidationError(problem);
   }
-  return Object.freeze({ ...components, offset: Object.freeze({ sign, hours, minutes }), kind: 'pdfDate' });
+  return date;
 };
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0');
@@ -110,19 +120,6 @@ const PRECISIONS: ReadonlyArray<PdfDatePrecision> = ['year', 'month', 'day', 'ho
 // The offset is O, then HH, then an apostrophe and mm; an apostrophe after mm, which many writers add, is tolerated.
 const DATE_PATTERN = /^D:(\d{4})((?:\d{2}){0,5})(?:([Z+-])(?:(\d{2})(?:'(?:(\d{2})'?)?)?)?)?$/u;
 
-const clockInRange = (components: PdfDateComponents): boolean => {
-  const { year, month, day, hour, minute, second, offset } = components;
-  const offsetInRange = offset === 'Z' || (inRange(offset.hours, 0, 23) && inRange(offset.minutes, 0, 59));
-  return (
-    inRange(month, 1, 12) &&
-    inRange(day, 1, daysInMonth(year, month)) &&
-    inRange(hour, 0, 23) &&
-    inRange(minute, 0, 59) &&
-    inRange(second, 0, 59) &&
-    offsetInRange
-  );
-};
-
 /**
  * Reads a date string of ISO 32000-1:2008, 7.9.4, in which every field after the year may be omitted; undefined for any other string, including one that names no actual calendar day.
  * "If no UT information is specified, the relationship of the specified time to UT shall be considered to be GMT", so such a date reads with offset Z and zone 'absent'.
@@ -142,9 +139,9 @@ export const parsePdfDate = (text: string): ParsedPdfDate | undefined => {
     return undefined;
   }
   const offset: PdfDateComponents['offset'] = sign === '+' || sign === '-' ? { sign, hours, minutes } : 'Z';
-  const components = { year: Number(year), month, day, hour, minute, second, offset };
-  if (!clockInRange(components)) {
+  const date = frozenDate({ year: Number(year), month, day, hour, minute, second, offset });
+  if (dateProblem(date) !== undefined) {
     return undefined;
   }
-  return { date: pdfDate(components), precision: PRECISIONS[numbers.length - 1] ?? 'year', zone: sign === undefined ? 'absent' : 'explicit' };
+  return { date, precision: PRECISIONS[numbers.length - 1] ?? 'year', zone: sign === undefined ? 'absent' : 'explicit' };
 };

@@ -3,6 +3,7 @@ import type { RangeReader } from '../object/streamBytes.ts';
 import type { CallbackResult } from '../operation/deferredResult.ts';
 
 import { checkAllocationLength } from '../error/allocation.ts';
+import { ElasticHolding } from '../error/heldCount.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -147,8 +148,13 @@ export class SourcePages implements RangeReader {
   // The pages kept, least recently used first, and their bytes together.
   private readonly pages = new Map<number, Uint8Array<ArrayBuffer>>();
   private keptBytes = 0;
-  // The count of the call running that the pages kept take through, and what it has taken.
-  private holding: { readonly count: ElasticCount; taken: number } | undefined = undefined;
+  // What the count of the call running has taken for the pages kept.
+  private readonly holding = new ElasticHolding(
+    () => this.keptBytes,
+    limit => {
+      this.dropPast(limit);
+    },
+  );
   // The buffers of ranges that stand for views of the source, which cost what a view costs.
   private readonly held = new WeakSet<ArrayBufferLike>();
 
@@ -203,7 +209,7 @@ export class SourcePages implements RangeReader {
     while (this.pages.size > this.maxPages && this.dropOldest()) {
       // Each step drops one page.
     }
-    this.settleHeld();
+    this.holding.settle();
     return page;
   }
 
@@ -212,29 +218,21 @@ export class SourcePages implements RangeReader {
    * The cache keeps the pages that fit in the count's room: as it grows, and when it is attached, it drops what does not fit, least recently used first, and `dropHeld` drops pages another holder needs room for. A page dropped is read again, and counted against `maxSourceReadBytes` again, when it is next needed.
    */
   holdIn(count: ElasticCount): () => void {
-    const previous = this.holding;
-    this.holding = { count, taken: 0 };
-    this.settleHeld();
-    return () => {
-      const own = this.holding;
-      this.holding = previous;
-      if (own !== undefined && own.taken > 0) {
-        own.count.release(own.taken);
-      }
-      this.settleHeld();
-    };
+    return this.holding.holdIn(count);
   }
 
   /** Drops the pages used least recently until the cache keeps `bytes` fewer or none, and gives back what it dropped. */
   dropHeld(bytes: number): void {
-    if (this.holding === undefined) {
-      return;
-    }
-    const target = this.keptBytes - bytes;
-    while (this.keptBytes > target && this.dropOldest()) {
+    this.holding.drop(() => {
+      this.dropPast(this.keptBytes - bytes);
+    });
+  }
+
+  // Drops the pages used least recently until those kept have at most `limit` bytes.
+  private dropPast(limit: number): void {
+    while (this.keptBytes > limit && this.dropOldest()) {
       // Each step drops one page.
     }
-    this.settleHeld();
   }
 
   // Drops the page used least recently; false when none is kept.
@@ -246,23 +244,6 @@ export class SourcePages implements RangeReader {
     this.pages.delete(oldest[0]);
     this.keptBytes -= oldest[1].byteLength;
     return true;
-  }
-
-  // Brings what the count has taken to the bytes of the pages kept, dropping first the pages that do not fit in its room.
-  private settleHeld(): void {
-    const holding = this.holding;
-    if (holding === undefined) {
-      return;
-    }
-    while (this.keptBytes - holding.taken > holding.count.room && this.dropOldest()) {
-      // Each step drops one page.
-    }
-    if (this.keptBytes > holding.taken) {
-      holding.count.reserve(this.keptBytes - holding.taken);
-    } else if (this.keptBytes < holding.taken) {
-      holding.count.release(holding.taken - this.keptBytes);
-    }
-    holding.taken = this.keptBytes;
   }
 
   /** Page `index` when the cache keeps it, without reading it or changing which page the cache drops next; undefined otherwise. */

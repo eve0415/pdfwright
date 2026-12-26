@@ -18,7 +18,7 @@ import { PdfDictionaryEntries, pdfReference } from '../object/pdfObject.ts';
 import { heldContiguousBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
-import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
+import { BLOCK_BYTES, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { renderPage } from '../render/renderPage.ts';
@@ -49,7 +49,8 @@ interface StoreOptions {
   readonly source?: ByteSource;
 }
 
-const contextOf = (warnings: Array<LoadWarning>, options: StoreOptions = {}) => ({
+const contextOf = (source: ByteSource, warnings: Array<LoadWarning>, options: StoreOptions = {}) => ({
+  endstreams: new EndstreamIndex(source),
   warn: (warning: LoadWarning): void => {
     warnings.push(warning);
   },
@@ -68,7 +69,7 @@ const contextOf = (warnings: Array<LoadWarning>, options: StoreOptions = {}) => 
 const storeFrom = (bytes: Uint8Array, startxref: number, options: StoreOptions = {}): Store => {
   const source = options.source ?? new ByteSource(bytes);
   const warnings: Array<LoadWarning> = [];
-  const context = contextOf(warnings, options);
+  const context = contextOf(source, warnings, options);
   const chain = readSectionChain(source, { startxref, shift: 0 }, context);
   return { store: new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context), warnings };
 };
@@ -76,7 +77,8 @@ const storeFrom = (bytes: Uint8Array, startxref: number, options: StoreOptions =
 // A store over hand-made cross-reference entries, for entries no well-formed file has.
 const storeOfEntries = (bytes: Uint8Array, entries: ReadonlyArray<XrefEntry>, options: StoreOptions = {}): Store => {
   const warnings: Array<LoadWarning> = [];
-  return { store: new ObjectStore(new ByteSource(bytes), indexOfEntries(entries), contextOf(warnings, options)), warnings };
+  const source = new ByteSource(bytes);
+  return { store: new ObjectStore(source, indexOfEntries(entries), contextOf(source, warnings, options)), warnings };
 };
 
 // The cross-reference entry of member `index` of object stream `location`.
@@ -177,11 +179,12 @@ const countingStoreOf = (pdf: TestPdf, parsedObjectCacheBytes: number, maxPinned
     }
   }
   const warnings: Array<LoadWarning> = [];
+  const source = new ByteSource(pdf.bytes);
   const context = contextOf(
+    source,
     warnings,
     maxPinnedObjectStreamBytes === undefined ? { parsedObjectCacheBytes } : { parsedObjectCacheBytes, maxPinnedObjectStreamBytes },
   );
-  const source = new ByteSource(pdf.bytes);
   const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
   return { store: new DecodeCountingStore(source, ObjectIndex.fromSections(searchOrder(chain)), context), decodes: () => decoded.size, lookups: () => lookups };
 };
@@ -214,10 +217,6 @@ const decodesFor = (parsedObjectCacheBytes: number, sequence: ReadonlyArray<numb
     store.resolve(number, 0);
   }
   return decodes();
-};
-
-const ignore = (): void => {
-  // The stream error is the only result under test.
 };
 
 // Streams 10 onwards with Length 0 and no endstream of their own, so that the data of each runs to the one endstream of the file, which ends object 9 after `filler` bytes of the letter e, where a search for endstream stops to compare.
@@ -327,21 +326,8 @@ describe('object store', () => {
       },
     ]);
     const entries = [...pdf.offsets].map(([objectNumber, location]) => ({ objectNumber, type: 'file' as const, location, generation: 0 }));
-    const context = {
-      warn: ignore,
-      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-      maxObjectBytes: Number.POSITIVE_INFINITY,
-      names: new Map(),
-      maxNesting: 256,
-      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-      maxDecodedBytes: 1_048_576,
-      maxObjectStreamMembers: 1000,
-      generationMismatch: 'error' as const,
-      parsedObjectCacheBytes: 1_048_576,
-      maxPinnedObjectStreamBytes: Number.MAX_SAFE_INTEGER,
-    };
     const source = new ByteSource(pdf.bytes);
-    const store = new ObjectStore(source, indexOfEntries(entries), context);
+    const store = new ObjectStore(source, indexOfEntries(entries), contextOf(source, []));
     expect(() => store.parse(2)).toThrow(ParseError);
   });
 
@@ -699,15 +685,15 @@ describe('object store', () => {
     // The parses of stream object 14 under a budget of `parsedObjectCacheBytes`.
     const parsesOf14 = (parsedObjectCacheBytes: number): number => {
       const parsed: Array<number> = [];
+      const source = new ByteSource(pdf.bytes);
       const context = {
-        ...contextOf([], { parsedObjectCacheBytes }),
+        ...contextOf(source, [], { parsedObjectCacheBytes }),
         beforeRead: (read: SourceRead): undefined => {
           if (read.kind === 'object') {
             parsed.push(read.objectNumber);
           }
         },
       };
-      const source = new ByteSource(pdf.bytes);
       const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
       const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
       for (const number of [20, 22, 24, 26]) {
@@ -857,7 +843,7 @@ describe('object store', () => {
     ]);
     const cut = pdf.bytes.indexOf(0x7a) + 401;
     const source = new ByteSource([pdf.bytes.slice(0, cut), pdf.bytes.slice(cut)]);
-    const context = contextOf([]);
+    const context = contextOf(source, []);
     const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
     const index = ObjectIndex.fromSections(searchOrder(chain));
     const store = new ObjectStoreOutsideOperation(source, index, context);
@@ -1212,13 +1198,13 @@ describe('object store', () => {
       },
     ]);
     const parsed: Array<string> = [];
+    const source = new ByteSource(pdf.bytes);
     const context = {
-      ...contextOf([], { parsedObjectCacheBytes: 1500 }),
+      ...contextOf(source, [], { parsedObjectCacheBytes: 1500 }),
       beforeRead: (read: SourceRead): undefined => {
         parsed.push(`${read.kind} ${String(read.objectNumber)}`);
       },
     };
-    const source = new ByteSource(pdf.bytes);
     const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
     const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
     const reads = [3, 200, 3, 23, 26].map(number => {
@@ -1632,7 +1618,7 @@ const parses = (
 ): ReadonlyArray<number> => {
   const parsed: Array<number> = [];
   const context = {
-    ...contextOf([], { parsedObjectCacheBytes }),
+    ...contextOf(source, [], { parsedObjectCacheBytes }),
     beforeRead: (read: SourceRead): undefined => {
       if (read.kind === 'object') {
         parsed.push(read.objectNumber);
@@ -1734,8 +1720,8 @@ describe('the budget of parsed objects', () => {
     ]);
     // A segment boundary after xyz leaves the outer copy's data in one segment, a view that costs nothing, and splits the inner copy's across two, so the inner copy costs 928 + 640 = 1,568, more than the budget, and is held, while the outer copy costs 928 and is cached. The first x in the file starts xyz.
     const cut = pdf.bytes.indexOf(0x78) + 3;
-    const context = contextOf([], { parsedObjectCacheBytes: 1300 });
     const source = new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]);
+    const context = contextOf(source, [], { parsedObjectCacheBytes: 1300 });
     const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
     const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
     // Object 7 costs 40 × 25 + 128 = 1,128, so reading it evicts the cached copy of 3 before 3 is read again.
@@ -2305,8 +2291,8 @@ describe('how the source writes an object', () => {
       }
     }
     const warnings: Array<LoadWarning> = [];
-    const context = contextOf(warnings);
     const source = new ByteSource(pdf.bytes);
+    const context = contextOf(source, warnings);
     const store = new Counting(
       source,
       ObjectIndex.fromSections(searchOrder(readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context))),
@@ -2369,8 +2355,9 @@ describe('reads from inside beforeRead', () => {
     const outcomes: Array<unknown> = [];
     const state: Observer = { armed: false, store: undefined };
     const warnings: Array<LoadWarning> = [];
+    const source = new ByteSource(pdf.bytes);
     const context = {
-      ...contextOf(warnings),
+      ...contextOf(source, warnings),
       beforeRead: (): undefined => {
         const { store } = state;
         if (state.armed && store !== undefined) {
@@ -2384,7 +2371,6 @@ describe('reads from inside beforeRead', () => {
         }
       },
     };
-    const source = new ByteSource(pdf.bytes);
     const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
     const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
     state.store = store;

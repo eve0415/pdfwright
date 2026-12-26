@@ -12,7 +12,8 @@ export interface LocatedSpan {
   readonly start: number;
 }
 
-interface SpanLayout {
+/** A stream's length, and the span that holds each position of it, for data whose spans are read as they are reached. */
+export interface SpanLayout {
   readonly byteLength: number;
   readonly locateSpan: (position: number) => LocatedSpan;
 }
