@@ -309,6 +309,20 @@ describe('where the first way finds no glyph', () => {
     expect(select({ symbolic: true, code: 0x81, otherUnicode })).toBe(123);
   });
 
+  it.each(['windowsUnicode', 'otherUnicode'] as const)(
+    'takes the code in the private-use ranges of a (3, 0) subtable through %s, after the code itself',
+    subtable => {
+      const privateUse = lookup([
+        [0x8d, 131],
+        [0xf0_8d, 132],
+        [0xf0_8e, 133],
+        [0xf1_8e, 134],
+        [0xf2_8f, 135],
+      ]);
+      expect([0x8d, 0x8e, 0x8f, 0x90].map(code => select({ symbolic: true, code, [subtable]: privateUse }))).toStrictEqual([131, 133, 135, 0]);
+    },
+  );
+
   it('selects glyph 0, .notdef, when no way finds a glyph', () => {
     expect(select({})).toBe(0);
     expect(select({ symbolic: true })).toBe(0);
