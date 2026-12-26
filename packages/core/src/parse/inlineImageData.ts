@@ -1,12 +1,12 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
-import type { Lexer } from '../parse/lexer.ts';
+import type { Lexer } from './lexer.ts';
 
 import { knownFilterName } from '../object/filterName.ts';
 import { latin1, nameOf } from '../object/objectValues.ts';
 import { byteAt } from '../object/spanView.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
 
+import { isWhitespace } from './characterClass.ts';
 import { inlineImageParameters } from './inlineImageParameters.ts';
 
 const COMPONENTS = new Map([

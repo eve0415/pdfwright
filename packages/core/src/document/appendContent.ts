@@ -11,7 +11,6 @@ import type { PageEntry } from './pageTree.ts';
 import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecord } from './resourceRecord.ts';
 import type { ResourceCategory } from './resourceSharing.ts';
 
-import { readContentByteSpans } from '../content/contentOperations.ts';
 import { checkOperands } from '../content/operands.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -25,6 +24,7 @@ import { latin1, numberOf, referenceKey, referenceLabel } from '../object/object
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
+import { readContentByteSpans } from '../parse/contentOperations.ts';
 
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { ContentScope } from './contentScope.ts';

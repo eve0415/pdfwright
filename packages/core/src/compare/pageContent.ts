@@ -8,7 +8,6 @@ import type { Decoded } from './decodedStream.ts';
 import type { Differences } from './differenceList.ts';
 import type { GraphContext } from './valueGraph.ts';
 
-import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { referenceKey } from '../object/objectValues.ts';
@@ -17,6 +16,7 @@ import { byteView, SpanView } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
+import { InlineImageEnds, inlineImageExtent } from '../parse/inlineImageData.ts';
 import { lexerForView } from '../parse/lexer.ts';
 
 import { OperationWalk, sameOperation } from './contentTokens.ts';

@@ -1,6 +1,5 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { Lut8LabEncoding } from '../color/pcs.ts';
-import type { ContentOperand, SpannedContentOperation } from '../content/contentOperations.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
@@ -8,12 +7,11 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfName, PdfObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { ContentOperand, SpannedContentOperation } from '../parse/contentOperations.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
-import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { FILLING_MODES, isTextRenderingMode, STROKING_MODES, TEXT_SHOWING } from '../content/operands.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
@@ -24,6 +22,8 @@ import { nameIs } from '../object/nameBytes.ts';
 import { latin1, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
+import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../parse/contentOperations.ts';
+import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { conversionIntent } from './conversionIntent.ts';

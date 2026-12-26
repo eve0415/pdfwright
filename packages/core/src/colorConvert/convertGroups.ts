@@ -10,12 +10,12 @@ import type { SpaceCache } from './sourceSpace.ts';
 
 import { hexText } from '../bytes/hexText.ts';
 import { stateCompositing } from '../content/compositing.ts';
-import { readContentByteSpans } from '../content/contentOperations.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { readContentByteSpans } from '../parse/contentOperations.ts';
 
 import { walkCarrierContents } from './carrierContents.ts';
 import { luminosityScan } from './luminosityMasks.ts';

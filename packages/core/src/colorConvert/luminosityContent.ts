@@ -1,13 +1,13 @@
-import type { ContentOperand, InlineImage, SpannedContentOperation } from '../content/contentOperations.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
+import type { ContentOperand, InlineImage, SpannedContentOperation } from '../parse/contentOperations.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { readContentByteSpans } from '../content/contentOperations.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { clipUnit } from '../number/clipUnit.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
+import { readContentByteSpans } from '../parse/contentOperations.ts';
 
 interface ColourState {
   readonly fillRgb: boolean;

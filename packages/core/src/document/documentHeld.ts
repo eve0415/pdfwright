@@ -5,6 +5,9 @@ import type { DocumentInternals } from './documentInternals.ts';
 import type { EditedObjects, ObjectChange } from './editedObjects.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
+import { isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import {
   OPERAND_ARRAY_BYTES,
   OPERAND_BYTE_ARRAY_BYTES,
@@ -13,10 +16,7 @@ import {
   OPERAND_REFERENCE_BYTES,
   OPERAND_SCALAR_BYTES,
   OPERAND_SLOT_BYTES,
-} from '../content/contentOperations.ts';
-import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
-import { isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
-import { HeldBytes } from '../operation/heldBytes.ts';
+} from '../parse/contentOperations.ts';
 import { LOAD_WARNING_BYTES } from '../xref/loadHeld.ts';
 
 /** The bytes an edited object's entry is counted at beside its value: its slot in the map of changes and the change object, which holds the generation and the value. */

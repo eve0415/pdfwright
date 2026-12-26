@@ -1,12 +1,11 @@
 import type { ResourceCategory } from '../document/resourceSharing.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
-import type { ContentOperand, InlineImage } from './contentOperations.ts';
+import type { ContentOperand, InlineImage } from '../parse/contentOperations.ts';
 
 import { holdsName } from '../object/longNameKeys.ts';
 import { latin1 } from '../object/objectValues.ts';
-
-import { directValues } from './contentOperations.ts';
-import { inlineImageParameters } from './inlineImageParameters.ts';
+import { directValues } from '../parse/contentOperations.ts';
+import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 
 // The operators whose first operand names a resource, with its category.
 const FIRST_OPERAND: ReadonlyMap<string, ResourceCategory> = new Map([

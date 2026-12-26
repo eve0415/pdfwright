@@ -5,11 +5,11 @@ import { describe, expect, it } from 'vitest';
 
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteView, SpanView } from '../object/spanView.ts';
-import { DEFAULT_MAX_TOKEN_BYTES, Lexer, lexerForView } from '../parse/lexer.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
 import { endsAtFirstEi, InlineImageEnds, inlineImageExtent } from './inlineImageData.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer, lexerForView } from './lexer.ts';
 
 const integer = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 

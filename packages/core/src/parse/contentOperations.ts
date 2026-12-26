@@ -3,8 +3,8 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
-import type { Keyword, LexContext, Token } from '../parse/lexer.ts';
-import type { ValueLimit } from '../parse/parseObject.ts';
+import type { Keyword, LexContext, Token } from './lexer.ts';
+import type { ValueLimit } from './parseObject.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -12,11 +12,11 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
 import { byteRange, byteView, checkCurrentBytes } from '../object/spanView.ts';
 import { heldContiguousBytes, retainStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
-import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
-import { chargeLexer, parseObject } from '../parse/parseObject.ts';
-import { WindowEndError } from '../parse/windowEndError.ts';
 
 import { InlineImageEnds, inlineImageExtent } from './inlineImageData.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from './lexer.ts';
+import { chargeLexer, parseObject } from './parseObject.ts';
+import { WindowEndError } from './windowEndError.ts';
 
 // An operator cannot consume an unbounded stack, even when the stream has few or no operators.
 export const MAX_CONTENT_OPERANDS = 16_384;

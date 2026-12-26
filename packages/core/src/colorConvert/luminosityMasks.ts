@@ -17,8 +17,6 @@ import { hexText } from '../bytes/hexText.ts';
 import { calibratedProfile } from '../color/calibratedSource.ts';
 import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
-import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
-import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { NAMED_FAMILIES } from '../content/nameUses.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -37,6 +35,8 @@ import { inMemory } from '../object/publicObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { chargeImage } from '../operation/operation.ts';
+import { directValues, readContentByteSpans } from '../parse/contentOperations.ts';
+import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 
 import { compressedFilter } from './compressedFilter.ts';
 import { stencilRow } from './convertImages.ts';

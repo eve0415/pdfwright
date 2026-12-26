@@ -1,4 +1,3 @@
-import type { ContentOperand } from '../content/contentOperations.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
@@ -8,6 +7,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { ContentOperand } from '../parse/contentOperations.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { OverprintSearch } from './overprintResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
@@ -16,8 +16,6 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
-import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
-import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { FILLING_MODES, STROKING_MODES } from '../content/operands.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { requireInternals } from '../document/documentInternals.ts';
@@ -38,6 +36,8 @@ import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView, SpanView } from '../object/spanView.ts';
 import { memoryStreamBytes, sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { currentMeter, mustPropagate } from '../operation/operation.ts';
+import { directValues, readContentByteSpans } from '../parse/contentOperations.ts';
+import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 

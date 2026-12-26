@@ -1,4 +1,3 @@
-import type { InlineImage } from '../content/contentOperations.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
@@ -6,13 +5,13 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { InlineImage } from '../parse/contentOperations.ts';
 import type { CompressedFilter } from './compressedFilter.ts';
 import type { InlineEntries } from './inlineImageEntries.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { inlineImageKey } from '../content/inlineImageParameters.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -26,6 +25,7 @@ import { latin1 } from '../object/objectValues.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { chargeImage } from '../operation/operation.ts';
+import { inlineImageKey } from '../parse/inlineImageParameters.ts';
 import { serializeValue } from '../serialize/serializeObject.ts';
 
 import { compressedFilter } from './compressedFilter.ts';

@@ -6,8 +6,6 @@ import type { Lexer, Token } from '../parse/lexer.ts';
 
 import { compareBytes } from '../bytes/compareBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
-import { CONTENT_VALUE_LIMIT, MAX_CONTENT_OPERANDS } from '../content/contentOperations.ts';
-import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -16,6 +14,8 @@ import { byteRange } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS, singleItemArrayRun } from '../object/valueWalk.ts';
 import { currentMeter } from '../operation/operation.ts';
+import { CONTENT_VALUE_LIMIT, MAX_CONTENT_OPERANDS } from '../parse/contentOperations.ts';
+import { InlineImageEnds, inlineImageExtent } from '../parse/inlineImageData.ts';
 import { lexerForView, quietLexContext } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 

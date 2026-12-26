@@ -12,9 +12,9 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
+import type { ContentOperation, InlineImage, SpannedContentOperation } from '../parse/contentOperations.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
-import type { ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 import type { FontSelection } from './fontSelections.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
@@ -44,10 +44,6 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
 import { chargeItems, operationMemo } from '../operation/itemWork.ts';
 import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
-import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
-
-import { BLEND_MODES } from './blendModes.ts';
-import { Clip, rectanglePath } from './clip.ts';
 import {
   directValues,
   MAX_CONTENT_DEPTH,
@@ -57,13 +53,17 @@ import {
   readContentByteSpans,
   readTransientContent,
   STOP_POLL_OPERATIONS,
-} from './contentOperations.ts';
+} from '../parse/contentOperations.ts';
+import { inlineImageKey, inlineImageParameters } from '../parse/inlineImageParameters.ts';
+import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
+
+import { BLEND_MODES } from './blendModes.ts';
+import { Clip, rectanglePath } from './clip.ts';
 import { colorSpaceFamily, componentCount, componentRanges, processComponents } from './defaultColorSpace.ts';
 import { FontSelections, HELD_FONTS_HELD } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
-import { inlineImageKey, inlineImageParameters } from './inlineImageParameters.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, isFiniteMatrix, multiply, multiplyAt, transformPoint } from './matrix.ts';
 import { NAMED_FAMILIES } from './nameUses.ts';

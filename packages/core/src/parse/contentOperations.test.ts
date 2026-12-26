@@ -6,6 +6,7 @@ import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedConte
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { interpretPage as interpretPageRaw } from '../content/interpreter.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -19,7 +20,6 @@ import { atCuts, atEveryCut, cutPositions, outcome as streamOutcome } from '../t
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
 import { operandHeldBytes, readContent, readContentByteSpans, readContentOperations, readTransientContent } from './contentOperations.ts';
-import { interpretPage as interpretPageRaw } from './interpreter.ts';
 
 const operations = (content: string | ReadonlyArray<string>): Array<ContentOperation> => [
   ...readContent(typeof content === 'string' ? latin1Bytes(content) : content.map(text => latin1Bytes(text)), 32),

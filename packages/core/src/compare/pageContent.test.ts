@@ -6,7 +6,6 @@ import type { DocumentComparison, PdfDifference } from './pdfDifference.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
-import { MAX_CONTENT_OPERANDS, readContentOperations } from '../content/contentOperations.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
@@ -15,6 +14,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
+import { MAX_CONTENT_OPERANDS, readContentOperations } from '../parse/contentOperations.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';

@@ -1,12 +1,12 @@
-import type { ContentOperand } from '../../content/contentOperations.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { ContentOperand } from '../../parse/contentOperations.ts';
 import type { CMapProblems } from './cmapProblems.ts';
 
-import { readContentByteSpans } from '../../content/contentOperations.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { latin1 } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { readContentByteSpans } from '../../parse/contentOperations.ts';
 
 import { ProblemLog } from './cmapProblems.ts';
 import { CidMappings, GrowingArray, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';

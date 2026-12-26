@@ -8,7 +8,6 @@ import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-
 import destinationBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import sourceBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { createColorTransform } from '../color/createColorTransform.ts';
-import { readContent } from '../content/contentOperations.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
@@ -16,6 +15,7 @@ import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
+import { readContent } from '../parse/contentOperations.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { readInlineImage } from '../testing/readInlineImage.ts';

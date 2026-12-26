@@ -3,11 +3,11 @@ import type { PagePaint } from '../paints/walkPaints.ts';
 import { expect, it } from 'vitest';
 
 import { isUint8Array } from '../../bytes/isUint8Array.ts';
-import { readContentOperations } from '../../content/contentOperations.ts';
 import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { PdfDictionaryEntries, pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
+import { readContentOperations } from '../../parse/contentOperations.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { listColorants } from '../colorants/listColorants.ts';

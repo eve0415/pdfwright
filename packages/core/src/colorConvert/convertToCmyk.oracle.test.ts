@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
-import { readContent } from '../content/contentOperations.ts';
 import { pageContent as pageContentRaw } from '../content/pageContent.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -22,6 +21,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { readContent } from '../parse/contentOperations.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';

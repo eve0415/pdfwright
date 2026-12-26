@@ -1,5 +1,5 @@
-import type { InlineImage } from '../content/contentOperations.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { InlineImage } from '../parse/contentOperations.ts';
 import type { InlineEntries } from './inlineImageEntries.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';

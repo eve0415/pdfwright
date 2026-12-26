@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { readContent } from '../content/contentOperations.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { readContent } from '../parse/contentOperations.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { inlineEntries } from './inlineImageEntries.ts';

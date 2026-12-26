@@ -115,8 +115,6 @@ const ALLOWED = {
   },
   'content/clip.ts: new Float64Array(edges)': { sites: 2, why: 'D: one value for each edge of a clipping path already held and charged' },
   'content/clip.ts: new Int32Array(edges)': { sites: 1, why: 'D: one entry for each edge of a clipping path already held and charged' },
-  'content/inlineImageData.ts: new Int32Array(Math.ceil(bytes.length / BLOCK))': { sites: 1, why: 'D: one entry for each 64 bytes of content already held' },
-  'content/inlineImageData.ts: new Uint8Array(Math.ceil(this.bytes.length / 8) + 1)': { sites: 1, why: 'D: one bit for each byte of content already held' },
   'content/rawPath.ts: new Float64Array(Math.max(needed, this.points.length * 2))': {
     sites: 1,
     why: 'A: at most twice the coordinates of MAX_PATH_POINTS (1,048,576) points, since the interpreter holds a path to InterpretOptions.maxPathPoints, MAX_PATH_POINTS of content/rawPath.ts by default, which no caller of interpretPage passes and no public option reaches',
@@ -254,6 +252,8 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one offset for each endstream keyword in a block of at most BLOCK_BYTES, a JS array already held',
   },
+  'parse/inlineImageData.ts: new Int32Array(Math.ceil(bytes.length / BLOCK))': { sites: 1, why: 'D: one entry for each 64 bytes of content already held' },
+  'parse/inlineImageData.ts: new Uint8Array(Math.ceil(this.bytes.length / 8) + 1)': { sites: 1, why: 'D: one bit for each byte of content already held' },
   'parse/sourcePages.ts: new Uint8Array(length)': {
     sites: 1,
     why: 'wrapped by hand: a refusal is a ResourceLimitError with reason source-read-allocation-failed',

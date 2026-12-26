@@ -6,7 +6,6 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PageResources } from './pageResources.ts';
 import type { Place, PlacedResources } from './resourcePlace.ts';
 
-import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -14,6 +13,7 @@ import { decodedBytes } from '../filter/readStream.ts';
 import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
+import { readContentByteSpans } from '../parse/contentOperations.ts';
 import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
