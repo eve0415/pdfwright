@@ -16,10 +16,11 @@
  * - `undrawnGradient` adds an ICCBased colour space and a gradient in it that nothing draws, and raises the catalog version of a PDF 1.2 file.
  * - `cmykPdfX` streams a PDF/X-4 save after CMYK conversion of fills, images, forms, transparency groups, a luminosity mask and axial shading.
  * - `cmykMesh` converts Coons patch shading to CMYK.
+ * - `cmykShared` converts a page to CMYK that names one DeviceN space twice, whose forms and appearances take the same new Resources, and whose inline image names a ColorSpace resource.
  * - `cffFont` embeds a CID-keyed CFF font as CIDFontType0C, with text shown and positioned glyphs that copy a glyph under a second CID.
  * - `refusedCffFont` embeds a CID-keyed CFF font whose shown glyph A draws past the largest double, so that its walk is refused and the program keeps its global subroutines whole.
  * - `verticalText` shows text with the horizontal and vertical handles of one TrueType font, whose Type 0 fonts share a CIDFont with DW2 and W2, and shows and positions vertical text with a CFF font whose vertical metrics are fractions in glyph space.
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 16;
+export const OUTPUT_REVISION: number = 17;

@@ -34,6 +34,7 @@ import { imageJpeg } from './document/encodedImageFixture.ts';
 import { verticalFontOptions } from './font/embed/verticalFontFixture.ts';
 import expected from './outputRevisionHashes.json';
 import { iccProfileBytes } from './testing/iccProfileBytes.ts';
+import { sharedConversionPage } from './testing/sharedConversionPage.ts';
 import { charstringPowerOfTwo, dictNumber, syntheticCff } from './testing/syntheticCff.ts';
 import { syntheticGsub } from './testing/syntheticGsub.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
@@ -52,6 +53,7 @@ const expectedInputs = {
   progressiveJpegSource: 'c572ed969c98d830584e60158e61fb8be7e4b740a640274c6e40d48c3a7f23e0',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
+  cmykSharedSource: '5d962beec8b77de5b7e591c5ca2e0250d08807e48c51e387ee0f911ad8db33ab',
   cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
   verticalFontProgram: 'e485d04371c1b8c632477cec4147da1e1f8f22848f66a558a130887f734f1d81',
   cffVerticalFontProgram: '97c0c2e25fe8eb0fbcf12aad7d3f8bd9ee51f1f7ed223d9d9deda3f0530764ec',
@@ -794,6 +796,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     progressiveJpegSource: sourcePage('', '', [], { header: '%PDF-1.2', trailer: fileId }),
     cmykPdfXSource: cmykPdfXSource(),
     cmykMeshSource: cmykMeshSource(),
+    cmykSharedSource: sharedConversionPage(fileId),
     cffFontProgram: Uint8Array.from(cffFontProgram()),
     verticalFontProgram: Uint8Array.from(syntheticTrueType(verticalFontOptions)),
     cffVerticalFontProgram: Uint8Array.from(cffVerticalFontProgram()),
@@ -813,6 +816,8 @@ it('pins the core output revision and written PDF bytes', async () => {
   });
   const mesh = loadDocument(inputs.cmykMeshSource);
   convertToCmyk(mesh, conversionOptions(inputs));
+  const shared = loadDocument(inputs.cmykSharedSource);
+  convertToCmyk(shared, conversionOptions(inputs));
   const outputs = {
     classic: document.save({ objectStreams: 'preserve' }).toBytes(),
     packed: document.save({ objectStreams: 'generate' }).toBytes(),
@@ -829,6 +834,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     undrawnGradient: undrawnGradient(inputs.progressiveJpegSource, inputs.sourceRgbProfile),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
+    cmykShared: shared.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),
     refusedCffFont: refusedCffFont(inputs.refusedCffProgram),
     verticalText: verticalText(inputs.verticalFontProgram, inputs.cffVerticalFontProgram),
