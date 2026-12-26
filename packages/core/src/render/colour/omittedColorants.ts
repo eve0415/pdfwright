@@ -1,4 +1,4 @@
-import type { ColorSpaceUse } from '../../content/interpreter.ts';
+import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 

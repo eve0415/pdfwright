@@ -1,15 +1,7 @@
-import type {
-  DrawClip,
-  DrawEvent,
-  DrawGlyph,
-  DrawGlyphs,
-  DrawShape,
-  GraphicsState,
-  InterpretControl,
-  LineStyle,
-  PaintEvent,
-} from '../../content/interpreter.ts';
+import type { DrawClip, GraphicsState, LineStyle } from '../../content/graphicsState.ts';
+import type { DrawEvent, DrawShape, InterpretControl, PaintEvent } from '../../content/interpreter.ts';
 import type { RawPath } from '../../content/rawPath.ts';
+import type { DrawGlyph, DrawGlyphs } from '../../content/shownGlyphs.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { GlyphOutline } from '../../font/fontFile/parseOpenTypeFont.ts';
@@ -31,9 +23,10 @@ import type {
   WalkPaintsOptions,
 } from './walkPaints.ts';
 
-import { drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
+import { ownPaintAlpha } from '../../content/interpreter.ts';
 import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS } from '../../content/interpreterLimits.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
+import { drawGlyphAt } from '../../content/shownGlyphs.ts';
 import { requireInternals } from '../../document/documentInternals.ts';
 import { optionReader } from '../../error/optionReader.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';

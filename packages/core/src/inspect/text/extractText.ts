@@ -1,15 +1,8 @@
 import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
+import type { GraphicsState } from '../../content/graphicsState.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type {
-  AnnotationSelection,
-  ContentSource,
-  CoverEvent,
-  GlyphDrawnEvent,
-  GraphicsState,
-  MarkedContent,
-  TextShowEvent,
-} from '../../content/interpreter.ts';
+import type { AnnotationSelection, ContentSource, CoverEvent, GlyphDrawnEvent, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
 import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';

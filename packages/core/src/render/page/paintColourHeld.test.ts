@@ -1,4 +1,4 @@
-import type { ColorSpaceUse } from '../../content/interpreter.ts';
+import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 
 import { describe, expect, it } from 'vitest';
 

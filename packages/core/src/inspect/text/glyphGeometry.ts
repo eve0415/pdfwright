@@ -1,9 +1,9 @@
 import type { Quad } from '../../content/clip.ts';
-import type { GraphicsState } from '../../content/interpreter.ts';
+import type { GraphicsState } from '../../content/graphicsState.ts';
 import type { FontGlyph, FontModel, Rectangle } from '../../font/fontModel.ts';
 import type { Matrix } from '../../number/matrix.ts';
 
-import { glyphDisplacement } from '../../content/interpreter.ts';
+import { glyphDisplacement } from '../../content/graphicsState.ts';
 import { MAX_GLYPH_EMS } from '../../font/fontModel.ts';
 import { multiply, multiplyAt, transformPoint } from '../../number/matrix.ts';
 import { vectorLength } from '../../number/vectorLength.ts';

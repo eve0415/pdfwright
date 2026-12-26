@@ -1,4 +1,4 @@
-import type { DrawClip } from '../../content/interpreter.ts';
+import type { DrawClip } from '../../content/graphicsState.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 
 import { describe, expect, it } from 'vitest';

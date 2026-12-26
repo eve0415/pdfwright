@@ -1,5 +1,5 @@
 import type { ColorSource } from '../../color/createColorTransform.ts';
-import type { ColorSpaceUse } from '../../content/interpreter.ts';
+import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';

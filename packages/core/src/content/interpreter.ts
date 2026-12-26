@@ -6,7 +6,7 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import type { FontRead } from '../font/boundedFonts.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
 import type { DrawFont } from '../font/drawFont.ts';
-import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
+import type { FontModel, FontString } from '../font/fontModel.ts';
 import type { Matrix } from '../number/matrix.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -15,15 +15,28 @@ import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
 import type { ContentOperation, InlineImage, SpannedContentOperation } from '../parse/contentOperations.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
-import type { FillRule } from './clip.ts';
+import type { Clip, FillRule } from './clip.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 import type { FontSelection } from './fontSelections.ts';
+import type {
+  ColorSpaceUse,
+  ColourUse,
+  DrawClip,
+  FontUse,
+  FoundFont,
+  GraphicsState,
+  GroupCompositing,
+  LineStyle,
+  PatternUse,
+  SoftMask,
+} from './graphicsState.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
 import type { InspectWarning, InspectWarningCode, InspectWarningReason, WarningSubject } from './inspectWarning.ts';
 import type { ContentLimits } from './interpreterLimits.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
+import type { DrawGlyph, DrawGlyphs, ShownGlyphs } from './shownGlyphs.ts';
 
 import { requirePage } from '../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
@@ -58,11 +71,12 @@ import { inlineImageKey, inlineImageParameters } from '../parse/inlineImageParam
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../resourceGraph/fontKey.ts';
 
-import { Clip, rectanglePath } from './clip.ts';
+import { rectanglePath } from './clip.ts';
 import { blendModeOf } from './compositing.ts';
 import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents, processComponents } from './defaultColorSpace.ts';
 import { FontSelections, HELD_FONTS_HELD } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
+import { adjustmentDisplacement, enterGroup, glyphDisplacement, INITIAL_STATE } from './graphicsState.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
@@ -92,6 +106,7 @@ import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } fro
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
+import { drawGlyphAt, NO_SHOWN_GLYPHS } from './shownGlyphs.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 const FONT = pdfName('Font').bytes;
@@ -195,127 +210,11 @@ export type ContentSource =
   | { readonly kind: 'annotation'; readonly index: number; readonly printable: boolean }
   | { readonly kind: 'soft-mask'; readonly group: PdfReference | undefined };
 
-/** Whether colour operators take effect: 8.6.8 restricts them "In any glyph description that uses the d1 operator" and "In the content stream of an uncoloured tiling pattern", where they are ignored. */
-export type ColourUse = 'used' | 'd1-glyph' | 'uncolored-pattern';
-
 /** Where a paint or text-show event happened. */
 export interface PaintContext {
   /** The content streams being interpreted, outermost first: the page or an annotation appearance, then any forms, patterns, glyph procedures and soft-mask groups inside it. */
   readonly sources: ReadonlyArray<ContentSource>;
   readonly colour: ColourUse;
-}
-
-/** A pattern that scn or SCN selected in a Pattern colour space. */
-export interface PatternUse {
-  readonly name: Uint8Array;
-  readonly reference: PdfReference | undefined;
-  readonly value: PdfObject | undefined;
-  /** The graphics state at the beginning of the content stream whose scn or SCN chose the pattern, the pattern's parent content stream, which ISO 32000-1:2008, 8.7.3.1 installs before a tiling pattern's cell is painted. */
-  readonly parentState: GraphicsState;
-  /** Whether colour operators take effect in that stream, and so in a coloured cell it paints. */
-  readonly parentColour: ColourUse;
-}
-
-/** A colour space as a content stream selected it, and the colour set in it. */
-export interface ColorSpaceUse {
-  /** A family name, or the value a ColorSpace resource names, resolved; undefined when the operand named no resource. */
-  readonly space: PdfObject | undefined;
-  /** The ColorSpace resource name the operand used; undefined for a family name. */
-  readonly resourceName: Uint8Array | undefined;
-  /** The colour's components as last set, or the initial colour CS or cs set with the space (ISO 32000-1:2008, 8.6.8, Table 74); empty in a Pattern space until a pattern is set, and in a space that cannot be read. */
-  readonly components: ReadonlyArray<number>;
-  /** In a Pattern space, the pattern scn or SCN selected. */
-  readonly pattern: PatternUse | undefined;
-  /** The indirect object the ColorSpace resource refers to, when it is one, which stays the same however often the space is parsed again. */
-  readonly reference?: PdfReference;
-  /** The document's object revision when `space` was read from `reference`; after an edit, `space` may no longer be what `reference` resolves to. */
-  readonly revision?: number;
-}
-
-/** A soft mask set by a graphics state parameter dictionary's SMask entry (ISO 32000-1:2008, 11.6.5.2, Table 144). */
-export interface SoftMask {
-  readonly dictionary: PdfDictionaryEntries;
-  /** S, compared by its bytes and never decoded: `Alpha` or `Luminosity`, or undefined when S is absent, not a name, or any other name (ISO 32000-1:2008, 11.6.5.2, Table 144). */
-  readonly subtype: 'Alpha' | 'Luminosity' | undefined;
-  /** G: the transparency group XObject whose rendering defines the mask. */
-  readonly group: PdfReference | undefined;
-  /** 11.6.5.2: the group's Matrix concatenated with "the current transformation matrix at the moment the soft mask is established in the graphics state with the gs operator" defines the mask's coordinate system. */
-  readonly ctm: Matrix;
-}
-
-/** A font a graphics state selected by Tf or gs: its selection, and for a font written directly where it was found, so that it can be found again once the reserve releases the selection's model. */
-export interface FontUse {
-  readonly selection: FontSelection;
-  readonly found: FoundFont | undefined;
-}
-
-/** Where Tf or gs found a font written directly: the Resources dictionary of the stream that selected it, the owner of those resources, and the Font resource name or the ExtGState resource name whose Font array holds the font. */
-export interface FoundFont {
-  readonly resources: PdfDictionaryEntries | undefined;
-  readonly owner: string;
-  readonly category: 'font' | 'graphics-state';
-  readonly name: Uint8Array;
-}
-
-/** The graphics state parameters the interpreter keeps (ISO 32000-1:2008, 8.4.1), including the text state (9.3.1), which q and Q save and restore with the rest. */
-export interface GraphicsState {
-  readonly ctm: Matrix;
-  /** The current clipping path in page space (8.5.4), with its curves flattened, evaluated only for a cover handler: for any other it stays the clip the content starts with, whatever W, W* or a form's BBox does. The glyphs that text render modes 4 to 7 add make it unknown, since glyph outlines are not read. */
-  readonly clip: Clip;
-  readonly fill: ColorSpaceUse;
-  readonly stroke: ColorSpaceUse;
-  readonly font: FontUse | undefined;
-  /** Tfs. */
-  readonly fontSize: number;
-  /** Tc. */
-  readonly characterSpacing: number;
-  /** Tw. */
-  readonly wordSpacing: number;
-  /** Th: Tz divided by 100 (9.3.4). */
-  readonly horizontalScaling: number;
-  /** TL. */
-  readonly leading: number;
-  /** Tr, 0 to 7 (9.3.6, Table 106). */
-  readonly renderMode: number;
-  /** Trise. */
-  readonly rise: number;
-  /** ca, the nonstroking alpha constant (8.4.5, Table 58). */
-  readonly fillAlpha: number;
-  /** CA, the stroking alpha constant. */
-  readonly strokeAlpha: number;
-  /** The current blend mode, a name from 11.3.5, Tables 136 and 137; Compatible reads as Normal. */
-  readonly blendMode: string;
-  readonly softMask: SoftMask | undefined;
-  /** OP, whether stroking overprints (ISO 32000-1:2008, 8.4.5, Table 58; 8.6.7). Like op and OPM, it is read only under `overprint: 'read'` or for a cover handler and keeps its initial value otherwise. */
-  readonly strokeOverprint: boolean;
-  /** op, whether painting other than stroking overprints; an OP entry with no op entry beside it sets it as well (Table 58). */
-  readonly fillOverprint: boolean;
-  /** OPM, the overprint mode (8.6.7). An entry that is not a boolean for OP or op, or not the integer 0 or 1 for OPM, is ignored. */
-  readonly overprintMode: 0 | 1;
-  /**
-   * The transfer function TR2, or else TR, last set (ISO 32000-1:2008, 8.4.5, Table 58; 10.4), as written: a function, an array of four, or a name other than Identity and Default; undefined for the identity and for the function in effect at the start of the page, which is none.
-   * In a tiling cell it starts as that of the cell's parent stream (8.7.3.1), and `group.transfer` holds the paint's; for a paint in a shading pattern whose ExtGState sets one, it is that one (8.7.4.1, Table 76).
-   */
-  readonly transfer: PdfDirectObject | undefined;
-  /** The line parameters a stroke uses (ISO 32000-1:2008, 8.4.3); kept only for a draw handler, and their initial values otherwise. */
-  readonly line: LineStyle;
-  /** The clipping paths in force, as a draw handler needs them, innermost first; kept only for a draw handler, and undefined otherwise. */
-  readonly drawClip: DrawClip | undefined;
-  /** How the transparency groups enclosing the content are composited, a tiling pattern's cell counting as one composited with the transparency of the paint that draws it (ISO 32000-1:2008, 11.6.7): the product of their alpha constants, the first blend mode other than Normal, and whether any of them is soft-masked. Content is seen at `fillAlpha` × `group.alpha`. */
-  readonly group: GroupCompositing;
-}
-
-/** The line parameters of the graphics state (ISO 32000-1:2008, 8.4.1, Table 52; 8.4.3), as w, J, j, M and d or a graphics state parameter dictionary's LW, LC, LJ, ML and D last set them; a value outside what Table 52 and 8.4.3.6 allow is ignored. */
-export interface LineStyle {
-  readonly width: number;
-  /** 0 butt, 1 round, 2 projecting square (Table 54). */
-  readonly cap: number;
-  /** 0 miter, 1 round, 2 bevel (Table 55). */
-  readonly join: number;
-  readonly miterLimit: number;
-  /** The dash array, empty for a solid line, and the dash phase (8.4.3.6). */
-  readonly dash: ReadonlyArray<number>;
-  readonly dashPhase: number;
 }
 
 type DashStyle = Pick<LineStyle, 'dash' | 'dashPhase'>;
@@ -363,66 +262,6 @@ interface KeptGraphicsState {
   // Whether SMask is a name, which removes the soft mask.
   readonly removesMask: boolean;
   readonly font: { readonly value: PdfReference; readonly size: number } | undefined;
-}
-
-/**
- * A glyph a text paint draws or a text clip adds: what the renderer reads of its font (DrawFont), which holds no font model, the glyph as the font model reads the code, and the matrix that maps its glyph space, scaled by the font matrix to text space units, to page space: the text rendering matrix Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4).
- * In vertical writing the text position is the glyph's origin 1, and the matrix first moves origin 0 there by the position vector's negative (9.2.4), when the font gives one.
- */
-export interface DrawGlyph {
-  readonly font: DrawFont;
-  readonly glyph: FontGlyph;
-  readonly matrix: Matrix;
-  /** False after a glyph whose displacement is unknown or a string that could not be split, until a text-positioning operator sets the position again; the matrix then places the glyph where the position was last known. */
-  readonly positionKnown: boolean;
-}
-
-/** The glyphs of one text paint: the glyphs the string showed, and the font and the text state that `drawGlyphAt` places each with. */
-export interface DrawGlyphs {
-  readonly font: DrawFont;
-  readonly shown: ShownGlyphs;
-  /** [Tfs×Th 0 0 Tfs 0 Trise] of ISO 32000-1:2008, 9.4.4. */
-  readonly textScale: Matrix;
-  readonly ctm: Matrix;
-  readonly writingMode: 0 | 1;
-}
-
-/** Glyph `index` of a text paint with its text rendering matrix, Trm = [Tfs×Th 0 0 Tfs 0 Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4), from its origin 0, which vertical writing puts at −v from the text position (9.2.4); undefined past the last glyph. */
-export const drawGlyphAt = ({ font, shown, textScale, ctm, writingMode }: DrawGlyphs, index: number): DrawGlyph | undefined => {
-  const glyph = shown.glyphs[index];
-  if (glyph === undefined) {
-    return undefined;
-  }
-  const matrix = multiply(textScale, multiplyAt(shown.textMatrices, 6 * index, ctm));
-  const vertical = writingMode === 1 ? glyph.vertical : undefined;
-  return {
-    font,
-    glyph,
-    matrix: vertical === undefined ? matrix : multiply([1, 0, 0, 1, -vertical.vx, -vertical.vy], matrix),
-    positionKnown: shown.positionKnown[index] === 1,
-  };
-};
-
-/**
- * One clipping path the current clip is the intersection of, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): a path W or W* made, a form's BBox under the form's matrix (8.10.1), or the glyphs a text object showed in render modes 4 to 7, whose outlines are combined into one path at ET (9.3.6).
- * A path node's `origin` is `content` for a path W or W* made and `bbox` for the BBox of a form, transparency group, soft mask group or annotation appearance (8.10.1, Table 95; 11.6.5.2; 12.5.5) or of a tiling cell (8.7.3.1, Table 75); a renderer clips by both alike.
- * A glyphs node's `lost` says that the text object also showed a string in a clipping mode that could not be read, so that its clip can be larger than that of `glyphs`, which holds those that were read.
- * Nodes are shared, so a consumer can key what it computes for a clip by the node.
- */
-export type DrawClip =
-  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule; readonly origin: 'content' | 'bbox'; readonly parent: DrawClip | undefined }
-  | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph>; readonly lost: boolean; readonly parent: DrawClip | undefined };
-
-/** The compositing of enclosing transparency group XObjects (ISO 32000-1:2008, 11.6.6), which Table 52 says reset the blend mode, soft mask and alpha constants inside them. */
-export interface GroupCompositing {
-  readonly alpha: number;
-  readonly blendMode: string;
-  readonly softMasked: boolean;
-  /**
-   * The transfer function of the paint that draws the tiling cell the content is in, which 11.7.5.2 applies, "in effect at the time of painting the last (topmost) elementary graphics object", where the cell's own state comes from the start of its parent stream (8.7.3.1); the innermost paint's that has one, undefined outside a cell and where none has.
-   * Ghostscript 10.05.1 applies the cell's own and Poppler 25.03 the paint's.
-   */
-  readonly transfer: PdfDirectObject | undefined;
 }
 
 /** A marked-content sequence open where an event happened (ISO 32000-1:2008, 14.6). */
@@ -489,19 +328,6 @@ export interface ColorSelectEvent {
   /** Whether the selection is in content a reader may skip whole: a form, image or annotation that its own OC entry hides, which 8.11.3.1 says "may be skipped entirely", or a tiling cell or Type 3 glyph procedure that a hidden paint or text would draw. A selection merely inside hidden marked content is not skippable, since 8.11.3.1 has it "still be applied". */
   readonly skippable: boolean;
 }
-
-/**
- * The glyphs one string shows, with the text matrix in force when each is painted, packed so that a string of n glyphs holds the font's array of its glyphs, 6 × n numbers and n bytes, rather than an object and a matrix for each glyph.
- * Glyph i's text matrix is `textMatrices[6i]` to `textMatrices[6i + 5]`, [a b c d e f] as ISO 32000-1:2008, 8.3.4 writes it.
- */
-export interface ShownGlyphs {
-  readonly glyphs: ReadonlyArray<FontGlyph>;
-  readonly textMatrices: Float64Array;
-  /** For each glyph, 0 after a glyph whose displacement is unknown or a string that could not be split, until a text-positioning operator sets the position again, and 1 otherwise. */
-  readonly positionKnown: Uint8Array;
-}
-
-const NO_SHOWN_GLYPHS: ShownGlyphs = { glyphs: [], textMatrices: new Float64Array(0), positionKnown: new Uint8Array(0) };
 
 /** One string shown by Tj, ', " or one string of a TJ array, with the glyphs it split into and the state they were shown in. Text shown inside a Type 3 glyph procedure is painting of the glyph, reported by paint events only. */
 export interface TextShowEvent {
@@ -826,37 +652,6 @@ const stopAt = (control: InterpretControl): void => {
   }
 };
 
-const INITIAL_COLOR: ColorSpaceUse = { space: pdfName('DeviceGray'), resourceName: undefined, components: [0], pattern: undefined };
-
-// ISO 32000-1:2008, 8.4.1, Table 52 and 9.3.1, Table 104: the initial values of the parameters kept.
-const INITIAL_STATE: GraphicsState = {
-  ctm: IDENTITY,
-  clip: Clip.NONE,
-  fill: INITIAL_COLOR,
-  stroke: INITIAL_COLOR,
-  font: undefined,
-  fontSize: 0,
-  characterSpacing: 0,
-  wordSpacing: 0,
-  horizontalScaling: 1,
-  leading: 0,
-  renderMode: 0,
-  rise: 0,
-  fillAlpha: 1,
-  strokeAlpha: 1,
-  blendMode: 'Normal',
-  softMask: undefined,
-  // Table 52: overprint off, overprint mode 0.
-  strokeOverprint: false,
-  fillOverprint: false,
-  overprintMode: 0,
-  transfer: undefined,
-  // Table 52: line width 1.0, cap and join 0, miter limit 10.0, a solid line.
-  line: { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
-  drawClip: undefined,
-  group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
-};
-
 // 8.6.8, Table 74: the initial colour CS and cs set in the families whose initial colour depends on nothing but the family. "In a Pattern colour space, the initial colour shall be a pattern object that causes nothing to be painted", which has no components.
 const INITIAL_COMPONENTS: ReadonlyMap<string, ReadonlyArray<number>> = new Map([
   ['DeviceGray', [0]],
@@ -969,52 +764,12 @@ const PATH_PAINTS = new Map<string, 'fill' | 'stroke' | 'fill-stroke'>([
   ['b*', 'fill-stroke'],
 ]);
 
-// Table 52: blend mode, soft mask and alpha constants reset "at the beginning of execution of a transparency group XObject"; the group is composited with the blend mode and soft mask in force where it is drawn, and 11.6.4.4 says "The nonstroking alpha constant shall also be applied when painting a transparency group’s results onto its backdrop".
-const enterGroup = (state: GraphicsState): GraphicsState => ({
-  ...state,
-  group: {
-    alpha: state.group.alpha * state.fillAlpha,
-    blendMode: state.group.blendMode === 'Normal' ? state.blendMode : state.group.blendMode,
-    softMasked: state.group.softMasked || state.softMask !== undefined,
-    // 11.7.5.2: "the rendering parameters associated with a group object are ignored".
-    transfer: state.group.transfer,
-  },
-  fillAlpha: 1,
-  strokeAlpha: 1,
-  blendMode: 'Normal',
-  softMask: undefined,
-});
-
 // Whether every colorant of a DeviceN space is None, by its array of names, which every fill in the space asks.
 const paintsNone = operationMemo<boolean>(() => 0);
 
 const number = (values: ReadonlyArray<PdfDirectObject>, index: number): number => numberOf(values[index]) ?? 0;
 
 const nameBytes = (value: PdfDirectObject | undefined): Uint8Array => (value?.kind === 'name' ? value.bytes : new Uint8Array());
-
-/**
- * The displacement a glyph moves the text position by, in unscaled text space, before the next glyph (ISO 32000-1:2008, 9.4.4):
- * tx = ((w0 − Tj/1000) × Tfs + Tc + Tw) × Th in horizontal writing and ty = (w1 − Tj/1000) × Tfs + Tc + Tw in vertical writing, where 9.3.4 says horizontal scaling applies to Tc and Tw only "If the writing mode is horizontal".
- * TJ numbers are applied apart from the glyph (see `adjustmentDisplacement`). Undefined when the font gives no width or vertical metrics for the glyph.
- */
-export const glyphDisplacement = (glyph: FontGlyph, writingMode: 0 | 1, state: GraphicsState): readonly [number, number] | undefined => {
-  // 9.3.3: word spacing applies to "the single-byte character code 32", which the font model flags.
-  const wordSpacing = glyph.wordSpace ? state.wordSpacing : 0;
-  if (writingMode === 1) {
-    if (glyph.vertical === undefined) {
-      return undefined;
-    }
-    return [0, glyph.vertical.w1 * state.fontSize + state.characterSpacing + wordSpacing];
-  }
-  if (glyph.width === undefined) {
-    return undefined;
-  }
-  return [(glyph.width * state.fontSize + state.characterSpacing + wordSpacing) * state.horizontalScaling, 0];
-};
-
-/** The displacement of a TJ number: Table 109, "This amount shall be subtracted from the current horizontal or vertical coordinate, depending on the writing mode", in thousandths of text space, scaled by Th only horizontally (9.3.4). */
-export const adjustmentDisplacement = (adjustment: number, writingMode: 0 | 1, state: GraphicsState): readonly [number, number] =>
-  writingMode === 1 ? [0, (-adjustment / 1000) * state.fontSize] : [(-adjustment / 1000) * state.fontSize * state.horizontalScaling, 0];
 
 // Table 58: the type and values of each graphics state parameter. Ghostscript 10.05.1 drops a whole dictionary with an entry it refuses, where MuPDF 1.25.1 and Poppler 25.03 ignore the entry alone; it accepts the others below with any value.
 const isNumber = (value: PdfObject | undefined): boolean => (value?.kind === 'integer' || value?.kind === 'real') && !outside32Bits(numberOf(value));

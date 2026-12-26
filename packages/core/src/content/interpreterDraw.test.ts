@@ -1,6 +1,7 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
-import type { DrawClip, DrawEvent, DrawShape, InterpretOptions, PaintEvent, TextShowEvent } from './interpreter.ts';
+import type { DrawClip } from './graphicsState.ts';
+import type { DrawEvent, DrawShape, InterpretOptions, PaintEvent, TextShowEvent } from './interpreter.ts';
 import type { RawPath } from './rawPath.ts';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -17,10 +18,11 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { drawGlyphAt, interpretPage, paintAlpha } from './interpreter.ts';
+import { interpretPage, paintAlpha } from './interpreter.ts';
 import { CLIP_GLYPH_BYTES, MAX_CLIP_GLYPHS } from './interpreterLimits.ts';
 import { OptionalContent } from './optionalContent.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from './rawPath.ts';
+import { drawGlyphAt } from './shownGlyphs.ts';
 
 // Code 32 is 278 thousandths wide and code 65 (A) 667, as in Helvetica.
 const SIMPLE_FONT: TestObject = {

@@ -1,5 +1,6 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
-import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
+import type { ColorSpaceUse } from '../../content/graphicsState.ts';
+import type { PaintEvent } from '../../content/interpreter.ts';
 
 import { ownPaintAlpha } from '../../content/interpreter.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';

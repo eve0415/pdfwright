@@ -1,8 +1,8 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
+import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 import type { InspectWarning, InspectWarningCode } from '../../content/inspectWarning.ts';
 import type {
   AnnotationSelection,
-  ColorSpaceUse,
   ContentSource,
   DrawEvent,
   DrawnEvent,
