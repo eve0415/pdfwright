@@ -1855,6 +1855,22 @@ describe('annotations and soft masks', () => {
     expect([texts.map(text => text.markedContent), result.warnings.map(warning => warning.code)]).toStrictEqual([[[]], ['marked-content-unbalanced']]);
   });
 
+  it('starts an appearance at the initial text position, wherever the page content leaves it', () => {
+    // The page shows a string with no font, after which its text position is unknown, and leaves the text object open; the appearance shows its text with no BT, which would set the matrices to the identity matrix (ISO 32000-1:2008, 9.4.1).
+    const { texts } = run(
+      { content: 'BT 50 40 Td (A) Tj', entries: '/Annots[120 0 R]' },
+      [annotation(120, '/F 4/AP<</N 130 0 R>>'), form(130, `/BBox[0 0 10 5]/Resources<<${FONT_RESOURCES}>>`, '/F1 1 Tf (A) Tj 2 3 Td (A) Tj')],
+      { annotations: 'all' },
+    );
+    expect([positions(texts), texts.flatMap(text => [...text.shown.positionKnown])]).toStrictEqual([
+      [
+        [0, 0],
+        [2, 3],
+      ],
+      [1, 1],
+    ]);
+  });
+
   it('draws a soft-mask group as its own context when a graphics state sets it', () => {
     const { paints } = run({ content: '2 0 0 2 0 0 cm /Masked gs 0 0 1 1 re f', resources: '/ExtGState<</Masked<</SMask<</S/Alpha/G 110 0 R>>>>>>' }, [
       form(110, '/BBox[0 0 10 10]/Group<</S/Transparency>>/Resources<<>>', '0.5 g 0 0 10 10 re f'),

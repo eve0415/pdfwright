@@ -1875,10 +1875,9 @@ class Interpreter {
       this.warn('marked-content-unbalanced', `${String(this.frame.markedContent.length)} marked-content sequences are not closed by EMC`, false);
     }
     this.removeStreamHolds();
-    // Annotation appearances start from the initial state and read only the soft mask of the state the page content ended in, so the holds of the page's states on their arrays and font selections are removed.
-    this.frame.state = { ...INITIAL_STATE, softMask: this.frame.state.softMask };
-    this.frame.stack = [];
-    this.frame.ignored = {};
+    // Annotation appearances are drawn from a frame of their own (12.5.5), so that no state, text position, clip or hold the page content ended with reaches them.
+    this.frame = streamFrame(INITIAL_STATE);
+    this.holdClips();
   }
 
   result(stopped: boolean): InterpretResult {
