@@ -187,8 +187,14 @@ export interface PageItems {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-// What a paint is drawn in, outermost first: a clip node, or a transparency group drawn at an alpha below 1.
+// What a paint is drawn in, outermost first: a clip node, or a transparency group that composites its paints otherwise than drawing them on their own would.
 type Container = PaintClip | PaintTransparencyGroup;
+
+// The clip and the transparency groups that paints share, one object for each pair, whose containers are known once every paint of the groups is read.
+interface Surroundings {
+  readonly clip: PaintClip | undefined;
+  readonly groups: ReadonlyArray<PaintTransparencyGroup>;
+}
 
 // The containers around the paints of one clip and one draw of the transparency groups, with the levels they spend.
 interface Chain {
@@ -207,7 +213,7 @@ type Shape = PaintPath | ReadonlyArray<PaintGlyph>;
 
 interface PageFill {
   readonly kind: 'fill';
-  readonly chain: Chain;
+  readonly chain: Surroundings;
   readonly shape: Shape;
   readonly paint: Paint;
   readonly approximation: Approximation | undefined;
@@ -217,7 +223,7 @@ interface PageFill {
 
 interface PageStroke {
   readonly kind: 'stroke';
-  readonly chain: Chain;
+  readonly chain: Surroundings;
   readonly shape: Shape;
   readonly paint: Paint;
   readonly approximation: Approximation | undefined;
@@ -237,7 +243,7 @@ type MaskColour =
 // An image or image mask, drawn by `transform` from the unit square.
 interface PageRaster {
   readonly kind: 'image';
-  readonly chain: Chain;
+  readonly chain: Surroundings;
   readonly image: PageImage;
   readonly mask: MaskColour | undefined;
   readonly approximation: Approximation | undefined;
@@ -408,8 +414,11 @@ class PageReader {
   readonly refusals = new Map<RefusedConstruct, number>();
   private previous: { readonly paint: GeometryPaint; readonly draw: PageDraw } | undefined;
   private readonly clips = new WeakMap<PaintClip, ClipOutcome>();
-  private readonly chains = new WeakMap<PaintClip, WeakMap<ReadonlyArray<PaintTransparencyGroup>, Chain | 'empty'>>();
-  private readonly unclipped = new WeakMap<ReadonlyArray<PaintTransparencyGroup>, Chain | 'empty'>();
+  private readonly surroundings = new WeakMap<PaintClip, WeakMap<ReadonlyArray<PaintTransparencyGroup>, Surroundings>>();
+  private readonly unclipped = new WeakMap<ReadonlyArray<PaintTransparencyGroup>, Surroundings>();
+  // The isolated groups some paint overprints in, known once the page is read, and the containers of each of the surroundings, from then on.
+  private overprinted: ReadonlySet<PaintTransparencyGroup> | undefined;
+  private readonly chains = new WeakMap<Surroundings, Chain>();
   // The spot of each colorant converted so far, by its bytes, and the bytes of each spot name, which the writer holds to one each.
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
@@ -723,11 +732,11 @@ class PageReader {
     return outcome;
   }
 
-  // The containers of a paint's clip chain and transparency groups, each transparency group drawn at an alpha below 1 placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6), or `deep` for a clip chain of DEEP nodes or more.
+  // A paint's clip chain and transparency groups, or `deep` for a clip chain of DEEP nodes or more.
   private chain(
     clip: PaintClip | undefined,
     groups: ReadonlyArray<PaintTransparencyGroup>,
-  ): Chain | { readonly construct: RefusedConstruct } | 'empty' | 'deep' {
+  ): Surroundings | { readonly construct: RefusedConstruct } | 'empty' | 'deep' {
     const outcome = clip === undefined ? { count: 0 } : this.clip(clip);
     if (outcome === 'empty' || 'construct' in outcome) {
       return outcome;
@@ -735,22 +744,49 @@ class PageReader {
     if (outcome.count >= DEEP) {
       return 'deep';
     }
-    let byGroups = clip === undefined ? this.unclipped : this.chains.get(clip);
+    let byGroups = clip === undefined ? this.unclipped : this.surroundings.get(clip);
     if (byGroups === undefined) {
       byGroups = new WeakMap();
       if (clip !== undefined) {
-        this.chains.set(clip, byGroups);
+        this.surroundings.set(clip, byGroups);
       }
     }
     const known = byGroups.get(groups);
     if (known !== undefined) {
       return known;
     }
-    const chain = containersOf(clip, groups);
-    byGroups.set(groups, chain);
+    const surroundings = { clip, groups };
+    byGroups.set(groups, surroundings);
+    return surroundings;
+  }
+
+  // The containers of a draw, once the page is read: its clip nodes, and each transparency group drawn at an alpha below 1, or isolated around a paint that overprints, placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6).
+  containers(surroundings: Surroundings): Chain {
+    let chain = this.chains.get(surroundings);
+    if (chain === undefined) {
+      this.overprinted ??= overprintedGroups(this.draws);
+      chain = containersOf(surroundings, this.overprinted);
+      this.chains.set(surroundings, chain);
+    }
     return chain;
   }
 }
+
+// ISO 32000-1:2008, 11.4.5 and 11.7.4.3: an overprinting paint leaves the plates it does not mark as its group's backdrop holds them. The backdrop of an isolated group is empty, so the group knocks out what lies below it on the page, where the paint drawn without the group would leave the page's plates. Only the innermost isolated group around a paint gives it its backdrop.
+const overprintedGroups = (draws: ReadonlyArray<PageDraw>): ReadonlySet<PaintTransparencyGroup> => {
+  const overprinted = new Set<PaintTransparencyGroup>();
+  const read = new Set<ReadonlyArray<PaintTransparencyGroup>>();
+  for (const draw of draws) {
+    if ((draw.kind === 'fill' || draw.kind === 'stroke') && draw.overprint && !read.has(draw.chain.groups)) {
+      read.add(draw.chain.groups);
+      const group = draw.chain.groups.findLast(({ isolated }) => isolated);
+      if (group !== undefined) {
+        overprinted.add(group);
+      }
+    }
+  }
+  return overprinted;
+};
 
 const extend = (outcome: ClipOutcome, node: PaintClip): ClipOutcome => {
   // A text clip whose glyphs cannot all be read has an area that cannot be known, so it is refused before it can be found empty.
@@ -781,7 +817,7 @@ const extend = (outcome: ClipOutcome, node: PaintClip): ClipOutcome => {
 };
 
 // The containers of a clip chain fewer than DEEP nodes long and of the transparency groups around a paint, outermost first.
-const containersOf = (clip: PaintClip | undefined, groups: ReadonlyArray<PaintTransparencyGroup>): Chain => {
+const containersOf = ({ clip, groups }: Surroundings, overprinted: ReadonlySet<PaintTransparencyGroup>): Chain => {
   const nodes: Array<PaintClip> = [];
   for (let node = clip; node !== undefined; node = node.parent) {
     nodes.push(node);
@@ -791,7 +827,7 @@ const containersOf = (clip: PaintClip | undefined, groups: ReadonlyArray<PaintTr
   let taken = 0;
   let drawn = 0;
   for (const group of groups) {
-    if (group.alpha < 1) {
+    if (group.alpha < 1 || overprinted.has(group)) {
       const at = group.clip === undefined ? taken : nodes.indexOf(group.clip, taken) + 1;
       // A group whose clip is not around the paint, as no walk gives it, goes where the last one went.
       const end = at === 0 && group.clip !== undefined ? taken : at;
@@ -950,11 +986,12 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
   const placedOnCanvas = onCanvas(placement.clip) && (box === undefined || onCanvas(box));
   // Adds the items of one paint, all of `kind`, inside their containers, or gives the construct that keeps the writer from writing one of them there and adds none. Their outlines, a raster's being its rectangle, are built once they are known to nest, and the items from them, with the dash of `dashLengths` lengths their stroke shares, once they are known to be on the canvas and their points are counted.
   const emit = (
-    { containers, levels }: Chain,
+    chain: Surroundings,
     kind: 'path' | 'raster',
     { outlines: outlinesOf, dashLengths, itemsOf }: Paints,
     alpha: number,
   ): 'nesting-depth' | 'off-canvas' | undefined => {
+    const { containers, levels } = page.containers(chain);
     // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
     if (base + levels + PAGE_NESTING[kind] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
@@ -998,7 +1035,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
       parent.push(
         'id' in container
           ? { kind: 'clipGroup', clip: areaOfNode(container).clip, items }
-          : { kind: 'group', opacity: container.alpha, isolated: container.isolated, items },
+          : { kind: 'group', opacity: Math.min(1, container.alpha), isolated: container.isolated, items },
       );
       open.push({ container, items });
     }
@@ -1112,7 +1149,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
 
 /**
  * Converts the paths, text, clips and images of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
- * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone, or a fill and the stroke its operator paints at the same constant in one group (11.7.4.4).
+ * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1, or isolated around a paint that overprints, a group, and a paint at an alpha constant below 1 a group holding it alone, or a fill and the stroke its operator paints at the same constant in one group (11.7.4.4).
  * Text is converted to outlines, read with `walkGeometry`'s `glyphOutlines: 'read'` from the program `renderPage` draws each glyph from: each glyph with a contour becomes one path, in content order, among the items of the container its paint is in, its outline mapped to the page by the glyph's matrix, every subpath closed, filled by the nonzero winding number rule (ISO 32000-1:2008, 9.2.3) with its quadratic curves kept. Text in render modes 0, 2, 4 and 6 is filled and in modes 1, 2, 5 and 6 stroked (9.3.6, Table 106), modes 2 and 6 giving one path with both for each glyph, under the rules for the colour and the stroke of a path, the pen in user space (8.4.3.2). The clip text in modes 4 to 7 adds becomes a clipping group of every glyph's outline as one path clipped by the nonzero rule, as `renderPage` reads it, written as a compound clip where it has several subpaths. A Type 3 glyph's procedure gives paints of its own (9.6.5), which convert as any other.
  * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read through one `createPdfFunctionReader` for the call, once for each object it is read from or each colour space object it is a direct value in, and evaluated once at each level the samples of the images using it hold, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.

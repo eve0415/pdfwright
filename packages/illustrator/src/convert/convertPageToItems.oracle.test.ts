@@ -239,6 +239,23 @@ const FILL_AND_STROKE: Design = {
   objects: () => [],
 };
 
+// On cyan, an isolated group of a magenta fill and an overprinting black and an overprinting Gold one across it, and the same paints in a group that is not isolated.
+const ISOLATED_OVERPRINT: Design = {
+  content: '1 0 0 0 k 5 5 90 90 re f 0 0 1 0 k 0 0 5 5 re f /Isolated Do q 1 0 0 1 45 0 cm /Shared Do Q',
+  resources: '/XObject<</Isolated 5 0 R/Shared 6 0 R>>',
+  objects: () =>
+    [
+      { number: 5, isolated: true },
+      { number: 6, isolated: false },
+    ].map(({ number, isolated }) => ({
+      number,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ColorSpace<</S ${GOLD}>>/ExtGState<</O<</OP true/op true/OPM 1>>>>>>/Group<</S/Transparency/I ${String(isolated)}>>`,
+        '0 1 0 0 k 10 10 15 80 re f /O gs 0 0 0 1 k 15 15 30 30 re f /S cs 1 scn 15 55 30 30 re f',
+      ),
+    })),
+};
+
 describe('convertPageToItems render oracle', () => {
   it('converts a sheet of four placements of a design whose visible page Ghostscript separates at 150 dpi as it separates the source sheet', async () => {
     const measured = await separated(IMAGES);
@@ -259,6 +276,14 @@ describe('convertPageToItems render oracle', () => {
   it('converts a fill and a stroke of one operator at an alpha constant below 1 to plates on which the stroke knocks the fill out as it does in the source', async () => {
     const measured = await separated(FILL_AND_STROKE);
     for (const name of ['Cyan', 'Magenta', 'Yellow', 'Gold']) {
+      expect(measured[name]?.ink[0]).toBeGreaterThan(0);
+    }
+    expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });
+  });
+
+  it('converts overprinting paints in an isolated group to plates on which the group knocks out the page as it does in the source', async () => {
+    const measured = await separated(ISOLATED_OVERPRINT);
+    for (const name of PLATES) {
       expect(measured[name]?.ink[0]).toBeGreaterThan(0);
     }
     expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });

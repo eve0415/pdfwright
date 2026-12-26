@@ -863,6 +863,57 @@ describe('convertPageToItems', () => {
       expect(grouped(1, '/I true')).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 120, 90), items: [{ ...GROUP_ITEM, isolated: true }] }]);
     });
 
+    // Form 5 fills one square and then another over it, in a graphics state that overprints or not, and form 6 draws form 5.
+    const SECOND = rectangle(20, 20, 30, 30);
+    const OVERPRINTS = '/ExtGState<</O<</OP true/op true/OPM 1>>>>';
+    const inGroups = (inner: string, outer: string, state = '/O gs'): ReadonlyArray<Item> | undefined =>
+      convert({
+        content: '/F Do',
+        resources: '/XObject<</F 6 0 R>>',
+        objects: [
+          {
+            number: 5,
+            body: streamBody(
+              `/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<<${OVERPRINTS}>>${inner}`,
+              `0 1 0 0 k 0 0 10 10 re f ${state} ${CMYK} 20 20 10 10 re f`,
+            ),
+          },
+          { number: 6, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</XObject<</G 5 0 R>>>>${outer}`, '/G Do') },
+        ],
+      }).placements[0]?.item?.items;
+    const PAGE_BOX = rectangle(0, 0, 200, 100);
+    const paints = (overprint: { readonly overprint?: boolean }): ReadonlyArray<Item> => [
+      { kind: 'path', geometry: SQUARE_GEOMETRY, fill: { paint: { kind: 'process', cmyk: [0, 1, 0, 0] } } },
+      { kind: 'path', geometry: SECOND, fill: { ...BLACK_FILL, ...overprint } },
+    ];
+    const ISOLATED = '/Group<</S/Transparency/I true>>';
+    const boxes = (items: ReadonlyArray<Item>): ReadonlyArray<Item> => [
+      { kind: 'clipGroup', clip: PAGE_BOX, items: [{ kind: 'clipGroup', clip: PAGE_BOX, items }] },
+    ];
+    it.each<[string, ReadonlyArray<Item> | undefined, ReadonlyArray<Item>]>([
+      [
+        'the isolated group a paint overprints in, with every paint of the group',
+        inGroups(ISOLATED, ''),
+        [
+          {
+            kind: 'clipGroup',
+            clip: PAGE_BOX,
+            items: [{ kind: 'group', opacity: 1, isolated: true, items: [{ kind: 'clipGroup', clip: PAGE_BOX, items: paints({ overprint: true }) }] }],
+          },
+        ],
+      ],
+      ['no isolated group in which nothing overprints', inGroups(ISOLATED, '', ''), boxes(paints({}))],
+      ['no group that is not isolated', inGroups('/Group<</S/Transparency>>', ''), boxes(paints({ overprint: true }))],
+      [
+        'the isolated group around one that is not isolated',
+        inGroups('/Group<</S/Transparency>>', ISOLATED),
+        [{ kind: 'group', opacity: 1, isolated: true, items: boxes(paints({ overprint: true })) }],
+      ],
+      ['the innermost of two isolated groups', inGroups(ISOLATED, ISOLATED), inGroups(ISOLATED, '') ?? []],
+    ])('keeps at alpha 1 %s', (_, items, expected) => {
+      expect(items).toStrictEqual(expected);
+    });
+
     it('gives each draw of a group a group of its own', () => {
       expect(grouped(2)).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 120, 90), items: [GROUP_ITEM, GROUP_ITEM] }]);
     });
