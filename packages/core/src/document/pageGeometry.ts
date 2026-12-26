@@ -18,11 +18,8 @@ export interface PageGeometry {
   readonly matrix: readonly [a: number, b: number, c: number, d: number, e: number, f: number];
 }
 
-/** The geometry of a page boundary with the matrix that maps the box to the origin. */
-export type PagePlacement = PageGeometry;
-
 /** The geometry of the page boundary `box` from the boxes, Rotate and UserUnit read for it; throws ValidationError with reason `page-box-empty` for a box with no area inside the MediaBox, and ParseError for a Rotate that is not a multiple of 90 or a UserUnit that gives no finite positive dimensions or no finite matrix. */
-export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PagePlacement => {
+export const pageGeometry = (boxes: PlacementBoxes, box: BoxName): PageGeometry => {
   const [left, bottom, right, top] = boxes.box.rect;
   const [ml, mb, mr, mt] = boxes.mediaBox.rect;
   // ISO 32000-1:2008, 14.11.2: page boundaries are effectively reduced to their intersection with MediaBox.

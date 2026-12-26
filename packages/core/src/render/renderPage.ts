@@ -3,7 +3,7 @@ import type { InterpretOptions } from '../content/interpreter.ts';
 import type { OptionalContentReading, OptionalContentSelection } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PagePlacement } from '../document/pageGeometry.ts';
+import type { PageGeometry } from '../document/pageGeometry.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { FontProvider } from '../font/glyph/fontProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
@@ -516,7 +516,7 @@ const paintPage = (
   interpretation: RenderInterpretation,
   memory: RenderMemory,
   holding: HeldBytes | undefined,
-  geometry: PagePlacement,
+  geometry: PageGeometry,
   device: DeviceSpace,
 ): RenderedPage => {
   const { keptStateScaleBytes } = settings;
