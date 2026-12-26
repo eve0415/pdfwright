@@ -20,9 +20,11 @@ import {
   allocateCoefficients,
   coefficientBytes,
   decodeSequentialScan,
+  mcuGrid,
   paddedGrids,
   readSequentialAc,
   readSequentialDc,
+  restartDue,
   scanBlocks,
 } from './jpegCoefficients.ts';
 import { assembleIccProfile, isExifSegment, isIccSegment, readExifOrientation, readIccChunk } from './jpegMetadata.ts';
@@ -767,9 +769,9 @@ interface Plane {
 
 // The working storage `rows` holds for one MCU row: every component's data units across the frame, then one output row of interleaved samples.
 const rowBytes = (frame: Frame, blockSize: BlockSize): number => {
-  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
+  const { columns } = mcuGrid(frame);
   const units = frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0);
-  return mcuColumns * blockSize * blockSize * units + outputDimensions(frame, blockSize).width * frame.components.length;
+  return columns * blockSize * blockSize * units + outputDimensions(frame, blockSize).width * frame.components.length;
 };
 
 const rowPlanes = (frame: Frame, mcuColumns: number, blockSize: BlockSize): Array<Plane> =>
@@ -928,8 +930,7 @@ const rows = function* (scan: Scan, entry: ScanEntry, limits: RowLimits): Genera
   const { blockSize } = limits;
   checkRowBytes(frame, blockSize, limits.maxRowBytes);
   new WorkBudget(limits.maxDecodeSteps, 'max-decode-steps', STEPS_MESSAGE).charge(scanSteps(frame, entry));
-  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
-  const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
+  const { columns: mcuColumns, rows: mcuRows } = mcuGrid(frame);
   const { width, height } = outputDimensions(frame, blockSize);
   const mcuHeight = frame.maxVertical * blockSize;
   // Every data unit of an MCU row is written before its rows are read, so the planes are reused from one MCU row to the next.
@@ -946,8 +947,9 @@ const rows = function* (scan: Scan, entry: ScanEntry, limits: RowLimits): Genera
   for (let mcuRow = 0; mcuRow < mcuRows; mcuRow++) {
     state.reader.checkInput();
     for (let mcuColumn = 0; mcuColumn < mcuColumns; mcuColumn++) {
-      if (scan.restartInterval > 0 && decodedMcus > 0 && decodedMcus % scan.restartInterval === 0) {
-        state.reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
+      const restart = restartDue(scan.restartInterval, decodedMcus);
+      if (restart !== undefined) {
+        state.reader.restart(restart);
         state.predictors.fill(0);
       }
       decodeMcu(state, mcuColumn);
@@ -992,8 +994,7 @@ const coefficientRows = function* (image: CoefficientImage): Generator<Uint8Arra
   const buffers = allocateCoefficients(frame, stride);
   const { passed } = image;
   const tolerant = passed !== undefined;
-  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
-  const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
+  const { columns: mcuColumns, rows: mcuRows } = mcuGrid(frame);
   let cut = image.missing;
   // The frame's MCU rows in which each component's blocks all have a DC coefficient. A tolerant reading ends at the first scan cut short, since a later scan is coded against the coefficients it lacks, and yields the rows whose blocks all have one, coarser where only AC coefficients or refinements are missing.
   const codedRows = frame.components.map(() => 0);
