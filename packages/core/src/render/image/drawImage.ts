@@ -88,7 +88,14 @@ const VERDICTS = {
   'image-color-ambiguous': 'has an ambiguous colour transform',
 } as const satisfies Record<ImageWarning | 'image-color-ambiguous', string>;
 
-// What reading an image's data or its mask's came to where it failed: the placeholder, the rows read before damage, or every row read past damage that a JPEG's decoder passed over; `mask` marks a failure of its mask's data, which its warning names.
+// What the warning of an image that is drawn despite damage says of it, before the damage.
+const DRAWN_WORDS = {
+  partial: 'the rows after its damage are not drawn: ',
+  coarse: 'the scans its data lacks are not drawn: ',
+  passed: '',
+} as const;
+
+// What reading an image's data or its mask's came to where it failed: the placeholder, the rows read before damage (`partial`), every row of a JPEG read from the scans its data holds, short of some that would refine them (`coarse`), or every row read past other damage that a JPEG's decoder passed over (`passed`); `why` names the damage alone, and `mask` marks a failure of its mask's data, which its warning names.
 type Failure =
   | {
       readonly kind: 'placeholder';
@@ -97,12 +104,12 @@ type Failure =
       readonly reason: RenderWarningReason | undefined;
       readonly mask?: boolean;
     }
-  | { readonly kind: 'partial' | 'passed'; readonly why: string; readonly reason: RenderWarningReason | undefined; readonly mask?: boolean };
+  | { readonly kind: keyof typeof DRAWN_WORDS; readonly why: string; readonly reason: RenderWarningReason | undefined; readonly mask?: boolean };
 
 // Whether a failure is a limit that bounds one image, which ends the reading of the image and its mask at once.
 const endsAll = (failure: Failure): boolean => failure.kind === 'placeholder' && failure.warning === 'image-over-limit';
 
-// A failure as it is reported beside the placeholder, which draws none of the rows read before damage.
+// A failure as it is reported beside the placeholder, which draws nothing that was read.
 const asPlaceholder = (failure: Failure): Failure => (failure.kind === 'placeholder' ? failure : { ...failure, kind: 'placeholder', warning: 'image-damaged' });
 
 // How one image's error changes what is drawn, or undefined when it does not: a limit that bounds one image gives the placeholder, damage the rows read before it or else the placeholder, a filter or feature that cannot be decoded the placeholder, and every other error, the image budget and the processed-bytes meter among them, propagates.
@@ -129,7 +136,7 @@ const passedOver = (source: Extract<SampleRows, { readonly kind: 'rows' }>): Rea
     return [];
   }
   const { message, reason } = error;
-  return [{ kind: 'passed', why: reason === 'image-truncated' ? `it is drawn from the scans its data holds: ${message}` : message, reason }];
+  return [{ kind: reason === 'image-truncated' ? 'coarse' : 'passed', why: message, reason }];
 };
 
 // What a mask's data came to, its detail naming the mask.
@@ -654,7 +661,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     if (failure.kind === 'placeholder') {
       warn(failure.warning, failure.why, failure.reason, entry);
     } else {
-      warn('image-damaged', failure.kind === 'partial' ? `the rows after its damage are not drawn: ${failure.why}` : failure.why, failure.reason, entry);
+      warn('image-damaged', `${DRAWN_WORDS[failure.kind]}${failure.why}`, failure.reason, entry);
     }
   };
   const ambiguous = (): void => {

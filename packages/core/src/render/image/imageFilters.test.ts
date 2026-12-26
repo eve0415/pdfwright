@@ -317,13 +317,38 @@ describe('damaged data', () => {
     });
 
     it('draws every row of a progressive JPEG whose data ends before or inside its AC scan from its DC scan, with a warning that says so', () => {
-      const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: it is drawn from the scans its data holds: /u);
+      const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: the scans its data lacks are not drawn: invalid JPEG: /u);
       for (const data of [progressive(1).subarray(0, -2), progressive(2).subarray(0, -3)]) {
         const page = drawJpeg(data);
         expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
         expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail, reason: 'image-truncated' }]);
       }
     });
+
+    it.each([
+      // A mask of the image's size is opened before the image's rows are read, and one of another size after them.
+      ['its size', 16, 24, true],
+      ['another size', 1, 1, false],
+    ])(
+      'draws the placeholder for a progressive JPEG cut short under a soft mask of %s damaged before its first row, each warning naming only its damage',
+      (_name, width, height, maskFirst) => {
+        const page = renderImagePage({
+          width: 16,
+          height: 24,
+          content: '16 0 0 24 0 0 cm /Im1 Do',
+          objects: [
+            imageObject(100, '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/SMask 101 0 R', progressive(1).subarray(0, -2)),
+            imageObject(101, `/Width ${String(width)}/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode`, text('zzzz')),
+          ],
+        });
+        const imageDetail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: invalid JPEG: /u);
+        const maskDetail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: its soft mask: /u);
+        const ofImage = { kind: 'image-damaged', detail: imageDetail, reason: 'image-truncated' };
+        const ofMask = { kind: 'image-damaged', detail: maskDetail, reason: 'stream-data' };
+        expect([...page.rgba]).toStrictEqual(rgbaRows(...Array.from({ length: 24 }, () => Array.from({ length: 16 }, () => PLACEHOLDER))));
+        expect(page.warnings).toStrictEqual(maskFirst ? [ofMask, ofImage] : [ofImage, ofMask]);
+      },
+    );
 
     it.each([
       ['a comment after its last scan', Uint8Array.of(...progressive(2).subarray(0, -2), ...segment(0xfe, [104, 105]), 0xff, 0xd9)],
