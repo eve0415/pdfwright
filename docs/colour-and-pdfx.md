@@ -8,6 +8,8 @@
 
 It converts reachable RGB and calibrated paints in page content, forms, images, patterns, shadings, transparency groups and annotation appearances, and its report separates those changes.
 
+The RGB arrays of annotations (`C`, `IC`, and `BG` and `BC` of `MK`) are converted too. The colour operators of a default appearance string (`DA`), from which a viewer makes a new appearance when a field or note is edited, stay as they are, in annotations and in form fields.
+
 Exact black (every component 0) in RGB and calibrated-gray fill, stroke and annotation colours becomes K-only by default, and `pureBlack: 'convert'` converts it instead.
 
 Paint in a converted colour with a zero component that would leave a plate unpainted under overprint mode 1 is bracketed with graphics states that set mode 0 ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `overprintMode: 'refuse'` throws `ValidationError` with reason `overprint-mode-change` instead. One operator that fills and strokes, overprinting such a colour and a DeviceCMYK colour of the document with a zero component, throws the same error with either setting, because no mode suits both.

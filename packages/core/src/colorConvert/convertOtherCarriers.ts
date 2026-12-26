@@ -48,12 +48,24 @@ interface AnnotationPlan {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
+/** An Annots array that holds converted annotations directly. */
+interface AnnotationArrayPlan {
+  /** The array when it is an object, or else the page that holds it. */
+  readonly holder: { readonly kind: 'array' | 'page'; readonly reference: PdfReference };
+  readonly annotations: PdfDirectObject;
+  /** How many of its annotations are converted ones. */
+  readonly converted: number;
+}
+
 interface Scan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
   readonly streams: Array<StreamPlan>;
   readonly annotations: Array<AnnotationPlan>;
+  readonly arrays: Array<AnnotationArrayPlan>;
+  /** The objects that directly held annotations no longer name. */
+  readonly discarded: Array<PdfReference>;
   /** The free overprint state names and the generated image names of each category that carriers share, by `categoryKey`. */
   readonly overprintNames: Map<string, OverprintNames>;
   readonly imageNames: Map<string, InlineNameIndex>;
@@ -204,7 +216,30 @@ const replaceColor = (scan: Scan, dictionary: PdfDictionaryEntries, key: Uint8Ar
   return true;
 };
 
-/** Plans the annotations of `page`, each once however many pages or items name it; `seen` holds the Annots arrays and annotations planned, by `referenceKey`. */
+/** The dictionary of an annotation with its colours converted, and the object that it no longer names, or undefined for one that conversion leaves as it is. */
+const convertedAnnotation = (scan: Scan, entries: PdfDictionaryEntries): Omit<AnnotationPlan, 'reference'> | undefined => {
+  const dictionary = new PdfDictionaryEntries(entries.entries());
+  let changed = replaceColor(scan, dictionary, pdfName('C').bytes);
+  changed = replaceColor(scan, dictionary, pdfName('IC').bytes) || changed;
+  const oldMk = dictionary.get(MK);
+  const mk = scan.internals.objects.deref(oldMk);
+  const discarded: Array<PdfReference> = [];
+  if (mk?.kind === 'dictionary') {
+    const mapped = new PdfDictionaryEntries(mk.entries.entries());
+    const background = replaceColor(scan, mapped, pdfName('BG').bytes);
+    const border = replaceColor(scan, mapped, pdfName('BC').bytes);
+    if (background || border) {
+      if (oldMk?.kind === 'reference') {
+        discarded.push(oldMk);
+      }
+      dictionary.set(MK, pdfDictionary(mapped));
+      changed = true;
+    }
+  }
+  return changed ? { dictionary, discarded } : undefined;
+};
+
+/** Plans the annotations of `page`, each once however many pages or items name it; `seen` holds the pages, Annots arrays and annotations planned, by `referenceKey`. */
 const planAnnotations = (scan: Scan, page: PdfReference, seen: Set<string>): void => {
   const first = (reference: PdfReference): boolean => {
     const key = referenceKey(reference);
@@ -212,45 +247,40 @@ const planAnnotations = (scan: Scan, page: PdfReference, seen: Set<string>): voi
     seen.add(key);
     return !known;
   };
-  const list = dictionaryOf(scan.internals.objects.deref(page))?.get(ANNOTS);
+  const list = first(page) ? dictionaryOf(scan.internals.objects.deref(page))?.get(ANNOTS) : undefined;
   const annotations = list?.kind === 'reference' && !first(list) ? undefined : scan.internals.objects.deref(list);
   if (annotations?.kind !== 'array') {
     return;
   }
-  for (const entry of annotations.items) {
-    if (entry.kind !== 'reference' || !first(entry)) {
+  // ISO 32000-1:2008, 7.3.10: an annotation can be a direct item of the array, which then holds the converted one.
+  const direct = new Map<number, PdfDirectObject>();
+  for (const [index, entry] of annotations.items.entries()) {
+    if (entry.kind === 'reference' && !first(entry)) {
       continue;
     }
     const annotation = scan.internals.objects.deref(entry);
-    if (annotation?.kind !== 'dictionary') {
+    const converted = annotation?.kind === 'dictionary' ? convertedAnnotation(scan, annotation.entries) : undefined;
+    if (converted === undefined) {
       continue;
     }
-    const dictionary = new PdfDictionaryEntries(annotation.entries.entries());
-    let changed = replaceColor(scan, dictionary, pdfName('C').bytes);
-    changed = replaceColor(scan, dictionary, pdfName('IC').bytes) || changed;
-    const oldMk = dictionary.get(MK);
-    const mk = scan.internals.objects.deref(oldMk);
-    const discarded: Array<PdfReference> = [];
-    if (mk?.kind === 'dictionary') {
-      const mapped = new PdfDictionaryEntries(mk.entries.entries());
-      const background = replaceColor(scan, mapped, pdfName('BG').bytes);
-      const border = replaceColor(scan, mapped, pdfName('BC').bytes);
-      if (background || border) {
-        if (oldMk?.kind === 'reference') {
-          discarded.push(oldMk);
-        }
-        dictionary.set(MK, pdfDictionary(mapped));
-        changed = true;
-      }
+    if (entry.kind === 'reference') {
+      scan.annotations.push({ reference: entry, ...converted });
+    } else {
+      direct.set(index, pdfDictionary(converted.dictionary));
+      scan.discarded.push(...converted.discarded);
     }
-    if (changed) {
-      scan.annotations.push({ reference: entry, dictionary, discarded });
-    }
+  }
+  if (direct.size > 0) {
+    scan.arrays.push({
+      holder: list?.kind === 'reference' ? { kind: 'array', reference: list } : { kind: 'page', reference: page },
+      annotations: pdfArray(annotations.items.map((item, index) => direct.get(index) ?? item)),
+      converted: direct.size,
+    });
   }
 };
 
 const apply = (scan: Scan): OtherCarrierReport => {
-  const discarded: Array<PdfReference> = [];
+  const { discarded } = scan;
   const copies = new ResourceCopies(scan.document, scan.internals);
   for (const { copy } of scan.streams) {
     if (copy !== undefined) {
@@ -274,13 +304,22 @@ const apply = (scan: Scan): OtherCarrierReport => {
     scan.document.set(plan.reference, pdfDictionary(plan.dictionary));
     discarded.push(...plan.discarded);
   }
-  if (scan.streams.length > 0 || scan.annotations.length > 0) {
+  for (const { holder, annotations } of scan.arrays) {
+    if (holder.kind === 'array') {
+      scan.document.set(holder.reference, annotations);
+    } else {
+      const page = new PdfDictionaryEntries(dictionaryOf(scan.internals.objects.deref(holder.reference))?.entries());
+      page.set(ANNOTS, annotations);
+      scan.document.set(holder.reference, pdfDictionary(page));
+    }
+  }
+  if (scan.streams.length > 0 || scan.annotations.length > 0 || scan.arrays.length > 0) {
     deleteDiscarded(scan.document, scan.internals, discarded);
     scan.internals.objects.requireFullRewrite('color-conversion');
   }
   const kinds = scan.streams.map(plan => plan.kind);
   return {
-    annotations: scan.annotations.length,
+    annotations: scan.annotations.length + scan.arrays.reduce((sum, { converted }) => sum + converted, 0),
     appearances: kinds.filter(kind => kind === 'appearance').length,
     patterns: kinds.filter(kind => kind === 'pattern').length,
     glyphs: kinds.filter(kind => kind === 'glyph').length,
@@ -288,7 +327,7 @@ const apply = (scan: Scan): OtherCarrierReport => {
 };
 
 /**
- * Converts colours in annotation arrays, and in the appearance streams, coloured tiling patterns and d0 Type 3 glyphs that `scanPaint` plans, each in the graphics state it starts in where content paints it, or in the default state when nothing paints it.
+ * Converts colours in the C, IC, BG and BC arrays of annotations, whose DA strings stay as they are, and in the appearance streams, coloured tiling patterns and d0 Type 3 glyphs that `scanPaint` plans, each in the graphics state it starts in where content paints it, or in the default state when nothing paints it.
  * Plans every conversion before writing anything, and throws the plan's refusals: UnsupportedFeatureError with reason `shared-carrier` when painted content converts one carrier in more than one way, or would give a carrier without Resources of its own Resources that do not serve every resource dictionary that paints it, and ValidationError `overprint-mode-change` or `color-operator` when a converted glyph that text shows would need an overprint state or an image XObject; a glyph that nothing shows and whose conversion would need one is left as it is.
  * A carrier without Resources of its own after the form pass is written as the plan converted it; one whose conversion adds overprint states or image XObjects throws ValidationError unless the plan was made by this call, because the form pass of the same plan gives such a carrier Resources of its own.
  */
@@ -298,7 +337,17 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
     throw new ValidationError('document internals are unavailable');
   }
   const painted = plan ?? scanPaint(document, options);
-  const scan: Scan = { document, internals, options, streams: [], annotations: [], overprintNames: new Map(), imageNames: new Map() };
+  const scan: Scan = {
+    document,
+    internals,
+    options,
+    streams: [],
+    annotations: [],
+    arrays: [],
+    discarded: [],
+    overprintNames: new Map(),
+    imageNames: new Map(),
+  };
   for (const carrier of painted.carriers) {
     if (carrier.kind === 'glyph') {
       planOutput(scan, carrier);

@@ -629,3 +629,62 @@ describe('the overprint state names of a Type 3 glyph that many fonts share', ()
     expect(overprintNameChecks(3)).toBe(0);
   });
 });
+
+const squareAnnotation = (entries: string): string => `<</Type/Annot/Subtype/Square/Rect[0 0 10 10]${entries}>>`;
+
+/** The Annots of each page of a document whose pages hold `annots`, with the annotations that are objects in place of the references to them, after conversion, and how many it counted. */
+const convertedAnnots = (annots: ReadonlyArray<string>, objects: ReadonlyArray<TestObject> = []) => {
+  const document = loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: `<</Type/Pages/Kids[${annots.map((_, index) => `${String(20 + index)} 0 R`).join(' ')}]/Count ${String(annots.length)}>>` },
+          ...annots.map((value, index) => ({ number: 20 + index, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Annots ${value}>>` })),
+          ...objects,
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+  const { annotations } = convertOtherCarriers(document, OPTIONS);
+  const pages = annots.map((_, index) => {
+    const page = document.get(pdfReference(20 + index, 0));
+    const value = page.kind === 'dictionary' ? page.entries.get(pdfName('Annots').bytes) : undefined;
+    const array = value?.kind === 'reference' ? document.get(value) : value;
+    return array?.kind === 'array' ? array.items.map(item => (item.kind === 'reference' ? document.get(item) : item)) : undefined;
+  });
+  return { annotations, pages };
+};
+
+// ISO 32000-1:2008, 7.3.10 and Table 30: an annotation can be a direct item of an Annots array, which can be an object itself.
+describe('annotations held directly in an Annots array', () => {
+  const COLORS = '/C[0 0 1]/IC[1 0 0]/MK<</BG[0 1 0]/R 90>>';
+  const GRAY = squareAnnotation('/C[0.5]');
+
+  const indirect = convertedAnnots(
+    ['[5 0 R 6 0 R]'],
+    [
+      { number: 5, body: squareAnnotation(COLORS) },
+      { number: 6, body: GRAY },
+    ],
+  );
+
+  it.each([
+    { held: 'a page', annots: `[${squareAnnotation(COLORS)}${GRAY}]`, objects: [] },
+    { held: 'an array of its own', annots: '7 0 R', objects: [{ number: 7, body: `[${squareAnnotation(COLORS)}${GRAY}]` }] },
+    { held: 'a page beside one that is an object', annots: `[${squareAnnotation(COLORS)} 6 0 R]`, objects: [{ number: 6, body: GRAY }] },
+  ])('are converted in $held as those that are objects are', ({ annots, objects }) => {
+    expect(convertedAnnots([annots], objects)).toStrictEqual(indirect);
+    expect(convertedAnnots([`[${GRAY}]`]).annotations).toBe(0);
+  });
+
+  it('are converted once in an array that two pages share', () => {
+    const [page] = indirect.pages;
+    expect(convertedAnnots(['7 0 R', '7 0 R'], [{ number: 7, body: `[${squareAnnotation(COLORS)}${GRAY}]` }])).toStrictEqual({
+      annotations: 1,
+      pages: [page, page],
+    });
+  });
+});
