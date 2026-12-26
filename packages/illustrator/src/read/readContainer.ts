@@ -57,8 +57,6 @@ export interface ContainerFacts {
   /** Block 1 when it holds only a text header and the compression wrapper starts block 2; `undefined` when the wrapper starts block 1. */
   readonly privateDataHeader: Uint8Array<ArrayBuffer> | undefined;
   readonly compression: NativePayloadCompression;
-  readonly frameHeaderDescriptor: number | undefined;
-  readonly windowDescriptor: number | undefined;
   readonly pageDate: Uint8Array;
   readonly applicationDate: Uint8Array;
   /** Decodes the `AIMetaData` stream, a copy of the native header that the native data does not need, only when this is called; undefined without the entry. If unfiltered, the bytes may be a view of the PDF. */
@@ -516,8 +514,6 @@ export const readIllustratorContainer = (
     blockLengths,
     privateDataHeader,
     compression,
-    frameHeaderDescriptor: compression.kind === 'zstandard' ? compression.frameHeaderDescriptor : undefined,
-    windowDescriptor: compression.kind === 'zstandard' ? compression.windowDescriptor : undefined,
     pageDate,
     applicationDate,
     metaData: () => {

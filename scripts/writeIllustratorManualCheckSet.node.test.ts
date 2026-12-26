@@ -493,8 +493,10 @@ describe('illustrator manual-check file set', () => {
       }
       expect([contentSize.native, rawBlocks.native]).toStrictEqual([standard.native, standard.native]);
       // RFC 8878, 3.1.1.1.1: 0xa0 sets a 4-byte Frame_Content_Size and the Single_Segment_flag, which drops the 1-byte Window_Descriptor.
-      expect([standard.frameHeaderDescriptor, contentSize.frameHeaderDescriptor]).toStrictEqual([0, 0xa0]);
-      expect([standard.windowDescriptor, contentSize.windowDescriptor]).toStrictEqual([0x58, undefined]);
+      expect([standard.compression, contentSize.compression]).toStrictEqual([
+        { kind: 'zstandard', frameHeaderDescriptor: 0, windowDescriptor: 0x58 },
+        { kind: 'zstandard', frameHeaderDescriptor: 0xa0, windowDescriptor: undefined },
+      ]);
       expect(total(contentSize.blockLengths)).toBe(total(standard.blockLengths) + 3);
       // RFC 8878, 3.1.1 and 3.1.1.2: a 6-byte header, then one 3-byte header per raw block of at most 128 KiB, each carrying its bytes unchanged.
       const length = standard.native.length;

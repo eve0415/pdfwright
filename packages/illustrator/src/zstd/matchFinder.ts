@@ -10,9 +10,9 @@ export interface MatchSequence {
 }
 
 export interface MatchParse {
+  /** The literals of every sequence in order, then those that follow the last match. */
   readonly literals: Uint8Array;
   readonly sequences: ReadonlyArray<MatchSequence>;
-  readonly trailingLiterals: number;
 }
 
 export interface MatchFinder {
@@ -111,7 +111,7 @@ export const createMatchFinder = (input: Uint8Array): MatchFinder => {
       }
       parts.push(input.subarray(literalStart, end));
       nextStart = end;
-      return { literals: join(parts), sequences, trailingLiterals: end - literalStart };
+      return { literals: join(parts), sequences };
     },
   };
 };

@@ -77,8 +77,6 @@ describe('Illustrator container reader', () => {
       privateDataHeader: undefined,
       blockLengths: [wrapped.length],
       compression: { kind: 'zlib' },
-      frameHeaderDescriptor: undefined,
-      windowDescriptor: undefined,
       pageDate: encoder.encode(SHAPED_DATE),
       applicationDate: encoder.encode(SHAPED_DATE),
       native,
