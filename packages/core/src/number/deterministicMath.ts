@@ -241,7 +241,7 @@ const deterministicAtan2 = (y: number, x: number): number => {
 export const deterministicAtanDegrees = (numerator: number, denominator: number): number =>
   ((deterministicAtan2(numerator, denominator) * 180) / Math.PI + 360) % 360;
 
-/** `base` to the power `exponent` for any base, as `**` gives it: a negative base to a power that is not an integer is NaN. */
+/** `base` to the power `exponent`, for finite operands and a base of either sign. A base below zero gives NaN unless the exponent is an integer, and then a result whose sign is negative exactly when the exponent is odd. */
 export const deterministicPow = (base: number, exponent: number): number => {
   // IEEE 754 pow: a negative or negative zero base gives a result whose sign is negative exactly when the exponent is an odd integer.
   if (base > 0 || Object.is(base, 0)) {
