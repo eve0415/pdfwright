@@ -9,7 +9,6 @@ import type { Lookup, Read } from './contentReads.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { Interpretation, Invocation, Mode, PageRoot, Reach, Scope, Start, StreamKind } from './paintGraph.ts';
 import type { PaintPlan, PlannedCarrier } from './paintPlan.ts';
-import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, ConvertedColor, FormUse, OverprintNames, RewriteColorOptions, SiteColor } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import type { Paints, Shape } from './type3Glyphs.ts';
@@ -32,7 +31,6 @@ import { memoryStreamBytes, sameStreamBytes } from '../object/streamBytes.ts';
 import { readContentByteSpans } from '../parse/contentOperations.ts';
 import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
 
-import { CategoryWalk } from './categoryItems.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { readsOf } from './contentReads.ts';
 import { takesDocumentIntent } from './conversionIntent.ts';
@@ -40,10 +38,9 @@ import { asReadText } from './functionText.ts';
 import { GlyphStencils, pageStencil } from './glyphStencils.ts';
 import { movedImageEntries } from './inlineResources.ts';
 import { namedIntent } from './namedIntent.ts';
-import { pageResources } from './pageResources.ts';
 import { BOTH_PAINT, looksUpInPage, NO_PAINT, PAGE_START } from './paintGraph.ts';
 import { Planner } from './paintPlanner.ts';
-import { carrierSeen, pageHolderKey, resourceCarriers } from './resourceCarriers.ts';
+import { pageHolderKey } from './resourceCarriers.ts';
 import { contentUses, rewriteContentColors, withoutColors } from './rewriteContent.ts';
 import { decoded, invalid, pageDiscoveryContent } from './scanContent.ts';
 import { integerIs, ScanScopes } from './scanScopes.ts';
@@ -203,7 +200,8 @@ const factsKey = (invocation: Invocation): string => `${invocation.id}\u0001${in
 /** The key under which `PaintScan.selectsIntent` remembers its answer for a form in one scope. */
 const intentKey = ({ id, scope }: Invocation): string => `${id}|${String(scope.uid)}`;
 
-class PaintScan {
+/** The reaches that following content from the pages finds: every stream it paints, in each state and resource scope that converts it differently. */
+export class PaintScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
@@ -217,9 +215,9 @@ class PaintScan {
   readonly intents: ShadingIntents = { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
   readonly reaches: Array<Reach> = [];
   readonly pageReaches: Array<Reach> = [];
-  readonly painted = new Set<string>();
+  readonly painted: Set<string> = new Set();
   /** Glyph procedures that do not start with d0, by `referenceKey`, with what their shapes paint. */
-  readonly shapes = new Map<string, Shape>();
+  readonly shapes: Map<string, Shape> = new Map();
   private readonly facts = new Map<string, Facts | undefined>();
   /** Whether each form, in each scope, or a form it paints selects a rendering intent. */
   private readonly intentForms = new Map<string, boolean>();
@@ -1230,81 +1228,6 @@ class PaintScan {
     return this.facts.get(`${id}\u0001content`)?.decoded ?? 0;
   }
 }
-
-/**
- * The rendering intents with which content paints shadings, found by following, from every page and annotation appearance, the forms that content paints, the coloured tiling patterns it paints with and the d0 glyphs of Type 3 fonts its text shows, each in the graphics state it starts in, and then the patterns and glyphs of carriers that nothing paints from their own start, where only intents their content selects are known and the shading patterns it selects take none.
- * A direct shading or shading pattern is recorded under the page or carrier key of the resource dictionary its name resolves in, as the shading plans key it.
- * Throws ValidationError `color-space` when one shading is painted with different intents.
- */
-const scanShadingIntents = (
-  document: LoadedDocument,
-  options: RewriteColorOptions,
-  budget: WorkBudget,
-  inherited: ReadonlySet<string> = new Set(),
-): ShadingIntents => {
-  const internals = requireInternals(document);
-  const scan = new PaintScan(document, internals, { options, mode: 'intents', budget, cache: spaceCache(), inherited });
-  const seen = carrierSeen();
-  const listed: Array<{ readonly page: number; readonly carriers: ReadonlyArray<ResourceCarrier> }> = [];
-  let shaded = false;
-  const categories = new CategoryWalk({ deref: value => scan.scopes.lookUp(value) });
-  const names = (resources: PdfDictionaryEntries): boolean => {
-    if (resources.has(SHADING)) {
-      return true;
-    }
-    return [...categories.entries(resources, PATTERN)].some(([, value]) =>
-      integerIs(scan.scopes.lookUp(dictionaryOf(scan.scopes.lookUp(value))?.get(PATTERN_TYPE)), 2),
-    );
-  };
-  for (const { index, entry, entries: resources, first } of pageResources(internals)) {
-    const carriers = resourceCarriers(internals, { index, reference: entry.reference, resources }, seen);
-    listed.push({ page: index, carriers });
-    shaded ||= (first && names(resources)) || carriers.some(carrier => names(carrier.resources));
-  }
-  // Content can paint a shading only when some page or carrier names one, so documents without one do not pay for reading every carrier.
-  if (!shaded) {
-    return scan.intents;
-  }
-  for (let index = 0; index < document.pageCount; index++) {
-    scan.visitPage(index);
-  }
-  scan.phase = 'fallback';
-  const unpainted = new UnpaintedCarriers(scan);
-  for (const { page, carriers } of listed) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      continue;
-    }
-    const root = scan.pageRoot(page, entry);
-    for (const carrier of carriers) {
-      const { owner } = carrier;
-      const scope = scan.scopes.ownScope(carrier.resources, carrier.key);
-      for (const object of carrier.objects) {
-        if (
-          carrier.role === 'tiling-pattern' &&
-          object.kind === 'stream' &&
-          owner.kind === 'object' &&
-          integerIs(scan.scopes.lookUp(object.dictionary.get(PAINT_TYPE)), 1)
-        ) {
-          unpainted.visitFallback({ kind: 'pattern', reference: owner.reference, stream: object, scope, ownResources: true, page: root });
-        } else if (carrier.role === 'type3') {
-          const entries = dictionaryOf(object);
-          if (entries !== undefined) {
-            unpainted.fallbackFont(entries, owner.kind === 'object' ? owner.reference : undefined, { scope, ownResources: true, page: root });
-          }
-        }
-      }
-    }
-  }
-  scan.rejectRecursion();
-  return scan.intents;
-};
-
-/** The intents that `scanShadingIntents` finds for shadings, or none where the options give every shading one intent; within `maxCarrierScanSteps` steps when no budget is given. */
-export const shadingIntents = (document: LoadedDocument, options: RewriteColorOptions, budget?: WorkBudget, inherited?: ReadonlySet<string>): ShadingIntents =>
-  takesDocumentIntent(options)
-    ? scanShadingIntents(document, options, budget ?? carrierScanBudget(options.maxCarrierScanSteps), inherited)
-    : { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
 
 /**
  * Plans the conversion of everything that pages and annotation appearances paint: each form XObject in each graphics state and resource scope it is painted in, the coloured tiling patterns content paints with and the d0 glyphs of Type 3 fonts its text shows, each in the state it starts in (ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5), and then the coloured tiling patterns and d0 glyphs that nothing paints, in the default state with their own Resources or, without them, the resources that name them.

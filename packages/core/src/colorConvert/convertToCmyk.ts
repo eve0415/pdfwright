@@ -33,9 +33,10 @@ import { convertShadings } from './convertShadings.ts';
 import { convertSpotSpaces, spotSpaces } from './convertSpots.ts';
 import { withDeferredDeletes } from './discardedObjects.ts';
 import { imageIntents } from './imageIntents.ts';
-import { carrierScanBudget, scanPaint, shadingIntents } from './paintScan.ts';
+import { carrierScanBudget, scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { rewritePageColors } from './rewritePage.ts';
+import { shadingIntents } from './shadingIntents.ts';
 import { DefaultSpaces, splitSharedShadings } from './sharedShadings.ts';
 
 /** Requires source RGB and output CMYK ICC bytes plus an output condition; compressed RGB images default to ICC-tagged keep, `pdfx` is off unless supplied, profiles default to a 24 MiB cap, and conversion refusals use typed ValidationError or UnsupportedFeatureError reasons under ICC.1:2022 and ISO 32000-1:2008, 8.6. */
