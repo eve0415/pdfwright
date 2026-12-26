@@ -22,7 +22,7 @@ import { ReadSet } from './readSet.ts';
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
 
-/** What a held-bytes ledger with a bound of its own counts what a FontCache takes through FontCacheHeld `kept` at: 1.15 times what it takes, above the 18.3 MiB the kept models were measured to hold at 16 MiB counted, 1.03 times their count beside the ReadSet and entry of each, which their count leaves out and which add up to 1.9 MiB in a cache full of fonts (FontCache; docs/rendering.md, Memory); the records of dropped fonts, measured at 1.03 times their count, are counted at the same figure, which covers them. */
+/** What a held-bytes ledger with a bound of its own counts what a FontCache takes through FontCacheHeld `kept` at: 1.15 times what it takes, above the 18.3 MiB the kept models were measured to hold at 16 MiB counted, 1.03 times their count beside the ReadSet and entry of each, which their count leaves out and which add up to 1.9 MiB in a cache full of fonts (BoundedFonts; docs/rendering.md, Memory); the records of dropped fonts, measured at 1.03 times their count, are counted at the same figure, which covers them. */
 export const FONT_CACHE_HELD: HeldMultiplier = { numerator: 115, denominator: 100 };
 
 /** Why a FontCache reads a font: `selection` for a selection by content and every other read, and `released` for the first read of a font again for a selection of the content interpreter after its reserve of dropped fonts let the font go, which the cache charges without the count of the font's record, since it makes again the reads of the Tf or gs that made the selection (see `FontCache`). */
@@ -43,7 +43,16 @@ interface KeptFont extends KeptDirectValue {
   readonly sharedByEdits: Array<Uint8Array>;
 }
 
-/** The fonts of a `least-recently-used` FontCache: kept up to MAX_FONT_CACHE_BYTES counted bytes, each checked against the edits made since its last read (see `FontCache`). */
+/**
+ * The fonts of a `least-recently-used` FontCache: kept up to MAX_FONT_CACHE_BYTES counted bytes, each checked against the edits made since its last read.
+ * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
+ *
+ * A composite font's W and W2 lookups are built once for each identity serial of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity serial of its key, its decoding charged.
+ * The cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them, though a cache given a `programs` count takes each program it keeps through it as it decodes, each buffer the decode writes before it is allocated, and keeps it taken at its decoded length unless it is a view of a file held in memory.
+ * The CMaps the resolver parses are kept for the call too, and charged as they are parsed.
+ *
+ * Beside what it counts, a model holds the ReadSet of the objects its reads decided it from, at most 336 bytes whatever it read and 96 bytes for one range, which a simple font's read gives, and its entry keeps the object revision of its last check and what it keeps of the value it was read from: measured on Node 26, these add about 140 bytes to a kept simple font whose set holds one range, 3 percent of its count, and about 370 to 400 bytes to a font whose set holds 16 ranges, 1.9 MiB in a cache full of such fonts.
+ */
 export class BoundedFonts implements ReadRecorder {
   private readonly source: FontSource & { readonly objects: EditedObjects };
   private readonly shared: SharedLoadContext;
@@ -131,7 +140,7 @@ export class BoundedFonts implements ReadRecorder {
     }
   }
 
-  // Whether an edit since the entry's last check changed an object its model read; one that did not moves the check to the current object revision. It asks one question for each object edited since the last check, and none when no edit was made, and charges a processed byte for each entry of the edit log it reads.
+  // Whether an edit since the entry's last check changed an object its model read; one that did not moves the check to the current object revision. It asks one question for each object edited since the last check, and none when no edit was made, and charges a processed byte for each entry of the edit log it reads (EditedObjects `changedSince`), at most twice the objects changed since the document's last trailer edit or adoption, however few of them were edited since the check.
   private stale(entry: KeptFont): boolean {
     const { objects } = this.source;
     const { reads } = entry.model;
@@ -145,7 +154,7 @@ export class BoundedFonts implements ReadRecorder {
     return changed;
   }
 
-  // After an edit, compare a new direct value with the one the font was read from and remember each equal value for this entry.
+  // After an edit, compare a new direct value with the one the font was read from and remember each equal value for this entry. References are compared by object number and generation without following them, since the model's reads recorded what they name.
   private sameValue(entry: KeptFont, value: PdfDirectObject): boolean {
     return value.kind === 'reference' || this.source.objects.objectRevision === this.firstRevision || this.values.same(entry, value);
   }

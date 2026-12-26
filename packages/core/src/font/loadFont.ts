@@ -165,7 +165,7 @@ export interface LoadContext {
   readonly unicodeMaps: 'read' | 'skip';
   // Whether reading the model's warnings charges one byte for each UTF-16 code unit of the warning each CMap problem it reads gives; renderPage's cache does not, since renderPage reads no ToUnicode problem and charges each Encoding CMap problem as the warning it reads it as.
   readonly chargesCMapProblems: boolean;
-  // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
+  // Reports bytes the model keeps, counted as the constants below describe (`FONT_BYTES`): at load, and as the model grows.
   readonly held: (bytes: number) => void;
   // Whether the cache reads the counts `held` reports; a whole-call cache does only under a held-bytes ledger, which can ask it to drop models, so that otherwise the load does not walk the dictionaries for them.
   readonly counts: boolean;
@@ -197,7 +197,11 @@ export interface ReadRecorder {
   recording<A extends ReadonlyArray<unknown>, T>(reads: ReadSet, read: (...args: A) => T, ...args: A): T;
 }
 
-/** The ReadSet a model records the objects its reads decide it from into, and the cache that records them. */
+/**
+ * The ReadSet a model records the objects its reads decide it from into, and the cache that records them.
+ * Those are each object its load and its later reads of Type 3 procedures and of its program dereference, one that resolves to null included, since an object added later can make the reference resolve; the objects its ToUnicode and Encoding entries name, whose CMaps the cache's CMapResolver reads; and the program streams its font descriptor names (FontFile, FontFile2 and FontFile3), noted at load without reading them, so that an edit of a program is seen whether or not the model read it.
+ * For a Type 0 font they include its descendant's CIDSystemInfo and the Ordering that entry names, whose value the renderer asks fontProvider with, the Ordering noted at load without reading it when the CMap's own CIDSystemInfo gives the font's text.
+ */
 export interface Recording {
   readonly reads: ReadSet;
   readonly recorder: ReadRecorder;
@@ -227,7 +231,11 @@ export interface MetricsSlot {
   built: CidMetrics | undefined;
 }
 
-/** Whether the model's FontCache keeps it. When the cache drops the model it sets `kept` to false and calls each function in `onDrop`, which empties a store of glyphs the model keeps for reuse; the model then keeps no glyph beyond the string that shows it. */
+/**
+ * Whether the model's FontCache keeps it. When the cache drops the model it sets `kept` to false and calls each function in `onDrop`, which empties the glyphs and texts the model keeps for reuse.
+ * A dropped model the content still draws with then keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again.
+ * It keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes.
+ */
 export interface Residency {
   kept: boolean;
   readonly onDrop: Array<() => void>;
@@ -236,7 +244,21 @@ export interface Residency {
 /** The codes whose glyphs a composite font keeps for reuse; a code shown past them is split again at each string that shows it. */
 export const MAX_CACHED_CODES: number = 16_384;
 
-// What a model keeps, in counted bytes, measured on Node 26 with the document's cache of parsed objects off, where a model holds its dictionaries alone; FontCache states the ratio of bytes held to bytes counted.
+// A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus the direct values of the font dictionary, the descendant CIDFont except its W and W2 arrays, the CharProcs dictionary and a TrueType descriptor, each dictionary walked once without following references (`directBytes`).
+// The count includes an indirect TrueType descriptor, of which the model keeps only the FontFile2 reference.
+// A name value or dictionary key counts BYTES_OBJECT_BYTES and its length more when the document holds its byte array in neither its table of shared names, at most 4,096 names of at most 127 bytes in the order it first reads them, nor its edited objects (EditedObjects `sharesName`); BoundedFonts `revise` adds them once an edit stops holding an array.
+// The count also includes the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read.
+// A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
+//
+// Measured on Node 26 with the document's cache of parsed objects off, where a model holds its dictionaries alone, the bytes a model holds for each byte counted were at most:
+// - 1.01 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit in MAX_FONT_CACHE_BYTES, 1.00 with one glyph kept and 0.90 with 256;
+// - 0.81 for a simple font whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes;
+// - 1.04 for a font whose dictionary holds 100 names of 8 bytes the document does not share, 0.96 for 100 names of 200 bytes, and 0.97 and 0.96 for a dictionary of 100 such keys of 8 and of 200 bytes;
+// - 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read;
+// - 0.77 for a Type 3 font with 256 procedures summarised, and 0.89 for one of 32,769 CharProcs entries;
+// - 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program;
+// - 0.93 for Widths entries;
+// - 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes.
 const FONT_BYTES = 4096;
 const COMPOSITE_FONT_BYTES = 2048;
 const VALUE_BYTES = 72;
@@ -363,7 +385,7 @@ const directCountBytes = ({ sharedByEdits, dictionaries }: DirectCount): number 
 const descendantCounts = operationMemo(directCountBytes);
 const namedCounts = operationMemo(directCountBytes);
 
-// The bytes the direct values of a model's dictionaries count: its font dictionary, its descendant's without the W and W2 arrays, which are left out as the lookups built from them are (see FontCache), and those of `named`, a dictionary that lies in one before it counted with that one alone.
+// The bytes the direct values of a model's dictionaries count: its font dictionary, its descendant's without the W and W2 arrays, which are left out as the lookups built from them are (`withoutMetricArrays`), and those of `named`, a dictionary that lies in one before it counted with that one alone.
 // The font dictionary is walked for each load, its size being that of what the load reads; any number of fonts can name the others.
 const directBytes = (
   context: LoadContext,
@@ -1121,7 +1143,7 @@ const withoutDirect = (context: LoadContext, entries: PdfDictionaryEntries, keys
   });
 };
 
-// The font dictionary and descendant a model keeps: when the descendant holds a direct W or W2 array, which no read uses once its lookups are built (`metricsOf`), a copy of it without them, and, when the font dictionary's DescendantFonts is a direct array whose first item is that descendant written directly, a copy of the font dictionary whose DescendantFonts holds the copy there. The model's count is taken from the dictionaries as written, where W and W2 are left out too.
+// The font dictionary and descendant a model keeps: when the descendant holds a direct W or W2 array, which no read uses once its lookups are built (`metricsOf`), a copy of it without them, and, when the font dictionary's DescendantFonts is a direct array whose first item is that descendant written directly, a copy of the font dictionary whose DescendantFonts holds the copy there. The model's count is taken from the dictionaries as written, where W and W2 are left out too. A model so keeps no W or W2 array, and the arrays are held only by what holds the objects they are written in: the document's cache of parsed objects, its edited objects or a content stream's resources.
 interface KeptDictionaries {
   readonly dictionary: PdfDictionaryEntries;
   readonly descendant: DescendantFont | undefined;
