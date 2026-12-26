@@ -5,8 +5,10 @@ import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Differences } from './differenceList.ts';
 import type { DuplicateKeys } from './duplicateKeys.ts';
-import type { CompareOptions, DifferenceArea, DocumentComparison, FontIdentity, ValuePath } from './pdfDifference.ts';
+import type { CompareOptions, DifferenceArea, DocumentComparison, FontIdentity, PieceOwner, ValuePath } from './pdfDifference.ts';
+import type { OwnerPair } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
+import type { Place } from './valuePlace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, inherited } from '../document/loadedPage.ts';
@@ -17,21 +19,14 @@ import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { withOperation } from '../operation/operation.ts';
 
-import {
-  catalogDictionary,
-  catalogReference,
-  compareDocumentAttributes,
-  compareDuplicateKeys,
-  compareFormPieces,
-  comparePageAttributes,
-  pageDictionary,
-} from './attributes.ts';
+import { catalogDictionary, catalogReference, compareDocumentAttributes, compareDuplicateKeys, comparePageAttributes, pageDictionary } from './attributes.ts';
 import { DifferenceList } from './differenceList.ts';
 import { DocumentFonts } from './documentFonts.ts';
 import { duplicateKeys, NO_DUPLICATES, reportDuplicates, trailerDuplicateKeys, withinEntry } from './duplicateKeys.ts';
 import { fontSet } from './fontSet.ts';
+import { FormPieces } from './formPieces.ts';
 import { comparePageContent } from './pageContent.ts';
-import { comparePieceInfo } from './pieceInfo.ts';
+import { pieceDifference, PieceInfos } from './pieceInfo.ts';
 import { ValueGraph, graphContext } from './valueGraph.ts';
 import { belowPlace, rootPlace, withPath, withWhere } from './valuePlace.ts';
 
@@ -110,15 +105,8 @@ class Comparison {
   private readonly sides: GraphContext;
   private readonly include: ReadonlySet<DifferenceArea>;
   readonly differences: DifferenceList;
-  // Takes the differences of page-piece data and of LastModified dates, which one comparison finds together. Those of an area not asked for are dropped before they count toward the limit.
-  private readonly pieces: Differences = {
-    push: difference => {
-      const area = difference.kind === 'last-modified' ? 'lastModified' : 'pieceInfo';
-      if (difference.kind === 'undecodable' || this.include.has(area)) {
-        this.differences.hold(difference);
-      }
-    },
-  };
+  private readonly pieces: PieceInfos;
+  private readonly formPieces: FormPieces;
   private readonly fonts = { a: new Map<string, FontIdentity>(), b: new Map<string, FontIdentity>() };
   private readonly documentFonts: { readonly a: DocumentFonts; readonly b: DocumentFonts };
   private readonly duplicatesWithin = { a: new Map<string, DuplicateKeys>(), b: new Map<string, DuplicateKeys>() };
@@ -129,6 +117,16 @@ class Comparison {
     this.sides = graphContext(sides.a, sides.b);
     this.documentFonts = { a: new DocumentFonts(sides.a, this.sides.texts.a), b: new DocumentFonts(sides.b, this.sides.texts.b) };
     this.include = include;
+    this.pieces = new PieceInfos(this.sides, include);
+    this.formPieces = new FormPieces(this.sides, this.pieces, difference => {
+      this.differences.hold(difference);
+    });
+  }
+
+  private ownedPieces(owner: PieceOwner, place: Place, pair: OwnerPair): void {
+    this.pieces.compare(pair, found => {
+      this.differences.hold(pieceDifference(found, { owner, place }));
+    });
   }
 
   // Reads from one document; an object that cannot be parsed is reported where it was needed.
@@ -254,16 +252,13 @@ class Comparison {
     }
     const [resourcesA, resourcesB] = [usable(resources[0]), usable(resources[1])];
     if (include.has('pieceInfo') || include.has('lastModified')) {
-      const owner = {
-        owner: { kind: 'page', page } as const,
-        place: rootPlace(['page', page]),
+      this.ownedPieces({ kind: 'page', page }, rootPlace(['page', page]), {
         a: pageDictionary(sides.a, entryA),
         b: pageDictionary(sides.b, entryB),
         referenceA: entryA.reference,
         referenceB: entryB.reference,
-      };
-      comparePieceInfo(sides, owner, this.pieces);
-      compareFormPieces(sides, { page, a: resourcesA, b: resourcesB }, this.pieces);
+      });
+      this.formPieces.compare(page, [resourcesA, resourcesB]);
     }
     if (include.has('pageAttributes')) {
       comparePageAttributes(sides, { page, a: entryA, b: entryB }, differences);
@@ -291,15 +286,12 @@ class Comparison {
       compareFonts('document', [this.fonts.a, this.fonts.b], differences);
     }
     if (include.has('pieceInfo') || include.has('lastModified')) {
-      const catalog = {
-        owner: { kind: 'catalog' } as const,
-        place: rootPlace(['Root']),
+      this.ownedPieces({ kind: 'catalog' }, rootPlace(['Root']), {
         a: catalogDictionary(sides.a),
         b: catalogDictionary(sides.b),
         referenceA: catalogReference(sides.a),
         referenceB: catalogReference(sides.b),
-      };
-      comparePieceInfo(sides, catalog, this.pieces);
+      });
     }
     differences.release();
     if (include.has('documentAttributes')) {

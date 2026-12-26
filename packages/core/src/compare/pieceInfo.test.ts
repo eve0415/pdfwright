@@ -1,7 +1,8 @@
-import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { PdfDifference, ValuePath } from './pdfDifference.ts';
 
+import * as fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
@@ -225,6 +226,40 @@ describe('page-piece data, LastModified and attribute comparison', () => {
     expect(() => compare(found.length - 1)).toThrow(expect.objectContaining({ reason: 'max-differences' }));
   });
 
+  it('compares page-piece data that pages share once, and reports it on each of them', () => {
+    const entries = Array.from({ length: 2000 }, (_, index) => `/K${String(index)} ${String(index)}`).join('');
+    // Two hundred pages whose PieceInfo, or whose application's data dictionary, is one object.
+    const shared = (pieceInfo: string, value: number) =>
+      loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              {
+                number: 2,
+                body: `<</Type/Pages/Kids[${Array.from({ length: 200 }, (_, index) => `${String(100 + index)} 0 R`).join(' ')}]/Count 200/MediaBox[0 0 1 1]>>`,
+              },
+              ...Array.from({ length: 200 }, (_, index) => ({ number: 100 + index, body: `<</Type/Page/Parent 2 0 R/PieceInfo${pieceInfo}>>` })),
+              { number: 8, body: '<</App 9 0 R>>' },
+              { number: 9, body: `<</LastModified(${String(value)})${entries}/V ${String(value)}>>` },
+            ],
+            trailer: '/Root 1 0 R',
+          },
+        ]).bytes,
+        { maxProcessedBytes: 3_000_000 },
+      );
+    const include = ['pieceInfo', 'lastModified'] as const;
+    for (const pieceInfo of [' 8 0 R', '<</App 9 0 R>>']) {
+      expect(places(compareDocuments(shared(pieceInfo, 1), shared(pieceInfo, 2), { include }).differences)).toStrictEqual(
+        Array.from({ length: 200 }, () => [
+          ['piece-info:value', 'PieceInfo', 'App', 'V'],
+          ['last-modified', 'PieceInfo', 'App', 'LastModified'],
+        ]).flat(),
+      );
+    }
+  });
+
   it('compares the page-piece data and LastModified of the catalog', () => {
     const owner = { kind: 'catalog' };
     expect(compareDocuments(catalogData('x'), catalogData('y')).differences).toMatchObject([
@@ -311,8 +346,11 @@ const indirectSubtype = (value: number) =>
 const recursive = (value: number): LoadedDocument =>
   withForms('<</XObject<</X1 12 0 R>>>>', [form(12, `/Resources<</XObject<</Self 12 0 R>>>>/PieceInfo<</App<</V ${String(value)}>>>>`)]);
 
-// Pages that inherit Resources with one form, the first of a chain of forms that each draw the next, the last with page-piece data of the given value.
-const formChain = (pages: number, forms: number, value: number, limits: { parsedObjectCacheBytes?: number } = {}): LoadedDocument =>
+const drawing = (drawn: ReadonlyArray<number>): string =>
+  `<</XObject<<${drawn.map(position => `/X${String(position)} ${String(100 + position)} 0 R`).join('')}>>>>`;
+
+// A document of pages that each draw the forms at the given positions, as X0, X1 and so on by position; form 0 is object 100.
+const pagesDrawing = (starts: ReadonlyArray<ReadonlyArray<number>>, forms: ReadonlyArray<TestObject>, limits: LoadOptions = {}): LoadedDocument =>
   loadDocument(
     buildPdf([
       {
@@ -321,12 +359,10 @@ const formChain = (pages: number, forms: number, value: number, limits: { parsed
           { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
           {
             number: 2,
-            body: `<</Type/Pages/Kids[${Array.from({ length: pages }, (_, page) => `${String(3 + page)} 0 R`).join(' ')}]/Count ${String(pages)}/MediaBox[0 0 10 10]/Resources<</XObject<</X 10 0 R>>>>>>`,
+            body: `<</Type/Pages/Kids[${starts.map((_, page) => `${String(30_000 + page)} 0 R`).join(' ')}]/Count ${String(starts.length)}/MediaBox[0 0 10 10]>>`,
           },
-          ...Array.from({ length: pages }, (_, page) => ({ number: 3 + page, body: '<</Type/Page/Parent 2 0 R>>' })),
-          ...Array.from({ length: forms }, (_, index) =>
-            form(10 + index, index === forms - 1 ? `/PieceInfo<</App<</V ${String(value)}>>>>` : `/Resources<</XObject<</X ${String(11 + index)} 0 R>>>>`),
-          ),
+          ...forms,
+          ...starts.map((drawn, page) => ({ number: 30_000 + page, body: `<</Type/Page/Parent 2 0 R/Resources${drawing(drawn)}>>` })),
         ],
         trailer: '/Root 1 0 R',
       },
@@ -334,10 +370,53 @@ const formChain = (pages: number, forms: number, value: number, limits: { parsed
     limits,
   );
 
+// A page that draws the first of a chain of forms that each draw the next, the last with page-piece data of the given value.
+const formChain = (forms: number, value: number): LoadedDocument =>
+  pagesDrawing(
+    [[0]],
+    Array.from({ length: forms }, (_, index) =>
+      form(100 + index, index === forms - 1 ? `/PieceInfo<</App<</V ${String(value)}>>>>` : `/Resources${drawing([index + 1])}`),
+    ),
+  );
+
+/** Forms by position, each with a value in its page-piece data and the forms it draws. */
+type FormGraph = ReadonlyArray<{ readonly value: number; readonly draws: ReadonlyArray<number> }>;
+
+const formDocument = (graph: FormGraph, starts: ReadonlyArray<ReadonlyArray<number>>, limits: LoadOptions = {}): LoadedDocument =>
+  pagesDrawing(
+    starts,
+    graph.map(({ value, draws }, position) => form(100 + position, `/PieceInfo<</App<</V ${String(value)}>>>>/Resources${drawing(draws)}`)),
+    limits,
+  );
+
+// Two forms that each draw one more, the first of them one with the given value.
+const twoFormsDrawingOne = (value: number): FormGraph => [
+  { value: 0, draws: [1] },
+  { value, draws: [] },
+  { value: 0, draws: [3] },
+  { value: 0, draws: [] },
+];
+
+// Eight hundred pages that draw one form with 1 MB of page-piece data and the given value, under a limit of processed bytes.
+const largePieceInfo = (value: number): LoadedDocument =>
+  pagesDrawing(
+    Array.from({ length: 800 }, () => [0]),
+    [form(100, `/PieceInfo<</App<</S(${'s'.repeat(1_000_000)})/V ${String(value)}>>>>`)],
+    { maxProcessedBytes: 20_000_000 },
+  );
+
+const formGraphs = fc.integer({ min: 1, max: 7 }).chain(size => {
+  const drawn = fc.uniqueArray(fc.nat(size - 1), { maxLength: 3 });
+  return fc.record({
+    forms: fc.array(fc.record({ changed: fc.boolean(), draws: drawn }), { minLength: size, maxLength: size }),
+    starts: fc.array(drawn, { minLength: 1, maxLength: 5 }),
+  });
+});
+
 describe('page-piece data of forms', () => {
   // The paths of 20,000 nested forms have 600 million keys together.
   it('follows forms nested far deeper than their paths could be held for', () => {
-    const { differences } = compareDocuments(formChain(1, 20_000, 1), formChain(1, 20_000, 2), { include: ['pieceInfo'] });
+    const { differences } = compareDocuments(formChain(20_000, 1), formChain(20_000, 2), { include: ['pieceInfo'] });
     expect(differences).toMatchObject([
       { kind: 'piece-info', aspect: 'value', path: ['PieceInfo', 'App', 'V'], a: { text: '1' }, b: { text: '2' } },
       { kind: 'piece-info', aspect: 'source-bytes', path: ['PieceInfo'] },
@@ -345,28 +424,39 @@ describe('page-piece data of forms', () => {
     expect(differences[0]).toHaveProperty('owner.path.length', 60_000);
   });
 
-  it('looks for the page-piece data of forms that pages share once, unless it differs', () => {
+  it.each([
+    { name: 'none differs', second: 1, found: [] },
+    { name: 'one of them differs', second: 2, found: ['value', 'source-bytes'] },
+  ])('reads each form that pages share once when $name', ({ second, found }) => {
     const parse = vi.spyOn(ObjectStore.prototype, 'parse');
     onTestFinished(() => {
       parse.mockRestore();
     });
-    // How often a comparison parses the second of two nested forms, with no cache of parsed objects, and the pages it reports.
-    const compared = (pages: number, value: number): readonly [number, ReadonlyArray<unknown>] => {
-      const [a, b] = [formChain(pages, 2, 1, { parsedObjectCacheBytes: 0 }), formChain(pages, 2, value, { parsedObjectCacheBytes: 0 })];
+    // How often a comparison parses each form, with no cache of parsed objects, and what it reports.
+    const compared = (pages: number) => {
+      const starts = Array.from({ length: pages }, () => [0, 2]);
+      const limits = { parsedObjectCacheBytes: 0 };
+      const [a, b] = [formDocument(twoFormsDrawingOne(1), starts, limits), formDocument(twoFormsDrawingOne(second), starts, limits)];
       parse.mockClear();
       const { differences } = compareDocuments(a, b, { include: ['pieceInfo'] });
-      return [
-        parse.mock.calls.filter(([objectNumber]) => objectNumber === 11).length,
-        differences.map(each => (each.kind === 'piece-info' ? each.owner : undefined)),
-      ];
+      return {
+        reads: [100, 101, 102, 103].map(form => parse.mock.calls.filter(([objectNumber]) => objectNumber === form).length),
+        reported: differences.map(each => (each.kind === 'piece-info' ? [each.owner, each.aspect] : [])),
+      };
     };
-    const [once, none] = compared(1, 1);
-    const path = ['Resources', 'XObject', 'X', 'Resources', 'XObject', 'X'];
-    expect([once > 0, none, compared(3, 1), compared(3, 2)[1]]).toStrictEqual([
-      true,
-      [],
-      [once, []],
-      [0, 0, 1, 1, 2, 2].map(page => ({ kind: 'form', page, path })),
+    const [one, three] = [compared(1), compared(3)];
+    expect(Math.min(...one.reads)).toBeGreaterThan(0);
+    const path = ['Resources', 'XObject', 'X0', 'Resources', 'XObject', 'X1'];
+    expect(three).toStrictEqual({ reads: one.reads, reported: [0, 1, 2].flatMap(page => found.map(aspect => [{ kind: 'form', page, path }, aspect])) });
+  });
+
+  it('compares a large direct PieceInfo in a form that many pages share once', () => {
+    const { differences } = compareDocuments(largePieceInfo(1), largePieceInfo(2), { include: ['pieceInfo'] });
+    const text = `<</App<</S(${'s'.repeat(106)}...`;
+    expect(differences).toHaveLength(1600);
+    expect(differences.slice(-2)).toMatchObject([
+      { kind: 'piece-info', owner: { kind: 'form', page: 799 }, aspect: 'value', path: ['PieceInfo', 'App', 'V'], a: { text: '1' }, b: { text: '2' } },
+      { kind: 'piece-info', owner: { kind: 'form', page: 799 }, aspect: 'source-bytes', path: ['PieceInfo'], a: { text }, b: { text } },
     ]);
   });
 
@@ -406,6 +496,24 @@ describe('page-piece data of forms', () => {
   it('gives a form only one document has no page-piece owner', () => {
     const present = withForms('<</XObject<</X1 12 0 R>>>>', [form(12, '/PieceInfo<</App<</Private 1>>>>')]);
     expect(kinds(compareDocuments(present, source).differences)).toStrictEqual(['page-resources']);
+  });
+});
+
+describe('properties', () => {
+  // A one-page document is walked with nothing compared before, so it tells what each page must report when the pages share their forms.
+  it('reports on each page of a shared graph of forms what a document of that page alone reports', async () => {
+    await fc.assert(
+      fc.property(formGraphs, ({ forms, starts }) => {
+        const graph = (second: boolean): FormGraph => forms.map(({ changed, draws }, position) => ({ value: position + (second && changed ? 10 : 0), draws }));
+        const compared = (pages: ReadonlyArray<ReadonlyArray<number>>) =>
+          compareDocuments(formDocument(graph(false), pages), formDocument(graph(true), pages), { include: ['pieceInfo'] }).differences;
+        expect(compared(starts)).toStrictEqual(
+          starts.flatMap((start, page) =>
+            compared([start]).map(difference => (difference.kind === 'piece-info' ? { ...difference, owner: { ...difference.owner, page } } : difference)),
+          ),
+        );
+      }),
+    );
   });
 });
 

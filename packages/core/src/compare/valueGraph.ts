@@ -51,7 +51,9 @@ export interface DictionaryPair {
 
 const pageNumbers = (document: DocumentInternals): Map<string, number> => new Map(document.pages.map((page, index) => [referenceKey(page.reference), index]));
 
+const NONE_SKIPPED: ReadonlySet<string> = new Set<string>();
 const STREAM_KEYS = new Set(['Length', 'Filter', 'DecodeParms', 'DL']);
+const DATA_COMPARED_ELSEWHERE = new Set(['LastModified']);
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const CHAR_PROCS = 'CharProcs';
@@ -248,8 +250,6 @@ export interface GraphContext {
   readonly pairs: { readonly value: Pairs; readonly raw: Pairs };
   readonly sites: SiteNames;
   readonly storedBytes: StoredBytes;
-  /** The forms, and the Resources that lead to them, among whose page-piece data nothing differs. */
-  readonly sameForms: Set<string>;
   /** Resolved texts of each document's objects, worked out once per comparison. */
   readonly texts: { readonly a: ResolvedTexts; readonly b: ResolvedTexts };
 }
@@ -262,7 +262,6 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   pairs: { value: new Map(), raw: new Map() },
   sites: new SiteNames(),
   storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
-  sameForms: new Set(),
   texts: { a: new ResolvedTexts(a), b: new ResolvedTexts(b) },
 });
 
@@ -277,8 +276,8 @@ interface EntryPair {
   readonly roleOf?: ((key: string) => Role | undefined) | undefined;
 }
 
-/** What a value is only by where it is: a Type 3 font's CharProcs dictionary, or a glyph procedure in one. */
-type Role = 'glyphs' | 'glyph';
+/** What a value is only by where it is: a Type 3 font's CharProcs dictionary, or a glyph procedure in one; an owner's PieceInfo, or the data dictionary of an application in one, whose LastModified is left out. */
+type Role = 'glyphs' | 'glyph' | 'pieceInfo' | 'pieceData';
 
 type Task =
   | { readonly kind: 'compare'; readonly left: Value; readonly right: Value; readonly place: Place; readonly role?: Role | undefined }
@@ -343,10 +342,10 @@ export class ValueGraph {
     this.report = report;
   }
 
-  compare(left: Value, right: Value, path: ValuePath): void {
+  compare(left: Value, right: Value, path: ValuePath, role?: Role): void {
     const { sites } = this.context;
     this.start = [isContainer(left) ? sites.ofStart(left) : '', isContainer(right) ? sites.ofStart(right) : ''];
-    this.tasks.push({ kind: 'compare', left, right, place: rootPlace(path) });
+    this.tasks.push({ kind: 'compare', left, right, place: rootPlace(path), role });
     this.run();
   }
 
@@ -370,7 +369,7 @@ export class ValueGraph {
   }
 
   // Entries are pushed in reverse so that they are compared, and reported, in order.
-  private pushEntries({ left, right, place, skip = new Set(), roleOf }: EntryPair): void {
+  private pushEntries({ left, right, place, skip = NONE_SKIPPED, roleOf }: EntryPair): void {
     chargeItems(Math.max(entryCount(left), entryCount(right)));
     const tasks: Array<Task> = [];
     const add = (key: Uint8Array, pair: { readonly left: Value; readonly right: Value }): void => {
@@ -478,7 +477,7 @@ export class ValueGraph {
     if (sites === undefined) {
       return place;
     }
-    // A stream is compared as content in one role and by its bytes in another.
+    // A stream is compared as content in one role and by its bytes in another, and a dictionary with its LastModified or without it.
     const key = [...sites, role].join('|');
     const known = this.pairs.get(key);
     if (known === EQUAL) {
@@ -629,7 +628,8 @@ export class ValueGraph {
       this.duplicates(left, right, place);
     }
     if (a?.kind === 'dictionary' && b?.kind === 'dictionary') {
-      this.pushEntries({ left: a.entries, right: b.entries, place, roleOf: this.rolesIn(a.entries, role) });
+      const skip = role === 'pieceData' ? DATA_COMPARED_ELSEWHERE : NONE_SKIPPED;
+      this.pushEntries({ left: a.entries, right: b.entries, place, skip, roleOf: this.rolesIn(a.entries, role) });
     } else if (a?.kind === 'array' && b?.kind === 'array') {
       this.items([a.items, b.items], place);
     } else if (a?.kind === 'stream' && b?.kind === 'stream') {
@@ -641,10 +641,13 @@ export class ValueGraph {
     }
   }
 
-  // The roles of a dictionary's entries: the CharProcs of a Type 3 font hold its glyph procedures (ISO 32000-1:2008, 9.6.5, Table 112).
+  // The roles of a dictionary's entries: the CharProcs of a Type 3 font hold its glyph procedures (ISO 32000-1:2008, 9.6.5, Table 112), and a PieceInfo holds the data dictionary of each application (14.5, Table 318).
   private rolesIn(entries: PdfDictionaryEntries, role: Role | undefined): ((key: string) => Role | undefined) | undefined {
     if (role === 'glyphs') {
       return () => 'glyph';
+    }
+    if (role === 'pieceInfo') {
+      return () => 'pieceData';
     }
     return nameEquals(this.readable('a', entries.get(SUBTYPE)), 'Type3') ? key => (key === CHAR_PROCS ? 'glyphs' : undefined) : undefined;
   }
