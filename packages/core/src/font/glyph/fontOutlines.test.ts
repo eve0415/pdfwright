@@ -1389,7 +1389,7 @@ describe("a program read in place of the descriptor's", () => {
       });
     });
 
-    it('selects by name under a Differences array over a BaseEncoding, as before', () => {
+    it('selects by name under a Differences array over a BaseEncoding, not through the encoding Annex D gives the font', () => {
       expect(
         readingOf(`<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding<</BaseEncoding/WinAnsiEncoding${GREEK_NAMES}>>>>`, [], 'abgdp', greek),
       ).toStrictEqual({

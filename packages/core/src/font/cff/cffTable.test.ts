@@ -721,7 +721,7 @@ describe('checkCffTable of a bare program', () => {
     expect(bareFailure(patched(name.bytes, name.layout.charStrings, [0, 0]))).toStrictEqual(['font-invalid', name.layout.charStrings]);
   });
 
-  it('keeps checking an OpenType table against maxp: a count that differs is refused at the CharStrings INDEX, and 0 matches an empty INDEX as before', () => {
+  it('keeps checking an OpenType table against maxp: a count that differs is refused at the CharStrings INDEX, and a count of 0 matches an empty INDEX', () => {
     const { bytes, layout } = tableOf(NAME);
     expect(failure(bytes, GLYPHS - 1)).toStrictEqual(['font-invalid', layout.charStrings]);
     expect(failure(bytes, GLYPHS + 1)).toStrictEqual(['font-invalid', layout.charStrings]);

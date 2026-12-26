@@ -560,7 +560,7 @@ export const checkCffTable = (table: Uint8Array, maxpGlyphs: number | undefined,
   if (maxpGlyphs !== undefined && charStrings.count !== maxpGlyphs) {
     throw invalid(`the CharStrings INDEX holds ${String(charStrings.count)} charstrings, not maxp numGlyphs (${String(maxpGlyphs)})`, charStringsAt);
   }
-  // Adobe Technical Note #5176, 14: a font has at least the .notdef glyph, whose charstring is the first; a bare program is held to that, while an OpenType font's count is checked against maxp alone, as before.
+  // Adobe Technical Note #5176, 14: a font has at least the .notdef glyph, whose charstring is the first. A bare program is held to that, since nothing else states its glyph count. An OpenType font states its own in maxp, so a count of 0 that maxp agrees with is not this table's fault: parseOpenTypeFont refuses such a font at hhea, whose numberOfHMetrics is from 1 to numGlyphs, and drawing it gives no glyph an outline.
   const glyphCount = charStrings.count;
   if (maxpGlyphs === undefined && glyphCount === 0) {
     throw invalid('the CharStrings INDEX holds no charstrings', charStringsAt);
