@@ -296,6 +296,7 @@ class FormWriter {
     if (plan.nameEdits.length > 0) {
       const rewritten = rewriteContentColors(this.document, applyNameEdits(plan.source(), plan.nameEdits), {
         resources: plan.resources,
+        pageResources: () => plan.planned.page,
         options: this.options,
         initialState: plan.entry,
         overprintNames: plan.overprintNames,

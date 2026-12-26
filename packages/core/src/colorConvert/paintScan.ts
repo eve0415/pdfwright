@@ -104,6 +104,8 @@ export interface PlannedForm {
   readonly resources: PdfDictionaryEntries;
   /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
   readonly scope: number;
+  /** The resources of a page that its conversion serves. */
+  readonly page: PdfDictionaryEntries;
   /** The state that `output` was converted from, which holds no colour that its conversion does not depend on, since places that paint it with other colours share it. */
   readonly start: ColorEntryState;
   readonly output: PlannedOutput;
@@ -135,6 +137,8 @@ export interface PlannedCarrier {
   readonly ownResources: boolean;
   /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
   readonly scope: number;
+  /** The resources of a page that its conversion serves. */
+  readonly page: PdfDictionaryEntries;
   readonly start: ColorEntryState;
   readonly output: PlannedOutput;
   readonly dos: ReadonlyArray<PlannedDo>;
@@ -324,6 +328,8 @@ interface Interpretation {
   readonly output: (PlannedOutput & { readonly id: number }) | undefined;
   /** A site's children depend on the font the content starts with. */
   readonly needsFont: boolean;
+  /** Its conversion depends on the resources of the page, where glyphs of its text or forms they draw look names up, and so serves pages with those resources alone. */
+  readonly readsPage: boolean;
   /** Its sites have been resolved once, so resolving them again, in another scope or for another page, is charged. */
   entered: boolean;
 }
@@ -751,6 +757,7 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceI
     state.fillOverprint,
     state.strokeOverprint,
     state.overprintMode === 1,
+    state.modeReplaced,
     state.fillConvertedZero,
     state.strokeConvertedZero,
     fills,
@@ -1644,6 +1651,7 @@ class PaintScan {
     const lookUp = (value: PdfDirectObject | undefined): PdfObject | undefined => this.lookUp(value);
     let uses: ContentUses;
     let output: Interpretation['output'];
+    let readsPage = false;
     if (this.mode === 'intents') {
       uses = contentUses(this.document, bytes, { resources: invocation.scope.entries, options: this.options, initialState: state, lookUp });
     } else {
@@ -1658,6 +1666,10 @@ class PaintScan {
       const rewritten = rewriteContentColors(this.document, memoryStreamBytes(content), {
         skipInlineImages: invocation.kind === 'page',
         resources: scope.entries,
+        pageResources: () => {
+          readsPage = true;
+          return invocation.page.scope.entries;
+        },
         options: this.options,
         initialState: state,
         overprintNames: names,
@@ -1689,7 +1701,7 @@ class PaintScan {
       uses.patternUses.length > 0 ||
       uses.textUses.some(use => use.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke)) ||
       uses.formUses.some(use => use.entry.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke));
-    return { id: this.interpretations.size, uses, start: state, output, needsFont, entered: false };
+    return { id: this.interpretations.size, uses, start: state, output, needsFont, readsPage, entered: false };
   }
 
   /** The font that `font`, held by a use of `interpretation`, names for `invocation`: the font the invocation starts with, or one its content selects in its own scope. */
@@ -1994,7 +2006,7 @@ class PaintScan {
         continue;
       }
       const start: Start = {
-        state: withoutColors(use.neutralised ? { ...use.entry, overprintMode: 0 } : use.entry),
+        state: withoutColors(use.neutralised ? { ...use.entry, overprintMode: 0, modeReplaced: true } : use.entry),
         font,
         intentKnown: invocation.start.intentKnown || !use.inherited,
       };
@@ -2175,10 +2187,12 @@ class PaintScan {
     }
     const { state } = invocation.start;
     const startsWithZero = state.fillKeptZero || state.strokeKeptZero;
-    // Whether a Do operator draws an image mask, which Type 3 font text is shown in, and whether a DeviceCMYK colour the content starts with has a zero component matter only under overprint mode 1, which the content starts in or a graphics state it selects sets.
+    // Whether a Do operator draws an image mask, which Type 3 font text is shown in, and whether a DeviceCMYK colour the content starts with has a zero component matter only under overprint mode 1, which the content starts in or a graphics state it selects sets, and where conversion replaced it.
     const overprinted =
       (facts.masks.length > 0 || facts.shows || startsWithZero) &&
-      (state.overprintMode === 1 || facts.reads.some(read => read.kind === 'state' && this.setsOverprintMode(invocation.scope, read.name)));
+      (state.overprintMode === 1 ||
+        state.modeReplaced ||
+        facts.reads.some(read => read.kind === 'state' && this.setsOverprintMode(invocation.scope, read.name)));
     const reads = overprinted ? [...facts.reads, ...facts.masks] : facts.reads;
     // What its Do operators draw can also select such a state.
     const keptZeros = startsWithZero && (overprinted || facts.masks.length > 0);
@@ -2199,10 +2213,11 @@ class PaintScan {
     };
     const colors = again.fill || again.stroke ? `|${colorKey(recolored.fillColor)}|${colorKey(recolored.strokeColor)}` : '';
     const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}${kept}${shown}${colors}`;
-    let interpretation = this.interpretations.get(conversion);
+    const onPage = `${conversion}|page ${String(invocation.page.scope.uid)}`;
+    let interpretation = this.interpretations.get(conversion) ?? this.interpretations.get(onPage);
     if (interpretation === undefined) {
       interpretation = this.interpret(invocation, facts, keptZeros ? recolored : { ...recolored, fillKeptZero: false, strokeKeptZero: false });
-      this.interpretations.set(conversion, interpretation);
+      this.interpretations.set(interpretation.readsPage ? onPage : conversion, interpretation);
     }
     const key = [
       // An annotation names its appearance by the original object, which a form that Do paints alike need not keep, so the two are kept apart.
@@ -2230,7 +2245,7 @@ class PaintScan {
       patterns: [],
       footprint: undefined,
       pages: new Set(),
-      pageDependent: false,
+      pageDependent: interpretation.readsPage && invocation.scope.uid !== invocation.page.scope.uid,
       complete: false,
       visited: false,
       paints: new Map(),
@@ -3172,6 +3187,7 @@ class Planner {
       stream,
       resources: representative.invocation.scope.entries,
       scope: representative.invocation.scope.uid,
+      page: invocation.page.scope.entries,
       start: interpretation.start,
       output,
       dos: this.dosOf(representative),
@@ -3341,6 +3357,7 @@ export const scanPaint = (
       resources: invocation.scope.entries,
       ownResources: invocation.ownResources,
       scope: invocation.scope.uid,
+      page: invocation.page.scope.entries,
       start: chosen.interpretation.start,
       output,
       // A carrier whose Do operators cannot name a copy keeps every name, which then names an original that the plan keeps.

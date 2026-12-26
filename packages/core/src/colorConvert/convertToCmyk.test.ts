@@ -2445,9 +2445,18 @@ const streamsBy = (document: LoadedDocument, key: string): { having: Array<numbe
 // What conversion makes of an operator that needs overprint mode 0.
 const bracketed = (paint: string): string => `/PWOPM0 gs\n${paint}\n/PWOPM1 gs`;
 
-// A Font category whose F is a Type 3 font with the glyph procedure `glyph` for A.
-const oneGlyphFont = (glyph: number): string =>
-  `/Font<</F<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A ${String(glyph)} 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]/Resources<<>>>>>>`;
+// A Type 3 font with the glyph procedure `glyph` for A and the further entries `entries`.
+const oneGlyphFont = (glyph: number, entries = ''): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A ${String(glyph)} 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]${entries}>>`;
+
+// What form Fm of each page becomes.
+const pageForms = (document: LoadedDocument): ReadonlyArray<string | undefined> =>
+  Array.from({ length: document.pageCount }, (_, index) => {
+    const form = entryAt(document, document.page(index).reference, ['Resources', 'XObject', 'Fm']);
+    return form?.kind === 'reference' ? streamText(document, form.objectNumber) : undefined;
+  });
+
+const oneRowImage = (entries: string): string => streamBody(`/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1${entries}`, 'A');
 
 // ISO 32000-1:2008, 9.3.6: no text rendering mode but 3 has any effect on text in a Type 3 font, whose glyphs paint as their own operators do (9.6.5); 8.6.7: overprint mode 1 leaves the ink below a component written as 0, which a converted colour must not.
 describe('text in a Type 3 font under overprint mode 1', () => {
@@ -2503,7 +2512,10 @@ describe('text in a Type 3 font under overprint mode 1', () => {
     { sharing: 'nothing', shared: '' },
     { sharing: 'their ColorSpace category', shared: '/ColorSpace 8 0 R' },
   ])('is bracketed in a form without Resources on the page whose font of that name needs it alone, where the pages share $sharing', ({ shared }) => {
-    const pages = [6, 7].map(glyph => ({ resources: `${OVERPRINT}${oneGlyphFont(glyph)}${shared}/XObject<</Fm 5 0 R>>`, content: '/On gs 0 0 0 rg /Fm Do' }));
+    const pages = [6, 7].map(glyph => ({
+      resources: `${OVERPRINT}/Font<</F${oneGlyphFont(glyph, '/Resources<<>>')}>>${shared}/XObject<</Fm 5 0 R>>`,
+      content: '/On gs 0 0 0 rg /Fm Do',
+    }));
     const document = loadDocument(
       documentBytes(pages, [
         { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]', '/F 1 Tf (A) Tj') },
@@ -2513,11 +2525,107 @@ describe('text in a Type 3 font under overprint mode 1', () => {
       ]),
     );
     convertToCmyk(document, cmykOptions);
-    const forms = [0, 1].map(index => {
-      const form = entryAt(document, document.page(index).reference, ['Resources', 'XObject', 'Fm']);
-      return form?.kind === 'reference' ? streamText(document, form.objectNumber) : undefined;
+    expect(pageForms(document)).toStrictEqual(['/F 1 Tf (A) Tj', `/F 1 Tf ${bracketed('(A) Tj')}`]);
+  });
+
+  // ISO 32000-1:2008, 8.6.7, 8.10.1 and 9.6.5: what a glyph draws starts in the overprint mode of the text operator that shows it, which is the document's or the 0 that the glyph needs.
+  describe('whose glyphs draw', () => {
+    const page = { resources: `${OVERPRINT}/Font<</F 5 0 R>>`, content: '/On gs 0 0 0 rg 1 0 0 0 K /F 1 Tf (A) Tj' };
+    const cyan = `1 0 0 0 k ${square} f`;
+    const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources';
+    // What the text of the page and the stream 10 become where `glyph` draws, by name, things that each paint `paint`, or shows them by G.
+    const drawing = (glyph: string, paint: string, content = page.content): { readonly text: string; readonly drawn: string } => {
+      const document = loadDocument(
+        documentBytes(
+          [{ ...page, content }],
+          [
+            { number: 5, body: oneGlyphFont(6, `/Resources<<${OVERPRINT}/XObject<</Keep 10 0 R/Through 11 0 R>>/Font<</G 12 0 R>>/Pattern<</P 14 0 R>>>>`) },
+            { number: 6, body: streamBody('', glyph) },
+            { number: 10, body: streamBody(`${FORM}<<${OVERPRINT}>>`, paint) },
+            { number: 11, body: streamBody(`${FORM}<</XObject<</Keep 10 0 R>>>>`, '/Keep Do') },
+            { number: 12, body: oneGlyphFont(13, `/Resources<<${OVERPRINT}>>`) },
+            { number: 13, body: streamBody('', `1 0 d0 ${paint}`) },
+            { number: 14, body: streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<<${OVERPRINT}>>`, paint) },
+          ],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      const contents = entryAt(document, document.page(0).reference, ['Contents']);
+      const text = contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : '';
+      return { text: text.slice(text.indexOf(' Tf ') + 4), drawn: streamText(document, 10) };
+    };
+    const REFUSED = { name: 'ValidationError', reason: 'overprint-mode-change' };
+
+    it.each([
+      { name: 'a form', draw: '/Keep Do' },
+      { name: 'a form through another', draw: '/Through Do' },
+      { name: 'a glyph of another font', draw: '/G 1 Tf (A) Tj' },
+      { name: 'a pattern', draw: `/Pattern cs /P scn ${square} f` },
+    ])('$name are refused where that paints in DeviceCMYK beside their fill, unless it selects the mode itself', ({ draw }) => {
+      const glyph = `1 0 d0 ${square} f ${draw}`;
+      expect(() => drawing(glyph, cyan)).toThrow(expect.objectContaining(REFUSED));
+      expect(drawing(glyph, `/On gs ${cyan}`)).toStrictEqual({ text: bracketed('(A) Tj'), drawn: `/On gs ${cyan}` });
+      expect(drawing(glyph, `.1 .2 .3 .4 k ${square} f`).text).toBe(bracketed('(A) Tj'));
     });
-    expect(forms).toStrictEqual(['/F 1 Tf (A) Tj', `/F 1 Tf ${bracketed('(A) Tj')}`]);
+
+    it('a form are refused where they are shapes whose stroke needs mode 0 and the form fills in the DeviceCMYK colour of the text', () => {
+      const shape = `1 0 0 0 1 1 d1 ${square} S`;
+      const content = '/On gs 1 0 0 0 k 0 0 0 RG /F 1 Tf (A) Tj';
+      for (const draw of ['/Keep Do', '/Through Do']) {
+        expect(() => drawing(`${shape} ${draw}`, `${square} f`, content)).toThrow(expect.objectContaining(REFUSED));
+      }
+      expect(drawing(`${shape} /Through Do`, `${square} S`, content).text).toBe(bracketed('(A) Tj'));
+    });
+
+    it('a glyph of another font keep the mode where that paints in DeviceCMYK alone', () => {
+      expect(drawing('1 0 d0 /G 1 Tf (A) Tj', cyan).text).toBe('(A) Tj');
+    });
+
+    it('with an uncoloured pattern in black, or overprint by a state of their own, set mode 0 for the text', () => {
+      const document = loadDocument(
+        documentBytes(
+          [{ resources: '/ExtGState<</On<</OPM 1>>>>/Font<</F 5 0 R>>', content: '/On gs 0 0 0 rg /F 1 Tf (A) Tj' }],
+          [
+            { number: 5, body: oneGlyphFont(6, '/Resources<</ExtGState<</Op<</op true>>>>/ColorSpace<</U[/Pattern/DeviceRGB]>>/Pattern<</P 7 0 R>>>>') },
+            { number: 6, body: streamBody('', `1 0 d0 /Op gs /U cs 0 0 0 /P scn ${square} f`) },
+            { number: 7, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<<>>', `${square} f`) },
+          ],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      const contents = entryAt(document, document.page(0).reference, ['Contents']);
+      expect([contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : '', streamText(document, 6)]).toStrictEqual([
+        `/On gs 0 0 0 1 k /F 1 Tf ${bracketed('(A) Tj')}`,
+        `1 0 d0 /Op gs /PWPATTERN0 cs 0 0 0 1 /P scn ${square} f`,
+      ]);
+    });
+
+    // Table 112: a font without Resources takes those of the page.
+    it('an image mask that the page names set mode 0 for the text in a form that pages draw, on those alone where it is a mask', () => {
+      const plain = '/F 1 Tf (A) Tj';
+      const forms = { 7: `/F 1 Tf ${bracketed('(A) Tj')}`, 8: plain };
+      for (const order of [[7, 8, 7] as const, [8, 7, 8] as const]) {
+        for (const form of [`${FORM}<</Font<</F 5 0 R>>>>`, '/Type/XObject/Subtype/Form/BBox[0 0 9 9]']) {
+          const document = loadDocument(
+            documentBytes(
+              order.map(number => ({
+                resources: `${OVERPRINT}/Font<</F 5 0 R>>/XObject<</Fm 9 0 R/Im ${String(number)} 0 R>>`,
+                content: '/On gs 0 0 0 rg /Fm Do',
+              })),
+              [
+                { number: 5, body: oneGlyphFont(6) },
+                { number: 6, body: streamBody('', '1 0 d0 /Im Do') },
+                { number: 7, body: oneRowImage('/ImageMask true') },
+                { number: 8, body: oneRowImage('/ColorSpace/DeviceGray') },
+                { number: 9, body: streamBody(form, plain) },
+              ],
+            ),
+          );
+          convertToCmyk(document, cmykOptions);
+          expect(pageForms(document)).toStrictEqual(order.map(number => forms[number]));
+        }
+      }
+    });
   });
 });
 

@@ -1,18 +1,27 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
 import type { Descriptor } from '../font/fontDescriptor.ts';
+import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { hexText } from '../bytes/hexText.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
-import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 // ISO 32000-1:2008, 9.6.6.3: a Type 3 font's glyph names come from its Encoding alone, so its font descriptor is not read for them.
 export const NO_DESCRIPTOR: Descriptor = { dictionary: undefined, symbolic: false, nonsymbolic: false, missingWidth: 0 };
+
+type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+
+const SUBTYPE = pdfName('Subtype').bytes;
+const RESOURCES = pdfName('Resources').bytes;
+const CHAR_PROCS = pdfName('CharProcs').bytes;
+const XOBJECT = pdfName('XObject').bytes;
+const IMAGE_MASK = pdfName('ImageMask').bytes;
 
 /** Whether something paints with the fill and with the stroke colour in force where it is painted. */
 export interface Paints {
@@ -45,17 +54,58 @@ export const shapeOf = (bytes: StreamBytes, maxNesting: number): Shape => {
   return { paints: { fill, stroke }, names: [...names.values()] };
 };
 
+/** What reading the XObjects that a d1 glyph draws takes. */
+interface ShapePlace {
+  readonly lookUp: LookUp;
+  /** The resources that the names of the glyph resolve in, and those of the page, which a form without its own takes (ISO 32000-1:2008, 7.8.3). */
+  readonly resources: () => PdfDictionaryEntries;
+  readonly page: () => PdfDictionaryEntries;
+  /** The shape of a form, or undefined for one that cannot be read. */
+  readonly read: (form: PdfStream) => Shape | undefined;
+}
+
+/** What `shape` paints with the colours of the text that shows it, itself and through the image masks and forms that it draws at any depth, and whether each thing it draws could be told. */
+export const drawnPaints = (shape: Shape, { lookUp, resources, page, read }: ShapePlace): { readonly paints: Paints; readonly known: boolean } => {
+  let { fill, stroke } = shape.paints;
+  let known = true;
+  const seen = new Set<string>();
+  const pending = [{ names: shape.names, resources }];
+  for (let drawing = pending.pop(); drawing !== undefined; drawing = pending.pop()) {
+    const objects = drawing.names.length === 0 ? undefined : dictionaryOf(lookUp(drawing.resources().get(XOBJECT)));
+    for (const name of drawing.names) {
+      const value = objects?.get(name);
+      const object = lookUp(value);
+      const key = value?.kind === 'reference' ? referenceKey(value) : '';
+      if (object === undefined || object.kind === 'null' || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const subtype = object.kind === 'stream' ? lookUp(object.dictionary.get(SUBTYPE)) : undefined;
+      if (object.kind === 'stream' && nameEquals(subtype, 'Image')) {
+        // ISO 32000-1:2008, 8.9.6.2: an image mask paints with the nonstroking colour, and any other image with colours of its own.
+        const mask = lookUp(object.dictionary.get(IMAGE_MASK));
+        fill ||= mask?.kind === 'boolean' && mask.value;
+        continue;
+      }
+      const drawn = object.kind === 'stream' && nameEquals(subtype, 'Form') ? read(object) : undefined;
+      if (object.kind !== 'stream' || drawn === undefined) {
+        known = false;
+        continue;
+      }
+      fill ||= drawn.paints.fill;
+      stroke ||= drawn.paints.stroke;
+      const own = lookUp(object.dictionary.get(RESOURCES));
+      pending.push({ names: drawn.names, resources: own?.kind === 'dictionary' ? () => own.entries : page });
+    }
+  }
+  return { paints: { fill, stroke }, known };
+};
+
 /** The procedure that glyph `name` of a Type 3 font names in `charProcs`, or null for a code without a name or whose name is not a key there, which paints nothing (ISO 32000-1:2008, 9.6.5 b). */
 export const glyphProcedure = (charProcs: PdfDictionaryEntries, name: string | undefined): PdfReference | null => {
   const value = name === undefined ? undefined : charProcs.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
   return value?.kind === 'reference' ? value : null;
 };
-
-type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
-
-const SUBTYPE = pdfName('Subtype').bytes;
-const RESOURCES = pdfName('Resources').bytes;
-const CHAR_PROCS = pdfName('CharProcs').bytes;
 
 /** The parts of a Type 3 font that say what its glyphs paint (ISO 32000-1:2008, 9.6.5, Table 112). */
 export interface Type3Font {

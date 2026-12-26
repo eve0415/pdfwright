@@ -143,6 +143,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { plan: PaintPl
   const names = remembered(scan.overprintNames, categoryKey(named, resources, EXT_G_STATE), () => chooseOverprintNames(scan.document, resources));
   const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), {
     resources,
+    pageResources: () => carrier.page,
     options: scan.options,
     initialState: carrier.start,
     overprintNames: names,
