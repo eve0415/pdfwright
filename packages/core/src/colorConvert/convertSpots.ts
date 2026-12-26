@@ -10,7 +10,7 @@ import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
-import type { ConvertedCmykFunction, StitchedCmykFunction } from './stitchCmykFunction.ts';
+import type { ConvertedCmykFunction, StitchedChildren, StitchedCmykFunction } from './stitchCmykFunction.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
@@ -31,7 +31,7 @@ import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from '
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
-import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
+import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 /** The spot spaces converted, those of a resource dictionary counted once however many pages share it. */
 export interface SpotConversionReport {
@@ -52,6 +52,7 @@ interface SpotMemo {
   readonly spaces: SpaceCache;
   /** The converted tint transforms, by the text of the function, the alternate space it gives colours in and the number of its inputs. */
   readonly tints: Map<string, PlannedTint>;
+  readonly children: StitchedChildren;
 }
 
 /** A converted tint transform and the indirect objects of the one it replaces. */
@@ -61,10 +62,10 @@ interface PlannedTint {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
-/** What writing keeps: the new object of each tint transform, and of each converted space that was an indirect object, by its plan's key. */
+/** What writing keeps: the new object of each function, and of each converted space that was an indirect object, by its plan's key. */
 interface SpotWriter {
   readonly document: LoadedDocument;
-  readonly tints: Map<PlannedTint, PdfReference>;
+  readonly functions: Map<ConvertedCmykFunction, PdfReference>;
   readonly spaces: Map<string, PdfReference>;
 }
 
@@ -163,7 +164,8 @@ const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'se
     }
     throw new UnsupportedFeatureError('DeviceN stitching functions are unsupported', 'device-n-stitching');
   }
-  return stitchCmykFunction(context.document, space.tint, child => sampleFunction(context, { ...space, tint: child }, read));
+  const known = { children: context.memo.children, key: spaceKey(space.alternate, context.memo.spaces) };
+  return stitchCmykFunction(context.document, space.tint, known, child => sampleFunction(context, { ...space, tint: child }, read));
 };
 
 const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }): ConvertedTint => {
@@ -449,22 +451,15 @@ const convertedAttributes = (writer: SpotWriter, spot: SpotPlan, attributes: Pdf
   return pdfDictionary(converted);
 };
 
-const writtenTint = (writer: SpotWriter, tint: PlannedTint): PdfReference => {
-  let reference = writer.tints.get(tint);
-  if (reference === undefined) {
-    reference = writeCmykFunction(writer.document, tint.converted);
-    writer.tints.set(tint, reference);
-  }
-  return reference;
-};
-
 const convertedArray = (writer: SpotWriter, spot: SpotPlan): PdfDirectObject => {
   const [family, colorants, alternate, tint, attributes, ...rest] = spot.original.items;
   if (family === undefined || colorants === undefined || alternate === undefined || tint === undefined) {
     return invalid('spot colour space is incomplete');
   }
   const items: Array<PdfDirectObject> =
-    spot.tint === undefined ? [family, colorants, alternate, tint] : [family, colorants, pdfName('DeviceCMYK'), writtenTint(writer, spot.tint)];
+    spot.tint === undefined
+      ? [family, colorants, alternate, tint]
+      : [family, colorants, pdfName('DeviceCMYK'), writeCmykFunction(writer.document, spot.tint.converted, writer.functions)];
   if (attributes !== undefined) {
     items.push(spot.colorants.length === 0 ? attributes : convertedAttributes(writer, spot, attributes));
   }
@@ -521,7 +516,7 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
   const carriers: Array<CarrierPlan> = [];
   const images = new Map<number, ImagePlan>();
   const seenCarriers = carrierSeen();
-  const shared = { document, options, memo: { spaces: spaceCache(), tints: new Map<string, PlannedTint>() } };
+  const shared = { document, options, memo: { spaces: spaceCache(), tints: new Map<string, PlannedTint>(), children: new Map() } };
   const categories = new CategoriesSeen(internals);
   const visit = ({ resources }: ResourceVisit): void => {
     scanImages({ ...shared, resources }, categories, images);
@@ -541,7 +536,7 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
     return { separations: 0, deviceN: 0, approximations: [] };
   }
   const discarded: Array<PdfReference> = [];
-  const writer: SpotWriter = { document, tints: new Map(), spaces: new Map() };
+  const writer: SpotWriter = { document, functions: new Map(), spaces: new Map() };
   for (const plan of pages.values()) {
     discarded.push(...applyPage(writer, plan));
   }
@@ -559,10 +554,11 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
   const spots = planned
     .flatMap(spot => [spot, ...spot.colorants])
     .flatMap(spot => (spot.tint === undefined ? [] : [{ kind: spot.kind, converted: spot.tint.converted }]));
-  const approximations = spots.flatMap(spot => {
-    const functions = spot.converted.kind === 'sampled' ? [spot.converted] : spot.converted.functions;
-    return functions.filter(item => item.maxDeltaE2000 > 0.1).map(item => ({ maxDeltaE2000: item.maxDeltaE2000 }));
-  });
+  const approximations = spots.flatMap(({ converted }) =>
+    sampledFunctions(converted)
+      .filter(item => item.maxDeltaE2000 > 0.1)
+      .map(item => ({ maxDeltaE2000: item.maxDeltaE2000 })),
+  );
   return {
     separations: spots.filter(spot => spot.kind === 'separation').length,
     deviceN: spots.filter(spot => spot.kind === 'deviceN').length,

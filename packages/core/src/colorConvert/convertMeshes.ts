@@ -9,7 +9,7 @@ import type { FunctionSource } from './functionSource.ts';
 import type { MeshSampleOptions } from './meshSamples.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
-import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
+import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFunction.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -22,12 +22,13 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionSources } from './functionSource.ts';
+import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 export interface MeshConversionReport {
@@ -45,6 +46,9 @@ interface MeshScan {
   readonly options: RewriteColorOptions;
   readonly plans: Map<number, MeshPlan>;
   readonly categories: CategoriesSeen;
+  /** The converted functions, by the text of the function and all that sampling it depends on, so that one that several meshes name is sampled and written once, each with the indirect objects of the one it replaces. */
+  readonly functions: Map<string, { readonly converted: ConvertedCmykFunction; readonly discarded: ReadonlyArray<PdfReference> }>;
+  readonly children: StitchedChildren;
 }
 
 interface MeshPlan {
@@ -182,7 +186,14 @@ const outputDecode = (internals: DocumentInternals, shading: PdfStream): PdfDire
 
 const convertedMeshFunction = (
   scan: MeshScan,
-  config: { value: PdfDirectObject; channels: number; transform: ColorTransform; domain: ReadonlyArray<number> },
+  config: {
+    value: PdfDirectObject;
+    channels: number;
+    transform: ColorTransform;
+    domain: ReadonlyArray<number>;
+    /** Text that two transforms share exactly when they are one. */
+    key: string;
+  },
 ): ConvertedCmykFunction => {
   const { value, channels, transform, domain } = config;
   const read = functionSources(scan.internals, 'mesh Function');
@@ -200,7 +211,7 @@ const convertedMeshFunction = (
     });
   const original = scan.internals.objects.deref(value);
   if (original?.kind === 'dictionary' && isStitchingFunction(scan.internals, original)) {
-    return stitchCmykFunction(scan.document, original, child => {
+    return stitchCmykFunction(scan.document, original, { children: scan.children, key: config.key }, child => {
       if (child.kind !== 'dictionary' && child.kind !== 'stream') {
         return invalid('mesh stitching subfunction is invalid');
       }
@@ -222,22 +233,27 @@ const functionMesh = (
     color: PdfDirectObject;
     channels: number;
     transform: ColorTransform;
+    key: string;
     background: PdfDirectObject | undefined;
   },
 ): MeshPlan => {
-  const { reference, shading, color, channels, transform, background } = input;
+  const { reference, shading, color, channels, transform, key, background } = input;
   const functionValue = shading.dictionary.get(FUNCTION);
   if (functionValue === undefined) {
     return invalid('function-driven mesh has no Function');
   }
   const { internals } = scan;
   const decode = arrayNumbers(internals, shading.dictionary.get(DECODE), 6);
-  const sampled = convertedMeshFunction(scan, { value: functionValue, channels, transform, domain: decode.slice(4, 6) });
-  const discarded: Array<PdfReference> = [];
-  if (color.kind === 'reference') {
-    discarded.push(color);
+  const domain = decode.slice(4, 6);
+  const text = `${functionText(functionValue)}|${domain.join(' ')}|${key}`;
+  let planned = scan.functions.get(text);
+  if (planned === undefined) {
+    planned = {
+      converted: convertedMeshFunction(scan, { value: functionValue, channels, transform, domain, key }),
+      discarded: discardedFunctionObjects(internals, functionValue),
+    };
+    scan.functions.set(text, planned);
   }
-  discarded.push(...discardedFunctionObjects(internals, functionValue));
   const originalDecode = shading.dictionary.get(DECODE);
   if (originalDecode === undefined) {
     return invalid('function-driven mesh Decode is missing');
@@ -248,8 +264,8 @@ const functionMesh = (
     data: shading.data,
     decode: originalDecode,
     background,
-    discarded,
-    function: sampled,
+    discarded: color.kind === 'reference' ? [color] : [],
+    function: planned.converted,
     outputComponentBits: undefined,
     outputCoordinateBits: undefined,
     outputType: undefined,
@@ -326,7 +342,7 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
   const transform = colorTransform(space.source, scan.options);
   const background = backgroundFor(internals, shading.dictionary.get(BACKGROUND), { channels, transform });
   if (shading.dictionary.get(FUNCTION) !== undefined) {
-    return functionMesh(scan, { reference, shading, color, channels, transform, background });
+    return functionMesh(scan, { reference, shading, color, channels, transform, key: spaceKey(space), background });
   }
   const converted = encodedMesh({ scan, shading, type, channels, transform });
   return {
@@ -384,7 +400,15 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const scan: MeshScan = { document, internals, options, plans: new Map(), categories: new CategoriesSeen(internals) };
+  const scan: MeshScan = {
+    document,
+    internals,
+    options,
+    plans: new Map(),
+    categories: new CategoriesSeen(internals),
+    functions: new Map(),
+    children: new Map(),
+  };
   const visit = (resource: ResourceVisit): void => {
     scanResources(scan, resource);
   };
@@ -393,6 +417,12 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
     walk(page);
   }
   const discarded: Array<PdfReference> = [];
+  for (const planned of scan.functions.values()) {
+    for (const reference of planned.discarded) {
+      discarded.push(reference);
+    }
+  }
+  const functions = new Map<ConvertedCmykFunction, PdfReference>();
   for (const plan of scan.plans.values()) {
     const dictionary = new PdfDictionaryEntries(plan.shading.dictionary.entries());
     dictionary.set(COLOR_SPACE, pdfName('DeviceCMYK'));
@@ -412,7 +442,7 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
       dictionary.set(FILTER, pdfName('FlateDecode'));
       dictionary.delete(DECODE_PARMS);
     } else {
-      dictionary.set(FUNCTION, writeCmykFunction(document, plan.function));
+      dictionary.set(FUNCTION, writeCmykFunction(document, plan.function, functions));
     }
     if (plan.background !== undefined) {
       dictionary.set(BACKGROUND, plan.background);

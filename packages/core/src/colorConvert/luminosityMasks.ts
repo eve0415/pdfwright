@@ -907,14 +907,22 @@ const drawnObjects = (scan: MaskScan): Set<number> => {
   return drawn;
 };
 
-const writeGrayFunction = (scan: MaskScan, plan: GrayFunctionPlan): PdfReference => {
-  if (plan.kind === 'sampled') {
-    return scan.document.object(inMemory(plan.stream));
+/** The object of `plan`, which is written once with each of its subfunctions, as `written` holds the objects written so far. */
+const writeGrayFunction = (scan: MaskScan, plan: GrayFunctionPlan, written: Map<GrayFunctionPlan, PdfReference>): PdfReference => {
+  const known = written.get(plan);
+  if (known !== undefined) {
+    return known;
   }
-  const children = plan.children.map(child => writeGrayFunction(scan, child));
-  const dictionary = new Entries(plan.dictionary.entries());
-  dictionary.set(pdfName('Functions').bytes, pdfArray(children));
-  return scan.document.object(pdfDictionary(dictionary));
+  let reference: PdfReference;
+  if (plan.kind === 'sampled') {
+    reference = scan.document.object(inMemory(plan.stream));
+  } else {
+    const dictionary = new Entries(plan.dictionary.entries());
+    dictionary.set(pdfName('Functions').bytes, pdfArray(plan.children.map(child => writeGrayFunction(scan, child, written))));
+    reference = scan.document.object(pdfDictionary(dictionary));
+  }
+  written.set(plan, reference);
+  return reference;
 };
 
 /** Writes what a scan planned; each replaced object is discarded, and `deleteDiscarded` keeps the ones that other content still uses. */
@@ -971,7 +979,7 @@ class MaskWriter {
     if (reference === undefined) {
       const dictionary = new Entries(plan.dictionary.entries());
       if (plan.functionPlan !== undefined) {
-        dictionary.set(FUNCTION, writeGrayFunction(this.scan, plan.functionPlan));
+        dictionary.set(FUNCTION, writeGrayFunction(this.scan, plan.functionPlan, new Map()));
       }
       const object = plan.data === undefined ? pdfDictionary(dictionary) : { kind: 'stream' as const, dictionary, data: plan.data };
       reference = this.scan.document.object(inMemory(object));
