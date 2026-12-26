@@ -166,6 +166,50 @@ describe('the shape of a curved patch', () => {
     expect(mesh).toStrictEqual(curved(large));
   });
 
+  // The points of each side from the lower left corner on, of which the first of a side is the last of the one before.
+  const sides = [
+    { name: 'sides that are an S', points: [26, 77, 52, 111, 0, 145, 26, 179, 94, 255, 162, 103, 230, 179, 210, 145, 250, 111, 230, 77, 162, 1, 94, 153] },
+    {
+      name: 'straight sides that run past both corners',
+      points: [50, 50, 50, 10, 50, 250, 50, 210, 10, 210, 250, 210, 210, 210, 210, 250, 210, 10, 210, 50, 250, 50, 10, 50],
+    },
+  ];
+
+  it.each(sides)('is followed along $name, whose middles are those of straight lines between the corners', ({ points }) => {
+    const mesh = subdivided(Uint8Array.from([0, ...points, ...WHITE]), { type: 6 });
+    const written = triangles(mesh).flat();
+    // The curves of the sides at a quarter and at three quarters, in the 16-bit fields that hold 257 times an 8-bit one.
+    const places = [0, 6, 12, 18].flatMap(first =>
+      [0.25, 0.75].map(t => {
+        const at = (axis: number): number => {
+          const [p0 = 0, p1 = 0, p2 = 0, p3 = 0] = [0, 2, 4, 6].map(index => points[(first + index + axis) % 24] ?? 0);
+          return Math.round(257 * ((1 - t) ** 3 * p0 + 3 * t * (1 - t) ** 2 * p1 + 3 * t * t * (1 - t) * p2 + t ** 3 * p3));
+        };
+        return { x: at(0), y: at(1) };
+      }),
+    );
+    expect(places.filter(place => !written.some(({ x, y }) => x === place.x && y === place.y))).toStrictEqual([]);
+    expect(mesh.cappedTriangles).toBe(0);
+  });
+
+  // 8.7.4.5.8: a tensor-product patch gives its four inner control points, which can pull it over a straight side while its middle stays.
+  it('is followed where the inside of a patch reaches over its straight sides', () => {
+    const square = [50, 50, 50, 100, 50, 150, 50, 200, 100, 200, 150, 200, 200, 200, 200, 150, 200, 100, 200, 50, 150, 50, 100, 50];
+    const reach = (inner: ReadonlyArray<number>): ReadonlyArray<number> => {
+      const places = triangles(subdivided(Uint8Array.from([0, ...square, ...inner, ...WHITE]), { type: 7 })).flatMap(triangle => triangle.map(({ x }) => x));
+      return [Math.min(...places) / 257, Math.max(...places) / 257];
+    };
+    expect(reach([100, 100, 100, 150, 150, 150, 150, 100])).toStrictEqual([50, 200]);
+    const [left, right] = reach([0, 100, 0, 150, 250, 150, 250, 100]);
+    // At v = 1/2, x is 50 + 150u - 225u(1 - u)² + 225u²(1 - u), which is least, 48.13, near u = 0.08.
+    expect([left, right]).toStrictEqual([expect.closeTo(48.13, 0), expect.closeTo(201.87, 0)]);
+  });
+
+  it('is two triangles where control points off the thirds of straight sides stay between the corners', () => {
+    const square = [0, 0, 0, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 255, 0, 255, 0, 0, 0];
+    expect(subdivided(Uint8Array.from([0, ...square, ...WHITE]), { type: 6 })).toMatchObject({ triangles: 2, cappedTriangles: 0 });
+  });
+
   it('counts the triangles that are still off it at the deepest split as capped', () => {
     const [near, far] = [pinchedAt(100), pinchedAt(10_000)];
     expect(near.cappedTriangles).toBe(0);

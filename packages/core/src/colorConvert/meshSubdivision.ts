@@ -48,6 +48,12 @@ interface VertexRecord {
 
 type Triangle = readonly [Vertex, Vertex, Vertex];
 
+/** The control points of a cubic Bézier curve. */
+type Curve = readonly [Point, Point, Point, Point];
+
+/** The control points of a tensor-product patch or of a part of one: a curve along v for each of four control points along u. */
+type Surface = readonly [Curve, Curve, Curve, Curve];
+
 /** A triangle to refine, and whether the part of a patch it stands for could not be split until its shape is right. */
 interface SourceTriangle {
   readonly triangle: Triangle;
@@ -241,27 +247,15 @@ const interior = (points: ReadonlyArray<Point>, index: number): Point => {
   };
 };
 
-const tensorPoints = (patch: Patch, type: 6 | 7): ReadonlyArray<Point> => {
+const tensorSurface = (patch: Patch, type: 6 | 7): Surface => {
   const { points } = patch;
   const at = (index: number): Point => points[index] ?? { x: 0, y: 0 };
   // ISO 32000-1:2008, 8.7.4.5.8: Type 6 interior points are fixed by its twelve boundary points.
   return [
-    at(0),
-    at(1),
-    at(2),
-    at(3),
-    at(11),
-    type === 6 ? interior(points, 0) : at(12),
-    type === 6 ? interior(points, 1) : at(13),
-    at(4),
-    at(10),
-    type === 6 ? interior(points, 2) : at(15),
-    type === 6 ? interior(points, 3) : at(14),
-    at(5),
-    at(9),
-    at(8),
-    at(7),
-    at(6),
+    [at(0), at(1), at(2), at(3)],
+    [at(11), type === 6 ? interior(points, 0) : at(12), type === 6 ? interior(points, 1) : at(13), at(4)],
+    [at(10), type === 6 ? interior(points, 2) : at(15), type === 6 ? interior(points, 3) : at(14), at(5)],
+    [at(9), at(8), at(7), at(6)],
   ];
 };
 
@@ -271,6 +265,86 @@ const bernstein = (value: number): ReadonlyArray<number> => {
 };
 
 const distance = (actual: Point, x: number, y: number): number => vectorLength(actual.x - x, actual.y - y);
+
+const between = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+/** The two halves of a curve, by de Casteljau's construction. */
+const curveHalves = ([a, b, c, d]: Curve): readonly [Curve, Curve] => {
+  const [ab, bc, cd] = [between(a, b), between(b, c), between(c, d)];
+  const [abc, bcd] = [between(ab, bc), between(bc, cd)];
+  const middle = between(abc, bcd);
+  return [
+    [a, ab, abc, middle],
+    [middle, bcd, cd, d],
+  ];
+};
+
+const transposed = ([a, b, c, d]: Surface): Surface => [
+  [a[0], b[0], c[0], d[0]],
+  [a[1], b[1], c[1], d[1]],
+  [a[2], b[2], c[2], d[2]],
+  [a[3], b[3], c[3], d[3]],
+];
+
+const halvesAlongV = ([a, b, c, d]: Surface): readonly [Surface, Surface] => {
+  const [[a0, a1], [b0, b1], [c0, c1], [d0, d1]] = [curveHalves(a), curveHalves(b), curveHalves(c), curveHalves(d)];
+  return [
+    [a0, b0, c0, d0],
+    [a1, b1, c1, d1],
+  ];
+};
+
+/** The four parts of a surface halved along both parameters: those of the lower and of the higher half of u, each by increasing v. */
+const surfaceQuarters = (surface: Surface): readonly [Surface, Surface, Surface, Surface] => {
+  const [low, high] = halvesAlongV(transposed(surface));
+  return [...halvesAlongV(transposed(low)), ...halvesAlongV(transposed(high))];
+};
+
+const segmentDistance = (place: Point, start: Point, end: Point): number => {
+  const x = end.x - start.x;
+  const y = end.y - start.y;
+  const squared = x * x + y * y;
+  const along = squared === 0 ? 0 : Math.min(1, Math.max(0, ((place.x - start.x) * x + (place.y - start.y) * y) / squared));
+  return distance(place, start.x + along * x, start.y + along * y);
+};
+
+/** How far `place` is outside a triangle. */
+const triangleDistance = (place: Point, [a, b, c]: readonly [Point, Point, Point]): number => {
+  const sides = [
+    [a, b],
+    [b, c],
+    [c, a],
+  ] as const;
+  const turns = sides.map(([start, end]) => (end.x - start.x) * (place.y - start.y) - (end.y - start.y) * (place.x - start.x));
+  if (turns.every(turn => turn > 0) || turns.every(turn => turn < 0)) {
+    return 0;
+  }
+  return Math.min(...sides.map(([start, end]) => segmentDistance(place, start, end)));
+};
+
+/** How far the part of a patch in `surface`, whose `quarters` are given, can be from the two triangles between its corners. */
+const shapeError = (surface: Surface, [lowest, , , highest]: readonly [Surface, Surface, Surface, Surface]): number => {
+  const across = transposed(surface);
+  const [[a, , , c], , , [b, , , d]] = surface;
+  // The middles of the part and of its sides, whose colours are those of the middles of the straight ones.
+  const middles = Math.max(
+    distance(lowest[3][3], (a.x + b.x + c.x + d.x) / 4, (a.y + b.y + c.y + d.y) / 4),
+    distance(lowest[3][0], (a.x + b.x) / 2, (a.y + b.y) / 2),
+    distance(highest[0][3], (c.x + d.x) / 2, (c.y + d.y) / 2),
+    distance(lowest[0][3], (a.x + c.x) / 2, (a.y + c.y) / 2),
+    distance(highest[3][0], (b.x + d.x) / 2, (b.y + d.y) / 2),
+  );
+  // The middle of a side that is an S is on its straight line, so the control points bound how far the rest is: a point of the surface is their weighted mean, in which the two between the ends of a side weigh 3/4 at most, and the four inside 9/16 at most, beside which those of the sides weigh 3/8 at most.
+  const sides = Math.max(
+    ...[surface[0], surface[3], across[0], across[3]].flatMap(([start, p, q, end]) => [segmentDistance(p, start, end), segmentDistance(q, start, end)]),
+  );
+  const inside = Math.max(
+    ...[surface[1][1], surface[1][2], surface[2][1], surface[2][2]].map(place =>
+      Math.min(triangleDistance(place, [a, b, c]), triangleDistance(place, [b, c, d])),
+    ),
+  );
+  return Math.max(middles, 0.75 * sides, 0.5625 * inside + 0.375 * sides);
+};
 
 /**
  * How far the triangles of the patches of a mesh can be from their shape: 0.1 units, a tenth of a point where the mesh is painted as large as it is given.
@@ -296,18 +370,17 @@ const patchTriangles = (
   { type, transform }: Pick<MeshSubdivisionOptions, 'type' | 'transform'>,
   tolerance: number,
 ): ReadonlyArray<SourceTriangle> => {
-  const control = tensorPoints(patch, type === 6 ? 6 : 7);
+  const whole = tensorSurface(patch, type === 6 ? 6 : 7);
   const position = (u: number, v: number): Point => {
     const bu = bernstein(u);
     const bv = bernstein(v);
     let x = 0;
     let y = 0;
-    for (let i = 0; i < 4; i++) {
-      for (let j = 0; j < 4; j++) {
+    for (const [i, curve] of whole.entries()) {
+      for (const [j, controlPoint] of curve.entries()) {
         const weight = (bu[i] ?? 0) * (bv[j] ?? 0);
-        const controlPoint = control[i * 4 + j];
-        x += weight * (controlPoint?.x ?? 0);
-        y += weight * (controlPoint?.y ?? 0);
+        x += weight * controlPoint.x;
+        y += weight * controlPoint.y;
       }
     }
     return { x, y };
@@ -325,35 +398,25 @@ const patchTriangles = (
     return { ...position(u, v), rgb, cmyk: converted(transform, rgb), parameter: { u, v, surface: sample } };
   };
   const quads: Array<Quad & { readonly misshapen: boolean }> = [];
-  const refine = (quad: Quad, depth: number): void => {
+  const refine = (quad: Quad, surface: Surface, depth: number): void => {
     const { u0, v0, u1, v1 } = quad;
-    // The nine positions of a quad take about as long as converting a colour.
+    // Halving a quad and measuring its shape take about as long as converting a colour.
     chargeItems(1);
-    const a = position(u0, v0);
-    const b = position(u1, v0);
-    const c = position(u0, v1);
-    const d = position(u1, v1);
-    const um = (u0 + u1) / 2;
-    const vm = (v0 + v1) / 2;
-    const center = position(um, vm);
-    const geometryError = Math.max(
-      distance(center, (a.x + b.x + c.x + d.x) / 4, (a.y + b.y + c.y + d.y) / 4),
-      distance(position(um, v0), (a.x + b.x) / 2, (a.y + b.y) / 2),
-      distance(position(um, v1), (c.x + d.x) / 2, (c.y + d.y) / 2),
-      distance(position(u0, vm), (a.x + c.x) / 2, (a.y + c.y) / 2),
-      distance(position(u1, vm), (b.x + d.x) / 2, (b.y + d.y) / 2),
-    );
-    const misshapen = geometryError > tolerance;
+    const quarters = surfaceQuarters(surface);
+    const misshapen = shapeError(surface, quarters) > tolerance;
     if (misshapen && depth < MAX_MESH_SUBDIVISION_DEPTH) {
-      refine({ u0, v0, u1: um, v1: vm }, depth + 1);
-      refine({ u0: um, v0, u1, v1: vm }, depth + 1);
-      refine({ u0, v0: vm, u1: um, v1 }, depth + 1);
-      refine({ u0: um, v0: vm, u1, v1 }, depth + 1);
+      const um = (u0 + u1) / 2;
+      const vm = (v0 + v1) / 2;
+      const [lowLow, lowHigh, highLow, highHigh] = quarters;
+      refine({ u0, v0, u1: um, v1: vm }, lowLow, depth + 1);
+      refine({ u0: um, v0, u1, v1: vm }, highLow, depth + 1);
+      refine({ u0, v0: vm, u1: um, v1 }, lowHigh, depth + 1);
+      refine({ u0: um, v0: vm, u1, v1 }, highHigh, depth + 1);
       return;
     }
     quads.push({ ...quad, misshapen });
   };
-  refine({ u0: 0, v0: 0, u1: 1, v1: 1 }, 0);
+  refine({ u0: 0, v0: 0, u1: 1, v1: 1 }, whole, 0);
   // ISO 32000-1:2008, 8.7.4.5.7: of the points of a folded patch that share a place, the one with the largest v is painted, and of those with that v the one with the largest u.
   return quads
     .toSorted((left, right) => left.v0 - right.v0 || left.u0 - right.u0)
