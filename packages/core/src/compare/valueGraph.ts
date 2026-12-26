@@ -235,7 +235,7 @@ class SiteNames {
     return name;
   }
 
-  /** The name of the direct value under one key of a named value of the first or second document, which names the same value also after the document parsed the object that holds it again. */
+  /** The name of the direct value under one key of a named value of the first or second document, which names the same value also after the document parsed the object that holds it again, until an edit. */
   within(document: 0 | 1, site: string, key: string | number): string {
     const place = this.placeKeys.keyOf(`${String(document)} ${site}/${String(key)}`);
     let name = this.byPlace.get(place);
@@ -478,6 +478,11 @@ export class ValueGraph {
   // What names both values of a pair that more than one place can lead to: one with an indirect object, or two direct values a walk starts from, such as Resources that pages inherit. Any other two direct values are compared only with the pair that holds them.
   private sites(left: Value, right: Value, place: Place): readonly [string, string] | undefined {
     if (left?.kind !== 'reference' && right?.kind !== 'reference' && place.kind !== 'root') {
+      return undefined;
+    }
+    // A direct value was read with the innermost open pair, and its name says only where it is written. Once an edit has been made since, another value may be written there, so this one goes without a name and nothing found in it is kept under one.
+    const holder = this.open.at(-1);
+    if ((left?.kind !== 'reference' || right?.kind !== 'reference') && holder !== undefined && holder.among !== this.known()) {
       return undefined;
     }
     const a = this.site(0, left, place);

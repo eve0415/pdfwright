@@ -761,6 +761,17 @@ const pageOf = (difference: PdfDifference): string | number | undefined => {
   return 'where' in difference ? difference.where[1] : undefined;
 };
 
+// Two pages that share Resources 10 and font 11, which is read between the Resources and the graphics state that they hold directly or refer to.
+const withState = (opacity: string, referred: boolean): Uint8Array =>
+  pdf([
+    { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]>>' },
+    { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 10 0 R>>' },
+    { number: 4, body: '<</Type/Page/Parent 2 0 R/Resources 10 0 R>>' },
+    { number: 10, body: `<</Font<</F 11 0 R>>/ExtGState${referred ? ' 12 0 R' : `<</G<</CA ${opacity}>>>>`}>>` },
+    { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    { number: 12, body: `<</G<</CA ${opacity}>>>>` },
+  ]);
+
 describe('edits made during a comparison', () => {
   // `trigger` is read again for the second page, or while the first page's graph of values is walked, after the object that changes.
   it.each<{
@@ -808,6 +819,57 @@ describe('edits made during a comparison', () => {
     const onSecond = fresh.filter(difference => pageOf(difference) === 1);
     expect([armed, onSecond.length > 0]).toStrictEqual([false, true]);
     // The first page was compared before the edit; a document's font set covers both pages.
+    expect(differences.filter(difference => pageOf(difference) !== 'document')).toStrictEqual(onSecond);
+  });
+
+  // `reads` is the document whose read of the font edits object `changed` of document `edits`.
+  it.each<{
+    readonly name: string;
+    readonly area: DifferenceArea;
+    readonly sources: readonly [Uint8Array, Uint8Array];
+    readonly reads: 'a' | 'b';
+    readonly edits: 'a' | 'b';
+    readonly changed: number;
+    readonly to: Uint8Array;
+  }>([
+    {
+      name: 'a value that the first document writes within an object read before',
+      area: 'resources',
+      sources: [withState('1', false), withState('1', true)],
+      reads: 'b',
+      edits: 'a',
+      changed: 10,
+      to: withState('0.5', false),
+    },
+    {
+      name: 'a value that the second document writes within an object read before',
+      area: 'resources',
+      sources: [withState('1', true), withState('1', false)],
+      reads: 'a',
+      edits: 'b',
+      changed: 10,
+      to: withState('0.5', false),
+    },
+  ])('compares $name again for the second page', ({ area, sources, reads, edits, changed, to }) => {
+    const value = loadDocument(to).get(pdfReference(changed, 0));
+    let armed = false;
+    const load = (side: 'a' | 'b', bytes: Uint8Array): LoadedDocument =>
+      loadDocument(bytes, {
+        beforeRead: ({ kind, objectNumber }) => {
+          if (armed && side === reads && kind === 'object' && objectNumber === 11) {
+            armed = false;
+            documents[edits].set(pdfReference(changed, 0), value);
+          }
+        },
+      });
+    const documents = { a: load('a', sources[0]), b: load('b', sources[1]) };
+    armed = true;
+    const { differences } = compareDocuments(documents.a, documents.b, { include: [area] });
+    const fresh = compareDocuments(loadDocument(edits === 'a' ? to : sources[0]), loadDocument(edits === 'b' ? to : sources[1]), {
+      include: [area],
+    }).differences;
+    const onSecond = fresh.filter(difference => pageOf(difference) === 1);
+    expect([armed, onSecond.length > 0]).toStrictEqual([false, true]);
     expect(differences.filter(difference => pageOf(difference) !== 'document')).toStrictEqual(onSecond);
   });
 });
