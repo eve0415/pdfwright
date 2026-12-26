@@ -2,7 +2,7 @@ import type { PdfDirectObject, ReadonlyPdfDictionary } from './pdfObject.ts';
 
 import { copiedBytes } from '../error/allocation.ts';
 
-import { assertNameBytes } from './nameBytes.ts';
+import { acceptsName, assertNameBytes } from './nameBytes.ts';
 
 const byteKey = (bytes: Uint8Array): string => {
   let key = '';
@@ -53,7 +53,10 @@ const repeated = new WeakMap<PdfDictionaryEntries, ReadonlySet<string>>();
 // Set only while parsedDictionaryEntries runs: parsed keys are kept as read, and they are already private arrays the lexer made.
 let parsedKeys = false;
 
-/** Stores PDF dictionary entries keyed by raw name bytes; null entries read as absent under ISO 32000-1:2008, 7.3.7. The constructor defaults to no entries; `set` copies keys, rejects null bytes and names over 127 bytes with InvalidArgumentError without a reason, and preserves caller values. */
+// The copies entries() yielded of parsed names that `set` refuses from callers, so that a dictionary built from another's entries keeps them as read.
+const readNames = new WeakSet<Uint8Array>();
+
+/** Stores PDF dictionary entries keyed by raw name bytes; null entries read as absent under ISO 32000-1:2008, 7.3.7. The constructor defaults to no entries; `set` copies keys, rejects null bytes and names over 127 bytes with InvalidArgumentError without a reason, except a name that `entries()` of a dictionary read from a file yielded, which is kept as read, and preserves caller values. */
 export class PdfDictionaryEntries {
   private readonly values = new Map<string, { key: Uint8Array; value: PdfDirectObject }>();
   // Stored entries whose value is null, kept up to date by every set and delete so that size needs no walk.
@@ -98,7 +101,7 @@ export class PdfDictionaryEntries {
   }
 
   set(nameBytes: Uint8Array, value: PdfDirectObject): this {
-    if (!parsedKeys) {
+    if (!parsedKeys && !readNames.has(nameBytes)) {
       assertNameBytes(nameBytes);
     }
     const name = byteKey(nameBytes);
@@ -131,7 +134,11 @@ export class PdfDictionaryEntries {
   *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
     for (const { key, value } of this.values.values()) {
       if (value.kind !== 'null') {
-        yield [copiedBytes(key, 'the bytes of a name'), value];
+        const name = copiedBytes(key, 'the bytes of a name');
+        if (!acceptsName(key)) {
+          readNames.add(name);
+        }
+        yield [name, value];
       }
     }
   }

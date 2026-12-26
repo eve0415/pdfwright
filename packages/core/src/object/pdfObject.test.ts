@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
+import { parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
 import {
   PdfDictionaryEntries,
   pdfArray,
@@ -39,6 +40,17 @@ describe('pdf objects', () => {
     expect(() => entries.set(new Uint8Array(128).fill(0x41), pdfInteger(1))).toThrow(InvalidArgumentError);
     expect(() => new PdfDictionaryEntries([[new Uint8Array([0]), pdfInteger(1)]])).toThrow(InvalidArgumentError);
     expect(entries.set(new Uint8Array(127).fill(0x41), pdfInteger(1)).size).toBe(1);
+  });
+
+  it('keeps names a parsed dictionary yielded as read, and refuses the same bytes from a caller', () => {
+    const names = [new Uint8Array(128).fill(0x41), Uint8Array.of(0x41, 0)];
+    const parsed = parsedDictionaryEntries(names.map(name => [name, pdfInteger(name.length)] as const));
+    const copy = new PdfDictionaryEntries(new PdfDictionaryEntries(parsed.entries()).entries());
+    expect([...copy.entries()]).toStrictEqual([...parsed.entries()]);
+    expect([...copy.entries()].map(([name]) => name)).toStrictEqual(names);
+    for (const name of names) {
+      expect(() => copy.set(name, pdfInteger(1))).toThrow(InvalidArgumentError);
+    }
   });
 
   it('reads null dictionary values as absent and keeps insertion order', () => {
