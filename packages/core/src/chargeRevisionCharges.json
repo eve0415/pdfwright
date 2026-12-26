@@ -288,6 +288,7 @@
     "renderPage.colorTransformJpeg": 3686,
     "renderPage.reducedSubsampledJpeg": 7367,
     "renderPage.eighthJpegSoftMask": 14491,
+    "renderPage.fullJpegSoftMask": 14153,
     "renderPage.parentChain": 9317,
     "renderPage.parentCycle": 4910,
     "renderPage.keptParents": 724152,
