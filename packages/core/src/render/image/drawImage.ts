@@ -520,7 +520,7 @@ const oneComponent = (resolved: RenderSpace): boolean =>
 
 /**
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
- * An image whose unit square meets no pixel of the page under the bounds of the clip, its box tested (imageBand) and then its sides (squareMeetsBand), draws nothing and nothing of it is read. Its dictionary is read through the call's ImageReads, once in a call for an image XObject, and its streams taken from the paint (describeImage).
+ * An image whose unit square meets no pixel of the buffer it is drawn into under the bounds of the clip, its box tested (imageBand) and then its sides (squareMeetsBand), draws nothing and nothing of it is read. Its dictionary is read through the call's ImageReads, once in a call for an image XObject, and its streams taken from the paint (describeImage).
  * In a soft mask's group the mapped image must overlap the part of those pixels inside the page box.
  * Its coverage is computed first, the pixels whose centres the unit square mapped by `toDevice` covers under the clip (withImageCoverage, ISO 32000-1:2008, 10.6.4), so that images that abut leave no seam and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells through the inverse of `toDevice` (smoothingOf): along an axis drawn at its size or enlarged, the nearest sample, or bilinearly between the samples when the image's Interpolate is true (8.9.5.3); along a reduced axis, the cell it falls in. A mask is sampled by its image's Interpolate. The result is composited at the paint's alpha.
  * A stencil mask paints its fill colour where its decoded sample is 0, and nothing where the fill paints nothing. An SMask (11.6.5.3) gives alpha, a Matte being removed from the colours of an image of its size; a Mask stream is a stencil of its own size (8.9.6.3), and a Mask array a colour key on the raw samples (8.9.6.4); a mask of another size than its image is reduced onto a grid of its own.
@@ -535,7 +535,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   if (singular(toDevice) || !toDevice.every(value => Number.isFinite(value))) {
     throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
   }
-  // An image whose square meets no pixel of the page under the clip's bounds draws nothing, and nothing of it is read, so that one too thin to have an extent in device space, whose inverse may overflow, raises no warning.
+  // An image whose square meets no pixel of the buffer under the clip's bounds draws nothing, and nothing of it is read, so that one too thin to have an extent in device space, whose inverse may overflow, raises no warning.
   const band = imageBand(page, toDevice);
   if (bandPixels(band) === 0 || !squareMeetsBand(toDevice, band, gridTolerance(page), page.target.partialPage)) {
     return;

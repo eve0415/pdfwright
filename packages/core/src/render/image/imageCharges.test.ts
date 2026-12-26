@@ -46,6 +46,34 @@ const charged = (bytes: Uint8Array<ArrayBuffer>): Charged => {
   return { processed: budget.processedBytes.spent, image: budget.imageBytes.spent, warnings: warnings.length };
 };
 
+describe('an image wider than the buffer it is drawn into', () => {
+  it('charges and draws an image in a soft mask over the pixels of the mask alone, as one the BBox of its group cuts to them', () => {
+    // The mask is set under a clip of 10 by 10 at the top left, which bounds its buffer, and its group draws a DeviceGray image of 100 by 70 samples over the page, black but for a white square of 5 by 5 at the top left; the two BBox arrays, the page's and the clip's, are as long as each other.
+    const samples = new Uint8Array(7000);
+    for (let row = 0; row < 5; row++) {
+      samples.fill(255, row * 100, row * 100 + 5);
+    }
+    const masked = (box: string): Uint8Array<ArrayBuffer> =>
+      pagePdf('/ExtGState<</M<</SMask<</S/Luminosity/G 1000 0 R>>>>>>', '0 60 10 10 re W n /M gs 0 0 100 70 re f', [
+        {
+          number: 1000,
+          body: streamBody(
+            `/Type/XObject/Subtype/Form/BBox[${box}]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</I 1001 0 R>>>>`,
+            '100 0 0 70 0 0 cm /I Do',
+          ),
+        },
+        { number: 1001, body: streamBody('/Type/XObject/Subtype/Image/Width 100/Height 70/ColorSpace/DeviceGray/BitsPerComponent 8', latin1Text(samples)) },
+      ]);
+    const [whole, cut] = [masked('0 0 100 70'), masked('0 60 10 70')];
+    const page = renderPage(loadDocument(whole), 0, { size: PPI_72 });
+    expect(charged(whole)).toStrictEqual(charged(cut));
+    expect(page).toStrictEqual(renderPage(loadDocument(cut), 0, { size: PPI_72 }));
+    expect(Array.from({ length: 7000 }, (_, pixel) => page.rgba[pixel * 4])).toStrictEqual(
+      Array.from({ length: 7000 }, (_, pixel) => (pixel % 100 < 5 && pixel < 500 ? 0 : 255)),
+    );
+  });
+});
+
 interface PlacedImage {
   readonly object: TestObject;
   readonly line: string;
