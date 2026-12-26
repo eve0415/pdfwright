@@ -322,6 +322,19 @@ const triangleDistance = (place: Point, [a, b, c]: readonly [Point, Point, Point
   return Math.min(...sides.map(([start, end]) => segmentDistance(place, start, end)));
 };
 
+/** How far the surface of straight lines between the corners at the lowest and the highest u and v of a part of a patch is from the triangles `a`, `b`, `c` and `b`, `c`, `d`. */
+const concaveError = (a: Point, b: Point, c: Point, d: Point): number => {
+  const cross = (p: Point, q: Point, r: Point): number => (q.x - p.x) * (r.y - q.y) - (q.y - p.y) * (r.x - q.x);
+  const turns = [cross(a, b, d), cross(b, d, c), cross(d, c, a), cross(c, a, b)];
+  // What rounding makes of corners in a straight line is no turn.
+  const diagonal = Math.max(distance(a, d.x, d.y), distance(b, c.x, c.y));
+  const straight = 1e-9 * diagonal * diagonal;
+  // The triangles fill a convex quadrilateral as the surface does. In another one they cover a corner that the surface leaves out, or leave out the fold beside it, by no more than the way from the middle of the surface to that of their common side.
+  return turns.some(turn => turn > straight) && turns.some(turn => turn < -straight)
+    ? distance(between(b, c), (a.x + b.x + c.x + d.x) / 4, (a.y + b.y + c.y + d.y) / 4)
+    : 0;
+};
+
 /** How far the part of a patch in `surface`, whose `quarters` are given, can be from the two triangles between its corners. */
 const shapeError = (surface: Surface, [lowest, , , highest]: readonly [Surface, Surface, Surface, Surface]): number => {
   const across = transposed(surface);
@@ -343,7 +356,7 @@ const shapeError = (surface: Surface, [lowest, , , highest]: readonly [Surface, 
       Math.min(triangleDistance(place, [a, b, c]), triangleDistance(place, [b, c, d])),
     ),
   );
-  return Math.max(middles, 0.75 * sides, 0.5625 * inside + 0.375 * sides);
+  return Math.max(middles, 0.75 * sides, 0.5625 * inside + 0.375 * sides) + concaveError(a, b, c, d);
 };
 
 /**

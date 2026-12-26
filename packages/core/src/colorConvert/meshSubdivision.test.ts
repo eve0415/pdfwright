@@ -205,6 +205,25 @@ describe('the shape of a curved patch', () => {
     expect([left, right]).toStrictEqual([expect.closeTo(48.13, 0), expect.closeTo(201.87, 0)]);
   });
 
+  // The two triangles between the corners of a quadrilateral whose last corner points inwards cover the notch there.
+  it('is followed into the notch of a patch with straight sides and an inward corner', () => {
+    // The corners are (0, 0), (0, 240), (78, 72) and (240, 0).
+    const notched = [0, 0, 0, 80, 0, 160, 0, 240, 26, 184, 52, 128, 78, 72, 132, 48, 186, 24, 240, 0, 160, 0, 80, 0];
+    const mesh = subdivided(Uint8Array.from([0, ...notched, ...WHITE]), { type: 6 });
+    const covers = (at: number): boolean =>
+      triangles(mesh).some(([a, b, c]) => {
+        if (a === undefined || b === undefined || c === undefined) {
+          return false;
+        }
+        const place = { x: 257 * at, y: 257 * at };
+        const side = (p: WrittenVertex, q: WrittenVertex): number => Math.sign((q.x - p.x) * (place.y - p.y) - (q.y - p.y) * (place.x - p.x));
+        return Math.abs(side(a, b) + side(b, c) + side(c, a)) === 3;
+      });
+    // Where u is v, x is 240u - 162u² and y is 240u - 168u², so the surface folds at about (87, 86), past its last corner.
+    expect([10.1, 70.1, 84.1, 90.1, 110.1].map(at => covers(at))).toStrictEqual([true, true, true, false, false]);
+    expect(mesh.cappedTriangles).toBe(0);
+  });
+
   it('is two triangles where control points off the thirds of straight sides stay between the corners', () => {
     const square = [0, 0, 0, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 255, 0, 255, 0, 0, 0];
     expect(subdivided(Uint8Array.from([0, ...square, ...WHITE]), { type: 6 })).toMatchObject({ triangles: 2, cappedTriangles: 0 });
