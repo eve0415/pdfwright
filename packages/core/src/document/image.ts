@@ -149,8 +149,8 @@ interface SharedMask<Written> {
 /** The soft masks a document has written, each with what the writer keeps of it, so that images whose masks are alike share one object. */
 export class SoftMasks<Written> {
   private readonly masks = new Map<string, Array<SharedMask<Written>>>();
-  // The list each mask was added to, in the order they were added.
-  private readonly added: Array<Array<SharedMask<Written>>> = [];
+  // The key and list each mask was added to, in the order they were added.
+  private readonly added: Array<{ readonly key: string; readonly alike: Array<SharedMask<Written>> }> = [];
 
   /** What was written for a mask alike `mask`, where `holds` says it still stands, and otherwise what `write` writes for it now. */
   share(mask: SoftMaskRecord, holds: (written: Written) => boolean, write: () => Written): Written {
@@ -165,7 +165,7 @@ export class SoftMasks<Written> {
     }
     const written = write();
     alike.push({ data: mask.data, written });
-    this.added.push(alike);
+    this.added.push({ key, alike });
     this.masks.set(key, alike);
     return written;
   }
@@ -174,8 +174,11 @@ export class SoftMasks<Written> {
   checkpoint(): () => void {
     const { length } = this.added;
     return () => {
-      for (const alike of this.added.splice(length)) {
+      for (const { key, alike } of this.added.splice(length)) {
         alike.pop();
+        if (alike.length === 0) {
+          this.masks.delete(key);
+        }
       }
     };
   }
