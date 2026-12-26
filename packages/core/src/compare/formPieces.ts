@@ -1,6 +1,7 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { PdfDifference, ValuePath } from './pdfDifference.ts';
+import type { Differences } from './differenceList.ts';
+import type { ValuePath } from './pdfDifference.ts';
 import type { PieceFinding, PieceInfos, ReportFinding } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
 import type { Place } from './valuePlace.ts';
@@ -90,10 +91,10 @@ const settle = (compared: ReadonlyArray<Node>): void => {
 export class FormPieces {
   private readonly sides: GraphContext;
   private readonly pieces: PieceInfos;
-  private readonly report: (difference: PdfDifference) => void;
+  private readonly report: Differences['push'];
   private readonly nodes = new Map<string, Node>();
 
-  constructor(sides: GraphContext, pieces: PieceInfos, report: (difference: PdfDifference) => void) {
+  constructor(sides: GraphContext, pieces: PieceInfos, report: Differences['push']) {
     this.sides = sides;
     this.pieces = pieces;
     this.report = report;
@@ -108,7 +109,7 @@ export class FormPieces {
       let owner: Parameters<typeof pieceDifference>[1] | undefined;
       const report: ReportFinding = found => {
         owner ??= { owner: withPath({ kind: 'form', page }, place), place: belowPlace(onPage, place) };
-        this.report(pieceDifference(found, owner));
+        this.report(pieceDifference(found, owner), found.unlessRead);
       };
       if (node.values === undefined) {
         chargeItems(node.found.length + node.leads.length);

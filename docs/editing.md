@@ -143,6 +143,8 @@ The `path` and `where` of a difference are getters that spell the path as a new 
 
 Stream data in resources and attributes compares by its decoded bytes, and the content streams among it, those of forms, tiling patterns and Type 3 glyph procedures, by their operations. Data behind an image filter such as `DCTDecode` compares as encoded, so another JPEG file is a difference of the resource; it is `undecodable` only where the two documents encode it with different image filters or parameters.
 
+A form, or a glyph procedure of a font, without `Resources` of its own compares with those of each page that leads to it, which tell where the data of an inline image in a colour space it names ends. Where the page's do not let it be read, or do not name the space, its difference, `undecodable` or in its decoded bytes, is reported only when no other page reads it in both documents, since a page can name content that it does not paint.
+
 Page comparison reads spans directly and treats the division between content streams as white space, inserting a line feed that also ends comments. When differing content needs lexing, the content reader's limits apply: 16,384 pending operands and 16,384 values in one operand, with `ResourceLimitError` past either limit.
 
 ## Memory

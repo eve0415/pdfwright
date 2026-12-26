@@ -53,25 +53,18 @@ export const catalogDictionary = (document: DocumentInternals): PdfDictionaryEnt
   return root === undefined ? undefined : dictionaryOf(document.objects.resolve(root.objectNumber, root.generation));
 };
 
-interface Summaries {
-  readonly a: ValueSummary;
-  readonly b: ValueSummary;
-}
-
 interface GraphOutput {
   readonly differences: Differences;
   /** Where the compared values are, which undecodable differences start with. */
   readonly within: Place;
-  readonly push: (place: Place, summaries: Summaries) => void;
+  readonly push: GraphReport['mismatch'];
 }
 
 const graph = (sides: GraphContext, { differences, within, push }: GraphOutput, pages?: readonly [PageEntry, PageEntry]): ValueGraph => {
   const report: GraphReport = {
-    mismatch: ({ place, a, b }) => {
-      push(place, { a, b });
-    },
+    mismatch: push,
     found: found => {
-      differences.push(findingDifference(found, within));
+      differences.push(findingDifference(found, within), found.unlessRead);
     },
   };
   return new ValueGraph(sides, report, 'value', pages);
@@ -88,8 +81,8 @@ export const comparePageAttributes = (
   if (left === undefined || right === undefined) {
     return;
   }
-  const push = (place: Place, { a, b }: Summaries): void => {
-    differences.push(withPath({ kind: 'page-attribute', page: pages.page, a, b }, place));
+  const push: GraphOutput['push'] = ({ place, a, b, unlessRead }) => {
+    differences.push(withPath({ kind: 'page-attribute', page: pages.page, a, b }, place), unlessRead);
   };
   const output = { differences, within: rootPlace(['page', pages.page]), push };
   graph(sides, output, [pages.a, pages.b]).entries({ left, right, path: [], skip: PAGE_COMPARED_ELSEWHERE });
@@ -106,14 +99,14 @@ const versionSummary = (document: DocumentInternals): ValueSummary => {
  * The version is the later of the header's and the catalog's, so documents that write one version in different places have the same; the catalog's Version is also compared as the entry it is.
  */
 export const compareDocumentAttributes = (sides: GraphContext, differences: Differences): void => {
-  const push = (place: Place, { a, b }: Summaries): void => {
-    differences.push(withPath({ kind: 'document-attribute', a, b }, place));
+  const push: GraphOutput['push'] = ({ place, a, b, unlessRead }) => {
+    differences.push(withPath({ kind: 'document-attribute', a, b }, place), unlessRead);
   };
   const left = catalogDictionary(sides.a);
   const right = catalogDictionary(sides.b);
   const [versionA, versionB] = [versionSummary(sides.a), versionSummary(sides.b)];
   if (versionA.text !== versionB.text) {
-    push(rootPlace(['Version']), { a: versionA, b: versionB });
+    push({ place: rootPlace(['Version']), a: versionA, b: versionB });
   }
   const values = graph(sides, { differences, within: rootPlace([]), push });
   if (left !== undefined && right !== undefined) {

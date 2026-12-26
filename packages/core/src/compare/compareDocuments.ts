@@ -135,20 +135,20 @@ class Comparison {
   private readonly inheritance = { a: createInheritedCache(), b: createInheritedCache() };
 
   constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
-    this.differences = new DifferenceList(maxDifferences);
     this.sides = graphContext(sides.a, sides.b);
-    const { storedBytes } = this.sides;
+    const { storedBytes, readPairs } = this.sides;
+    this.differences = new DifferenceList(maxDifferences, readPairs);
     this.documentFonts = { a: new DocumentFonts(sides.a, storedBytes), b: new DocumentFonts(sides.b, storedBytes) };
     this.include = include;
     this.pieces = new PieceInfos(this.sides, include);
-    this.formPieces = new FormPieces(this.sides, this.pieces, difference => {
-      this.differences.hold(difference);
+    this.formPieces = new FormPieces(this.sides, this.pieces, (difference, unlessRead) => {
+      this.differences.hold(difference, unlessRead);
     });
   }
 
   private ownedPieces(owner: PieceOwner, place: Place, pair: OwnerPair): void {
     this.pieces.compare(pair, found => {
-      this.differences.hold(pieceDifference(found, { owner, place }));
+      this.differences.hold(pieceDifference(found, { owner, place }), found.unlessRead);
     });
   }
 
@@ -219,11 +219,11 @@ class Comparison {
     }
     const { differences } = this;
     const report: GraphReport = {
-      mismatch: ({ place, a, b }) => {
-        differences.push(withPath({ kind: 'page-resources', page, a, b }, place));
+      mismatch: ({ place, a, b, unlessRead }) => {
+        differences.push(withPath({ kind: 'page-resources', page, a, b }, place), unlessRead);
       },
       found: found => {
-        differences.push(findingDifference(found, rootPlace(['page', page])));
+        differences.push(findingDifference(found, rootPlace(['page', page])), found.unlessRead);
       },
     };
     new ValueGraph(this.sides, report, 'value', entries).compare(resourcesA, resourcesB, ['Resources']);
@@ -364,6 +364,6 @@ const compareSides = (sides: Sides, include: ReadonlySet<DifferenceArea>, maxDif
     }
   }
   comparison.document();
-  const { items } = comparison.differences;
-  return { equal: items.length === 0, differences: items };
+  const differences = comparison.differences.settled();
+  return { equal: differences.length === 0, differences };
 };

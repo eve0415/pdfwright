@@ -7,7 +7,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
-import type { Found, GraphFinding, LinkPlace, PairPlace, Place } from './valuePlace.ts';
+import type { Found, GraphFinding, LinkPlace, PairPlace, Place, Resting } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
@@ -33,7 +33,7 @@ import { duplicateKeys, NO_DUPLICATES, visitUnsharedDuplicates } from './duplica
 import { followReferences } from './followReferences.ts';
 import { linkPlace, rootPlace } from './valuePlace.ts';
 
-export interface Mismatch {
+export interface Mismatch extends Resting {
   readonly place: Place;
   readonly a: ValueSummary;
   readonly b: ValueSummary;
@@ -295,6 +295,8 @@ export interface GraphContext {
   readonly pairs: Readonly<Record<GraphMode, Pairs>>;
   /** Those whose outcome depends on the page, by their key and how they belong to it. */
   readonly pageOutcomes: Map<string, Array<PageOutcome>>;
+  /** The pairs of contents that take their resources from the page and that some page read in both documents, by key: a page can name content that it does not paint, so where another cannot read a pair, only a pair that is not among these differs there. */
+  readonly readPairs: Set<string>;
   readonly sites: SiteNames;
   readonly storedBytes: StoredBytes;
 }
@@ -306,6 +308,7 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   pagesB: pageNumbers(b),
   pairs: { value: new Map(), raw: new Map(), exact: new Map() },
   pageOutcomes: new Map(),
+  readPairs: new Set(),
   sites: new SiteNames(),
   storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
 });
@@ -322,12 +325,8 @@ export const pageSpaceComponents = ({ objects }: DocumentInternals, page: PageEn
 /** The sizes of the colour spaces that the resources of a page name in each document. */
 type PageComponents = Readonly<Record<'a' | 'b', SpaceComponents>>;
 
-/** Whether the content of two streams is the same operations, and the error that stopped the reading of either. */
-interface ContentOutcome {
-  readonly same: boolean;
-  readonly errorA: string | undefined;
-  readonly errorB: string | undefined;
-}
+/** Whether the sizes that reading content asked the resources of the page for were known, none being asked when empty. */
+type PageSizes = Set<'known' | 'unknown'>;
 
 /** The Resources that the glyph procedures of a pair of Type 3 fonts look names up in, undefined where a font has none and they take the page's (ISO 32000-1:2008, 9.6.5, Table 112), and a key that two pairs of fonts share only when theirs name the same colour spaces. */
 interface FontResources {
@@ -571,7 +570,7 @@ export class ValueGraph {
 
   private tell(found: Exclude<Found, { kind: 'pair' }>, place: Place): void {
     if (found.kind === 'mismatch') {
-      this.report.mismatch({ place, a: found.a, b: found.b });
+      this.report.mismatch({ place, a: found.a, b: found.b, unlessRead: found.unlessRead });
     } else {
       this.report.found({ ...found, place });
     }
@@ -817,9 +816,10 @@ export class ValueGraph {
     return { a: a.entries, b: b.entries, key: `${a.key}/${b.key}` };
   }
 
-  // The sizes of the spaces that inline images of a stream name in its own Resources, those of the font that holds a glyph procedure, or without either those of the page that paints it (ISO 32000-1:2008, 7.8.3, 8.9.7 and 9.6.5, Table 112), none being known where no page does.
-  private componentsIn(side: 'a' | 'b', stream: StreamObject, { role, font }: Standing, page: PageComponents | undefined): SpaceComponents {
+  // The sizes of the spaces that inline images of a stream name in its own Resources, those of the font that holds a glyph procedure, or without either those of the page that paints it (ISO 32000-1:2008, 7.8.3, 8.9.7 and 9.6.5, Table 112), none being known where no page does; `sizes` takes whether the page gave what was asked of it.
+  private componentsIn(side: 'a' | 'b', stream: StreamObject, { role, font, onPage }: Standing, sizes: PageSizes): SpaceComponents {
     const { objects } = this.context[side];
+    const page = onPage === 'painted' ? this.page : undefined;
     const own = role === 'glyph' ? font?.[side] : dictionaryOf(this.readable(side, stream.dictionary.get(RESOURCES)));
     if (own !== undefined) {
       return inlineSpaceComponents(
@@ -830,26 +830,11 @@ export class ValueGraph {
     return space => {
       const count = page?.[side](space);
       if (space.kind === 'name') {
-        this.asks(page === undefined || page !== this.page ? NOTHING_ASKED : new Map([[`${side}${latin1(space.bytes)}`, { side, space, count }]]));
+        this.asks(page === undefined ? NOTHING_ASKED : new Map([[`${side}${latin1(space.bytes)}`, { side, space, count }]]));
+        sizes.add(count === undefined ? 'unknown' : 'known');
       }
       return count;
     };
-  }
-
-  // Whether some page of both documents reads content that takes the page's resources and that the walk's page cannot read: a page can name content it does not paint, and a page that paints it tells what differs in it.
-  private readsOnSomePage(read: (page: PageComponents) => ContentOutcome): boolean {
-    const { a, b } = this.context;
-    for (const [index, pageA] of a.pages.entries()) {
-      const pageB = b.pages[index];
-      if (pageB === undefined) {
-        break;
-      }
-      const { errorA, errorB } = read({ a: pageSpaceComponents(a, pageA), b: pageSpaceComponents(b, pageB) });
-      if (errorA === undefined && errorB === undefined) {
-        return true;
-      }
-    }
-    return false;
   }
 
   // Whether a stream's data is a content stream: a form's (ISO 32000-1:2008, 8.10.1), a tiling pattern's (8.7.3.1) or a glyph procedure's (9.6.5).
@@ -909,16 +894,17 @@ export class ValueGraph {
   // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes, or operation by operation where both are content streams.
   private data([left, right]: readonly [StreamObject, StreamObject], place: Place, standing: Standing): void {
     const { a, b } = this.context;
-    const mismatch = (lengthA: number, lengthB: number, bytes: string): void => {
+    const mismatch = (lengthA: number, lengthB: number, bytes: string, unlessRead?: string): void => {
       this.find({
         kind: 'mismatch',
         place,
         a: { kind: 'stream', text: `${String(lengthA)} ${bytes}` },
         b: { kind: 'stream', text: `${String(lengthB)} ${bytes}` },
+        unlessRead,
       });
     };
-    const undecodable = (document: 'a' | 'b', reason: string): void => {
-      this.find({ kind: 'undecodable', place, document, reason });
+    const undecodable = (document: 'a' | 'b', reason: string, unlessRead?: string): void => {
+      this.find({ kind: 'undecodable', place, document, reason, unlessRead });
     };
     const stored = storedData(this.context, [left, right]);
     // In the `exact` mode the filters are entries of the dictionaries, compared with them: asking `sameEncoding` here would take a call for each stream nested in another's parameters.
@@ -956,29 +942,31 @@ export class ValueGraph {
     if (sameStreamBytes(decodedA.data, decodedB.data)) {
       return;
     }
+    let unlessRead: string | undefined;
     if (imageA === undefined && this.isContent('a', left, standing.role) && this.isContent('b', right, standing.role)) {
-      const read = (page: PageComponents | undefined): ContentOutcome => {
-        const walkA = new OperationWalk({ bytes: byteView(decodedA.data), components: this.componentsIn('a', left, standing, page) }, a.maxNesting);
-        const walkB = new OperationWalk({ bytes: byteView(decodedB.data), components: this.componentsIn('b', right, standing, page) }, b.maxNesting);
-        const same = sameOperations(walkA, walkB);
-        return { same, errorA: walkA.error, errorB: walkB.error };
-      };
-      const { same, errorA, errorB } = read(standing.onPage === 'painted' ? this.page : undefined);
-      const unread = errorA !== undefined || errorB !== undefined;
-      if (unread && this.open.at(-1)?.asked !== undefined && this.readsOnSomePage(read)) {
+      const sizes: PageSizes = new Set();
+      const walkA = new OperationWalk({ bytes: byteView(decodedA.data), components: this.componentsIn('a', left, standing, sizes) }, a.maxNesting);
+      const walkB = new OperationWalk({ bytes: byteView(decodedB.data), components: this.componentsIn('b', right, standing, sizes) }, b.maxNesting);
+      const same = sameOperations(walkA, walkB);
+      // A stream is an indirect object, so the pair being compared is that of the two streams.
+      const pair = sizes.size === 0 ? undefined : this.open.at(-1)?.key;
+      const unread = walkA.error !== undefined || walkB.error !== undefined;
+      if (pair !== undefined && !unread && !sizes.has('unknown')) {
+        this.context.readPairs.add(pair);
+      }
+      if (walkA.error !== undefined) {
+        undecodable('a', walkA.error, pair);
+      }
+      if (walkB.error !== undefined) {
+        undecodable('b', walkB.error, pair);
+      }
+      if (unread || (same && !sizes.has('unknown'))) {
         return;
       }
-      if (errorA !== undefined) {
-        undecodable('a', errorA);
-      }
-      if (errorB !== undefined) {
-        undecodable('b', errorB);
-      }
-      if (same || unread) {
-        return;
-      }
+      // Without a size, the reader guesses where the image ends, and bytes that differ can be samples though the operations read the same.
+      unlessRead = same ? pair : undefined;
     }
-    mismatch(decodedA.data.byteLength, decodedB.data.byteLength, imageA === undefined ? 'decoded bytes' : 'encoded bytes');
+    mismatch(decodedA.data.byteLength, decodedB.data.byteLength, imageA === undefined ? 'decoded bytes' : 'encoded bytes', unlessRead);
   }
 }
 

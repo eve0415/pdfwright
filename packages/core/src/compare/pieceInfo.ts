@@ -3,7 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { DifferenceArea, PdfDifference, PieceOwner, ValuePath, ValueSummary } from './pdfDifference.ts';
 import type { GraphContext } from './valueGraph.ts';
-import type { GraphFinding, Place } from './valuePlace.ts';
+import type { GraphFinding, Place, Resting } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
@@ -22,14 +22,14 @@ const LAST_MODIFIED_NAME = 'LastModified';
 
 /** What a comparison of page-piece data finds, by its place within the owner of the data, so that it can be reported again for another page that leads to the owner. */
 export type PieceFinding =
-  | {
+  | ({
       readonly kind: 'piece-info';
       readonly place: Place;
       readonly aspect: 'value' | 'stream-bytes' | 'source-bytes';
       readonly a: ValueSummary;
       readonly b: ValueSummary;
-    }
-  | { readonly kind: 'last-modified'; readonly place: Place; readonly a: Uint8Array | undefined; readonly b: Uint8Array | undefined }
+    } & Resting)
+  | ({ readonly kind: 'last-modified'; readonly place: Place; readonly a: Uint8Array | undefined; readonly b: Uint8Array | undefined } & Resting)
   | GraphFinding;
 
 /** Takes each finding as it is made. */
@@ -133,7 +133,7 @@ export class PieceInfos {
       this.sides,
       {
         mismatch: found => {
-          report({ kind: 'piece-info', place: found.place, aspect, a: found.a, b: found.b });
+          report({ kind: 'piece-info', aspect, ...found });
         },
         found: report,
       },

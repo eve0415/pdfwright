@@ -592,6 +592,33 @@ describe('value graph comparison', () => {
       ]);
     });
 
+    // The second page gives the space three components and does not name the form, so no page tells what differs in it.
+    it.each([
+      ['draws the form', form, 'XObject/X'],
+      ['draws it through a form whose own Resources name the space', '/XObject<</Y 12 0 R>>', 'XObject/Y/Resources/XObject/X'],
+    ])('reports a form that no page that reaches it can measure, where the page %s', (_, resources, path) => {
+      const objects = [{ number: 12, body: streamBody(`/Subtype/Form/BBox[0 0 1 1]/Resources<<${form}${inSpace(three)}>>`, '/X Do') }];
+      const document = (data: string): LoadedDocument => pagesWith([resources, inSpace(three)], data, { objects });
+      const painting = (paint: string): LoadedDocument =>
+        pagesWith([resources, inSpace(three)], '', { objects, content: `BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI ${paint} rg 0 0 1 1 re f` });
+      expect([placesDiffering(document), placesDiffering(painting, '1 0 0', '0 1 0')]).toStrictEqual([[`0 Resources/${path}`], ['undecodable', 'undecodable']]);
+    });
+
+    it('counts what a page cannot read toward maxDifferences only until another page reads it', () => {
+      const [a, b] = (['\n', '\r'] as const).map(space =>
+        pagesWith([form, `${form}${inSpace(three)}`], '', {
+          content: `BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>${space}EI`,
+          entries: ['', space === '\n' ? '/Foo 1' : '/Foo 2'],
+        }),
+      );
+      if (a === undefined || b === undefined) {
+        throw new Error('a document is missing');
+      }
+      const compare = (maxDifferences: number) => compareDocuments(a, b, { maxDifferences }).differences.length;
+      expect(compare(2)).toBe(1);
+      expect(() => compare(1)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-differences' }));
+    });
+
     it('compares a glyph procedure that fonts share with the Resources of each', () => {
       const pages = [
         [two, three],
