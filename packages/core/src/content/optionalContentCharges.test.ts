@@ -130,14 +130,14 @@ const chargedInMode = (call: (document: LoadedDocument, optionalContent: 'defaul
 
 describe('what reading optional content charges', () => {
   it('charges each entry what it charged when the reader kept parsed records of each reading', () => {
-    // Recorded before the reader kept its readings as integers and shared memberships: keeping less changes no charge.
+    // Recorded before the reader kept its readings as integers and shared memberships: keeping less changes no charge. listColorants also charges the 11 XObject resources of the page and its forms, 128 bytes each.
     expect({
       extractText: charged(document => extractText(document, 0)),
       extractTextIgnoring: charged(document => extractText(document, 0, { optionalContent: 'ignore' })),
       walkPaints: charged(document => walkPaints(document, 0, () => undefined)),
       listColorants: charged(document => listColorants(document)),
       renderPage: charged(document => renderPage(document, 0, { size: { kind: 'fit', width: 10, height: 10 } })),
-    }).toStrictEqual({ extractText: 120_226, extractTextIgnoring: 59_060, walkPaints: 126_248, listColorants: 126_620, renderPage: 151_691 });
+    }).toStrictEqual({ extractText: 120_226, extractTextIgnoring: 59_060, walkPaints: 126_248, listColorants: 128_028, renderPage: 151_691 });
   });
 
   it('charges the print mode for the Print usage it reads where the default mode stops at a category that changes the state', () => {

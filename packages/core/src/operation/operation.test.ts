@@ -472,9 +472,9 @@ describe('repeated draws of a split form', () => {
     });
 
   it.each([
-    [10, 52_430_715],
-    [100, 524_287_666],
-    [150, 786_430_416],
+    [10, 52_431_355],
+    [100, 524_288_306],
+    [150, 786_431_056],
   ])('charges only the span descriptors in addition to contiguous work for %i draws per page', (draws, contiguousCharge) => {
     const bytes = fixture(draws);
     expect(charge(loadDocument(bytes))).toBe(contiguousCharge);
@@ -495,8 +495,8 @@ describe('repeated draws of a split form', () => {
   it('charges the descriptors of every reparse when the cache budget is zero', () => {
     const bytes = fixture(10);
     const input = segments64KiB(bytes);
-    expect(charge(loadDocument(input))).toBe(52_430_715 + formDescriptors);
-    const contiguousCharge = 52_497_840;
+    expect(charge(loadDocument(input))).toBe(52_431_355 + formDescriptors);
+    const contiguousCharge = 52_498_480;
     expect(charge(loadDocument(bytes, { parsedObjectCacheBytes: 0 }))).toBe(contiguousCharge);
     expect(charge(loadDocument(input, { parsedObjectCacheBytes: 0 }))).toBe(contiguousCharge + 10 * formDescriptors);
   });

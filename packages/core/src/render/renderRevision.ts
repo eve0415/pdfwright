@@ -39,9 +39,10 @@
  * - `meshShadings` paints with `sh` a free-form mesh whose vertices take flags 1 and 2, a lattice-form mesh with a Function, a Coons patch with curved sides and a tensor-product patch whose interior points pull its surface.
  * - `shadingPatterns` fills a rectangle through a radial shading pattern with a Matrix, a Background and a BBox, and fills and strokes a path with an axial shading pattern as one object, which draws it in its flat colour.
  * - `tilingPatterns` fills a path through a coloured tiling pattern under a rotating Matrix whose BBox is wider than its steps, strokes a line through an uncoloured one whose steps are not whole pixels, and fills a rectangle at ca 0.6 under Multiply through a coloured pattern whose cell fills with another.
+ * - `indirectPatternFamily` fills a rectangle through an uncoloured tiling pattern in a Pattern space whose family name is an indirect object.
  * - `providedSymbol` shows five glyphs of Symbol, which embeds no program and has no Encoding, from a CFF program fontProvider gives, selected by the names the Symbol encoding of ISO 32000-1:2008, Annex D.5 gives their codes rather than through the program's own built-in encoding.
  * - `nonFiniteOutlines` fills A in three CFF fonts, whose outline has a point no double holds in each, from a charstring whose lines add up past it, a FontMatrix and a seac accent offset, and then clips with each A in render mode 7 and fills the page, so that each glyph is drawn as the box of a font that cannot be drawn.
  *
  * Raise this revision whenever identical input and options produce different pixels, PNG bytes or resampled codes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 29;
+export const RENDER_REVISION: number = 30;
