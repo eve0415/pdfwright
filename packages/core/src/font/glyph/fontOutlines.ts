@@ -29,7 +29,7 @@ import { readPostNames } from '../trueType/postNames.ts';
 import { findTable, sfntReader } from '../trueType/sfnt.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
-import { readCmapSubtable } from './cmapSubtable.ts';
+import { findCmapSubtable } from './cmapSubtable.ts';
 import { FontPrograms } from './fontPrograms.ts';
 import { transformPath } from './glyphPath.ts';
 import { simpleTrueTypeGlyph } from './trueTypeGlyphs.ts';
@@ -504,33 +504,6 @@ const trueTypeEncoding = (source: FontSource, font: OutlineFont): SimpleTrueType
   return name === 'MacRomanEncoding' ? 'mac-roman' : name === 'WinAnsiEncoding' ? 'win-ansi' : 'other-name';
 };
 
-// The ranges readCmapSubtable keeps for the subtable of `cmap` with these identifiers, as its header counts them (OpenType 1.9.1, cmap): format 4's segments and format 12's groups, no more than fit the table, and none for another format, a missing subtable or a header that cannot be read.
-const cmapRanges = (cmap: Uint8Array, platform: number, encoding: number): number => {
-  try {
-    const read = sfntReader(cmap);
-    const count = read.u16(2);
-    for (let index = 0; index < count; index++) {
-      const record = 4 + 8 * index;
-      if (read.u16(record) !== platform || read.u16(record + 2) !== encoding) {
-        continue;
-      }
-      const offset = read.u32(record + 4);
-      const format = read.u16(offset);
-      const room = cmap.length - offset - 16;
-      if (format === 4) {
-        return Math.max(0, Math.min(Math.floor(read.u16(offset + 6) / 2), Math.floor(room / 8)));
-      }
-      return format === 12 ? Math.max(0, Math.min(read.u32(offset + 12), Math.floor(room / 12))) : 0;
-    }
-    return 0;
-  } catch (error) {
-    if (error instanceof ParseError) {
-      return 0;
-    }
-    throw error;
-  }
-};
-
 // What `read` gives, or the ParseError it throws.
 const readOrDamage = <T>(read: () => T): T | ParseError => {
   try {
@@ -719,12 +692,16 @@ export const fontOutlines = (
         if (cmap === undefined || cmap instanceof ParseError || unkept !== undefined) {
           return undefined;
         }
-        const bytes = RANGE_BYTES * cmapRanges(cmap, platform, encoding);
+        const found = readOrDamage(() => findCmapSubtable(cmap, platform, encoding));
+        if (found === undefined || found instanceof ParseError) {
+          return found;
+        }
+        const bytes = RANGE_BYTES * found.ranges;
         if (bytes > 0 && !grow(kept, bytes)) {
           unkept = doesNotFit('the font program with its cmap subtable lookups', countOf(kept) + bytes, programs);
           return undefined;
         }
-        return readOrDamage(() => readCmapSubtable(cmap, platform, encoding));
+        return readOrDamage(found.read);
       };
       const windowsUnicode = subtable(3, 1);
       let unicode = windowsUnicode;
