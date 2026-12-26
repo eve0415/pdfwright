@@ -1,13 +1,8 @@
-import type { Bounds, FlatPath } from './path.ts';
-import type { RenderMemory } from './renderMemory.ts';
+import type { Bounds } from './path.ts';
 import type { CoverageMode } from './scan.ts';
 
-import { allocateBytes } from '../error/allocation.ts';
-
-import { bandPixels, intersectBounds, pathBounds, pixelBounds, rectangle } from './path.ts';
-import { rectangleCoverage, scanZeroedCoverage } from './scan.ts';
-
-export { rectangle };
+import { bandPixels, intersectBounds, pixelBounds } from './path.ts';
+import { rectangleCoverage } from './scan.ts';
 
 /** An 8-bit coverage mask over integer device bounds, one byte per pixel, rows top to bottom. */
 export interface Mask {
@@ -20,8 +15,6 @@ export interface Clip {
   readonly rect: Bounds;
   readonly mask?: Mask;
 }
-
-export const rectangleClip = (rect: Bounds): Clip => ({ rect });
 
 // Exact integer form of Math.floor((a * b) / 255 + 0.5) for all bytes a, b in [0, 255].
 const multiply = (a: number, b: number): number => {
@@ -52,35 +45,6 @@ export const intersectMask = (child: Mask, parent: Mask): void => {
       source++;
     }
   }
-};
-
-/**
- * Intersects a clip for the duration of a band operation, per ISO 32000-1:2008, 8.5.4.
- * The coverage mode has the same winding requirements as scanCoverage.
- * Rectangles share the existing mask and intersect as bounds, while arbitrary paths retain one byte per pixel in their clipped band box.
- */
-export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: RenderMemory, mode: CoverageMode, use: (clip: Clip) => T): T => {
-  const rect = rectangle(path);
-  if (rect !== undefined) {
-    return use({ ...parent, rect: intersectBounds(parent.rect, rect) });
-  }
-  const flatBounds = pathBounds(path);
-  const box = intersectBounds(band, pixelBounds(intersectBounds(parent.rect, flatBounds)));
-  const bounds = parent.mask === undefined ? box : intersectBounds(box, parent.mask.bounds);
-  const pixels = bandPixels(bounds);
-  memory.checkPixels(pixels);
-  if (pixels === 0) {
-    return use(rectangleClip(bounds));
-  }
-  return memory.withBytes(pixels, () => {
-    const coverage = allocateBytes(pixels, "a clip's mask");
-    scanZeroedCoverage(path, flatBounds, bounds, coverage, memory, mode);
-    const mask = { bounds, coverage };
-    if (parent.mask !== undefined) {
-      intersectMask(mask, parent.mask);
-    }
-    return use({ rect: parent.rect, mask });
-  });
 };
 
 const pixelOverlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);

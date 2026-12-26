@@ -2,8 +2,8 @@ import type { DevicePath, FlatPath } from './path.ts';
 
 import { expect, it } from 'vitest';
 
-import { clipCoverage, rectangleClip, withClip } from './clip.ts';
-import { compositeSpan } from './composite.ts';
+import { clipCoverage } from './clip.ts';
+import { compositeBand } from './composite.ts';
 import { flattenPath } from './flatten.ts';
 import { RenderMemory } from './renderMemory.ts';
 import { scanCoverage } from './scan.ts';
@@ -31,7 +31,7 @@ it('pins the RGBA bytes of a filled cubic, a clipped dashed stroke and a round d
   const coverage = new Uint8Array(56);
   const rgba = new Uint8ClampedArray(224);
   scanCoverage(flattenPath(path), band, coverage, memory, 'accumulate');
-  compositeSpan(rgba, 0, coverage, [47, 111, 211, 255]);
+  compositeBand(rgba, 8, band, coverage, [47, 111, 211, 255]);
   const filled = await digest(rgba);
 
   const line: FlatPath = {
@@ -51,19 +51,20 @@ it('pins the RGBA bytes of a filled cubic, a clipped dashed stroke and a round d
       },
     ],
   };
-  withClip(rectangleClip({ ...band, left: 1 }), triangle, band, memory, 'accumulate', clip => {
-    const stroke = strokePath(line, { width: 2, dash: [1.5, 2.5], phase: 0.5 });
-    scanCoverage(stroke, band, coverage, memory, stroke.coverageMode);
-    clipCoverage(clip, band, coverage, 'clipped');
-    compositeSpan(rgba, 0, coverage, [239, 103, 29, 187]);
-  });
+  const rect = { ...band, left: 1 };
+  const mask = { bounds: rect, coverage: new Uint8Array(49) };
+  scanCoverage(triangle, mask.bounds, mask.coverage, memory, 'accumulate');
+  const stroke = strokePath(line, { width: 2, dash: [1.5, 2.5], phase: 0.5 });
+  scanCoverage(stroke, band, coverage, memory, stroke.coverageMode);
+  clipCoverage({ rect, mask }, band, coverage, 'clipped');
+  compositeBand(rgba, 8, band, coverage, [239, 103, 29, 187]);
   const clippedStroke = await digest(rgba);
 
   const centre = { x: 1, y: 1 };
   const dot: FlatPath = { fillRule: 'nonzero', subpaths: [{ start: centre, points: [], closed: true }] };
   const round = strokePath(dot, { width: 2, cap: 'round' });
   scanCoverage(round, band, coverage, memory, round.coverageMode);
-  compositeSpan(rgba.fill(0), 0, coverage, [47, 111, 211, 255]);
+  compositeBand(rgba.fill(0), 8, band, coverage, [47, 111, 211, 255]);
   expect([filled, clippedStroke, await digest(rgba)]).toStrictEqual([
     '2ae133dd062a93c047b4dd06e7de89fe33b295e215e2f6ad873ffe618436a072',
     '50aa7658d1aceff691c14bd873b3bb41d24c09258f61c77161b438af4436160a',

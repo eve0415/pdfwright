@@ -19,26 +19,30 @@ import {
   compositeLayer,
   compositeNonIsolated,
   compositeOntoPaper,
-  compositeSpan,
   luminosityByte,
   underlayBackdrop,
 } from './composite.ts';
 
+// Composites one row of coverage into a one-row buffer from column `left` on.
+const compositeRow = (rgba: Uint8ClampedArray, left: number, coverage: Uint8Array, colour: readonly [number, number, number, number]): void => {
+  compositeBand(rgba, rgba.length / 4, { left, top: 0, right: left + coverage.length, bottom: 1 }, coverage, colour);
+};
+
 it('composites an sRGB span over straight alpha and leaves pixels outside the span untouched', () => {
   const rgba = Uint8ClampedArray.of(0, 0, 0, 0, 80, 180, 220, 96, 1, 2, 3, 255, 255, 255, 255, 255, 9, 9, 9, 255);
-  compositeSpan(rgba, 1, Uint8Array.of(191, 0, 255), [200, 100, 20, 128]);
+  compositeRow(rgba, 1, Uint8Array.of(191, 0, 255), [200, 100, 20, 128]);
   expect([...rgba]).toStrictEqual([0, 0, 0, 0, 154, 131, 97, 156, 1, 2, 3, 255, 227, 177, 137, 255, 9, 9, 9, 255]);
 });
 
 it('preserves straight source colour on a transparent backdrop and rounds effective alpha', () => {
   const rgba = Uint8ClampedArray.of(25, 50, 100, 0, 0, 0, 0, 0);
-  compositeSpan(rgba, 0, Uint8Array.of(191, 1), [30, 90, 210, 96]);
+  compositeRow(rgba, 0, Uint8Array.of(191, 1), [30, 90, 210, 96]);
   expect([...rgba]).toStrictEqual([30, 90, 210, 72, 0, 0, 0, 0]);
 });
 
 it('retains one coverage level at full source alpha', () => {
   const rgba = new Uint8ClampedArray(8);
-  compositeSpan(rgba, 0, Uint8Array.of(1, 0), [30, 90, 210, 255]);
+  compositeRow(rgba, 0, Uint8Array.of(1, 0), [30, 90, 210, 255]);
   expect([...rgba]).toStrictEqual([30, 90, 210, 1, 0, 0, 0, 0]);
 });
 
@@ -87,14 +91,14 @@ describe('compositeKnockout', () => {
     const byte = fc.integer({ min: 0, max: 255 });
     const pixel = fc.tuple(byte, byte, byte, byte);
 
-    it('composites a pixel only the fill or only the stroke covers as compositeSpan does', async () => {
+    it('composites a pixel only the fill or only the stroke covers as compositeBand does', async () => {
       await fc.assert(
         fc.property(pixel, pixel, pixel, byte, byte, (backdrop, fillColour, strokeColour, fillCoverage, strokeCoverage) => {
           const knockout = Uint8ClampedArray.from([...backdrop, ...backdrop]);
           compositeKnockout(knockout, 2, part(0, [fillCoverage, 0], fillColour), part(0, [0, strokeCoverage], strokeColour));
           const spans = Uint8ClampedArray.from([...backdrop, ...backdrop]);
-          compositeSpan(spans, 0, Uint8Array.of(fillCoverage), fillColour);
-          compositeSpan(spans, 1, Uint8Array.of(strokeCoverage), strokeColour);
+          compositeRow(spans, 0, Uint8Array.of(fillCoverage), fillColour);
+          compositeRow(spans, 1, Uint8Array.of(strokeCoverage), strokeColour);
           expect([...knockout]).toStrictEqual([...spans]);
         }),
       );
@@ -111,12 +115,12 @@ describe('compositeBand', () => {
   const coverage = Uint8Array.of(191, 0, 255, 64, 128, 1);
   const colour = [200, 100, 20, 128] as const;
 
-  it('composites each row of the band as compositeSpan composites it, and leaves every pixel outside the band untouched', () => {
+  it('composites each row of the band as it composites that row alone, and leaves every pixel outside the band untouched', () => {
     const rgba = backdrop();
     compositeBand(rgba, 4, band, coverage, colour);
     const expected = backdrop();
-    compositeSpan(expected, 5, coverage.slice(0, 3), colour);
-    compositeSpan(expected, 9, coverage.slice(3, 6), colour);
+    compositeRow(expected, 5, coverage.slice(0, 3), colour);
+    compositeRow(expected, 9, coverage.slice(3, 6), colour);
     expect([...rgba]).toStrictEqual([...expected]);
     expect([...rgba]).not.toStrictEqual([...backdrop()]);
   });

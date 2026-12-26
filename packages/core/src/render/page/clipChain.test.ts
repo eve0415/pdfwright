@@ -11,6 +11,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { withOperation } from '../../operation/operation.ts';
+import { pageTarget } from '../../testing/pageTarget.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -19,7 +20,7 @@ import { renderPage } from '../renderPage.ts';
 
 import { ClipChain } from './clipChain.ts';
 import { TextDrawer } from './drawText.ts';
-import { GeometryError, pageTarget } from './pageRender.ts';
+import { GeometryError } from './pageRender.ts';
 import { RenderCharges } from './renderCharges.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -30,7 +31,7 @@ const render = (content: string): RenderedPage =>
 
 type Rgba = readonly [red: number, green: number, blue: number, alpha: number];
 
-// Red at coverage c of 255 over paper composites to (255, 255 − c, 255 − c): compositeSpan's weights are 255c × 255 for the ink and 255 × (65,025 − 255c) for the paper.
+// Red at coverage c of 255 over paper composites to (255, 255 − c, 255 − c): compositeBand's weights are 255c × 255 for the ink and 255 × (65,025 − 255c) for the paper.
 const red = (coverage: number): Rgba => [255, 255 - coverage, 255 - coverage, 255];
 
 const LEGEND: ReadonlyMap<string, Rgba> = new Map<string, Rgba>([
@@ -139,6 +140,12 @@ describe('path clips', () => {
   it('clips by the even-odd rule with W*', () => {
     const expected = ['.RRRRRR.', '.R....R.', '.R....R.', '.R....R.', '.R....R.', '.RRRRRR.'];
     expect(drawn(render(`1 0 6 6 re 2 1 4 4 re W* n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+
+  // The diamond's mask multiplied by itself: each pixel its edges cut in half keeps 128 × 128 / 255 = 64.25, a quarter.
+  it('multiplies the mask of a path clip by the mask of the path clip around it', () => {
+    const expected = ['...qq...', '..qRRq..', '.qRRRRq.', '.qRRRRq.', '..qRRq..', '...qq...'];
+    expect(drawn(render(`${DIAMOND} W n ${DIAMOND} W n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
   });
 
   // The rectangle x 0 to 4 keeps the diamond's left half.

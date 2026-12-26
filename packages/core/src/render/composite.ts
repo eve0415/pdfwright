@@ -34,14 +34,6 @@ const compositeRun = (rgba: Uint8ClampedArray, offset: number, coverage: Uint8Ar
   }
 };
 
-/** Composites a solid byte-valued sRGB colour into straight-alpha RGBA8 with round-half-up quantization and no scratch buffer. */
-export const compositeSpan = (rgba: Uint8ClampedArray, startPixel: number, coverage: Uint8Array, colour: Srgb): void => {
-  if (!Number.isSafeInteger(startPixel) || startPixel < 0 || (startPixel + coverage.length) * 4 > rgba.length) {
-    throw new RangeError('The coverage span exceeds the RGBA buffer.');
-  }
-  compositeRun(rgba, startPixel * 4, coverage, 0, coverage.length, colour);
-};
-
 // Check the coordinates without a temporary array for each row of an image.
 const outsideBuffer = (left: number, top: number, right: number, bottom: number, width: number, bytes: number): boolean =>
   !Number.isSafeInteger(left) ||
@@ -54,7 +46,7 @@ const outsideBuffer = (left: number, top: number, right: number, bottom: number,
   bottom * width * 4 > bytes;
 
 /**
- * Composites a solid byte-valued sRGB colour through `coverage`, one byte per pixel of `band`, rows top to bottom, into a straight-alpha RGBA8 buffer `width` pixels wide, each row as compositeSpan composites it, with no view or scratch buffer made per row.
+ * Composites a solid byte-valued sRGB colour through `coverage`, one byte per pixel of `band`, rows top to bottom, into a straight-alpha RGBA8 buffer `width` pixels wide, Normal source-over (ISO 32000-1:2008, 11.3.6) with round-half-up quantization, with no view or scratch buffer made per row.
  * Throws RangeError for a band that does not lie inside the buffer or a coverage that does not match it.
  */
 export const compositeBand = (rgba: Uint8ClampedArray, width: number, band: Bounds, coverage: Uint8Array, colour: Srgb): void => {
@@ -112,7 +104,7 @@ const coverageAt = ({ band, coverage }: KnockoutPart, x: number, y: number): num
 /**
  * Composites a fill and a stroke of one painting operator as one object, a non-isolated knockout group of the two over the backdrop (ISO 32000-1:2008, 11.7.4.4 and 11.4.6), into a straight-alpha RGBA8 buffer `width` pixels wide, over the union of the two bands.
  * At each pixel, with stroke coverage fs, the result is (1 − fs) × (the fill composited over the backdrop) + fs × (the stroke composited over the backdrop at full shape), averaged on premultiplied colour and rounded once, half up: where the stroke covers the pixel it replaces the fill, and a partial stroke coverage weights the replacement.
- * Where the stroke coverage is 0 the pixel is the fill composited as compositeSpan composites it, and where the fill coverage is 0 the stroke composited as compositeSpan composites it, byte for byte, since the weights are the same integers scaled by 255.
+ * Where the stroke coverage is 0 the pixel is the fill composited as compositeBand composites it, and where the fill coverage is 0 the stroke composited as compositeBand composites it, byte for byte, since the weights are the same integers scaled by 255.
  */
 export const compositeKnockout = (rgba: Uint8ClampedArray, width: number, fill: KnockoutPart, stroke: KnockoutPart): void => {
   const left = Math.min(fill.band.left, stroke.band.left);
@@ -679,7 +671,7 @@ export const compositeNonIsolated = (
   }
 };
 
-/** Composites a straight-alpha RGBA8 buffer, the page group's, Normal source-over onto opaque white paper in place (ISO 32000-1:2008, 11.3.6, 11.4.7): a pixel of colour C and alpha a becomes (C × a + 255 × (255 − a)) / 255, rounded half up, at alpha 255, as compositeSpan composites it onto white at full coverage. */
+/** Composites a straight-alpha RGBA8 buffer, the page group's, Normal source-over onto opaque white paper in place (ISO 32000-1:2008, 11.3.6, 11.4.7): a pixel of colour C and alpha a becomes (C × a + 255 × (255 − a)) / 255, rounded half up, at alpha 255, as compositeBand composites it onto white at full coverage. */
 export const compositeOntoPaper = (rgba: Uint8ClampedArray): void => {
   for (let at = 0; at < rgba.length; at += 4) {
     const alpha = rgba[at + 3] ?? 0;

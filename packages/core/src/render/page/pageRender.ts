@@ -15,7 +15,6 @@ import { isPaintRefusal } from '../../error/heldCount.ts';
 import { isExhausted } from '../../error/workBudget.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { clipCoverage, stretchPageEdge } from '../clip.ts';
-import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
@@ -39,23 +38,6 @@ export interface CompositeTarget {
   /** Composites per-pixel colours, four bytes a pixel of `band` (sRGB and the pixel's own alpha), through `coverage` at the paint's `alpha` from 0 to 255 (compositeColours), the band lying inside the target. */
   compositeColours(band: Bounds, coverage: Uint8Array, colours: Uint8Array, alpha: number): void;
 }
-
-/** The page's RGBA buffer as a compositing target, Normal source-over (ISO 32000-1:2008, 11.3.6) row by row, and a fill and stroke as one knockout object (11.7.4.4). */
-export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: number): CompositeTarget => ({
-  width,
-  height,
-  box: { left: 0, top: 0, right: width, bottom: height },
-  partialPage: undefined,
-  composite: (band, coverage, colour) => {
-    compositeBand(rgba, width, band, coverage, colour);
-  },
-  knockout: (fill, stroke) => {
-    compositeKnockout(rgba, width, fill, stroke);
-  },
-  compositeColours: (band, coverage, colours, alpha) => {
-    compositeColours(rgba, width, band, coverage, colours, alpha);
-  },
-});
 
 /**
  * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, and the charges a fill pays.
