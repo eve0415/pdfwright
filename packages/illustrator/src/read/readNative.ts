@@ -230,13 +230,6 @@ interface Unholdable {
   readonly signature?: string;
 }
 
-const cmykOf = (match: ReadonlyArray<string | undefined>, offset: number): readonly [number, number, number, number] => [
-  real(match[1], offset),
-  real(match[2], offset),
-  real(match[3], offset),
-  real(match[4], offset),
-];
-
 /** The paint operators that set the fill; their capitalised forms set the stroke. */
 const FILL_PAINTS: ReadonlySet<string> = new Set(['k', 'x', 'g', 'Xk', 'Xx', 'Xs']);
 
@@ -277,13 +270,39 @@ const equalsInteger = ({ negative, digits, point }: Decimal, n: number): boolean
   return !negative && point === text.length && digits === text.replace(/0+$/u, '');
 };
 
+const outsideUnit = (decimal: Decimal): boolean => decimal.negative || (decimal.digits !== '' && decimal.point > 0 && !equalsInteger(decimal, 1));
+
+// A number from 0 to 1. One that reads as 0 or 1 is checked on its decimal digits, so that a value just outside an endpoint cannot round onto it.
+const unitOf = (token: string | undefined, offset: number, what: string): number => {
+  const value = real(token, offset);
+  if (!(value > 0 && value < 1) && outsideUnit(decimalOf(token, offset))) {
+    throw new ParseError(`native ${what} is outside 0 to 1`, offset);
+  }
+  return value;
+};
+
+const notNegative = (token: string | undefined, offset: number, what: string): number => {
+  const value = real(token, offset);
+  if (value <= 0 && decimalOf(token, offset).negative) {
+    throw new ParseError(`native ${what} is negative`, offset);
+  }
+  return value;
+};
+
+const cmykOf = (match: ReadonlyArray<string | undefined>, offset: number): readonly [number, number, number, number] => [
+  unitOf(match[1], offset, 'CMYK component'),
+  unitOf(match[2], offset, 'CMYK component'),
+  unitOf(match[3], offset, 'CMYK component'),
+  unitOf(match[4], offset, 'CMYK component'),
+];
+
 // The black of a gray level, 1 − level, rounded to ten fractional digits half to even, as formatNativeNumber writes a native number.
 const blackOf = (level: Decimal, offset: number): number => {
-  const { negative, digits, point } = level;
+  const { digits, point } = level;
   if (digits === '') {
     return 1;
   }
-  if (negative || (point > 0 && !equalsInteger(level, 1))) {
+  if (outsideUnit(level)) {
     throw new ParseError('native gray level is outside 0 to 1', offset);
   }
   if (point > 0) {
@@ -315,7 +334,7 @@ const readSpotName = (literal: string, offset: number): Pick<SpotColor, 'name' |
 // Check the decimal before conversion to a number so values immediately outside an endpoint cannot round onto it.
 const spotUnit = (token: string | undefined, offset: number): number => {
   const decimal = decimalOf(token, offset, 'native-spot-operands');
-  if (decimal.negative || (decimal.digits !== '' && decimal.point > 0 && !equalsInteger(decimal, 1))) {
+  if (outsideUnit(decimal)) {
     throw new IllustratorParseError('native RGB spot component or tint is outside 0 to 1', offset, 'native-spot-range');
   }
   return Number(token) || 0;
@@ -384,7 +403,7 @@ const parsePaint = ({ text, offset }: LineRecord): Paint => {
   const spot = matchLiteralLine(text, ...SPOT_PAINT);
   if (spot !== undefined) {
     const color: SpotColor = { ...readSpotName(spot[5] ?? '', offset), alternate: { space: 'cmyk', components: cmykOf(spot, offset) } };
-    return { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) };
+    return { kind: 'spot', spot: color, tint: 1 - unitOf(spot[6], offset, 'spot tint') };
   }
   // A named process colour: its CMYK components, its name, then two numbers. As observed in files saved by Illustrator 28 to 31, both numbers are 0 and the page paints the components in DeviceCMYK without naming a colorant; what either paints when it is not 0 is not known, so such a line is refused.
   const named = matchLiteralLine(text, ...NAMED_PAINT);
@@ -466,7 +485,7 @@ const readStop = (first: LineRecord, twin: LineRecord): StopRead => {
   const name = readSpotName(spot[5] ?? '', offset);
   if (twin.text === sameTwin(text)) {
     const color: SpotColor = { ...name, alternate: { space: 'cmyk', components: cmykOf(spot, offset) } };
-    return { color: { kind: 'spot', spot: color, tint: 1 - real(spot[6], offset) }, ...ramp };
+    return { color: { kind: 'spot', spot: color, tint: 1 - unitOf(spot[6], offset, 'spot tint') }, ...ramp };
   }
   const rgb = matchLiteralLine(twin.text, ...RGB_SPOT_TWIN);
   // The twin repeats the line's CMYK components, name, tint and ramp numbers token for token.
@@ -895,7 +914,7 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
         setGraphic(state, 'miterLimit', limit);
       });
     } else {
-      const width = real(value, offset);
+      const width = notNegative(value, offset, 'stroke width');
       entries.push(() => {
         setGraphic(state, 'strokeWidth', width);
       });
@@ -1451,13 +1470,14 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   const top = cursor.modelY(real(matrix[6], at), at);
   // The native matrix N places sample (i, j), rows counted down, at N·(i, −j), so the image matrix of ISO 32000-1:2008, 8.9.4 is [T0·W T1·W T2·H T3·H T4 − T2·H T5 − T3·H], whose top-left corner is the native one.
   const [a, b, c, d] = [scaleX * width, skewY * width, skewX * height, scaleY * height];
+  const matrixRead: RasterMatrix = [a, b, c, d, left - c, top - d];
   const placement: RasterPlacement =
     scaleX > 0 && scaleY > 0 && skewY === 0 && skewX === 0
       ? // The matrix places the raster's top edge; the model keeps its bottom edge.
         { bounds: { x: left, y: top - d, width: a, height: d } }
-      : { matrix: [a, b, c, d, left - c, top - d] };
-  // A placement without area, singular as its tokens give it or as the matrix read would be written, cannot be held.
-  if (placement.matrix !== undefined && (singularMatrix([scaleX, skewY, skewX, scaleY]) || matrixWithoutArea(placement.matrix, { width, height }, at))) {
+      : { matrix: matrixRead };
+  // A placement without area, of no pixels, or singular as its tokens give it or as the matrix read would be written, cannot be held, whichever way the model gives it.
+  if (width === 0 || height === 0 || singularMatrix([scaleX, skewY, skewX, scaleY]) || matrixWithoutArea(matrixRead, { width, height }, at)) {
     unholdable ??= { skip: 'raster-transform', description: 'native raster placed without area' };
   }
   // The size line repeats the pixel size, then gives 8 bits per component and the component count, 4 for CMYK and 1 otherwise.
@@ -1649,12 +1669,8 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   if (line !== undefined && kind === 'clip' && appearance.text === '6 () XW') {
     const clipOpacity = CLIP_OR_LAYER_OPACITY.exec(line.text)?.[1];
     if (clipOpacity !== undefined) {
-      const alpha = decimalOf(clipOpacity, line.offset);
-      if (alpha.negative || (alpha.digits !== '' && alpha.point > 0 && !equalsInteger(alpha, 1))) {
-        throw new ParseError('native clipping group opacity is outside 0 to 1', line.offset);
-      }
       // The page applies ca and CA to a non-isolated, non-knockout transparency form containing the clip (ISO 32000-1:2008, 11.6.6).
-      return { opacity: real(clipOpacity, line.offset), isolated: false, blendMode: 'Normal' };
+      return { opacity: unitOf(clipOpacity, line.offset, 'clipping group opacity'), isolated: false, blendMode: 'Normal' };
     }
   }
   // A line under a blend mode code other than 0 in the shape the writer gives the object's opacity is the object's own, as that line is under the code 0, so it leaves the object alone out.
@@ -1674,7 +1690,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   }
   const blendMode = kind === 'group' && group !== null ? blendModeOfCode(Number(group[1])) : undefined;
   if (group !== null && blendMode !== undefined) {
-    return { opacity: real(group[2], line.offset), isolated: group[3] === '1', blendMode };
+    return { opacity: unitOf(group[2], line.offset, 'group opacity'), isolated: group[3] === '1', blendMode };
   }
   return { skip: 'object-transparency', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}` };
 };
@@ -2049,17 +2065,9 @@ const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, offsets: Readonl
       if (earlier.bytes !== bytes) {
         throw new IllustratorParseError('native spot names have conflicting colorant bytes', offset, 'native-spot-identity');
       }
-      try {
-        if (sameAlternate(earlier.alternate, spot.alternate)) {
-          continue;
-        }
-      } catch (error: unknown) {
-        // Only unequal components are formatted, and one outside the PDF real range cannot round to the other.
-        if (!(error instanceof InvalidArgumentError)) {
-          throw error;
-        }
+      if (!sameAlternate(earlier.alternate, spot.alternate)) {
+        throw new IllustratorParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
       }
-      throw new IllustratorParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
     }
   }
 };
@@ -2177,7 +2185,7 @@ const parseLayer = (
   let opacity = 1;
   if (isWriterLayerTrailer(cursor)) {
     const trailer = cursor.takeRecord();
-    opacity = real(trailer.text.split(' ')[1], trailer.offset);
+    opacity = unitOf(trailer.text.split(' ')[1], trailer.offset, 'layer opacity');
     // The model has no layer blend mode, so the layer's objects are left out as one construct, as a group's are under its blend mode; a layer with no object paints nothing either way.
     if (!CLIP_OR_LAYER_OPACITY.test(trailer.text) && read.first !== undefined) {
       log.rollback(mark);
@@ -2432,7 +2440,7 @@ const bleedOf = (lines: ReadonlyArray<LineRecord>, side: string): number => {
     if (match === null || value !== undefined) {
       throw unsupported(`unsupported native bleed line ${text}`, offset);
     }
-    value = real(match[1], offset);
+    value = notNegative(match[1], offset, 'bleed');
   }
   return value ?? 0;
 };

@@ -374,6 +374,23 @@ const parseRows = [
   { name: 'a coordinate that is not a number', needle: '10 0 L', replacement: '1O 0 L', at: '1O 0 L' },
   { name: 'a hexadecimal coordinate', needle: '10 0 L', replacement: '0x10 0 L', at: '0x10 0 L' },
   { name: 'a binary CMYK component', needle: '0 0.5 0 0 k', replacement: '0 0b1 0 0 k', at: '0 0b1 0 0 k' },
+  // The value on each side of the range the model allows, close enough that a binary comparison with 0 or 1 alone would let some of them through.
+  { name: 'a layer opacity above 1', needle: '0 0.3 0 2 0 Xy', replacement: '0 1.00000000000000001 0 2 0 Xy', at: '0 1.00000000000000001 0 2 0 Xy' },
+  { name: 'a layer opacity below 0', needle: '0 0.3 0 2 0 Xy', replacement: '0 -1e-400 0 2 0 Xy', at: '0 -1e-400 0 2 0 Xy' },
+  { name: 'a group opacity above 1', needle: '0 0.5 0 0 0 Xy', replacement: '0 1.0000000001 0 0 0 Xy', at: '0 1.0000000001 0 0 0 Xy' },
+  { name: 'a group opacity below 0', needle: '0 0.5 0 0 0 Xy', replacement: '0 -3 0 0 0 Xy', at: '0 -3 0 0 0 Xy' },
+  { name: 'a CMYK component above 1', needle: '0 0.5 0 0 k', replacement: '0 9 0 0 k', at: '0 9 0 0 k' },
+  { name: 'a CMYK component below 0', needle: '0 0.5 0 0 k', replacement: '0 0.5 0 -1e-400 k', at: '0 0.5 0 -1e-400 k' },
+  {
+    name: 'a spot alternate component above 1',
+    needle: '0.2 0 0 0 (White) 0.75 x',
+    replacement: '3.403e38 0 0 0 (White) 0.75 x',
+    at: '3.403e38 0 0 0 (White)',
+  },
+  { name: 'a spot tint operand above 1', needle: '(White) 0.75 x', replacement: '(White) 7 x', at: '0.2 0 0 0 (White) 7 x' },
+  { name: 'a spot tint operand below 0', needle: '(White) 0.75 x', replacement: '(White) -0.0000000001 x', at: '0.2 0 0 0 (White) -0.0000000001 x' },
+  { name: 'a negative stroke width', needle: '0 J 0 j 2 w', replacement: '0 J 0 j -1e-400 w', at: '0 J 0 j -1e-400 w' },
+  { name: 'a negative bleed', needle: '%_3 /Real (BleedTopValue) ,', replacement: '%_-3 /Real (BleedTopValue) ,', at: '%_-3 /Real (BleedTopValue) ,' },
   { name: 'a layer name whose closing parenthesis is escaped', needle: '(Design) Ln', replacement: String.raw`(Design\) Ln`, at: String.raw`(Design\) Ln` },
 ] as const;
 
@@ -779,8 +796,6 @@ const clipped = (inside: string, after: ReadonlyArray<string>): Array<string> =>
 ];
 // A path filled and stroked with the given paint lines, after every other value they use, and the item it reads as.
 const fillAndStroke = (fill: string, stroke: string): Array<string> => [...blackFill, '0 R', defaultStyle, fill, stroke, ...savedPath(first, ['b'])];
-const cutFillAndStroke = (cyanFill: number, cyanStroke: number): Array<string> =>
-  fillAndStroke(`${String(cyanFill)} 0.2 0.3 0.4 (Cut) 0.25 x`, `${String(cyanStroke)} 0.2 0.3 0.4 (Cut) 0.75 X`);
 const painted = (fill: Paint, stroke: Paint): PathItem => ({ ...filled([first], fill), stroke: { paint: stroke, width: 1, overprint: false, ...solidStyle } });
 const stroked = (style: ReadonlyArray<string>, operator = 's'): Array<string> => [
   '0 R',
@@ -1403,20 +1418,6 @@ describe('grammar of files saved by Illustrator', () => {
       const read = () => readNative(bytes, date);
       expect(read).toThrow(ParseError);
       expect(read).toThrow(expect.objectContaining({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
-    });
-
-    it.each([
-      { limit: 3.403e38, fill: 3.403000000000001e38, stroke: 3.403e38 },
-      { limit: -3.403e38, fill: -3.403e38, stroke: -3.403000000000001e38 },
-    ])('reads matching CMYK alternates at $limit and refuses unequal ones beyond it', ({ limit, fill, stroke }) => {
-      for (const cyan of new Set([limit, fill, stroke])) {
-        const spot = { name: 'Cut', alternate: { space: 'cmyk', components: [cyan, 0.2, 0.3, 0.4] } } as const;
-        expect(read(cutFillAndStroke(cyan, cyan))).toStrictEqual([[painted({ kind: 'spot', spot, tint: 0.75 }, { kind: 'spot', spot, tint: 0.25 })]]);
-      }
-      const bytes = savedNative([cutFillAndStroke(fill, stroke)], date);
-      const error = thrown(() => readNative(bytes, date));
-      expect(error).toBeInstanceOf(ParseError);
-      expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, '(Cut) 0.75 X') });
     });
 
     const teal = '0.71 0.33 0.29 0.14 (Tidal Ink) 0.1875 x';
@@ -3064,6 +3065,26 @@ describe('skipped content', () => {
       expect(refusal(bytes)).toMatchObject({ illustratorReason: `native-${kind}` });
     });
 
+    // An upright placement reads as bounds, whose sides are the scales times the pixel counts.
+    it.each([
+      { case: 'of no pixels', size: '0 0', placement: '[ 3 0 0 4 1 6 ]', bytes: 3, planes: new Uint8Array() },
+      { case: 'whose width rounds to 0 at native precision', size: '1 1', placement: '[ 0.00000000001 0 0 4 1 6 ]', bytes: 7, planes: new Uint8Array(5) },
+    ])('leaves out an upright raster $case', ({ size, placement, bytes, planes }) => {
+      const pixels = Uint8Array.of(1, 2, 3, 4, 128);
+      const written = '[ 3 0 0 4 1 6 ] 0 0 1 1 1 1 8 4 1 18 1 0 4 4 0 0\r%%BeginData: 7\rXI\n';
+      const at = offsetOf(nativeBytes, written) + written.length;
+      expect(nativeBytes.subarray(at, at + pixels.length)).toStrictEqual(pixels);
+      const emptied = Uint8Array.of(...nativeBytes.subarray(0, at), ...planes, ...nativeBytes.subarray(at + pixels.length));
+      const sized = edited(emptied, written, `${placement} 0 0 ${size} ${size} 8 4 1 18 1 0 4 4 0 0\r%%BeginData: ${String(bytes)}\rXI\n`);
+      const native = edited(sized, '[ 3 0 0 4 1 6 ] 1 1 0 Xh', `${placement} ${size} 0 Xh`);
+      const read = readNative(native, date);
+      expect(read.document).toStrictEqual(withoutDesignItem(4));
+      expect(read.skipped).toStrictEqual([
+        { kind: 'emptied-group', count: 1, firstOffset: offsetOf(native, '0 Ae\rq\r') },
+        { kind: 'raster-transform', count: 1, firstOffset: lastLine(native, '%AI5_File:') },
+      ]);
+    });
+
     it('reads a CMYK raster after the alpha-is-shape line', () => {
       const read = readNative(edited(nativeBytes, 'q\r0 1 0 0 0 Xy\r', 'q\r0 1 0 0 1 Xy\r'), date);
       expect(read.document).toStrictEqual(shapedRaster);
@@ -4282,6 +4303,16 @@ describe('gradient fills', () => {
   ])('refuses $case at its line under either mode', ({ from, to, at }) => {
     const text = replaced(shadedText, from, to);
     expect(refusals(text)).toStrictEqual(atLine(text, at));
+  });
+
+  it.each([
+    { case: 'tint operand', stop: '0 0.3 0.9 0.1 (Gold) 1.0000000001 3 1 6 70 40 %_BS', from: goldStop },
+    { case: 'process component', stop: '1 0 -0.0000000001 0 1 1 6 30 0 %_BS', from: cyanStop },
+  ])('refuses a stop whose $case is outside 0 to 1 as malformed at its line', ({ stop, from }) => {
+    const native = encoder.encode(replaced(shadedText, withTwin(from), withTwin(stop)));
+    const error = thrown(() => readNative(native, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ offset: startOf(native, stop) });
   });
 
   it('round trips one native unit of extent', () => {
