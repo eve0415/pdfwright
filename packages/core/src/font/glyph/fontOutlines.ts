@@ -8,9 +8,10 @@ import type { OutlineFont } from '../drawFont.ts';
 import type { FontGlyph } from '../fontModel.ts';
 import type { FontSource } from '../fontValues.ts';
 import type { CffOutlines } from './cffOutlines.ts';
+import type { MissingFontReason } from './fontProvider.ts';
 import type { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
-import type { CmapLookup, SimpleTrueTypeInput } from './trueTypeGlyphs.ts';
+import type { CmapLookup } from './trueTypeGlyphs.ts';
 import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
 
 import { ParseError } from '../../error/parseError.ts';
@@ -24,12 +25,12 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { CharstringRefusalError } from '../cff/charstring.ts';
 import { readDescriptorEntry } from '../fontDescriptor.ts';
-import { knownStandardEncoding } from '../simpleFont.ts';
+import { knownStandardEncoding, takesName } from '../simpleFont.ts';
 import { readPostNames } from '../trueType/postNames.ts';
 import { findTable, sfntReader } from '../trueType/sfnt.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
-import { readCmapSubtable } from './cmapSubtable.ts';
+import { findCmapSubtable } from './cmapSubtable.ts';
 import { FontPrograms } from './fontPrograms.ts';
 import { transformPath } from './glyphPath.ts';
 import { simpleTrueTypeGlyph } from './trueTypeGlyphs.ts';
@@ -39,12 +40,8 @@ const FONT_FILE = pdfName('FontFile').bytes;
 const FONT_FILE_2 = pdfName('FontFile2').bytes;
 const FONT_FILE_3 = pdfName('FontFile3').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
-const BASE_ENCODING = pdfName('BaseEncoding').bytes;
-const DIFFERENCES = pdfName('Differences').bytes;
 const LENGTH_1 = pdfName('Length1').bytes;
 const DL = pdfName('DL').bytes;
-
-const PREDEFINED_ENCODINGS = new Set(['MacRomanEncoding', 'WinAnsiEncoding', 'MacExpertEncoding']);
 
 /** The processed bytes each point an outline read adds to OutlineWork `points` is charged: the two 8-byte coordinates it reads or copies, as a recorded path point is charged. */
 export const OUTLINE_POINT_BYTES = 16;
@@ -68,17 +65,10 @@ export const OUTLINE_STEP_BYTES = 16;
 
 /**
  * Why a glyph cannot be drawn from the font's program:
- * - `not-embedded`: the font descriptor holds no font program, as for the standard 14 fonts;
- * - `type1`: the program is a Type 1 program (FontFile), which is not read;
- * - `cff2`: the program has CFF2 outlines, which are not read;
- * - `unsupported-program`: the program is of another kind or uses a feature that is not read, such as a synthetic CFF font, the predefined Expert charsets or encoding, a FontFile3 stream that starts as neither an sfnt nor CFF under a Subtype other than Type1C, CIDFontType0C and OpenType, a TrueType program with neither a cmap subtable that is read nor post names, or a program read in place of a Type 0 font's that is not a CID-keyed CFF program;
- * - `damaged`: the program, the object or stream that holds it, the cmap table a code that selects no glyph is looked up in, or the glyph's charstring or glyf entry cannot be read;
+ * - a MissingFontReason, which also gives `unsupported-program` for a program read in place of a Type 0 font's that is not a CID-keyed CFF program, and for one glyph gives `unsupported-program` for the predefined Expert charsets or encoding, or a TrueType program with neither a cmap subtable that is read nor post names, and `damaged` for the cmap table a code that selects no glyph is looked up in, or the glyph's charstring or glyf entry;
  * - `cid-unknown`: the code's CID depends on a predefined CMap that was not supplied.
  */
-export type CannotDrawReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged' | 'cid-unknown';
-
-/** Why a font's program as a whole cannot be drawn: a CannotDrawReason other than `cid-unknown`, which concerns one code, with `damaged` meaning that the program or the object or stream that holds it cannot be read. */
-export type ProgramCannotDrawReason = Exclude<CannotDrawReason, 'cid-unknown'>;
+export type CannotDrawReason = MissingFontReason | 'cid-unknown';
 
 /** The reason of the ParseError or UnsupportedFeatureError that made a program or a glyph one that cannot be drawn, as `errorReason` gives it: present only when such an error with a reason was caught, so never for a program that is not embedded, a Type 1 program, or one refused without an error, such as an OpenType program whose only outlines are a CFF2 table. */
 export type CannotDrawErrorReason = ParseReason | UnsupportedFeatureReason;
@@ -91,7 +81,7 @@ export type CannotDrawErrorReason = ParseReason | UnsupportedFeatureReason;
  */
 export type ProgramStatus =
   | { readonly kind: 'drawable' }
-  | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly detail: string; readonly errorReason?: CannotDrawErrorReason }
+  | { readonly kind: 'cannot-draw'; readonly reason: MissingFontReason; readonly detail: string; readonly errorReason?: CannotDrawErrorReason }
   | { readonly kind: 'not-kept'; readonly detail: string };
 
 /**
@@ -155,18 +145,18 @@ export interface FontOutlines {
 }
 
 type Program =
-  | { readonly kind: 'cff'; readonly cff: CffOutlines; readonly tables: ((tag: string) => Uint8Array | undefined) | undefined }
+  | { readonly kind: 'cff'; readonly cff: CffOutlines }
   | { readonly kind: 'truetype'; readonly outlines: TrueTypeOutlines; readonly tables: (tag: string) => Uint8Array | undefined }
   | {
       readonly kind: 'none';
-      readonly reason: ProgramCannotDrawReason;
+      readonly reason: MissingFontReason;
       readonly detail: string;
       readonly offset: number | undefined;
       readonly errorReason?: CannotDrawErrorReason;
     }
   | { readonly kind: 'not-kept'; readonly detail: string };
 
-const none = (reason: ProgramCannotDrawReason, detail: string, offset?: number, errorReason?: CannotDrawErrorReason): Program => ({
+const none = (reason: MissingFontReason, detail: string, offset?: number, errorReason?: CannotDrawErrorReason): Program => ({
   kind: 'none',
   reason,
   detail,
@@ -276,7 +266,7 @@ const sfntProgram = (data: Uint8Array): Program => {
   const cff = tables('CFF ');
   if (cff !== undefined) {
     const maxp = tables('maxp');
-    return { kind: 'cff', cff: readCffOutlines(cff, maxp === undefined ? undefined : sfntReader(maxp).u16(4)), tables };
+    return { kind: 'cff', cff: readCffOutlines(cff, maxp === undefined ? undefined : sfntReader(maxp).u16(4)) };
   }
   if (tables('glyf') !== undefined) {
     return { kind: 'truetype', outlines: readTrueTypeOutlines(tables), tables };
@@ -303,7 +293,7 @@ const tolerant = (read: () => Program): Program => {
 // The sfntVersion values of a TrueType or OpenType program (the OpenType specification's font file chapter): 0x00010000, 'true' and 'OTTO'.
 const SFNT_VERSIONS = new Set([0x00_01_00_00, 0x74_72_75_65, 0x4f_54_54_4f]);
 
-const bareCff = (data: Uint8Array): Program => ({ kind: 'cff', cff: readCffOutlines(data), tables: undefined });
+const bareCff = (data: Uint8Array): Program => ({ kind: 'cff', cff: readCffOutlines(data) });
 
 // The major version a CFF program starts with (Adobe Technical Note #5176, 6), which no sfntVersion does.
 const CFF_MAJOR = 1;
@@ -458,79 +448,6 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
   return { program: programIn(bytes, () => unrecognised(source, location, bytes)), data: bytes };
 };
 
-/** How a simple font's encoding gives a CFF glyph: by the glyph name the font's Encoding, or the built-in encoding Annex D gives a standard 14 font, gives every code, by the program's built-in encoding for every code, or by the name for the codes Differences lists and by the program's built-in encoding for the rest. */
-type CffCodes = { readonly kind: 'names' } | { readonly kind: 'built-in'; readonly differences: ReadonlySet<number> };
-
-// ISO 32000-1:2008, 9.6.6.1 and Table 114: an embedded program's built-in encoding applies when the font has no Encoding, an Encoding name that is not predefined, or an encoding dictionary without a predefined BaseEncoding, the last with the codes its Differences array lists taking their names from it.
-const cffCodes = (source: FontSource, font: OutlineFont): CffCodes => {
-  const encoding = source.objects.deref(font.encoding);
-  if (encoding?.kind === 'name') {
-    return PREDEFINED_ENCODINGS.has(latin1(encoding.bytes)) ? { kind: 'names' } : { kind: 'built-in', differences: new Set() };
-  }
-  if (encoding?.kind !== 'dictionary') {
-    return { kind: 'built-in', differences: new Set() };
-  }
-  const base = nameOf(source.objects.deref(encoding.entries.get(BASE_ENCODING)));
-  if (base !== undefined && PREDEFINED_ENCODINGS.has(base)) {
-    return { kind: 'names' };
-  }
-  const differences = new Set<number>();
-  const array = source.objects.deref(encoding.entries.get(DIFFERENCES));
-  let code: number | undefined;
-  for (const item of array?.kind === 'array' ? array.items : []) {
-    const value = source.objects.deref(item);
-    if (value?.kind === 'integer') {
-      code = value.value;
-    } else if (value?.kind === 'name' && code !== undefined) {
-      // A simple font's codes are single bytes (9.6.6.1), so a code past 255 selects nothing and is not kept.
-      if (code < 256) {
-        differences.add(code);
-      }
-      code++;
-    }
-  }
-  return { kind: 'built-in', differences };
-};
-
-const trueTypeEncoding = (source: FontSource, font: OutlineFont): SimpleTrueTypeInput['encoding'] => {
-  const encoding = source.objects.deref(font.encoding);
-  if (encoding?.kind === 'dictionary') {
-    return 'dictionary';
-  }
-  if (encoding?.kind !== 'name') {
-    return 'none';
-  }
-  const name = latin1(encoding.bytes);
-  return name === 'MacRomanEncoding' ? 'mac-roman' : name === 'WinAnsiEncoding' ? 'win-ansi' : 'other-name';
-};
-
-// The ranges readCmapSubtable keeps for the subtable of `cmap` with these identifiers, as its header counts them (OpenType 1.9.1, cmap): format 4's segments and format 12's groups, no more than fit the table, and none for another format, a missing subtable or a header that cannot be read.
-const cmapRanges = (cmap: Uint8Array, platform: number, encoding: number): number => {
-  try {
-    const read = sfntReader(cmap);
-    const count = read.u16(2);
-    for (let index = 0; index < count; index++) {
-      const record = 4 + 8 * index;
-      if (read.u16(record) !== platform || read.u16(record + 2) !== encoding) {
-        continue;
-      }
-      const offset = read.u32(record + 4);
-      const format = read.u16(offset);
-      const room = cmap.length - offset - 16;
-      if (format === 4) {
-        return Math.max(0, Math.min(Math.floor(read.u16(offset + 6) / 2), Math.floor(room / 8)));
-      }
-      return format === 12 ? Math.max(0, Math.min(read.u32(offset + 12), Math.floor(room / 12))) : 0;
-    }
-    return 0;
-  } catch (error) {
-    if (error instanceof ParseError) {
-      return 0;
-    }
-    throw error;
-  }
-};
-
 // What `read` gives, or the ParseError it throws.
 const readOrDamage = <T>(read: () => T): T | ParseError => {
   try {
@@ -603,8 +520,6 @@ export const fontOutlines = (
   // A program that cannot be drawn or kept, remembered for this font alone; the store key of the program the descriptor embeds, once located.
   let own: KeptProgram | undefined;
   let key: string | undefined;
-  let codes: CffCodes | undefined;
-  let selection: Pick<SimpleTrueTypeInput, 'symbolic' | 'nonsymbolic' | 'encoding'> | undefined;
 
   // Remembers `program`, which cannot be drawn or kept, for this font, keeping it in the store under `shared` too when given and when it fits, so that other fonts naming the same stream do not read it again.
   const remember = (program: Program, shared: string | undefined): KeptProgram => {
@@ -691,8 +606,8 @@ export const fontOutlines = (
       return cff.charset.kind === 'charset' ? (cff.charset.glyphOf(cid) ?? 0) : unsupported(cff.charset.detail);
     }
     // ISO 32000-1:2008, 9.6.6.2 and Annex D: a program read in place of a standard 14 font that embeds none is not the font's program, so the built-in encoding the font defers to is the one Annex D gives the font, which its glyph names give, not the program's own.
-    codes ??= replacement !== undefined && descriptor.standardEncoding ? { kind: 'names' } : cffCodes(source, font);
-    if (codes.kind === 'built-in' && !codes.differences.has(glyph.code)) {
+    const standIn = replacement !== undefined && descriptor.standardEncoding;
+    if (!standIn && (font.encoding === undefined || !takesName(font.encoding, glyph.code))) {
       const encoding = cff.encoding();
       if (encoding === undefined) {
         return glyph.code;
@@ -719,12 +634,16 @@ export const fontOutlines = (
         if (cmap === undefined || cmap instanceof ParseError || unkept !== undefined) {
           return undefined;
         }
-        const bytes = RANGE_BYTES * cmapRanges(cmap, platform, encoding);
+        const found = readOrDamage(() => findCmapSubtable(cmap, platform, encoding));
+        if (found === undefined || found instanceof ParseError) {
+          return found;
+        }
+        const bytes = RANGE_BYTES * found.ranges;
         if (bytes > 0 && !grow(kept, bytes)) {
           unkept = doesNotFit('the font program with its cmap subtable lookups', countOf(kept) + bytes, programs);
           return undefined;
         }
-        return readOrDamage(() => readCmapSubtable(cmap, platform, encoding));
+        return readOrDamage(found.read);
       };
       const windowsUnicode = subtable(3, 1);
       let unicode = windowsUnicode;
@@ -796,11 +715,12 @@ export const fontOutlines = (
     if ('reason' in lookups) {
       return lookups;
     }
-    selection ??= { symbolic: descriptor.symbolic, nonsymbolic: descriptor.nonsymbolic, encoding: trueTypeEncoding(source, font) };
     let unkept: string | undefined;
     const found = simpleTrueTypeGlyph({
       ...lookups,
-      ...selection,
+      symbolic: descriptor.symbolic,
+      nonsymbolic: descriptor.nonsymbolic,
+      encoding: font.encoding?.kind ?? 'none',
       postNames: () => {
         const names = namesOf(kept, tables, outlines.glyphCount);
         if (typeof names === 'string') {

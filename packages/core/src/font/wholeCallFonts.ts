@@ -1,19 +1,19 @@
 import type { EditedObjects } from '../document/editedObjects.ts';
 import type { HeldCount } from '../error/heldCount.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { FontDropListener } from './boundedFonts.ts';
 import type { CMapResolver } from './cmap/cmapResolver.ts';
 import type { DirectFontComparisons } from './directFontValues.ts';
 import type { FontDiagnostics } from './fontCache.ts';
+import type { FontDropListener, SharedLoadContext } from './fontKeeping.ts';
 import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
-import type { Residency, StoredTables } from './loadFont.ts';
+import type { Residency } from './loadFont.ts';
 
 import { TakenCount } from '../error/heldCount.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { instanceKey } from './drawFont.ts';
+import { DropListeners, sharedLoadContext } from './fontKeeping.ts';
 import { loadFont } from './loadFont.ts';
 
 // What a model reports to `held` with no count to take it through.
@@ -37,16 +37,10 @@ interface KeptModel {
 /** The fonts of a `whole-call` FontCache: every font it reads, kept to the end of the call and read once for each key, unless the count it holds them in asks it to drop some (see `FontCache`). */
 export class WholeCallFonts {
   private readonly source: FontSource & { readonly objects: EditedObjects };
-  private readonly cmaps: CMapResolver;
-  private readonly includeToUnicodeWarnings: boolean;
-  private readonly unicodeMaps: 'read' | 'skip';
+  private readonly shared: SharedLoadContext;
   // In order of use, least recent first.
   private readonly fonts = new Map<string, KeptModel>();
-  // The embedded tables of each font, by key.
-  private readonly tables = new Map<string, StoredTables>();
-  // The mark the models of each font dictionary written with a direct W or W2 array in its descendant share (FontModel `written`).
-  private readonly origins = new WeakMap<PdfDictionaryEntries, object>();
-  private readonly dropListeners = new Set<FontDropListener>();
+  private readonly dropListeners = new DropListeners();
   // The count the kept models are taken through, and the bytes taken.
   private holding: WholeCallCount | undefined = undefined;
   private taken = 0;
@@ -57,17 +51,12 @@ export class WholeCallFonts {
 
   constructor(source: FontSource & { readonly objects: EditedObjects }, cmaps: CMapResolver, diagnostics: FontDiagnostics) {
     this.source = source;
-    this.cmaps = cmaps;
-    this.includeToUnicodeWarnings = diagnostics === 'all';
-    this.unicodeMaps = diagnostics === 'glyph-outlines' ? 'skip' : 'read';
+    this.shared = sharedLoadContext(source.objects, cmaps, diagnostics);
   }
 
   /** Calls `listener` with each model the cache drops, and the bytes the model counted then, until the function returned is called. */
   onDrop(listener: FontDropListener): () => void {
-    this.dropListeners.add(listener);
-    return () => {
-      this.dropListeners.delete(listener);
-    };
+    return this.dropListeners.add(listener);
   }
 
   /** Gives back what the cache took through the count it holds its models in. */
@@ -110,13 +99,7 @@ export class WholeCallFonts {
     this.taken -= counted.bytes;
     // Given back before the drop listeners run, so that a model the selections' reserve takes is not counted by both at once.
     this.holding?.release(counted.bytes);
-    residency.kept = false;
-    for (const empty of residency.onDrop) {
-      empty();
-    }
-    for (const listener of this.dropListeners) {
-      listener(model, counted.bytes);
-    }
+    this.dropListeners.drop(model, counted.bytes, residency);
     currentMeter().charge(counted.bytes);
   }
 
@@ -193,22 +176,16 @@ export class WholeCallFonts {
     try {
       model = loadFont(
         {
+          ...this.shared,
           source: this.source,
-          cmaps: this.cmaps,
           warnings: [],
-          includeToUnicodeWarnings: this.includeToUnicodeWarnings,
-          unicodeMaps: this.unicodeMaps,
-          chargesCMapProblems: this.includeToUnicodeWarnings,
           held: counts ? held : nothing,
           counts,
           compares: false,
-          sharesName: this.source.objects.sharesName,
           sharedByEdits: [],
           residency,
-          tables: this.tables,
           tablesKey: instanceKey({ key, identitySerial: 0 }),
           identity,
-          origins: this.origins,
           metrics: { kept: undefined, built: undefined },
           metricsHeld: counts ? metricsHeld : undefined,
           mapHeld: loadHeld,

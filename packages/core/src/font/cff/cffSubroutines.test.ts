@@ -71,7 +71,6 @@ const walkOf = (table: Uint8Array, layout: CffLayout, glyph: number) => {
     moveTo: (x, y) => events.push(`M ${String(x)} ${String(y)}`),
     lineTo: (x, y) => events.push(`L ${String(x)} ${String(y)}`),
     curveTo: (...points) => events.push(`C ${points.join(' ')}`),
-    stem: (direction, from, to) => events.push(`${direction} ${String(from)} ${String(to)}`),
     mask: (operator, _, __, bytes) => events.push(`${operator} ${[...bytes].join(' ')}`),
   });
   return { width, events };

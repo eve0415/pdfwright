@@ -192,9 +192,9 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one identifier for each glyph, at most the 65,535 objects a CFF INDEX counts (Adobe Technical Note #5176, 5)',
   },
-  'font/cff/cffSubroutines.ts: Uint8Array.from(type2Integer(number - subroutineBias(count)))': {
+  'font/cff/cffSubroutines.ts: Uint8Array.from(shortInteger(number - subroutineBias(count)))': {
     sites: 1,
-    why: 'A: a Type 2 integer of at most five bytes (Adobe Technical Note #5177, 3.2)',
+    why: 'A: a Type 2 integer of at most three bytes (Adobe Technical Note #5177, 3.2)',
   },
   'font/cmap/cmap.ts: Uint8Array.from(bounds)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/cmapProblems.ts: Uint32Array.from(this.values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },

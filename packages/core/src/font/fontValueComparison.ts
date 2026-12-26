@@ -72,7 +72,10 @@ export const fontDictionaryForm = (dictionary: PdfDictionaryEntries): WrittenFor
   return form.right > MAX_COMPARED_FONT_STEPS ? NO_FORM : form;
 };
 
-/** Takes the canonical form of the font dictionary `written` as the form of `copy`, which a model keeps in place of it (see `keptDictionaryForm`), charging the running operation each step past MAX_COMPARED_FONT_STEPS of the walk that writes it, the walk stopping past the operation's room. */
+/**
+ * Takes the canonical form of the font dictionary `written` as the form of `copy`, which a model keeps in place of it (see `keptDictionaryForm`), charging the running operation each step past MAX_COMPARED_FONT_STEPS of the walk that writes it, the walk stopping past the operation's room.
+ * Of the values a form holds, the W and W2 values, which the model's count leaves out, take at most 9 bytes each for the about 132 processed bytes the parse of each is charged, and an edit that sets them is charged nothing.
+ */
 export const keepWrittenForm = (copy: PdfDictionaryEntries, written: PdfDictionaryEntries): WrittenForm => {
   const meter = currentMeter();
   const form = writtenForm(pdfDictionary(written), MAX_COMPARED_FONT_STEPS + meter.remaining);

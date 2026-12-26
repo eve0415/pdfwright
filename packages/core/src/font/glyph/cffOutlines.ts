@@ -1,26 +1,17 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { CffCharset, CffEncoding, CffPredefinedExpert } from '../cff/cffCharset.ts';
-import type { CffLayout, CffOperator } from '../cff/cffTable.ts';
+import type { CffLayout } from '../cff/cffTable.ts';
 import type { CharstringVisitor } from '../cff/charstring.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
-import { multiply } from '../../content/matrix.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { readCffCharset, readCffEncoding } from '../cff/cffCharset.ts';
+import { cffFontMatrixReader } from '../cff/cffFontMatrix.ts';
 import { checkCffTable, fdIndexOf } from '../cff/cffTable.ts';
 import { CharstringRefusalError, walkGlyph } from '../cff/charstring.ts';
 import { STANDARD_ENCODING } from '../encoding/simpleEncodings.ts';
 
 import { GlyphPathBuilder } from './glyphPath.ts';
-
-// Adobe Technical Note #5176, Table 9: FontMatrix (12 7), [0.001 0 0 0.001 0 0] by default.
-const FONT_MATRIX = 1207;
-const DEFAULT_FONT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
-
-const matrixOf = (operators: ReadonlyMap<number, CffOperator>): Matrix | undefined => {
-  const operands = operators.get(FONT_MATRIX)?.operands;
-  return operands === undefined ? undefined : [operands[0] ?? 0, operands[1] ?? 0, operands[2] ?? 0, operands[3] ?? 0, operands[4] ?? 0, operands[5] ?? 0];
-};
 
 /** A CFF glyph's outline in charstring units, its advance width in those units, and the FontMatrix that maps them to text space. */
 export interface CffGlyph {
@@ -57,11 +48,7 @@ export const readCffOutlines = (table: Uint8Array, maxpGlyphs?: number): CffOutl
 export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines => {
   const glyphCount = layout.charStrings.count;
   const charset = readCffCharset(table, layout);
-  const top = matrixOf(layout.topDict);
-  const matrices = layout.fontDicts.map(dict => {
-    const own = layout.keying === 'cid' ? matrixOf(dict.operators) : undefined;
-    return own === undefined ? (top ?? DEFAULT_FONT_MATRIX) : top === undefined ? own : multiply(own, top);
-  });
+  const matrixFor = cffFontMatrixReader(layout);
   let encoding: CffEncoding | CffPredefinedExpert | ParseError | undefined;
 
   // What one outline is drawn into: its path, and the steps its walks have taken and may take together.
@@ -73,7 +60,7 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
 
   const walk = (glyph: number, drawing: Drawing, dx: number, dy: number, inSeac: boolean): number => {
     const { builder, steps: before } = drawing;
-    let accented: readonly [number, number, number, number] | undefined;
+    let accented: readonly [number, number, number, number, number] | undefined;
     const visitor: CharstringVisitor = {
       moveTo: (x, y) => {
         builder.moveTo(x + dx, y + dy);
@@ -84,8 +71,8 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
       curveTo: (x1, y1, x2, y2, x3, y3) => {
         builder.cubicTo(x1 + dx, y1 + dy, x2 + dx, y2 + dy, x3 + dx, y3 + dy);
       },
-      seac: (adx, ady, bchar, achar) => {
-        accented = [adx, ady, bchar, achar];
+      seac: (adx, ady, bchar, achar, at) => {
+        accented = [adx, ady, bchar, achar, at];
       },
       steps: count => {
         drawing.steps = before + count;
@@ -94,13 +81,13 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
     const { width } = walkGlyph(table, layout, glyph, visitor, drawing.budget - before, 'lenient');
     builder.close();
     if (accented !== undefined) {
-      const [adx, ady, bchar, achar] = accented;
+      const [adx, ady, bchar, achar, at] = accented;
       // Adobe Technical Note #5177, Appendix C: seac composes two glyphs of StandardEncoding, and it is defined for name-keyed fonts only.
       const component = (code: number): number => {
         const name = Number.isInteger(code) ? STANDARD_ENCODING[code] : undefined;
         const found = name === undefined || charset.kind !== 'charset' ? undefined : charset.glyphNamed(name);
         if (inSeac || layout.keying === 'cid' || found === undefined) {
-          throw new CharstringRefusalError('seac', `glyph ${String(glyph)} composes a character seac cannot draw from this font`, 0, 0);
+          throw new CharstringRefusalError('seac', `glyph ${String(glyph)} composes a character seac cannot draw from this font`, at, drawing.steps);
         }
         return found;
       };
@@ -148,7 +135,7 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
       }
       const path = drawing.builder.build();
       work.points += path.points.length / 2;
-      return { path, advance, matrix: matrices[fdIndexOf(table, layout, glyph)] ?? DEFAULT_FONT_MATRIX };
+      return { path, advance, matrix: matrixFor(fdIndexOf(table, layout, glyph)).matrix };
     },
   };
 };

@@ -17,7 +17,7 @@ import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
 import { cidVerticalMetrics, cidWidths, glyphVerticalMetrics } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
-import { createGlyphCheck, glyphClosure, glyphLocations } from './glyphClosure.ts';
+import { createGlyphCheck, glyphClosure, subsetLocations } from './glyphClosure.ts';
 import { subsetProgram, wholeProgram } from './subsetProgram.ts';
 import { toUnicodeCMap } from './toUnicodeCMap.ts';
 
@@ -62,9 +62,8 @@ const flateStream = (data: Uint8Array, entries: ReadonlyArray<readonly [string, 
 // The yMax in a glyph's header (OpenType glyf), or undefined for an empty glyph.
 const glyphTop = (internals: TrueTypeOutlineInternals, glyph: number): number | undefined => {
   const glyf = internals.tables.get('glyf');
-  const locations = glyphLocations(internals);
-  const start = locations.start(glyph);
-  if (glyf === undefined || locations.end(glyph) - start < 10) {
+  const [start, end] = subsetLocations(internals)(glyph);
+  if (glyf === undefined || end - start < 10) {
     return undefined;
   }
   return new DataView(glyf.buffer, glyf.byteOffset, glyf.byteLength).getInt16(start + 8);

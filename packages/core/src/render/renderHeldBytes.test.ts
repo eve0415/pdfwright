@@ -85,7 +85,7 @@ describe('a render under a held-bytes ledger with a bound', () => {
     expect(counted.warnings).toStrictEqual([]);
     expect(held.usedBytes).toBe(0);
     // The ledger's peak, after each holder's multiplier, so that a changed or swapped multiplier moves it.
-    expect(held.peakBytes).toBe(77_283);
+    expect(held.peakBytes).toBe(76_844);
     // Each holder's peak, before its multiplier, and what it still takes after the call.
     expect(Object.fromEntries(held.accounts.map(({ holder, peakBytes, rawBytes }) => [holder, [peakBytes, rawBytes]]))).toStrictEqual({
       // The document's parsed objects as the call fills its caches, its 16 object numbers at 16 bytes each, and the 4 by 2 pixels of the page buffer.
@@ -104,7 +104,7 @@ describe('a render under a held-bytes ledger with a bound', () => {
       'The font cache': [8235, 0],
       'The optional content': [776, 0],
       'The content interpretation': [724, 0],
-      'The clipping paths': [2417, 0],
+      'The clipping paths': [2018, 0],
       // The form's 21 bytes of content kept at its second draw, beside the records of it and of the mask group, each decoded once, 512 bytes each.
       'The kept content': [1045, 0],
       'The dropped fonts kept': [0, 0],

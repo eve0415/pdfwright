@@ -3,6 +3,7 @@ import type { CharstringOwner, CharstringVisitor } from './charstring.ts';
 
 import { allocateBytes } from '../../error/allocation.ts';
 
+import { shortInteger } from './cffFormat.ts';
 import { fdIndexOf, objectAt } from './cffTable.ts';
 import { CharstringRefusalError, subroutineBias, walkGlyph } from './charstring.ts';
 
@@ -27,20 +28,6 @@ interface Site {
 
 const ownerKey = (owner: CharstringOwner): string =>
   owner.kind === 'local' ? `l${String(owner.subrs.start)}:${String(owner.index)}` : `${owner.kind === 'glyph' ? 'g' : 's'}${String(owner.index)}`;
-
-// Adobe Technical Note #5177, 3.2: an integer in the shortest of the forms 32 to 246, 247 to 254 with a second byte, and 28 with two more.
-const type2Integer = (value: number): Array<number> => {
-  if (value >= -107 && value <= 107) {
-    return [value + 139];
-  }
-  if (value >= 108 && value <= 1131) {
-    return [247 + ((value - 108) >> 8), (value - 108) & 0xff];
-  }
-  if (value >= -1131 && value <= -108) {
-    return [251 + ((-value - 108) >> 8), (-value - 108) & 0xff];
-  }
-  return [28, (value >> 8) & 0xff, value & 0xff];
-};
 
 const rangeOf = (table: Uint8Array, layout: CffLayout, owner: CharstringOwner): readonly [number, number] =>
   objectAt(table, owner.kind === 'glyph' ? layout.charStrings : owner.kind === 'global' ? layout.globalSubrs : owner.subrs, owner.index);
@@ -216,7 +203,7 @@ export const planSubroutines = (
       const number = (global ? globalNumbers : subrs === undefined ? undefined : localNumbers.get(subrs))?.get(site.index);
       if (number !== undefined) {
         const count = global ? keptGlobals.length : (keptLocals.get(subrs ?? layout.globalSubrs)?.length ?? 0);
-        parts.push(table.subarray(copied, site.operand[0]), Uint8Array.from(type2Integer(number - subroutineBias(count))));
+        parts.push(table.subarray(copied, site.operand[0]), Uint8Array.from(shortInteger(number - subroutineBias(count))));
         copied = at;
       }
     }

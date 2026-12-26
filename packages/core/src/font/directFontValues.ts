@@ -41,7 +41,11 @@ class StepsPastBound extends WorkBudget {
   }
 }
 
-/** The values a least-recently-used FontCache's kept fonts were read from, and the comparisons of later direct values with them (see `FontCache`). */
+/**
+ * The values a least-recently-used FontCache's kept fonts were read from, and the comparisons of later direct values with them.
+ * A comparison goes on past MAX_COMPARED_FONT_STEPS, charging the running operation a processed byte for each further step, so that the operation's limit refuses a comparison past its room.
+ * Each kept font remembers every value that compared equal in a weak set, made at the first, which keeps nothing of the values, so that further selections with any of those objects reuse the comparison, however the selections alternate between them.
+ */
 export class DirectFontValues {
   // A mark for each direct value a kept font was read from without keeping it, so that the font tells the value when it is given again: a weak map, whose entries keep neither the value nor anything else alive once the value is unreachable. A weak reference would not serve: its target is kept alive to the end of the job that made or read it, which an inspection's synchronous call is.
   private readonly marks = new WeakMap<PdfDirectObject, object>();

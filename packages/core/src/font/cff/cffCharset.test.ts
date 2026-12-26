@@ -107,7 +107,6 @@ describe('readCffCharset', () => {
       const { table, layout } = fontOf({ ...NAME, predefinedCharset: 0, glyphs: range(100).map(() => ({ advance: 500 })) });
       const charset = charsetIn(table, layout);
       expect(charset.glyphCount).toBe(100);
-      expect(range(101).map(glyph => charset.identifier(glyph))).toStrictEqual([...range(100), undefined]);
       expect(range(101).map(sid => charset.glyphOf(sid))).toStrictEqual([...range(100), undefined]);
       // SIDs 1, 8, 34, 99 and 100 are space, quoteright, A, fraction and yen, and the font has no glyph 100.
       expect(['.notdef', 'space', 'quoteright', 'A', 'fraction', 'yen', 'glyph1'].map(name => charset.glyphNamed(name))).toStrictEqual([
@@ -124,7 +123,7 @@ describe('readCffCharset', () => {
     it('reads a font with no charset operator as ISOAdobe', () => {
       const { table, layout } = fontOf({ ...NAME, omitOperators: [15], glyphs: range(40).map(() => ({ advance: 500 })) });
       const charset = charsetIn(table, layout);
-      expect([charset.identifier(39), charset.glyphOf(39), charset.glyphNamed('B')]).toStrictEqual([39, 39, 35]);
+      expect([charset.glyphOf(39), charset.glyphNamed('B')]).toStrictEqual([39, 35]);
     });
 
     it.each([
@@ -143,22 +142,8 @@ describe('readCffCharset', () => {
       const { table, layout } = fontOf({ ...NAME, charsetFormat: format });
       const charset = charsetIn(table, layout);
       expect(charset.glyphCount).toBe(8);
-      expect(range(8).map(glyph => charset.identifier(glyph))).toStrictEqual([0, 36, 37, 38, 34, 1, 391, 392]);
       expect([36, 37, 38, 34, 1, 391, 392, 0].map(sid => charset.glyphOf(sid))).toStrictEqual([1, 2, 3, 4, 5, 6, 7, 0]);
       expect([2, 35, 39, 390, 393, 65_535].map(sid => charset.glyphOf(sid))).toStrictEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
-    });
-
-    it('gives no SID for a glyph that is not one of the font', () => {
-      const { table, layout } = fontOf({ ...NAME, charsetFormat: format });
-      const charset = charsetIn(table, layout);
-      expect([-1, 8, 100, 1.5, Number.NaN, Number.POSITIVE_INFINITY].map(glyph => charset.identifier(glyph))).toStrictEqual([
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-      ]);
     });
 
     it('names glyphs by a standard string for a SID below 391 and by a String INDEX object from 391', () => {
@@ -171,21 +156,12 @@ describe('readCffCharset', () => {
     it('leaves a glyph whose SID is past the last string without a name, and names the others', () => {
       const font = fontOf(NAME);
       const charset = charsetIn(patched(font.table, sidAt(font, 1), [0xff, 0xff]), font.layout);
-      expect([charset.identifier(1), charset.glyphOf(65_535), ...['C', 'D', 'A', 'glyph6', 'glyph7'].map(name => charset.glyphNamed(name))]).toStrictEqual([
-        65_535,
-        1,
-        undefined,
-        2,
-        4,
-        6,
-        7,
-      ]);
+      expect([charset.glyphOf(65_535), ...['C', 'D', 'A', 'glyph6', 'glyph7'].map(name => charset.glyphNamed(name))]).toStrictEqual([1, undefined, 2, 4, 6, 7]);
     });
 
     it('gives the CID of each glyph and the first glyph of each CID of a CID-keyed font, and names no glyph', () => {
       const { table, layout } = fontOf({ ...CID, charsetFormat: format });
       const charset = charsetIn(table, layout);
-      expect(range(6).map(glyph => charset.identifier(glyph))).toStrictEqual([0, 2, 3, 1, 34, 35]);
       expect([1, 2, 3, 34, 35, 0].map(cid => charset.glyphOf(cid))).toStrictEqual([3, 1, 2, 4, 5, 0]);
       expect(charset.glyphOf(4)).toBeUndefined();
       expect(['A', 'B', 'space', '.notdef', 'glyph1'].map(name => charset.glyphNamed(name))).toStrictEqual([
@@ -200,13 +176,7 @@ describe('readCffCharset', () => {
     it('reads a font of one glyph, which has no identifier to read', () => {
       const { table, layout } = fontOf({ ...NAME, charsetFormat: format, glyphs: [{ advance: 500 }] });
       const charset = charsetIn(table, layout);
-      expect([charset.glyphCount, charset.identifier(0), charset.identifier(1), charset.glyphOf(0), charset.glyphNamed('.notdef')]).toStrictEqual([
-        1,
-        0,
-        undefined,
-        0,
-        0,
-      ]);
+      expect([charset.glyphCount, charset.glyphOf(0), charset.glyphOf(1), charset.glyphNamed('.notdef')]).toStrictEqual([1, 0, undefined, 0]);
     });
   });
 
@@ -216,7 +186,6 @@ describe('readCffCharset', () => {
       // Glyph 6 takes the SID 36 of glyph 1, and nothing is left with SID 391.
       const table = patched(font.table, sidAt(font, 6), [0, 36]);
       const charset = charsetIn(table, font.layout);
-      expect(charset.identifier(6)).toBe(36);
       expect([charset.glyphOf(36), charset.glyphNamed('C'), charset.glyphNamed('glyph6'), charset.glyphOf(391)]).toStrictEqual([1, 1, undefined, undefined]);
     });
 
@@ -226,7 +195,6 @@ describe('readCffCharset', () => {
       // The strings of SIDs 391 and 392 both read glyph6, and glyph 6 now has SID 392 and glyph 7 SID 391.
       const table = patched(patched(patched(font.table, end - 1, [0x36]), sidAt(font, 6), [1, 0x88]), sidAt(font, 7), [1, 0x87]);
       const charset = charsetIn(table, font.layout);
-      expect([charset.identifier(6), charset.identifier(7)]).toStrictEqual([392, 391]);
       expect([charset.glyphNamed('glyph6'), charset.glyphNamed('glyph7')]).toStrictEqual([6, undefined]);
       expect([charset.glyphOf(391), charset.glyphOf(392)]).toStrictEqual([7, 6]);
     });
@@ -274,7 +242,7 @@ describe('readCffCharset', () => {
       expect([standard.glyphNamed('Semibold'), standard.glyphNamed('glyph7')]).toStrictEqual([7, undefined]);
       const table = patched(font.table, at, [1, 0x89]);
       const past = charsetIn(table, font.layout);
-      expect([past.identifier(7), past.glyphOf(393), past.glyphNamed('glyph7')]).toStrictEqual([393, 7, undefined]);
+      expect([past.glyphOf(393), past.glyphNamed('glyph7')]).toStrictEqual([7, undefined]);
       // The bytes that an object past the last one of the String INDEX would span name no glyph either.
       const beyond = objectAt(table, { ...font.layout.strings, count: font.layout.strings.count + 1 }, font.layout.strings.count);
       expect(past.glyphNamed(String.fromCodePoint(...table.subarray(...beyond)))).toBeUndefined();
@@ -290,7 +258,7 @@ describe('readCffCharset', () => {
       const font = fontOf({ ...NAME, charsetFormat: format });
       // The first range starts at SID 36; its count is the byte at leftAt, and 255 reaches past the 7 glyphs.
       const charset = charsetIn(patched(font.table, font.charset + 1 + leftAt, [255]), font.layout);
-      expect(range(8).map(glyph => charset.identifier(glyph))).toStrictEqual([0, 36, 37, 38, 39, 40, 41, 42]);
+      expect([0, 36, 37, 38, 39, 40, 41, 42].map(sid => charset.glyphOf(sid))).toStrictEqual(range(8));
       expect([charset.glyphOf(42), charset.glyphOf(43), charset.glyphNamed('I'), charset.glyphNamed('J')]).toStrictEqual([7, undefined, 7, undefined]);
     });
 
@@ -302,14 +270,14 @@ describe('readCffCharset', () => {
       // The first range has 3 identifiers, and its left count is its last byte.
       const withFirst = (first: number): Uint8Array => patched(font.table, font.charset + 1, [first >> 8, first & 0xff]);
       const charset = charsetIn(withFirst(65_533), font.layout);
-      expect(range(4).map(glyph => charset.identifier(glyph))).toStrictEqual([0, 65_533, 65_534, 65_535]);
+      expect([0, 65_533, 65_534, 65_535].map(sid => charset.glyphOf(sid))).toStrictEqual(range(4));
       expect(parseFailure(() => readCffCharset(withFirst(65_534), font.layout))).toStrictEqual({ reason: 'font-invalid', offset: font.charset + 1 });
     });
 
     it('reads a format 2 range whose count is 16 bits, up to 65535 and no further', () => {
       const font = fontOf({ ...NAME, charsetFormat: 2 });
       const withRange = (first: number, left: number): Uint8Array => patched(font.table, font.charset + 1, [first >> 8, first & 0xff, left >> 8, left & 0xff]);
-      expect(range(8).map(glyph => charsetIn(withRange(1, 300), font.layout).identifier(glyph))).toStrictEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+      expect(range(8).map(sid => charsetIn(withRange(1, 300), font.layout).glyphOf(sid))).toStrictEqual(range(8));
       expect(parseFailure(() => readCffCharset(withRange(65_535, 1), font.layout))).toStrictEqual({ reason: 'font-invalid', offset: font.charset + 1 });
     });
 
@@ -318,7 +286,7 @@ describe('readCffCharset', () => {
       const font = fontOf({ ...NAME, charsetFormat: 2 });
       const table = patched(font.table, font.charset + 1, [0, 1, 0xff, 0xff]);
       expect(() => checkCffTable(table, undefined)).not.toThrow();
-      expect(range(8).map(glyph => charsetIn(table, font.layout).identifier(glyph))).toStrictEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+      expect(range(8).map(sid => charsetIn(table, font.layout).glyphOf(sid))).toStrictEqual(range(8));
     });
   });
 
@@ -341,7 +309,7 @@ describe('readCffCharset', () => {
     it('reads format 0 identifiers that end with the table and refuses a table a byte short, at the charset', () => {
       const font = fontOf(NAME);
       // 7 glyphs after .notdef take 14 bytes after the format byte.
-      expect(charsetIn(cut(font, 15), font.layout).identifier(7)).toBe(392);
+      expect(charsetIn(cut(font, 15), font.layout).glyphOf(392)).toBe(7);
       expect(parseFailure(() => readCffCharset(cut(font, 14), font.layout))).toStrictEqual({ reason: 'font-truncated', offset: font.charset });
       expect(parseFailure(() => readCffCharset(cut(font, 1), font.layout))).toStrictEqual({ reason: 'font-truncated', offset: font.charset });
     });
@@ -352,7 +320,7 @@ describe('readCffCharset', () => {
       ['format 2', 2, 17, 13],
     ] as const)('reads %s ranges that end with the table and refuses a table a byte short, at the range that is cut', (_, format, size, fourth) => {
       const font = fontOf({ ...NAME, charsetFormat: format });
-      expect(charsetIn(cut(font, size), font.layout).identifier(7)).toBe(392);
+      expect(charsetIn(cut(font, size), font.layout).glyphOf(392)).toBe(7);
       expect(parseFailure(() => readCffCharset(cut(font, size - 1), font.layout))).toStrictEqual({ reason: 'font-truncated', offset: font.charset + fourth });
     });
 
@@ -360,7 +328,7 @@ describe('readCffCharset', () => {
       // One range from SID 1 covers the 7 glyphs, so the table may end after it.
       const font = fontOf({ ...NAME, charsetFormat: 1 });
       const table = patched(font.table, font.charset + 1, [0, 1, 6]);
-      expect(charsetIn(table.subarray(0, font.charset + 4), font.layout).identifier(7)).toBe(7);
+      expect(charsetIn(table.subarray(0, font.charset + 4), font.layout).glyphOf(7)).toBe(7);
       expect(parseFailure(() => readCffCharset(table.subarray(0, font.charset + 3), font.layout))).toStrictEqual({
         reason: 'font-truncated',
         offset: font.charset + 1,

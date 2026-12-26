@@ -4,7 +4,7 @@ import type { CffLayout, CffOperator } from './cffTable.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { dictNumber, syntheticCffTable } from '../../testing/syntheticCff.ts';
 
 import { hasUnitsPerEmScale } from './cffFontMatrix.ts';
 import { cffSubset } from './cffSubset.ts';
@@ -66,6 +66,12 @@ const privateOf = (table: Uint8Array, layout: CffLayout, glyph: number): Array<r
   const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
   return dict === undefined ? [] : operatorBytes(table, dict.privateDict.operators).filter(([key]) => key !== 19);
 };
+
+// The bytes a DICT's operators cover, from the first operand of the first to the end of the last.
+const extentOf = (operators: ReadonlyMap<number, CffOperator> = new Map()): [number, number] => [
+  Math.min(...[...operators.values()].map(operator => operator.start)),
+  Math.max(...[...operators.values()].map(operator => operator.end)),
+];
 
 const operand = (layout: CffLayout, key: number): number => layout.topDict.get(key)?.operands[0] ?? -1;
 
@@ -150,11 +156,53 @@ describe('cffSubset', () => {
     const [one, other] = shared.layout.fontDicts;
     expect(one?.privateDict).toBe(other?.privateDict);
     // The FDArray, that Private DICT and its one Subr INDEX end the program.
-    expect([other?.end, one?.privateDict.end, one?.privateDict.subrs?.end]).toStrictEqual([
-      one?.privateDict.start,
+    const privateDict = extentOf(one?.privateDict.operators);
+    expect([extentOf(other?.operators)[1], privateDict[1], one?.privateDict.subrs?.end]).toStrictEqual([
+      privateDict[0],
       one?.privateDict.subrs?.start,
       shared.subset.bytes.length,
     ]);
+  });
+
+  // Adobe Technical Note #5176, 5: the offsets of an INDEX count from 1, so data of n bytes needs offsets that reach n + 1.
+  it.each([
+    [254, 1],
+    [255, 2],
+    [65_534, 2],
+    [65_535, 3],
+  ])('writes a CharStrings INDEX of %i bytes of data with offsets of %i bytes', (length, offSize) => {
+    // A .notdef of one byte and a glyph of the rest, both ending in endchar.
+    const glyph = [...Array.from<number>({ length: length - 2 }).fill(139), 14];
+    const table = syntheticCffTable({
+      ...SOURCE,
+      keying: { kind: 'name' },
+      glyphs: [
+        { advance: 500, data: [14] },
+        { advance: 500, data: glyph },
+      ],
+      characters: [],
+    }).bytes;
+    const { subset, layout } = written([1], table, checkCffTable(table, 2));
+    expect([layout.charStrings.offSize, charstring(subset.bytes, layout, 0), charstring(subset.bytes, layout, 1)]).toStrictEqual([offSize, [14], glyph]);
+  });
+
+  it('copies every Private DICT operator of Table 23 but Subrs byte for byte, and no other operator', () => {
+    // Adobe Technical Note #5176, Table 23: BlueValues, OtherBlues, FamilyBlues, FamilyOtherBlues, BlueScale, BlueShift, BlueFuzz, StdHW, StdVW, StemSnapH, StemSnapV, ForceBold, LanguageGroup, ExpansionFactor and initialRandomSeed, each with operands of its own; the generator writes defaultWidthX and nominalWidthX, and 12 15 is a reserved operator.
+    const operators = [[6], [7], [8], [9], [12, 9], [12, 10], [12, 11], [10], [11], [12, 12], [12, 13], [12, 14], [12, 17], [12, 18], [12, 19], [12, 15]];
+    const table = syntheticCffTable({
+      ...SOURCE,
+      keying: { kind: 'name', defaultWidthX: 600, nominalWidthX: 650 },
+      extraDict: { private: operators.flatMap((operator, index) => [...dictNumber(20 + index), ...operator]) },
+    }).bytes;
+    const source = checkCffTable(table, SOURCE.glyphs.length);
+    const { subset, layout } = written([1], table, source);
+    const copied = privateOf(subset.bytes, layout, 1).toSorted(([left], [right]) => left - right);
+    expect(copied.map(([key]) => key)).toStrictEqual([6, 7, 8, 9, 10, 11, 20, 21, 1209, 1210, 1211, 1212, 1213, 1214, 1217, 1218, 1219]);
+    expect(copied).toStrictEqual(
+      privateOf(table, source, 1)
+        .filter(([key]) => key !== 1215)
+        .toSorted(([left], [right]) => left - right),
+    );
   });
 
   it('writes .notdef alone when no CID is shown', () => {
@@ -188,7 +236,10 @@ describe('cffSubset', () => {
     expect(one?.privateDict).not.toBe(other?.privateDict);
     expect(one?.privateDict.subrs?.start).toBe(other?.privateDict.subrs?.start);
     // The second Private DICT, then the one Subr INDEX, end the program.
-    expect([other?.privateDict.end, other?.privateDict.subrs?.end]).toStrictEqual([other?.privateDict.subrs?.start, shared.subset.bytes.length]);
+    expect([extentOf(other?.privateDict.operators)[1], other?.privateDict.subrs?.end]).toStrictEqual([
+      other?.privateDict.subrs?.start,
+      shared.subset.bytes.length,
+    ]);
   });
 
   it('writes a name-keyed font as CID-keyed, its Private DICT under the one Font DICT and its font operators, FontMatrix included, in the Top DICT only', () => {

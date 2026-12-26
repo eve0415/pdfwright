@@ -37,16 +37,17 @@ describe('the bytes a DrawFont counts', () => {
   });
 
   // ISO 32000-1:2008, Table 111 and 9.6.6.1, Table 114: an Encoding entry is a name or a dictionary of BaseEncoding and Differences.
-  it('counts 384 bytes for each value it keeps of an Encoding entry and the bytes of a name, and 64 bytes for each item of the reduced Differences array', () => {
+  it('counts 384 bytes for the codes a Differences array names without a predefined BaseEncoding, and nothing else of an Encoding entry', () => {
     expect([
       counted(simple('/Encoding/WinAnsiEncoding')),
-      counted(simple('/Encoding<</BaseEncoding/WinAnsiEncoding>>')),
-      // 65 /A 66 /B reduces to three items, 65 and two names, since 66 follows 65; 65 /A 67 /B keeps four.
-      counted(simple('/Encoding<</Differences[65/A 66/B]>>')),
-      counted(simple('/Encoding<</Differences[65/A 67/B]>>')),
-      counted(simple('/Encoding<</Type/Encoding/Differences[]>>')),
+      counted(simple('/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[65/A]>>')),
+      counted(simple('/Encoding<</Differences[65/A]>>')),
+      counted(simple('/Encoding<</Differences[65/A/B/C/D 97/a/b]>>')),
+      // Codes outside 0 to 255 name no code.
+      counted(simple('/Encoding<</Differences[300/A]>>')),
+      counted(simple('/Encoding<</Differences[]>>')),
       counted(simple('/Encoding 11 0 R')),
-    ]).toStrictEqual([1170 + 384 + 15, 1170 + 384 + 384 + 15, 1170 + 384 + 384 + 3 * 64, 1170 + 384 + 384 + 4 * 64, 1170 + 384 + 384, 1170 + 384]);
+    ]).toStrictEqual([1170, 1170, 1170 + 384, 1170 + 384, 1170, 1170, 1170]);
   });
 
   // 9.8.1, Table 122: of a direct descriptor the DrawFont keeps Flags, MissingWidth, FontFile, FontFile2 and FontFile3, and no other entry.
@@ -58,13 +59,13 @@ describe('the bytes a DrawFont counts', () => {
     ]).toStrictEqual([1170 + 3 * 384, 1170 + 3 * 384 + 3, 1170 + 384]);
   });
 
-  // 9.7.3, Table 116: the descendant's CIDSystemInfo, of which only Ordering is kept. 768, 4 for the key, 3 for Cid, 384 and 5 for Type0, and 384 and 10 for Identity-H, 1,558.
+  // 9.7.3, Table 116: the descendant's CIDSystemInfo, of which only Ordering is kept. 768, 4 for the key, 3 for Cid, and 384 and 5 for Type0, 1,164.
   it('counts 384 bytes for a direct CIDSystemInfo and for its Ordering, and the bytes of the Ordering string', () => {
     expect([
       counted(type0('')),
       counted(type0('/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 0>>')),
       counted(type0('/CIDSystemInfo 12 0 R')),
-    ]).toStrictEqual([1558, 1558 + 2 * 384 + 6, 1558 + 384]);
+    ]).toStrictEqual([1164, 1164 + 2 * 384 + 6, 1164 + 384]);
   });
 
   it("counts a byte for each character of a direct font's key", () => {

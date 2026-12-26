@@ -1,5 +1,5 @@
 {
-  "revision": 108,
+  "revision": 109,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -248,8 +248,6 @@
     "renderPage.heldShownString": 34339,
     "renderPage.clipPathsGlyphs": 29214,
     "renderPage.clipPathsNode": 1410630,
-    "renderPage.clipFont512Items": 2021,
-    "renderPage.clipFont513Items": 1085,
     "renderPage.clipFontStrings100": 1430,
     "renderPage.clipFontStrings101": 472,
     "renderPage.stroke": 1106,
@@ -321,7 +319,7 @@
     "renderPage.evictedClipProgram": 13071,
     "renderPage.forwardedWarnings": 1943,
     "renderPage.unreadableContentsItem": 1731,
-    "renderPage.keptFontEntries": 139544,
+    "renderPage.keptFontEntries": 139539,
     "renderPage.longFilterName": 4168,
     "renderPage.rowCacheMisses": 8854,
     "renderPage.nonNumberDecode": 11273,
@@ -403,6 +401,8 @@
     "renderPage.overriddenMove": 627,
     "extractText.sharedFontValues": 234352,
     "extractText.editedCharProcs": 13633,
-    "renderPage.damagedGlyphs": 16378
+    "renderPage.damagedGlyphs": 16378,
+    "renderPage.clipFontNameFilling": 1391,
+    "renderPage.clipFontNamePast": 472
   }
 }

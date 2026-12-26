@@ -243,19 +243,16 @@ const refusal = (clip: DrawClip | undefined): ReadonlyArray<string> | string | u
   }
 };
 
-// Simple fonts without a program, each giving A a width: two whose direct Differences arrays hold 512 and 513 references to objects the document does not hold, which the fonts' glyphs keep one item each, and two whose BaseFont names are 127 and 128 bytes. Each counts 768, 5 for its key, 389 for its Subtype Type1 and a byte for each byte of its BaseFont, and for an Encoding dictionary holding a Differences array 768 and 64 for each item the array reduces to.
-const references = (count: number): string => Array.from({ length: count }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
+// Simple fonts without a program, each giving A a width. Each counts 768, 5 for its key, 389 for its Subtype Type1 and a byte for each byte of its BaseFont, and 384 for the codes a Differences array names without a predefined BaseEncoding.
 const countedFont = (number: number, baseFont: string, encoding = ''): TestObject => ({
   number,
   body: `<</Type/Font/Subtype/Type1/BaseFont/${baseFont}${encoding}/FirstChar 65/LastChar 65/Widths[667]>>`,
 });
-const ITEMS_512 = countedFont(141, 'Items', `/Encoding<</Differences[${references(512)}]>>`);
-const ITEMS_513 = countedFont(141, 'Items', `/Encoding<</Differences[${references(513)}]>>`);
 const NAME_127 = countedFont(141, 'N'.repeat(127));
 const NAME_128 = countedFont(141, 'N'.repeat(128));
-const BOTH = countedFont(141, 'N'.repeat(130), `/Encoding<</Differences[${references(515)}]>>`);
-// What ITEMS_513 counts: 1,162, 5 for Items, 768 and 513 × 64.
-const ITEMS_513_BYTES = 34_767;
+// A font that counts many bytes: 1,162 and 33,605 for its BaseFont.
+const LARGE = countedFont(141, 'N'.repeat(33_605));
+const LARGE_BYTES = 34_767;
 const COUNTED_RESOURCES = '/Font<</F1 101 0 R/B 141 0 R/T3 131 0 R>>';
 // A Type 3 font whose glyph a runs procedure 132 with font B among its resources.
 const COUNTED_TYPE3: TestObject = {
@@ -266,23 +263,23 @@ const COUNTED_TYPE3: TestObject = {
 describe('bytes of the fonts of text clips', () => {
   const clip = { content: 'BT /B 10 Tf 7 Tr (A) Tj ET', resources: COUNTED_RESOURCES };
 
-  it("counts 64 bytes for each item of a font's reduced Differences array and a byte for each byte of its BaseFont, beside the glyph", () => {
+  it("counts a byte for each byte of a font's BaseFont and 384 bytes for the codes its Differences array names, however long it is, beside the glyph", () => {
+    // Items is 5 bytes, and references to objects the document does not hold name no code.
+    const references = Array.from({ length: 513 }, (_, index) => `${String(1000 + index)} 0 R`).join(' ');
     const counted = [
-      peakBytes(clip, [ITEMS_512], GLYPH + 34_703),
-      // 257 times 65 /A reduces to 65 and one name, since each later 65 names a code already given.
-      peakBytes(clip, [countedFont(141, 'Reduced', `/Encoding<</Differences[${'65 /A '.repeat(257)}]>>`)], GLYPH + 2065),
-      peakBytes(clip, [ITEMS_513], GLYPH + ITEMS_513_BYTES),
       peakBytes(clip, [NAME_127], GLYPH + 1289),
       peakBytes(clip, [NAME_128], GLYPH + 1290),
-      peakBytes(clip, [BOTH], GLYPH + 35_020),
+      peakBytes(clip, [countedFont(141, 'Items', `/Encoding<</Differences[${'65 /A '.repeat(257)}]>>`)], GLYPH + 1167 + 384),
+      peakBytes(clip, [countedFont(141, 'Items', `/Encoding<</Differences[${references}]>>`)], GLYPH + 1167),
+      peakBytes(clip, [LARGE], GLYPH + LARGE_BYTES),
     ];
-    expect(counted).toStrictEqual(Array.from({ length: 6 }, () => ({ made: 1, refused: 'clip-paths' })));
+    expect(counted).toStrictEqual(Array.from({ length: 5 }, () => ({ made: 1, refused: 'clip-paths' })));
   });
 
   it('counts a font once for each text object that adds its glyphs to a clip', () => {
     const once = { content: 'BT /B 10 Tf 7 Tr (A) Tj (A) Tj ET', resources: COUNTED_RESOURCES };
     const twice = { content: 'BT /B 10 Tf 7 Tr (A) Tj ET BT /B 10 Tf 7 Tr (A) Tj ET', resources: COUNTED_RESOURCES };
-    expect([peakBytes(once, [ITEMS_513], 2 * GLYPH + ITEMS_513_BYTES), peakBytes(twice, [ITEMS_513], 2 * GLYPH + 2 * ITEMS_513_BYTES)]).toStrictEqual([
+    expect([peakBytes(once, [LARGE], 2 * GLYPH + LARGE_BYTES), peakBytes(twice, [LARGE], 2 * GLYPH + 2 * LARGE_BYTES)]).toStrictEqual([
       { made: 1, refused: 'clip-paths' },
       { made: 2, refused: 'clip-paths' },
     ]);
@@ -290,7 +287,7 @@ describe('bytes of the fonts of text clips', () => {
 
   it('counts each font whose glyphs a single text object adds to a clip', () => {
     const page = { content: 'BT /B 10 Tf 7 Tr (A) Tj /C 10 Tf (A) Tj ET', resources: '/Font<</B 141 0 R/C 142 0 R>>' };
-    expect(peakBytes(page, [ITEMS_513, countedFont(142, 'N'.repeat(128))], 2 * GLYPH + ITEMS_513_BYTES + 1290)).toStrictEqual({
+    expect(peakBytes(page, [LARGE, countedFont(142, 'N'.repeat(128))], 2 * GLYPH + LARGE_BYTES + 1290)).toStrictEqual({
       made: 1,
       refused: 'clip-paths',
     });
@@ -301,10 +298,7 @@ describe('bytes of the fonts of text clips', () => {
     const last = { content: 'BT /F1 10 Tf 4 Tr (A) Tj /B 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
     const first = { content: 'BT /B 10 Tf 4 Tr (A) Tj /F1 10 Tf (A) Tj ET', resources: COUNTED_RESOURCES };
     expect(
-      [last, first].flatMap(page => [
-        paintsBefore(page, [ITEMS_513], 2 * GLYPH + F1 + ITEMS_513_BYTES),
-        paintsBefore(page, [ITEMS_513], 2 * GLYPH + F1 + ITEMS_513_BYTES - 1),
-      ]),
+      [last, first].flatMap(page => [paintsBefore(page, [LARGE], 2 * GLYPH + F1 + LARGE_BYTES), paintsBefore(page, [LARGE], 2 * GLYPH + F1 + LARGE_BYTES - 1)]),
     ).toStrictEqual([
       { paints: 2, reason: undefined },
       { paints: 1, reason: 'clip-paths' },
@@ -320,8 +314,8 @@ describe('bytes of the fonts of text clips', () => {
     const unended = { content: 'BT /T3 10 Tf 7 Tr (a) Tj ET BT /B 10 Tf 7 Tr (AAA) Tj ET', resources: COUNTED_RESOURCES };
     const procedure = { number: 132, body: streamBody('', '1000 0 d0 BT /B 10 Tf 7 Tr (A) Tj') };
     expect([
-      peakBytes(restarted, [ITEMS_513], 4 * GLYPH + ITEMS_513_BYTES + F1),
-      peakBytes(unended, [ITEMS_513, COUNTED_TYPE3, procedure], 3 * GLYPH + ITEMS_513_BYTES),
+      peakBytes(restarted, [LARGE], 4 * GLYPH + LARGE_BYTES + F1),
+      peakBytes(unended, [LARGE, COUNTED_TYPE3, procedure], 3 * GLYPH + LARGE_BYTES),
     ]).toStrictEqual([
       { made: 2, refused: 'clip-paths' },
       { made: 1, refused: 'clip-paths' },
@@ -337,9 +331,9 @@ describe('bytes of the fonts of text clips', () => {
     // A clipping path the procedure makes is counted beside the glyph and font the text object it runs in has added.
     const clipped = { number: 132, body: streamBody('', `1000 0 d0 ${POINT_CLIP}`) };
     expect([
-      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * ITEMS_513_BYTES),
-      peakBytes(after, [ITEMS_513, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * ITEMS_513_BYTES),
-      peakBytes(page, [ITEMS_513, COUNTED_TYPE3, clipped], GLYPH + ITEMS_513_BYTES + 17),
+      peakBytes(page, [LARGE, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * LARGE_BYTES),
+      peakBytes(after, [LARGE, COUNTED_TYPE3, procedure], 2 * GLYPH + 2 * LARGE_BYTES),
+      peakBytes(page, [LARGE, COUNTED_TYPE3, clipped], GLYPH + LARGE_BYTES + 17),
     ]).toStrictEqual([
       { made: 2, refused: 'clip-paths' },
       { made: 3, refused: 'clip-paths' },

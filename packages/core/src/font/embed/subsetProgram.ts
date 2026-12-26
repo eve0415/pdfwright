@@ -1,7 +1,7 @@
 import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { SfntTable } from './writeSfnt.ts';
 
-import { glyphLocations } from './glyphClosure.ts';
+import { subsetLocations } from './glyphClosure.ts';
 import { writeSfnt } from './writeSfnt.ts';
 
 // The largest glyf length short loca entries can address: an Offset16 holds half the offset, at most 65,535, and the glyphs are padded to 4 bytes, so the last offset is a multiple of 4 no greater than 131,070.
@@ -36,10 +36,14 @@ export const subsetProgram = (internals: TrueTypeOutlineInternals, glyphCount: n
   const head = tables.get('head') ?? new Uint8Array();
   const hhea = tables.get('hhea') ?? new Uint8Array();
   const hmtx = tables.get('hmtx') ?? new Uint8Array();
-  const locations = glyphLocations(internals);
+  const locations = subsetLocations(internals);
+  const lengthOf = (glyph: number): number => {
+    const [start, end] = locations(glyph);
+    return end - start;
+  };
   let glyfLength = 0;
   for (const glyph of kept) {
-    glyfLength += padded(locations.end(glyph) - locations.start(glyph));
+    glyfLength += padded(lengthOf(glyph));
   }
   const short = glyfLength <= MAX_SHORT_GLYF_BYTES;
   // OpenType hmtx: numberOfHMetrics longHorMetric records of advanceWidth and lsb, then an lsb for each later glyph, which takes the advance of the last record.
@@ -55,7 +59,7 @@ export const subsetProgram = (internals: TrueTypeOutlineInternals, glyphCount: n
       write: target => {
         let at = 0;
         for (const glyph of kept) {
-          const data = glyf.subarray(locations.start(glyph), locations.end(glyph));
+          const data = glyf.subarray(...locations(glyph));
           target.set(data, at);
           at += padded(data.length);
         }
@@ -79,7 +83,7 @@ export const subsetProgram = (internals: TrueTypeOutlineInternals, glyphCount: n
           for (; next <= glyph; next++) {
             put(next, offset);
           }
-          offset += padded(locations.end(glyph) - locations.start(glyph));
+          offset += padded(lengthOf(glyph));
         }
         for (; next <= glyphCount; next++) {
           put(next, offset);
