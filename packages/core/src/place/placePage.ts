@@ -31,7 +31,7 @@ import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { copyDictionaryWith, copyDirectWith } from '../object/cloneObject.ts';
-import { dictionaryOf, latin1, nameOf, numberOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../object/streamBytes.ts';
@@ -465,7 +465,6 @@ interface ResourceSharing {
 }
 
 const resourceSharing = new WeakMap<PageCopy['source']['pages'], ResourceSharing>();
-const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
 // ISO 32000-1:2008, 7.7.3.4 and 7.8.3: a page can share its effective Resources with pages that name or inherit the same dictionary.
 const sharedResources = ({ objects, pages }: PageCopy['source']): ReadonlySet<string> => {

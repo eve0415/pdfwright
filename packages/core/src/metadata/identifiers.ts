@@ -1,17 +1,16 @@
 import type { ObjectChange } from '../document/editedObjects.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { createMd5, md5 } from '../hash/md5.ts';
-
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 /**
  * Formats 16 bytes as `uuid:` and lowercase hexadecimal in 8-4-4-4-12 groups.
  * XMP Part 1 8.2.2.3 "does not require any particular methodology for creating a GUID, nor does it require any specific means of formatting the GUID as a simple XMP value", and the value claims no RFC 9562 version.
  */
 export const formatUuid = (bytes: Uint8Array): string => {
-  const digits = hex(bytes);
+  const digits = hexText(bytes);
   return `uuid:${digits.slice(0, 8)}-${digits.slice(8, 12)}-${digits.slice(12, 16)}-${digits.slice(16, 20)}-${digits.slice(20, 32)}`;
 };
 

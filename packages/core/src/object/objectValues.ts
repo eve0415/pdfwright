@@ -1,5 +1,7 @@
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from './pdfObject.ts';
+
+import { nameIs } from './nameBytes.ts';
 
 export type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
@@ -10,15 +12,17 @@ export interface Dereferencer {
 
 const LATIN1_CHUNK = 4096;
 
+/** The bytes as text of one character each, byte n as U+00nn, so that different bytes always give different text. A TextDecoder labeled `latin1` or `ascii` does not: the WHATWG Encoding Standard makes both labels windows-1252, which reads 0x80 to 0x9F as other characters. */
 export const latin1 = (bytes: Uint8Array): string => {
-  // Built from chunks rather than a character at a time, so that a short text is one flat string rather than a chain of one-character concatenations, which a runtime can keep at several times the text's size.
-  let text = '';
+  // Joined from chunks rather than built a character at a time, so that the text is one flat string rather than a chain of one-character concatenations, which a runtime can keep at several times the text's size.
+  const chunks: Array<string> = [];
   for (let start = 0; start < bytes.length; start += LATIN1_CHUNK) {
-    text += String.fromCharCode(...bytes.subarray(start, start + LATIN1_CHUNK));
+    chunks.push(String.fromCharCode(...bytes.subarray(start, start + LATIN1_CHUNK)));
   }
-  return text;
+  return chunks.join('');
 };
 
+/** The entries of a dictionary or of a stream's dictionary. */
 export const dictionaryOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
   if (value?.kind === 'dictionary') {
     return value.entries;
@@ -26,7 +30,14 @@ export const dictionaryOf = (value: PdfObject | undefined): PdfDictionaryEntries
   return value?.kind === 'stream' ? value.dictionary : undefined;
 };
 
+/** The text of a name, by `latin1`. */
 export const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? latin1(value.bytes) : undefined);
+
+/** Whether a value is the name `text`, a name of ASCII characters. Unlike comparing `nameOf`, it builds no text from a name of any length. */
+export const nameEquals = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && nameIs(value.bytes, text);
+
+/** The key of an indirect object in a Map or Set, its object number and generation as `12 0`. */
+export const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
 /** An integer or real value as a number; a real a created document holds as an exact rational is divided out. */
 export const numberOf = (value: PdfObject | undefined): number | undefined => {

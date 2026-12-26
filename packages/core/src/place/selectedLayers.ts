@@ -9,7 +9,7 @@ import { MAX_EXPRESSION_DEPTH, OptionalContent } from '../content/optionalConten
 import { unreadable } from '../error/unreadable.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
-import { latin1, nameOf } from '../object/objectValues.ts';
+import { latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -33,8 +33,6 @@ const encoded = (bytes: Uint8Array): Uint8Array => {
   currentMeter().charge(bytes.byteLength);
   return deflateStreamBytes(bytes);
 };
-
-const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
 // A reader that keeps each value whose visibility the filter asks for, a property list or a form or image OC entry, so that the groups the page's content names can be listed.
 class NamingOptionalContent extends OptionalContent {

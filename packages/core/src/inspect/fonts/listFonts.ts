@@ -10,6 +10,7 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
+import { hexText } from '../../bytes/hexText.ts';
 import { INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
@@ -171,8 +172,6 @@ const internals = (document: LoadedDocument): DocumentInternals => {
   return parts;
 };
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 const UNREAD = Symbol('unread');
 
 /** Reads the objects of one font entry; an object that cannot be read is reported as a problem of the entry, which is kept. */
@@ -225,7 +224,7 @@ const programOf = (reader: EntryReader, font: FontModel, descriptor: PdfDictiona
     const type = font.subtype === 'Type0' ? font.descendant?.subtype : font.subtype;
     const form = fileSubtype === undefined ? file : `${file}/${latin1(fileSubtype)}`;
     const matchesFontType = ACCEPTED.get(type ?? '')?.includes(form) ?? false;
-    return { embedding: { state: 'embedded', file, fileSubtype, matchesFontType }, identity: hex(streamMd5(stream.data)) };
+    return { embedding: { state: 'embedded', file, fileSubtype, matchesFontType }, identity: hexText(streamMd5(stream.data)) };
   }
   return { embedding: { state: 'not-embedded', standard14 }, identity: undefined };
 };
