@@ -3,8 +3,7 @@ import type { PdfObject } from '../object/publicObject.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { parseIccProfile } from '../icc/iccProfile.ts';
-import { parseBorrowedIccStructure } from '../icc/iccStructure.ts';
+import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 
@@ -46,6 +45,8 @@ const ALTERNATES = { 1: 'DeviceGray', 3: 'DeviceRGB', 4: 'DeviceCMYK' } as const
 /** Checks a profile for drawing in an ICCBased space and builds the space's stream with the profile Flate-compressed. */
 export const iccSpaceStream = (options: IccBasedOptions): IccSpaceStream => {
   const profile = parseIccProfile(options.profile);
+  // Another reader may refuse a profile with any malformed tag, so none is written.
+  refuseUnreadableTags(profile);
   const { profileClass, colorSpace } = profile.header;
   // ISO 32000-1:2008, 8.6.5.5, Table 68 lists the input, display, output and colour space classes; Lab data is not taken, since its components do not lie in 0–1 and no device space can be its Alternate.
   if (!['input', 'display', 'output', 'colorSpace'].includes(profileClass)) {
@@ -56,14 +57,9 @@ export const iccSpaceStream = (options: IccBasedOptions): IccSpaceStream => {
     throw new ValidationError('an ICCBased space needs a profile with Gray, RGB or CMYK data', 'color-space');
   }
   // ISO 32000-1:2008, 8.6.5.5: "only the “to CIE” profile information (AToB in ICC terminology) shall be used"; ICC.1:2022, 8.3 to 8.5 and 8.7 require AToB0 of every profile here except a three-component matrix-based one, which has colorant and TRC tags, and a monochrome one, which has a grayTRC tag.
-  // A Gray profile may carry RGB TRC tags as well, and the parsed profile then reports those, so the grayTRC tag is looked up in the tag table.
   const { trc } = profile;
   const matrix =
-    components === 1
-      ? parseBorrowedIccStructure(profile.bytes).tags.some(tag => tag.signature === 'kTRC')
-      : components === 3
-        ? trc !== undefined && 'red' in trc && profile.colorants !== undefined
-        : false;
+    components === 1 ? trc !== undefined && 'gray' in trc : components === 3 ? trc !== undefined && 'red' in trc && profile.colorants !== undefined : false;
   if (profile.deviceToPcs[0] === undefined && !matrix) {
     throw new ValidationError('an ICCBased space needs a profile with the device-to-PCS transform its data colour space requires', 'color-space');
   }

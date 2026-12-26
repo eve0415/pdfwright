@@ -16,7 +16,15 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { gammaCurveTag, iccProfileBytes, xyzTag } from '../../testing/iccProfileBytes.ts';
+import {
+  gammaCurveTag,
+  iccProfileBytes,
+  lut16Tag,
+  parametricCurveTag,
+  rgbProfileWithCurve,
+  withMalformedCopyright,
+  xyzTag,
+} from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -268,6 +276,53 @@ const truncation = (count: number): string | undefined => {
   });
   return page.warnings.find(warning => warning.kind === 'warnings-truncated')?.detail;
 };
+
+// Fills in the colour space B of the page `drawnIn` draws, on both sides of the threshold of the curves below.
+const fills = '/B cs 0.5 0.75 0.1875 sc 0 1 1 1 re f 1 0.5 0.25 sc 1 1 1 1 re f';
+
+// The page that `content` draws with B an ICCBased space of `profile`.
+const drawnIn = (profile: Uint8Array, content: string, components = 3): RenderedPage =>
+  render({ pages: [{ content, resources: '/ColorSpace<</B[/ICCBased 100 0 R]>>', entries: SMALL }], objects: [iccStream(100, components, profile)] });
+
+// A Gray profile of exponent 1.5 with `tags` beside its grayTRC tag.
+const grayWith = (tags: ReadonlyArray<readonly [string, Uint8Array]>) =>
+  iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.5)], ...tags] });
+
+describe('profiles that a transform reads only in part', () => {
+  it('draws through a profile whose copyright tag is malformed as through the sound profile, with no warning', () => {
+    const sound = rgbProfileWithCurve(gammaCurveTag(1.5));
+    const page = drawnIn(withMalformedCopyright(sound), fills);
+    expect([ink(page), page.warnings]).toStrictEqual([ink(drawnIn(sound, fills)), []]);
+    expect(ink(page)).not.toStrictEqual(ink(drawnIn(rgbProfileWithCurve(gammaCurveTag(2.2)), fills)));
+  });
+
+  // ICC.1:2022, 10.18, Table 68: type 3 with g = 2, a = 1, b = -0.25 and d = 0.125 gives (x - 0.25)², 0 where x - 0.25 is negative.
+  it('draws through a parametric curve whose power takes a negative base', () => {
+    const page = drawnIn(rgbProfileWithCurve(parametricCurveTag(3, [2, 1, -0.25, 0.5, 0.125])), fills);
+    const linear = '/B cs 0.0625 0.25 0 sc 0 1 1 1 re f 0.5625 0.0625 0 sc 1 1 1 1 re f';
+    expect([ink(page), page.warnings]).toStrictEqual([ink(drawnIn(rgbProfileWithCurve(gammaCurveTag(1)), linear)), []]);
+  });
+
+  it('draws through the grayTRC tag of a Gray profile that also holds RGB TRC tags', () => {
+    const both = grayWith([
+      ['rTRC', gammaCurveTag(3)],
+      ['gTRC', gammaCurveTag(3)],
+      ['bTRC', gammaCurveTag(3)],
+    ]);
+    const fill = '/B cs 0.5 sc 0 1 1 1 re f';
+    const page = drawnIn(both, fill, 1);
+    expect([ink(page), page.warnings]).toStrictEqual([ink(drawnIn(grayWith([]), fill, 1)), []]);
+  });
+});
+
+// ICC.1:2022, 10.10: lut16Type writes L* 100 as FF00h and a* and b* 0 as 8000h, so each ink takes 15,000 off a lightness that is L* 100 for no ink and about L* 31 for full ink.
+it('draws full ink of a CMY profile as black and no ink as white', () => {
+  const corners = Array.from({ length: 8 }, (_, bits) => [0xff_00 - 15_000 * ((bits & 1) + ((bits >> 1) & 1) + (bits >> 2)), 0x80_00, 0x80_00]).flat();
+  const profile = iccProfileBytes({ profileClass: 'prtr', colorSpace: 'CMY ', pcs: 'Lab ', tags: [['A2B0', lut16Tag(3, 3, corners)]] });
+  const page = drawnIn(profile, '/B cs 1 1 1 sc 0 0 4 3 re f 0 0 0 sc 1 1 1 1 re f');
+  const gray = drawnIn(profile, '0 g 0 0 4 3 re f 1 g 1 1 1 1 re f');
+  expect([ink(page), page.warnings]).toStrictEqual([ink(gray), []]);
+});
 
 describe('colour warnings with a reason', () => {
   const garbage: TestObject = { number: 100, body: streamBody('/N 3', 'this is not a profile') };

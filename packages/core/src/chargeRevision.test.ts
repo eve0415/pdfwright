@@ -52,6 +52,7 @@ import { keptFormContentPage, keptFormCountPage } from './content/keptFormConten
 import { imageJpeg } from './document/encodedImageFixture.ts';
 import { largeCidPage, largeCollectionCidPage, largeCollectionCidProvider } from './font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from './font/testing/nonFiniteOutlinePage.ts';
+import { gammaCurveTag, rgbProfileWithCurve, withMalformedCopyright } from './testing/iccProfileBytes.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
@@ -133,6 +134,7 @@ const expectedInputs = {
   textClipReadAgainSource: 'f9b1c24fe168d8bb8e940f4bff325a987960306693e9ccf512eb7b5453c46b3d',
   longNameTextClipSource: '92a481eacb0c8e14976e95a8b5f3056fca77aa15af13f43ff004a163ce92acb4',
   untrackedFormsSource: 'f839008c925ecf0a69cd99f7955b2290572ffda4ea979bff87654bc6866b95f3',
+  malformedCopyrightSource: '9e29a0136a681e981588c241301168f4885a7623963fa497ae8e941421e77302',
   sharedProfileSource: 'dc5a232b9c1b9780873d436471a50c6f41031ac19cd5fa2251fc8d75b23f047b',
   cffTextSource: 'fb432cdf53fc263d9852b3c6a918b6cd4bd5678caba6bfcc2348a1f0079772b4',
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
@@ -2166,6 +2168,13 @@ const textClipReadAgainSource = (longName = false): Uint8Array<ArrayBuffer> => {
   );
 };
 
+// A fill in an ICCBased space whose profile has a malformed copyright tag: the profile is used, so the indirect Alternate, object 6, stays unread.
+const malformedCopyrightSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ColorSpace<</T[/ICCBased 5 0 R]>>', '/T cs 0.2 0.4 0.6 sc 0 0 20 30 re f', [
+    { number: 5, body: streamBody('/N 3/Alternate 6 0 R', latin1Text(withMalformedCopyright(rgbProfileWithCurve(gammaCurveTag(1.5))))) },
+    { number: 6, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
+  ]);
+
 // A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a keptStateScaleBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
 const sharedProfileSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ColorSpace<</S 5 0 R/T 7 0 R>>', '/T cs 0.2 0.4 0.6 sc 0 0 20 30 re f /S cs 1 sc 20 0 20 30 re f', [
@@ -4009,6 +4018,7 @@ const inputs = {
   textClipReadAgainSource: textClipReadAgainSource(),
   longNameTextClipSource: textClipReadAgainSource(true),
   untrackedFormsSource: untrackedFormsSource(),
+  malformedCopyrightSource: malformedCopyrightSource(),
   sharedProfileSource: sharedProfileSource(),
   profileGroupsSource: profileGroupsSource(),
   reparsedColorantSource: reparsedColorantSource(),
@@ -5942,6 +5952,7 @@ const chargeMeasurements = () => {
     'renderPage.maskKnockoutSide': () => drawn(inputs.maskKnockoutSideSource),
     'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { keptStateScaleBytes: 262_144, maxRenderBytes: 211_396 }),
     'renderPage.longNameTextClip': () => drawn(inputs.longNameTextClipSource),
+    'renderPage.malformedCopyright': () => drawn(inputs.malformedCopyrightSource),
     'renderPage.sharedProfile': () => drawn(inputs.sharedProfileSource, { keptStateScaleBytes: 16_000 }),
     // The page of heldTintSource drawn into 2 by 2 pixels under a maxHeldBytes of 59,681, one short of the 208 bytes renderPage holds before the tint transform with no parsed object kept and the 59,474 its decoder's buffer of 32,768 bytes beside the 16,384 it replaces counts at the colour resolver's 1.21 times: refused growing that buffer, charged the 16,384 bytes it wrote.
     'renderPage.heldTintRefusal': () =>

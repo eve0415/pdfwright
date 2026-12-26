@@ -12,7 +12,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfString } from '../object/pdfObject.ts';
-import { iccProfileBytes, matrixLutTag } from '../testing/iccProfileBytes.ts';
+import { iccProfileBytes, matrixLutTag, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
@@ -392,6 +392,12 @@ describe('pdfx structural checker', () => {
         /could not be decoded/,
       ],
       ['200 bytes that are not an ICC profile', document => pdfxIntent(document, [], new Uint8Array(200).fill(7)), 'violation', /invalid or unsupported/],
+      [
+        'a profile whose copyright tag is malformed',
+        document => pdfxIntent(document, [], withMalformedCopyright(profile)),
+        'violation',
+        /invalid or unsupported: .*\bcprt\b/,
+      ],
       [
         'a five-colorant profile',
         document => pdfxIntent(document, [], iccProfileBytes({ profileClass: 'prtr', colorSpace: '5CLR', pcs: 'Lab ', tags: [] })),

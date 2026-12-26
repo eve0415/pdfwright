@@ -16,7 +16,7 @@ import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { parseIccProfile } from '../icc/iccProfile.ts';
+import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { pdfTextString, decodeTextString } from '../metadata/documentInfo.ts';
 import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
@@ -185,6 +185,8 @@ const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepar
     throw new ValidationError('document internals are unavailable', 'unreadable-resource');
   }
   const destination = parseIccProfile(options.outputProfile);
+  // checkPdfX4 reports an output profile with a malformed tag, so none is written.
+  refuseUnreadableTags(destination);
   if (destination.header.profileClass !== 'output' || destination.header.colorSpace !== 'CMYK') {
     throw new ValidationError('the output intent needs an output-class CMYK ICC profile', 'color-space');
   }

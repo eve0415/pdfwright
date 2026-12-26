@@ -43,7 +43,8 @@
  * - `providedSymbol` shows five glyphs of Symbol, which embeds no program and has no Encoding, from a CFF program fontProvider gives, selected by the names the Symbol encoding of ISO 32000-1:2008, Annex D.5 gives their codes rather than through the program's own built-in encoding.
  * - `nonFiniteOutlines` fills A in three CFF fonts, whose outline has a point no double holds in each, from a charstring whose lines add up past it, a FontMatrix and a seac accent offset, and then clips with each A in render mode 7 and fills the page, so that each glyph is drawn as the box of a font that cannot be drawn.
  * - `damagedStreams` draws a form followed by another keyword in place of endobj, a form whose endobj runs into the header of the next object, and the form that header begins.
+ * - `profileCurves` fills in an ICCBased space whose profile has a malformed copyright tag and a parametric curve that takes a power of a negative base, in one whose Gray profile holds RGB TRC tags beside its grayTRC tag, in a Separation space whose type 4 tint transform truncates a base-10 logarithm, and in an ICCBased space whose CMY profile's full ink is not black.
  *
  * Raise this revision whenever identical input and options produce different pixels, PNG bytes or resampled codes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 32;
+export const RENDER_REVISION: number = 33;

@@ -1,5 +1,5 @@
 {
-  "revision": 32,
+  "revision": 33,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -200,6 +200,10 @@
     "unendedJpeg": {
       "rgba": "9b6a5a8f518d571de9af19492b9904b6033576d7c0b81f0c79fc1071a90cca09",
       "png": "92892d11d4bc1f548b57785853fe11b5d2459025be44be8d13aa8c5be88dd8f3"
+    },
+    "profileCurves": {
+      "rgba": "2f08700c4b1ef6180bc655c2572533dc47361aed25d817849795b53578f36390",
+      "png": "bdfb8327e2611f06517e1620b0cea55cfc0132c77ad78099c581545ecc10ce3e"
     }
   },
   "resampleRows": "920943a39a01c1b005e42303cc1cf838e599bbb4bc6954919a01cb8bf475eac6",

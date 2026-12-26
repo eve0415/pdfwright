@@ -1,5 +1,6 @@
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { Xyz } from '../icc/iccStructure.ts';
+import type { CalRgbSource } from './calibratedSource.ts';
 import type { ColorSource, ColorTransform, ColorTransformOptions } from './createColorTransform.ts';
 
 import * as fc from 'fast-check';
@@ -306,6 +307,42 @@ describe('converted values', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 8.6.5.3: a CalRGB space's (1, 1, 1) is the sum of its Matrix columns, here 0.9642, 1 and 0.8249, the D50 WhitePoint, with one axis moved.
+  it.each(
+    [0, 1, 2].flatMap(axis =>
+      [
+        { by: 0.009, white: true },
+        { by: 0.011, white: false },
+      ].flatMap(({ by, white }) => [
+        { axis, by, white },
+        { axis, by: -by, white },
+      ]),
+    ),
+  )('takes CalRGB (1, 1, 1) with XYZ axis $axis off its WhitePoint by $by as white: $white', ({ axis, by, white }) => {
+    const matrix: CalRgbSource['matrix'] = [
+      0.4 + (axis === 0 ? by : 0),
+      0.1 + (axis === 1 ? by : 0),
+      0.2 + (axis === 2 ? by : 0),
+      0.3,
+      0.5,
+      0.3,
+      0.2642,
+      0.4,
+      0.3249,
+    ];
+    const output = converted({ kind: 'calRGB', whitePoint: D50, gamma: [1, 1, 1], matrix }, destination(), relative, [1, 1, 1]);
+    const [fx = 0, fy = 0, fz = 0] = [0, 1, 2].map(index => Math.cbrt(1 + (index === axis ? by / ([D50.x, D50.y, D50.z][index] ?? 1) : 0)));
+    const encoded = [(500 * (fx - fy) + 128) / 255, (200 * (fy - fz) + 128) / 255, Math.min(1, (116 * fy - 16) / 100), 0];
+    expect(largestDifference(output, white ? [0, 0, 0, 0] : encoded)).toBeLessThan(1e-9);
+  });
+
+  // The sRGB primaries under D65 as producers write them, with four decimals, adapted to D50.
+  it('maps CalRGB white under a WhitePoint other than D50 to exactly no ink', () => {
+    const matrix = [0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505] as const;
+    const calibrated: ColorSource = { kind: 'calRGB', whitePoint: { x: 0.9505, y: 1, z: 1.089 }, gamma: [2.2, 2.2, 2.2], matrix };
+    expect(converted(calibrated, destination(), relative, [1, 1, 1])).toStrictEqual([0, 0, 0, 0]);
+  });
+
   it.each([
     { label: 'RGB white under the absolute intent', intent: 'absoluteColorimetric' as const, input: [1, 1, 1] },
     { label: 'RGB one ulp below white', intent: 'relativeColorimetric' as const, input: [1, 1, 1 - Number.EPSILON / 2] },
@@ -338,6 +375,20 @@ describe('converted values', () => {
         input,
       );
       expect(largestDifference(output, scaled(input, sourceWhite, destinationWhite))).toBeLessThan(1e-12);
+    });
+
+    // 2^-16 is the smallest positive s15Fixed16 number.
+    it.each(['x', 'y', 'z'] as const)('refuses a destination media white whose %s is not positive', axis => {
+      const create = (value: number, intent: 'absoluteColorimetric' | 'relativeColorimetric') => (): void => {
+        const profile = iccProfile({ mediaWhitePoint: { ...destinationWhite, [axis]: value } });
+        createColorTransform({ kind: 'icc', profile: iccProfile() }, profile, { intent, blackPointCompensation: false });
+      };
+      for (const value of [0, -(2 ** -16)]) {
+        expect(create(value, 'absoluteColorimetric')).toThrow(InvalidProfileError);
+        expect(create(value, 'absoluteColorimetric')).toThrow(expect.objectContaining({ reason: 'bad-tag-data', tag: 'wtpt' }));
+        expect(create(value, 'relativeColorimetric')).not.toThrow();
+      }
+      expect(create(2 ** -16, 'absoluteColorimetric')).not.toThrow();
     });
 
     it('ignores the media whites under the relative intent', () => {

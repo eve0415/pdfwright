@@ -17,10 +17,11 @@
  * - `damagedStreams` fully rewrites a file with a stream followed by another keyword in place of endobj, a stream whose endobj runs into the header of the next object, and a stream with 2,000 spaces after the keyword stream.
  * - `cmykPdfX` streams a PDF/X-4 save after CMYK conversion of fills, images, forms, transparency groups, a luminosity mask and axial shading.
  * - `cmykMesh` converts Coons patch shading to CMYK.
+ * - `cmykProfiles` converts to CMYK fills in a CalRGB space whose (1, 1, 1) is not its white, in an ICCBased space whose profile has a malformed copyright tag and a parametric curve that takes a power of a negative base, and in a Separation space whose type 4 tint transform truncates a base-10 logarithm.
  * - `cffFont` embeds a CID-keyed CFF font as CIDFontType0C, with text shown and positioned glyphs that copy a glyph under a second CID.
  * - `refusedCffFont` embeds a CID-keyed CFF font whose shown glyph A draws past the largest double, so that its walk is refused and the program keeps its global subroutines whole.
  * - `verticalText` shows text with the horizontal and vertical handles of one TrueType font, whose Type 0 fonts share a CIDFont with DW2 and W2, and shows and positions vertical text with a CFF font whose vertical metrics are fractions in glyph space.
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 18;
+export const OUTPUT_REVISION: number = 19;

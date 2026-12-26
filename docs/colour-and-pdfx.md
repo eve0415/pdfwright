@@ -186,6 +186,8 @@ One conversion that takes more than `convertToCmyk`'s `maxCarrierScanSteps` such
 
 ### ICC profiles
 
+`parseIccProfile` reads a profile in which a tag no colour transform uses is malformed, and a `tag-unreadable` warning in `warnings` names the tag. These tags are the description (`desc`), copyright (`cprt`), media black point (`bkpt`) and chromatic adaptation (`chad`), whose value is then `undefined`, and the transfer curves of the other kind of data: `kTRC` in a profile whose data is not Gray, and `rTRC`, `gTRC` and `bTRC` in one whose data is. `convertToCmyk` and `renderPage` convert colours through such a profile when it belongs to one of the document's `ICCBased` spaces, and `convertToCmyk` also takes it as `sourceRgbProfile`. `writeGtsPdfxOutputIntent`, `convertToCmyk` for its `outputProfile`, and `iccBased` refuse it with `InvalidProfileError`. `checkPdfX4` reports a violation for an output intent that holds one.
+
 `parseIccProfile` limits input to 24 MiB by default before making its own copy and throws `ResourceLimitError` past it. Its `maxIccProfileBytes` option sets another limit of at least 132 bytes.
 
 `convertToCmyk`, `writeGtsPdfxOutputIntent` and `checkPdfX4` apply the 24 MiB default to every profile they parse.

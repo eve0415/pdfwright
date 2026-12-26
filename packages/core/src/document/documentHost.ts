@@ -19,7 +19,7 @@ export interface DocumentHost {
    * Writes an ICCBased colour space (ISO 32000-1:2008, 8.6.5.5) as a stream holding the Flate-compressed profile, with N from the profile's data colour space and the device space of that N as Alternate, even if nothing draws with it.
    * A profile with bytes identical to an earlier call's returns that call's space, so the document gains one stream for it; the profiles a loaded file already holds are not compared.
    * The profile must be an input, display, output or colour space profile with Gray, RGB or CMYK data and the device-to-PCS transform ICC.1 requires for that data: AToB0, or for RGB the colorant and TRC tags, or for Gray the grayTRC tag; any other throws ValidationError with reason `color-space`.
-   * A malformed profile throws InvalidProfileError, one over 24 MiB ResourceLimitError, and one with multi-process element tags UnsupportedFeatureError with reason `icc-mpet`.
+   * A malformed profile, even one malformed only in a tag no colour transform reads, throws InvalidProfileError, one over 24 MiB ResourceLimitError, and one with multi-process element tags UnsupportedFeatureError with reason `icc-mpet`.
    */
   iccBased: (options: IccBasedOptions) => IccBased;
   /**

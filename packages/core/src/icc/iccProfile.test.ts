@@ -159,6 +159,34 @@ const lut8Tag = (inputs: number, outputs: number, mark = 0): Uint8Array => {
 const profileWith = (colorSpace: string, pcs: 'XYZ ' | 'Lab ', tags: ReadonlyArray<readonly [string, Uint8Array]>): Uint8Array =>
   iccProfileBytes({ profileClass: 'prtr', colorSpace, pcs, tags });
 
+// An s15Fixed16ArrayType tag of nine numbers, under ICC.1:2022, 10.22.
+const chadTag = (values: ReadonlyArray<number>): Uint8Array => {
+  const bytes = new Uint8Array(44);
+  bytes.set(new TextEncoder().encode('sf32'));
+  for (const [index, value] of values.entries()) {
+    new DataView(bytes.buffer).setInt32(8 + index * 4, value * 65_536);
+  }
+  return bytes;
+};
+
+// A Gray profile that holds the given tags alone, where iccProfileBytes adds a description, a copyright and a media white point.
+const tagged = (tags: ReadonlyArray<readonly [string, Uint8Array]>): Uint8Array => {
+  let end = 132 + tags.length * 12;
+  const placed = tags.map(([signature, data]) => {
+    const offset = end;
+    end += Math.ceil(data.length / 4) * 4;
+    return { signature, offset, size: data.length, data };
+  });
+  return rawIccProfileBytes({
+    profileClass: 'mntr',
+    colorSpace: 'GRAY',
+    pcs: 'XYZ ',
+    length: end,
+    tags: placed.map(({ signature, offset, size }) => ({ signature, offset, size })),
+    data: placed.map(({ offset, data }) => [offset, data]),
+  });
+};
+
 // Returns the reason, offset and tag of an InvalidProfileError, and lets any other outcome fail the test.
 const failure = (bytes: Uint8Array): 'accepted' | { readonly reason: string; readonly offset: number; readonly tag: string | undefined } => {
   try {
@@ -288,11 +316,6 @@ describe('icc profile tags', () => {
   });
 
   it('reads colorants, curves, adaptation, black point and texts from their tags', () => {
-    const chad = new Uint8Array(44);
-    chad.set(new TextEncoder().encode('sf32'));
-    for (let index = 0; index < 9; index++) {
-      new DataView(chad.buffer).setInt32(8 + index * 4, (index - 4) * 0x40_00);
-    }
     const bytes = iccProfileBytes({
       profileClass: 'mntr',
       colorSpace: 'RGB ',
@@ -306,7 +329,7 @@ describe('icc profile tags', () => {
         ['bTRC', gammaCurveTag(1.5)],
         ['kTRC', gammaCurveTag(3)],
         ['bkpt', xyzTag([0.0078125, 0.00390625, 0.001953125])],
-        ['chad', chad],
+        ['chad', chadTag([-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1])],
       ],
     });
     const profile = parseIccProfile(bytes);
@@ -331,7 +354,37 @@ describe('icc profile tags', () => {
     });
   });
 
-  it('falls back to the gray curve and leaves colorants unset when a channel is missing', () => {
+  // ICC.1:2022, 8.3 to 8.5: grayTRC belongs to monochrome profiles and the red, green and blue TRCs to three-component ones.
+  it.each([
+    { colorSpace: 'GRAY', expected: { gray: { kind: 'parametric', functionType: 0, params: [3] } } },
+    {
+      colorSpace: 'RGB ',
+      expected: {
+        red: { kind: 'parametric', functionType: 0, params: [2.5] },
+        green: { kind: 'parametric', functionType: 0, params: [2] },
+        blue: { kind: 'parametric', functionType: 0, params: [1.5] },
+      },
+    },
+  ])('reads the curves of the $colorSpace data colour space from a profile holding both kinds', ({ colorSpace, expected }) => {
+    const bytes = profileWith(colorSpace, 'XYZ ', [
+      ['rTRC', gammaCurveTag(2.5)],
+      ['gTRC', gammaCurveTag(2)],
+      ['bTRC', gammaCurveTag(1.5)],
+      ['kTRC', gammaCurveTag(3)],
+    ]);
+    expect(parseIccProfile(bytes).trc).toStrictEqual(expected);
+  });
+
+  it('leaves the curves of a Gray profile unset when it holds only RGB TRC tags', () => {
+    const bytes = profileWith('GRAY', 'XYZ ', [
+      ['rTRC', gammaCurveTag(2.5)],
+      ['gTRC', gammaCurveTag(2)],
+      ['bTRC', gammaCurveTag(1.5)],
+    ]);
+    expect(parseIccProfile(bytes).trc).toBeUndefined();
+  });
+
+  it('leaves the curves and colorants of an RGB profile unset when a channel is missing', () => {
     const bytes = iccProfileBytes({
       profileClass: 'mntr',
       colorSpace: 'RGB ',
@@ -345,7 +398,57 @@ describe('icc profile tags', () => {
       ],
     });
     const profile = parseIccProfile(bytes);
-    expect([profile.colorants, profile.trc]).toStrictEqual([undefined, { gray: { kind: 'parametric', functionType: 0, params: [3] } }]);
+    expect([profile.colorants, profile.trc]).toStrictEqual([undefined, undefined]);
+  });
+
+  // Each tag holds data of the right type with one part malformed, or data of another type.
+  it.each([
+    { tag: 'desc', data: new TextEncoder().encode('desc\0\0\0\0\0\0\0\u0002AB\0'), at: 8 },
+    { tag: 'cprt', data: new TextEncoder().encode('text\0\0\0\0Free'), at: 0 },
+    { tag: 'bkpt', data: new TextEncoder().encode('text\0\0\0\0a longer text\0'), at: 0 },
+    { tag: 'chad', data: xyzTag([1, 1, 1]), at: 0 },
+  ])('reads the rest of a profile whose $tag tag is malformed and warns', ({ tag, data, at }) => {
+    const tags: ReadonlyArray<readonly [string, Uint8Array]> = [
+      ['desc', new TextEncoder().encode('text\0\0\0\0Name\0')],
+      ['cprt', new TextEncoder().encode('text\0\0\0\0Terms\0')],
+      ['bkpt', xyzTag([0.25, 0.5, 0.75])],
+      ['kTRC', gammaCurveTag(2.5)],
+      ['wtpt', xyzTag([0.5, 1, 0.75])],
+      ['chad', chadTag([1, 0, 0, 0, 1, 0, 0, 0, 1])],
+    ];
+    const profile = parseIccProfile(tagged(tags.map(([name, value]) => [name, name === tag ? data : value])));
+    const expected = { desc: 'Name', cprt: 'Terms', bkpt: { x: 0.25, y: 0.5, z: 0.75 }, chad: [1, 0, 0, 0, 1, 0, 0, 0, 1], [tag]: undefined };
+    expect({ desc: profile.description, cprt: profile.copyright, bkpt: profile.mediaBlackPoint, chad: profile.chromaticAdaptation }).toStrictEqual(expected);
+    expect([profile.trc, profile.mediaWhitePoint]).toStrictEqual([{ gray: { kind: 'parametric', functionType: 0, params: [2.5] } }, { x: 0.5, y: 1, z: 0.75 }]);
+    expect(profile.warnings).toStrictEqual([{ code: 'tag-unreadable', offset: (tagOffset(profile.bytes, tag) ?? 0) + at, tag }]);
+  });
+
+  // ICC.1:2022, 8.3 to 8.5: a transform reads the TRC tags of one kind, so the other kind's tags are informational.
+  it.each([
+    { colorSpace: 'GRAY', tag: 'gTRC' },
+    { colorSpace: 'RGB ', tag: 'kTRC' },
+    { colorSpace: 'CMYK', tag: 'kTRC' },
+  ])('reads the rest of a $colorSpace profile whose $tag tag is malformed and warns', ({ colorSpace, tag }) => {
+    const curves: ReadonlyArray<readonly [string, Uint8Array]> = [
+      ['rTRC', gammaCurveTag(2.5)],
+      ['gTRC', gammaCurveTag(2)],
+      ['bTRC', gammaCurveTag(1.5)],
+      ['kTRC', gammaCurveTag(3)],
+    ];
+    const bytes = profileWith(
+      colorSpace,
+      'XYZ ',
+      curves.map(([name, data]) => [name, name === tag ? xyzTag([1, 1, 1]) : data]),
+    );
+    const profile = parseIccProfile(bytes);
+    expect(profile.trc).toBeDefined();
+    expect(profile.trc).toStrictEqual(parseIccProfile(profileWith(colorSpace, 'XYZ ', curves)).trc);
+    expect(profile.warnings).toStrictEqual([{ code: 'tag-unreadable', offset: tagOffset(bytes, tag), tag }]);
+  });
+
+  it('still refuses a malformed media white point, which the absolute intent reads', () => {
+    const bytes = tagged([['wtpt', new TextEncoder().encode('text\0\0\0\0a longer text\0')]]);
+    expect(failure(bytes)).toStrictEqual({ reason: 'tag-type-mismatch', offset: tagOffset(bytes, 'wtpt'), tag: undefined });
   });
 
   it('rejects an XYZ element under rTRC', () => {

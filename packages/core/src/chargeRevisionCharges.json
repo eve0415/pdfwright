@@ -1,5 +1,5 @@
 {
-  "revision": 102,
+  "revision": 103,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -391,6 +391,7 @@
     "listColorants.sharedCategories": 17178,
     "listFonts.sharedCategories": 16794,
     "convertToCmyk.sharedCategories": 445301,
-    "save.unusedTableEntries": 163536
+    "save.unusedTableEntries": 163536,
+    "renderPage.malformedCopyright": 2341
   }
 }
