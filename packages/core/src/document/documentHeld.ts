@@ -1,5 +1,5 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
+import type { HeldAccount } from '../operation/heldBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 import type { EditedObjects, ObjectChange } from './editedObjects.ts';
@@ -16,6 +16,7 @@ import {
 } from '../content/contentOperations.ts';
 import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
 import { isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { LOAD_WARNING_BYTES } from '../xref/loadHeld.ts';
 
 /** The bytes an edited object's entry is counted at beside its value: its slot in the map of changes and the change object, which holds the generation and the value. */
@@ -257,4 +258,29 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
     throw error;
   }
   return releaseAll;
+};
+
+/** The held-bytes ledger of `call`, which names it in a refusal, with the bound `heldBytesCap` gives, or without one. */
+export const callLedger = (call: string, maxBytes: number | undefined): HeldBytes =>
+  new HeldBytes(maxBytes === undefined ? undefined : { maxBytes, reason: 'max-held-bytes', call });
+
+/**
+ * Runs `run` with `held` as the ledger of a call on the document, nested in the ledger of the bounded call running on it and taking what the document holds, both undone once `run` returns or throws, the document's holders first.
+ * `run` is given the ledger only while it has a bound, its own or that of a call it runs inside, so that without one the holders do no counting work and nothing they decide depends on it.
+ */
+export const withHeldDocument = <Result>(parts: DocumentInternals, held: HeldBytes, run: (holding: HeldBytes | undefined) => Result): Result => {
+  const unnest = nestHeld(parts, held);
+  try {
+    if (!held.limited) {
+      return run(undefined);
+    }
+    const release = holdDocument(parts, held);
+    try {
+      return run(held);
+    } finally {
+      release();
+    }
+  } finally {
+    unnest();
+  }
 };

@@ -1,9 +1,10 @@
 import type { EditedObjects } from '../document/editedObjects.ts';
 import type { HeldCount, HeldMultiplier } from '../error/heldCount.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { HeldBytes } from '../operation/heldBytes.ts';
 import type { CMapResolver } from './cmap/cmapResolver.ts';
 import type { DirectFontComparisons, KeptDirectValue } from './directFontValues.ts';
-import type { FontCacheHeld, FontDiagnostics } from './fontCache.ts';
+import type { FontCache, FontCacheHeld, FontDiagnostics } from './fontCache.ts';
 import type { FontDropListener, SharedLoadContext } from './fontKeeping.ts';
 import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
@@ -24,6 +25,17 @@ export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
 
 /** What a held-bytes ledger with a bound of its own counts what a FontCache takes through FontCacheHeld `kept` at: 1.15 times what it takes, above the 18.3 MiB the kept models were measured to hold at 16 MiB counted, 1.03 times their count beside the ReadSet and entry of each, which their count leaves out and which add up to 1.9 MiB in a cache full of fonts (BoundedFonts; docs/rendering.md, Memory); the records of dropped fonts, measured at 1.03 times their count, are counted at the same figure, which covers them. */
 export const FONT_CACHE_HELD: HeldMultiplier = { numerator: 115, denominator: 100 };
+
+/** Has a `whole-call` cache take what it keeps through a call's ledger, as an elastic holder that drops fonts for the call's others, until the function returned is called; undefined without a ledger. */
+export const holdWholeCallFonts = (fonts: Pick<FontCache, 'holdIn' | 'dropHeld'>, holding: HeldBytes | undefined): (() => void) | undefined => {
+  if (holding === undefined) {
+    return undefined;
+  }
+  const drop = (bytes: number): void => {
+    fonts.dropHeld(bytes);
+  };
+  return fonts.holdIn(holding.elastic('The font cache', drop, 'call', FONT_CACHE_HELD));
+};
 
 /** Why a FontCache reads a font: `selection` for a selection by content and every other read, and `released` for the first read of a font again for a selection of the content interpreter after its reserve of dropped fonts let the font go, which the cache charges without the count of the font's record, since it makes again the reads of the Tf or gs that made the selection (see `FontCache`). */
 export type FontRead = 'selection' | 'released';

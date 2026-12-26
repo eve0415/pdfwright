@@ -11,6 +11,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
 import type { ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
@@ -57,7 +58,7 @@ import {
   STOP_POLL_OPERATIONS,
 } from './contentOperations.ts';
 import { colorSpaceFamily, componentCount, componentRanges, processComponents } from './defaultColorSpace.ts';
-import { FontSelections } from './fontSelections.ts';
+import { FontSelections, HELD_FONTS_HELD } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
@@ -136,7 +137,7 @@ const SHOWN_ARRAYS_HELD_BYTES = 256;
 export const CLIP_COPY_GLYPH_POINTS = 4;
 
 /** What a held-bytes ledger with a bound of its own counts `InterpretOptions.kept.clips` at: 1.1 times what it takes, above the 4.9 MiB the paths and text clip glyphs of the clipping paths kept were measured to hold at 4,718,592 bytes counted (docs/rendering.md, Memory). */
-export const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
+const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
 
 /** The default for `InterpretOptions.maxClipPaths`: 65,536 clipping paths, about 37 MB of heap at CLIP_PATH_BYTES and one point each. */
 export const MAX_CLIP_PATHS = 65_536;
@@ -190,6 +191,21 @@ export const INSPECTION_KEPT_CONTENT_LIMITS: Required<Pick<InterpretOptions, 'ma
   maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
   maxKeptContentRecords: 65_536,
 };
+
+/** The counts an interpretation takes what it holds through, `InterpretOptions` `held` and `kept`: accounts of a call's ledger under the names a `max-held-bytes` refusal gives, each at the figure its holder was measured at; none without a ledger. */
+export const interpretationHolders = (
+  holding: HeldBytes | undefined,
+): { readonly held?: HeldAccount; readonly kept?: { readonly clips: HeldAccount; readonly content: HeldAccount; readonly fonts: HeldAccount } } =>
+  holding === undefined
+    ? {}
+    : {
+        held: holding.account('The content interpretation'),
+        kept: {
+          clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
+          content: holding.account('The kept content'),
+          fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
+        },
+      };
 
 // The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
 type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;

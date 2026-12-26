@@ -34,7 +34,7 @@ import type {
 import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
 import { GLYPH_SPACE, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
-import { internalsOf } from '../../document/documentInternals.ts';
+import { inspectedInternals } from '../../document/documentInternals.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
@@ -679,10 +679,7 @@ export const walkGeometryHeld = (
   const outlines =
     glyphOutlines === 'read'
       ? (walk: PaintWalkHandle<GeometryClip>): PaintGlyphOutlines => {
-          const parts = internalsOf(document);
-          if (parts === undefined) {
-            throw new InvalidArgumentError('the document was not loaded by loadDocument');
-          }
+          const parts = inspectedInternals(document);
           const cache = walk.account('The glyph outline cache', GLYPH_OUTLINE_HELD);
           const programs = walk.account('The glyph outline programs');
           return new PaintGlyphOutlines(

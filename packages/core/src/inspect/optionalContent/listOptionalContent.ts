@@ -11,8 +11,8 @@ import { inspectWarning, MAX_INSPECT_WARNINGS } from '../../content/inspectWarni
 import { interpreterLimits } from '../../content/interpreter.ts';
 import { Reads, readConfiguration } from '../../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts';
-import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
-import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
+import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { documentVersion } from '../../document/documentVersion.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -20,7 +20,6 @@ import { shownValue } from '../../error/shownValue.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { nameOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { HeldBytes } from '../../operation/heldBytes.ts';
 import { currentMeter } from '../../operation/operation.ts';
 
 import { walkPages } from './optionalContentPages.ts';
@@ -390,10 +389,7 @@ const groupEntry = (
  */
 export const listOptionalContent = (document: LoadedDocument, options: ListOptionalContentOptions = {}): OptionalContentInventory =>
   withCappedDocumentOperation(document, processedBytesCap('listOptionalContent', options), () => {
-    const parts = internalsOf(document);
-    if (parts === undefined) {
-      throw new InvalidArgumentError('listOptionalContent needs a document from loadDocument', undefined, 'document');
-    }
+    const parts = inspectedInternals(document);
     const pages = pagesOf(parts, options.pages);
     const annotations = options.annotations ?? 'printable';
     if (!ANNOTATION_MODES.has(annotations)) {
@@ -404,13 +400,8 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
       );
     }
     const limits = interpreterLimits('listOptionalContent', options);
-    const maxHeldBytes = heldBytesCap('listOptionalContent', options, parts);
-    const held = new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'listOptionalContent' });
-    const unnest = nestHeld(parts, held);
-    try {
-      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside.
-      const holding = held.limited ? held : undefined;
-      const release = holding === undefined ? undefined : holdDocument(parts, holding);
+    const held = callLedger('listOptionalContent', heldBytesCap('listOptionalContent', options, parts));
+    return withHeldDocument(parts, held, holding => {
       const reads = new Reads(parts.objects, holding?.account('The optional content'));
       try {
         const catalog = readInventory(parts, reads);
@@ -442,9 +433,6 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
         };
       } finally {
         reads.releaseHeld();
-        release?.();
       }
-    } finally {
-      unnest();
-    }
+    });
   });

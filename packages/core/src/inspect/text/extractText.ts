@@ -12,6 +12,7 @@ import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { ReadSet } from '../../font/readSet.ts';
 import type { WrittenForm } from '../../font/writtenForm.ts';
 import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { HeldBytes } from '../../operation/heldBytes.ts';
 import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { GlyphGeometry } from './glyphGeometry.ts';
 import type { GlyphBoxes, PageBox } from './pageEdge.ts';
@@ -19,13 +20,12 @@ import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip, KeptClips } from '../../content/clip.ts';
 import { colorSpaceFamily, processComponents } from '../../content/defaultColorSpace.ts';
-import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
-import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
-import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
+import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, userUnitOf } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -36,7 +36,6 @@ import { FontCache } from '../../font/fontCache.ts';
 import { fontDictionaryForm, sameFontDictionary } from '../../font/fontValueComparison.ts';
 import { latin1, nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems, operationMemo } from '../../operation/itemWork.ts';
 import { PROCESS_NAMES } from '../colorants/colorSpaceColorants.ts';
 
@@ -1031,10 +1030,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
  */
 export const extractTextHeld = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions, ledger: HeldBytes | undefined): PageText =>
   withCappedDocumentOperation(document, processedBytesCap('extractText', options), () => {
-    const parts = internalsOf(document);
-    if (parts === undefined) {
-      throw new InvalidArgumentError('the document was not loaded by loadDocument');
-    }
+    const parts = inspectedInternals(document);
     const maxGlyphs = options.maxGlyphs ?? MAX_GLYPHS;
     // A limit that is not a count is refused rather than compared: no glyph count is ever past NaN.
     if (!Number.isSafeInteger(maxGlyphs) || maxGlyphs < 0) {
@@ -1042,23 +1038,10 @@ export const extractTextHeld = (document: LoadedDocument, pageIndex: number, opt
     }
     const limits = interpreterLimits('extractText', options);
     const optionalContent = optionalContentMode('extractText', options.optionalContent);
-    const maxHeldBytes = heldBytesCap('extractText', options, parts);
-    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'extractText' });
-    const unnest = nestHeld(parts, held);
-    try {
-      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
-      const holding = held.limited ? held : undefined;
-      const release = holding === undefined ? undefined : holdDocument(parts, holding);
-      try {
-        return parts.objects.withEditHistory(changedBetween =>
-          collectText(parts, pageIndex, options, { maxGlyphs, limits, optionalContent, changedBetween }, holding),
-        );
-      } finally {
-        release?.();
-      }
-    } finally {
-      unnest();
-    }
+    const held = ledger ?? callLedger('extractText', heldBytesCap('extractText', options, parts));
+    return withHeldDocument(parts, held, holding =>
+      parts.objects.withEditHistory(changedBetween => collectText(parts, pageIndex, options, { maxGlyphs, limits, optionalContent, changedBetween }, holding)),
+    );
   });
 
 interface CollectSettings {
@@ -1107,15 +1090,7 @@ const collectText = (
       maxGlyphs,
       ...limits,
       ...INSPECTION_KEPT_CONTENT_LIMITS,
-      held: holding?.account('The content interpretation'),
-      kept:
-        holding === undefined
-          ? undefined
-          : {
-              clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
-              content: holding.account('The kept content'),
-              fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
-            },
+      ...interpretationHolders(holding),
       annotations: options.annotations ?? 'none',
       optionalContent: reader,
       text: event => {

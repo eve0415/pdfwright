@@ -17,29 +17,28 @@ import type { Found, InheritedCache } from '../../document/loadedPage.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
+import type { HeldBytes } from '../../operation/heldBytes.ts';
 import type { ResourceVisit, ResourceWalk, UnreadableObject } from '../../resourceGraph/walkResources.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { compareBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
-import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
-import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
-import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
-import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
+import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
+import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { pageResourcesOwner } from '../../font/loadFont.ts';
 import { LongNameKeys } from '../../object/longNameKeys.ts';
 import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { walkAnnotationResources, walkPageResources, walkResources } from '../../resourceGraph/walkResources.ts';
@@ -782,28 +781,12 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
  */
 export const listColorantsHeld = (document: LoadedDocument, options: ListColorantsOptions, ledger: HeldBytes | undefined): ReadonlyArray<PageColorants> =>
   withCappedDocumentOperation(document, processedBytesCap('listColorants', options), () => {
-    const parts = internalsOf(document);
-    if (parts === undefined) {
-      throw new InvalidArgumentError('the document was not loaded by loadDocument');
-    }
+    const parts = inspectedInternals(document);
     const pages = pagesOf(parts, options.pages);
     const limits = interpreterLimits('listColorants', options);
     const mode = optionalContentMode('listColorants', options.optionalContent);
-    const maxHeldBytes = heldBytesCap('listColorants', options, parts);
-    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'listColorants' });
-    const unnest = nestHeld(parts, held);
-    try {
-      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
-      const holding = held.limited ? held : undefined;
-      const release = holding === undefined ? undefined : holdDocument(parts, holding);
-      try {
-        return scanPages(parts, pages, { limits, mode, cmapProvider: options.cmapProvider }, holding);
-      } finally {
-        release?.();
-      }
-    } finally {
-      unnest();
-    }
+    const held = ledger ?? callLedger('listColorants', heldBytesCap('listColorants', options, parts));
+    return withHeldDocument(parts, held, holding => scanPages(parts, pages, { limits, mode, cmapProvider: options.cmapProvider }, holding));
   });
 
 // Scans `pages` through one font cache, inheritance cache and optional content reader, with the holders taking through `holding` when it is given and giving everything back before it returns or throws.
@@ -818,32 +801,17 @@ const scanPages = (
   holding: HeldBytes | undefined,
 ): ReadonlyArray<PageColorants> => {
   const fonts = new FontCache(parts, cmapProvider, 'whole-call');
-  const releaseFonts =
-    holding === undefined
-      ? undefined
-      : fonts.holdIn(
-          holding.elastic(
-            'The font cache',
-            bytes => {
-              fonts.dropHeld(bytes);
-            },
-            'call',
-            FONT_CACHE_HELD,
-          ),
-        );
+  const releaseFonts = holdWholeCallFonts(fonts, holding);
   const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
-  const held: Scan['held'] =
-    holding === undefined
-      ? {}
-      : {
-          held: holding.account('The content interpretation'),
-          kept: {
-            clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
-            content: holding.account('The kept content'),
-            fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
-          },
-        };
-  const context: Scan = { document: parts, fonts, cache: createInheritedCache(), shared: new Map(), limits, optionalContent, held };
+  const context: Scan = {
+    document: parts,
+    fonts,
+    cache: createInheritedCache(),
+    shared: new Map(),
+    limits,
+    optionalContent,
+    held: interpretationHolders(holding),
+  };
   try {
     let warningsLeft = MAX_INSPECT_WARNINGS;
     return pages.map(index => {

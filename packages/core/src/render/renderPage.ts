@@ -8,6 +8,7 @@ import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { FontProvider } from '../font/glyph/fontProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
+import type { HeldBytes } from '../operation/heldBytes.ts';
 import type { DeviceSpace, RenderSize } from './page/deviceSpace.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
 
@@ -15,17 +16,16 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
-import { HELD_FONTS_HELD } from '../content/fontSelections.ts';
 import {
-  CLIP_PATHS_HELD,
   DEFAULT_KEPT_CONTENT_BYTES,
   DRAWN_CLIP_PATH_BYTES,
   DRAWN_CLIP_PATHS,
+  interpretationHolders,
   interpretPage,
   KEPT_GRAPHICS_STATES,
 } from '../content/interpreter.ts';
 import { OptionalContent, selectedGroups } from '../content/optionalContent.ts';
-import { holdDocument, nestHeld } from '../document/documentHeld.ts';
+import { callLedger, holdDocument, nestHeld } from '../document/documentHeld.ts';
 import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { allocate } from '../error/allocation.ts';
@@ -40,7 +40,6 @@ import { GLYPH_OUTLINE_HELD } from '../font/glyph/glyphOutlineCache.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { dictionaryOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { HeldBytes } from '../operation/heldBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { MAX_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
@@ -479,7 +478,7 @@ const render = (
   }
   const { maxPixels, maxRenderBytes } = settings;
   const maxHeldBytes = heldBytesCap('renderPage', options, parts);
-  const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'renderPage' });
+  const held = ledger ?? callLedger('renderPage', maxHeldBytes);
   const unnest = nestHeld(parts, held);
   try {
     const memory = new RenderMemory({ maxPixels, maxRenderBytes }, held);
@@ -582,15 +581,7 @@ const paintPage = (
     interpretPage(parts, pageIndex, {
       fonts,
       optionalContent,
-      held: holding?.account('The content interpretation'),
-      kept:
-        holding === undefined
-          ? undefined
-          : {
-              clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
-              content: holding.account('The kept content'),
-              fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
-            },
+      ...interpretationHolders(holding),
       annotations: settings.annotations,
       forms: 'every-draw',
       ...settings.content,
