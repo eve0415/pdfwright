@@ -151,6 +151,13 @@ const naming = (page: PageRender, image: ImagePaint): ImageNaming => {
 // The cells along one axis of `samples` samples: about one a device pixel, where `step` is the most the unit square coordinate changes from one device pixel to the next, and never more than the samples, so a reduced image keeps about one cell a device pixel and an enlarged one its samples.
 const cellsFor = (samples: number, step: number): number => Math.min(samples, Math.max(1, Math.ceil(1 / step)));
 
+// The cells an image of `width` by `height` samples is reduced onto along each axis: a JPEG's decode scale is picked from them, and the grid it is reduced on holds them.
+// Cells per axis are taken from the inverse matrix, so that a window holds at most about two cells for each device pixel of its band at any rotation or skew.
+const reducedCells = ([ia, ib, ic, id]: Matrix, width: number, height: number): ReducedCells => ({
+  columns: cellsFor(width, Math.max(Math.abs(ia), Math.abs(ic))),
+  rows: cellsFor(height, Math.max(Math.abs(ib), Math.abs(id))),
+});
+
 // The cells of `cells` that sampling reads for coordinates from `from` to `to`: the cell before the first sample position and the one after the last, which bilinear sampling reads and which hold the cells the coordinates fall in too.
 const windowSpan = (from: number, to: number, cells: number): Span => {
   const start = Math.min(cells - 1, Math.max(0, Math.floor(from * cells - 0.5)));
@@ -159,11 +166,8 @@ const windowSpan = (from: number, to: number, cells: number): Span => {
 };
 
 // The grid of a stream of `width` by `height` samples over the unit square, and the window of its cells the pixel centres of `band` read.
-// Cells per axis are taken from the inverse matrix, so that the window holds at most about two cells for each device pixel of the band at any rotation or skew.
 const gridOf = (fromDevice: Matrix, band: Bounds, width: number, height: number): CellGrid => {
-  const [ia, ib, ic, id] = fromDevice;
-  const columns = cellsFor(width, Math.max(Math.abs(ia), Math.abs(ic)));
-  const rows = cellsFor(height, Math.max(Math.abs(ib), Math.abs(id)));
+  const { columns, rows } = reducedCells(fromDevice, width, height);
   let low = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
   let high = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
   for (const [x, y] of [
@@ -461,15 +465,6 @@ const readRows = (
   return { rows: index, damage: undefined };
 };
 
-// The cells a JPEG stream is reduced onto along each axis, by which openSampleRows picks the scale it is decoded at (jpegScaleOf); undefined for any other stream.
-const jpegCellsOf = (stream: SampleStream, fromDevice: Matrix, width: number, height: number): ReducedCells | undefined => {
-  if (!isJpeg(stream)) {
-    return undefined;
-  }
-  const [ia, ib, ic, id] = fromDevice;
-  return { columns: cellsFor(width, Math.max(Math.abs(ia), Math.abs(ic))), rows: cellsFor(height, Math.max(Math.abs(ib), Math.abs(id))) };
-};
-
 const open = (
   page: PageRender,
   stream: SampleStream,
@@ -487,7 +482,8 @@ const open = (
     bits,
     maxCoefficientBytes: page.maxCoefficientBytes,
     predictorRows: page.predictorRows,
-    cells: eighthAllowed ? jpegCellsOf(stream, fromDevice, width, height) : undefined,
+    // openSampleRows picks the scale a JPEG is decoded at by these (jpegScaleOf).
+    cells: eighthAllowed && isJpeg(stream) ? reducedCells(fromDevice, width, height) : undefined,
     declared: rowBytes(width, channels, bits) * height,
     memory: page.memory,
   });

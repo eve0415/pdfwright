@@ -91,6 +91,16 @@ describe('the coefficients of one JPEG', () => {
       expect([...page.rgba]).toStrictEqual(filled(2, 2, PLACEHOLDER));
       expect(page.warnings).toStrictEqual([overLimit('max-coefficient-bytes')]);
     });
+
+    // 0 2 -2 0 2 0 cm turns the image a quarter turn: its sample columns run up the page and its rows from left to right, so that each axis takes its cells from the other device axis, 2 of them, and it is decoded at an eighth.
+    // The top device row shows the right column, 126 over 137, and the bottom one the left column, 131 over 136, each with its top sample on the left.
+    it('decodes it turned a quarter turn at an eighth of its size with maxCoefficientBytes at its 8 coefficient bytes there', () => {
+      const page = drawJpeg(2, '0 2 -2 0 2 0 cm /Im1 Do', PROGRESSIVE, { render: { maxCoefficientBytes: 8 } });
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+        rgba: rgbaRows([grey(126), grey(137)], [grey(131), grey(136)]),
+        warnings: [],
+      });
+    });
   });
 
   describe('drawn reduced eightfold onto a grid that is not square', () => {
