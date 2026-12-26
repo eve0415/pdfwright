@@ -1,5 +1,5 @@
 import type { PdfObject } from '../object/pdfObject.ts';
-import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
+import type { SavedPdf, StreamedSavedPdf } from '../save/savedPdf.ts';
 
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

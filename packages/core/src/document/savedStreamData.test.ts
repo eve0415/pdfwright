@@ -1,6 +1,6 @@
 import type { PdfObject } from '../object/publicObject.ts';
 import type { SegmentedStreamBytes } from '../object/streamBytes.ts';
-import type { SavedPdf } from '../write/savedPdf.ts';
+import type { SavedPdf } from '../save/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import { describe, expect, it } from 'vitest';

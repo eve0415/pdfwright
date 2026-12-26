@@ -1,20 +1,19 @@
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
+import type { BufferedSavedPdf } from '../save/savedPdf.ts';
 import type { Entry } from '../save/xrefWriter.ts';
-import type { BufferedSavedPdf } from './savedPdf.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { PdfEmitter } from '../save/emitter.ts';
 import { writeFooter, writeHeader } from '../save/fileFrame.ts';
-import { refuseObjectNumber } from '../save/incrementalSave.ts';
 import { packObjects } from '../save/objectStreamWriter.ts';
-import { idArray, predictedCoveringStream, writeCoveringTable } from '../save/xrefWriter.ts';
+import { savedPdf } from '../save/savedPdf.ts';
+import { idArray, predictedCoveringStream, writeCoveringTable, refuseObjectNumber } from '../save/xrefWriter.ts';
 import { STREAM_END, serializeNamed, serializeObject, writePdfObject, writeStreamHead } from '../serialize/serializeObject.ts';
 
 import { fileIdentifier } from './fileIdentifier.ts';
-import { savedPdf } from './savedPdf.ts';
 
 export interface IndirectObject {
   readonly objectNumber: number;

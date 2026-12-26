@@ -23,7 +23,6 @@ const TWO_WAY = [
   'document <-> metadata',
   'document <-> save',
   'font <-> inspect',
-  'save <-> write',
 ] as const;
 
 /** The relative specifiers of the module's imports and re-exports that stay in the built code, those with at least one name that is not a type. */

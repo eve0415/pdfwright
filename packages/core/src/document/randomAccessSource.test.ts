@@ -2,8 +2,8 @@ import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { RenderPageOptions } from '../render/renderPage.ts';
+import type { SavedPdf } from '../save/savedPdf.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { SavedPdf } from '../write/savedPdf.ts';
 import type { LoadOptions, LoadedDocument, SaveOptions } from './loadDocument.ts';
 import type { DecodedStream } from './loadedStreams.ts';
 

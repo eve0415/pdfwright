@@ -1,7 +1,7 @@
 // Test support: reads a saved file back the way a reader of it would, one object at a time, so that a test can say which object an entry sits on.
 
 import type { PdfObject } from '../object/pdfObject.ts';
-import type { SavedPdf } from '../write/savedPdf.ts';
+import type { SavedPdf } from '../save/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import { inflateZlib } from '../flate/inflate.ts';

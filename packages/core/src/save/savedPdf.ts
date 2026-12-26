@@ -1,12 +1,13 @@
 import type { OperationLimits } from '../operation/operation.ts';
-import type { EmittedPart } from '../save/emitter.ts';
-import type { SaveWarning } from '../save/saveWarning.ts';
+import type { EmittedPart } from './emitter.ts';
+import type { SaveWarning } from './saveWarning.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocate, copiedBytes } from '../error/allocation.ts';
 import { readInSteps, withRead } from '../operation/operation.ts';
-import { emittedChunks } from '../save/emitter.ts';
+
+import { emittedChunks } from './emitter.ts';
 
 /**
  * Reads a save as a stream of its bytes, from the start at every call.

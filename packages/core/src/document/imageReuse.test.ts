@@ -1,4 +1,4 @@
-import type { BufferedSavedPdf } from '../write/savedPdf.ts';
+import type { BufferedSavedPdf } from '../save/savedPdf.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { ImageOptions, ImageSourceOptions, PrepareImageOptions } from './image.ts';
 

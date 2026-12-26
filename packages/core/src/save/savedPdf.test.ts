@@ -1,6 +1,6 @@
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
-import type { SaveWarning } from '../save/saveWarning.ts';
 import type { SavedPdf } from './savedPdf.ts';
+import type { SaveWarning } from './saveWarning.ts';
 
 import { describe, expect, it } from 'vitest';
 

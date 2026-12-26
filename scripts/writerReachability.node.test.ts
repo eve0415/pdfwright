@@ -237,9 +237,9 @@ it('keeps encoded image validation out of loadDocument', async () => {
     'save/objectStreamWriter.ts',
     'save/originalValue.ts',
     'save/producedStream.ts',
+    'save/savedPdf.ts',
     'save/trailerCopy.ts',
     'save/xrefWriter.ts',
-    'write/savedPdf.ts',
   ]);
   expect(code).toMatch(/\bencodedStream\(reference\) \{/u);
   expect(code).toMatch(/\bdecodeStream\(reference, options/u);

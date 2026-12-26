@@ -3,10 +3,10 @@ import type { ObjectStore } from '../document/objectStore.ts';
 import type { DocumentStructure, SaveBase } from '../document/readStructure.ts';
 import type { StopCheck } from '../error/workBudget.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
-import type { SaveDetails, SavedPdf } from '../write/savedPdf.ts';
 import type { EmittedPart } from './emitter.ts';
 import type { OriginalValue } from './originalValue.ts';
 import type { NumberedStream } from './producedStream.ts';
+import type { SaveDetails, SavedPdf } from './savedPdf.ts';
 import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
@@ -15,17 +15,16 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
 import { FREE } from '../xref/objectIndex.ts';
-import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { PdfEmitter } from './emitter.ts';
 import { writeFooter } from './fileFrame.ts';
 import { emitMerged, mergeContext, mergeSerialize } from './mergeSerialize.ts';
 import { annotateOriginal, originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
+import { savedPdf, streamedPdf } from './savedPdf.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
-import { fieldWidths, idArray, indexRuns, streamData, writeTable } from './xrefWriter.ts';
+import { fieldWidths, idArray, indexRuns, refuseObjectNumber, streamData, writeTable } from './xrefWriter.ts';
 
 export interface SaveInput {
   readonly store: ObjectStore;
@@ -157,16 +156,6 @@ interface SectionRequest {
   readonly entries: ReadonlyArray<Entry>;
   readonly warn: (warning: SaveWarning) => void;
 }
-
-/** Refuses a save that would number an object above the largest object number a reference holds, which pdfwright itself would not read back. */
-export const refuseObjectNumber = (objectNumber: number): void => {
-  if (objectNumber > MAX_OBJECT_NUMBER) {
-    throw new InvalidArgumentError(
-      `the save would write object ${String(objectNumber)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
-      'object-number-limit',
-    );
-  }
-};
 
 // ISO 32000-1:2008, 7.5.6: "The added trailer shall contain all the entries except the Prev entry (if present) from the previous trailer, whether modified or not. In addition, the added trailer dictionary shall contain a Prev entry".
 const trailerEntries = (input: SaveInput, request: SectionRequest, size: number): PdfDictionaryEntries => {

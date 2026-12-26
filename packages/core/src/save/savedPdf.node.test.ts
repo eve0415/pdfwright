@@ -9,11 +9,11 @@ import { internalsOf, withDocumentOperation } from '../document/documentInternal
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { chargeImage, currentMeter } from '../operation/operation.ts';
-import { PdfEmitter } from '../save/emitter.ts';
 import { collect } from '../testing/heldHeap.ts';
 import { dht, dqt, segment } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
+import { PdfEmitter } from './emitter.ts';
 import { streamedPdf } from './savedPdf.ts';
 
 // An 8 by 8 baseline RGB JPEG of one MCU, with one-code Huffman tables and quantization steps of 1.

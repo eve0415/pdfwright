@@ -1,5 +1,5 @@
 import type { PdfDate } from '../date/pdfDate.ts';
-import type { SavedPdf } from '../write/savedPdf.ts';
+import type { SavedPdf } from '../save/savedPdf.ts';
 
 import { pdfDate } from '../date/pdfDate.ts';
 import { mm, pt } from '../length/length.ts';
