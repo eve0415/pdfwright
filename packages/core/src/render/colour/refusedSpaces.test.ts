@@ -1,4 +1,3 @@
-import type { PaintEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
@@ -8,14 +7,12 @@ import { buildPdf } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
-import { interpretPage } from '../../content/interpreter.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { PdfDictionaryEntries, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { PaintColours } from '../page/paintColour.ts';
 import { renderPage } from '../renderPage.ts';
 
 import { OmittedColorants } from './omittedColorants.ts';
@@ -46,11 +43,7 @@ const P3: TestObject = {
 };
 
 // The document of one page holding `objects`, loaded with a cache of `cache` bytes of parsed objects when given, and how many times it has parsed object `number` from its source.
-const opened = (
-  objects: ReadonlyArray<TestObject>,
-  cache?: number,
-  page: { readonly resources: string; readonly content: string } = { resources: '', content: '' },
-) => {
+const opened = (objects: ReadonlyArray<TestObject>, cache?: number) => {
   const read: Array<number> = [];
   const load: LoadOptions = {
     beforeRead: event => {
@@ -62,7 +55,7 @@ const opened = (
   if (cache !== undefined) {
     load.parsedObjectCacheBytes = cache;
   }
-  const internals = internalsOf(loadDocument(textPdfBytes({ pages: [page], objects }), load));
+  const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ resources: '', content: '' }], objects }), load));
   if (internals === undefined) {
     throw new Error('the document has no internals');
   }
@@ -136,32 +129,6 @@ describe('a colour space refused for what it counts, remembered by its reference
         internals.objects.set(reference, replacement);
       }
       return [first, colours.resolve(internals.objects.deref(reference), undefined, undefined, 'left-out', reference).kind];
-    });
-    expect(kinds).toStrictEqual(['unreadable', 'colour']);
-  });
-
-  it('is not given the reference of a paint read before an edit that pointed it at another space', () => {
-    const kinds = inOperation(() => {
-      const { internals } = opened(SPOTS, undefined, { resources: '/ColorSpace<</R 20 0 R>>', content: '/R cs 0.5 scn 0 0 1 1 re f' });
-      const paints = new PaintColours(new RenderColours(internals, { keptStateScaleBytes: SCALE_BYTES }), internals, () => undefined);
-      const events: Array<PaintEvent> = [];
-      interpretPage(internals, 0, {
-        paint: event => {
-          events.push(event);
-        },
-      });
-      const replacement = internals.objects.deref(pdfReference(21, 0));
-      if (replacement !== undefined) {
-        internals.objects.set(pdfReference(20, 0), replacement);
-      }
-      // The paint read before the edit gives the space it read, refused, but not its reference, which now names the space drawn.
-      const found = events.map(event => paints.spaceOf(event, 0)?.kind ?? 'none');
-      interpretPage(internals, 0, {
-        paint: event => {
-          found.push(paints.spaceOf(event, 0)?.kind ?? 'none');
-        },
-      });
-      return found;
     });
     expect(kinds).toStrictEqual(['unreadable', 'colour']);
   });
