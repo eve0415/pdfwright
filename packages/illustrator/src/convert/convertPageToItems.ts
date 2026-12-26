@@ -31,9 +31,9 @@ import { PAGE_NESTING } from '../page/drawPage.ts';
 import { BlendingSpaces } from './blendingSpaces.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 import { ItemPoints, convertSettings } from './convertOptions.ts';
-import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsEncloseArea } from './convertText.ts';
+import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
 import { ImageReads, orientation, readPageImage } from './pageImages.ts';
-import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
+import { areaOf, hasSegment, strokeGeometryOf } from './pathGeometry.ts';
 import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
 
 /** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
@@ -352,8 +352,8 @@ const sameShape = (first: Shape, second: Shape): boolean =>
     first.points.length === second.points.length &&
     first.points.every((value, at) => value === second.points[at]));
 
-// Whether a fill of the shape paints any area (ISO 32000-1:2008, 8.5.3.1).
-const shapeEnclosesArea = (shape: Shape): boolean => ('segments' in shape ? enclosesArea(shape) : glyphsEncloseArea(shape));
+// Whether the shape has a line or curve, without which neither a fill nor a stroke of it paints anything here: a stroke's dot of a closed single point under round caps is refused before this is asked (ISO 32000-1:2008, 8.5.3.1 and 8.5.3.2).
+const shapeHasSegment = (shape: Shape): boolean => ('segments' in shape ? hasSegment(shape) : glyphsHaveSegment(shape));
 
 // The geometries a fill or stroke of the shape gives under `matrix`, one for a path and one for each glyph with a contour, empty where it paints nothing.
 const geometriesOf = (draw: PageFill | PageStroke, matrix: AffineMatrix): ReadonlyArray<PathGeometry> => {
@@ -563,7 +563,7 @@ class PageReader {
     const approximations = this.blended(colour.kind, converted.approximations, paint);
     if (paint.operation === 'fill' || paint.operation === 'text-fill') {
       // A path without a segment, or glyphs without a contour, fill nothing (8.5.3.1), under any placement, so their colorant is not checked against the others.
-      if (!shapeEnclosesArea(shape)) {
+      if (!shapeHasSegment(shape)) {
         return undefined;
       }
       if (chain === 'deep') {
@@ -579,7 +579,7 @@ class PageReader {
     if (line.cap === 'round' && 'segments' in shape && shape.segments.includes('mh')) {
       return { kind: 'refused', construct: 'stroke-style' };
     }
-    if (!shapeEnclosesArea(shape)) {
+    if (!shapeHasSegment(shape)) {
       return undefined;
     }
     if (chain === 'deep') {
@@ -829,8 +829,8 @@ const extend = (outcome: ClipOutcome, node: PaintClip): ClipOutcome => {
   const glyphs = node.kind === 'glyphs' ? glyphRefusal(node.glyphs) : undefined;
   if (
     outcome === 'empty' ||
-    (node.path !== undefined && !enclosesArea(node.path)) ||
-    (node.kind === 'glyphs' && glyphs === undefined && node.glyphs !== undefined && !glyphsEncloseArea(node.glyphs))
+    (node.path !== undefined && !hasSegment(node.path)) ||
+    (node.kind === 'glyphs' && glyphs === undefined && node.glyphs !== undefined && !glyphsHaveSegment(node.glyphs))
   ) {
     return 'empty';
   }

@@ -49,8 +49,8 @@ const subpathsOf = (path: PaintPath, matrix: Matrix): Array<MappedSubpath> => {
   return subpaths.filter(subpath => subpath.segments.length > 0);
 };
 
-/** Whether a path has a segment, without which none of its subpaths encloses any area and a clip of it hides everything under it. */
-export const enclosesArea = (path: PaintPath): boolean => path.segments.includes('l') || path.segments.includes('c');
+/** Whether a path has a line or curve, without which it paints nothing, whether filled or stroked, and a clip of it hides everything under it. */
+export const hasSegment = (path: PaintPath): boolean => path.segments.includes('l') || path.segments.includes('c');
 
 /** A fill or clip geometry mapped by `matrix`, every subpath written closed, which encloses the same area (ISO 32000-1:2008, 8.5.3.1); undefined for a path without a segment. */
 export const areaOf = (path: PaintPath, matrix: Matrix): PathGeometry | undefined => {

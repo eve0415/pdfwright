@@ -14,7 +14,7 @@ import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
-import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
+import { areaOf, hasSegment, strokeGeometryOf } from './pathGeometry.ts';
 import { scaledDash } from './transform.ts';
 
 vi.mock(import('./pathGeometry.ts'), { spy: true });
@@ -752,12 +752,12 @@ describe('convertPageToItems', () => {
 
   it('reads each node of a clip chain the walk shares between paints once', () => {
     const document = loadDocument(sourcePdf({ content: `${'0 0 200 100 re W n '.repeat(30)}${CMYK} ${`${SQUARE} `.repeat(40)}` }));
-    vi.mocked(enclosesArea).mockClear();
+    vi.mocked(hasSegment).mockClear();
     // 30 nodes under 40 fills: each node once plus each fill's own path once, 70 reads, where reading the chain for each paint reads 1,240.
     expect(converted(document, { placements: [AT_ORIGIN, AT_ORIGIN] }).result.placements[0]?.refused).toStrictEqual([
       { construct: 'nesting-depth', count: 40 },
     ]);
-    expect(vi.mocked(enclosesArea)).toHaveBeenCalledTimes(70);
+    expect(vi.mocked(hasSegment)).toHaveBeenCalledTimes(70);
   });
 
   // Two fills, B as a fill and a stroke, and a fill and a stroke of a path without a segment, which paint nothing.

@@ -34,8 +34,7 @@ export const outlineSubpaths = ({ segments: letters, points }: GlyphOutline, map
   }
 };
 
-/** Whether a glyph's outline has a segment, without which it encloses no area. */
-const hasSegment = ({ outline }: PaintGlyph): boolean => outline?.kind === 'outline' && /[lqc]/v.test(outline.path.segments);
+const glyphHasSegment = ({ outline }: PaintGlyph): boolean => outline?.kind === 'outline' && /[lqc]/v.test(outline.path.segments);
 
 /**
  * Why the glyphs of a text paint or text clip cannot be converted, or undefined where each has a known position and an outline:
@@ -61,8 +60,8 @@ export const glyphRefusal = (glyphs: ReadonlyArray<PaintGlyph> | undefined): Ref
 export const glyphPoints = (glyphs: ReadonlyArray<PaintGlyph>): number =>
   glyphs.reduce((total, { outline }) => (outline?.kind === 'outline' ? total + outline.path.points.length / 2 : total), 0);
 
-/** Whether some glyph's outline encloses area. */
-export const glyphsEncloseArea = (glyphs: ReadonlyArray<PaintGlyph>): boolean => glyphs.some(hasSegment);
+/** Whether some glyph's outline has a segment, without which the glyphs paint nothing and a clip of them hides everything under it. */
+export const glyphsHaveSegment = (glyphs: ReadonlyArray<PaintGlyph>): boolean => glyphs.some(glyphHasSegment);
 
 /** The outline of each glyph with a contour, in content order, mapped to the page by its matrix (ISO 32000-1:2008, 9.2.4 and 9.4.4) and by `matrix`, each one path filled by the nonzero winding number rule (9.2.3) with its quadratic curves kept. */
 export const glyphGeometries = (glyphs: ReadonlyArray<PaintGlyph>, matrix: AffineMatrix): Array<PathGeometry> => {
