@@ -1,6 +1,7 @@
 import type { ParseReason } from '../../error/parseError.ts';
 import type { UnsupportedFeatureReason } from '../../error/unsupportedFeatureError.ts';
 import type { SyntheticCffOptions, SyntheticCffTable } from '../../testing/syntheticCff.ts';
+import type { CffLayout } from './cffTable.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -8,6 +9,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 
+import { readCffCharset } from './cffCharset.ts';
 import { checkCffTable, fdIndexOf, objectAt } from './cffTable.ts';
 
 // A name-keyed font whose glyphs after .notdef are named by three strings of the String INDEX, with local subroutines.
@@ -611,6 +613,73 @@ const bareFailure = (table: Uint8Array): readonly [ParseReason | undefined, numb
   }
   throw new Error('the table was accepted');
 };
+
+const lenient = (table: Uint8Array): CffLayout => checkCffTable(table, GLYPHS, 'lenient');
+
+describe('checkCffTable in its lenient mode', () => {
+  // The font's table with one fault, and where the strict mode refuses it.
+  const sidAt = tableOf(NAME).layout.charset + 5;
+  it.each([
+    ['header offSize 0', NAME, (bytes: Uint8Array) => patched(bytes, 3, [0]), 3],
+    ['a SID past the last string', NAME, (bytes: Uint8Array) => patched(bytes, sidAt, [1, 138]), sidAt],
+  ] as const)('reads %s as the table without it', (_, options, damage, at) => {
+    const { bytes } = tableOf(options);
+    expect(failure(damage(bytes))).toStrictEqual(['font-invalid', at]);
+    expect(lenient(damage(bytes))).toStrictEqual(checkCffTable(bytes, GLYPHS));
+  });
+
+  it.each([
+    ['a wrong operand count of an operator that is not read', [139, 139, 12, 5], [[1205, [0, 0], [139, 139, 12, 5]]]],
+    ['a wrong operand count of ROS', [139, 139, 12, 30], [[1230, [0, 0], [139, 139, 12, 30]]]],
+    ['reserved bytes, with the operands before them', [140, 22, 141, 27, 142, 31, 143, 255, 144, 13], [[13, [5], [144, 13]]]],
+    ['operands with no operator after them', [140, 13, 141], [[13, [1], [140, 13]]]],
+  ] as const)('passes over %s in a DICT', (_, added, operators) => {
+    const options = { ...CID, extraDict: { font: added } };
+    const { bytes } = tableOf(options);
+    expect(failure(bytes)[0]).toBe('font-invalid');
+    // The Private operator comes before the added bytes.
+    const [, ...rest] = lenient(bytes).fontDicts[0]?.operators ?? [];
+    expect(rest.map(([key, { operands, start, end }]) => [key, operands, [...bytes.subarray(start, end)]])).toStrictEqual(operators);
+  });
+
+  it.each([
+    ['FontMatrix', [139, 139, 12, 7]],
+    ['defaultWidthX', [139, 139, 20]],
+    ['CharstringType', [141, 141, 12, 6]],
+  ] as const)('refuses a wrong operand count of %s, whose operands are read, as the strict mode does', (_, added) => {
+    const { bytes } = tableOf(withTop(added));
+    expect(() => lenient(bytes)).toThrow(ParseError);
+    expect(() => lenient(bytes)).toThrow(expect.objectContaining({ reason: 'font-invalid', offset: failure(bytes)[1] }));
+  });
+
+  it.each([
+    ['no charset', { ...CID, omitOperators: [15] }],
+    ['ISOAdobe', { ...CID, predefinedCharset: 0 }],
+    ['Expert', { ...CID, predefinedCharset: 1 }],
+    ['ExpertSubset', { ...CID, predefinedCharset: 2 }],
+  ] as const)('reads a CID-keyed font with %s, whose charset gives each glyph its index as its CID', (_, options) => {
+    const { bytes } = tableOf(options);
+    expect(failure(bytes)[0]).toBe('font-invalid');
+    const charset = readCffCharset(bytes, lenient(bytes));
+    expect(charset.kind === 'charset' ? [0, 1, 2, 3, 4].map(glyph => [charset.identifier(glyph), charset.glyphOf(glyph)]) : charset.kind).toStrictEqual([
+      [0, 0],
+      [1, 1],
+      [2, 2],
+      [3, 3],
+      [undefined, undefined],
+    ]);
+  });
+
+  it('refuses a name-keyed font of more glyphs than its predefined charset names, and a charset or DICT cut short', () => {
+    const { bytes } = tableOf(named(230, []));
+    expect(() => checkCffTable(bytes, 230, 'lenient')).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
+    const name = tableOf(NAME);
+    expect(() => lenient(relocated(name.bytes, need(name.layout.topOffsets.get(15)), [0, 1, 0x87, 1, 0x88, 1]))).toThrow(
+      expect.objectContaining({ reason: 'font-truncated' }),
+    );
+    expect(() => lenient(tableOf(withTop([28, 1])).bytes)).toThrow(expect.objectContaining({ reason: 'font-invalid' }));
+  });
+});
 
 describe('checkCffTable of a bare program', () => {
   const OTHER_COUNT: SyntheticCffOptions = { ...NAME, glyphs: Array.from({ length: 7 }, () => ({ advance: 500 })), characters: [] };

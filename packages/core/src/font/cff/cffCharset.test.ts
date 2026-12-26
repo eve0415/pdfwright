@@ -168,6 +168,20 @@ describe('readCffCharset', () => {
       expect(['B', 'F', 'glyph1', 'glyph8', ''].map(name => charset.glyphNamed(name))).toStrictEqual([undefined, undefined, undefined, undefined, undefined]);
     });
 
+    it('leaves a glyph whose SID is past the last string without a name, and names the others', () => {
+      const font = fontOf(NAME);
+      const charset = charsetIn(patched(font.table, sidAt(font, 1), [0xff, 0xff]), font.layout);
+      expect([charset.identifier(1), charset.glyphOf(65_535), ...['C', 'D', 'A', 'glyph6', 'glyph7'].map(name => charset.glyphNamed(name))]).toStrictEqual([
+        65_535,
+        1,
+        undefined,
+        2,
+        4,
+        6,
+        7,
+      ]);
+    });
+
     it('gives the CID of each glyph and the first glyph of each CID of a CID-keyed font, and names no glyph', () => {
       const { table, layout } = fontOf({ ...CID, charsetFormat: format });
       const charset = charsetIn(table, layout);

@@ -47,11 +47,11 @@ export interface CffOutlines {
 }
 
 /**
- * Reads a CFF font program, bare (FontFile3 with Subtype Type1C or CIDFontType0C, ISO 32000-1:2008, Table 126) or the `CFF ` table of an OpenType font, whose glyph count `maxpGlyphs` then checks; checkCffTable checks its structure and readCffCharset reads its charset.
+ * Reads a CFF font program, bare (FontFile3 with Subtype Type1C or CIDFontType0C, ISO 32000-1:2008, Table 126) or the `CFF ` table of an OpenType font, whose glyph count `maxpGlyphs` then checks; checkCffTable checks its structure in its lenient mode, so that a fault no outline depends on does not lose the font, and readCffCharset reads its charset.
  * A glyph's FontMatrix is the Top DICT's in a name-keyed font and, in a CID-keyed one, its Font DICT's followed by the Top DICT's (Adobe Technical Note #5176, 18), or whichever of the two is present; [0.001 0 0 0.001 0 0] when neither is.
  * Throws what checkCffTable and readCffCharset throw for a damaged table.
  */
-export const readCffOutlines = (table: Uint8Array, maxpGlyphs?: number): CffOutlines => cffOutlinesOf(table, checkCffTable(table, maxpGlyphs));
+export const readCffOutlines = (table: Uint8Array, maxpGlyphs?: number): CffOutlines => cffOutlinesOf(table, checkCffTable(table, maxpGlyphs, 'lenient'));
 
 /** The outlines of a CFF font program whose structure checkCffTable has already checked into `layout`, as readCffOutlines reads them; throws what readCffCharset throws for a damaged charset. */
 export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines => {

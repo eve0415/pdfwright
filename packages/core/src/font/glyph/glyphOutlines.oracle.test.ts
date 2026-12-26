@@ -1,6 +1,7 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
+import type { SyntheticCffGlyph, SyntheticCffLayout, SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { FontGlyph, FontModel } from '../fontModel.ts';
 import type { FontSource } from '../fontValues.ts';
@@ -23,7 +24,9 @@ import { rect } from '../../document/rect.ts';
 import { decodedData } from '../../filter/readStream.ts';
 import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { CFF_STANDARD_STRINGS } from '../cff/cffStandardStrings.ts';
+import { CharstringRefusalError } from '../cff/charstring.ts';
 import { descendantOf } from '../compositeFont.ts';
 import { outlineFont } from '../drawFont.ts';
 import { embedFont } from '../embed/embedFont.ts';
@@ -508,6 +511,61 @@ describe('glyph outlines against FreeType', () => {
     },
     300_000,
   );
+});
+
+// What this library and FreeType read of each glyph of a bare CFF program written to a file on its own: the contours and advance, or that the glyph is refused.
+const bareProgramReadings = async (bytes: Uint8Array): Promise<{ readonly read: unknown; readonly expected: unknown }> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-cff-'));
+  const file = path.join(directory.path, 'font.cff');
+  await writeFile(file, bytes);
+  const cff = readCffOutlines(bytes);
+  const glyphs = Array.from({ length: cff.glyphCount }, (_, glyph) => glyph);
+  const { glyphs: expected } = await freeTypeOutlines(file, 0, glyphs, cff.layout.keying === 'cid' ? 'cid' : 'outlines');
+  return {
+    read: glyphs.map(glyph => {
+      try {
+        const { path: outline, advance } = cff.outline(glyph);
+        return [contours(outline), advance];
+      } catch (error) {
+        if (error instanceof CharstringRefusalError) {
+          return 'refused';
+        }
+        throw error;
+      }
+    }),
+    expected: expected.map(({ error, advance, path: outline }) => (error === 0 ? [contours(outline), advance] : 'refused')),
+  };
+};
+
+// The table of a synthetic font with `values` written where `at` says.
+const patched = (options: SyntheticCffOptions, at: (layout: SyntheticCffLayout) => number, values: ReadonlyArray<number>): Uint8Array => {
+  const { bytes, layout } = syntheticCffTable(options);
+  bytes.set(values, at(layout));
+  return bytes;
+};
+
+describe('irregular bare CFF programs, against FreeType', () => {
+  const BOXES = [
+    { advance: 300, box: [0, 0, 100, 200] },
+    { advance: 600, box: [100, 100, 500, 700] },
+    { advance: 700, box: [50, 0, 400, 300] },
+  ] as const satisfies ReadonlyArray<SyntheticCffGlyph>;
+  const NAME = { name: 'Test', characters: [], glyphs: BOXES } as const satisfies SyntheticCffOptions;
+  const CID = { ...NAME, keying: { kind: 'cid', fontDicts: [{}] } } as const satisfies SyntheticCffOptions;
+  it.each([
+    ['a header offSize of 0', patched(NAME, () => 3, [0])],
+    ['a glyph whose SID is past the last string', patched(NAME, layout => layout.charset + 3, [2, 0x23])],
+    ['a Top DICT operator that is not read with two operands', syntheticCffTable({ ...NAME, extraDict: { top: [139, 139, 12, 5] } }).bytes],
+    ['the reserved byte 22 in the Private DICT', syntheticCffTable({ ...NAME, extraDict: { private: [22] } }).bytes],
+    ['the reserved byte 255 after an operand in the Top DICT', syntheticCffTable({ ...NAME, extraDict: { top: [139, 255] } }).bytes],
+    ['an operand at the end of the Top DICT', syntheticCffTable({ ...NAME, extraDict: { top: [139] } }).bytes],
+    ['a CID-keyed font with no charset', syntheticCffTable({ ...CID, omitOperators: [15] }).bytes],
+    ['a CID-keyed font with the ISOAdobe charset', syntheticCffTable({ ...CID, predefinedCharset: 0 }).bytes],
+  ] as const)('draws the glyphs of a program with %s as FreeType does', async (_, bytes) => {
+    const { read, expected } = await bareProgramReadings(bytes);
+    expect(read).toStrictEqual(expected);
+    expect(read).not.toContain('refused');
+  });
 });
 
 // The faces whose bare CFF table FreeType reads with every advance 0 and every outline collapsed to the origin: GNU Unifont's, whose FontMatrix is [1/64 0 0 1/64 0 0].

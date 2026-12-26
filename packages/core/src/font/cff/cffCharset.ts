@@ -39,18 +39,20 @@ export interface CffCharset {
 const STANDARD_SIDS: ReadonlyMap<string, number> = new Map(CFF_STANDARD_STRINGS.map((name, sid) => [name, sid] as const));
 
 /**
- * Reads the charset of a font whose table `checkCffTable` laid out (Adobe Technical Note #5176, 13): offset 0 is the predefined ISOAdobe charset, whose glyph i has SID i; offsets 1 and 2, the predefined Expert and ExpertSubset charsets, are not read; any other offset holds format 0, a Card16 identifier for each glyph after .notdef, or format 1 or 2, ranges of a Card16 first identifier and a Card8 or Card16 count of the identifiers that follow it, read until every glyph is covered, a last range that runs past the last glyph being cut there.
- * A glyph name is the standard string of a SID below 391, else String INDEX object SID − 391.
+ * Reads the charset of a font whose table `checkCffTable` laid out (Adobe Technical Note #5176, 13): offset 0 is the predefined ISOAdobe charset, whose glyph i has SID i; offsets 1 and 2, the predefined Expert and ExpertSubset charsets, are not read in a name-keyed font; in a CID-keyed font, whose CIDs a predefined charset does not give, any of the three gives glyph i the CID i; any other offset holds format 0, a Card16 identifier for each glyph after .notdef, or format 1 or 2, ranges of a Card16 first identifier and a Card8 or Card16 count of the identifiers that follow it, read until every glyph is covered, a last range that runs past the last glyph being cut there.
+ * A glyph name is the standard string of a SID below 391, else String INDEX object SID − 391, and a glyph whose SID is past the last string has none.
  * The work is one read of each identifier or range and, for a name-keyed font, of each string a glyph names; it keeps an identifier for each glyph and a map back from each identifier and each name. A charset that runs past the table or a range past identifier 65,535 throws ParseError with reason `font-truncated` or `font-invalid`.
  */
 export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset | CffPredefinedExpert => {
   const glyphCount = layout.charStrings.count;
   const offset = layout.topDict.get(CHARSET)?.operands[0] ?? 0;
-  if (offset === 1 || offset === 2) {
+  // Adobe Technical Note #5176, 13: "CID fonts must not use" the predefined charsets; one that does, or names none, which a lenient reading of the table lets through, gives no CID but the glyph's index.
+  const identity = offset === 0 || (layout.keying === 'cid' && offset <= 2);
+  if (!identity && offset <= 2) {
     return { kind: 'predefined-expert', detail: `the font names the predefined ${offset === 1 ? 'Expert' : 'ExpertSubset'} charset` };
   }
   const identifiers = new Uint16Array(glyphCount);
-  if (offset === 0) {
+  if (identity) {
     for (let glyph = 1; glyph < glyphCount; glyph++) {
       identifiers[glyph] = glyph;
     }

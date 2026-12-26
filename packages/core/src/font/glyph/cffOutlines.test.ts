@@ -75,6 +75,19 @@ describe('readCffOutlines', () => {
   });
 });
 
+describe('a program with a fault no outline depends on', () => {
+  it('is drawn as the program without it', () => {
+    const glyphs = [NOTDEF, { advance: 500, data: TWO_CONTOURS }, { advance: 250, data: ONE_LINE }] as const satisfies Array<SyntheticCffGlyph>;
+    const { bytes, layout } = syntheticCffTable({ name: 'Test', characters: [], glyphs, extraDict: { top: [139, 12, 5, 139, 139, 5], private: [22] } });
+    // The header offSize is 0 and the SID of glyph 2 is past the last string, beside a FontBBox of two operands and a reserved byte in the Private DICT.
+    bytes[3] = 0;
+    bytes.set([0xff, 0xff], layout.charset + 3);
+    const cff = readCffOutlines(bytes);
+    const clean = outlinesOf({ glyphs });
+    expect([0, 1, 2].map(glyph => cff.outline(glyph))).toStrictEqual([0, 1, 2].map(glyph => clean.outline(glyph)));
+  });
+});
+
 describe('the FontMatrix', () => {
   const glyphs = [NOTDEF, { advance: 500, box: [10, 20, 30, 40] }] as const satisfies Array<SyntheticCffGlyph>;
   const top = [0.5, 0, 0.25, 2, 5, -3] as const;
