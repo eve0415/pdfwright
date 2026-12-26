@@ -297,6 +297,13 @@ Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and
 - an empty glyph
 
 `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
+A fill painted with overprint on (`op true`) leaves the plates it does not paint, and the text on them prints ([ISO 32000-1:2008, 8.6.7 and 11.7.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so such a fill hides nothing when it is:
+
+- in a Separation or DeviceN space, such as a varnish, white or die plate
+- in DeviceCMYK or an ICCBased space of four components under overprint mode 1 (`OPM 1`), unless every component is above 0
+- in an Indexed space based on one of those, under the same mode
+
+Any other overprinting fill paints every process plate: it hides text in a device, CIE-based or ICCBased colour, and leaves text in a Separation, DeviceN or Pattern colour and Type 3 text.
 
 ### Optional content and renderer differences
 

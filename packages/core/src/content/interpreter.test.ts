@@ -813,6 +813,37 @@ describe('transparency', () => {
     expect(covers).toStrictEqual([]);
   });
 
+  it.each([
+    // ISO 32000-1:2008, 11.7.4.5, Table 149: a fill of any process space paints every process colorant, but a DeviceCMYK component of 0 in overprint mode 1 (8.6.7).
+    ['0 0 0 0 k', 'one that leaves spots', 'no cover'],
+    ['0.1 0.1 0.1 0.1 k', 'one that leaves spots', 'one that leaves spots'],
+    ['0.1 0.1 0 0.1 k', 'one that leaves spots', 'no cover'],
+    ['1 g', 'one that leaves spots', 'one that leaves spots'],
+    ['1 1 1 rg', 'one that leaves spots', 'one that leaves spots'],
+    ['/Lab cs 100 0 0 sc', 'one that leaves spots', 'one that leaves spots'],
+    ['/Icc3 cs 1 1 1 sc', 'one that leaves spots', 'one that leaves spots'],
+    ['/Icc4 cs 0 0 0 0 sc', 'one that leaves spots', 'no cover'],
+    ['/IndexedRgb cs 0 sc', 'one that leaves spots', 'one that leaves spots'],
+    ['/IndexedCmyk cs 0 sc', 'one that leaves spots', 'no cover'],
+    ['/IndexedSpot cs 0 sc', 'no cover', 'no cover'],
+    ['/Spot cs 1 sc', 'no cover', 'no cover'],
+    ['/Mixed cs 1 1 sc', 'no cover', 'no cover'],
+  ])('reports an overprinting fill in %s as %s in overprint mode 0 and as %s in mode 1', (colour, mode0, mode1) => {
+    const resources =
+      '/ExtGState<</O0<</op true/OPM 0>>/O1<</OP true/OPM 1>>/Off<</OP true/op false/OPM 1>>>>/ColorSpace<</Lab[/Lab<</WhitePoint[1 1 1]>>]/Icc3[/ICCBased 112 0 R]/Icc4[/ICCBased 113 0 R]/IndexedRgb[/Indexed/DeviceRGB 0<ffffff>]/IndexedCmyk[/Indexed/DeviceCMYK 0<01010101>]/IndexedSpot[/Indexed 114 0 R 0<ff>]/Spot 114 0 R/Mixed[/DeviceN[/Cyan/Varnish]/DeviceCMYK 111 0 R]>>';
+    const objects = [
+      { number: 111, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>' },
+      { number: 112, body: streamBody('/N 3', '') },
+      { number: 113, body: streamBody('/N 4', '') },
+      { number: 114, body: '[/Separation/Varnish/DeviceCMYK 111 0 R]' },
+    ];
+    const reported = ['O0', 'O1', 'Off'].map(state => {
+      const [cover] = run({ content: `${colour} /${state} gs 0 0 10 10 re f`, resources }, objects).covers;
+      return cover === undefined ? 'no cover' : cover.leavesSpots ? 'one that leaves spots' : 'one that hides all';
+    });
+    expect(reported).toStrictEqual([mode0, mode1, 'one that hides all']);
+  });
+
   it('does not report fills in spaces whose colorants are all None', () => {
     const { covers } = run(
       {

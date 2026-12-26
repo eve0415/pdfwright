@@ -1312,6 +1312,24 @@ describe('text extraction', () => {
       ]).toStrictEqual([[true], [true], [false], [false], [true]]);
     });
 
+    it('marks a glyph an overprinting rectangle covers only where the fill paints every plate the glyph is on', () => {
+      // ISO 32000-1:2008, 8.6.7 and 11.7.4.5, Table 149, as Ghostscript 10.05.1 separates the plates: the black of 0 0 0 1 k stays under a varnish and under 0 0 0 0 k in overprint mode 1, and the varnish under every fill but one that does not overprint.
+      const space = '/Varnish[/Separation/Varnish/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]';
+      const resources = `${FONT_RESOURCES}/ColorSpace<<${space}>>/ExtGState<</M0<</op true/OPM 0>>/M1<</op true/OPM 1>>>>`;
+      const hidden = ['0 0 0 1 k', '/Varnish cs 1 sc', '2 Tr 0 0 0 1 k /Varnish CS 1 SC', '/Varnish CS 1 SC'].map(text =>
+        ['/M1 gs /Varnish cs 1 sc', '/M1 gs 0 0 0 0 k', '/M0 gs 0 0 0 0 k', '/M1 gs 1 g', '1 g'].map(fill =>
+          glyphs(`${text} BT /F1 10 Tf 100 200 Td (A) Tj ET ${fill} 90 190 30 30 re f`, [], resources).map(glyph => [glyph.covered, glyph.coreHidden]),
+        ),
+      );
+      const [shown, covered] = [[[false, 'none']], [[true, 'entirely']]];
+      expect(hidden).toStrictEqual([
+        [shown, shown, covered, covered, covered],
+        [shown, shown, shown, shown, covered],
+        [shown, shown, shown, shown, covered],
+        [shown, shown, covered, covered, covered],
+      ]);
+    });
+
     it('marks glyphs one rectangle of a fill of several covers, unless the rectangles overlap', () => {
       // Overlapping rectangles can cancel by the nonzero rule when drawn in opposite directions, and leave a hole by the even-odd rule.
       expect([

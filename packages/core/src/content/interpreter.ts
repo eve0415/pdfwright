@@ -45,7 +45,7 @@ import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
-import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, processComponents } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
@@ -324,7 +324,7 @@ export interface GraphicsState {
   /** The current blend mode, a name from 11.3.5, Tables 136 and 137; Compatible reads as Normal. */
   readonly blendMode: string;
   readonly softMask: SoftMask | undefined;
-  /** OP, whether stroking overprints (ISO 32000-1:2008, 8.4.5, Table 58; 8.6.7). Like op and OPM, it is read only under `overprint: 'read'` and keeps its initial value otherwise. */
+  /** OP, whether stroking overprints (ISO 32000-1:2008, 8.4.5, Table 58; 8.6.7). Like op and OPM, it is read only under `overprint: 'read'` or for a cover handler and keeps its initial value otherwise. */
   readonly strokeOverprint: boolean;
   /** op, whether painting other than stroking overprints; an OP entry with no op entry beside it sets it as well (Table 58). */
   readonly fillOverprint: boolean;
@@ -566,13 +566,15 @@ export interface TextShowEvent {
 
 /**
  * An opaque fill of a rectangle with sides parallel to the page axes, alone or among up to MAX_RECTANGLES that do not overlap in one path, not wholly clipped away: alpha 1, blend mode Normal, no soft mask, a colour space that is not a Pattern or a None separation.
- * Whatever the page showed there before, where the clip lets the fill paint, is hidden. Fills of other shapes, images and shadings that hide content are not reported.
+ * Whatever the page showed there before, where the clip lets the fill paint, is hidden, except what `leavesSpots` says a fill leaves. Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that can leave process colorants as they were (8.6.7; 11.7.4.5, Table 149): one in a Separation or DeviceN space, which leaves every colorant it does not name, and one in overprint mode 1 in a space of four components, unless every component is known to be other than 0, whose colorant that mode leaves.
  */
 export interface CoverEvent {
   /** [left bottom right top] in page space. */
   readonly rectangle: readonly [number, number, number, number];
   /** The clip the fill was painted under: only the part of the rectangle inside it covers anything. */
   readonly clip: Clip;
+  /** Whether the fill overprints, so that it hides what is painted in process colorants and leaves what spot colorants paint below it. */
+  readonly leavesSpots: boolean;
   readonly context: PaintContext;
   readonly sequence: number;
 }
@@ -786,7 +788,7 @@ export interface InterpretOptions extends InterpretHandlers {
    * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent` with its `optionalContentDepth`, the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, and the OC entry of an annotation whose appearance is missing, on its MissingAppearanceEvent, which OptionalContent `groupsOf` turns into groups; and it calls `optionalContentNamed` with each of those values where the content reaches it. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them and calls no `optionalContentNamed`. A draw `once-per-state` skips makes no events, so nothing is recorded for it, and `optionalContentNamed` is refused with `once-per-state`.
    */
   readonly optionalContentRecording?: 'off' | 'record';
-  /** `read` reads the overprint parameters OP, op and OPM of each graphics state parameter dictionary gs selects into the graphics state (ISO 32000-1:2008, 8.4.5, Table 58), and those of a shading pattern's ExtGState into the paint event's `shadingOverprint` (8.7.4.1, Table 76). `ignore`, the default, reads none of them and leaves the state's overprint parameters at their initial values. */
+  /** `read` reads the overprint parameters OP, op and OPM of each graphics state parameter dictionary gs selects into the graphics state (ISO 32000-1:2008, 8.4.5, Table 58), and those of a shading pattern's ExtGState into the paint event's `shadingOverprint` (8.7.4.1, Table 76). `ignore`, the default, reads none of them and leaves the state's overprint parameters at their initial values, unless a cover handler is given, which needs them. */
   readonly overprint?: 'ignore' | 'read';
   /**
    * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
@@ -1595,7 +1597,7 @@ class Interpreter {
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.recording = options.optionalContentRecording === 'record';
-    this.readsOverprint = options.overprint === 'read';
+    this.readsOverprint = options.overprint === 'read' || options.cover !== undefined;
     this.memo = options.forms === 'once-per-state' ? new FormMemo(FORM_MEMO_LIMITS, options.kept?.forms) : undefined;
     this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
@@ -4412,9 +4414,17 @@ class Interpreter {
     return familyName !== undefined && familyName !== 'Pattern';
   }
 
+  // 11.7.4.5, Table 149: whether an overprinting fill still paints every process colorant, and so hides what they showed. In overprint mode 1 a DeviceCMYK component of 0 leaves its colorant (8.6.7); renderers read an ICCBased space of four components in the same way or not, and an Indexed space gives no component here, so both count as leaving one unless every component is known to be other than 0.
+  private paintsProcess({ space, components }: ColorSpaceUse): boolean {
+    const count = processComponents(value => (value?.kind === 'stream' ? value : this.quietly(value)), space);
+    return (
+      count !== undefined && (count !== 4 || this.state.overprintMode === 0 || (components.length === 4 && components.every(component => component !== 0)))
+    );
+  }
+
   // Only fills that mark the page count: not those in a pattern cell, a glyph procedure or a soft mask's group.
   private cover(scope: Scope): void {
-    const { fillAlpha, blendMode, softMask, fill, clip, group } = this.state;
+    const { fillAlpha, blendMode, softMask, fill, fillOverprint, clip, group } = this.state;
     if (fillAlpha !== 1 || blendMode !== 'Normal' || softMask !== undefined || !this.opaque(fill.space)) {
       return;
     }
@@ -4425,11 +4435,14 @@ class Interpreter {
     if (scope.context.sources.some(source => source.kind === 'tiling-pattern' || source.kind === 'type3-glyph' || source.kind === 'soft-mask')) {
       return;
     }
+    if (fillOverprint && !this.paintsProcess(fill)) {
+      return;
+    }
     for (const rectangle of this.path?.axisAlignedRectangles() ?? []) {
       const [left, bottom, right, top] = rectangle;
       const placed = clip.classifyQuad([left, bottom, right, bottom, right, top, left, top]);
       if (placed !== 'outside' && placed !== 'unknown') {
-        stopAt(this.handlers.cover({ rectangle, clip, context: scope.context, sequence: this.sequence++ }));
+        stopAt(this.handlers.cover({ rectangle, clip, leavesSpots: fillOverprint, context: scope.context, sequence: this.sequence++ }));
       }
     }
   }
