@@ -1,8 +1,11 @@
+import type { TableLut } from './iccLut.ts';
+
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { refusingArray } from '../testing/allocatedLengths.ts';
 import { comparison } from '../testing/byteComparison.ts';
 
 import { readLut } from './iccLut.ts';
@@ -56,6 +59,7 @@ const expected = (kind: 'lut8' | 'lut16', spec: LutSpec) => {
 };
 
 const ramp = Array.from({ length: 256 }, (_, index) => index);
+const zeros = (entries: number): Array<number> => Array.from<number>({ length: entries }).fill(0);
 
 // Distinct coefficients, one of them negative, so a matrix read from the wrong offset or as unsigned shows.
 const matrix = [0x1_00_00, -0x80_00, 0x2_00_00, 0x40_00, 0x1_80_00, -0x1_00_00, 0x20_00, 0x3_00_00, 0x10_00];
@@ -126,6 +130,19 @@ describe('icc lut8 and lut16 tags', () => {
     expect(readLut(bytes, 0, 64)).toStrictEqual(expected('lut16', spec));
     expect(() => readLut(bytes, 0, 63)).toThrow(InvalidProfileError);
     expect(failure(bytes, 63)).toStrictEqual({ reason: 'bad-tag-data', offset: 0 });
+  });
+
+  // Input tables of 3 entries, a CLUT of 2^3 nodes of 3 channels and output tables of 5, so each array has its own length.
+  it.each([
+    { table: 'an input table', length: 3 },
+    { table: 'the CLUT', length: 24 },
+    { table: 'an output table', length: 5 },
+  ])('throws ResourceLimitError allocation-failed with the bytes of $table of a lut16 tag the engine cannot allocate', ({ length }) => {
+    const input = [zeros(3), zeros(3), zeros(3)];
+    const bytes = lutTag('lut16', { grid: 2, matrix, input, clut: zeros(24), output: [zeros(5), zeros(5), zeros(5)] });
+    const read = (): TableLut => refusingArray(() => readLut(bytes, 0, bytes.length), 'Uint16Array', length);
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: length * 2 }));
   });
 
   it.each([

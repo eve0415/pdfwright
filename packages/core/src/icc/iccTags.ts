@@ -28,6 +28,15 @@ const check = (bytes: Uint8Array, offset: number, span: { limit: number; require
   }
 };
 
+/** The `count` big-endian 16-bit values at `offset`, `what` naming their array in the error if it cannot be allocated. */
+export const readUint16Table = (view: DataView, offset: number, count: number, what: string): Uint16Array<ArrayBuffer> => {
+  const values = allocate(Uint16Array, count, what);
+  for (let index = 0; index < count; index++) {
+    values[index] = view.getUint16(offset + index * 2);
+  }
+  return values;
+};
+
 const readSampledCurve = (view: DataView, offset: number, limit: number): ReadCurve => {
   // ICC.1:2022, 10.6 Table 35: zero entries are identity, one is u8Fixed8 gamma, and two or more are 16-bit samples.
   check(new Uint8Array(view.buffer, view.byteOffset, view.byteLength), offset, { limit, required: 12 });
@@ -41,11 +50,7 @@ const readSampledCurve = (view: DataView, offset: number, limit: number): ReadCu
   if (count === 1) {
     return { curve: { kind: 'gamma', gamma: view.getUint16(offset + 12) / 256 }, consumed: 14 };
   }
-  const values = allocate(Uint16Array, count, "an ICC curve's samples");
-  for (let index = 0; index < count; index++) {
-    values[index] = view.getUint16(offset + 12 + index * 2);
-  }
-  return { curve: { kind: 'table', values }, consumed: 12 + count * 2 };
+  return { curve: { kind: 'table', values: readUint16Table(view, offset + 12, count, "an ICC curve's samples") }, consumed: 12 + count * 2 };
 };
 
 const readParametricCurve = (view: DataView, offset: number, limit: number): ReadCurve => {
