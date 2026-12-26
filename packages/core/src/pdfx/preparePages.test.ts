@@ -301,7 +301,7 @@ describe('pdfx page preparation', () => {
     expect(save).toThrow(expect.objectContaining({ reason: 'pdfx-preparation' }));
   });
 
-  it('defaults the TrimBox to the CropBox,reduced to the MediaBox and to an explicit BleedBox', () => {
+  it('defaults the TrimBox to the CropBox, reduced to the MediaBox and to an explicit BleedBox', () => {
     const document = boxed('/CropBox[10 10 90 90]', '/BleedBox[5 5 95 95]', '/CropBox[10 10 90 90]/BleedBox[20 0 100 80]', '/CropBox[-10 20 110 120]');
     expect(preparePdfX4Pages(document).addedTrimBoxes).toStrictEqual([0, 1, 2, 3]);
     expect([0, 1, 2, 3].map(index => document.page(index).boxes().TrimBox.rect)).toStrictEqual([
