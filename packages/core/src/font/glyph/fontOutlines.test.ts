@@ -22,6 +22,8 @@ import { loadMisplaced } from '../../testing/unreadableContent.ts';
 import { outlineFont } from '../drawFont.ts';
 import { FontCache } from '../fontCache.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
+import { cmapTable, format4 } from '../trueType/cmapTableFixture.ts';
+import { findTable } from '../trueType/sfnt.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
@@ -394,31 +396,34 @@ describe('a FontFile2 TrueType simple font', () => {
     [0, 2, 6],
     [0, 1, 4],
     [0, 0, 4],
-  ] as const)('selects through a (%i, %i) Unicode subtable alone, in a nonsymbolic font by name and in a symbolic one by code', (platform, encoding, format) => {
-    // WinAnsiEncoding names code 0x82 quotesinglbase, U+201A, which the subtable maps; the symbolic font takes 0x82 itself.
-    const bytes = syntheticTrueType({
-      name: 'Test',
-      glyphs: TRUE_TYPE_GLYPHS,
-      characters: [],
-      cmapSubtables: [
-        {
-          platform,
-          encoding,
-          format,
-          mappings:
-            format === 6
-              ? [[0x82, 1]]
-              : [
-                  [0x82, 1],
-                  [0x20_1a, 2],
-                ],
-        },
-      ],
-    });
-    const nonsymbolic = outlinesOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), fontFile2(32, bytes), Uint8Array.of(0x82));
-    expect(nonsymbolic).toStrictEqual([TRUE_TYPE_OUTLINES[format === 6 ? 1 : 2]]);
-    expect(outlinesOf(simpleFont('TrueType'), fontFile2(4, bytes), Uint8Array.of(0x82))).toStrictEqual([TRUE_TYPE_OUTLINES[1]]);
-  });
+  ] as const)(
+    'selects through a (%i, %i) Unicode subtable alone, in a nonsymbolic font by name and in a symbolic one by code',
+    (platform, encoding, format) => {
+      // WinAnsiEncoding names code 0x82 quotesinglbase, U+201A, which the subtable maps; the symbolic font takes 0x82 itself.
+      const bytes = syntheticTrueType({
+        name: 'Test',
+        glyphs: TRUE_TYPE_GLYPHS,
+        characters: [],
+        cmapSubtables: [
+          {
+            platform,
+            encoding,
+            format,
+            mappings:
+              format === 6
+                ? [[0x82, 1]]
+                : [
+                    [0x82, 1],
+                    [0x20_1a, 2],
+                  ],
+          },
+        ],
+      });
+      const nonsymbolic = outlinesOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), fontFile2(32, bytes), Uint8Array.of(0x82));
+      expect(nonsymbolic).toStrictEqual([TRUE_TYPE_OUTLINES[format === 6 ? 1 : 2]]);
+      expect(outlinesOf(simpleFont('TrueType'), fontFile2(4, bytes), Uint8Array.of(0x82))).toStrictEqual([TRUE_TYPE_OUTLINES[1]]);
+    },
+  );
 
   it('prefers the (3, 1) subtable to the other Unicode subtables, and among those (3, 10), then (0, 4) and (0, 3)', () => {
     const subtables = [
@@ -461,6 +466,62 @@ describe('a FontFile2 TrueType simple font', () => {
       ],
     });
     expect(outlinesOf(simpleFont('TrueType', encoding), fontFile2(flags, bytes), 'A')).toStrictEqual([TRUE_TYPE_OUTLINES[glyph]]);
+  });
+
+  describe('for a code that selects no glyph', () => {
+    // Each subtable that can be read maps B, code 0x42, to glyph 2 and nothing else; an odd segCountX2, 6 bytes into a format 4 subtable, cannot be read.
+    const readable = format4([{ start: 0x42, end: 0x42, delta: -0x40 }]);
+    const damaged = readable.with(7, 3);
+    const NOTDEF = TRUE_TYPE_OUTLINES[0];
+    const invalid = cannotDraw('damaged', undefined, undefined, 'font-invalid');
+    const truncated = cannotDraw('damaged', undefined, undefined, 'font-truncated');
+
+    it.each([
+      [
+        'a damaged (3, 1) subtable beside a (1, 0) one',
+        32,
+        cmapTable([
+          [1, 0, readable],
+          [3, 1, damaged],
+        ]),
+        [invalid, TRUE_TYPE_OUTLINES[2]],
+      ],
+      [
+        'a damaged (3, 1) subtable beside another Unicode one',
+        32,
+        cmapTable([
+          [0, 3, readable],
+          [3, 1, damaged],
+        ]),
+        [NOTDEF, TRUE_TYPE_OUTLINES[2]],
+      ],
+      [
+        'a damaged (1, 0) subtable beside a (3, 1) one',
+        32,
+        cmapTable([
+          [1, 0, damaged],
+          [3, 1, readable],
+        ]),
+        [NOTDEF, TRUE_TYPE_OUTLINES[2]],
+      ],
+      [
+        'a damaged (3, 0) subtable beside a (1, 0) one',
+        4,
+        cmapTable([
+          [1, 0, readable],
+          [3, 0, damaged],
+        ]),
+        [invalid, TRUE_TYPE_OUTLINES[2]],
+      ],
+      ['a damaged (1, 0) subtable alone', 32, cmapTable([[1, 0, damaged]]), [invalid, invalid]],
+      ['a cmap table cut inside its header', 32, [0, 0, 0], [truncated, truncated]],
+      ['no subtable that is read', 32, cmapTable([]), [cannotDraw('unsupported-program', undefined), cannotDraw('unsupported-program', undefined)]],
+    ] as const)('gives damage that hides the glyph, no subtable to read or .notdef, under %s', (_, flags, cmap, expected) => {
+      const whole = syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [] });
+      const tables = ['head', 'hhea', 'hmtx', 'maxp', 'loca', 'glyf'].map((tag): readonly [string, Array<number>] => [tag, [...(findTable(whole, tag) ?? [])]]);
+      const bytes = syntheticSfnt([...tables, ['cmap', [...cmap]]], 'truetype');
+      expect(outlinesOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), fontFile2(flags, bytes), 'AB').map(summary)).toStrictEqual(expected);
+    });
   });
 });
 
@@ -1453,18 +1514,18 @@ describe('the charge for outline work', () => {
   });
 
   it('charges the points a damaged glyf entry declares, and those a composite copies before it fails', () => {
-    const header = (contours: number): Array<number> => [...u16(contours), 0, 0, 0, 0, 0, 0, 0, 0];
+    const box = [0, 0, 0, 0, 0, 0, 0, 0];
     const bytes = syntheticTrueType({
       name: 'Test',
       glyphs: [
         // A box of four points.
         TRUE_TYPE_GLYPHS[1],
         // 600 points whose flags are the same short x coordinate, repeated, with no coordinates after them.
-        { advance: 0, data: [...header(1), ...u16(599, 0), 0x3b, 255, 0x3b, 255, 0x3b, 87] },
+        { advance: 0, data: [...u16(1), ...box, ...u16(599, 0), 0x3b, 255, 0x3b, 255, 0x3b, 87] },
         // Three contours whose ends do not increase, the last of them declaring fewer points than there are contours.
-        { advance: 0, data: [...header(3), ...u16(5, 4, 1, 0)] },
+        { advance: 0, data: [...u16(3), ...box, ...u16(5, 4, 1, 0)] },
         // A composite that places glyph 0 by matching a point, which the glyph has none of yet: ARGS_ARE_XY_VALUES is clear.
-        { advance: 0, data: [...header(0xff_ff), ...u16(0, 0), 0, 0] },
+        { advance: 0, data: [...u16(0xff_ff), ...box, ...u16(0, 0), 0, 0] },
       ],
       characters: [],
     });

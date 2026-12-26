@@ -72,7 +72,7 @@ export const OUTLINE_STEP_BYTES = 16;
  * - `type1`: the program is a Type 1 program (FontFile), which is not read;
  * - `cff2`: the program has CFF2 outlines, which are not read;
  * - `unsupported-program`: the program is of another kind or uses a feature that is not read, such as a synthetic CFF font, the predefined Expert charsets or encoding, a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType, or a program read in place of a Type 0 font's that is not a CID-keyed CFF program;
- * - `damaged`: the program, the object or stream that holds it, or the glyph's charstring or glyf entry cannot be read;
+ * - `damaged`: the program, the object or stream that holds it, the cmap table a code that selects no glyph is looked up in, or the glyph's charstring or glyf entry cannot be read;
  * - `cid-unknown`: the code's CID depends on a predefined CMap that was not supplied.
  */
 export type CannotDrawReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged' | 'cid-unknown';
@@ -224,6 +224,8 @@ interface CmapLookups {
   readonly otherUnicode: CmapLookup;
   readonly macRoman: CmapLookup;
   readonly windowsSymbol: CmapLookup;
+  /** Why a code that selects no glyph is not drawn as .notdef: a subtable selection would read is damaged, or the program has no subtable that is read, which leaves the post names alone; undefined when .notdef is what the program gives the code. */
+  readonly unselected: Refusal | undefined;
 }
 
 const keptProgram = (key: string | Uint8Array | undefined, program: Program): KeptProgram => ({
@@ -514,6 +516,21 @@ const cmapRanges = (cmap: Uint8Array, platform: number, encoding: number): numbe
   }
 };
 
+// What `read` gives, or the ParseError it throws.
+const readOrDamage = <T>(read: () => T): T | ParseError => {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof ParseError) {
+      return error;
+    }
+    throw error;
+  }
+};
+
+// The lookup of a cmap subtable as read: a damaged one maps nothing, so that selection goes on with the others.
+const lookupIn = (found: CmapLookup | ParseError): CmapLookup => (found instanceof ParseError ? undefined : found);
+
 // A refusal for a program feature that is not read.
 const unsupported = (detail: string): Refusal => ({ reason: 'unsupported-program', detail, offset: undefined });
 
@@ -544,8 +561,8 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * The glyph index is selected as ISO 32000-1:2008 says for each kind of font:
  * - a Type 0 font with a CIDFontType2 descendant uses the glyph index its CIDToGIDMap gives the CID (9.7.4.2, FontGlyph `gid`); with a CIDFontType0 descendant, a CID-keyed CFF program maps the CID to a glyph through its charset (Adobe Technical Note #5176, 13), and a name-keyed program, or a TrueType one, takes the CID as the glyph index;
  * - a simple font with a CFF program maps the code to a glyph name through the font's Encoding and Differences, the name to a glyph through the charset, and the code to a glyph through the program's built-in encoding where the Encoding defers to it (9.6.6.1, Table 114);
- * - a simple font with a TrueType program selects as simpleTrueTypeGlyph describes (9.6.6.4).
- * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
+ * - a simple font with a TrueType program selects as simpleTrueTypeGlyph describes (9.6.6.4), and a code that selects no glyph gives `cannot-draw`: `damaged` when its Unicode or (3, 0) cmap subtable, or the only ones it has, cannot be read, and `unsupported-program` when it has no cmap subtable that is read and no post names.
+ * Otherwise a CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
  * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above, except that for a standard 14 Type 1 font whose descriptor names no FontFile, FontFile2 or FontFile3 and whose built-in encoding Annex D gives (`knownStandardEncoding`), a CFF program selects every code the font leaves to its built-in encoding by the name that encoding gives, not through the program's own built-in encoding (ISO 32000-1:2008, 9.6.2.2, 9.6.6.2 and Annex D). For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
  * Results are kept in `cache` under the font's instance key (OutlineFont `instance`) whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
  * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedDataOrError` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once; since it keeps the whole buffer it lies in alive, its data is counted as that buffer's length, once for all the programs pinned under views of one buffer. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, and the component glyphs a TrueType program keeps for reuse, which are counted as they are parsed or kept; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
@@ -680,21 +697,11 @@ export const fontOutlines = (
   // The cmap subtable lookups of a kept TrueType program, parsed and counted on the first call; `not-kept` when they do not fit the store.
   const lookupsOf = (kept: KeptProgram, tables: (tag: string) => Uint8Array | undefined): CmapLookups | Refusal => {
     if (kept.lookups === undefined) {
-      const cmap = ((): Uint8Array | undefined => {
-        try {
-          return tables('cmap');
-        } catch (error) {
-          if (error instanceof ParseError) {
-            return undefined;
-          }
-          throw error;
-        }
-      })();
+      const cmap = readOrDamage(() => tables('cmap'));
       // Set once the ranges of a subtable do not fit, after which none is read.
       let unkept: string | undefined;
-      // A damaged subtable maps nothing, so that selection goes on with the others.
-      const subtable = (platform: number, encoding: number): CmapLookup => {
-        if (cmap === undefined || unkept !== undefined) {
+      const subtable = (platform: number, encoding: number): CmapLookup | ParseError => {
+        if (cmap === undefined || cmap instanceof ParseError || unkept !== undefined) {
           return undefined;
         }
         const bytes = RANGE_BYTES * cmapRanges(cmap, platform, encoding);
@@ -702,24 +709,37 @@ export const fontOutlines = (
           unkept = doesNotFit('the font program with its cmap subtable lookups', countOf(kept) + bytes, programs);
           return undefined;
         }
-        try {
-          return readCmapSubtable(cmap, platform, encoding);
-        } catch (error) {
-          if (error instanceof ParseError) {
-            return undefined;
-          }
-          throw error;
-        }
+        return readOrDamage(() => readCmapSubtable(cmap, platform, encoding));
       };
       const windowsUnicode = subtable(3, 1);
-      let otherUnicode: CmapLookup;
-      if (windowsUnicode === undefined) {
-        for (const [platform, encoding] of OTHER_UNICODE_SUBTABLES) {
-          otherUnicode ??= subtable(platform, encoding);
+      let unicode = windowsUnicode;
+      for (const [platform, encoding] of OTHER_UNICODE_SUBTABLES) {
+        if (lookupIn(unicode) === undefined) {
+          unicode = subtable(platform, encoding) ?? unicode;
         }
       }
-      const lookups = { windowsUnicode, otherUnicode, macRoman: subtable(1, 0), windowsSymbol: subtable(3, 0) };
-      kept.lookups = unkept ?? lookups;
+      const macRoman = subtable(1, 0);
+      const windowsSymbol = subtable(3, 0);
+      const none = [unicode, macRoman, windowsSymbol].every(found => lookupIn(found) === undefined);
+      // Damage in the (1, 0) subtable or the table itself matters only where nothing else is read.
+      const damage = [unicode, windowsSymbol, ...(none ? [macRoman, cmap] : [])].find(found => found instanceof ParseError);
+      kept.lookups = unkept ?? {
+        windowsUnicode: lookupIn(windowsUnicode),
+        otherUnicode: lookupIn(windowsUnicode) === undefined ? lookupIn(unicode) : undefined,
+        macRoman: lookupIn(macRoman),
+        windowsSymbol: lookupIn(windowsSymbol),
+        unselected:
+          damage === undefined
+            ? none
+              ? unsupported('the program has no cmap subtable that is read, and no post names, to select its glyphs by')
+              : undefined
+            : {
+                reason: 'damaged',
+                detail: `the program gives a code no glyph, and its cmap table cannot be read: ${damage.message}`,
+                offset: undefined,
+                ...errorReasonOf(damage.reason),
+              },
+      };
     }
     return typeof kept.lookups === 'string' ? { reason: 'not-kept', detail: kept.lookups, offset: undefined } : kept.lookups;
   };
@@ -777,7 +797,16 @@ export const fontOutlines = (
       code: glyph.code,
       name: glyph.glyphName,
     });
-    return unkept === undefined ? found : { reason: 'not-kept', detail: unkept, offset: undefined };
+    if (unkept !== undefined) {
+      return { reason: 'not-kept', detail: unkept, offset: undefined };
+    }
+    const { unselected } = lookups;
+    if (found !== 0 || unselected === undefined) {
+      return found;
+    }
+    // Without damage, post names that do not hold the code's name say that the program has no glyph for it.
+    const names = unselected.reason === 'damaged' ? undefined : namesOf(kept, tables, outlines.glyphCount);
+    return names !== undefined && (typeof names === 'string' || names.size > 0) ? found : unselected;
   };
 
   // The result for a glyph index of a kept program of `glyphCount` glyphs, from the cache or drawn and kept there, with the width of the code asked for; `draw` gives the path, the program's advance and the matrix from its units to glyph space.
