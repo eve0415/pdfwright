@@ -147,5 +147,9 @@ describe('glyphClosure', () => {
     const short = (): Array<number> => glyphClosure(internals, glyphCount, [1]);
     expect(short).toThrow(ParseError);
     expect(short).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: offsets[1] }));
+    // Glyph 0 is checked whichever glyphs are the roots.
+    expect(() => closure([{ advance: 600, data: [0, 1, 0, 0, 0, 0, 0, 0, 0] }, box(500)], [1])).toThrow(
+      expect.objectContaining({ reason: 'font-truncated', offset: 0 }),
+    );
   });
 });
