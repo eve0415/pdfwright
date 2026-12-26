@@ -648,9 +648,15 @@ describe('decoding image data past 64 KiB', () => {
     { name: '1-bit grey', source: large(0, 1, { width: 1021, height: 600 }) },
     { name: 'interlaced truecolour', source: large(2, 8, { width: 201, height: 151, interlaced: true }) },
   ])('decodes $name from one IDAT chunk, from a few and from many small ones', ({ source }) => {
-    const expected = source.bitDepth === 16 ? Uint16Array.from(source.samples) : Uint8Array.from(source.samples);
     for (const idatChunks of [1, 3, 1000]) {
-      expect(decodePng(encodeTestPng({ ...source, idatChunks })).samples).toStrictEqual(expected);
+      const { samples } = decodePng(encodeTestPng({ ...source, idatChunks }));
+      // The first sample that differs stands for them all, since a diff of arrays this long takes minutes to print.
+      expect({
+        idatChunks,
+        bytesPerSample: samples.BYTES_PER_ELEMENT,
+        length: samples.length,
+        firstDifference: samples.findIndex((sample, index) => sample !== source.samples[index]),
+      }).toStrictEqual({ idatChunks, bytesPerSample: source.bitDepth === 16 ? 2 : 1, length: source.samples.length, firstDifference: -1 });
     }
   });
 
