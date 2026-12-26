@@ -707,7 +707,9 @@ const planCompressedRgb = (
     throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(MAX_IMAGE_WORKING_BYTES)} bytes)`);
   }
   const explicitColorSpace =
-    input.color.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB' ? explicitDefaultRgb(scan, input.resources) : undefined;
+    deref(scan, input.color)?.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'
+      ? explicitDefaultRgb(scan, input.resources)
+      : undefined;
   scan.plans.push({
     reference: input.reference,
     image: input.image,
@@ -859,7 +861,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
     const dictionary = new PdfDictionaryEntries(plan.image.dictionary.entries());
     if (plan.filter !== undefined) {
       let tagged: 'added' | 'existing' | 'jpx-colr' = 'existing';
-      if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && dictionary.get(COLOR_SPACE)?.kind === 'name') {
+      if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && deref(scan, dictionary.get(COLOR_SPACE))?.kind === 'name') {
         const profile: IccProfile = plan.source.source.profile;
         const key = spaceKey(plan.source);
         let profileReference = profileReferences.get(key);

@@ -1,4 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PdfObject } from '../object/pdfObject.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -10,7 +11,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { streamDescriptorBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -253,6 +254,46 @@ it('reads, transcodes and retains segmented JPEG data without caching a join', (
     ).toBe(jpeg.length);
     expect(split.save().toBytes()).toStrictEqual(contiguous.save().toBytes());
   }
+});
+
+// The report's tag, and the colour space that the saved image names with every reference in it resolved: its family, and the length of the profile it refers to.
+const keptJpeg = (space: string, resources: string): readonly [string | undefined, ReadonlyArray<unknown>] => {
+  const source = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</Im 5 0 R>>${resources}>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', '/Im Do') },
+        {
+          number: 5,
+          body: streamBody(`/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace ${space}/Filter/DCTDecode`, latin1Text(jpeg)),
+        },
+        { number: 6, body: '/DeviceRGB' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+  const document = loadDocument(source);
+  const [image] = convertToCmyk(document, CONVERSION).images.keptRgbImages;
+  const saved = loadDocument(document.save().toBytes());
+  const resolved = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? resolved(saved.get(value)) : value);
+  const stream = saved.get(pdfReference(5, 0));
+  const written = stream.kind === 'stream' ? resolved(stream.dictionary.get(pdfName('ColorSpace').bytes)) : undefined;
+  const [family, detail] = written?.kind === 'array' ? written.items : [];
+  const length = detail?.kind === 'reference' ? saved.decodeStream(detail).data.length : undefined;
+  return [image?.tagged, [family, length]];
+};
+
+describe('the colour space of a kept RGB JPEG', () => {
+  it.each(['/DeviceRGB', '6 0 R'])('is made the source profile when the image gives it as %s', space => {
+    expect(keptJpeg(space, '')).toStrictEqual(['added', [pdfName('ICCBased'), srgbBytes.length]]);
+  });
+
+  it.each(['/DeviceRGB', '6 0 R'])('is made the CalRGB DefaultRGB of the resources when the image gives it as %s', space => {
+    expect(keptJpeg(space, '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>')).toStrictEqual(['added', [pdfName('CalRGB'), undefined]]);
+  });
 });
 
 // A page that runs `content` with the image XObjects `names` gives, beside `objects`.
