@@ -204,7 +204,7 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 ## Walking geometry
 
-`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same counts, warnings and `complete`, but for what it gives without its geometry ([Points that are not finite](#points-that-are-not-finite), [Text clips that cannot be read](#text-clips-that-cannot-be-read)), and gives each paint nine more fields:
+`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same counts, warnings and `complete`, but for what it gives without its geometry ([Points that are not finite](#points-that-are-not-finite), [Text clips that cannot be read](#text-clips-that-cannot-be-read)), and gives each paint ten more fields:
 
 - `path`, for a `fill` or a `stroke`: the path it paints, in the page's default user space
 - `line`, for a `stroke` or a `text-stroke`: the line parameters it is stroked with
@@ -212,6 +212,7 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 - `image`, for an `image` or an `image-mask`: the image XObject it draws, `undefined` for an inline image
 - `imageSubstitute`, for an `image`, inline or not: how the Default colour spaces around it replace its device space (see [Default colour spaces of images](#default-colour-spaces-of-images))
 - `transparencyGroups`: the transparency groups it is drawn in, outermost first, empty outside any group
+- `cells`: the tiling pattern cells it is drawn in, outermost first, each as the paint that draws the cell, empty outside any cell (see [Tiling patterns](#tiling-patterns))
 - `fullTintAlternate`, for a paint in a Separation space other than an `image` or a `shading`: the alternate colour its tint transform gives at tint 1.0, whatever tint the paint is painted at
 - `alphaConstant`: the paint's own alpha constant, without those of its transparency groups
 - `glyphs`, for a `text-fill` or a `text-stroke`: the glyphs it draws, each with its matrix to the page (see [Text glyphs](#text-glyphs))
@@ -280,7 +281,7 @@ A paint's `colour.alternate` is the colour a Separation space's tint transform g
 - It is `undefined` for every other space, DeviceN among them, for the colorants `All` and `None`, which name no colorant an alternate stands in for, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an `image` and a `shading`, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give.
 - It is evaluated beside the first alternate colour the walk resolves in the space under each resource chain, so that it reads no object the walk does not and gives the same warnings, and the paints in that space share one frozen object.
 
-`alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as `gs` last set it (8.4.5, Table 58), and 1 for an annotation without an appearance. It leaves out the alphas of `transparencyGroups`, so a paint in a group drawn at alpha 0 still gives its own constant where `alpha` is 0. A tiling cell's paint gives its own constant too, and its `alpha` also carries the alpha constant of the paint that draws the cell, which no entry of `transparencyGroups` gives.
+`alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as `gs` last set it (8.4.5, Table 58), and 1 for an annotation without an appearance. It leaves out the alphas of `transparencyGroups`, so a paint in a group drawn at alpha 0 still gives its own constant where `alpha` is 0. A tiling cell's paint gives its own constant too, and its `alpha` also carries the alpha constant of the paint that draws the cell, which its `cells` give and no entry of `transparencyGroups` does.
 
 ### Text glyphs
 
@@ -382,6 +383,14 @@ A text object that shows no string, or only empty ones, in those modes adds no c
 A tiling pattern paints by repeating its cell over the area a path encloses or its stroke covers (8.7.3.1). The paint is not a paint of its own; its area is given as a `pattern-fill` or `pattern-stroke` node whose parent is the clip in force at the paint, before the cell's paints, so a cell that paints nothing still gives its area.
 The node of the cell's BBox takes the area as its parent, so the cell's paints carry the BBox, the area and the clip in force on the page. A paint without a path, such as text, gives no area node, and its cell's BBox takes the clip in force at the paint as its parent.
 A cell's paints and clips are given once for each paint that draws the pattern, at the cell's position in pattern space mapped to the page, not once for each tile; a renderer draws the cell once and repeats it.
+
+A paint's `cells` hold one frozen entry for each draw of a cell around it, outermost first, shared by every paint of that draw, which describes the paint that draws the cell:
+
+- `alphaConstant`: its alpha constant, `CA` for a stroke and `ca` for any other, which composites what the cell paints (11.6.7)
+- `overprint`: whether it overprints, where the cell's own paints start from the state of the pattern's parent content stream (8.7.3.1)
+- `fill`: the `sequence` of the fill that its operator paints before it, where it is the stroke of `B`, `B*`, `b` or `b*` or of text in render mode 2 or 6 and that fill is a paint, and `undefined` for any other
+
+One operator's fill and stroke composite as one object (11.7.4.4), and `fill` pairs a stroke in a tiling pattern's colour with its fill as a shared `path` or `glyphs` pairs any other, for text too. The paints of a soft mask's group start with no cell around them, as they start with no transparency group.
 
 A soft-mask group is drawn in a context of its own (11.6.5.2), so the chain of its paints starts at its BBox node, which has no parent, wherever its `gs` sets it.
 
