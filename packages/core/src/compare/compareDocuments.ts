@@ -16,6 +16,7 @@ import { PAGE_BOXES } from '../document/pageTree.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
+import { LongNameKeys } from '../object/longNameKeys.ts';
 import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -129,6 +130,7 @@ class Comparison {
   readonly differences: DifferenceList;
   private readonly pieces: PieceInfos;
   private readonly formPieces: FormPieces;
+  private readonly fontKeys = new LongNameKeys();
   private readonly fonts = { a: new Map<string, FontIdentity>(), b: new Map<string, FontIdentity>() };
   private readonly documentFonts: { readonly a: DocumentFonts; readonly b: DocumentFonts };
   private readonly duplicatesWithin = { a: new Map<string, DuplicateKeys>(), b: new Map<string, DuplicateKeys>() };
@@ -230,7 +232,7 @@ class Comparison {
 
   // The fonts of one page of one document, with objects that cannot be read reported.
   private fontsOn(side: 'a' | 'b', page: number, [entry, resources]: readonly [PageEntry, PdfDirectObject | undefined]): Map<string, FontIdentity> {
-    const found = fontSet(this.documentFonts[side], entry, resources);
+    const found = fontSet(this.documentFonts[side], entry, resources, this.fontKeys);
     const reported = new Set<string>();
     for (const { from, reason } of found.unreadable) {
       if (reported.has(`${from}|${reason}`)) {

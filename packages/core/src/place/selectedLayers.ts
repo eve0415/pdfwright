@@ -9,6 +9,7 @@ import { MAX_EXPRESSION_DEPTH, OptionalContent } from '../content/optionalConten
 import { unreadable } from '../error/unreadable.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { holdsName } from '../object/longNameKeys.ts';
 import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -287,7 +288,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     if (variant.content === undefined) {
       continue;
     }
-    const dictionary = new PdfDictionaryEntries([...copy.dictionary.entries()].filter(([key]) => !DROPPED.has(latin1(key))));
+    const dictionary = new PdfDictionaryEntries([...copy.dictionary.entries()].filter(([key]) => !holdsName(DROPPED, latin1(key))));
     dictionary.set(FILTER, FLATE);
     // 7.8.3: the names of a form without Resources of its own resolve against the page's, as the filter read them, so the variant is given those explicitly.
     const form = sourceDeref(variant.form);

@@ -2240,6 +2240,15 @@ describe('placePage with an optional content selection', () => {
     expect(perEntry(source, 9)).toBe(perEntry(source, 1));
   });
 
+  // Annex C, Table C.1: a file can hold a name past 127 bytes, which is read and copied as it is.
+  it('keeps the resources a selection leaves in use under names of 127 and of 128 bytes', () => {
+    const [longest, longer, unused] = ['L'.repeat(127), 'M'.repeat(128), 'U'.repeat(128)];
+    const source = makePdf(`/Contents 4 0 R/Resources<</ColorSpace<</${unused}/DeviceGray/${longer}/DeviceGray/${longest}/DeviceGray>>>>`, [
+      { number: 4, body: streamBody('', `/${longest} cs 1 sc 0 0 1 1 re f /${longer} cs 1 sc 0 0 1 1 re f`) },
+    ]);
+    expect(keysAt(drawn(loadDocument(source), NOTHING), ['ColorSpace'])).toStrictEqual([longer, longest]);
+  });
+
   it('writes a Font dictionary that several patterns name once, with each font in it that one of them changes', () => {
     const placed = drawn(loadDocument(patternsOnOneFontDictionary(3, 1)), NOTHING);
     const categories = keysAt(placed, ['Pattern']).map(name => at(placed, ['Pattern', name, 'Resources', 'Font']));

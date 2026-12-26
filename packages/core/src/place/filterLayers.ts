@@ -24,7 +24,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { latin1, numberOf, presentValue, referenceKey } from '../object/objectValues.ts';
+import { numberOf, presentValue, referenceKey } from '../object/objectValues.ts';
 import { entryNamed, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
@@ -34,7 +34,7 @@ import { currentMeter, pollStop } from '../operation/operation.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 
-import { addName, categoryKey, resourcePruner } from './resourceNames.ts';
+import { addName, categoryKey, ResourceNameKeys, resourcePruner } from './resourceNames.ts';
 
 /** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
 export interface LayerFilterBudget extends InterpreterLimits {
@@ -92,6 +92,8 @@ export class LayerPlan {
   readonly variants: Array<FormVariant> = [];
   /** The images drawn in kept content or by a stream copied unfiltered whose dictionary has an OC entry (ISO 32000-1:2008, 8.11.3.3) or alternate images (8.9.5.4), by reference, which are copied without either: an alternate, which can name a group of its own (Table 91), is for a reader to draw in place of the image, and the selection draws the image. */
   readonly images: Map<string, PdfReference> = new Map();
+  /** The keys `used` and every other set of resource names holds a name under. */
+  readonly nameKeys: ResourceNameKeys = new ResourceNameKeys();
   /** The variants by form, scope and the inherited state they read. */
   readonly entries: Map<string, FormEntry> = new Map();
   /** The forms being filtered, by reference. */
@@ -545,13 +547,13 @@ class Filter {
 
   // Records that the operation starting at `start` looks up `name` of `category`.
   private use(start: number, category: ResourceCategory, name: Uint8Array): void {
-    const text = latin1(name);
-    const key = `${category} ${text}`;
+    const nameKey = this.context.plan.nameKeys.keyOf(name);
+    const key = `${category} ${nameKey}`;
     let id = this.nameIds.get(key);
     if (id === undefined) {
       id = this.nameUses.length;
       this.nameIds.set(key, id);
-      this.nameUses.push({ category, name: text, absent: this.resource(this.named(category), name) === undefined });
+      this.nameUses.push({ category, name: nameKey, absent: this.resource(this.named(category), name) === undefined });
     }
     if (this.useCount === this.useStarts.length) {
       const starts = allocate(Float64Array, this.useCount * 2, 'the offsets of the operations that look up resource names');
@@ -1119,10 +1121,10 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     const object = deref(value);
     return object?.kind === 'dictionary' ? object.entries : undefined;
   };
-  // 7.8.3: the value a resource name stands for, as the filter's own lookup gives it.
+  // 7.8.3: the value a resource name, given by its key, stands for, as the filter's own lookup gives it.
   const lookup = (resources: PdfDictionaryEntries, category: ResourceCategory, name: string): PdfDirectObject | undefined => {
     const entries = dictionaryOf(resources.get(categoryKey(category)));
-    const value = entries === undefined ? undefined : entryNamed(entries, name);
+    const value = entries === undefined ? undefined : entryNamed(entries, plan.nameKeys.textOf(name));
     return presentValue(deref(value)) === undefined ? undefined : value;
   };
   const pruning = new Map<PdfDictionaryEntries, Pruning>();
@@ -1169,7 +1171,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
     const names: UsedNames = new Map();
     const useName = (category: ResourceCategory, name: Uint8Array): void => {
-      addName(names, category, latin1(name));
+      addName(names, category, plan.nameKeys.keyOf(name));
     };
     for (const operation of readTransientContent([decoded], document.maxNesting)) {
       if (++budget.operations > budget.maxOperations) {
@@ -1188,7 +1190,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
         checked.values[0]?.kind === 'name' &&
         nameIs(checked.values[0].bytes, 'OC') &&
         checked.values[1]?.kind === 'name' &&
-        lookup(resources, 'Properties', latin1(checked.values[1].bytes)) !== undefined
+        lookup(resources, 'Properties', plan.nameKeys.keyOf(checked.values[1].bytes)) !== undefined
       ) {
         throw usesOptionalContent();
       }
@@ -1338,7 +1340,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
   const shared = new Set<Container>();
   // The categories kept whole that the copies of several dictionaries hold, each of which can take a value holding it.
   const sharedCategories = new Set<Container>();
-  const prune = resourcePruner(deref, category => {
+  const prune = resourcePruner(plan.nameKeys, deref, category => {
     shared.add(category);
     sharedCategories.add(category);
   });
