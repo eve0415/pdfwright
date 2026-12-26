@@ -365,7 +365,7 @@ export const effectivePlacementBoxes = (resolver: ObjectResolver, entry: PageEnt
 };
 
 // A box that shares nothing with the one read from the source: its rectangle and the reference to the node it is inherited from are new.
-export const ownBox = (box: EffectiveBox): EffectiveBox => {
+const ownBox = (box: EffectiveBox): EffectiveBox => {
   const rect: EffectiveBox['rect'] = [box.rect[0], box.rect[1], box.rect[2], box.rect[3]];
   const from = box.inheritedFrom;
   return from === undefined

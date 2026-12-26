@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { EditedObjects, ObjectChange } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { EffectiveBoxes, ObjectResolver } from '../document/loadedPage.ts';
+import type { ObjectResolver } from '../document/loadedPage.ts';
 import type { Aside } from '../document/objectStore.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDocument } from '../document/pdfDocument.ts';
@@ -12,7 +12,7 @@ import type { CopiedObject, PlacementHost, SourceCopy } from './placementHost.ts
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { internalsOf, requireInternals, requirePage, withDocumentOperation } from '../document/documentInternals.ts';
 import { fontHostOf } from '../document/fontRecord.ts';
-import { effectiveBoxes, inherited, ownBox } from '../document/loadedPage.ts';
+import { inherited } from '../document/loadedPage.ts';
 import { heapEstimate, syntaxLength } from '../document/objectStore.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -56,7 +56,6 @@ export interface CopiedPage {
   readonly group: PdfDirectObject | undefined;
   /** The copy ids of the page's content streams, in order. */
   readonly contents: ReadonlyArray<number>;
-  readonly boxes: EffectiveBoxes;
   /** Objects copied anew, the heap bytes they and a direct Resources and Group, which every call copies, are estimated to take, and objects found already copied and reused. */
   readonly copied: { readonly objects: number; readonly bytes: number; readonly reused: number };
   /** What the copy leaves out, counted over every object the page reaches, reused ones included: references copied as null because they name document structure, entries left out of form and image XObjects, and forms, tiling patterns and Type 3 fonts without Resources of their own, which look their names up in the resources of whatever paints them. */
@@ -345,17 +344,6 @@ const serializedLength = (value: PdfObject): number => {
   return length;
 };
 
-// The effective boxes with nothing shared with the source's page tree or between boxes, which the source reads share.
-const ownBoxes = (boxes: EffectiveBoxes): EffectiveBoxes => ({
-  MediaBox: ownBox(boxes.MediaBox),
-  CropBox: ownBox(boxes.CropBox),
-  BleedBox: ownBox(boxes.BleedBox),
-  TrimBox: ownBox(boxes.TrimBox),
-  ArtBox: ownBox(boxes.ArtBox),
-  rotate: boxes.rotate,
-  userUnit: boxes.userUnit,
-});
-
 // How a stream's data is copied: from its span in the source, or from the edit's data when it has none, and whether into one array of the copy's own rather than as views.
 interface StreamData {
   readonly span: { readonly start: number; readonly end: number } | undefined;
@@ -423,9 +411,9 @@ interface WalkContext {
   readonly copyData: boolean;
   readonly maxObjects: number;
   readonly maxBytes: number;
-  // The budget that the bytes processed reading objects the copy does not copy count against, when the caller keeps one, and what runs such reads made while parsing an object to copy: its indirect Length, and the object stream that holds it.
-  readonly uncopied: WorkBudget | undefined;
-  readonly aside: Aside | undefined;
+  // The budget that the bytes processed reading objects the copy does not copy count against, and what runs such reads made while parsing an object to copy: its indirect Length, and the object stream that holds it.
+  readonly uncopied: WorkBudget;
+  readonly aside: Aside;
   readonly reader: ObjectReader;
 }
 
@@ -479,7 +467,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
     if (!isStructure(reader, entries, structure)) {
       return false;
     }
-    uncopied?.charge(meter.used - before - (uncopied.used - counted));
+    uncopied.charge(meter.used - before - (uncopied.used - counted));
     return true;
   };
   const closure: Closure = {
@@ -600,7 +588,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
     }
     const change = edited.changes.get(objectNumber);
     const before = meter.used;
-    const counted = uncopied?.used ?? 0;
+    const counted = uncopied.used;
     let value: PdfObject;
     let bytes: number;
     let span: { readonly start: number; readonly end: number } | undefined;
@@ -613,7 +601,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
       const syntax = syntaxLength(stored.source);
       bytes = heapEstimate(syntax);
       const stream = stored.source.kind === 'file' ? stored.source.stream : undefined;
-      if (uncopied !== undefined && stored.source.kind === 'file') {
+      if (stored.source.kind === 'file') {
         // The copy holds the value alone, so what parsing the bytes around it cost, such as whitespace and comments before and after it, counts here; a read from the cache costs nothing.
         // The parse starts at the cross-reference offset, before any white space and comments ahead of the header, which objectStart leaves out.
         const around =
@@ -694,7 +682,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
   for (let value = values.pop(), owner = owners.pop() ?? -1; value !== undefined; value = values.pop(), owner = owners.pop() ?? -1) {
     const role = roles.pop() ?? 'value';
     const before = meter.used;
-    const counted = uncopied?.used ?? 0;
+    const counted = uncopied.used;
     meter.charge(VALUE_WEIGHT);
     if (value.kind !== 'reference') {
       // A direct dictionary that is document structure is copied as null, as a reference to it would be.
@@ -868,36 +856,12 @@ export interface PageCopy<Boxes = unknown> {
   readonly catalog: PdfDictionaryEntries | undefined;
   readonly inheritedResources: boolean;
   readonly resourceReference: PdfDirectObject | undefined;
-  readonly copy: Omit<CopiedPage, 'boxes'>;
+  readonly copy: CopiedPage;
   readonly boxes: Boxes;
   readonly at: (id: number) => CopiedObject | undefined;
   readonly references: ReadonlyArray<{ readonly reference: PdfReference; readonly id: number }>;
   readonly hasNonStreamContents: () => boolean;
 }
-
-/**
- * Copies the objects a page of `source` reaches into the placement host of `target`, without changing either document's objects.
- * The roots are the page's effective Resources (ISO 32000-1:2008, 7.7.3.4 and Table 30), its Group and its content streams; the page dictionary itself is not copied, so none of its other entries is followed.
- * References to free objects and to other generations are copied as null (7.3.10). An object copied into the target before is reused while neither it nor anything it reaches has changed.
- * Document structure is copied as null and counted in `severedReferences`. It includes:
- * - every page and page tree node of the source, and every object a trailer or catalog entry references, directly or in an array the entry holds (Tables 15 and 28);
- * - every dictionary that isStructure classifies: by Type, by a Parent or P naming one of those objects, or by the entries of a structure element, an outline item, an annotation, an action or an interactive form field.
- * A dictionary used as a resource category map is copied as a name map whatever its keys (7.8.3), and its values still undergo the dictionary shape checks.
- * Objects such structure alone reaches are not copied. Anything else is copied, whatever document data it holds.
- * An object found to be document structure is resolved, and charged to the operation, but copies nothing, so it does not count against maxCopiedObjects; placePage counts what reading it cost against maxStructureBytes instead. The walk stays linear in what it resolves.
- * The bytes counted against maxCopiedBytes estimate the heap a copy takes: 40 bytes for each byte of an object's syntax and 128, with more for each dictionary, array and typed array the copy holds, each view of stream data and data copied. On Node, the heap copies were measured to retain was between 0.43 and 0.93 of the estimate, for arrays of dictionaries, arrays, integers, names and strings, many small objects, and stream data split across segments.
- * A copied font whose subset tag a font of the target holds is given another tag. A loaded target's own fonts are listed once per target, on the first copy that needs them, as embedFont lists them, so a font added to the target after that is not seen.
- * Throws InvalidArgumentError for a document this library did not load or create, a page index out of range or an invalid option; UnsupportedFeatureError for a stream generated on save or held in an external file; ResourceLimitError past either cap, or, for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ParseError for an object that does not parse. A call that throws copies nothing.
- */
-export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: CopyPageOptions = {}): CopiedPage =>
-  preparePageCopy({
-    target,
-    source,
-    pageIndex,
-    options,
-    readBoxes: (resolver, entry) => ownBoxes(effectiveBoxes(resolver, entry)),
-    prepare: ({ copy, boxes }) => ({ ...copy, boxes }),
-  });
 
 /** The page `preparePageCopy` copies and what its caller makes of the copy. */
 export interface PageCopyRequest<Boxes, T> {
@@ -910,14 +874,28 @@ export interface PageCopyRequest<Boxes, T> {
   /** Makes the caller's result from the staged copies, before they are committed to the target. */
   readonly prepare: (page: PageCopy<Boxes>) => T;
   /** Counts every source read the copy makes outside the objects it copies: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the bytes around the value of each object it copies, from its cross-reference offset to its end, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source. */
-  readonly uncopied?: WorkBudget;
+  readonly uncopied: WorkBudget;
   /** With 'omit', the page's Group is not a root, so nothing only it reaches is read or copied and `group` is undefined. Default 'copy'. */
   readonly pageGroup?: 'copy' | 'omit';
   /** Given the source objects and catalog, names more objects to copy as values after the page's own roots, read as the catalog is. */
   readonly extraRoots?: ((objects: EditedObjects, catalog: PdfDictionaryEntries | undefined) => ReadonlyArray<PdfReference>) | undefined;
 }
 
-/** Prepares a caller's placement from the staged copies before committing them to the target. */
+/**
+ * Copies the objects a page of `source` reaches into the placement host of `target`, without changing either document's objects.
+ * `prepare` makes the caller's result from the staged copies before they are committed to the target.
+ * The roots are the page's effective Resources (ISO 32000-1:2008, 7.7.3.4 and Table 30), its Group unless `pageGroup` omits it, its content streams and any `extraRoots`; the page dictionary itself is not copied, so none of its other entries is followed.
+ * References to free objects and to other generations are copied as null (7.3.10). An object copied into the target before is reused while neither it nor anything it reaches has changed.
+ * Document structure is copied as null and counted in `severedReferences`. It includes:
+ * - every page and page tree node of the source, and every object a trailer or catalog entry references, directly or in an array the entry holds (Tables 15 and 28);
+ * - every dictionary that isStructure classifies: by Type, by a Parent or P naming one of those objects, or by the entries of a structure element, an outline item, an annotation, an action or an interactive form field.
+ * A dictionary used as a resource category map is copied as a name map whatever its keys (7.8.3), and its values still undergo the dictionary shape checks.
+ * Objects such structure alone reaches are not copied. Anything else is copied, whatever document data it holds.
+ * An object found to be document structure is resolved, and charged to the operation, but copies nothing, so it does not count against maxCopiedObjects; what reading it cost counts against `uncopied` instead, which placePage limits to maxStructureBytes. The walk stays linear in what it resolves.
+ * The bytes counted against maxCopiedBytes estimate the heap a copy takes: 40 bytes for each byte of an object's syntax and 128, with more for each dictionary, array and typed array the copy holds, each view of stream data and data copied. On Node, the heap copies were measured to retain was between 0.43 and 0.93 of the estimate, for arrays of dictionaries, arrays, integers, names and strings, many small objects, and stream data split across segments.
+ * A copied font whose subset tag a font of the target holds is given another tag. A loaded target's own fonts are listed once per target, on the first copy that needs them, as embedFont lists them, so a font added to the target after that is not seen.
+ * Throws InvalidArgumentError for a document this library did not load or create, a page index out of range or an invalid option; UnsupportedFeatureError for a stream generated on save or held in an external file; ResourceLimitError past either cap or the budget of `uncopied`, or, for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ParseError for an object that does not parse. A call that throws copies nothing.
+ */
 export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T => {
   const { target, source, pageIndex, options, readBoxes, prepare, uncopied, pageGroup = 'copy', extraRoots } = request;
   const internals = requireInternals(source, 'placePage', 'source');
@@ -932,7 +910,7 @@ export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T
   const maxBytes = reader.limit('maxCopiedBytes', options.maxCopiedBytes, 1) ?? Math.max(GIBIBYTE, edited.store.source.length);
   const existing = placementHostOf(target);
 
-  const outside = <R>(read: () => R): R => (uncopied === undefined ? read() : withinBudget(uncopied, read));
+  const outside = <R>(read: () => R): R => withinBudget(uncopied, read);
 
   const staged = withDocumentOperation(source, () => {
     const { boxes, page, foundResources, catalog, structure, extra } = outside(() => {
@@ -947,7 +925,7 @@ export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T
       const structure = structureNumbers(catalog, internals.pages, trailer);
       return { boxes, page, foundResources, catalog, structure, extra: extraRoots?.(edited, catalog.entries) ?? [] };
     });
-    const contents = contentStreams(edited, page.entries.get(CONTENTS), { uncopied, aside: uncopied === undefined ? undefined : outside });
+    const contents = contentStreams(edited, page.entries.get(CONTENTS), { uncopied, aside: outside });
     const resources = foundResources?.value;
     const group = pageGroup === 'copy' ? page.entries.get(GROUP) : undefined;
     const roots: Array<CopyRoot> = [];
@@ -959,7 +937,7 @@ export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T
         roots.push({ value, role: 'value' });
       }
     }
-    const reader = uncopied === undefined ? edited : lookingThrough(edited, outside);
+    const reader = lookingThrough(edited, outside);
     const walk = walkClosure(
       {
         edited,
@@ -973,7 +951,7 @@ export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T
         maxObjects,
         maxBytes,
         uncopied,
-        aside: uncopied === undefined ? undefined : outside,
+        aside: outside,
         reader,
       },
       roots,
@@ -1030,7 +1008,7 @@ export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T
       }
       copies.push(copyObject({ copier, value, role, data: closure.data[index], source: edited, reader, tag: tags.names.get(index) }));
     }
-    const result: Omit<CopiedPage, 'boxes'> = {
+    const result: CopiedPage = {
       resources: resources === undefined ? undefined : copier.value(resources, 'resources'),
       group: group === undefined ? undefined : copier.value(group, 'value'),
       contents: contentIds(contents, closure, ids, edited),
@@ -1105,7 +1083,7 @@ export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T
 const contentStreams = (
   edited: EditedObjects,
   contents: PdfDirectObject | undefined,
-  { uncopied, aside }: { readonly uncopied: WorkBudget | undefined; readonly aside: Aside | undefined },
+  { uncopied, aside }: { readonly uncopied: WorkBudget; readonly aside: Aside },
 ): ReadonlyArray<PdfDirectObject> => {
   if (contents === undefined || contents.kind === 'null') {
     return [];
@@ -1120,14 +1098,14 @@ const contentStreams = (
     }
     const meter = currentMeter();
     const before = meter.used;
-    const counted = uncopied?.used ?? 0;
+    const counted = uncopied.used;
     // Read without a stream's data, which the walk takes as views later, so that a content stream split across segments is not copied to tell it from an array.
     const value = edited.store.loadWithoutData(contents.objectNumber, aside)?.value;
     if (value?.kind !== 'array') {
       return [contents];
     }
     // What reads in `aside` counted against `uncopied` is not counted twice.
-    uncopied?.charge(meter.used - before - (uncopied.used - counted));
+    uncopied.charge(meter.used - before - (uncopied.used - counted));
     return value.items;
   }
   if (contents.kind === 'array') {

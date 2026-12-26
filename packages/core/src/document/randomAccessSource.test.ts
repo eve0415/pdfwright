@@ -25,9 +25,9 @@ import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
-import { copyPage } from '../place/copyPage.ts';
 import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
+import { copyPage } from '../testing/copyPage.ts';
 import { gammaCurveTag, iccProfileBytes, sampledCurveTag } from '../testing/iccProfileBytes.ts';
 import { dcJpeg } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -964,7 +964,7 @@ describe('copying and placing pages of a document read from a random-access sour
     }
   });
 
-  it("counts the reads copyPage makes of data copied by copy against the source's maxSourceReadBytes, at their count and one byte under it", () => {
+  it("counts the reads a page copy makes of data copied by copy against the source's maxSourceReadBytes, at their count and one byte under it", () => {
     const bytes = placedFile();
     const reads: Array<readonly [number, number]> = [];
     const load = (maxSourceReadBytes = Number.POSITIVE_INFINITY): LoadedDocument =>
