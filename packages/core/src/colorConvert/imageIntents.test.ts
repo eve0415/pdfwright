@@ -208,6 +208,32 @@ const FULL_PAGE = '4 0 0 4 0 0 cm';
 const paintedColor = (space: string, intent = ''): ReadonlyArray<number> | undefined =>
   convertedPages([{ resources: spaceResource(space), content: `${intent} ${FULL_PAGE} ${inlineImage('/C')}` }], [])[0];
 
+const TILE = '/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 4 4]/XStep 4/YStep 4';
+const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 4 4]';
+const STAMP: SpacePage = { resources: '', content: '', entries: '/Annots[<</Type/Annot/Subtype/Stamp/Rect[0 0 4 4]/F 4/AP<</N 100 0 R>>>>]' };
+
+// ISO 32000-1:2008, 8.7.3.1 and 12.5.5: a pattern cell and an appearance stream are content of their own, whose names their Resources define.
+describe.each([
+  { name: 'an Indexed space', space: '[/Indexed/DeviceRGB 0<E6E6FF>]' },
+  { name: 'a Separation', space: SEPARATION },
+  { name: 'an Indexed space over a Separation', space: `[/Indexed ${SEPARATION} 0<80>]` },
+])('an inline image that names $name in content that is converted once', ({ space }) => {
+  it.each([
+    { content: 'a tiling pattern', entries: TILE, page: { resources: '/Pattern<</P 100 0 R>>', content: '/Pattern cs /P scn 0 0 4 4 re f' } },
+    { content: 'an annotation appearance', entries: FORM, page: STAMP },
+  ])('is converted with its own intent in $content, with Resources of its own and without them', ({ entries, page }) => {
+    const absolute = paintedColor(space, ABSOLUTE);
+    expect(absolute).not.toStrictEqual(paintedColor(space));
+    const painted = [`${ABSOLUTE} ${FULL_PAGE} ${inlineImage('/C')}`, `${FULL_PAGE} ${inlineImage('/C', ' /Intent /AbsoluteColorimetric')}`].flatMap(
+      content => [
+        ...convertedPages([page], [{ number: 100, body: streamBody(`${entries}/Resources<<${spaceResource(space)}>>`, content) }]),
+        ...convertedPages([{ ...page, resources: `${page.resources}${spaceResource(space)}` }], [{ number: 100, body: streamBody(entries, content) }]),
+      ],
+    );
+    expect(painted).toStrictEqual([absolute, absolute, absolute, absolute]);
+  });
+});
+
 it('takes the tint transform that each page gives the named spot space of an inline image in a form without Resources that pages draw', () => {
   const spaces = [SEPARATION, SEPARATION.replace('.9 .9 1', '.2 .9 .3')];
   const form = { number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', `${ABSOLUTE} ${inlineImage('/C')}`) };

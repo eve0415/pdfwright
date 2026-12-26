@@ -448,7 +448,7 @@ describe('form colour conversion', () => {
     expect(formReference(document, 0, 'PWFORM1')).not.toStrictEqual(pdfReference(5, 0));
   });
 
-  it('renames a Do in a carrier that uses one form under two colour states and gives the carrier new Resources', () => {
+  it('converts a carrier, renames a Do in it that uses one form under two colour states and gives the carrier new Resources', () => {
     const document = onePage('/Contents 4 0 R/Annots[7 0 R]/Resources<<>>', '', [
       { number: 7, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4/AP<</N 10 0 R>>>>' },
       { number: 10, body: formBody('0 0 0 rg /Fm Do /P3 cs 0 0 0 sc /Fm Do', '/Resources<</XObject<</Fm 11 0 R>>/ColorSpace<</P3[/ICCBased 12 0 R]>>>>') },
@@ -456,7 +456,7 @@ describe('form colour conversion', () => {
       { number: 12, body: streamBody('/N 3', latin1Text(displayP3.bytes)) },
     ]);
     expect(convertForms(document, options)).toStrictEqual({ forms: 2, clones: 1 });
-    expect(textOf(document, pdfReference(10, 0))).toBe('0 0 0 rg /Fm Do /P3 cs 0 0 0 sc /PWFORM0 Do');
+    expect(textOf(document, pdfReference(10, 0))).toBe('0 0 0 1 k /Fm Do /DeviceCMYK cs 0 0 0 1 sc /PWFORM0 Do');
     const renamed = entriesOf(internalsOf(document)?.objects.deref(entriesOf(document.get(pdfReference(10, 0))).get(pdfName('Resources').bytes))).get(
       pdfName('XObject').bytes,
     );
