@@ -246,14 +246,16 @@ export const fontRecord = (records: DocumentRecords, font: PdfFont): FontFace =>
 
 export type ResourcePrefix = 'GS' | 'CS' | 'Sh' | 'Im' | 'Fm' | 'F' | 'MC';
 
-/** A colour space, shading, image, group or font being registered, for finding a name that already stands for it. */
+/** A resource being registered, for finding a name that already stands for it; `initialState` is the graphics state that resets what a form would inherit. */
 export type RegisteredResource =
   | ColorSpaceResource
   | { readonly kind: 'shading'; readonly record: ShadingRecord }
   | { readonly kind: 'image'; readonly record: ImageRecord }
   | { readonly kind: 'group'; readonly record: GroupRecord }
   | { readonly kind: 'form'; readonly record: FormRecord }
-  | { readonly kind: 'font'; readonly record: FontFace };
+  | { readonly kind: 'font'; readonly record: FontFace }
+  | { readonly kind: 'graphicsState'; readonly options: GraphicsStateOptions; readonly maskGroup: GroupRecord | undefined }
+  | { readonly kind: 'initialState' };
 
 export interface HookOptions {
   readonly useResource?: (use: ResourceUse) => void;
@@ -287,8 +289,11 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
       if (existing !== undefined) {
         return existing.name;
       }
-      const assigned = name('GS', resources.graphicsStates.size + (resources.pageInitialState === undefined ? 1 : 2));
-      resources.graphicsStates.set(key, { name: assigned, options: stateOptions, maskGroup: typeof softMask === 'object' ? softMask.group : undefined });
+      const maskGroup = typeof softMask === 'object' ? softMask.group : undefined;
+      const assigned =
+        options.existing?.({ kind: 'graphicsState', options: stateOptions, maskGroup }) ??
+        name('GS', resources.graphicsStates.size + (resources.pageInitialState === undefined ? 1 : 2));
+      resources.graphicsStates.set(key, { name: assigned, options: stateOptions, maskGroup });
       return assigned;
     },
     registerSeparation: separation => {
@@ -357,7 +362,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
         resources.forms.set(record, use);
       }
       options.useResource?.(use);
-      resources.pageInitialState ??= name('GS', resources.graphicsStates.size + 1);
+      resources.pageInitialState ??= options.existing?.({ kind: 'initialState' }) ?? name('GS', resources.graphicsStates.size + 1);
       return { name: use.name, reset: resources.pageInitialState };
     },
     registerOptionalContentGroup: group => {
@@ -416,7 +421,7 @@ export const colorSpaceValue = (space: ColorSpaceResource): PdfDirectObject =>
   space.kind === 'separation' ? separationObject(space.record) : pdfArray([pdfName('ICCBased'), space.record.reference]);
 
 // ISO 32000-1:2008, Tables 52, 53 and 58: reset the paint parameters with common page-initial values and let the renderer supply its device settings.
-const pageInitialState = (): PdfDirectObject => {
+export const pageInitialState = (): PdfDirectObject => {
   const no = { kind: 'boolean', value: false } as const;
   const yes = { kind: 'boolean', value: true } as const;
   const values: ReadonlyArray<readonly [string, PdfDirectObject]> = [

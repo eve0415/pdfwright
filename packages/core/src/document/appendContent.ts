@@ -30,7 +30,15 @@ import { ContentScope } from './contentScope.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
-import { colorSpaceValue, createContentHooks, createResourceRecord, refuseUndone, resourceDictionary } from './resourceRecord.ts';
+import {
+  colorSpaceValue,
+  createContentHooks,
+  createResourceRecord,
+  graphicsStateDictionary,
+  pageInitialState,
+  refuseUndone,
+  resourceDictionary,
+} from './resourceRecord.ts';
 
 export interface ContentFeatures {
   transparency: boolean;
@@ -38,7 +46,7 @@ export interface ContentFeatures {
 }
 
 export interface ContentContext extends ResourceContext {
-  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned' | 'changes'>;
+  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned' | 'changes' | 'objectRevision'>;
   readonly handles: DocumentHandles;
   /** Objects already written for the document's images and groups. */
   readonly placed: ResourceNumbers;
@@ -89,6 +97,8 @@ const EXISTING = {
   group: 'XObject',
   form: 'XObject',
   font: 'Font',
+  graphicsState: 'ExtGState',
+  initialState: 'ExtGState',
 } as const satisfies Record<RegisteredResource['kind'], ResourceCategory>;
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
@@ -318,8 +328,8 @@ const sameAsWritten = (existing: PdfDirectObject, value: PdfDirectObject, fracti
 // ISO 32000-1:2008, 7.3.5: a name byte outside the printable ASCII range, a delimiter, a white-space character or NUMBER SIGN is written as a # escape; content refers to a resource by its name written verbatim, so only a name needing no escape can be reused.
 const writtenVerbatim = (name: Uint8Array): boolean => name.every(byte => byte >= 0x21 && byte <= 0x7e && byte !== 0x23 && isRegular(byte));
 
-// A name the page's resources already give the same colour space, or the same image or group object written by an earlier append.
-const existingName = (context: ContentContext, page: PageEntry, resource: RegisteredResource): string | undefined => {
+// A name `names`, the page's resources of the category, already give the same colour space, shading or graphics state, or the same image, group, form or font object written by an earlier append.
+const existingName = (context: ContentContext, names: PdfDictionaryEntries, resource: RegisteredResource): string | undefined => {
   let number: number | undefined;
   if (resource.kind === 'image') {
     number = context.placed.imageNumbers.get(resource.record)?.parent;
@@ -330,7 +340,6 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   } else if (resource.kind === 'font') {
     number = context.placed.fontNumbers.get(resource.record.font)?.[resource.record.writingMode];
   }
-  const category = EXISTING[resource.kind];
   let value: PdfDirectObject | undefined = number === undefined ? undefined : pdfReference(number, 0);
   if (resource.kind === 'shading') {
     value = resource.record.reference;
@@ -338,10 +347,21 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   if (resource.kind === 'separation' || resource.kind === 'ICCBased') {
     value = colorSpaceValue(resource);
   }
+  if (resource.kind === 'initialState') {
+    value = pageInitialState();
+  }
+  if (resource.kind === 'graphicsState') {
+    const { options, maskGroup } = resource;
+    const mask = maskGroup === undefined ? undefined : context.placed.groupNumbers.get(maskGroup);
+    // A soft mask whose group no append has written yet is on no page.
+    if (maskGroup === undefined || mask !== undefined) {
+      value = pdfDictionary(graphicsStateDictionary(options, mask === undefined ? undefined : pdfReference(mask, 0)));
+    }
+  }
   if (value === undefined) {
     return undefined;
   }
-  for (const [key, existing] of takenNames(context, page, category).entries()) {
+  for (const [key, existing] of names.entries()) {
     if (writtenVerbatim(key) && sameAsWritten(existing, value, context.fractionDigits)) {
       return latin1(key);
     }
@@ -370,21 +390,29 @@ const built = (
   isolate: boolean,
   catalogEdits: Set<FormCatalogEdit>,
 ): { readonly data: Uint8Array; readonly write: () => void } => {
-  const taken = new Map<ResourceCategory, Set<string>>();
-  const takenIn = (category: ResourceCategory): Set<string> => {
-    let names = taken.get(category);
-    if (names === undefined) {
-      names = new Set([...takenNames(context, page, category).entries()].map(([key]) => latin1(key)));
-      taken.set(category, names);
+  const taken = new Map<ResourceCategory, { readonly revision: number; readonly entries: PdfDictionaryEntries; readonly names: Set<string> }>();
+  // What the page's resources of a category name, read again only when an edit was made since, and every name taken in it, the ones the content was given included.
+  const takenIn = (category: ResourceCategory): { readonly entries: PdfDictionaryEntries; readonly names: Set<string> } => {
+    const revision = context.objects.objectRevision;
+    const known = taken.get(category);
+    if (known?.revision === revision) {
+      return known;
     }
-    return names;
+    const entries = takenNames(context, page, category);
+    const names = known?.names ?? new Set<string>();
+    for (const [key] of entries.entries()) {
+      names.add(latin1(key));
+    }
+    const found = { revision, entries, names };
+    taken.set(category, found);
+    return found;
   };
   const record = createResourceRecord();
   const hooks = createContentHooks(record, context.handles.records, {
     blendingSpace: blendingSpace(context, page),
-    existing: resource => existingName(context, page, resource),
+    existing: resource => existingName(context, takenIn(EXISTING[resource.kind]).entries, resource),
     name: (prefix, ordinal) => {
-      const names = takenIn(CATEGORY[prefix]);
+      const { names } = takenIn(CATEGORY[prefix]);
       let number = ordinal;
       while (names.has(`${prefix}${String(number)}`)) {
         number++;

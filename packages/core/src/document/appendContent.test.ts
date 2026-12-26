@@ -20,6 +20,7 @@ import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -446,6 +447,37 @@ describe('appending page content', () => {
     }
     expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 6 0 R>>>>/Contents[7 0 R 8 0 R]>>');
     expect([document.get(pdfReference(5, 0)).kind, object(document, 6).includes('/SMask 5 0 R')]).toStrictEqual(['stream', true]);
+  });
+
+  it('names a graphics state once however often content of a page selects or resets to it, the page’s own included', () => {
+    const document = load(page('/Resources<</ExtGState<</Own<</ca 0.50>>/Near<</CA 0.5>>/GS1<</ca 0.5/Type/ExtGState>>>>>>'));
+    const source = load(page('/Resources<<>>'));
+    const form = placePage(document, source, 0);
+    const [dark, light] = [0, 1].map(level =>
+      document.group({ bbox: rect(pt(0), pt(0), pt(9), pt(9)), colorSpace: 'DeviceGray', isolated: true }, group => {
+        group.fillColor(gray(level));
+        group.path(path => path.rect(0, 0, 9, 9));
+        group.fill('nonzero');
+      }),
+    );
+    if (dark === undefined || light === undefined) {
+      throw new Error('two groups are drawn');
+    }
+    const used = Array.from({ length: 2 }, () => {
+      document.page(0).appendContent(builder => {
+        builder.graphicsState({ fillAlpha: 0.5 });
+        builder.graphicsState({ fillAlpha: 0.25 });
+        builder.graphicsState({ softMask: { kind: 'luminosity', group: dark } });
+        builder.graphicsState({ softMask: { kind: 'luminosity', group: light } });
+        builder.form(form, [1, 0, 0, 1, 0, 0]);
+      });
+      return latin1Text(document.page(0).contentStreams().streams.at(-1)?.data ?? new Uint8Array()).match(/\/\w+ gs/gu);
+    });
+    const states = document.page(0).resources().get(pdfName('ExtGState').bytes);
+    expect([used, states?.kind === 'dictionary' && keys(states)]).toStrictEqual([
+      Array.from({ length: 2 }, () => ['/Own gs', '/GS2 gs', '/GS3 gs', '/GS4 gs', '/GS5 gs']),
+      ['Own', 'Near', 'GS1', 'GS2', 'GS3', 'GS4', 'GS5'],
+    ]);
   });
 });
 
