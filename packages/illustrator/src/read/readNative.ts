@@ -131,9 +131,12 @@ const expectLine = (cursor: Cursor, expected: string): void => {
   }
 };
 
+// A native number: a sign, digits with a decimal point among them, and an exponent, but none of the hexadecimal, octal and binary forms Number reads too.
+const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
+
 const real = (token: string | undefined, offset: number): number => {
   const value = Number(token);
-  if (token === undefined || token === '' || !Number.isFinite(value)) {
+  if (token === undefined || token === '' || !DECIMAL.test(token) || !Number.isFinite(value)) {
     throw new ParseError(`expected a native number, got ${token ?? 'nothing'}`, offset);
   }
   return value === 0 ? 0 : value;
@@ -244,8 +247,6 @@ interface Decimal {
   readonly digits: string;
   readonly point: number;
 }
-
-const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
 
 const decimalOf = (token: string | undefined, offset: number, reason?: 'native-spot-operands'): Decimal => {
   const match = DECIMAL.exec(token ?? '');
