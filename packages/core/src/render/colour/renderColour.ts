@@ -794,10 +794,6 @@ export class RenderColours {
   /** How `resolve` treats the colorants `omitColorants` names where its caller gives no NamedColorants, as for a paint: `left-out` unless the caller sets `drawn`, as the frames do while a soft mask's group is drawn. */
   paintColorants: NamedColorants = 'left-out';
 
-  /** Whether a paint's space resolved now may resolve to `omitted`: the resolver has `omitColorants` and `paintColorants` is `left-out`. */
-  get omitting(): boolean {
-    return this.options.omitColorants !== undefined && this.paintColorants === 'left-out';
-  }
   private srgbProfile: IccProfile | undefined;
   private intent: { readonly family: DeviceFamily; readonly converter: Converter } | undefined | 'unread';
   private cmyk: Converter | undefined;
