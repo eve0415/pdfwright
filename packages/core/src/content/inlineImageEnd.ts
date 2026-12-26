@@ -229,8 +229,9 @@ export const endsWhereRenderersEnd = (
   if (filters.length === 0) {
     return length === found.length;
   }
-  // A chain longer than a decode reads is one this does not implement.
-  if (filters.length > MAX_FILTER_ENTRIES) {
+  const parms = inlineParameter(parameters, ['DP', 'DecodeParms']);
+  // A Filter or DecodeParms array longer than a decode reads is one this does not implement.
+  if (filters.length > MAX_FILTER_ENTRIES || (parms?.kind === 'array' && parms.items.length > MAX_FILTER_ENTRIES)) {
     return false;
   }
   const names = filters.flatMap(item => {
@@ -243,7 +244,6 @@ export const endsWhereRenderersEnd = (
   }
   const [outer] = names;
   const dictionary = new PdfDictionaryEntries([[pdfName('Filter').bytes, filter?.kind === 'array' || outer === undefined ? pdfArray(names) : outer]]);
-  const parms = inlineParameter(parameters, ['DP', 'DecodeParms']);
   if (parms !== undefined) {
     dictionary.set(pdfName('DecodeParms').bytes, parms);
   }

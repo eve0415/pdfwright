@@ -103,9 +103,16 @@ const behindFilters = (count: number): string => {
   return `BI /W 1 /H 1 /BPC 8 /CS /G /F [${'/Fl '.repeat(count)}] ID ${text(data)}\nEI`;
 };
 
+// An image of one sample behind one FlateDecode filter, with `count` items in its DecodeParms array.
+const withParms = (count: number): string => `BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl /DP [${'null '.repeat(count)}] ID ${text(deflateZlib(Uint8Array.of(65)))}\nEI`;
+
 describe('the end every renderer gives inline image data', () => {
   it('is known through 33 filters, the most a decode reads, and not through 34', () => {
     expect([alike(behindFilters(33)), alike(behindFilters(34))]).toStrictEqual([true, false]);
+  });
+
+  it('is known with 33 items of DecodeParms, the most a decode reads, and not with 34', () => {
+    expect([alike(withParms(33)), alike(withParms(34))]).toStrictEqual([true, false]);
   });
 
   // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the data by the length of the samples; Ghostscript runs as operators what follows that length before EI, and MuPDF and Poppler skip to the next EI.
