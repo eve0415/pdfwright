@@ -230,8 +230,8 @@ describe('listColorants maxHeldBytes', () => {
     });
     const bounded = listed(bytes, { maxHeldBytes: 66_000 });
     expect(bounded.pages).toStrictEqual(listed(bytes).pages);
-    // At FC's load the font read least recently is FB, while the first loaded is FA, so that dropping in the order the fonts were loaded would drop FA instead and charge 561,854 bytes.
-    expect(bounded.processed).toBe(589_460);
+    // At FC's load the font read least recently is FB, while the first loaded is FA, so that dropping in the order the fonts were loaded would drop FA instead and charge 562,622 bytes.
+    expect(bounded.processed).toBe(590_228);
   });
 
   it("empties the document's caches before it drops a font for another, keeping both fonts where they fit without the caches", () => {

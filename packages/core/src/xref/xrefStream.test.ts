@@ -98,6 +98,24 @@ const readZeroRows = (count: number): StreamSection => read(...zeroRows(count)).
 const entries = (section: StreamSection): Array<Array<number | string>> =>
   entryList(section.entries).map(entry => [entry.objectNumber, entry.type, entry.location, entry.generation]);
 
+// What reading a cross-reference stream of 8 zero bytes with these entries charges.
+const chargedForZeros = (dictionary: string): number =>
+  inOperation(() => {
+    const text = `9 0 obj\n<</Type/XRef${dictionary}/Length 8>>\nstream\n${'\u0000'.repeat(8)}\nendstream\nendobj\n`;
+    const source = new ByteSource(encode(text));
+    readXrefStreamRaw(source, 0, {
+      endstreams: new EndstreamIndex(source),
+      warn: () => undefined,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      maxObjectBytes: Number.POSITIVE_INFINITY,
+      names: new Map(),
+      maxNesting: 256,
+      maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+      maxDecodedBytes: 1_048_576,
+    });
+    return currentMeter().used;
+  });
+
 describe('cross-reference streams', () => {
   it('reads W [1 2 1] entries of every type with the default Index', () => {
     const data = Uint8Array.of(0, 0, 0, 255, 1, 0, 17, 0, 2, 0, 9, 3, 1, 1, 2, 5);
@@ -139,6 +157,11 @@ describe('cross-reference streams', () => {
     const contiguous = readSource(bytes);
     const split = readSource([bytes.subarray(0, start + 2), bytes.subarray(start + 2, start + 4000), bytes.subarray(start + 4000)]);
     expect(split).toStrictEqual({ section: contiguous.section, charged: contiguous.charged + 128 + 3 * 256 + (filter === 'unfiltered' ? data.byteLength : 0) });
+  });
+
+  it('charges the 17 bytes each entry is held in beside the bytes it is decoded from', () => {
+    // The same 8 decoded bytes, read as 8 entries of one byte and as 4 of two.
+    expect(chargedForZeros('/Size 8/W[1 0 0]') - chargedForZeros('/Size 4/W[2 0 0]')).toBe(4 * 17);
   });
 
   it('defaults an absent type field to 1 and an absent generation to 0', () => {

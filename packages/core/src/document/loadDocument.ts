@@ -69,6 +69,7 @@ import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { chargeProducedImages, numberStreams } from '../save/producedStream.ts';
+import { MAX_TABLE_GENERATION } from '../save/xrefWriter.ts';
 import { holdLoad } from '../xref/loadHeld.ts';
 import { locateHeader } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
@@ -162,7 +163,7 @@ export interface LoadOptions {
   maxHeldBytes?: number;
   /**
    * The most bytes loading may hold at once as its holders count them, a non-negative safe integer or `Infinity`; default `maxHeldBytes`, so unbounded when neither is set, and `null` reads as absent (CWE-770). It may be smaller or larger than `maxHeldBytes`, which still bounds every later call.
-   * It counts the pages a RandomAccessSource's cache keeps, the index of `endstream` keywords and the one a reconstruction keeps for its scan, at their live fill, each dropping what it keeps, least recently used first and an index all at once, before another holder is refused; the cross-reference entries of each section as they are packed, at 17 bytes an entry of the columns they fill, until the index is built from them; the cross-reference index at 16 bytes for each object number, as every later call counts it; the rows of the copies a reconstruction finds, at 72 bytes a row of the table they fill, reserved before each growth, while the old rows are held beside the new; the warnings the load keeps, at 1,280 bytes each; and the strings of each parse in progress, at their decoded length, before each is allocated. Each is reserved before the allocation it counts.
+   * It counts the pages a RandomAccessSource's cache keeps, the index of `endstream` keywords and the one a reconstruction keeps for its scan, at their live fill, each dropping what it keeps, least recently used first and an index all at once, before another holder is refused; the cross-reference entries of each section as they are packed, at 17 bytes an entry of the columns they fill, until the index is built from them; the cross-reference index at 16 bytes for each object number up to the highest, or at 20 for each object number with an entry where the numbering is sparse, as every later call counts it, beside 4 bytes for each entry while a sparse one is built; the rows of the copies a reconstruction finds, at 72 bytes a row of the table they fill, reserved before each growth, while the old rows are held beside the new; the warnings the load keeps, at 1,280 bytes each; and the strings of each parse in progress, at their decoded length, before each is allocated. Each is reserved before the allocation it counts.
    * Past it, ResourceLimitError with reason `max-held-bytes`, whose detail names the holder. A value other than a non-negative safe integer, `Infinity` or `null` throws InvalidArgumentError naming the option. Absent, with `maxHeldBytes` absent too, nothing is counted.
    */
   maxLoadHeldBytes?: number;
@@ -191,7 +192,7 @@ export interface LoadOptions {
    */
   beforeRead?: (read: SourceRead) => void;
   /**
-   * Asked whether to stop the work under way, by loading and by every later call on the document, a read of a streamed save and each step of an `imageRows` generator included: when such a call starts, each time the bytes it has charged reach another multiple of 65,536, after every 256 content operations a page executes, after every 256 blocks of a deflate stream it inflates, each time it reads a RandomAccessSource, before the read's array is allocated, each time loading has read another 65,536 bytes after the `%%EOF` marker to see whether data follows it, each time the reconstruction of a damaged file has walked back another 65,536 bytes from one keyword `obj` to find where its object header starts, and, while a parse of an object, a cross-reference section or a trailer at its offset in the file, not in an object stream, skips a run of white space and comments, at each 65,536 bytes of the run, counting what the parse has read toward those multiples. A call inside an entry of a budget from `createBudget` asks it too.
+   * Asked whether to stop the work under way, by loading and by every later call on the document, a read of a streamed save and each step of an `imageRows` generator included: when such a call starts, each time the bytes it has charged reach another multiple of 65,536, after every 256 content operations a page executes, after every 256 blocks of a deflate stream it inflates, each time it reads a RandomAccessSource, before the read's array is allocated, each time loading has read another 65,536 bytes after the `%%EOF` marker to see whether data follows it, after every 64 KiB of cross-reference entries a full save generates, each time the reconstruction of a damaged file has walked back another 65,536 bytes from one keyword `obj` to find where its object header starts, and, while a parse of an object, a cross-reference section or a trailer at its offset in the file, not in an object stream, skips a run of white space and comments, at each 65,536 bytes of the run, counting what the parse has read toward those multiples. A call inside an entry of a budget from `createBudget` asks it too.
    * Returning true stops the call with ResourceLimitError reason `stopped`, which every reader that tolerates damage lets through, and false lets it go on; any other result, such as the promise of an async callback, stops it as true does, and a throw stops it with the thrown value as the error's `cause`. A call the callback makes itself is not stopped by it. When the callback is asked while a document is parsing an object or decoding an object stream, as it can be before a read of a RandomAccessSource, a read of that document's objects from inside the callback throws InvalidArgumentError with reason `should-stop-reentry`, whether a cache would serve it or not.
    * The library is synchronous, so the callback is the only way to stop a call from outside, and it must decide from state it can read while the call runs: a clock (`performance.now()`), or a flag another thread sets in a `SharedArrayBuffer` and the callback reads with `Atomics.load`. An `AbortSignal` that a timer or an event on the same thread aborts stays unaborted until the call returns. Cloudflare Workers advance `Date.now()` and `performance.now()` only on I/O, and a call does none, so a clock read there never passes a deadline during a call; there, `maxProcessedBytes` and `maxOperations` are what bound its time.
    * A value that is not a function throws InvalidArgumentError.
@@ -230,9 +231,9 @@ export type SourceRead =
   | { readonly kind: 'object'; readonly objectNumber: number; readonly location: Extract<ObjectLocation, { readonly kind: 'file' | 'object-stream' }> }
   | { readonly kind: 'object-stream'; readonly objectNumber: number; readonly offset: number };
 
-/** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow, InvalidArgumentError reason `signed-document` for a protected full rewrite, and `color-conversion` for an incremental save after colour conversion under ISO 32000-1:2008, 7.5.6–7.5.8, reason `object-number-limit` for a save that would number an object above 2,147,483,647, and reason `table-offset-limit` for a save that would write a cross-reference table entry for an offset above 9,999,999,999. */
+/** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow, InvalidArgumentError reason `signed-document` for a protected full rewrite, and `color-conversion` for an incremental save after colour conversion under ISO 32000-1:2008, 7.5.6–7.5.8, reason `object-number-limit` for a save that would number an object above 2,147,483,647, reason `table-offset-limit` for a save that would write a cross-reference table entry for an offset above 9,999,999,999, and reason `table-generation-limit` for an incremental save that would write one for a generation above 65,535. */
 export interface SaveOptions {
-  /** 'auto' (the default) appends an update to an intact file and rewrites any other, any whose edits require it and any loaded with `headerValidation: 'on-read'` with an entry that does not hold its object; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
+  /** 'auto' (the default) appends an update to an intact file and rewrites any other, any whose edits require it or change an object whose generation the update's table cannot give, and any loaded with `headerValidation: 'on-read'` with an entry that does not hold its object; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
   mode?: 'auto' | 'incremental' | 'full';
   /** Defaults to 'preserve'. 'generate' packs eligible objects in a full rewrite, forces 'auto' to rewrite, and refuses 'incremental' with InvalidArgumentError reason 'object-streams-incremental'. A packed file whose highest object number exceeds one third of its byte length, rounded down, is written with 'preserve' and the warning 'object-streams-skipped'. */
   objectStreams?: ObjectStreamMode;
@@ -1004,6 +1005,14 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => this.write(options));
   }
 
+  // Whether an incremental update would write an edited object's generation into a cross-reference table that cannot give it (ISO 32000-1:2008, 7.5.4).
+  private outgrowsTable(): boolean {
+    return (
+      this.sourceStructure.lastSectionKind === 'classic' &&
+      [...this.objects.changes.values()].some(change => !('deleted' in change) && change.generation > MAX_TABLE_GENERATION)
+    );
+  }
+
   private write(options: SaveOptions): SavedPdf {
     let mode = readSaveMode(options);
     const generate = readObjectStreamMode(options) === 'generate';
@@ -1030,7 +1039,11 @@ class LoadedPdf implements LoadedDocument {
     }
     if (mode === 'auto') {
       mode =
-        !generate && this.sourceStructure.status === 'intact' && rewriteReason === undefined && this.objects.store.checkHeaders() === undefined
+        !generate &&
+        this.sourceStructure.status === 'intact' &&
+        rewriteReason === undefined &&
+        !this.outgrowsTable() &&
+        this.objects.store.checkHeaders() === undefined
           ? 'incremental'
           : 'full';
     }

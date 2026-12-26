@@ -9,7 +9,9 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../font/loadFont.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 import { annotationFlags } from './annotationFlags.ts';
 import { shadingPatternState } from './shadingPatternState.ts';
@@ -116,6 +118,7 @@ type Visit =
       readonly owner: string;
     }
   | { readonly kind: 'origin'; readonly key: string; readonly origin: ResourceOrigin }
+  | { readonly kind: 'annotation'; readonly value: PdfDirectObject; readonly index: number }
   | { readonly kind: 'owner'; readonly value: PdfDirectObject | undefined; readonly role: OwnerRole; readonly from: WalkEntry; readonly owner: string }
   | { readonly kind: 'font'; readonly value: PdfDirectObject | undefined; readonly from: WalkEntry; readonly name: Uint8Array; readonly owner: string };
 
@@ -161,7 +164,10 @@ const ownerOrigin = (role: OwnerRole, reference: PdfReference | undefined): Reso
 class Walk {
   private readonly document: DocumentInternals;
   private readonly handlers: ResourceWalk;
-  private readonly seen = new Set<string>();
+  // The indirect fonts reported. Resource dictionaries are known by `records` instead, since one object can be named as both.
+  private readonly fonts = new Set<string>();
+  // The indirect category dictionaries walked, each with the category it was walked as.
+  private readonly categories = new Set<string>();
   private readonly resolved = new Map<string, PdfObject | undefined>();
   private readonly owners = new Map<string, string | undefined>();
   private readonly patternStates = new Set<string>();
@@ -244,27 +250,37 @@ class Walk {
     this.from = 'Annots';
     const pageDictionary = dictionaryOf(this.read(page.reference));
     const annotations = this.read(pageDictionary?.get(ANNOTS));
-    for (const [index, annotation] of annotations?.kind === 'array' ? annotations.items.entries() : []) {
-      const annotationDictionary = dictionaryOf(this.read(annotation));
-      const { printable } = annotationFlags(this.read(annotationDictionary?.get(FLAGS)));
-      const selected = this.read(annotationDictionary?.get(APPEARANCE_STATE));
-      const appearance = dictionaryOf(this.read(annotationDictionary?.get(APPEARANCE)));
-      for (const [state, key] of APPEARANCES) {
-        const value = appearance?.get(key);
-        const resolved = this.read(value);
-        // 12.5.5: "The normal appearance shall be used when the annotation is not interacting with the user. This appearance is also used for printing the annotation."
-        const prints = printable && state === 'N';
-        // Table 168: an entry holds "either a single appearance stream or an appearance subdictionary"; Table 164, AS: "The annotation's appearance state, which selects the applicable appearance stream from an appearance subdictionary".
-        // Without an AS naming one of its states, no state of a subdictionary prints.
-        // An appearance stream is indirect (7.3.8.1), so the page owner stands in only for a malformed direct one.
-        const owner = this.handlers.owner ?? 'page';
-        if (resolved?.kind === 'stream') {
-          this.owner(value, { kind: 'annotation', index, state, printable: prints }, owner);
-        } else {
-          for (const [name, stream] of resolved?.kind === 'dictionary' ? resolved.entries.entries() : []) {
-            const chosen = prints && selected?.kind === 'name' && sameBytes(selected.bytes, name);
-            this.owner(stream, { kind: 'annotation', index, state, printable: chosen }, owner);
-          }
+    if (annotations?.kind !== 'array') {
+      return;
+    }
+    chargeItems(annotations.items.length);
+    for (const [index, value] of annotations.items.entries()) {
+      this.visits.push({ kind: 'annotation', value, index });
+    }
+  }
+
+  // The appearances of one annotation, read when the walk reaches it, so that annotations sharing an appearance dictionary do not all wait with its streams at once.
+  private annotation({ value: annotation, index }: Extract<Visit, { kind: 'annotation' }>): void {
+    const annotationDictionary = dictionaryOf(this.read(annotation));
+    const { printable } = annotationFlags(this.read(annotationDictionary?.get(FLAGS)));
+    const selected = this.read(annotationDictionary?.get(APPEARANCE_STATE));
+    const appearance = dictionaryOf(this.read(annotationDictionary?.get(APPEARANCE)));
+    for (const [state, key] of APPEARANCES) {
+      const value = appearance?.get(key);
+      const resolved = this.read(value);
+      // 12.5.5: "The normal appearance shall be used when the annotation is not interacting with the user. This appearance is also used for printing the annotation."
+      const prints = printable && state === 'N';
+      // Table 168: an entry holds "either a single appearance stream or an appearance subdictionary"; Table 164, AS: "The annotation's appearance state, which selects the applicable appearance stream from an appearance subdictionary".
+      // Without an AS naming one of its states, no state of a subdictionary prints.
+      // An appearance stream is indirect (7.3.8.1), so the page owner stands in only for a malformed direct one.
+      const owner = this.handlers.owner ?? 'page';
+      if (resolved?.kind === 'stream') {
+        this.owner(value, { kind: 'annotation', index, state, printable: prints }, owner);
+      } else if (resolved?.kind === 'dictionary') {
+        chargeItems(resolved.entries.size);
+        for (const [name, stream] of resolved.entries.entries()) {
+          const chosen = prints && selected?.kind === 'name' && sameBytes(selected.bytes, name);
+          this.owner(stream, { kind: 'annotation', index, state, printable: chosen }, owner);
         }
       }
     }
@@ -278,6 +294,11 @@ class Walk {
     for (let visit = this.visits.pop(); visit !== undefined; visit = this.visits.pop()) {
       if (visit.kind === 'origin') {
         this.origin(visit.key, visit.origin);
+        continue;
+      }
+      if (visit.kind === 'annotation') {
+        this.from = 'Annots';
+        this.annotation(visit);
         continue;
       }
       this.from = visit.from;
@@ -297,19 +318,6 @@ class Walk {
       this.handlers.visit?.(reference === undefined ? { resources, origins } : { resources, reference, origins });
     }
     return this.unreadable;
-  }
-
-  // An object with a reference is walked at most once, whatever it was reached as.
-  private once(value: PdfDirectObject | undefined): boolean {
-    const key = referenceKey(value);
-    if (key === undefined) {
-      return true;
-    }
-    if (this.seen.has(key)) {
-      return false;
-    }
-    this.seen.add(key);
-    return true;
   }
 
   private origin(key: string, origin: ResourceOrigin): void {
@@ -333,7 +341,7 @@ class Walk {
       this.origin(key, origin);
       return;
     }
-    const dictionary = this.once(value) ? dictionaryOf(this.read(value)) : undefined;
+    const dictionary = dictionaryOf(this.read(value));
     this.records.set(
       key,
       dictionary === undefined
@@ -403,8 +411,12 @@ class Walk {
   }
 
   private fontVisit({ value, name, owner }: Extract<Visit, { kind: 'font' }>): void {
-    if (value === undefined || !this.once(value)) {
+    const key = referenceKey(value);
+    if (value === undefined || (key !== undefined && this.fonts.has(key))) {
       return;
+    }
+    if (key !== undefined) {
+      this.fonts.add(key);
     }
     const dictionary = dictionaryOf(this.read(value));
     if (dictionary === undefined) {
@@ -427,11 +439,11 @@ class Walk {
       this.visits.push({ kind: 'origin', key: this.pageKey, origin: { kind: 'type3', font, inheritsPageResources: true } });
       return;
     }
-    const key = this.resourcesKey(referenceKey(value), resources);
+    const resourcesKey = this.resourcesKey(key, resources);
     // The interpreter names direct fonts in a Type 3 font's direct resources after the Type 3 font itself.
     this.visits.push({
       kind: 'resources',
-      key,
+      key: resourcesKey,
       value: resources,
       origin: { kind: 'type3', font, inheritsPageResources: false },
       from: this.from,
@@ -439,8 +451,19 @@ class Walk {
     });
   }
 
+  // An indirect category dictionary is walked once, however many resource dictionaries share it: its indirect entries would only be met again, and the owners of its direct fonts and graphics states come from its own reference (`fontResourceOwner`, `graphicsStateFontOwner`).
   private category(resources: PdfDictionaryEntries, key: Uint8Array, visit: (name: Uint8Array, value: PdfDirectObject) => void): void {
-    const entries = dictionaryOf(this.read(resources.get(key)));
+    const category = resources.get(key);
+    const reference = referenceKey(category);
+    if (reference !== undefined) {
+      const walked = `${latin1(key)} ${reference}`;
+      if (this.categories.has(walked)) {
+        return;
+      }
+      this.categories.add(walked);
+    }
+    const entries = dictionaryOf(this.read(category));
+    chargeItems(entries?.size ?? 0);
     for (const [name, value] of entries?.entries() ?? []) {
       visit(name, value);
     }

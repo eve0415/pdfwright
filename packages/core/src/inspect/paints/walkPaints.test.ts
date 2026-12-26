@@ -1726,10 +1726,10 @@ const walked = (document: LoadedDocument): void => {
 };
 
 describe('the work of the inspections that do not walk paints', () => {
-  // The charges and warnings of these inspections before the walk read objects again: nothing of the walk's checks runs for them, whatever the cache holds.
+  // The charges and warnings of these inspections when the walk reads no object again: nothing of the walk's checks runs for them, whatever the cache holds.
   it.each([
-    [0, [36_662, 3], [24_361, 4], [39_321, 4]],
-    [4096, [23_262, 1], [9516, 1], [24_618, 1]],
+    [0, [37_174, 3], [24_361, 4], [39_705, 4]],
+    [4096, [23_774, 1], [9516, 1], [25_002, 1]],
   ])('charges and warns as before with a cache of %d bytes', (cache, colorants, text, fonts) => {
     expect([
       charged(cache, document => {

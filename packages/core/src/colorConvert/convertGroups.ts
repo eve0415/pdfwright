@@ -15,6 +15,7 @@ import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { CategoryWalk } from './categoryItems.ts';
 import { prepareLuminosityMasks } from './luminosityMasks.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
@@ -44,6 +45,7 @@ interface Scan {
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
   readonly plans: Array<GroupPlan>;
+  readonly categories: CategoryWalk;
   readonly seenForms: Set<number>;
   readonly seenCarriers: Set<number>;
   readonly luminosityGroups: ReadonlySet<number>;
@@ -157,11 +159,7 @@ const planGroup = (scan: Scan, input: { owner: PdfReference; dictionary: PdfDict
 };
 
 const scanForms = (scan: Scan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
+  for (const [, value] of scan.categories.entries(resources, XOBJECT)) {
     if (value.kind !== 'reference' || scan.seenForms.has(value.objectNumber)) {
       continue;
     }
@@ -203,11 +201,7 @@ const scanCarrier = (scan: Scan, reference: PdfReference, fallback: PdfDictionar
 };
 
 const scanPatterns = (scan: Scan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(PATTERN));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
+  for (const [, value] of scan.categories.entries(resources, PATTERN)) {
     if (value.kind !== 'reference') {
       continue;
     }
@@ -223,11 +217,7 @@ const scanPatterns = (scan: Scan, resources: PdfDictionaryEntries): void => {
 };
 
 const scanGlyphs = (scan: Scan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(FONT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
+  for (const [, value] of scan.categories.entries(resources, FONT)) {
     const font = scan.internals.objects.deref(value);
     if (font?.kind !== 'dictionary' || nameOf(scan.internals.objects.deref(font.entries.get(SUBTYPE))) !== 'Type3') {
       continue;
@@ -331,7 +321,16 @@ export const convertTransparencyGroups = (
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const scan: Scan = { document, internals, options, plans: [], seenForms: new Set(), seenCarriers: new Set(), luminosityGroups: masks.groupNumbers };
+  const scan: Scan = {
+    document,
+    internals,
+    options,
+    plans: [],
+    categories: new CategoryWalk(internals.objects),
+    seenForms: new Set(),
+    seenCarriers: new Set(),
+    luminosityGroups: masks.groupNumbers,
+  };
   for (let page = 0; page < document.pageCount; page++) {
     const { reference } = document.page(page);
     const owner = document.get(reference);

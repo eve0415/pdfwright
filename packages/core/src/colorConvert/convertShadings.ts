@@ -1,10 +1,12 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ShadingItems } from './categoryItems.ts';
 import type { ShadingIntents } from './paintScan.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -18,6 +20,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { CategoryItems, patternShading, shadingItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
@@ -68,7 +71,6 @@ interface PatternShadingPlan {
 
 const SHADING = pdfName('Shading').bytes;
 const PATTERN = pdfName('Pattern').bytes;
-const PATTERN_TYPE = pdfName('PatternType').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const SHADING_TYPE = pdfName('ShadingType').bytes;
 const FUNCTION = pdfName('Function').bytes;
@@ -247,72 +249,41 @@ const planShading = (
   };
 };
 
-const scanResources = (context: ShadingContext, plans: Map<number, ShadingPlan>, usage: ShadingIntents): void => {
+const scanResources = (context: ShadingContext, found: ShadingItems, plans: Map<number, ShadingPlan>, usage: ShadingIntents): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const planReference = (value: PdfDirectObject): void => {
-    if (value.kind !== 'reference' || plans.has(value.objectNumber)) {
-      return;
-    }
-    const shading = internals.objects.deref(value);
-    if (shading?.kind !== 'dictionary') {
-      return;
-    }
-    const planned = planShading({ ...context, intent: usage.indirect.get(value.objectNumber) }, value, shading);
-    if (planned !== undefined) {
-      plans.set(value.objectNumber, planned);
-    }
-  };
-  const category = internals.objects.deref(context.resources.get(SHADING));
-  if (category?.kind === 'dictionary') {
-    for (const [, value] of category.entries.entries()) {
-      planReference(value);
-    }
-  }
-  const patterns = internals.objects.deref(context.resources.get(PATTERN));
-  if (patterns?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of patterns.entries.entries()) {
-    const pattern = internals.objects.deref(value);
-    if (pattern?.kind !== 'dictionary') {
-      continue;
-    }
-    const type = pattern.entries.get(PATTERN_TYPE);
-    if (type?.kind !== 'integer' || type.value !== 2) {
-      continue;
-    }
-    const shading = pattern.entries.get(SHADING);
-    if (shading !== undefined) {
-      planReference(shading);
+  for (const items of [found.shadings, found.patternShadings]) {
+    for (const reference of items.take(context.resources)) {
+      const shading = plans.has(reference.objectNumber) ? undefined : internals.objects.deref(reference);
+      if (shading?.kind !== 'dictionary') {
+        continue;
+      }
+      const planned = planShading({ ...context, intent: usage.indirect.get(reference.objectNumber) }, reference, shading);
+      if (planned !== undefined) {
+        plans.set(reference.objectNumber, planned);
+      }
     }
   }
 };
 
-const directPatternPlans = (context: ShadingContext, plans: Map<number, PatternShadingPlan>, usage: ShadingIntents): void => {
+/** The shading patterns in Pattern categories that hold their shading as a direct dictionary. */
+const directPatternItems = (objects: DocumentInternals['objects']): CategoryItems<PdfReference> =>
+  new CategoryItems(objects, PATTERN, value => (value.kind === 'reference' && patternShading(objects, value)?.kind === 'dictionary' ? value : undefined));
+
+const directPatternPlans = (
+  context: ShadingContext,
+  patterns: CategoryItems<PdfReference>,
+  plans: Map<number, PatternShadingPlan>,
+  usage: ShadingIntents,
+): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const category = internals.objects.deref(context.resources.get(PATTERN));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
-    if (value.kind !== 'reference' || plans.has(value.objectNumber)) {
-      continue;
-    }
-    const pattern = internals.objects.deref(value);
-    if (pattern?.kind !== 'dictionary') {
-      continue;
-    }
-    const type = pattern.entries.get(PATTERN_TYPE);
-    if (type?.kind !== 'integer' || type.value !== 2) {
-      continue;
-    }
-    const direct = pattern.entries.get(SHADING);
+  for (const value of patterns.take(context.resources)) {
+    const direct = plans.has(value.objectNumber) ? undefined : patternShading(internals.objects, value);
     if (direct?.kind !== 'dictionary') {
       continue;
     }
@@ -497,6 +468,8 @@ export const convertShadings = (
     options.intent === undefined || options.intent === 'document'
       ? scanShadingIntents(document, options, budget ?? carrierScanBudget(options.maxCarrierScanSteps), inherited)
       : { indirect: new Map(), direct: new Map(), patterns: new Map() };
+  const found = shadingItems(internals.objects, 'dictionary');
+  const directPatterns = directPatternItems(internals.objects);
   const plans = new Map<number, ShadingPlan>();
   const patternPlans = new Map<number, PatternShadingPlan>();
   const direct: Array<DirectShadingPlan> = [];
@@ -523,8 +496,8 @@ export const convertShadings = (
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
-        scanResources({ document, resources: visit.resources, options }, plans, usage);
-        directPatternPlans({ document, resources: visit.resources, options }, patternPlans, usage);
+        scanResources({ document, resources: visit.resources, options }, found, plans, usage);
+        directPatternPlans({ document, resources: visit.resources, options }, directPatterns, patternPlans, usage);
       },
     });
     if (unreadable.length > 0) {

@@ -16,7 +16,7 @@ import {
 } from '../content/contentOperations.ts';
 import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
 import { isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
-import { LOAD_WARNING_BYTES, XREF_ENTRY_BYTES } from '../xref/loadHeld.ts';
+import { LOAD_WARNING_BYTES } from '../xref/loadHeld.ts';
 
 /** The bytes an edited object's entry is counted at beside its value: its slot in the map of changes and the change object, which holds the generation and the value. */
 export const EDIT_ENTRY_BYTES = 128;
@@ -92,12 +92,12 @@ export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange
 const running = new WeakMap<DocumentInternals, HeldBytes>();
 
 /**
- * The holders of the document that no earlier call changes, each with what it is named in a refusal and its size now: the cross-reference index, at XREF_ENTRY_BYTES for each object number; the warnings the document kept when loading returned, at LOAD_WARNING_BYTES each, those later operations added being left out, as the 1,024 the document keeps at most bound them; and the edited objects, as editedObjectsHeldBytes counts them.
+ * The holders of the document that no earlier call changes, each with what it is named in a refusal and its size now: the cross-reference index, at the bytes of its slots (ObjectIndex.heldBytes); the warnings the document kept when loading returned, at LOAD_WARNING_BYTES each, those later operations added being left out, as the 1,024 the document keeps at most bound them; and the edited objects, as editedObjectsHeldBytes counts them.
  */
 export const documentHolders = (parts: DocumentInternals): ReadonlyArray<readonly [string, number]> => {
   const { store } = parts.objects;
   return [
-    ['The cross-reference index', XREF_ENTRY_BYTES * store.index.size],
+    ['The cross-reference index', store.index.heldBytes],
     ['The document warnings', LOAD_WARNING_BYTES * parts.loadWarnings],
     ['The edited objects', editedObjectsHeldBytes(parts.objects.changes, store.source)],
   ];

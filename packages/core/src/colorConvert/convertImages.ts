@@ -8,7 +8,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { CategoryItems } from './categoryItems.ts';
 import type { RowMatte } from './imageRows.ts';
 import type { PaintPlan } from './paintScan.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -32,6 +32,7 @@ import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { chargeImage } from '../operation/operation.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { imageItems } from './categoryItems.ts';
 import { noteAmbiguousJpeg } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
@@ -69,6 +70,7 @@ interface ImageScan {
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
   readonly plans: Array<ImagePlan>;
+  readonly images: CategoryItems<PdfReference>;
   readonly seen: Map<number, string>;
   /** The intent in force where content paints each image without an Intent entry, by object number, or `conflict` for one painted under more than one. */
   readonly uses: Map<number, RenderingIntent | 'conflict'>;
@@ -788,24 +790,12 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
   });
 };
 
-const scanResources = (scan: ImageScan, visit: ResourceVisit): void => {
-  const category = deref(scan, visit.resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
-    const image = deref(scan, value);
-    if (image?.kind !== 'stream') {
-      continue;
+const scanResources = (scan: ImageScan, resources: PdfDictionaryEntries): void => {
+  for (const reference of scan.images.take(resources)) {
+    const image = deref(scan, reference);
+    if (image?.kind === 'stream') {
+      planImage(scan, { reference, image }, resources);
     }
-    const subtype = deref(scan, image.dictionary.get(SUBTYPE));
-    if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Image') {
-      continue;
-    }
-    if (value.kind !== 'reference') {
-      return invalid('image XObject must be indirect');
-    }
-    planImage(scan, { reference: value, image }, visit.resources);
   }
 };
 
@@ -935,7 +925,16 @@ export const convertImages = (document: LoadedDocument, options: RewriteColorOpt
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const scan: ImageScan = { document, internals, options, plans: [], seen: new Map(), uses: new Map(), transforms: new Map() };
+  const scan: ImageScan = {
+    document,
+    internals,
+    options,
+    plans: [],
+    images: imageItems(internals.objects),
+    seen: new Map(),
+    uses: new Map(),
+    transforms: new Map(),
+  };
   if (options.intent === undefined || options.intent === 'document') {
     collectImageIntents(scan, plan ?? scanPaint(document, options));
   }
@@ -948,7 +947,7 @@ export const convertImages = (document: LoadedDocument, options: RewriteColorOpt
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
-        scanResources(scan, visit);
+        scanResources(scan, visit.resources);
       },
     });
     if (unreadable.length > 0) {

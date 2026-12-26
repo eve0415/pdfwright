@@ -73,8 +73,8 @@ describe('the W entries of the fonts a page alternates', () => {
       charged(page, document => listColorants(document).length),
     ]).toStrictEqual([
       [23_255_456, 120],
-      [23_256_142, 12],
-      [23_254_382, 1],
+      [23_257_678, 12],
+      [23_255_918, 1],
     ]);
   });
 

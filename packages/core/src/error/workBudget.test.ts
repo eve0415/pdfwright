@@ -412,6 +412,7 @@ const propagatedArguments = {
   'object-streams-incremental': false,
   'object-number-limit': false,
   'table-offset-limit': false,
+  'table-generation-limit': false,
   'invalid-object-number': false,
   'object-number-in-use': false,
   'duplicate-object-number': false,

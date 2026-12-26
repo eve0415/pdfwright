@@ -24,6 +24,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `object-streams-incremental` — An incremental save requests generation of object streams.
  * - `object-number-limit` — A save would exceed the largest supported object number.
  * - `table-offset-limit` — A save would write a cross-reference table entry for an offset above 9,999,999,999, which the entry's ten digits cannot hold.
+ * - `table-generation-limit` — An incremental save would write a cross-reference table entry for an object whose generation is above 65,535, the largest a table gives.
  * - `invalid-object-number` — A candidate object number or the first generated object stream number is not a positive safe integer.
  * - `object-number-in-use` — A candidate object number reaches or exceeds the first generated object stream number.
  * - `duplicate-object-number` — An object number is offered more than once for object-stream generation.
@@ -103,6 +104,7 @@ export type InvalidArgumentReason =
   | 'object-streams-incremental'
   | 'object-number-limit'
   | 'table-offset-limit'
+  | 'table-generation-limit'
   | 'invalid-object-number'
   | 'object-number-in-use'
   | 'duplicate-object-number'

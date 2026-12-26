@@ -16,6 +16,7 @@ import { pt } from '../length/length.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { FullRewriter } from './fullRewrite.ts';
@@ -76,17 +77,17 @@ const editMember = (document: LoadedDocument): void => {
   document.set(pdfReference(5, 0), pdfName('Changed'));
 };
 
-// A hint stream whose dictionary has S, which the rewrite checks for only in a file read with a shift.
+// ISO 32000-1:2008, Annex F, Table F.2 requires S of a primary hint stream, by which the rewrite tells one from a live stream.
 const hintStream = { number: 10, body: streamBody('/S 0', 'hints') };
 
 // A linearized file whose H entry gives the offset of object 10, its hint stream, in ten digits so that the offsets do not depend on its value.
-const linearizedObjects = (hintOffset: number, hints: TestObject = { number: 10, body: streamBody('', 'hints') }): ReadonlyArray<TestObject> => [
+const linearizedObjects = (hintOffset: number): ReadonlyArray<TestObject> => [
   { number: 9, body: `<</Linearized 1/L 999/H[${String(hintOffset).padStart(10, '0')} 20]>>` },
   catalog,
   pages,
   page,
   content,
-  hints,
+  hintStream,
 ];
 
 // The same file with the hint stream between the content stream and the page, so that a prefix of the right length puts one of them where the other reading of H falls.
@@ -108,6 +109,20 @@ const sparse = (high: number): Uint8Array =>
     ],
     { header: '%PDF-1.4' },
   ).bytes;
+
+// How often a full save of a file whose last object is numbered `high` asks shouldStop.
+const stopsAsked = (high: number): number => {
+  let asked = 0;
+  const document = loadDocument(highStream(high), {
+    shouldStop: () => {
+      asked++;
+      return false;
+    },
+  });
+  asked = 0;
+  document.save({ mode: 'full' });
+  return asked;
+};
 
 describe('full rewrite', () => {
   it('covers every object number up to a high one with a compressed cross-reference stream', () => {
@@ -205,6 +220,30 @@ describe('full rewrite', () => {
   });
 
   // The rewrite numbers its cross-reference stream one above the highest number it writes, so a file that uses object 2147483647 would need object 2147483648; the source's own cross-reference streams are left out and take no number.
+  it('asks to stop while it writes entries for unused numbers', () => {
+    // At the start, after three pieces of 10,922 rows of 6 bytes, and as the charge for the 39,995 unused numbers passes a multiple of 65,536.
+    expect([stopsAsked(5), stopsAsked(40_000)]).toStrictEqual([1, 5]);
+  });
+
+  it.each([
+    ['cross-reference stream', highStream],
+    ['classic table', sparse],
+  ])('charges 32 for each unused number in a %s and refuses the save one byte under its charge', (_, source) => {
+    const charged = (high: number): number => {
+      const document = loadDocument(source(high));
+      return withDocumentOperation(document, () => {
+        document.save({ mode: 'full' });
+        return currentMeter().used;
+      });
+    };
+    const charge = charged(2005);
+    expect(charge - charged(1005)).toBe(1000 * 32);
+    const under = (maxProcessedBytes: number): LoadedDocument =>
+      loadDocument(source(2005), { maxProcessedBytes, maxLoadProcessedBytes: Number.MAX_SAFE_INTEGER });
+    expect(under(charge).save({ mode: 'full' }).mode).toBe('full');
+    expect(() => under(charge - 1).save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('refuses a cross-reference stream numbered above 2147483647 and rewrites a file whose own cross-reference stream has that number', () => {
     expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(InvalidArgumentError);
     expect(() => loadDocument(highStream(2_147_483_647)).save({ mode: 'full' })).toThrow(expect.objectContaining({ reason: 'object-number-limit' }));
@@ -416,15 +455,30 @@ describe('full rewrite', () => {
     ]).toStrictEqual([true, 'stream', ['linearization-removed'], { kind: 'null' }, { kind: 'null' }, 1, 'intact']);
   });
 
+  it('keeps the content stream that a wrong H entry names, with the hint stream', () => {
+    const draft = buildPdf([{ xref: 'classic', objects: linearizedObjects(0), trailer: '/Root 1 0 R' }]);
+    const document = loadDocument(
+      buildPdf([{ xref: 'classic', objects: linearizedObjects(draft.offsets.get(content.number) ?? 0), trailer: '/Root 1 0 R' }]).bytes,
+    );
+    const saved = document.save({ mode: 'full' });
+    const reloaded = loadDocument(saved.chunks);
+    expect([
+      document.structure.linearized,
+      saved.warnings.map(warning => warning.code),
+      reloaded.get(pdfReference(9, 0)),
+      deepEqual(reloaded.get(pdfReference(content.number, 0)), document.get(pdfReference(content.number, 0)), 'strict'),
+      reloaded.get(pdfReference(10, 0)).kind,
+    ]).toStrictEqual([true, ['linearization-removed'], { kind: 'null' }, true, 'stream']);
+  });
+
   // The loader reads offsets relative to a header that bytes precede, or else as absolute offsets; the hint stream is found under either reading of H.
   it.each([
     ['relative to the header', 'relative', 4],
     ['from the start of the file', 'absolute', 0],
   ] as const)('drops the hint stream of a linearized file with bytes before its header, with offsets %s', (_, offsets, shift) => {
     const prefix = offsets === 'absolute' ? 'JUNK' : '';
-    const hints = offsets === 'absolute' ? undefined : hintStream;
-    const draft = buildPdf([{ xref: 'classic', objects: linearizedObjects(0, hints), trailer: '/Root 1 0 R' }], { prefix });
-    const linearized = buildPdf([{ xref: 'classic', objects: linearizedObjects(draft.offsets.get(10) ?? 0, hints), trailer: '/Root 1 0 R' }], { prefix });
+    const draft = buildPdf([{ xref: 'classic', objects: linearizedObjects(0), trailer: '/Root 1 0 R' }], { prefix });
+    const linearized = buildPdf([{ xref: 'classic', objects: linearizedObjects(draft.offsets.get(10) ?? 0), trailer: '/Root 1 0 R' }], { prefix });
     const document = loadDocument(latin1Bytes(offsets === 'absolute' ? linearized.text : `JUNK${linearized.text}`));
     const saved = document.save({ mode: 'full' });
     const reloaded = loadDocument(saved.chunks);
@@ -726,6 +780,58 @@ describe('full rewrite', () => {
     expect(text(document.save({ mode: 'full' }).toBytes())).toMatch(
       /\nxref\n0 6\n0000000005 65535 f \n(?:\d{10} 00000 n \n){4}0000000000 65535 f \ntrailer\n/u,
     );
+  });
+
+  // ISO 32000-1:2008, 7.5.4 gives 65,535 as the maximum generation number, so a table cannot hold the entry of an object read with a higher one.
+  it.each([
+    [65_535, 'kept', 'classic', '%PDF-1.4', []],
+    [65_535, 'edited', 'classic', '%PDF-1.4', []],
+    [65_536, 'kept', 'stream', '%PDF-1.5', ['version-raised']],
+    [65_536, 'edited', 'stream', '%PDF-1.5', ['version-raised']],
+  ] as const)('rewrites an object of generation %i, %s, with a %s section', (generation, use, kind, header, codes) => {
+    const reference = { kind: 'reference', objectNumber: 5, generation } as const;
+    const source = latin1Text(classic([catalog, pages, page, content, { number: 5, generation: 65_535, body: '(value)' }]));
+    const document = loadDocument(latin1Bytes(source.replace('5 65535 obj', `5 ${String(generation)} obj`).replace('65535 n', `${String(generation)} n`)));
+    if (use === 'edited') {
+      document.set(reference, pdfName('Edited'));
+    }
+    const saved = document.save({ mode: 'full' });
+    const reloaded = loadDocument(saved.chunks);
+    expect([
+      document.structure.status,
+      reloaded.structure.lastSectionKind,
+      reloaded.structure.status,
+      text(saved.toBytes()).slice(0, 8),
+      saved.warnings.map(warning => warning.code),
+      reloaded.get(reference),
+    ]).toStrictEqual(['intact', kind, 'intact', header, codes, document.get(reference)]);
+  });
+
+  // ISO 32000-1:2008, 7.5.4 keeps entry 0 for the head of the free list, whatever the source gives it.
+  it.each(['preserve', 'generate'] as const)('leaves out an object numbered 0 with objectStreams %s, read through its entry or recovered', objectStreams => {
+    // Object 9 renamed to 0, with the two entries exchanged, and padding that keeps the packed layout.
+    const built = classic([catalog, pages, page, content, { number: 5, body: `(${'x'.repeat(500)})` }, { number: 9, body: '(zero)' }]);
+    const nine = `${String(latin1Text(built).indexOf('9 0 obj')).padStart(10, '0')} 00000 n \n`;
+    const zero = '0000000000 65535 f \n';
+    const intact = latin1Text(built).replace(zero, '\0').replace(nine, zero).replace('\0', nine).replace('9 0 obj', '0 0 obj');
+    const damaged = intact.replace(/startxref\n\d+/u, 'startxref\n1');
+    expect(
+      [intact, damaged].map(source => {
+        const document = loadDocument(latin1Bytes(source));
+        const saved = document.save({ mode: 'full', objectStreams });
+        const reloaded = loadDocument(saved.chunks);
+        return [
+          document.structure.status,
+          text(saved.toBytes()).includes('\n0 0 obj'),
+          reloaded.structure.status,
+          reloaded.pageCount,
+          saved.warnings.map(warning => [warning.code, warning.objectNumber]),
+        ];
+      }),
+    ).toStrictEqual([
+      ['intact', false, 'intact', 1, objectStreams === 'generate' ? [['version-raised', undefined]] : []],
+      ['reconstructed', false, 'intact', 1, [['recovery-object-dropped', 0], ...(objectStreams === 'generate' ? [['version-raised', undefined]] : [])]],
+    ]);
   });
 
   it('writes a PDF 1.7 header for a source whose header names no version', () => {

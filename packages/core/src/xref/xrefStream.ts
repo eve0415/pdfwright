@@ -12,7 +12,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 
-import { COMPRESSED, FREE, IN_FILE, XrefEntries } from './objectIndex.ts';
+import { COMPRESSED, ENTRY_COLUMN_BYTES, FREE, IN_FILE, XrefEntries } from './objectIndex.ts';
 import { MAX_GENERATION, MAX_OBJECT_NUMBER } from './xrefSection.ts';
 
 export interface StreamSection extends XrefSection {
@@ -126,6 +126,8 @@ const readEntries = (reader: EntryReader, { index, total }: Layout): XrefEntries
   if (data.length > entryWidth * total) {
     reader.warn({ code: 'xref-stream-trailing-data', detail: 'the cross-reference stream holds bytes after its last entry', offset: at });
   }
+  // CWE-770: an entry can take a single decoded byte, so the columns it is held in are charged before they are allocated, and the load allowance bounds the entries of all the sections together.
+  currentMeter().charge(ENTRY_COLUMN_BYTES * total);
   const entries = new XrefEntries(total);
   let position = 0;
   let previousEnd = 0;

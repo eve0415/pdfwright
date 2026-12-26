@@ -701,6 +701,10 @@ describe('Colorants dictionaries several DeviceN spaces share', () => {
     );
   });
 
+  it('reads a ColorSpace category that forms share as often for forty forms as for two', () => {
+    expect([sharedSpaceReads(2), sharedSpaceReads(40)]).toStrictEqual([1, 1]);
+  });
+
   // The shared dictionary is object 301, whose entry Marker is an extra colorant of every space; its 64 other entries are null, or name process components of each space's NChannel Process dictionary.
   it.each([
     ['null', '', (name: string) => `/${name} null`],
@@ -739,6 +743,22 @@ describe('Colorants dictionaries several DeviceN spaces share', () => {
     expect([two >= 1, walks(8)]).toStrictEqual([true, two]);
   });
 });
+
+// How often listing the colorants of a page naming `count` forms, which share one ColorSpace category, reads the space it holds.
+const sharedSpaceReads = (count: number): number => {
+  const form = '/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</ColorSpace 300 0 R>>';
+  const forms = Array.from({ length: count }, (_, index) => ({ number: 400 + index, body: streamBody(form, '') }));
+  const named = forms.map(({ number }) => `/X${String(number)} ${String(number)} 0 R`).join('');
+  const objects = [...forms, { number: 300, body: '<</D 301 0 R>>' }, { number: 301, body: separation('Marker') }];
+  const document = loadDocument(textPdfBytes({ pages: [{ content: '', resources: `/XObject<<${named}>>` }], objects }));
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new Error('document internals are unavailable');
+  }
+  using deref = vi.spyOn(parts.objects, 'deref');
+  expect(listColorants(document)[0]?.colorants.map(describeUse)).toStrictEqual(['Marker spot p= s= d=resources']);
+  return deref.mock.calls.filter(([value]) => value?.kind === 'reference' && value.objectNumber === 301).length;
+};
 
 // Whether listing the colorants failed with ResourceLimitError, and how often the object the Colorants entries refer to was resolved.
 interface EntryResolutions {
@@ -1436,11 +1456,11 @@ const wideWidthsCharge = (): number => {
 
 describe('the fonts a document selects', () => {
   it('keeps every font it reads for the whole call, however much the fonts count, so that a font a later page selects again is not loaded again', () => {
-    expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_720_182, 245_744_350]);
+    expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_721_078, 245_746_142]);
   });
 
   it('reads the twelve fonts that thirty pages select once each, though they count more than the cache keeps for a page', () => {
-    expect(wideWidthsCharge()).toBe(23_442_544);
+    expect(wideWidthsCharge()).toBe(23_488_624);
   });
 });
 

@@ -37,7 +37,7 @@ export interface Reconstruction {
   readonly catalogs: ReadonlyArray<number>;
   /** Object numbers with differing readable copies, or with both readable and unreadable copies. */
   readonly ambiguous: ReadonlyArray<number>;
-  /** Object numbers whose only copies cannot be parsed or decoded; they resolve to null. */
+  /** Object numbers whose only copies cannot be parsed, decoded or named by a cross-reference entry, and 0 when an object has that number; they resolve to null. */
   readonly unreadable: ReadonlyArray<number>;
   readonly objects: number;
   readonly objectStreams: number;
@@ -505,7 +505,7 @@ class Scanner {
   readonly catalogs: Array<number> = [];
   /** The object streams found, as copies of their own objects, recorded once they decode; each is parsed again from the file when it is decoded. */
   readonly objectStreams: Array<Copy> = [];
-  /** Object numbers with copies that cannot be parsed or decoded, including object-stream members. */
+  /** Object numbers with copies that cannot be parsed or decoded, including object-stream members, and once ranked those with no copy an entry can name. */
   readonly unreadable = new Set<number>();
   // Readable copies found so far.
   private recovered = 0;
@@ -599,6 +599,14 @@ class Scanner {
       return keyword + OBJ.length;
     }
     const type = typeName(value);
+    if (type === 'XRef' && value.kind === 'stream') {
+      this.trailers.push(value.dictionary);
+    }
+    // ISO 32000-1:2008, 7.3.10: an object number is "a positive integer", and 7.5.4 keeps entry 0 for the head of the free list, so a save cannot keep an object numbered 0.
+    if (objectNumber === 0) {
+      this.unreadable.add(objectNumber);
+      return source.objectEnd;
+    }
     // An object stream counts once it decodes.
     if (type !== 'ObjStm') {
       this.count();
@@ -612,9 +620,6 @@ class Scanner {
       end: source.valueEnd,
       digest: valueDigest(value),
     };
-    if (type === 'XRef' && value.kind === 'stream') {
-      this.trailers.push(value.dictionary);
-    }
     if (type === 'ObjStm') {
       this.objectStreams.push(copy);
     } else {
@@ -730,6 +735,10 @@ class Scanner {
       // Spans are keyed by start, which decides the end, within this stream only.
       const spans = new Map<number, SpanReading>();
       for (const [index, member] of stream.members.entries()) {
+        if (member.objectNumber === 0) {
+          this.unreadable.add(member.objectNumber);
+          continue;
+        }
         // A member numbered above what the object model accepts can never be referenced, so it is skipped before it is parsed, as a readable top-level object with such a number is.
         if (member.objectNumber > MAX_OBJECT_NUMBER) {
           continue;
@@ -771,8 +780,44 @@ class Scanner {
     return copy.carrier === TOP_LEVEL ? copy.location : (this.objectStreams[copy.carrier]?.location ?? 0);
   }
 
+  // For each object stream found, 1 when an entry that names its object number reaches it: an entry gives a stream's number and not which copy of it (ISO 32000-1:2008, 7.5.8.3), so only the latest copy of that object is reached, and a later copy that is itself a member counts only when its own stream is reached.
+  private reachableStreams(): Uint8Array {
+    const latest = new Map(this.objectStreams.map(({ objectNumber }) => [objectNumber, -1]));
+    // The object streams' numbers that members of each stream take.
+    const taken = new Map<number, Array<number>>();
+    for (let row = 0; row < this.copies.count; row++) {
+      const objectNumber = this.copies.objectNumber(row);
+      const known = latest.get(objectNumber);
+      if (known === undefined) {
+        continue;
+      }
+      const { carrier, location } = this.copies.get(row);
+      if (carrier === TOP_LEVEL) {
+        latest.set(objectNumber, Math.max(known, location));
+      } else {
+        const numbers = taken.get(carrier) ?? [];
+        numbers.push(objectNumber);
+        taken.set(carrier, numbers);
+      }
+    }
+    // The scan finds the streams in file order, so from the last to the first every later copy is decided before the copies it replaces.
+    const reachable = allocate(Uint8Array, this.objectStreams.length, 'the object streams an entry reaches');
+    const replaced = new Set<number>();
+    for (let carrier = this.objectStreams.length - 1; carrier >= 0; carrier--) {
+      const stream = this.objectStreams[carrier];
+      if (stream !== undefined && latest.get(stream.objectNumber) === stream.location && !replaced.has(stream.objectNumber)) {
+        reachable[carrier] = 1;
+        for (const objectNumber of taken.get(carrier) ?? []) {
+          replaced.add(objectNumber);
+        }
+      }
+    }
+    return reachable;
+  }
+
   /**
-   * The cross-reference entry of each object's latest copy, and the objects whose copies differ or that also have unreadable copies.
+   * The cross-reference entry of each object's latest copy that an entry can name, and the objects whose copies differ or that also have unreadable copies.
+   * A member of an object stream that a later object of the same number replaced has no entry of its own: an earlier copy of the member is used, or the object is recorded as unreadable when it has no other.
    * A copy differs from the latest when their digests differ. Copies with equal digests are read again and compared, since equal digests do not prove equal values.
    */
   rank(): Ranking {
@@ -782,14 +827,22 @@ class Scanner {
     const earlier: Array<number> = [];
     const latest: Array<number> = [];
     const order = this.copies.byObject();
+    const reachable = this.reachableStreams();
+    const usable = (row: number): boolean => {
+      const carrier = this.copies.carrier(row);
+      return carrier === TOP_LEVEL || reachable[carrier] === 1;
+    };
     // The rows come in increasing order of object number, so the index is made for the objects counted here and each entry is written into it as its object is ranked.
     let objects = 0;
-    for (let position = 0; position < order.length; position++) {
-      if (position === 0 || this.copies.objectNumber(order[position] ?? 0) !== this.copies.objectNumber(order[position - 1] ?? 0)) {
+    let highest = -1;
+    for (const row of order) {
+      const objectNumber = this.copies.objectNumber(row);
+      if (objectNumber !== highest && usable(row)) {
         objects++;
+        highest = objectNumber;
       }
     }
-    const index = ObjectIndex.ascending(order.length === 0 ? 0 : this.copies.objectNumber(order.at(-1) ?? 0) + 1, objects);
+    const index = ObjectIndex.ascending(highest + 1, objects);
     for (let first = 0; first < order.length;) {
       const objectNumber = this.copies.objectNumber(order[first] ?? 0);
       let end = first + 1;
@@ -799,14 +852,21 @@ class Scanner {
       const rows = order.subarray(first, end);
       first = end;
       // The latest copy is the one at the greatest position, and the one found first among copies at that position.
-      let latestRow = rows[0] ?? 0;
-      let newest = this.copies.get(latestRow);
+      let latestRow = -1;
+      let newest: Copy | undefined;
       for (const row of rows) {
+        if (!usable(row)) {
+          continue;
+        }
         const copy = this.copies.get(row);
-        if (this.position(copy) > this.position(newest)) {
+        if (newest === undefined || this.position(copy) > this.position(newest)) {
           latestRow = row;
           newest = copy;
         }
+      }
+      if (newest === undefined) {
+        this.unreadable.add(objectNumber);
+        continue;
       }
       index.append(objectNumber, newest.carrier === TOP_LEVEL ? IN_FILE : COMPRESSED, newest.location, newest.generation);
       if (this.unreadable.has(objectNumber)) {

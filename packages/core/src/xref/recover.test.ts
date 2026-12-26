@@ -119,6 +119,9 @@ const oneMemberStream = (number: number, data: string): string =>
 const paddedStreamObject = (number: number, count: number, header: string, data: string): string =>
   `${String(number)} 0 obj\n${streamBody(`/Type/ObjStm/N ${String(count)}/First 16`, header.padEnd(16) + data)}\nendobj\n`;
 
+// Object stream `number`, holding object `member` with the value `data`.
+const oneMemberStreamOf = (number: number, member: number, data: string): string => paddedStreamObject(number, 1, `${String(member)} 0`, data);
+
 // A file holding only object stream 3, as paddedStreamObject writes it.
 const paddedObjectStream = (count: number, header: string, data: string): string => `%PDF-1.5\n${paddedStreamObject(3, count, header, data)}`;
 
@@ -609,6 +612,44 @@ describe('cross-reference reconstruction', () => {
     ]);
   });
 
+  // An object stream's member is entered by the number of its stream, which reaches the latest object of that number.
+  it.each([
+    ['a later object stream of the same number', oneMemberStreamOf(5, 7, '(new)'), [5, 6, 7]],
+    ['a later object of the same number that is no stream', '5 0 obj (replaced) endobj\n', [5, 6]],
+  ])('uses an earlier copy of a member whose stream is replaced by %s, and records a member without one as unreadable', (_, later, numbers) => {
+    const older = '6 0 obj (older) endobj\n';
+    const stream = `5 0 obj\n${streamBody('/Type/ObjStm/N 2/First 10', '6 0 8 4   (m) (only)')}\nendobj\n`;
+    const text = `%PDF-1.5\n${older}${stream}${later}`;
+    const { reconstruction } = reconstruct(text);
+    expect([
+      located(reconstruction).map(([number]) => number),
+      reconstruction.index.get(6),
+      reconstruction.objects,
+      reconstruction.index.size,
+      reconstruction.ambiguous,
+      reconstruction.unreadable,
+    ]).toStrictEqual([numbers, { type: IN_FILE, location: text.indexOf(older), generation: 0 }, numbers.length, numbers.length + 5, [5, 6], [8]]);
+  });
+
+  // ISO 32000-1:2008, 7.3.10: an object number is a positive integer, and 7.5.4 keeps entry 0 for the head of the free list.
+  it.each([
+    ['an object', '0 0 obj (zero) endobj\n', [1]],
+    ['an object-stream member', oneMemberStreamOf(5, 0, '(member)'), [1, 5]],
+  ])('records %s numbered 0 as unreadable', (_, zero, numbers) => {
+    const { reconstruction } = reconstruct(`%PDF-1.5\n1 0 obj (one) endobj\n${zero}`);
+    expect([located(reconstruction).map(([number]) => number), reconstruction.objects, reconstruction.ambiguous, reconstruction.unreadable]).toStrictEqual([
+      numbers,
+      numbers.length,
+      [],
+      [0],
+    ]);
+  });
+
+  it('keeps the trailer entries of a cross-reference stream numbered 0', () => {
+    const { reconstruction } = reconstruct(`%PDF-1.5\n1 0 obj (one) endobj\n0 0 obj\n${streamBody('/Type/XRef/Root 1 0 R', '')}\nendobj\n`);
+    expect(reconstruction.trailers.map(trailer => trailer.get(pdfName('Root').bytes))).toStrictEqual([{ kind: 'reference', objectNumber: 1, generation: 0 }]);
+  });
+
   // A member nested past the limit raises ResourceLimitError when it is parsed, so one above 2^31 - 1 must be skipped before parsing for the other objects to be recovered.
   it('skips an object-stream member numbered above 2^31 - 1 without parsing it', () => {
     const deep = '['.repeat(257);
@@ -987,9 +1028,15 @@ describe('properties', () => {
     readonly position: number;
     readonly located: Array<number | string>;
     readonly value: PdfObject;
+    /** The copy of the object stream that holds a member. */
+    readonly stream?: ExpectedCopy;
   }
 
-  it('locates the latest copy of each object and reports exactly the objects with a copy whose value differs from it', async () => {
+  // Whether a cross-reference entry can name `copy`: a member's entry names its stream by number, which reaches the latest copy of that object that an entry can name.
+  const nameable = (copies: ReadonlyArray<ExpectedCopy>, { stream }: ExpectedCopy): boolean =>
+    stream === undefined || !copies.some(other => other.number === stream.number && other.position > stream.position && nameable(copies, other));
+
+  it('locates the latest copy of each object that an entry can name and reports exactly the objects with a copy whose value differs from it', async () => {
     await fc.assert(
       fc.property(fc.array(unit, { minLength: 1, maxLength: 6 }), units => {
         let text = '%PDF-1.5\n';
@@ -1003,14 +1050,15 @@ describe('properties', () => {
           } else {
             text += objectStreamText(item.number, item.members, { flate: item.flate });
             // An object stream is a copy of its own object, recorded before its members, and equal to another copy only when it holds the same members.
-            streams.push({
+            const stream = {
               number: item.number,
               position,
               located: [item.number, 'file', position],
               value: { kind: 'stream', dictionary: pdfDictionary().entries, data: latin1Bytes(JSON.stringify(item)) },
-            });
+            } satisfies ExpectedCopy;
+            streams.push(stream);
             for (const [number, member] of item.members) {
-              streams.push({ number, position, located: [number, 'compressed', item.number], value: parsed(member) });
+              streams.push({ number, position, located: [number, 'compressed', item.number], value: parsed(member), stream });
             }
           }
         }
@@ -1018,16 +1066,18 @@ describe('properties', () => {
         const copies = [...topLevel, ...streams];
         const numbers = [...new Set(copies.map(copy => copy.number))].toSorted((left, right) => left - right);
         const latest = numbers.map(number =>
-          copies.filter(copy => copy.number === number).reduce((best, copy) => (copy.position > best.position ? copy : best)),
+          copies
+            .filter(copy => copy.number === number && nameable(copies, copy))
+            .reduce<ExpectedCopy | undefined>((best, copy) => (best === undefined || copy.position > best.position ? copy : best), undefined),
         );
         const ambiguous = numbers.filter((number, index) =>
           copies.some(copy => copy.number === number && !deepEqual(copy.value, latest[index]?.value ?? copy.value, 'strict')),
         );
         const { reconstruction, warnings } = reconstruct(text);
         expect([located(reconstruction), reconstruction.ambiguous, reconstruction.unreadable, warnings]).toStrictEqual([
-          latest.map(copy => copy.located),
+          latest.flatMap(copy => (copy === undefined ? [] : [copy.located])),
           ambiguous,
-          [],
+          numbers.filter((_, index) => latest[index] === undefined),
           [],
         ]);
       }),
