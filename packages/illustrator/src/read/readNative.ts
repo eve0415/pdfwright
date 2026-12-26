@@ -108,6 +108,32 @@ const LINE_BYTES = 144;
 const CURVE_BYTES = 288;
 const SPOT_BYTES = 640;
 const IDENTITY_BYTES = 160;
+const DASH_LENGTH_BYTES = 16;
+
+/** What reading a layer holds, in two parts that are given back at different times. */
+interface LayerHeld {
+  readonly work: NativeWork;
+  /** What the items read so far hold: an item left out gives back what it added. */
+  itemBytes: number;
+  /** What the layer's state lines hold: the end of the layer gives it back, except the definitions that kept items use. */
+  lineBytes: number;
+}
+
+const holdItem = (held: LayerHeld, bytes: number): void => {
+  held.work.hold(bytes);
+  held.itemBytes += bytes;
+};
+
+// Gives back what the items read since `itemBytes` was `mark` hold, once they are left out.
+const releaseItems = (held: LayerHeld, mark: number): void => {
+  held.work.release(held.itemBytes - mark);
+  held.itemBytes = mark;
+};
+
+const holdLine = (held: LayerHeld, bytes: number): void => {
+  held.work.hold(bytes);
+  held.lineBytes += bytes;
+};
 
 // Holds the next record and the few looked at past it, and no more, so that a layer of any number of lines is read in the same memory.
 const cursorFrom = ({ native, work }: NativeSource, { start, end }: LayerSpan, { modelX, modelY, corner }: ModelAxes): Cursor => {
@@ -212,7 +238,7 @@ const SEGMENT_OPERANDS = new Map([
 ]);
 
 // Illustrator writes a curve whose first control point lies on the current point with v (V at a corner anchor) and one whose second control point lies on its end with y (Y), as the PDF operators v and y do; ISO 32000-1:2008, 8.5.2.1, Table 59.
-const parseSubpath = (cursor: Cursor): Subpath => {
+const parseSubpath = (cursor: Cursor, held: LayerHeld): Subpath => {
   const first = cursor.takeRecord();
   // One token more than a line of this kind holds is enough to refuse a longer one, whose tokens would otherwise all be kept.
   const firstTokens = first.text.split(' ', 4);
@@ -239,7 +265,7 @@ const parseSubpath = (cursor: Cursor): Subpath => {
     if (tokens.length !== operands + 1) {
       throw unsupported(`unsupported native path segment ${line}`, offset);
     }
-    cursor.work.hold(operands === 2 ? LINE_BYTES : CURVE_BYTES);
+    holdItem(held, operands === 2 ? LINE_BYTES : CURVE_BYTES);
     const smooth = operator === operator.toLowerCase();
     let segment: Segment;
     if (operator === 'L' || operator === 'l') {
@@ -752,10 +778,16 @@ const GRAPHIC_KEYS = [
   'transparency',
 ] as const satisfies Array<GraphicKey>;
 
+/** The offset of the line that defines a colour, and what a kept item that uses the colour holds of it. */
+interface Definition {
+  readonly offset: number;
+  readonly bytes: number;
+}
+
 /**
  * The state one layer's native lines set. Groups and compound paths keep the state last set by their items. A clipping group's `Q` keeps the last fill rule and can leave other values ambiguous when the state at `q` differs. The neutral transparency first set inside a clipping group stays in effect when there was no earlier transparency to restore. Each layer starts with its own unset state.
  */
-interface LayerState {
+interface LayerState extends LayerHeld {
   readonly graphic: GraphicState;
   lock: boolean;
   /** Set by an item-level `1 Xw` and cleared by `0 Xw`: an object that starts while it is set, or a path that has it set between its anchor count and its first point, is hidden. */
@@ -770,10 +802,12 @@ interface LayerState {
   readonly ambiguous: Set<GraphicKey>;
   /** The identity given to each paint and transparency line text. */
   readonly identities: Map<string, number>;
-  /** Source offsets of spot paint definitions, in native line order, with each gradient a path uses standing for the spots of its stops. */
-  readonly spotOffsets: Map<SpotColor | GradientRead, number>;
-  /** Source offsets of the raster declarations of the process swatches rasters tint. */
-  readonly swatchOffsets: Map<ProcessSwatch, number>;
+  /** The dash pattern read first with each text, which every path stroked with an equal one shares. */
+  readonly dashes: Map<string, Tagged<DashPattern>>;
+  /** Spot paint definitions, in native line order, with each gradient a path uses standing for the spots of its stops. */
+  readonly spots: Map<SpotColor | GradientRead, Definition>;
+  /** The raster declarations of the process swatches rasters tint. */
+  readonly swatches: Map<ProcessSwatch, Definition>;
   /** The registration name and the names it shares, for the whole native copy. */
   readonly registration: RegistrationNames;
   /** The setup section's gradient definitions, for the whole native copy. */
@@ -784,7 +818,6 @@ interface LayerState {
   wrapsClip: boolean;
   /** The native opening offset of each group kept in the layer. */
   readonly groupOffsets: WeakMap<Item<Uint8Array>, number>;
-  readonly work: NativeWork;
 }
 
 const initialLayerState = (lock: boolean, registration: RegistrationNames, gradients: GradientLibrary, work: NativeWork): LayerState => ({
@@ -808,24 +841,46 @@ const initialLayerState = (lock: boolean, registration: RegistrationNames, gradi
   saved: [],
   ambiguous: new Set(),
   identities: new Map(),
-  spotOffsets: new Map(),
-  swatchOffsets: new Map(),
+  dashes: new Map(),
+  spots: new Map(),
+  swatches: new Map(),
   registration,
   gradients,
   unusedTransparency: undefined,
   wrapsClip: false,
   groupOffsets: new WeakMap(),
   work,
+  itemBytes: 0,
+  lineBytes: 0,
 });
 
 const tagged = <T>(state: LayerState, text: string, value: T): Tagged<T> => {
   const known = state.identities.get(text);
   const id = known ?? state.identities.size;
   if (known === undefined) {
-    state.work.hold(IDENTITY_BYTES + 2 * text.length);
+    holdLine(state, IDENTITY_BYTES + 2 * text.length);
     state.identities.set(text, id);
   }
   return { value, id };
+};
+
+// Paths under equal dash lines share one pattern, so that an array of many lengths is kept once.
+const taggedDash = (state: LayerState, dash: DashPattern): Tagged<DashPattern> => {
+  const text = JSON.stringify(dash);
+  const known = state.dashes.get(text);
+  if (known !== undefined) {
+    return known;
+  }
+  holdLine(state, IDENTITY_BYTES + 2 * text.length + DASH_LENGTH_BYTES * dash.array.length);
+  const first = { value: dash, id: state.dashes.size };
+  state.dashes.set(text, first);
+  return first;
+};
+
+const colorDefinition = (state: LayerState, { text, offset }: LineRecord): Definition => {
+  const bytes = SPOT_BYTES + 4 * text.length;
+  holdLine(state, bytes);
+  return { offset, bytes };
 };
 
 const setGraphic = <K extends GraphicKey>(state: LayerState, key: K, value: GraphicState[K]): void => {
@@ -936,7 +991,7 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
     if (operator === undefined) {
       const dash = dashOf(lengths ?? '', phase, offset);
       entries.set('d', () => {
-        setGraphic(state, 'dash', tagged(state, `dash ${JSON.stringify(dash)}`, dash));
+        setGraphic(state, 'dash', taggedDash(state, dash));
       });
       continue;
     }
@@ -1076,8 +1131,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
       paint = parsePaint(record);
     }
     if (paint.kind === 'spot') {
-      state.work.hold(SPOT_BYTES + 4 * line.length);
-      state.spotOffsets.set(paint.spot, record.offset);
+      state.spots.set(paint.spot, colorDefinition(state, record));
     }
     // A paint is identified by its value, so that the same colour written two ways is one paint.
     const channel = FILL_PAINTS.has(operator) ? 'fill' : 'stroke';
@@ -1189,13 +1243,14 @@ const parsePathObject = (cursor: Cursor, state: LayerState): PathObject => {
   while (consumeStateLine(cursor, state)) {
     // State lines between the anchor count and the first point set state like any other.
   }
-  const subpath = parseSubpath(cursor);
+  const subpath = parseSubpath(cursor, state);
   const { ending, closed, operator, gradient } = parsePathEnding(cursor);
   if (gradient === undefined) {
     return { subpath: { ...subpath, closed }, ending, operator };
   }
   const read = readGradientFill(cursor, subpath, gradient, state.gradients);
-  state.spotOffsets.set(read.gradient, operator.offset);
+  // The gradient's definition is held for the whole read.
+  state.spots.set(read.gradient, { offset: operator.offset, bytes: 0 });
   return { subpath: { ...subpath, closed }, ending, operator, gradient: read.paint };
 };
 
@@ -1375,7 +1430,7 @@ const readCompoundMembers = (
         cursor.takeLine();
       }
     } else if (isPathStart(line)) {
-      state.work.hold(OBJECT_BYTES);
+      holdItem(state, OBJECT_BYTES);
       const hiddenBefore = state.hidden;
       const object = parsePathObject(cursor, state);
       if (object.gradient !== undefined) {
@@ -1503,7 +1558,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   } else if (process !== undefined) {
     swatch = tintedSwatch(process, state, declaration.offset);
     if (swatch !== undefined) {
-      state.swatchOffsets.set(swatch, declaration.offset);
+      state.swatches.set(swatch, colorDefinition(state, declaration));
     }
     if (swatch === undefined) {
       unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
@@ -1593,7 +1648,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   // The planes are views of the native data until the raster is kept.
   const planes = data.color.length + (data.alpha?.length ?? 0);
   cursor.work.charge(planes);
-  cursor.work.hold(planes);
+  holdItem(state, planes);
   const base = {
     kind: 'raster',
     ...objectState(transparency),
@@ -1918,10 +1973,11 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
   throw unsupported(`unknown native layer operator ${line}`, offset);
 };
 
-/** The object read last in a run of items: where it starts, the skip log's position before it, and whether its item was kept. */
+/** The object read last in a run of items: where it starts, the skip log's position and the bytes the items held before it, and whether its item was kept. */
 interface Previous {
   readonly offset: number;
   readonly mark: ReturnType<SkipLog['mark']>;
+  readonly itemBytes: number;
   readonly kept: boolean;
   /** Whether a named appearance followed it already. */
   readonly named: boolean;
@@ -1945,6 +2001,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     }
     if (last.kept) {
       items.pop();
+      releaseItems(state, last.itemBytes);
     }
     log.rollback(last.mark);
     log.skip('appearance', last.offset, 'native object with a named appearance');
@@ -1969,6 +2026,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     if (line === '%_0 Ae' && isPluginSource(cursor)) {
       // Plugin art kept with its source art is that source art commented out with %_ as a group, the lock, hidden and Ap lines of the art the plugin draws, a group holding that art, then 0 Ae, the plugin line, its art dictionaries and 9 () XW. It is left out whole, as one object, hidden when it starts after 1 Xw whatever Xw lines stand inside it. The drawn art is read through, so that its state lines set state as kept art's do, but with a log of its own, so that nothing in it is counted or refused before the plugin line shows the whole to be plugin art.
       const mark = log.mark();
+      const { itemBytes } = state;
       const left = state.hidden ? HIDDEN : PLUGIN;
       while (peekLine(cursor)?.startsWith('%_') === true) {
         cursor.takeLine();
@@ -1984,6 +2042,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       cursor.takeLine();
       cursor.takeLine();
       const drawn = parseItems(cursor, { ending: 'group', depth: scope.depth + 1, clipObject: ending === 'clip' }, state, skipLog('skip'));
+      releaseItems(state, itemBytes);
       expectLine(cursor, 'U');
       while (peekLine(cursor) === '%_/ArtDictionary :') {
         skipArtDictionary(cursor);
@@ -2004,7 +2063,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
         return { items, clip: left, first };
       }
       log.skip(left.skip, offset, left.description);
-      previous = { offset, mark, kept: false, named: false, emptied: false };
+      previous = { offset, mark, itemBytes, kept: false, named: false, emptied: false };
       continue;
     }
     if (line.startsWith('%_') || isNamedAppearance(line)) {
@@ -2023,12 +2082,12 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       continue;
     }
     const mark = log.mark();
-    const { hidden } = state;
+    const { hidden, itemBytes } = state;
     // Grammar the reader does not know is refused as such, hidden or not.
     if (hidden && isObjectStart(line)) {
       log.refuse(HIDDEN.skip, offset, HIDDEN.description);
     }
-    state.work.hold(OBJECT_BYTES);
+    holdItem(state, OBJECT_BYTES);
     const read = readObject(cursor, scope, state, log, previous === undefined);
     apart = state.loose;
     const { named } = state;
@@ -2051,19 +2110,21 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     }
     if (hidden || 'skip' in read) {
       const { skip, description } = 'skip' in read && !hidden ? read : HIDDEN;
+      releaseItems(state, itemBytes);
       log.rollback(mark);
       log.skip(skip, offset, description);
-      previous = { offset, mark, kept: false, named, emptied: false };
+      previous = { offset, mark, itemBytes, kept: false, named, emptied: false };
     } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() !== mark) {
+      releaseItems(state, itemBytes);
       // Keep the inner skip counts for a group emptied by skips.
       log.skip('emptied-group', offset, 'native group whose items were all left out');
-      previous = { offset, mark, kept: false, named: false, emptied: true };
+      previous = { offset, mark, itemBytes, kept: false, named: false, emptied: true };
     } else {
       if (read.item.kind === 'group' || read.item.kind === 'clipGroup') {
         state.groupOffsets.set(read.item, offset);
       }
       items.push(read.item);
-      previous = { offset, mark, kept: true, named: false, emptied: false };
+      previous = { offset, mark, itemBytes, kept: true, named: false, emptied: false };
     }
   }
 };
@@ -2080,26 +2141,31 @@ const checkModelDepth = (items: ReadonlyArray<Item<Uint8Array>>, offsets: WeakMa
   }
 };
 
-// Collects the spots retained items paint with and, for a gradient, the stops that every path it fills shares, which are not walked for each path.
-const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<SpotColor | GradientRead['stops']>): void => {
+/** The spots and dash patterns retained items paint with and, for a gradient, the stops that every path it fills shares, which are not walked for each path. */
+type KeptDefinitions = Set<DashPattern | SpotColor | GradientRead['stops']>;
+
+const collectKept = (items: ReadonlyArray<Item<Uint8Array>>, kept: KeptDefinitions): void => {
   for (const item of items) {
     if (item.kind === 'path') {
       const fill = item.fill?.paint;
-      const stroke = item.stroke?.paint;
+      const { stroke } = item;
       if (fill?.kind === 'spot') {
         kept.add(fill.spot);
       } else if (fill?.kind === 'gradient') {
         kept.add(fill.gradient.stops);
       }
-      if (stroke?.kind === 'spot') {
-        kept.add(stroke.spot);
+      if (stroke?.paint.kind === 'spot') {
+        kept.add(stroke.paint.spot);
+      }
+      if (stroke?.dash !== undefined) {
+        kept.add(stroke.dash);
       }
     } else if (item.kind === 'raster') {
       if (item.color.space === 'spot') {
         kept.add(item.color.spot);
       }
     } else {
-      collectKeptSpots(item.items, kept);
+      collectKept(item.items, kept);
     }
   }
 };
@@ -2107,9 +2173,12 @@ const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<Spot
 // Each retained spot name with the bytes of its native literal, which give the page colorant for a name that is not UTF-8, and its alternate.
 type SpotAlternates = Map<string, { readonly bytes: string; readonly alternate: SpotColor['alternate'] }>;
 
-// Checks each spot of the retained items against those of its name retained before it, and records it with its definition's offset.
-const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, { spotOffsets, registration }: LayerState, spots: SpotAlternates): void => {
-  if (spotOffsets.size === 0) {
+// Checks each spot of the retained items against those of its name retained before it, and records it with its definition's offset. What the layer's lines held is given back but for the definitions retained.
+const checkKeptDefinitions = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState, spots: SpotAlternates): void => {
+  const { registration, work } = state;
+  work.release(state.lineBytes);
+  state.lineBytes = 0;
+  if (state.spots.size === 0 && state.dashes.size === 0) {
     return;
   }
   const check = (spot: SpotColor, offset: number): void => {
@@ -2126,11 +2195,17 @@ const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, { spotOffsets, r
     registration.keptSpots.set(spot, offset);
   };
   // An entire group can be discarded after its paints are read. Check only retained paints, in the order their definitions appear.
-  const kept = new Set<SpotColor | GradientRead['stops']>();
-  collectKeptSpots(items, kept);
-  for (const [definition, offset] of spotOffsets) {
+  const kept: KeptDefinitions = new Set();
+  collectKept(items, kept);
+  for (const { value } of state.dashes.values()) {
+    if (kept.has(value)) {
+      work.hold(DASH_LENGTH_BYTES * value.array.length);
+    }
+  }
+  for (const [definition, { offset, bytes }] of state.spots) {
     if (!('stops' in definition)) {
       if (kept.has(definition)) {
+        work.hold(bytes);
         check(definition, offset);
       }
     } else if (kept.has(definition.stops) && !registration.keptGradients.has(definition)) {
@@ -2152,9 +2227,9 @@ const noteKeptNames = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState
     } else if (item.kind === 'raster') {
       if (item.color.space === 'process') {
         const { swatch } = item.color;
-        if (!registration.keptSwatches.has(swatch)) {
-          registration.keptSwatches.set(swatch, state.swatchOffsets.get(swatch) ?? 0);
-        }
+        const { offset, bytes } = state.swatches.get(swatch) ?? { offset: 0, bytes: 0 };
+        state.work.hold(bytes);
+        registration.keptSwatches.set(swatch, offset);
       }
     } else {
       noteKeptNames(item.items, state);
@@ -2240,6 +2315,7 @@ const parseLayer = (cursor: Cursor, log: SkipLog, spots: SpotAlternates, registr
       log.rollback(mark);
       log.skip('object-transparency', read.first, `native layer transparency ${trailer.text}`);
       items = [];
+      releaseItems(state, 0);
     }
     expectLine(cursor, '0 0 Xd');
     expectLine(cursor, '7 () XW');
@@ -2251,7 +2327,7 @@ const parseLayer = (cursor: Cursor, log: SkipLog, spots: SpotAlternates, registr
   expectLine(cursor, 'LB');
   expectLine(cursor, '%AI5_EndLayer--');
   const color: readonly [number, number, number] = [real(lb[8], lbLine.offset), real(lb[9], lbLine.offset), real(lb[10], lbLine.offset)];
-  checkKeptSpots(items, state, spots);
+  checkKeptDefinitions(items, state, spots);
   noteKeptNames(items, state);
   return { name, visible: lb[0] === '1', printable: lb[3] === '1', locked: lb[2] === '0', opacity, color, items };
 };

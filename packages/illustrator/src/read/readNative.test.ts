@@ -93,6 +93,32 @@ const shapedRaster = normalizeModel({
   })),
 });
 
+const HELD_ROOM = 1_000_000_000;
+
+// Tells the most bytes held at once and what is held now, which the limits only bound.
+class MeasuredWork extends NativeWork {
+  peak = 0;
+
+  constructor() {
+    super({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxHeldBytes: HELD_ROOM, stop: undefined });
+  }
+
+  get heldNow(): number {
+    return HELD_ROOM - this.room().bytes;
+  }
+
+  override hold(bytes: number): void {
+    super.hold(bytes);
+    this.peak = Math.max(this.peak, this.heldNow);
+  }
+}
+
+const heldBy = (bytes: Uint8Array): { readonly peak: number; readonly end: number } => {
+  const work = new MeasuredWork();
+  readNative(bytes, date, 'skip', work);
+  return { peak: work.peak, end: work.heldNow };
+};
+
 const matchesAt = (bytes: Uint8Array, pattern: Uint8Array, start: number): boolean => pattern.every((byte, index) => bytes[start + index] === byte);
 
 // The byte offset of the first occurrence of `needle`, searched in bytes because the raster planes are not UTF-8.
@@ -1918,6 +1944,14 @@ const nestGroups = (count: number, lines: ReadonlyArray<string>): Array<string> 
   ...Array<string>(count).fill('U'),
 ];
 
+// A layer body that holds an object the given number of times between two paths that are read.
+const repeated = (object: ReadonlyArray<string>, count: number): Array<string> => [
+  ...blackFill,
+  ...savedPath(second, ['f']),
+  ...Array.from({ length: count }, () => object).flat(),
+  ...savedPath(first, ['f']),
+];
+
 describe('skipped content', () => {
   const kept = filled([first], black);
 
@@ -1991,6 +2025,13 @@ describe('skipped content', () => {
       expect(error).toBeInstanceOf(UnsupportedFeatureError);
       expect(error).toMatchObject({ reason: undefined, illustratorReason: `native-${kind}` });
       expect(error).toHaveProperty('message', expect.stringMatching(atOffset(startOf(bytes, start))));
+    });
+
+    it('holds nothing once it is left out, so that twenty take no more than one', () => {
+      const inGroup = ['0 Ae', 'u', ...lines, 'U', '9 () XW'];
+      for (const object of [lines, inGroup]) {
+        expect(heldBy(savedNative([repeated(object, 20)], date))).toStrictEqual(heldBy(savedNative([repeated(object, 1)], date)));
+      }
     });
 
     it('is left out of a group, which keeps its other item', () => {
@@ -4172,6 +4213,26 @@ const narrowBox = (width: number): Subpath => ({
 });
 const acrossBox: LinearGradient = { shape: { kind: 'linear', start: [0, 5], end: [10, 5] }, stops: rampStops, name: 'Ramp' };
 
+// The entries of every map and set the read makes, for layers that each hold paths filled with one gradient of spot stops.
+const entriesFor = ({ stops: count, layers, paths }: { readonly stops: number; readonly layers: number; readonly paths: number }): number => {
+  const stops = Array.from({ length: count }, (_, index) => ({
+    offset: index / 100,
+    ...(index === count - 1 ? null : { midpoint: 0.5 }),
+    color: { kind: 'spot', spot: { ...gold, name: `Gold ${String(index)}` } } as const,
+  }));
+  const items = Array.from({ length: paths }, () => shadedPath([1, 2], [9, 7], stops));
+  const model = { ...shadedModel(), layers: Array.from({ length: layers }, (_, index) => ({ name: `Layer ${String(index)}`, items })) };
+  const bytes = writeNative(model).bytes;
+  const set = vi.spyOn(Map.prototype, 'set');
+  const add = vi.spyOn(Set.prototype, 'add');
+  const read = readNative(bytes, date);
+  const entries = set.mock.calls.length + add.mock.calls.length;
+  set.mockRestore();
+  add.mockRestore();
+  expect(read.document).toStrictEqual(normalizeModel(model));
+  return entries;
+};
+
 describe('gradient fills', () => {
   it('reads the written form back as the model and reports no unknown block once every definition is used', () => {
     const model = shadedModel(shadedPath([1, 2], [9, 7]), shadedPath([10, 0], [0, 10]), yellowPath);
@@ -4212,26 +4273,6 @@ describe('gradient fills', () => {
         : undefined,
     ).toStrictEqual([0, 0.3]);
   });
-
-// The entries of every map and set the read makes, for layers that each hold paths filled with one gradient of spot stops.
-const entriesFor = ({ stops: count, layers, paths }: { readonly stops: number; readonly layers: number; readonly paths: number }): number => {
-  const stops = Array.from({ length: count }, (_, index) => ({
-    offset: index / 100,
-    ...(index === count - 1 ? null : { midpoint: 0.5 }),
-    color: { kind: 'spot', spot: { ...gold, name: `Gold ${String(index)}` } } as const,
-  }));
-  const items = Array.from({ length: paths }, () => shadedPath([1, 2], [9, 7], stops));
-  const model = { ...shadedModel(), layers: Array.from({ length: layers }, (_, index) => ({ name: `Layer ${String(index)}`, items })) };
-  const bytes = writeNative(model).bytes;
-  const set = vi.spyOn(Map.prototype, 'set');
-  const add = vi.spyOn(Set.prototype, 'add');
-  const read = readNative(bytes, date);
-  const entries = set.mock.calls.length + add.mock.calls.length;
-  set.mockRestore();
-  add.mockRestore();
-  expect(read.document).toStrictEqual(normalizeModel(model));
-  return entries;
-};
 
   it.each([
     { case: 'an unknown definition type', from: '(Ramp) 0 3 Bd', to: '(Ramp) 2 3 Bd', at: '(Ramp) 2 3 Bd' },
@@ -4548,11 +4589,68 @@ const readUnder = (native: Uint8Array, limits: Partial<NativeWorkLimits>) => () 
     new NativeWork({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxHeldBytes: Number.POSITIVE_INFINITY, stop: undefined, ...limits }),
   );
 
+const strokeStyle = (dash: string): Array<string> => ['0 R', `0 J 0 j 1 w 10 M [${dash}]0 d`];
+const blackPath = [...blackFill, ...savedPath(first, ['f'])];
+const spotLine = '0.1 0.2 0.3 0.4 (Tidal) 0 x';
+const paintedTwice = (one: string, other: string): Array<string> => [...blackPath, one, ...savedPath(second, ['f']), other, ...savedPath(third, ['f'])];
+const strokedTwice = (dash: string): Array<string> => [
+  ...blackPath,
+  '0 0 0 1 K',
+  ...[second, third].flatMap(points => [...strokeStyle(dash), ...savedPath(points, ['s'])]),
+];
+const tintedRasters = (count: number, color: RasterItem['color']): Uint8Array =>
+  writeNative(
+    shadedModel(...Array.from({ length: count }, (): Item => ({ kind: 'raster', width: 1, height: 1, bounds: { x: 1, y: 2, width: 3, height: 4 }, color }))),
+  ).bytes;
+const heldAtEnd = (...bodies: ReadonlyArray<ReadonlyArray<string>>): number => heldBy(savedNative(bodies, date)).end;
+
+// The figures are those of the README: 768 bytes for an object, 144 for a line segment, 640 beside four for each character of the line for a colour definition, and 16 for each length of a dash.
+describe('what the native read holds at its end', () => {
+  it('holds none of the paints, dashes and transparency that no kept item uses', () => {
+    // The path that uses the dash is left out for its transparency.
+    const unused = ['0.5 0 0 0 k', spotLine, ...strokeStyle('1 2 3'), '0 0 0 1 K', '0 0.5 1 0 0 Xy', ...savedPath(second, ['b']), '0 1 0 0 0 Xy', '0 0 0 1 k'];
+    expect(heldAtEnd([...blackPath, ...unused])).toBe(heldAtEnd(blackPath));
+  });
+
+  it('holds a spot definition for each line a kept item uses', () => {
+    const other = '0.1 0.2 0.3 0.4 (Tidal) 0.5 x';
+    const definitions = 2 * 640 + 4 * (spotLine.length + other.length);
+    expect(heldAtEnd(paintedTwice(spotLine, other)) - heldAtEnd(paintedTwice('0 0 0 0.5 k', '0 0 0 0.6 k'))).toBe(definitions);
+  });
+
+  it('holds a dash pattern once for the paths of a layer that share it', () => {
+    expect(heldAtEnd(strokedTwice('1 2 3 4 5 6 7 8 9 10')) - heldAtEnd(strokedTwice(''))).toBe(10 * 16);
+    expect(heldAtEnd(strokedTwice('1 2 3'), strokedTwice('1 2 3')) - heldAtEnd(strokedTwice(''), strokedTwice(''))).toBe(2 * 3 * 16);
+  });
+
+  it('holds a process swatch for each kept raster that tints it', () => {
+    const color: RasterItem['color'] = { space: 'process', swatch: { name: 'Passer', cmyk: [0, 0, 0, 1] }, samples: Uint8Array.of(9) };
+    const definition = 640 + 4 * '1 [0 0 0 1 /DeviceCMYK (Passer) /Process] XC'.length;
+    // The raster is an object with one sample.
+    expect(heldBy(tintedRasters(2, color)).end - heldBy(tintedRasters(1, color)).end).toBe(768 + 1 + definition);
+  });
+
+  it('holds nothing of a layer whose blend mode leaves its items out', () => {
+    const blended = [1, 20].map(count => [...repeated([spotLine, ...savedPath(third, ['f'])], count), '1 0.5 0 2 0 Xy', '0 0 Xd', '7 () XW']);
+    const [one = 0, twenty = 0] = blended.map(body => heldAtEnd(body));
+    expect(twenty).toBe(one);
+    // The layer itself is all that an empty one holds too.
+    expect(one).toBe(heldAtEnd([]));
+  });
+
+  it('holds nothing of the objects and planes in a clipping group left out', () => {
+    const filledClip = edited(nativeBytes, 'h\rW\rn\r', 'h\rW\rf\r');
+    expect(readNative(filledClip, date).skipped).toMatchObject([{ kind: 'filled-clip', count: 1 }]);
+    // The group, its clipping path of four segments and its raster, with four samples and one byte of alpha.
+    expect(heldBy(nativeBytes).end - heldBy(filledClip).end).toBe(3 * 768 + 4 * 144 + 5);
+  });
+});
+
 // Recorded from the implementation: the least each limit may be for the read of the document above, with its spots, groups and rasters, and of the shaded artwork, a gradient of spots and an opaque path. They move when a charge or a held size of the native read, or a byte the writer writes for these models, does.
 describe('the limits of the native read', () => {
   it.each([
-    { name: 'the document', native: nativeBytes, processed: 31_149, held: 27_672 },
-    { name: 'a gradient path', native: encoder.encode(shadedText), processed: 15_300, held: 19_129 },
+    { name: 'the document', native: nativeBytes, processed: 31_149, held: 27_662 },
+    { name: 'a gradient path', native: encoder.encode(shadedText), processed: 15_300, held: 19_119 },
   ])('reads $name under $processed processed and $held held bytes and refuses one less of either', ({ native, processed, held }) => {
     expect(readUnder(native, { maxProcessedBytes: processed, maxHeldBytes: held })()).toStrictEqual(readNative(native, date));
     for (const [limits, reason] of [

@@ -28,7 +28,7 @@ export interface ReadIllustratorPdfOptions {
   readonly maxProcessedBytes?: number;
   /** Asked whether to stop, as `LoadOptions.shouldStop` of `@pdfwright/core` is asked, by the load and by every later read of the document, the read of the page colorants included, and by the read of the native data each time it has processed another 65,536 bytes; returning true stops the read with `ResourceLimitError` reason `stopped`. */
   readonly shouldStop?: () => boolean;
-  /** The most bytes the load and each later read of the document that counts what it holds, the read of the page colorants among them, may hold at once, as `LoadOptions.maxHeldBytes` of `@pdfwright/core` counts them, and the most the read of the native data may hold in the joined blocks, the decompressed data, the buffers a zlib payload is inflated in and the document it builds, each object counted at a fixed size (CWE-770); unbounded by default. Past it, `ResourceLimitError` with reason `max-held-bytes`. */
+  /** The most bytes the load and each later read of the document that counts what it holds, the read of the page colorants among them, may hold at once, as `LoadOptions.maxHeldBytes` of `@pdfwright/core` counts them, and the most the read of the native data may hold in the joined blocks, the decompressed data, the buffers a zlib payload is inflated in and the document it builds, each object counted at a fixed size until it is left out (CWE-770); unbounded by default. Past it, `ResourceLimitError` with reason `max-held-bytes`. */
   readonly maxHeldBytes?: number;
 }
 
