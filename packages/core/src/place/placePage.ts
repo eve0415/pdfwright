@@ -407,9 +407,6 @@ const copiedStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, sourc
 };
 
 const formContents = (page: PageCopy): FormContents => {
-  if (page.hasNonStreamContents()) {
-    throw new ParseError('a member of the page Contents is not a stream', 0);
-  }
   const [single] = page.copy.contents;
   if (single === undefined) {
     return { chunks: [], entries: [] };
@@ -431,7 +428,7 @@ const formContents = (page: PageCopy): FormContents => {
   const { spans, length } = decodedContents(page);
   currentMeter().charge(length);
   const encoded = deflateStreamBytes(streamBytesFromSpans(spans, length));
-  return { chunks: [encoded], entries: [[FILTER, pdfName('FlateDecode')]] };
+  return { chunks: [encoded], entries: [[FILTER, FLATE_DECODE]] };
 };
 
 /** The page's content streams decoded and joined, a line feed between each two, as the spans of the joined bytes and their length. */
@@ -711,6 +708,12 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     if (page.page.has(OC)) {
       throw new UnsupportedFeatureError('the source page uses optional content that cannot be placed', 'optional-content');
     }
+    const { spans, length } = decodedContents(page);
+    return placeSelection({ page, content: streamBytesFromSpans(spans, length), selection, unlayered, budget, outside });
+  };
+  const prepare = (page: PageCopy<PlacementBoxes>) => {
+    const { bbox, rotate, userUnit, width, height, matrix } = pageGeometry(page.boxes, box);
+    const { catalog } = page;
     const resources = deref(page, page.copy.resources);
     if (resources !== undefined && resources.kind !== 'null' && resources.kind !== 'dictionary') {
       throw new ParseError('the effective page Resources is not a dictionary', 0);
@@ -718,12 +721,6 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     if (page.hasNonStreamContents()) {
       throw new ParseError('a member of the page Contents is not a stream', 0);
     }
-    const { spans, length } = decodedContents(page);
-    return placeSelection({ page, content: streamBytesFromSpans(spans, length), selection, unlayered, budget, outside });
-  };
-  const prepare = (page: PageCopy<PlacementBoxes>) => {
-    const { bbox, rotate, userUnit, width, height, matrix } = pageGeometry(page.boxes, box);
-    const { catalog } = page;
     const placed = typeof optionalContent === 'string' ? undefined : selected(page, optionalContent);
     const copies: Copies = placed ?? page;
     const features = placed === undefined ? featuresOf(page, pageRoots(page)) : featuresOf(placed, [placed.resources, page.copy.group]);
@@ -734,10 +731,6 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
         : noOptionalContent(fields.alternateConfigurations);
     const group = formGroup(page, policy, transparency);
     const contents: FormContents = placed === undefined ? formContents(page) : { chunks: [placed.content], entries: [[FILTER, FLATE_DECODE]] };
-    const resources = deref(page, page.copy.resources);
-    if (resources !== undefined && resources.kind !== 'null' && resources.kind !== 'dictionary') {
-      throw new ParseError('the effective page Resources is not a dictionary', 0);
-    }
     // One handle for each target group: the one an earlier placement made for the group, or a new one that the target keeps once this call succeeds.
     // A document placing itself reaches its own groups, and one created in it has a handle already.
     const known = placementHostOf(target)?.optionalGroups;

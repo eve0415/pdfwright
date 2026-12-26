@@ -1001,6 +1001,18 @@ describe('placePage reads outside the copy', () => {
     expect(placeWithNumericResources).toThrow(/Resources/);
   });
 
+  // ISO 32000-1:2008, Table 30: Contents is a stream or an array of streams, so a member that is neither a stream nor null is not left out of the form.
+  it.each([
+    ['without a selection', {}],
+    ['under a selection', { optionalContent: { on: [] } }],
+  ] as const)('refuses a member of the page Contents that is not a stream %s', (_, options) => {
+    const bytes = makePdf('/Contents[4 0 R 5 0 R]', [
+      { number: 4, body: streamBody('', contents) },
+      { number: 5, body: '<<>>' },
+    ]);
+    expect(() => placeFresh(bytes, options)).toThrow(ParseError);
+  });
+
   it('refuses a maxStructureBytes that is not a positive safe integer and a report that is not an object of booleans', () => {
     const bytes = makePdf(structurePage, structurePageObjects);
     const calls = [
