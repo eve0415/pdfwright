@@ -407,20 +407,30 @@ const contentStreams = (context: Context) => {
   // By object number, since one object can hold several such dictionaries.
   const holders = new Map<number, PdfReference>();
   const streams = function* (): Generator<Stream> {
-    // The objects read already, so that a stream, CharProcs or appearance dictionary that many dictionaries name is read once.
-    const read = new Set<number>();
-    const once = (value: PdfDirectObject | undefined): PdfObject | undefined => {
-      if (value?.kind === 'reference') {
-        if (read.has(value.objectNumber)) {
-          return undefined;
-        }
-        read.add(value.objectNumber);
+    // The objects read already in each place that names one, so that an object many dictionaries name is read once there. One dictionary can stand in several places, each of which reaches other streams through it.
+    const read = { glyphs: new Set<number>(), appearances: new Set<number>(), appearance: new Set<number>(), entry: new Set<number>() };
+    // A stream is a content stream both as an appearance and as an entry, so one read in either place, or as a form, is read in neither again.
+    const readStream = (objectNumber: number): void => {
+      read.appearance.add(objectNumber);
+      read.entry.add(objectNumber);
+    };
+    const once = (place: keyof typeof read, value: PdfDirectObject | undefined): PdfObject | undefined => {
+      if (value?.kind !== 'reference') {
+        return value;
       }
-      return objects.deref(value);
+      if (read[place].has(value.objectNumber)) {
+        return undefined;
+      }
+      read[place].add(value.objectNumber);
+      const object = objects.deref(value);
+      if (object?.kind === 'stream' && (place === 'appearance' || place === 'entry')) {
+        readStream(value.objectNumber);
+      }
+      return object;
     };
     const streamsIn = function* (entries: PdfDictionaryEntries | undefined): Generator<Stream> {
       for (const [, entry] of entries?.entries() ?? []) {
-        const object = once(entry);
+        const object = once('entry', entry);
         if (object?.kind === 'stream') {
           yield object;
         }
@@ -429,7 +439,7 @@ const contentStreams = (context: Context) => {
     for (const form of forms) {
       const object = objects.deref(form);
       if (object?.kind === 'stream' && isFormOrPattern(object.dictionary)) {
-        read.add(form.objectNumber);
+        readStream(form.objectNumber);
         yield object;
       }
     }
@@ -442,12 +452,12 @@ const contentStreams = (context: Context) => {
       });
       for (const entries of dictionaries) {
         if (subtypeOf(entries) === 'Type3') {
-          yield* streamsIn(dictionaryOf(once(entries.get(charProcsKey))));
+          yield* streamsIn(dictionaryOf(once('glyphs', entries.get(charProcsKey))));
         }
-        const appearances = dictionaryOf(once(entries.get(appearanceKey)));
+        const appearances = dictionaryOf(once('appearances', entries.get(appearanceKey)));
         for (const name of ['N', 'R', 'D']) {
           // Table 168: each appearance is a stream, or a subdictionary of streams keyed by appearance state.
-          const appearance = once(appearances?.get(key(name)));
+          const appearance = once('appearance', appearances?.get(key(name)));
           if (appearance?.kind === 'stream') {
             yield appearance;
           } else if (appearance?.kind === 'dictionary') {

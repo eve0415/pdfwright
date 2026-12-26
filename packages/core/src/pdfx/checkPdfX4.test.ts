@@ -968,6 +968,40 @@ describe('pdfx structural checker', () => {
       expect([statusWith(broken, lzwStream), statusWith(lzwStream, broken)]).toStrictEqual(expected);
     });
 
+    // Object 10 is named twice, once as each kind of dictionary; only one of the two reaches stream 11, which holds the LZW inline image.
+    it.each<[string, string, string, string]>([
+      [
+        'the appearances of one annotation and the appearance states of another',
+        '<</N 12 0 R/On 11 0 R>>',
+        '/Subtype/Square/AP 10 0 R',
+        '/Subtype/Square/AP<</N 10 0 R>>',
+      ],
+      [
+        'the appearances of an annotation and the glyphs of a Type 3 font',
+        '<</N 12 0 R/On 11 0 R>>',
+        '/Subtype/Square/AP 10 0 R',
+        '/Subtype/Type3/CharProcs 10 0 R',
+      ],
+      ['the glyphs of a Type 3 font and the appearances of an annotation', '<</N 13 0 R>>', '/Subtype/Type3/CharProcs 10 0 R', '/Subtype/Square/AP 10 0 R'],
+    ])('finds LZW in an inline image through a dictionary that is both %s', (_, shared, first, second) => {
+      const statusWith = (order: string) =>
+        statusOf(
+          raw({
+            page: `/Resources<<>>/Extra[${order}]`,
+            extra: [
+              { number: 10, body: shared },
+              { number: 11, body: streamBody('', lzwImage) },
+              { number: 12, body: streamBody('', 'q Q') },
+              { number: 13, body: '<</On 11 0 R>>' },
+              { number: 20, body: `<<${first}>>` },
+              { number: 21, body: `<<${second}>>` },
+            ],
+          }),
+          'X4-LZW',
+        );
+      expect([statusWith('20 0 R 21 0 R'), statusWith('21 0 R 20 0 R')]).toStrictEqual(['violation', 'violation']);
+    });
+
     // Object 9 has generation 0, so a PatternType or Subtype naming generation 1 cannot be read, and the rule cannot tell whether the stream is a tiling pattern or the dictionary a Type 3 font.
     it.each<[string, string, TestObject, ReadonlyArray<string>]>([
       [
