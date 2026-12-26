@@ -105,5 +105,6 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
+ * They include two calls of `appendContent` on a page whose own content the first decodes to isolate and the second does not read, and `addResource` on each of four pages with resources of their own, each page's read once to tell that no other page shares them.
  */
-export const CHARGE_REVISION: number = 95;
+export const CHARGE_REVISION: number = 96;

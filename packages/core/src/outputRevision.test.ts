@@ -50,6 +50,7 @@ const expectedInputs = {
   streamSource: 'ffcc3876ab8f62210c92463f852e3f7a04ead66c35f79932d33f0689bcbbb4b6',
   progressiveJpeg: 'e806106aafd5b4ec9ae4d83fb6b56b09184f6461c67115701a95c02d439708a0',
   progressiveJpegSource: 'c572ed969c98d830584e60158e61fb8be7e4b740a640274c6e40d48c3a7f23e0',
+  unbalancedSource: '7cf9d93f03b818828da8796659281ea16a4c9d23242785d21d63409a8842bf65',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
   cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
@@ -511,6 +512,21 @@ const progressiveJpegEdit = (source: Uint8Array, data: Uint8Array): Uint8Array<A
   return document.save({ mode: 'incremental' }).toBytes();
 };
 
+const repeatedAppend = (source: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const document = loadDocument(source);
+  const page = document.page(0);
+  page.appendContent(content => {
+    content.path(path => path.rect(10, 12, 15, 17));
+    content.fill('nonzero');
+  });
+  page.appendContent(new TextEncoder().encode('0.5 g 3 4 5 6 re f'));
+  page.appendContent(content => {
+    content.path(path => path.rect(30, 12, 15, 17));
+    content.stroke();
+  });
+  return document.save({ mode: 'incremental' }).toBytes();
+};
+
 const undrawnGradient = (source: Uint8Array, profile: Uint8Array): Uint8Array<ArrayBuffer> => {
   const document = loadDocument(source);
   const space = document.iccBased({ profile });
@@ -792,6 +808,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     streamSource: editedSource('stream'),
     progressiveJpeg: Uint8Array.from(imageJpeg(1, true)),
     progressiveJpegSource: sourcePage('', '', [], { header: '%PDF-1.2', trailer: fileId }),
+    unbalancedSource: sourcePage('', 'Q 0 g q /A BMC BT 0.5 0 0 0.5 0 0 Tm 0 0 5 7 re', [], { trailer: fileId }),
     cmykPdfXSource: cmykPdfXSource(),
     cmykMeshSource: cmykMeshSource(),
     cffFontProgram: Uint8Array.from(cffFontProgram()),
@@ -827,6 +844,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     incrementalXrefStream: await streamBytes(incrementalXrefStream(inputs.streamSource).toStream()),
     progressiveJpegEdit: progressiveJpegEdit(inputs.progressiveJpegSource, inputs.progressiveJpeg),
     undrawnGradient: undrawnGradient(inputs.progressiveJpegSource, inputs.sourceRgbProfile),
+    repeatedAppend: repeatedAppend(inputs.unbalancedSource),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),
