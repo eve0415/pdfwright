@@ -293,19 +293,11 @@ const lattice = (perRow: number, maxRenderBytes: number): RenderedPage =>
     { size: PPI_72, maxRenderBytes },
   );
 
-// A stroke around a page of 400 by 400 points in a shading pattern spans the whole page: its coverage holds 160,000 bytes and its colours 640,000, which the render memory holds together.
-const stroked = (maxRenderBytes: number): RenderedPage =>
+// A page of 400 by 400 points that `sh` paints whole in the shading `body`, with a render memory of `maxRenderBytes`.
+const wholePage = (body: string, maxRenderBytes: number): RenderedPage =>
   renderPage(
     loadDocument(
-      textPdfBytes({
-        pages: [
-          {
-            mediaBox: '0 0 400 400',
-            resources: `/Pattern<</P<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 400 0]/Function ${linear('0', '1')}>>>>>>`,
-            content: '/Pattern CS /P SCN 0 0 400 400 re S',
-          },
-        ],
-      }),
+      textPdfBytes({ pages: [{ mediaBox: '0 0 400 400', resources: '/Shading<</Sh 10 0 R>>', content: '/Sh sh' }], objects: [{ number: 10, body }] }),
     ),
     0,
     { size: PPI_72, maxRenderBytes },
@@ -519,10 +511,32 @@ describe('mesh shadings in detail', () => {
     ]);
   });
 
-  it('reserves the colours of the band a paint shades, four bytes a pixel, before shading it', () => {
-    expect([stroked(800_000).warnings, stroked(799_999).warnings.map(({ kind, reason }) => ({ kind, reason }))]).toStrictEqual([
+  it('reserves the colours of the whole band a mesh shades, four bytes a pixel, before shading it', () => {
+    // The page's coverage holds 160,000 bytes, its colours 640,000 and the mesh's data 12.
+    const body = mesh('/ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1]', [
+      [0, 0, 0, 0],
+      [0, 255, 0, 0],
+      [0, 0, 255, 0],
+    ]);
+    expect([wholePage(body, 800_012).warnings, wholePage(body, 800_011).warnings.map(({ kind, reason }) => ({ kind, reason }))]).toStrictEqual([
       [],
       [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }],
+    ]);
+  });
+
+  it('reserves the colours of a shading of type 1 to 3 for a strip of the band at a time, and draws each strip in its place', () => {
+    // The page's coverage holds 160,000 bytes, and the colours of the 40 rows of 400 pixels that 16,384 pixels hold 64,000; the 400 rows are 10 such strips, each shaded along page y.
+    const body = `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 0 400]/Function ${linear('0', '1')}>>`;
+    const page = wholePage(body, 224_000);
+    expect(page.warnings).toStrictEqual([]);
+    expect(pixels(page)).toStrictEqual(
+      expectedPixels(400, 400, (_x, y) => {
+        const grey = byte(lineSample(y / 400));
+        return [grey, grey, grey, 255];
+      }),
+    );
+    expect(wholePage(body, 223_999).warnings.map(({ kind, reason }) => ({ kind, reason }))).toStrictEqual([
+      { kind: 'paint-not-drawn', reason: 'max-render-bytes' },
     ]);
   });
 
