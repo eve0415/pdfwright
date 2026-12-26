@@ -8,6 +8,7 @@ import { acceptsName, assertNameBytes } from './nameBytes.ts';
 // The most bytes of a name ISO 32000-1:2008, Annex C, Table C.1 allows, which nearly every name keeps to.
 const SHORT = 127;
 
+// The text `latin1` gives, built a character at a time whatever its length: this runs for every name read or stored, and a name of 13 to 127 bytes takes about a third of the time so.
 const byteKey = (bytes: Uint8Array): string => {
   let key = '';
   for (const byte of bytes) {

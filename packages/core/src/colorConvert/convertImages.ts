@@ -1,4 +1,3 @@
-import type { ColorSource } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { DeclaredImage, StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
@@ -7,6 +6,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { CategoryItems } from './categoryItems.ts';
+import type { CompressedFilter } from './compressedFilter.ts';
 import type { ImageIntents } from './imageIntents.ts';
 import type { RowMatte } from './imageRows.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -20,7 +20,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { cutRows } from '../filter/cutRows.ts';
-import { readStreamFilterChain } from '../filter/decodeStream.ts';
+import { readStreamFilterChain, streamFilterNames } from '../filter/decodeStream.ts';
 import { streamedChunks } from '../filter/streamedChunks.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
@@ -29,18 +29,20 @@ import { latin1, numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
-import { chargeImage, runningMeter } from '../operation/operation.ts';
+import { chargeImage, currentMeter, runningMeter } from '../operation/operation.ts';
+import { sampleAt } from '../resample/samples.ts';
 
 import { imageItems } from './categoryItems.ts';
+import { compressedFilter } from './compressedFilter.ts';
 import { conversionTransform, noteAmbiguousJpeg } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { imageIntents } from './imageIntents.ts';
-import { convertImageRow, readImageSample } from './imageRows.ts';
+import { convertImageRow } from './imageRows.ts';
 import { jpxStreamFamily } from './jpxColor.ts';
 import { pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
-import { bareSpace, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { bareSpace, colorSource, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface ImageConversionReport {
@@ -161,44 +163,8 @@ const imageNumber = (scan: ImageScan, image: PdfStream, key: Uint8Array): number
   return value.value;
 };
 
-const filterNames = (scan: ImageScan, image: PdfStream): Array<string> => {
-  const value = deref(scan, image.dictionary.get(FILTER));
-  let entries: ReadonlyArray<PdfDirectObject> = [];
-  if (value?.kind === 'array') {
-    entries = value.items;
-  } else if (value !== undefined) {
-    if (value.kind !== 'name') {
-      return invalid('image filter is not a name');
-    }
-    entries = [value];
-  }
-  return entries.map(item => {
-    const resolved = deref(scan, item);
-    if (resolved?.kind !== 'name') {
-      return invalid('image filter is not a name');
-    }
-    const name = new TextDecoder('latin1').decode(resolved.bytes);
-    if (name === 'DCT') {
-      return 'DCTDecode';
-    }
-    if (name === 'Fl') {
-      return 'FlateDecode';
-    }
-    return name;
-  });
-};
-
-const compressedFilter = (names: ReadonlyArray<string>): 'DCTDecode' | 'JPXDecode' | undefined => {
-  if (names.includes('JPXDecode')) {
-    return 'JPXDecode';
-  }
-  if (names.includes('DCTDecode')) {
-    return 'DCTDecode';
-  }
-  return undefined;
-};
-
-const colorSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
+const filterNames = (scan: ImageScan, image: PdfStream): ReadonlyArray<string> =>
+  streamFilterNames(image.dictionary.get(FILTER), value => deref(scan, value), currentMeter()).map(name => name ?? invalid('image filter is not a name'));
 
 const explicitDefaultRgb = (scan: ImageScan, resources: PdfDictionaryEntries): PdfDirectObject => {
   const category = deref(scan, resources.get(COLOR_SPACE));
@@ -263,7 +229,7 @@ export const stencilRow = (row: Uint8Array, config: { width: number; channels: n
   for (let pixel = 0; pixel < width; pixel++) {
     let keyed = true;
     for (let channel = 0; channel < channels; channel++) {
-      const value = readImageSample(row, pixel * channels + channel, bits);
+      const value = sampleAt(row, pixel * channels + channel, bits);
       if (value < (ranges[channel * 2] ?? 0) || value > (ranges[channel * 2 + 1] ?? -1)) {
         keyed = false;
       }
@@ -413,7 +379,7 @@ const alphaRow = (row: Uint8Array, matte: SoftMaskMatte): Float64Array => {
   // ISO 32000-1:2008, 8.9.5.2 and 11.6.5.3: soft-mask samples map through the mask's Decode array to alpha.
   const alpha = allocate(Float64Array, width, "a row of a soft mask's alpha");
   for (let pixel = 0; pixel < width; pixel++) {
-    alpha[pixel] = start + (readImageSample(row, pixel, bits) / maximum) * (end - start);
+    alpha[pixel] = start + (sampleAt(row, pixel, bits) / maximum) * (end - start);
   }
   return alpha;
 };
@@ -606,7 +572,7 @@ const planCompressedRgb = (
     reference: PdfReference;
     image: PdfStream;
     space: SourceSpace;
-    filter: 'DCTDecode' | 'JPXDecode';
+    filter: CompressedFilter;
     color: PdfDirectObject;
     resources: PdfDictionaryEntries;
     filters: ReadonlyArray<string>;

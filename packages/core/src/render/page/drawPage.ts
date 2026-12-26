@@ -1,10 +1,10 @@
+import type { BlendMode } from '../../content/blendModes.ts';
 import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent, SoftMask } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfStream } from '../../object/objectValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
-import type { BlendMode } from '../blend.ts';
 import type { Clip } from '../clip.ts';
 import type { OmittedColorants } from '../colour/omittedColorants.ts';
 import type { LuminosityGroup, RenderColours } from '../colour/renderColour.ts';
@@ -21,24 +21,25 @@ import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
 import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
-import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
+import { drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
 import { inverse } from '../../content/inverseMatrix.ts';
-import { multiply } from '../../content/matrix.ts';
+import { GLYPH_SPACE, multiply } from '../../content/matrix.ts';
+import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
-import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { dictionaryOf, finiteNumbersOf, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, finiteNumbersOf, numberOf, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { blendModeOf } from '../blend.ts';
+import { clipBounds } from '../clip.ts';
 import { luminosityByte } from '../composite.ts';
 import { FUNCTION_LIMITS } from '../functionBuild.ts';
 import { drawImage } from '../image/drawImage.ts';
-import { bandPixels, GeometryError, intersectBounds, pixelBounds } from '../path.ts';
+import { bandPixels, GeometryError, intersectBounds } from '../path.ts';
 import { shadeBand } from '../shading/shadeBand.ts';
 import { foldTile, overlaps, sampleTile, tileLayout } from '../tiling/tile.ts';
 import { DISCARD, FRAME_CHARGE_BYTES, Frames, grantBuffer, alphaByte, clampAlpha } from '../transparency/frames.ts';
@@ -51,7 +52,6 @@ import { GlyphUnion } from './glyphUnion.ts';
 import { fillDevicePath } from './pageRender.ts';
 import { appendedSpace, paintStream } from './paintColour.ts';
 import { bufferLimitName } from './renderWarnings.ts';
-import { referenceSubject } from './warningSubject.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. A `max-held-bytes` refusal skips the object only when the reservation refused is one the paint owns, its drawing buffers (isPaintRefusal); one the call owns ends the page. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([
@@ -73,8 +73,6 @@ const BOX_GREY: Srgb = [204, 204, 204];
 /** The colour a paint in an uncoloured tiling cell is drawn in, whose shape alone the tile keeps. */
 const SHAPE_COLOUR: Srgb = [0, 0, 0];
 
-const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
-
 const TR = pdfName('TR').bytes;
 const BC = pdfName('BC').bytes;
 const CS = pdfName('CS').bytes;
@@ -95,9 +93,6 @@ const MASK_SUBTYPE_REASON = 'soft-mask-subtype' satisfies RenderWarningReason;
 /** The reason a soft mask fails with when its TR cannot be used and no error reason says why. */
 const MASK_TRANSFER_REASON = 'soft-mask-transfer' satisfies RenderWarningReason;
 
-// Whether an error is one that fails a mask reading its group or its TR, as it fails an object.
-const unreadable = (error: unknown): error is ParseError | UnsupportedFeatureError => error instanceof ParseError || error instanceof UnsupportedFeatureError;
-
 // An error that skips one object: its reason, where it carries one, and its message.
 interface Skip {
   readonly reason: RenderWarningReason | undefined;
@@ -110,14 +105,11 @@ const skipped = (error: unknown): Skip | undefined => {
     const { reason, message } = error;
     return OBJECT_LIMITS.has(reason) && (reason !== 'max-held-bytes' || isPaintRefusal(error)) ? { reason, message } : undefined;
   }
-  if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+  if (unreadable(error)) {
     return { reason: error.reason, message: error.message };
   }
   return error instanceof GeometryError ? { reason: undefined, message: error.message } : undefined;
 };
-
-// The pixels a clip leaves, as whole pixels.
-const clipBounds = (clip: Clip): Bounds => (clip.mask === undefined ? pixelBounds(clip.rect) : intersectBounds(pixelBounds(clip.rect), clip.mask.bounds));
 
 // The device pixels a fill of `path` can cover, one more on each side, from the box of its points, control points included, which holds its curves; undefined where it has no points, as a path the interpreter gives without them, or a point maps to no finite position.
 const pointsReach = (path: RawPath, device: Matrix): Bounds | undefined => {
@@ -156,7 +148,7 @@ const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [
 const groupNames = (event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): readonly [subject: string, group: string] =>
   event.reference === undefined
     ? ['group', 'transparency groups with no object number are']
-    : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
+    : [referenceLabel(event.reference), `the transparency group ${referenceLabel(event.reference)} is`];
 
 // A colour and its alpha from 0 to 255, and the shading of a shading pattern or the tiling pattern the part is painted in, whose colour where it is drawn flat `colour` is.
 interface Part {
@@ -195,10 +187,10 @@ const tiledPart = (fill: Part | undefined, stroke: Part | undefined, { strokeInd
 };
 
 // The subject a soft mask is warned of under, its group's reference.
-const maskSubject = (mask: SoftMask): string => (mask.group === undefined ? 'soft-mask' : referenceSubject(mask.group));
+const maskSubject = (mask: SoftMask): string => (mask.group === undefined ? 'soft-mask' : referenceLabel(mask.group));
 
 // The words that name a soft mask in a warning.
-const maskWords = (mask: SoftMask): string => (mask.group === undefined ? 'a soft mask' : `the soft mask whose group is ${referenceSubject(mask.group)}`);
+const maskWords = (mask: SoftMask): string => (mask.group === undefined ? 'a soft mask' : `the soft mask whose group is ${referenceLabel(mask.group)}`);
 
 const part = (colour: PaintColour, alpha: number): Part | undefined =>
   colour === undefined || colour === 'omitted'
@@ -530,10 +522,7 @@ export class PageDrawer {
     if (clip === 'failed') {
       return DISCARD;
     }
-    let box = intersectBounds(pixelBounds(clip.rect), frames.box);
-    if (clip.mask !== undefined) {
-      box = intersectBounds(box, clip.mask.bounds);
-    }
+    let box = intersectBounds(clipBounds(clip), frames.box);
     // ISO 32000-1:2008, 11.6.5.2: outside its box a mask takes its outside value, so the group shows there unless that value is 0.
     if (mask !== undefined && mask.outside === 0) {
       box = intersectBounds(box, mask.box);
@@ -800,8 +789,8 @@ export class PageDrawer {
     } else {
       warn(
         'transparency-approximated',
-        referenceSubject(group),
-        `a soft mask is not applied, and the paints under the mask whose group is ${referenceSubject(group)} are drawn unmasked`,
+        referenceLabel(group),
+        `a soft mask is not applied, and the paints under the mask whose group is ${referenceLabel(group)} are drawn unmasked`,
       );
     }
     return undefined;

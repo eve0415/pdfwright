@@ -24,6 +24,12 @@ export const sfntReader = (data: Uint8Array): SfntReader => {
   };
 };
 
+/** An unsigned 16-bit value read as the int16, FWORD or F2DOT14 its two bytes hold. */
+export const signed16 = (value: number): number => (value >= 32_768 ? value - 65_536 : value);
+
+/** `length` rounded up to a multiple of 4, as an sfnt or WOFF file pads its tables. */
+export const padded4 = (length: number): number => length + ((4 - (length % 4)) % 4);
+
 /**
  * Reads the offsets into `glyf` that a `loca` table holds, numGlyphs + 1 of them: Offset32 values when `long`, else Offset16 values holding half the offset (OpenType 1.9.1, loca).
  * An offset the table is too short to hold throws ParseError with reason `font-truncated`.

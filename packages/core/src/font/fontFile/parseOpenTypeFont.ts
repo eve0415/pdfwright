@@ -8,7 +8,7 @@ import type { CffOutlineInternals, OpenTypeInternals } from './openTypeInternals
 import type { TextGlyphsOptions, TextOptions } from './textOptions.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
-import { allocateBytes } from '../../error/allocation.ts';
+import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -432,13 +432,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     tableTags: Object.freeze([...tables.keys()].toSorted()),
     table: (tag: string): Uint8Array<ArrayBuffer> | undefined => {
       const bytes = tables.get(tag);
-      if (bytes === undefined) {
-        return undefined;
-      }
-      // A copy that owns its memory, where slice on a subclass such as Node.js Buffer returns a view.
-      const copy = allocateBytes(bytes.length, 'a copy of a font table');
-      copy.set(bytes);
-      return copy;
+      return bytes === undefined ? undefined : copiedBytes(bytes, 'a copy of a font table');
     },
     glyphId,
     hasGlyph: (codePoint: number): boolean => glyphId(codePoint) !== 0,

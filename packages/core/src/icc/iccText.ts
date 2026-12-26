@@ -6,7 +6,8 @@ const invalid = (offset: number): never => {
   throw new InvalidProfileError('invalid ICC text tag', 'bad-tag-data', { offset });
 };
 
-const ascii = (bytes: Uint8Array, start: number, end: number): string => new TextDecoder('ascii').decode(bytes.subarray(start, end));
+// ICC.1:2001-04, 6.5.17 and 6.5.18 allow only 7-bit ASCII. A byte past it is read in windows-1252, so that a curly quotation mark or a trade mark sign a profile holds as one stays the character it was written for.
+const ascii = (bytes: Uint8Array, start: number, end: number): string => new TextDecoder('windows-1252').decode(bytes.subarray(start, end));
 
 const description = (bytes: Uint8Array, view: DataView, range: { start: number; end: number }): string => {
   // ICC.1:2001-04, 6.5.17 Table 68: the invariant ASCII count includes its terminating zero.

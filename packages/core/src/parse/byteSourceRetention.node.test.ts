@@ -4,20 +4,10 @@ import type { LoadWarning } from './loadWarning.ts';
 import { expect, it } from 'vitest';
 
 import { processedBytesBudget } from '../error/workBudget.ts';
+import { collector } from '../testing/heldHeap.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from './lexer.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// The node project starts its workers with --expose-gc.
-const collector = (): (() => void) => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  return gc;
-};
 
 // A WeakRef keeps its target until the job that made or read it has ended, so the references are made in an earlier task than the collection that reads them.
 const nextTask = async (): Promise<void> => {

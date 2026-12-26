@@ -156,7 +156,7 @@ const producedChunks = function* (produce: StreamProducer, declared: number, mem
  */
 export const openSampleRows = (document: DocumentInternals, stream: SampleStream, options: SampleRowsOptions): SampleRows => {
   const { filters } = stream;
-  const deref: Deref = value => (value?.kind === 'reference' ? document.objects.deref(value) : value);
+  const deref: Deref = value => document.objects.deref(value);
   // DCTDecode can only be the last filter of a chain that can be decoded.
   const filter = filters.at(-1);
   if (filter?.name === 'DCTDecode') {

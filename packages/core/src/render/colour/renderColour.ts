@@ -31,7 +31,7 @@ import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionC
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../../icc/iccStructure.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { dictionaryOf, latin1, nameEquals, numberOf, referenceKey } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, numberOf, presentValue, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { BuildBytes, builtFunctions, rethrowUndecodable } from '../functionBuild.ts';
@@ -926,8 +926,7 @@ export class RenderColours {
 
   // The object `value` names, undefined for a null one, with what dereferencing it throws propagating.
   private strict(value: PdfObject | undefined): PdfObject | undefined {
-    const object = value?.kind === 'reference' ? this.document.objects.deref(value) : value;
-    return object?.kind === 'null' ? undefined : object;
+    return presentValue(value?.kind === 'reference' ? this.document.objects.deref(value) : value);
   }
 
   // `space` resolved in `mode`, whatever the mode is now.
@@ -1048,8 +1047,7 @@ export class RenderColours {
       return value;
     }
     try {
-      const object = this.document.objects.deref(value);
-      return object === undefined || object.kind === 'null' ? undefined : object;
+      return presentValue(this.document.objects.deref(value));
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -1986,7 +1984,7 @@ export class RenderColours {
     if (unreadable(object)) {
       return 'unreadable';
     }
-    return object?.kind === 'null' ? undefined : object;
+    return presentValue(object);
   }
 }
 

@@ -3,7 +3,7 @@ import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRend
 import type { Bounds, Point } from '../path.ts';
 
 import { allocate } from '../../error/allocation.ts';
-import { clipCoverage } from '../clip.ts';
+import { clipBounds, clipCoverage } from '../clip.ts';
 import { bandPixels, GeometryError, intersectBounds, pixelBounds } from '../path.ts';
 
 /** The pixels of one device row whose centres an image covers: columns `first` up to, not including, `end`. */
@@ -111,18 +111,15 @@ export const imageBand = (page: PageRender, toDevice: Matrix): Bounds => {
   }
   const { clip, target } = page;
   // The square's box is clamped to the target before it is rounded to pixels, so that a corner far off the page, past 2^53 pixels, gives an empty band rather than bounds that are not safe integers; clamping to integers changes nothing the target keeps.
-  let band = intersectBounds(
+  const band = intersectBounds(
     pixelBounds({
       left: clamp(Math.min(...xs), target.width),
       top: clamp(Math.min(...ys), target.height),
       right: clamp(Math.max(...xs), target.width),
       bottom: clamp(Math.max(...ys), target.height),
     }),
-    pixelBounds(clip.rect),
+    clipBounds(clip),
   );
-  if (clip.mask !== undefined) {
-    band = intersectBounds(band, clip.mask.bounds);
-  }
   return intersectBounds(band, target.box);
 };
 

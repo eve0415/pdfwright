@@ -10,6 +10,7 @@ import { ascii85DataEnd } from '../filter/ascii85.ts';
 import { lzwDataEnd } from '../filter/lzw.ts';
 import { runLengthDataEnd } from '../filter/runLength.ts';
 import { deflateDataEnd } from '../flate/deflateEnd.ts';
+import { knownFilterName } from '../object/filterName.ts';
 import { latin1, nameOf } from '../object/objectValues.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { byteAt } from '../object/spanView.ts';
@@ -96,13 +97,10 @@ export const unfilteredImageLengths = (operands: ReadonlyArray<PdfDirectObject>,
 
 type FirstFilter = 'jpeg' | 'hex' | 'ascii85' | 'flate' | 'lzw' | 'run-length';
 
-// ISO 32000-1:2008, 8.9.7, Table 94 abbreviates the names of filters; the first filter of a chain is the one the stored bytes are encoded with (7.4.1).
+// ISO 32000-1:2008, 7.4.1: the first filter of a chain is the one the stored bytes are encoded with.
 const FIRST_FILTERS: ReadonlyMap<string, FirstFilter> = new Map([
-  ['DCT', 'jpeg'],
   ['DCTDecode', 'jpeg'],
-  ['AHx', 'hex'],
   ['ASCIIHexDecode', 'hex'],
-  ['A85', 'ascii85'],
   ['ASCII85Decode', 'ascii85'],
   ['Fl', 'flate'],
   ['FlateDecode', 'flate'],
@@ -114,7 +112,8 @@ const FIRST_FILTERS: ReadonlyMap<string, FirstFilter> = new Map([
 
 const firstFilter = (parameters: InlineImageParameters): FirstFilter | undefined => {
   const filter = parameters.get('Filter');
-  return FIRST_FILTERS.get(nameOf(filter?.kind === 'array' ? filter.items[0] : filter) ?? '');
+  const first = filter?.kind === 'array' ? filter.items[0] : filter;
+  return first?.kind === 'name' ? FIRST_FILTERS.get(knownFilterName(first.bytes) ?? '') : undefined;
 };
 
 // ISO 32000-1:2008, 7.4.4.3, Table 8: EarlyChange of the first filter, 1 by default.

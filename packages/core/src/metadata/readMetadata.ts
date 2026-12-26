@@ -12,10 +12,11 @@ import { internalsOf, withDocumentOperation } from '../document/documentInternal
 import { documentVersion } from '../document/documentVersion.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
+import { unreadable } from '../error/unreadable.ts';
+import { decodedDataOrError } from '../filter/readStream.ts';
+import { nameIs } from '../object/nameBytes.ts';
+import { dictionaryOf, nameEquals, presentValue } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter, mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
@@ -76,20 +77,6 @@ const TYPE = pdfName('Type').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const FILTER = pdfName('Filter').bytes;
 
-const nameIs = (value: PdfDirectObject | undefined, expected: string): boolean =>
-  value?.kind === 'name' && new TextDecoder('latin1').decode(value.bytes) === expected;
-
-const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
-  }
-  return value?.kind === 'stream' ? value.dictionary : undefined;
-};
-
-const ignore = (): void => {
-  // Decoding warnings for a packet are reported by the packet's own findings.
-};
-
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
 /** The document packet as read: the packet with what an edit needs, or why it cannot be read, and the stream that holds it. */
@@ -141,7 +128,7 @@ export class MetadataReader {
 
   private packetOf(reference: PdfReference, value: PdfStream): ReadXmp {
     // ISO 32000-1:2008, Table 315: Type "shall be Metadata for a metadata stream", and Subtype "shall be XML".
-    if (!nameIs(value.dictionary.get(TYPE), 'Metadata') || !nameIs(value.dictionary.get(SUBTYPE), 'XML')) {
+    if (!nameEquals(value.dictionary.get(TYPE), 'Metadata') || !nameEquals(value.dictionary.get(SUBTYPE), 'XML')) {
       this.report('metadata-dictionary', `the metadata stream ${String(reference.objectNumber)} lacks Type Metadata or Subtype XML`);
     }
     // ISO 32000-1:2008, 14.3.2, NOTE 2: the metadata "is visible as plain text to tools that are not PDF-aware only if the metadata stream is both unfiltered and unencrypted".
@@ -149,20 +136,11 @@ export class MetadataReader {
       this.report('metadata-filtered', `the metadata stream ${String(reference.objectNumber)} is filtered`);
     }
     try {
-      return parseXmp(
-        decodeStream(value, {
-          maxDecodedBytes: this.document.maxDecodedBytes,
-          joinIdentity: this.document.objects.store.joinStream,
-          meter: currentMeter(),
-          warn: ignore,
-          deref: item => this.document.objects.deref(item),
-        }),
-        this.maxXmpTokens,
-        currentMeter(),
-      );
+      const decoded = decodedDataOrError(this.document, value);
+      return unreadable(decoded) ? { ok: false, reason: 'undecodable' } : parseXmp(decoded, this.maxXmpTokens, currentMeter());
     } catch (error: unknown) {
       // The operation's budget running out ends the operation rather than making this one stream undecodable.
-      if (!mustPropagate(error) && (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof ResourceLimitError)) {
+      if (!mustPropagate(error) && (unreadable(error) || error instanceof ResourceLimitError)) {
         return { ok: false, reason: 'undecodable' };
       }
       throw error;
@@ -172,9 +150,7 @@ export class MetadataReader {
   // ISO 32000-1:2008, Table 28, Metadata: "(Optional; PDF 1.4; shall be an indirect reference) A metadata stream that shall contain metadata for the document".
   xmp(catalog: PdfDictionaryEntries | undefined): DocumentPacket | undefined {
     const stored = catalog?.get(METADATA);
-    const resolved = this.resolve(stored);
-    // ISO 32000-1:2008, 7.3.7: a null value is treated as an absent entry, and 7.3.10 reads a reference to an undefined object as a reference to null.
-    const value = resolved?.kind === 'null' ? undefined : resolved;
+    const value = presentValue(this.resolve(stored));
     if (stored?.kind !== 'reference' || value === undefined) {
       this.report(value === undefined ? 'xmp-missing' : 'metadata-not-stream', 'the catalog has no metadata stream');
       return undefined;
@@ -218,12 +194,12 @@ export class MetadataReader {
             work.push(element);
           }
         }
-        const entries = entriesOf(item);
+        const entries = dictionaryOf(item);
         if (entries === undefined) {
           continue;
         }
         for (const [key, entry] of entries.entries()) {
-          if (entry.kind === 'reference' && nameIs({ kind: 'name', bytes: key }, 'Metadata')) {
+          if (entry.kind === 'reference' && nameIs(key, 'Metadata')) {
             components.push({ owner: { kind: 'reference', objectNumber, generation }, reference: entry });
           } else if (entry.kind === 'dictionary' || entry.kind === 'array') {
             work.push(entry);
@@ -248,8 +224,8 @@ export class MetadataReader {
       }
       const reference: PdfReference = { kind: 'reference', objectNumber, generation };
       const value = this.resolve(reference);
-      const entries = entriesOf(value);
-      if (!nameIs(entries?.get(TYPE), 'Metadata') && !(value?.kind === 'stream' && nameIs(entries?.get(SUBTYPE), 'XML'))) {
+      const entries = dictionaryOf(value);
+      if (!nameEquals(entries?.get(TYPE), 'Metadata') && !(value?.kind === 'stream' && nameEquals(entries?.get(SUBTYPE), 'XML'))) {
         continue;
       }
       orphans.push(reference);

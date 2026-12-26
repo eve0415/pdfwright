@@ -1,17 +1,15 @@
 import type { PaintContext } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { ResourceCategory } from '../../document/resourceSharing.ts';
 import type { PdfDictionaryEntries, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 
-import { dictionaryOf, latin1 } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
-/** The key a warning about an indirect object uses as its subject, and how a detail names its object: `12 0 R`. */
-export const referenceSubject = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
-
 /** A resource category whose names a warning detail gives. */
-export type ResourceCategory = 'XObject' | 'Shading' | 'Pattern' | 'Font';
+type NamedCategory = Extract<ResourceCategory, 'XObject' | 'Shading' | 'Pattern' | 'Font'>;
 
-const CATEGORIES: Readonly<Record<ResourceCategory, Uint8Array>> = {
+const CATEGORIES: Readonly<Record<NamedCategory, Uint8Array>> = {
   XObject: pdfName('XObject').bytes,
   Shading: pdfName('Shading').bytes,
   Pattern: pdfName('Pattern').bytes,
@@ -35,7 +33,7 @@ const namesOf = (entries: PdfDictionaryEntries): Names => {
     for (const [key, value] of entries.entries()) {
       const name = latin1(key);
       if (value.kind === 'reference') {
-        const subject = referenceSubject(value);
+        const subject = referenceLabel(value);
         if (!byReference.has(subject)) {
           byReference.set(subject, name);
         }
@@ -56,7 +54,7 @@ const read = (document: DocumentInternals, value: PdfObject | undefined): PdfObj
 export const resourceName = (
   document: DocumentInternals,
   resources: PdfDictionaryEntries | undefined,
-  category: ResourceCategory,
+  category: NamedCategory,
   object: PdfReference | PdfObject,
 ): string | undefined => {
   const entries = dictionaryOf(read(document, resources?.get(CATEGORIES[category])));
@@ -64,18 +62,18 @@ export const resourceName = (
     return undefined;
   }
   const names = namesOf(entries);
-  return object.kind === 'reference' ? names.byReference.get(referenceSubject(object)) : names.byObject.get(object);
+  return object.kind === 'reference' ? names.byReference.get(referenceLabel(object)) : names.byObject.get(object);
 };
 
 /** An indirect object as a detail names it: its resource name in `category` of `resources` and its reference, `/Im1 (12 0 R)`, or the reference alone when no name lists it. */
 export const namedReference = (
   document: DocumentInternals,
   resources: PdfDictionaryEntries | undefined,
-  category: ResourceCategory,
+  category: NamedCategory,
   reference: PdfReference,
 ): string => {
   const name = resourceName(document, resources, category, reference);
-  return name === undefined ? referenceSubject(reference) : `/${name} (${referenceSubject(reference)})`;
+  return name === undefined ? referenceLabel(reference) : `/${name} (${referenceLabel(reference)})`;
 };
 
 /** The content stream that holds a paint: a key that tells it apart from the page's other streams, and a phrase that names it in a detail. */
@@ -118,12 +116,12 @@ export const holdingStream = (
     case 'form':
       return source.reference === undefined
         ? { key: 'form', description: 'a form with no object number' }
-        : { key: `form:${referenceSubject(source.reference)}`, description: `form ${namedReference(document, parent, 'XObject', source.reference)}` };
+        : { key: `form:${referenceLabel(source.reference)}`, description: `form ${namedReference(document, parent, 'XObject', source.reference)}` };
     case 'tiling-pattern':
       return source.reference === undefined
         ? { key: 'tiling-pattern', description: 'a tiling pattern with no object number' }
         : {
-            key: `tiling-pattern:${referenceSubject(source.reference)}`,
+            key: `tiling-pattern:${referenceLabel(source.reference)}`,
             description: `tiling pattern ${namedReference(document, parent, 'Pattern', source.reference)}`,
           };
     case 'type3-glyph':
@@ -133,6 +131,6 @@ export const holdingStream = (
     case 'soft-mask':
       return source.group === undefined
         ? { key: 'soft-mask', description: 'a soft mask group with no object number' }
-        : { key: `soft-mask:${referenceSubject(source.group)}`, description: `the soft mask group ${referenceSubject(source.group)}` };
+        : { key: `soft-mask:${referenceLabel(source.group)}`, description: `the soft mask group ${referenceLabel(source.group)}` };
   }
 };

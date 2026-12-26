@@ -14,6 +14,7 @@ import { decodedBytes } from '../filter/readStream.ts';
 import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
+import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { integerIn } from './indirectNumbers.ts';
@@ -60,7 +61,6 @@ const GROUP = pdfName('G').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const AP = pdfName('AP').bytes;
-const APPEARANCE_STATES = ['N', 'R', 'D'].map(state => pdfName(state).bytes);
 
 /**
  * Goes through the contents that the pages of a document reach through their resources and the appearances of their annotations, and through the graphics states of the resource dictionaries on the way, those of soft-mask groups included, whose own content is not visited.

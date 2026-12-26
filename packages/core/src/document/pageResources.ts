@@ -6,10 +6,11 @@ import type { ResourceCategory, ResourceSharing } from './resourceSharing.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
+import { referenceLabel } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
-import { ancestorsOf, nodeEntries, pageDictionary, referenceLabel } from './pageTree.ts';
+import { ancestorsOf, nodeEntries, pageDictionary } from './pageTree.ts';
 
 export interface ResourceObjects extends ObjectResolver {
   get: (reference: PdfReference) => PdfObject;

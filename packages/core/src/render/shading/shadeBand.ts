@@ -3,6 +3,7 @@ import type { Bounds } from '../path.ts';
 
 import { inverse } from '../../content/inverseMatrix.ts';
 import { multiply } from '../../content/matrix.ts';
+import { clipUnit } from '../../number/clipUnit.ts';
 
 import { rasteriseMesh } from './meshTriangles.ts';
 
@@ -120,9 +121,6 @@ const axialParameter = (
   };
 };
 
-// A parameter s clamped to 0 to 1.
-const clamped = (s: number): number => Math.min(1, Math.max(0, s));
-
 // The factor of the sizes a radial shading's `a` is computed from below which it is the rounding of those sizes: four units of 2^-52, for the rounding of the Coords as written, of their differences, of the squares and of their sum.
 const TANGENT_ROUNDING = 4 * Number.EPSILON;
 
@@ -167,7 +165,7 @@ const radialParameter = (
         return Math.abs(c) <= POINT_ROUNDING * (Math.abs(px) * reachX + Math.abs(py) * reachY + r0 * r0) && dr !== 0 && drawn(1) ? 1 : undefined;
       }
       const root = c / (2 * b);
-      return drawn(root) ? clamped(root) : undefined;
+      return drawn(root) ? clipUnit(root) : undefined;
     }
     const discriminant = b * b - a * c;
     if (!(discriminant >= 0)) {
@@ -179,10 +177,10 @@ const radialParameter = (
     const second = sum === 0 ? first : c / sum;
     const larger = Math.max(first, second);
     if (drawn(larger)) {
-      return clamped(larger);
+      return clipUnit(larger);
     }
     const smaller = Math.min(first, second);
-    return drawn(smaller) ? clamped(smaller) : undefined;
+    return drawn(smaller) ? clipUnit(smaller) : undefined;
   };
 };
 

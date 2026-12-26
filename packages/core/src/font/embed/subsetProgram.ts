@@ -1,6 +1,8 @@
 import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { SfntTable } from './writeSfnt.ts';
 
+import { padded4 } from '../trueType/sfnt.ts';
+
 import { subsetLocations } from './glyphClosure.ts';
 import { writeSfnt } from './writeSfnt.ts';
 
@@ -10,8 +12,6 @@ const MAX_SHORT_GLYF_BYTES = 131_068;
 // ISO 32000-1:2008, 9.9: "These TrueType tables shall always be present if present in the original TrueType font program: head, hhea, loca, maxp, cvt , prep, glyf, hmtx, and fpgm."
 // OS/2 is copied too, because OpenType's OS/2 chapter says applications "must not modify the embedding permissions" a font's fsType states.
 const COPIED = ['cvt ', 'fpgm', 'prep', 'maxp', 'OS/2'] as const;
-
-const padded = (length: number): number => length + ((4 - (length % 4)) % 4);
 
 const copied = (tag: string, data: Uint8Array): SfntTable => ({
   tag,
@@ -43,7 +43,7 @@ export const subsetProgram = (internals: TrueTypeOutlineInternals, glyphCount: n
   };
   let glyfLength = 0;
   for (const glyph of kept) {
-    glyfLength += padded(lengthOf(glyph));
+    glyfLength += padded4(lengthOf(glyph));
   }
   const short = glyfLength <= MAX_SHORT_GLYF_BYTES;
   // OpenType hmtx: numberOfHMetrics longHorMetric records of advanceWidth and lsb, then an lsb for each later glyph, which takes the advance of the last record.
@@ -61,7 +61,7 @@ export const subsetProgram = (internals: TrueTypeOutlineInternals, glyphCount: n
         for (const glyph of kept) {
           const data = glyf.subarray(...locations(glyph));
           target.set(data, at);
-          at += padded(data.length);
+          at += padded4(data.length);
         }
       },
     },
@@ -83,7 +83,7 @@ export const subsetProgram = (internals: TrueTypeOutlineInternals, glyphCount: n
           for (; next <= glyph; next++) {
             put(next, offset);
           }
-          offset += padded(lengthOf(glyph));
+          offset += padded4(lengthOf(glyph));
         }
         for (; next <= glyphCount; next++) {
           put(next, offset);

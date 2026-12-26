@@ -2,6 +2,7 @@ import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 
 import { unreadable } from '../error/unreadable.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { PDF_X4_VERSION, versionNumber } from './readStructure.ts';
@@ -27,7 +28,7 @@ export const versionWithCatalog = (internals: DocumentInternals, catalog: PdfDic
   const stored = versionNumber(internals.structure.headerVersion);
   const header = lowering ? Math.min(stored, PDF_X4_VERSION) : stored;
   const version = readable(() => internals.objects.deref(catalog?.get(VERSION)));
-  return version?.kind === 'name' ? Math.max(header, versionNumber(new TextDecoder('latin1').decode(version.bytes))) : header;
+  return version?.kind === 'name' ? Math.max(header, versionNumber(latin1(version.bytes))) : header;
 };
 
 /**

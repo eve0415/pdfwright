@@ -11,6 +11,8 @@ import { ValidationError } from '../error/validationError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { clipUnit } from '../number/clipUnit.ts';
+import { wholePower } from '../number/wholePower.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -71,19 +73,19 @@ const sampleGray = (config: {
 }): PdfStream => {
   const { internals, functionValue, dimensions, gray } = config;
   const grid = dimensions === 1 ? 256 : 65;
-  const count = grid ** dimensions;
+  const count = wholePower(grid, dimensions);
   const { evaluate, evaluationBytes } = functionSources(internals, 'luminosity shading function')(functionValue, 3);
   const writer = new ByteWriter();
   for (let index = 0; index < count; index++) {
     const input = Array.from({ length: dimensions }, (_, axis) => {
       const low = config.domain[axis * 2] ?? 0;
       const high = config.domain[axis * 2 + 1] ?? 1;
-      return low + ((Math.floor(index / grid ** axis) % grid) / (grid - 1)) * (high - low);
+      return low + ((Math.floor(index / wholePower(grid, axis)) % grid) / (grid - 1)) * (high - low);
     });
     // CWE-770: each sample evaluates the function and converts a colour, however few bytes describe the function.
     currentMeter().charge(VALUE_WEIGHT + evaluationBytes);
     const rgb = evaluate(input);
-    const luminance = Math.min(1, Math.max(0, gray(rgb)));
+    const luminance = clipUnit(gray(rgb));
     const sample = Math.round(luminance * 65_535);
     writer.writeByte(Math.floor(sample / 256));
     writer.writeByte(sample % 256);

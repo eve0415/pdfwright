@@ -22,6 +22,7 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { shadingItems } from './categoryItems.ts';
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { spotSpaces } from './convertSpots.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
@@ -268,8 +269,7 @@ const meshPlan = (scan: MeshScan, target: MeshTarget, resources: PdfDictionaryEn
     options: { iccGray: options.iccGray ?? 'convert' },
     cache: scan.spots.memo.spaces,
   });
-  const intent =
-    options.intent === undefined || options.intent === 'document' ? (usage.indirect.get(reference.objectNumber) ?? 'relativeColorimetric') : options.intent;
+  const intent = conversionIntent(options, usage.indirect.get(reference.objectNumber));
   if (space.kind !== 'rgb' && space.kind !== 'gray') {
     const planned = planShadingSpace({ document: scan.document, internals, resources, options, spots: scan.spots }, color, { resolved: space, intent });
     return planned === undefined ? undefined : { kind: 'space', reference, shading, space: planned };

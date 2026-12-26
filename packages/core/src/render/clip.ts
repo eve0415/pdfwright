@@ -17,6 +17,9 @@ export interface Clip {
   readonly mask?: Mask;
 }
 
+/** The pixels a clip leaves, as whole pixels. */
+export const clipBounds = ({ rect, mask }: Clip): Bounds => (mask === undefined ? pixelBounds(rect) : intersectBounds(pixelBounds(rect), mask.bounds));
+
 const multiplyMaskSpan = (coverage: Uint8Array, maskCoverage: Uint8Array, startIndex: number, endIndex: number, startSource: number): void => {
   let source = startSource;
   for (let index = startIndex; index < endIndex; index++, source++) {
@@ -74,10 +77,7 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rec
     throw new RangeError('The coverage buffer must match the band.');
   }
   const { rect, mask } = clip;
-  let box = intersectBounds(band, pixelBounds(rect));
-  if (mask !== undefined) {
-    box = intersectBounds(box, mask.bounds);
-  }
+  const box = intersectBounds(band, clipBounds(clip));
   if (box.left === box.right || box.top === box.bottom) {
     coverage.fill(0);
     return;

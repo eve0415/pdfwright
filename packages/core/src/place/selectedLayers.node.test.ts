@@ -4,24 +4,8 @@ import { expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { createDocument, loadDocument, pdfReference, placePage } from '../index.ts';
+import { collect } from '../testing/heldHeap.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// The node project starts its workers with --expose-gc.
-const collect = async (): Promise<void> => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  // A WeakRef keeps its target until the job that made or read it has ended, so each collection runs in a later task.
-  for (let pass = 0; pass < 5; pass += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
-    gc();
-  }
-};
 
 // A page that fills in group A and in group B and draws a form in A that fills in B, placed into a created document; only the target, the form and weak references to the source and its internals leave this function.
 const placed = (options: PlacePageOptions) => {

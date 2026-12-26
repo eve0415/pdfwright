@@ -24,6 +24,7 @@ import { nextTag, subsetTagOf } from '../font/embed/fontNames.ts';
 import { listSubsetTags } from '../inspect/fonts/listSubsetTags.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
+import { latin1, referenceLabel } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { copySourceSpans, heldContiguousBytes, isSourceStreamBytes } from '../object/streamBytes.ts';
@@ -31,6 +32,7 @@ import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter, withinBudget } from '../operation/operation.ts';
 
 import { copyLookup, placementHostFor, placementHostOf } from './placementHost.ts';
+import { categoryNamed } from './resourceNames.ts';
 
 /** How `copyPage` copies a page's objects. */
 export interface CopyPageOptions {
@@ -86,8 +88,6 @@ const FT = pdfName('FT').bytes;
 const T = pdfName('T').bytes;
 const KIDS = pdfName('Kids').bytes;
 
-// ISO 32000-1:2008, 7.8.3, Table 33: these resource categories hold dictionaries keyed by resource name.
-const RESOURCE_CATEGORIES = new Set(['ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'XObject', 'Font', 'Properties']);
 // ISO 32000-1:2008, 12.7.3.1, Table 220: the names allowed as FT values in field dictionaries.
 const FIELD_TYPES = new Set(['Btn', 'Tx', 'Ch', 'Sig']);
 // ISO 32000-1:2008, Table 153: the entries that link an outline item to its parent and siblings and to its children.
@@ -135,14 +135,6 @@ const ACTION_TYPES = new Set([
 const NO_COPY = -1;
 // The closure index of an object whose references are copied as null because it is document structure.
 const SEVERED = -1;
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 /** What the copy resolves objects through. */
 type ObjectReader = Pick<EditedObjects, 'generationOf' | 'resolve'>;
@@ -385,7 +377,7 @@ interface CopyRoot {
 }
 
 const entryRole = (entries: PdfDictionaryEntries, role: CopyRole, key: Uint8Array, resourceOwners: ReadonlySet<PdfDictionaryEntries>): CopyRole => {
-  if (role === 'resources' && RESOURCE_CATEGORIES.has(latin1(key))) {
+  if (role === 'resources' && categoryNamed(key) !== undefined) {
     return 'name-map';
   }
   return role === 'value' && resourceOwners.has(entries) && latin1(key) === 'Resources' ? 'resources' : 'value';
@@ -965,7 +957,7 @@ export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T
       const boxes = readBoxes(edited, entry);
       const page = edited.resolve(entry.reference.objectNumber, entry.reference.generation);
       if (page.kind !== 'dictionary') {
-        throw new ParseError(`page ${String(entry.reference.objectNumber)} ${String(entry.reference.generation)} R is not a dictionary`, 0);
+        throw new ParseError(`page ${referenceLabel(entry.reference)} is not a dictionary`, 0);
       }
       const foundResources = inherited(edited, entry, { key: RESOURCES });
       const trailer = edited.trailer(internals.structure.trailer);

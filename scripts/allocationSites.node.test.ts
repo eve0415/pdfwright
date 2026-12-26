@@ -1,10 +1,12 @@
-import { execFile } from 'node:child_process';
+import type { Node } from './sourceSyntax.ts';
+
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
 import { parseAst } from 'rolldown/parseAst';
 import { describe, expect, it } from 'vitest';
+
+import { identifierName, isNode, nodeList, nodeText, sourceModules, walk } from './sourceSyntax.ts';
 
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
 const ILLUSTRATOR_SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'illustrator', 'src');
@@ -105,10 +107,6 @@ const ALLOWED = {
     sites: 1,
     why: 'D: the outputs of the colour function or the Background components of a shading or mesh, a JS array already held, as the components of one Gray or RGB colour',
   },
-  'colorConvert/type3Glyphs.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
-  },
   'content/bands.ts: new Int32Array(count + 1)': { sites: 1, why: 'D: one offset for each band, at most as many bands as the intervals already held' },
   'content/bands.ts: new Int32Array(entries)': { sites: 1, why: 'D: at most maxEntries entries, checked just before' },
   'content/clip.ts: new Float64Array(EDGE_NUMBERS * edges)': {
@@ -119,10 +117,6 @@ const ALLOWED = {
   'content/clip.ts: new Int32Array(edges)': { sites: 1, why: 'D: one entry for each edge of a clipping path already held and charged' },
   'content/inlineImageData.ts: new Int32Array(Math.ceil(bytes.length / BLOCK))': { sites: 1, why: 'D: one entry for each 64 bytes of content already held' },
   'content/inlineImageData.ts: new Uint8Array(Math.ceil(this.bytes.length / 8) + 1)': { sites: 1, why: 'D: one bit for each byte of content already held' },
-  'content/interpreter.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
-  },
   'content/rawPath.ts: new Float64Array(Math.max(needed, this.points.length * 2))': {
     sites: 1,
     why: 'A: at most twice the coordinates of MAX_PATH_POINTS (1,048,576) points, since the interpreter holds a path to InterpretOptions.maxPathPoints, MAX_PATH_POINTS of content/rawPath.ts by default, which no caller of interpretPage passes and no public option reaches',
@@ -169,11 +163,6 @@ const ALLOWED = {
   'font/cmap/codeMappings.ts: Float64Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/codeMappings.ts: Uint16Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/codeMappings.ts: Uint32Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
-  "font/cmap/identityCMap.ts: Uint8Array.from('Adobe', character => character.codePointAt(0) ?? 0)": { sites: 1, why: 'A: the five bytes of a fixed string' },
-  "font/cmap/identityCMap.ts: Uint8Array.from('Identity', character => character.codePointAt(0) ?? 0)": {
-    sites: 1,
-    why: 'A: the eight bytes of a fixed string',
-  },
   'font/cmap/mappingTable.ts: Float64Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/mappingTable.ts: Uint16Array.from(values)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'font/cmap/mappingTable.ts: Uint32Array.from(order)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
@@ -223,10 +212,6 @@ const ALLOWED = {
     sites: 1,
     why: 'D: the place of each string a post index names, at most 65,278, since an index is a uint16 past the 258 standard names',
   },
-  'font/loadFont.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'D: one byte for each code point of a JS string already held',
-  },
   'font/loadFont.ts: new Uint8Array(code.length)': { sites: 1, why: 'D: a CMap code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
   'hash/md5.ts: new Uint8Array(pendingLength < 56 ? 64 : 128)': { sites: 1, why: 'A: the 64- or 128-byte tail of the padded message (RFC 1321, 3.1)' },
   'inspect/paints/glyphOutlineReader.ts: new Uint8Array(length)': { sites: 1, why: 'D: a code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
@@ -268,10 +253,6 @@ const ALLOWED = {
   'parse/endstreamIndex.ts: Uint16Array.from(entries)': {
     sites: 1,
     why: 'D: one offset for each endstream keyword in a block of at most BLOCK_BYTES, a JS array already held',
-  },
-  'parse/lexer.ts: Uint8Array.from(keyword, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'A: the bytes of a keyword from the fixed keyword list',
   },
   'parse/sourcePages.ts: new Uint8Array(length)': {
     sites: 1,
@@ -328,10 +309,6 @@ const ALLOWED = {
   'render/shading/meshTriangles.ts: new Float64Array(slot(4))': { sites: 4, why: 'A: four vertices' },
   'render/shading/meshTriangles.ts: new Float64Array(slot(count))': { sites: 1, why: 'A: the 12 or 16 control points of a patch' },
   'render/transparency/transfer.ts: Uint8Array.from({ length: 256 }, (_, index) => index)': { sites: 1, why: 'A: a table of 256 entries' },
-  'save/objectStreamWriter.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'D: one byte for each code point of a JS string already held, the header of an object stream of at most MAX_MEMBERS members',
-  },
   'save/objectStreamWriter.ts: new Uint8Array(header.length + offset - 1)': {
     sites: 1,
     why: 'A: at most MAX_MEMBER_BYTES (65,536) bytes of at most MAX_MEMBERS members in all, checked by StreamBuilder.add in save/objectStreamWriter.ts, with their header',
@@ -374,41 +351,6 @@ const ILLUSTRATOR_ALLOWED = {
     why: 'A: at most RING_MASK + 1 (2,097,152) links, one for each position of the 2 MiB window',
   },
 } as const satisfies Record<string, { readonly sites: number; readonly why: string }>;
-
-interface Node {
-  readonly type: string;
-  readonly start: number;
-  readonly end: number;
-}
-
-const isNode = (value: unknown): value is Node =>
-  typeof value === 'object' &&
-  value !== null &&
-  'type' in value &&
-  typeof value.type === 'string' &&
-  'start' in value &&
-  typeof value.start === 'number' &&
-  'end' in value &&
-  typeof value.end === 'number';
-
-const identifierName = (value: unknown): string | undefined =>
-  isNode(value) && value.type === 'Identifier' && 'name' in value && typeof value.name === 'string' ? value.name : undefined;
-
-const nodeList = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
-
-// Every node of the tree, depth first.
-function* walk(value: unknown): Generator<Node> {
-  if (typeof value !== 'object' || value === null) {
-    return;
-  }
-  if (isNode(value)) {
-    yield value;
-  }
-  const children: ReadonlyArray<unknown> = Object.values(value);
-  for (const child of children) {
-    yield* walk(child);
-  }
-}
 
 // An array literal of a fixed number of elements, none of them spread.
 const isFixedArray = (value: unknown): boolean =>
@@ -524,16 +466,10 @@ const rawAllocations = (source: string): ReadonlyArray<string> => {
   const found: Array<string> = [];
   for (const node of walk(program)) {
     if (isComputedNew(node, constants) || isStaticCopy(node)) {
-      found.push(source.slice(node.start, node.end).replaceAll(/\s+/gu, ' '));
+      found.push(nodeText(source, node));
     }
   }
   return found;
-};
-
-// Every non-test `.ts` file under `source` that Git lists, tracked or untracked and not ignored, relative to that directory.
-const sourceModules = async (source: string): Promise<ReadonlyArray<string>> => {
-  const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: source });
-  return stdout.split('\0').filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'));
 };
 
 // Each allocation `rawAllocations` finds in the modules under `source` outside the `excluded` paths, as `module: expression`, after checking that each excluded path names a module, and the sites `allowed` lists, each repeated its count of times.

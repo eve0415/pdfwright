@@ -8,6 +8,7 @@ import type { RowConverters } from './rowConversion.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
+import { clipUnit } from '../number/clipUnit.ts';
 
 import { blackPointScaling } from './blackPoint.ts';
 import { calibratedProfile } from './calibratedSource.ts';
@@ -138,7 +139,7 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
       }
       toDevice.evaluate(pcsValues, space, device);
       for (let index = 0; index < outputChannels; index++) {
-        output[index] = Math.min(1, Math.max(0, device[index] ?? 0));
+        output[index] = clipUnit(device[index] ?? 0);
       }
     };
   const convert = converter(fromDevice);

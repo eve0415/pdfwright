@@ -5,9 +5,8 @@ import type { MeshPlan, MeshWork, ShadeOptions, WholeMesh } from '../shading/sha
 
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
-import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { unreadable } from '../../error/unreadable.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { bandPixels } from '../path.ts';
 import { shadeBand } from '../shading/shadeBand.ts';
@@ -132,7 +131,7 @@ export class MeshColours {
         whole,
       );
     } catch (error: unknown) {
-      if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+      if (unreadable(error)) {
         mesh.failed = settled(error);
       }
       throw error;

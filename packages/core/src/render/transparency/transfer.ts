@@ -10,10 +10,13 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionCost.ts';
 import { nameIs } from '../../object/nameBytes.ts';
+import { referenceKey } from '../../object/objectValues.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { chargedFunction, isFunctionFailure } from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { KEPT_SHADING_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';
+
+import { alphaByte } from './frames.ts';
 
 /** The most transfer tables one renderPage call keeps at the default keptStateScaleBytes, which scales it. */
 export const KEPT_TRANSFER_TABLES = 256;
@@ -65,12 +68,6 @@ export type TransferReading =
       readonly errorClass: 'ParseError' | 'UnsupportedFeatureError' | 'ResourceLimitError' | 'InvalidArgumentError' | undefined;
       readonly reason: RenderWarningReason | undefined;
     };
-
-// A function's output as a byte: clamped to 0 to 1, a value that is not a number read as 0, and rounded.
-const outputByte = (value: number | undefined): number => {
-  const unit = value !== undefined && value > 0 ? Math.min(value, 1) : 0;
-  return Math.round(unit * 255);
-};
 
 /**
  * The transfer tables of one renderPage call: a soft mask's TR read as a table of 256 bytes, built once for each transfer function and kept, so that a mask set again with the same TR builds and charges nothing. A function that cannot be used is kept as well, as its refusal, so that a mask set again with it is refused again, with the same reading, without building or charging anything. A refusal holds the kind of refusal, the class name of the error behind it and that error's reason, never the error itself, its message or its stack.
@@ -130,7 +127,7 @@ export class TransferTables {
       this.held.to(0);
     }
     // A function read through a reference is looked up by its reference before it is dereferenced, so that a kept table or refusal is found without parsing the function again once the document's cache has dropped it.
-    const reference = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined;
+    const reference = value?.kind === 'reference' ? referenceKey(value) : undefined;
     const kept = reference === undefined ? undefined : this.recent(reference);
     if (kept !== undefined) {
       return kept;
@@ -213,7 +210,7 @@ export class TransferTables {
     for (let index = 0; index < 256; index++) {
       input[0] = index / 255;
       try {
-        table[index] = outputByte(fn(input)[0]);
+        table[index] = alphaByte(fn(input)[0] ?? 0);
       } catch (error: unknown) {
         if (!(isFunctionFailure(error) || error instanceof InvalidArgumentError)) {
           throw error;

@@ -2,7 +2,11 @@ import type { LutTag } from '../icc/iccProfile.ts';
 import type { Xyz } from '../icc/iccStructure.ts';
 import type { Values } from './lutPipeline.ts';
 
+import { clipUnit } from '../number/clipUnit.ts';
 import { deterministicCbrt } from '../number/ieeeMath.ts';
+
+/** The three values of an XYZ colour by name. */
+export const xyzPoint = (values: Values): Xyz => ({ x: values[0] ?? 0, y: values[1] ?? 0, z: values[2] ?? 0 });
 
 export const D50: Xyz = { x: 0.9642, y: 1, z: 0.8249 };
 export const XYZ_SCALE: number = 1 + 32_767 / 32_768;
@@ -54,7 +58,6 @@ interface LutEncoding {
   readonly lut8LabEncoding: Lut8LabEncoding;
 }
 
-const clamp = (value: number): number => Math.min(1, Math.max(0, value));
 const adobeLut8 = ({ tag, lut8LabEncoding }: LutEncoding): boolean => tag.kind === 'lut8' && lut8LabEncoding === 'adobe';
 
 /** Writes the encoding of the PCS value `values` for `config.tag` into the three entries of `out`, which may be `values` itself. */
@@ -64,21 +67,21 @@ export const encodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: LutEnc
   const v1 = values[1] ?? 0;
   const v2 = values[2] ?? 0;
   if (pcs === 'XYZ') {
-    out[0] = clamp(v0 / XYZ_SCALE);
-    out[1] = clamp(v1 / XYZ_SCALE);
-    out[2] = clamp(v2 / XYZ_SCALE);
+    out[0] = clipUnit(v0 / XYZ_SCALE);
+    out[1] = clipUnit(v1 / XYZ_SCALE);
+    out[2] = clipUnit(v2 / XYZ_SCALE);
     return;
   }
   if (config.tag.kind === 'lut16') {
-    out[0] = clamp((v0 * 652.8) / 65_535);
-    out[1] = clamp(((v1 + 128) * 256) / 65_535);
-    out[2] = clamp(((v2 + 128) * 256) / 65_535);
+    out[0] = clipUnit((v0 * 652.8) / 65_535);
+    out[1] = clipUnit(((v1 + 128) * 256) / 65_535);
+    out[2] = clipUnit(((v2 + 128) * 256) / 65_535);
     return;
   }
   const divisor = adobeLut8(config) ? 256 : 255;
-  out[0] = clamp(v0 / 100);
-  out[1] = clamp((v1 + 128) / divisor);
-  out[2] = clamp((v2 + 128) / divisor);
+  out[0] = clipUnit(v0 / 100);
+  out[1] = clipUnit((v1 + 128) / divisor);
+  out[2] = clipUnit((v2 + 128) / divisor);
 };
 
 /** Writes the PCS value that `values`, as `config.tag` encodes it, stands for into the three entries of `out`, which may be `values` itself. */

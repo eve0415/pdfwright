@@ -1,10 +1,10 @@
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject } from '../object/pdfObject.ts';
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
 import { largestValue, readBits } from '../bytes/readBits.ts';
 import { deterministicPow } from '../number/deterministicMath.ts';
+import { dictionaryOf, referenceKey } from '../object/objectValues.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -459,8 +459,6 @@ const sampled = (
   };
 };
 
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
-
 /**
  * Builds functions on bounds from function objects that a PDF function reader has built already, sharing one resolver as it does; a function outside the regular class gives undefined for every input.
  * The regular class: a type 2 function; a type 4 program of numbers written as plain decimals that Ghostscript reads as their values (`calculatorNumber`) and the operators add, sub, mul, div, neg, abs, cvr, pop, dup, exch, and copy, index and roll after counts written as integers, separated by SP, HT, LF and CR; a type 0 function at the ends of a [0 1] Domain with the default Encode and a [0 1] Decode, its Size, BitsPerSample and Order written as integers; and a type 3 function whose Encode maps each subdomain onto itself, at an input strictly inside a subdomain, of functions in the class.
@@ -492,8 +490,7 @@ export const createBoundedFunctionReader = (resolver: FunctionResolver): ((value
     return built;
   };
   const build = (object: PdfObject): BoundedFunction => {
-    const dictionary: PdfDictionaryEntries | undefined =
-      object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
+    const dictionary = dictionaryOf(object);
     // 7.3.7: Ghostscript 10.05.1 reads the first of repeated keys, the others the last; Table 38: FunctionType is an integer, and Poppler 25.03 refuses a real.
     if (dictionary === undefined || repeatsKeys(dictionary) || entryReader(dictionary, resolve)('FunctionType')?.kind !== 'integer') {
       return NEVER;

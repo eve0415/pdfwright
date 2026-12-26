@@ -8,6 +8,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { renderPage } from '../../render/renderPage.ts';
+import { collect, heldBytes } from '../../testing/heldHeap.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
@@ -20,23 +21,6 @@ import { fontDocument } from '../testing/fontDocument.ts';
 import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import { CLOSE, LINE, MOVE } from './glyphPath.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// The node project starts its workers with --expose-gc.
-const collect = async (): Promise<void> => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  // A WeakRef keeps its target until the job that made or read it has ended, so each collection runs in a later task.
-  for (let pass = 0; pass < 5; pass += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
-    gc();
-  }
-};
 
 // A TrueType program whose glyph for A is a box of 500 by 700 units.
 const data = syntheticTrueType({
@@ -102,30 +86,6 @@ describe('what a font read for its outlines keeps of its font descriptor', () =>
     expect([drawn, inOperation(() => outlines.program()), weak.deref()]).toStrictEqual(['outline', { kind: 'drawable' }, undefined]);
   });
 });
-
-// Node's process.memoryUsage takes no arguments and returns an object.
-const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
-
-// The bytes of the heap and of ArrayBuffers in use after two collections, which only the node project can count.
-const heldBytes = (): number => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  gc();
-  gc();
-  // Node defines globalThis.process with a getter.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
-  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
-  if (typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
-    throw new Error('process.memoryUsage is not available');
-  }
-  const usage = node.memoryUsage();
-  if (!('heapUsed' in usage) || typeof usage.heapUsed !== 'number' || !('arrayBuffers' in usage) || typeof usage.arrayBuffers !== 'number') {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  return usage.heapUsed + usage.arrayBuffers;
-};
 
 const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries => {
   if (value?.kind !== 'dictionary') {

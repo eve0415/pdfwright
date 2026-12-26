@@ -57,3 +57,12 @@ export const copyLookup =
   (previous: ReadonlyArray<CopiedObject> | undefined, copied: ReadonlyArray<CopiedObject>, base: number): ((id: number) => CopiedObject | undefined) =>
   id =>
     id >= base ? copied[id - base] : previous?.[id];
+
+/** The value of a copied dictionary or array, a reference followed to the copy `at` gives for its copy id; undefined for a copy that is a stream or that `at` does not give. */
+export const copiedValue = (at: (id: number) => CopiedObject | undefined, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
+  if (value?.kind !== 'reference') {
+    return value;
+  }
+  const copy = at(value.objectNumber);
+  return copy?.kind === 'value' ? copy.value : undefined;
+};

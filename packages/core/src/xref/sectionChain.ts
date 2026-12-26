@@ -7,7 +7,7 @@ import { ParseError } from '../error/parseError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { readClassicSection } from './classicSection.ts';
-import { sectionStartAt, sectionStartNear } from './locate.ts';
+import { sectionStartAt, sectionStartNear, startsClassicSection } from './locate.ts';
 import { readXrefStream } from './xrefStream.ts';
 
 export interface ChainedSection {
@@ -30,8 +30,6 @@ export interface ChainStart {
 const PREV = pdfName('Prev').bytes;
 const XREF_STM = pdfName('XRefStm').bytes;
 
-const XREF = [0x78, 0x72, 0x65, 0x66];
-
 const offsetEntry = (section: XrefSection, key: Uint8Array, name: string): number | undefined => {
   const value = section.trailer.get(key);
   if (value === undefined) {
@@ -44,10 +42,8 @@ const offsetEntry = (section: XrefSection, key: Uint8Array, name: string): numbe
   return value.value;
 };
 
-const readSection = (source: ByteSource, offset: number, context: XrefContext): ClassicSection | StreamSection => {
-  const isClassic = XREF.every((byte, index) => source.byteAt(offset + index) === byte);
-  return isClassic ? readClassicSection(source, offset, context) : readXrefStream(source, offset, context);
-};
+const readSection = (source: ByteSource, offset: number, context: XrefContext): ClassicSection | StreamSection =>
+  startsClassicSection(source, offset) ? readClassicSection(source, offset, context) : readXrefStream(source, offset, context);
 
 // Where the section a Prev entry points at starts, or undefined when it was read already. A Prev is followed only to a section at its offset: none is looked for nearby.
 // Sections are recognised by where they start, so offsets that differ only by the white space before a section are the same section.

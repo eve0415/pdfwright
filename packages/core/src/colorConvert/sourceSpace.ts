@@ -5,6 +5,7 @@ import type { Xyz } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfName, PdfObject } from '../object/pdfObject.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { NAMED_FAMILIES } from '../content/nameUses.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
@@ -13,7 +14,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
-import { latin1, numberOf } from '../object/objectValues.ts';
+import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 /** How deep colour spaces may nest within one another, in conversion to CMYK and in rendering. */
@@ -34,6 +35,9 @@ export type SourceSpace =
   | { readonly kind: 'pattern'; readonly underlying?: SourceSpace }
   | { readonly kind: 'deviceCmyk' }
   | { readonly kind: 'untouched' };
+
+/** The source a colour of an RGB or gray space is converted from, or undefined for a space of another kind. */
+export const colorSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
 
 /** Whether conversion turns the components of a colour in `space` into those of a DeviceCMYK colour, where `deviceGray` is the option of that name in `RewriteColorOptions`. */
 export const convertsToCmyk = (deviceGray: 'keep' | 'promote-to-cmyk' | undefined, space: SourceSpace): boolean =>
@@ -157,7 +161,7 @@ const calibrated = (context: ResolveContext, family: 'CalRGB' | 'CalGray', param
 };
 
 const cacheKey = (value: PdfDirectObject | undefined, detail: string): string | undefined =>
-  value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${detail}` : undefined;
+  value?.kind === 'reference' ? `${referenceKey(value)} ${detail}` : undefined;
 
 const icc = (context: ResolveContext, reference: PdfDirectObject | undefined): SourceSpace => {
   const key = cacheKey(reference, context.options.iccGray ?? 'convert');
@@ -340,7 +344,7 @@ const resolve: Resolver = (context, value) => {
   if (family?.kind !== 'name') {
     return invalid('colour-space family is not a name');
   }
-  const text = new TextDecoder('latin1').decode(family.bytes);
+  const text = latin1(family.bytes);
   if (text === 'ICCBased') {
     return icc(context, found.items[1]);
   }
@@ -392,22 +396,20 @@ export const resolveSourceSpace = (
     value,
   );
 
-const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 // ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", and conversion reads only those bytes of an RGB or gray lookup and none of any other, so bytes past them do not tell spaces apart; whether there are any does, because conversion refuses a lookup of another length.
 const lookupKey = ({ base, hival, lookup }: Extract<SourceSpace, { kind: 'indexed' }>): string =>
-  `${String(lookup.length)}:${bytesKey(lookup.subarray(0, lookupChannels(base) * (hival + 1)))}`;
+  `${String(lookup.length)}:${hexText(lookup.subarray(0, lookupChannels(base) * (hival + 1)))}`;
 
 const computeSpaceKey = (space: SourceSpace, cache: SpaceCache | undefined): string => {
   if (space.kind === 'rgb' || space.kind === 'gray') {
     const { source } = space;
-    return `${space.kind}:${source.kind === 'icc' ? bytesKey(source.profile.identity) : JSON.stringify(source)}`;
+    return `${space.kind}:${source.kind === 'icc' ? hexText(source.profile.identity) : JSON.stringify(source)}`;
   }
   if (space.kind === 'indexed') {
     return `indexed:${spaceKey(space.base, cache)}:${String(space.hival)}:${lookupKey(space)}`;
   }
   if (space.kind === 'separation' || space.kind === 'deviceN') {
-    return `${space.kind}:${space.names.map(name => bytesKey(name)).join(',')}:${spaceKey(space.alternate, cache)}`;
+    return `${space.kind}:${space.names.map(name => hexText(name)).join(',')}:${spaceKey(space.alternate, cache)}`;
   }
   if (space.kind === 'pattern') {
     return `pattern:${space.underlying === undefined ? '' : spaceKey(space.underlying, cache)}`;

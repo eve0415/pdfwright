@@ -76,6 +76,7 @@ const expectedInputs = {
   sharedPagesSource: '3a5dffe53b82b3b0bdfb0f870c47d07a63c7e230f8833e4d0edba362677de1d1',
   matteSource: 'c6cc966fec570d5e23b88cc3742a36d64bffac69b506bb987b378e5300828307',
   chainedConversionSource: '06ed019b5fbcf11f0730f9aa69012bc1146e4ac949b77faae14d144e84c608cc',
+  filteredImagesSource: '59c91f462b8600993e29b099536e3be899f21fbc58de851f35e104616dacff94',
   inlineNamesSource: '8db5e1569524a93e5cb24e6250f4bb2429732085a781d277ee267105ad563f19',
   sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
   conversionFunctionsSource: '9c29278a5eb8e9db97ea9c0a5b49f7132c15bd1bdb31f9594190a53dbf86f3d9',
@@ -781,6 +782,46 @@ const chainedConversionSource = (): Uint8Array<ArrayBuffer> =>
       ),
     },
   ]);
+
+// One gray sample behind `filters` ASCIIHexDecode filters.
+const hexedSample = (filters: number): string => {
+  let data = 'a';
+  for (let count = 0; count < filters; count++) {
+    data = `${Array.from(latin1Bytes(data), byte => byte.toString(16).padStart(2, '0')).join('')}>`;
+  }
+  return data;
+};
+
+// Two pages that paint one tiling pattern without Resources of its own, which draws a form and a gray image behind five filters by names the Resources of both give, the first under a luminosity mask whose group draws one behind three and an inline image behind four, whose filter names tell that none of them is compressed.
+const filteredImagesSource = (): Uint8Array<ArrayBuffer> => {
+  const form = '/Type/XObject/Subtype/Form/BBox[0 0 9 9]';
+  const entries = '/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray';
+  const names = '/Pattern<</P 8 0 R>>/XObject<</Fm 10 0 R/Im 9 0 R>>';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 9 9]>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/Resources<<${names}/ExtGState<</M<</SMask<</S/Luminosity/G 6 0 R>>>>>>>>/Contents 5 0 R>>` },
+        { number: 4, body: `<</Type/Page/Parent 2 0 R/Resources<<${names}/ExtGState<</M<<>>>>>>/Contents 5 0 R>>` },
+        { number: 5, body: streamBody('', '/M gs /Pattern cs /P scn 0 0 9 9 re f') },
+        {
+          number: 6,
+          body: streamBody(
+            `${form}/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</XObject<</Im 7 0 R>>>>`,
+            `/Im Do BI/W 1/H 1/BPC 8/CS/G/F[${'/AHx'.repeat(4)}] ID ${hexedSample(4)} EI`,
+          ),
+        },
+        { number: 7, body: streamBody(`${entries}/Filter[${'/ASCIIHexDecode'.repeat(3)}]`, hexedSample(3)) },
+        { number: 8, body: streamBody('/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9', '/Fm Do /Im Do') },
+        { number: 9, body: streamBody(`${entries}/Filter[${'/ASCIIHexDecode'.repeat(5)}]`, hexedSample(5)) },
+        { number: 10, body: streamBody(`${form}/Resources<<>>`, '0 0 5 5 re f') },
+      ],
+    },
+  ]).bytes;
+};
 
 // Two pages whose Resources name one XObject category of three images, and which each move an inline JPEG to an image XObject beside them.
 const inlineNamesSource = (): Uint8Array<ArrayBuffer> =>
@@ -5038,6 +5079,7 @@ const inputs = {
   defaultShadingsSource: defaultShadingsSource(),
   calibratedMaskSource: calibratedMaskSource(),
   chainedConversionSource: chainedConversionSource(),
+  filteredImagesSource: filteredImagesSource(),
   inlineNamesSource: inlineNamesSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   sharedAppearancesSource: sharedAppearancesSource(),
@@ -6869,6 +6911,8 @@ const chargeMeasurements = () => {
     },
     // An image whose last filter ends before the output of the one before it, which decodes no further than its rows and one chunk past them.
     'convertToCmyk.chainedImage': () => charged(inputs.chainedConversionSource, document => convertToCmyk(document, conversionOptions)),
+    // Images behind arrays of filters, whose items are charged each time their names are read.
+    'convertToCmyk.filteredImages': () => charged(inputs.filteredImagesSource, document => convertToCmyk(document, conversionOptions)),
     // A category whose names two pages look through for a free one, whose entries are charged once for both.
     'convertToCmyk.inlineNames': () => charged(inputs.inlineNamesSource, document => convertToCmyk(document, conversionOptions)),
     // An option the call refuses by itself is refused before the call reads the document or its profiles.

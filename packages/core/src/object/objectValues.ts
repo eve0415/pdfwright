@@ -2,6 +2,8 @@ import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from './pdfObject.ts';
 
+import { allocateBytes } from '../error/allocation.ts';
+
 import { nameIs } from './nameBytes.ts';
 
 export type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
@@ -32,6 +34,15 @@ export const latin1 = (bytes: Uint8Array): string => {
   return chunks.join('');
 };
 
+/** The bytes of a text of characters up to U+00FF, one each, such as a name `latin1` read: the inverse of `latin1`. */
+export const latin1Bytes = (text: string): Uint8Array<ArrayBuffer> => {
+  const bytes = allocateBytes(text.length, 'the bytes of a text');
+  for (let index = 0; index < bytes.length; index++) {
+    bytes[index] = text.charCodeAt(index);
+  }
+  return bytes;
+};
+
 /** The entries of a dictionary or of a stream's dictionary. */
 export const dictionaryOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
   if (value?.kind === 'dictionary') {
@@ -55,6 +66,12 @@ export const dottedReferenceKey = ({ objectNumber, generation }: PdfReference): 
 
 /** The key of an indirect object in a Map or Set, its object number and generation as `12 0`. */
 export const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
+
+/** The reference a value is, or undefined for a value written directly or absent. */
+export const referenceOf = (value: PdfObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
+
+/** `12 0 R`, as messages name an indirect object and as the subject of a warning about one. */
+export const referenceLabel = (reference: PdfReference): string => `${referenceKey(reference)} R`;
 
 /** The number a real holds: itself, or an exact length divided out to the nearest double, which is the value a parsed real holds. */
 export const realNumber = (value: number | Length): number => (typeof value === 'number' ? value : Number(value.numerator) / Number(value.denominator));

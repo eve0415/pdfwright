@@ -14,7 +14,7 @@ import { allocateBytes } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { isExhausted } from '../../error/workBudget.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { clipCoverage, stretchPageEdge } from '../clip.ts';
+import { clipBounds, clipCoverage, stretchPageEdge } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
@@ -178,11 +178,7 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
     const flat = clipped ?? part.flat;
     const { target } = surface;
     const flatBounds = pathBounds(flat);
-    let band = intersectBounds(pixelBounds(flatBounds), pixelBounds(clip.rect));
-    if (clip.mask !== undefined) {
-      band = intersectBounds(band, clip.mask.bounds);
-    }
-    band = intersectBounds(band, target.box);
+    const band = intersectBounds(intersectBounds(pixelBounds(flatBounds), clipBounds(clip)), target.box);
     const pixels = bandPixels(band);
     if (pixels === 0) {
       return undefined;

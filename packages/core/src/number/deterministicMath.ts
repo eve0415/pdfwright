@@ -9,20 +9,9 @@
  * ====================================================
  */
 
-import { deterministicPositivePow } from './ieeeMath.ts';
+import { deterministicPositivePow, high, withHigh } from './ieeeMath.ts';
 
 // ISO 32000-1:2008, 7.10.5 and Annex B use PostScript calculator operators; these kernels follow fdlibm e_log.c, e_log10.c, k_sin.c, k_cos.c and s_atan.c.
-const bits = new DataView(new ArrayBuffer(8));
-const high = (value: number): number => {
-  bits.setFloat64(0, value);
-  return bits.getUint32(0);
-};
-const withHigh = (value: number, word: number): number => {
-  bits.setFloat64(0, value);
-  bits.setUint32(0, word);
-  return bits.getFloat64(0);
-};
-
 const LOG_COEFFICIENTS = [
   6.66666666666673513e-1, 3.999999999940941908e-1, 2.857142874366239149e-1, 2.222219843214978396e-1, 1.818357216161805012e-1, 1.531383769920937332e-1,
   1.479819860511658591e-1,

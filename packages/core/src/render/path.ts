@@ -1,4 +1,7 @@
+import type { Matrix } from '../content/matrix.ts';
+
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { vectorLength } from '../number/vectorLength.ts';
 
 /** What the render geometry modules throw for an argument of one object that cannot be drawn, such as a coordinate that is not finite, so that the object can be skipped, while a RangeError for their own state, such as a band outside its buffer, or from anywhere else, such as a call stack that overflows, ends the call. */
 export class GeometryError extends RangeError {
@@ -197,6 +200,26 @@ export const intersectBounds = (a: Bounds, b: Bounds): Bounds => {
   const left = Math.min(a.right, Math.max(a.left, b.left));
   const top = Math.min(a.bottom, Math.max(a.top, b.top));
   return { left, top, right: Math.max(left, Math.min(a.right, b.right)), bottom: Math.max(top, Math.min(a.bottom, b.bottom)) };
+};
+
+/** The point (x, y) mapped by a matrix, as transformPoint maps it (ISO 32000-1:2008, 8.3.4). */
+export const mappedPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+
+/** The least box that holds `a` and `b`. */
+export const unionBounds = (a: Bounds, b: Bounds): Bounds => ({
+  left: Math.min(a.left, b.left),
+  top: Math.min(a.top, b.top),
+  right: Math.max(a.right, b.right),
+  bottom: Math.max(a.bottom, b.bottom),
+});
+
+/** The unit vector along a nonzero vector, scaled by its largest coordinate first so that neither square overflows or underflows. */
+export const unitOf = ({ x, y }: Point): Point => {
+  const scale = Math.max(Math.abs(x), Math.abs(y));
+  const u = x / scale;
+  const v = y / scale;
+  const length = vectorLength(u, v);
+  return { x: u / length, y: v / length };
 };
 
 export const pixelBounds = ({ left, top, right, bottom }: Bounds): Bounds => ({

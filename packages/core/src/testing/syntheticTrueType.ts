@@ -97,11 +97,12 @@ export interface SyntheticOs2 {
 
 // A field of `width` bytes holds an integer that fits it as either a signed or an unsigned value; anything else would wrap silently.
 export const bytesOf = (value: number, width: number): Array<number> => {
-  if (!Number.isInteger(value) || value < -(256 ** width / 2) || value >= 256 ** width) {
+  const values = 2 ** (8 * width);
+  if (!Number.isInteger(value) || value < -(values / 2) || value >= values) {
     throw new RangeError(`${String(value)} does not fit a ${String(width)}-byte field`);
   }
-  const unsigned = value < 0 ? value + 256 ** width : value;
-  return Array.from({ length: width }, (_, index) => Math.floor(unsigned / 256 ** (width - 1 - index)) % 256);
+  const unsigned = value < 0 ? value + values : value;
+  return Array.from({ length: width }, (_, index) => Math.floor(unsigned / 2 ** (8 * (width - 1 - index))) % 256);
 };
 
 export const u16 = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(value => bytesOf(value, 2));

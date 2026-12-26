@@ -2,12 +2,15 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 /** What holds a resource dictionary that a carrier is reached from: a page, or another carrier. */
@@ -83,9 +86,6 @@ export const carrierSeen = (maxSteps: number = MAX_CARRIER_STEPS): CarrierSeen =
   steps: 0,
 });
 
-/** The key of an indirect object, shared by carrier keys and by callers that key pages and forms. */
-export const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
-
 const RESOURCES = pdfName('Resources').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const PATTERN = pdfName('Pattern').bytes;
@@ -95,16 +95,6 @@ const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const AP = pdfName('AP').bytes;
-const APPEARANCE_STATES = [pdfName('N').bytes, pdfName('R').bytes, pdfName('D').bytes] as const;
-
-const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
-  }
-  return value?.kind === 'stream' ? value.dictionary : undefined;
-};
-
-const nameIs = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && new TextDecoder('latin1').decode(value.bytes) === text;
 
 // A reference that reads as null, such as one to another generation under `generationMismatch: 'null'`, names nothing, so the walk records no object number for it; recording one would hide a valid reference to the same object.
 // The answer is kept by the whole reference, so that a reference to another generation stays apart, and the walks of a pass read an object for it once, however large it is.
@@ -118,27 +108,25 @@ const readsAsNull = (internals: DocumentInternals, seen: CarrierSeen, value: Pdf
   return known;
 };
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 /** The key of page `index` as the holder of its resources, which `directFontKey` takes for a font in the page's direct Font category. */
 export const pageHolderKey = (index: number): string => `page ${String(index)}`;
 
 const holderKey = (holder: CarrierHolder): string => (holder.kind === 'page' ? pageHolderKey(holder.index) : holder.key);
 
 /** The key of the carrier of a directly stored Type 3 font whose Resources is direct, the entry `name` of a Font category: `place` is `referenceKey` of an indirect category, or for a direct one the key of the holder whose resources hold it, `pageHolderKey` for a page and the carrier's key for a carrier. */
-export const directFontKey = (place: string, name: Uint8Array): string => `${place} Font ${hex(name)}`;
+export const directFontKey = (place: string, name: Uint8Array): string => `${place} Font ${hexText(name)}`;
 
 // ISO 32000-1:2008, Tables 95, 75, 112 and 168: a form XObject, a tiling pattern, a Type 3 font and an appearance stream may each hold a Resources dictionary.
 const carrierRole = (internals: DocumentInternals, object: PdfObject): 'form' | 'tiling-pattern' | 'type3' | undefined => {
   if (object.kind === 'stream') {
     const { dictionary } = object;
-    if (nameIs(internals.objects.deref(dictionary.get(SUBTYPE)), 'Form')) {
+    if (nameEquals(internals.objects.deref(dictionary.get(SUBTYPE)), 'Form')) {
       return 'form';
     }
     const patternType = internals.objects.deref(dictionary.get(PATTERN_TYPE));
     return patternType?.kind === 'integer' && patternType.value === 1 ? 'tiling-pattern' : undefined;
   }
-  return object.kind === 'dictionary' && nameIs(internals.objects.deref(object.entries.get(SUBTYPE)), 'Type3') ? 'type3' : undefined;
+  return object.kind === 'dictionary' && nameEquals(internals.objects.deref(object.entries.get(SUBTYPE)), 'Type3') ? 'type3' : undefined;
 };
 
 /** How several holders share one resource dictionary: as the indirect object `reference`, or as the direct dictionary that the page tree node `reference` gives the pages below it (ISO 32000-1:2008, 7.7.3.4). */
@@ -217,7 +205,7 @@ class CarrierWalk {
       return;
     }
     this.step();
-    const font = read(entriesOf(read(state))?.get(FONT));
+    const font = read(dictionaryOf(read(state))?.get(FONT));
     if (font?.kind === 'array') {
       this.queue({ kind: 'owner', value: font.items[0], appearance: false, depth });
     }
@@ -227,7 +215,7 @@ class CarrierWalk {
     if (carrierRole(this.internals, font) !== 'type3') {
       return;
     }
-    const resources = entriesOf(font)?.get(RESOURCES);
+    const resources = dictionaryOf(font)?.get(RESOURCES);
     if (resources?.kind === 'reference' && readsAsNull(this.internals, this.seen, resources)) {
       return;
     }
@@ -259,7 +247,7 @@ class CarrierWalk {
 
   private list(carrier: Omit<ResourceCarrier, 'resources'>, object: PdfObject, depth: number): void {
     // A carrier without its own Resources uses its parent's, which the parent's walk already covers.
-    const value = entriesOf(object)?.get(RESOURCES);
+    const value = dictionaryOf(object)?.get(RESOURCES);
     const own = this.internals.objects.deref(value);
     if (own?.kind !== 'dictionary') {
       return;
@@ -328,7 +316,7 @@ class CarrierWalk {
     const states = fresh && this.expand(resources.get(EXT_G_STATE), 'states') ? this.internals.objects.deref(resources.get(EXT_G_STATE)) : undefined;
     for (const [, value] of states?.kind === 'dictionary' ? states.entries.entries() : []) {
       this.step();
-      const font = this.internals.objects.deref(entriesOf(this.internals.objects.deref(value))?.get(FONT));
+      const font = this.internals.objects.deref(dictionaryOf(this.internals.objects.deref(value))?.get(FONT));
       found.push({ kind: 'owner', value: font?.kind === 'array' ? font.items[0] : undefined, appearance: false, depth });
     }
     for (let index = found.length - 1; index >= 0; index--) {
@@ -400,11 +388,11 @@ class CarrierWalk {
 
   // An indirect Annots array that an earlier page listed queues nothing new, so it is examined once per pass.
   appearances(page: PdfReference): void {
-    const list = entriesOf(this.internals.objects.deref(page))?.get(ANNOTS);
+    const list = dictionaryOf(this.internals.objects.deref(page))?.get(ANNOTS);
     const annotations = this.expand(list, 'annotations') ? this.internals.objects.deref(list) : undefined;
     for (const annotation of annotations?.kind === 'array' ? annotations.items : []) {
       this.step();
-      const appearance = this.internals.objects.deref(entriesOf(this.internals.objects.deref(annotation))?.get(AP));
+      const appearance = this.internals.objects.deref(dictionaryOf(this.internals.objects.deref(annotation))?.get(AP));
       if (appearance?.kind !== 'dictionary') {
         continue;
       }
@@ -525,7 +513,7 @@ export class CarrierReplacement {
 
   // The working copy of a directly stored font, inside the working copy of its Font category.
   private font(slot: FontSlot, name: Uint8Array): PdfDictionaryEntries {
-    const key = `${slot.kind === 'holder' ? holderKey(slot.holder) : referenceKey(slot.reference)} ${slot.kind} ${hex(name)}`;
+    const key = `${slot.kind === 'holder' ? holderKey(slot.holder) : referenceKey(slot.reference)} ${slot.kind} ${hexText(name)}`;
     const known = this.fonts.get(key);
     if (known !== undefined) {
       return known;
@@ -557,7 +545,7 @@ export class CarrierReplacement {
     }
     const { owner } = holder;
     if (owner.kind === 'object') {
-      const value = entriesOf(this.document.get(owner.reference))?.get(RESOURCES);
+      const value = dictionaryOf(this.document.get(owner.reference))?.get(RESOURCES);
       const entries = new PdfDictionaryEntries(dictionaryEntries(this.document, value, 'resource carrier Resources').entries());
       this.written.push({ reference: owner.reference, entries });
       return entries;
@@ -611,7 +599,7 @@ export class CarrierReplacement {
   // Sets the Resources entry of a page or indirect carrier to its working copy.
   private writeResources({ reference, entries: resources }: Root): void {
     const object = this.document.get(reference);
-    const entries = new PdfDictionaryEntries(entriesOf(object)?.entries() ?? []);
+    const entries = new PdfDictionaryEntries(dictionaryOf(object)?.entries() ?? []);
     const old = entries.get(RESOURCES);
     entries.set(RESOURCES, pdfDictionary(resources));
     if (object.kind === 'stream') {

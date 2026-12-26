@@ -3,7 +3,7 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
-import type { LexContext, Lexer, Token } from '../parse/lexer.ts';
+import type { Lexer, Token } from '../parse/lexer.ts';
 
 import { compareBytes } from '../bytes/compareBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
@@ -12,21 +12,13 @@ import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.t
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { dottedReferenceKey, latin1, realNumber } from '../object/objectValues.ts';
 import { byteRange } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS, singleItemArrayRun } from '../object/valueWalk.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
+import { lexerForView, quietLexContext } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
-
-const quiet = (): LexContext => ({
-  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-  maxObjectBytes: Number.POSITIVE_INFINITY,
-  warn: (): void => {
-    // Content is compared, not validated; malformed operands compare by their bytes.
-  },
-  names: new Map(),
-});
 
 // The longest string, name, token or image data that an operation's text spells; a longer one is kept as its bytes.
 const MAX_SPELLED_BYTES = 64;
@@ -51,7 +43,7 @@ export const canonical = (value: PdfDirectObject, long: Array<MemoryStreamBytes>
   switch (value.kind) {
     case 'integer':
     case 'real': {
-      return `n${String(typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator))}`;
+      return `n${String(realNumber(value.value))}`;
     }
     case 'name': {
       return `/${spelled(value.bytes, long)}`;
@@ -79,7 +71,7 @@ export const canonical = (value: PdfDirectObject, long: Array<MemoryStreamBytes>
       return value.value ? 'true' : 'false';
     }
     case 'reference': {
-      return `r${String(value.objectNumber)}.${String(value.generation)}`;
+      return `r${dottedReferenceKey(value)}`;
     }
     case 'null': {
       return 'null';
@@ -170,12 +162,10 @@ const canonicalDeep = (root: Container, long: Array<MemoryStreamBytes>): string 
   }
 };
 
-const operatorText = (lexer: Lexer, token: Token): string => {
-  const decoder = new TextDecoder('latin1');
-  return streamSpans(byteRange(lexer.source, token.start, token.end))
-    .map(span => decoder.decode(span))
+const operatorText = (lexer: Lexer, token: Token): string =>
+  streamSpans(byteRange(lexer.source, token.start, token.end))
+    .map(latin1)
     .join('');
-};
 
 export interface ContentTokenReader {
   readonly bytes: ByteView;
@@ -205,7 +195,7 @@ export const contentOperationIterator = function* (
   meter: WorkBudget,
   start = 0,
 ): Generator<PositionedOperation, void> {
-  const lexer = lexerForView(reader.bytes, 0, start, true, quiet());
+  const lexer = lexerForView(reader.bytes, 0, start, true, quietLexContext());
   try {
     yield* operationsFrom(lexer, maxNesting, reader);
   } finally {

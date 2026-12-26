@@ -15,7 +15,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { MAX_CONTENT_DEPTH, MAX_STATE_DEPTH, PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../content/contentOperations.ts';
 import { interpreterLimits } from '../content/interpreter.ts';
 import { forEachNameUse } from '../content/nameUses.ts';
-import { checkOperands, isTextRenderingMode } from '../content/operands.ts';
+import { checkOperands, isTextRenderingMode, TEXT_SHOWING } from '../content/operands.ts';
 import { allocate } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -24,7 +24,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { latin1, numberOf } from '../object/objectValues.ts';
+import { numberOf, presentValue, referenceKey } from '../object/objectValues.ts';
 import { entryNamed, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
@@ -34,7 +34,7 @@ import { currentMeter, pollStop } from '../operation/operation.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 
-import { addName, categoryKey, resourcePruner } from './resourceNames.ts';
+import { addName, categoryKey, ResourceNameKeys, resourcePruner } from './resourceNames.ts';
 
 /** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
 export interface LayerFilterBudget extends InterpreterLimits {
@@ -99,6 +99,8 @@ export class LayerPlan {
   readonly images: Map<string, PdfReference> = new Map();
   /** The alternate images drawn in place of hidden base images, by reference. */
   readonly alternates: Map<string, AlternateImage> = new Map();
+  /** The keys `used` and every other set of resource names holds a name under. */
+  readonly nameKeys: ResourceNameKeys = new ResourceNameKeys();
   /** The variants by form, scope and the inherited state they read. */
   readonly entries: Map<string, FormEntry> = new Map();
   /** The forms being filtered, by reference. */
@@ -146,9 +148,6 @@ const CHAR_PROCS = pdfName('CharProcs').bytes;
 
 // 8.5.3, Table 60: path-painting operators that paint; n ends the path without painting.
 const PAINTING = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*']);
-
-// 9.4.3, Table 109: text-showing operators.
-const SHOWING = new Set(['Tj', 'TJ', "'", '"']);
 
 // Operators that end a run of hidden shows sharing one render-mode wrapper: those that set or save the render mode or the font, bound a text object, or draw a form, which inherits the render mode.
 const ENDS_HIDDEN_RUN = new Set(['Tr', 'Tf', 'gs', 'q', 'Q', 'BT', 'ET', 'Do']);
@@ -282,8 +281,6 @@ const tooDeep = (maxNesting: number): ResourceLimitError => {
 
 const tooManySequences = (): ResourceLimitError =>
   new ResourceLimitError('marked-content-depth', `marked content nests deeper than ${String(MAX_STATE_DEPTH)}`);
-
-const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)} R`;
 
 // A resource name operations of a stream look up, and whether it is absent from the resources the stream reads, which is the same at every use.
 interface NameUse {
@@ -445,8 +442,7 @@ class Filter {
   // 7.8.3: the value a resource name stands for, unresolved, or undefined when it is absent, null or cannot be read, as the interpreter's resource lookup gives it.
   private resource(entries: PdfDictionaryEntries | undefined, name: Uint8Array): PdfDirectObject | undefined {
     const value = entries?.get(name);
-    const resolved = this.deref(value);
-    return resolved === undefined || resolved.kind === 'null' ? undefined : value;
+    return presentValue(this.deref(value)) === undefined ? undefined : value;
   }
 
   private propertyList(name: Uint8Array): PdfDirectObject | undefined {
@@ -556,13 +552,13 @@ class Filter {
 
   // Records that the operation starting at `start` looks up `name` of `category`.
   private use(start: number, category: ResourceCategory, name: Uint8Array): void {
-    const text = latin1(name);
-    const key = `${category} ${text}`;
+    const nameKey = this.context.plan.nameKeys.keyOf(name);
+    const key = `${category} ${nameKey}`;
     let id = this.nameIds.get(key);
     if (id === undefined) {
       id = this.nameUses.length;
       this.nameIds.set(key, id);
-      this.nameUses.push({ category, name: text, absent: this.resource(this.named(category), name) === undefined });
+      this.nameUses.push({ category, name: nameKey, absent: this.resource(this.named(category), name) === undefined });
     }
     if (this.useCount === this.useStarts.length) {
       const starts = allocate(Float64Array, this.useCount * 2, 'the offsets of the operations that look up resource names');
@@ -635,7 +631,7 @@ class Filter {
       if (name?.kind === 'name') {
         this.drawXObject(name.bytes, start, end);
       }
-    } else if (SHOWING.has(operator)) {
+    } else if (TEXT_SHOWING.has(operator)) {
       this.show(start, end);
     }
   }
@@ -1174,12 +1170,11 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     const object = deref(value);
     return object?.kind === 'dictionary' ? object.entries : undefined;
   };
-  // 7.8.3: the value a resource name stands for, as the filter's own lookup gives it.
+  // 7.8.3: the value a resource name, given by its key, stands for, as the filter's own lookup gives it.
   const lookup = (resources: PdfDictionaryEntries, category: ResourceCategory, name: string): PdfDirectObject | undefined => {
     const entries = dictionaryOf(resources.get(categoryKey(category)));
-    const value = entries === undefined ? undefined : entryNamed(entries, name);
-    const resolved = deref(value);
-    return resolved === undefined || resolved.kind === 'null' ? undefined : value;
+    const value = entries === undefined ? undefined : entryNamed(entries, plan.nameKeys.textOf(name));
+    return presentValue(deref(value)) === undefined ? undefined : value;
   };
   const pruning = new Map<PdfDictionaryEntries, Pruning>();
   const used = new Map<PdfDictionaryEntries, UsedNames>();
@@ -1225,7 +1220,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
     const names: UsedNames = new Map();
     const useName = (category: ResourceCategory, name: Uint8Array): void => {
-      addName(names, category, latin1(name));
+      addName(names, category, plan.nameKeys.keyOf(name));
     };
     for (const operation of readTransientContent([decoded], document.maxNesting)) {
       if (++budget.operations > budget.maxOperations) {
@@ -1244,7 +1239,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
         checked.values[0]?.kind === 'name' &&
         nameIs(checked.values[0].bytes, 'OC') &&
         checked.values[1]?.kind === 'name' &&
-        lookup(resources, 'Properties', latin1(checked.values[1].bytes)) !== undefined
+        lookup(resources, 'Properties', plan.nameKeys.keyOf(checked.values[1].bytes)) !== undefined
       ) {
         throw usesOptionalContent();
       }
@@ -1394,7 +1389,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
   const shared = new Set<Container>();
   // The categories kept whole that the copies of several dictionaries hold, each of which can take a value holding it.
   const sharedCategories = new Set<Container>();
-  const prune = resourcePruner(deref, category => {
+  const prune = resourcePruner(plan.nameKeys, deref, category => {
     shared.add(category);
     sharedCategories.add(category);
   });

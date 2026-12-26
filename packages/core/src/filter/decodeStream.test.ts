@@ -16,7 +16,7 @@ import { HeldBytes } from '../operation/heldBytes.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
-import { decodeOwnedStream, decodeStream, decodeWithEnds, readDecodeInputs, readStreamFilters } from './decodeStream.ts';
+import { decodeOwnedStream, decodeStream, decodeWithEnds, readDecodeInputs, readStreamFilters, streamFilterNames } from './decodeStream.ts';
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
@@ -677,6 +677,49 @@ describe('the items of Filter and DecodeParms', () => {
     const meter = unlimited();
     expect(readStreamFilters(input, deref, meter)).toStrictEqual([{ name, parameters: undefined }]);
     expect(meter.used).toBe(257);
+  });
+});
+
+const follow = (value: PdfDirectObject | undefined) => (value?.kind === 'reference' ? pdfName('DCT') : value);
+
+describe('the names a Filter entry gives', () => {
+  it('are read through references, in order, abbreviations expanded, a longer name cut and an item that is no name undefined', () => {
+    const long: PdfDirectObject = { kind: 'name', bytes: latin1Bytes(`${'N'.repeat(255)}MO`) };
+    expect([
+      streamFilterNames(undefined, follow, unlimited()),
+      streamFilterNames(pdfReference(20, 0), follow, unlimited()),
+      streamFilterNames(pdfArray([pdfName('A85'), pdfReference(20, 0), pdfInteger(1), long, pdfName('Crypt')]), follow, unlimited()),
+    ]).toStrictEqual([[], ['DCTDecode'], ['ASCII85Decode', 'DCTDecode', undefined, `${'N'.repeat(255)}M`, 'Crypt']]);
+  });
+
+  it('are any number, each item of an array charged 128 bytes before any is read', () => {
+    const names = pdfArray(Array.from({ length: 34 }, () => pdfReference(20, 0)));
+    const read = (maxBytes: number) => {
+      const meter = new WorkBudget(maxBytes, 'max-processed-bytes', 'exhausted');
+      let follows = 0;
+      const result = outcome(() => {
+        expect(
+          streamFilterNames(
+            names,
+            value => {
+              follows += value?.kind === 'reference' ? 1 : 0;
+              return follow(value);
+            },
+            meter,
+          ),
+        ).toStrictEqual(names.items.map(() => 'DCTDecode'));
+      });
+      return { result, follows };
+    };
+    expect([read(34 * 128), read(34 * 128 - 1)]).toStrictEqual([
+      { result: outcome(() => undefined), follows: 34 },
+      {
+        result: outcome(() => {
+          throw new ResourceLimitError('max-processed-bytes', 'exhausted');
+        }),
+        follows: 0,
+      },
+    ]);
   });
 });
 

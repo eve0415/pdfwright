@@ -3,6 +3,8 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
+import { nameIs } from '../object/nameBytes.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 const ROOT = pdfName('Root').bytes;
@@ -41,8 +43,8 @@ const sigFlags = (deref: Dereference, acroForm: PdfDirectObject | undefined): nu
     if (flags === undefined || flags.kind === 'null') {
       return undefined;
     }
-    const value = flags.kind === 'integer' || flags.kind === 'real' ? flags.value : undefined;
-    return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_FLAG_WORD ? value : 'unknown';
+    const value = numberOf(flags);
+    return value !== undefined && Number.isInteger(value) && value >= 0 && value <= MAX_FLAG_WORD ? value : 'unknown';
   } catch (error: unknown) {
     if (error instanceof ParseError) {
       return 'unknown';
@@ -77,7 +79,7 @@ const populatedSignatureField = (deref: Dereference, acroForm: PdfDirectObject |
         continue;
       }
       const type = deref(field.entries.get(FT));
-      const signature = type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) === 'Sig' : next.signature;
+      const signature = type?.kind === 'name' ? nameIs(type.bytes, 'Sig') : next.signature;
       const value = deref(field.entries.get(V)) ?? next.inheritedValue;
       if (signature && value !== undefined && value.kind !== 'null') {
         return true;

@@ -8,6 +8,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deterministicPow } from '../number/deterministicMath.ts';
+import { numberOf, presentValue, referenceKey } from '../object/objectValues.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { optionalCurrentMeter } from '../operation/operation.ts';
@@ -26,11 +27,9 @@ export type FunctionResolver = (value: PdfDirectObject) => PdfObject;
 /** Reads one entry of a function dictionary, named in ASCII, following an indirect reference. */
 export type EntryReader = (name: string) => PdfObject | undefined;
 
-const direct = (value: PdfDirectObject | undefined, resolve: FunctionResolver): PdfObject | undefined => {
-  // ISO 32000-1:2008, 7.3.10: any value may be an indirect reference; 7.3.7: a null value is the same as an absent entry.
-  const object = value?.kind === 'reference' ? resolve(value) : value;
-  return object?.kind === 'null' ? undefined : object;
-};
+// ISO 32000-1:2008, 7.3.10: any value may be an indirect reference; 7.3.7: a null value is the same as an absent entry.
+const direct = (value: PdfDirectObject | undefined, resolve: FunctionResolver): PdfObject | undefined =>
+  presentValue(value?.kind === 'reference' ? resolve(value) : value);
 
 /** The resolver of one reader, which charges the running operation, if there is one, for each item of an array the reader reached before: parsing charges an array once, but any number of functions can name it, and each reads all of it and keeps what it reads. */
 export const chargingRereads = (resolve: FunctionResolver): FunctionResolver => {
@@ -53,13 +52,11 @@ export const entryReader =
     direct(entryNamed(entries, name), resolve);
 
 export const numeric = (value: PdfObject | undefined, name: string): number => {
-  if (value?.kind === 'integer') {
-    return value.value;
+  const number = numberOf(value);
+  if (number === undefined) {
+    throw new ParseError(`function ${name} must be a number`, 0);
   }
-  if (value?.kind === 'real') {
-    return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
-  }
-  throw new ParseError(`function ${name} must be a number`, 0);
+  return number;
 };
 
 export const numberArray = (value: PdfObject | undefined, name: string, resolve: FunctionResolver): Array<number> => {
@@ -317,8 +314,6 @@ const buildFunction = (object: PdfObject, resolve: FunctionResolver, recurse: (i
   };
   return Object.assign(evaluateClipped, { domain });
 };
-
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 
 /**
  * Lists each indirect object a function graph is made of once: its function objects, indirect Functions arrays and indirect entry values.

@@ -5,6 +5,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { iccSignature } from './iccSignature.ts';
 import { readUint16Table } from './iccTags.ts';
+import { s15Fixed16 } from './s15Fixed16.ts';
 
 /** A colour lookup table with grid dimensions, channel counts, and 8-bit or 16-bit samples; parsing caps it at 16,777,216 entries with ResourceLimitError under ICC.1:2022, 10.10–10.11. */
 export interface Clut<Buffer extends ArrayBufferLike = ArrayBufferLike> {
@@ -82,15 +83,15 @@ export const readLut = <Buffer extends ArrayBufferLike>(bytes: Uint8Array<Buffer
     throw new InvalidProfileError('truncated ICC LUT data', 'bad-tag-data', { offset });
   }
   const matrix: Matrix3 = [
-    view.getInt32(offset + 12) / 65_536,
-    view.getInt32(offset + 16) / 65_536,
-    view.getInt32(offset + 20) / 65_536,
-    view.getInt32(offset + 24) / 65_536,
-    view.getInt32(offset + 28) / 65_536,
-    view.getInt32(offset + 32) / 65_536,
-    view.getInt32(offset + 36) / 65_536,
-    view.getInt32(offset + 40) / 65_536,
-    view.getInt32(offset + 44) / 65_536,
+    s15Fixed16(view, offset + 12),
+    s15Fixed16(view, offset + 16),
+    s15Fixed16(view, offset + 20),
+    s15Fixed16(view, offset + 24),
+    s15Fixed16(view, offset + 28),
+    s15Fixed16(view, offset + 32),
+    s15Fixed16(view, offset + 36),
+    s15Fixed16(view, offset + 40),
+    s15Fixed16(view, offset + 44),
   ];
   const inputStart = offset + headerSize;
   const clutStart = inputStart + inputBytes;

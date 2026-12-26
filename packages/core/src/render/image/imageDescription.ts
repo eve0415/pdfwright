@@ -7,12 +7,13 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { LONGEST_FILTER_NAME, MAX_FILTER_ENTRIES, MAX_FILTER_STAGES, readStreamFilterChain } from '../../filter/decodeStream.ts';
+import { MAX_FILTER_ENTRIES, MAX_FILTER_STAGES, readStreamFilterChain } from '../../filter/decodeStream.ts';
 import { undecodableFilter } from '../../filter/streamedChunks.ts';
+import { LONGEST_FILTER_NAME } from '../../object/filterName.ts';
 import { nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { MAX_QUOTED_NAME_BYTES } from '../page/renderWarnings.ts';
+import { MAX_QUOTED_NAME_BYTES, quotedName } from '../page/renderWarnings.ts';
 
 import { maskWords } from './imagePlan.ts';
 
@@ -134,11 +135,6 @@ export interface ImageEntries extends Omit<ImageDescription, 'stream' | 'mask' |
 /** What reading an image's dictionary gives: its entries, or the first of its filters that cannot be decoded, judged before its grid is read, since an image behind one, such as JPXDecode, may omit what the rest of its dictionary would need (8.9.5, Table 89). */
 export type ImageRead = ImageEntries | { readonly kind: 'undecodable'; readonly filter: string };
 
-const derefOf =
-  (document: DocumentInternals): Deref =>
-  value =>
-    value?.kind === 'reference' ? document.objects.deref(value) : value;
-
 const damaged = (message: string): ParseError => new ParseError(message, 0, 'image-invalid');
 
 // A positive integer, the way Table 89 requires Width, Height and BitsPerComponent to be.
@@ -187,12 +183,12 @@ const numbersEntry = (value: PdfObject | undefined, deref: Deref): NumbersEntry 
   };
 };
 
-// A filter name that names no filter, as an image's warning quotes it: a name of up to LONGEST_FILTER_NAME bytes whole, within its item's DESCRIPTION_ENTRY_BYTES, and a longer one by its first 256 bytes, which are charged before they are read, so that the work of a Filter item is bounded and charged whatever the length of its name. The spelling is built in one piece from a copy of those bytes, one character a byte, so that a reading that keeps it holds no more than its characters.
+// A filter name that names no filter, as an image's warning quotes it: a name of up to LONGEST_FILTER_NAME bytes whole, within its item's DESCRIPTION_ENTRY_BYTES, and a longer one by its first 256 bytes, which are charged before they are read, so that the work of a Filter item is bounded and charged whatever the length of its name.
 const spellFilter = (bytes: Uint8Array): string => {
   if (bytes.length > LONGEST_FILTER_NAME) {
     currentMeter().charge(Math.min(bytes.length, MAX_QUOTED_NAME_BYTES));
   }
-  return String.fromCharCode(...bytes.slice(0, MAX_QUOTED_NAME_BYTES));
+  return quotedName(bytes);
 };
 
 // The names of a stream's filters, read as readStreamFilters reads them, without copying a DecodeParms dictionary, a name that names no filter spelled as spellFilter spells it. A Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items is refused with ResourceLimitError `render-filter-stages` before either is read, and their items are charged first. `whose` names the stream for the refusal, as `its`.
@@ -301,7 +297,7 @@ export const readImageEntries = (
   stencil: boolean,
   inline: boolean,
 ): ImageRead => {
-  const deref = derefOf(document);
+  const deref: Deref = value => document.objects.deref(value);
   const filters = filterNames(dictionary, data, deref, 'its');
   const undecodable = undecodableFilter(filters);
   if (undecodable !== undefined) {
@@ -372,7 +368,7 @@ const softMaskImage = (document: DocumentInternals, dictionary: PdfDictionaryEnt
  * The description of an image whose dictionary or inline parameters gave `entries` in the current revision of the document's objects: its sample stream taken from `source`, the image budget keyed to `source.key`, the stream object or an inline image's data, and its SMask or Mask stream taken again from the dictionary, so that no Filter array is read again; each stream's DecodeParms is followed again, with at most one item of it for each of the stream's filters, by position, as is a soft mask's ColorSpace, none of it charged; its Decode, colour key and its mask's Decode and Matte are given with their counts, their items unread (NumberArray).
  */
 export const describeImage = (document: DocumentInternals, entries: ImageEntries, source: StreamSource): ImageDescription => {
-  const deref = derefOf(document);
+  const deref: Deref = value => document.objects.deref(value);
   const { mask } = entries;
   return {
     stream: sampleStream(source, entries.filters, deref),

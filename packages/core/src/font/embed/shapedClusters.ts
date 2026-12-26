@@ -2,6 +2,7 @@ import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { GlyphCluster, PositionedGlyph } from './glyphRun.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { isList } from '../../error/optionReader.ts';
 import { checkClusterText } from '../fontFile/textUnits.ts';
 
 import { MAX_GLYPH_NUMBER, checkRunGlyphs, checkRunText, validatePositionedGlyph } from './glyphRun.ts';
@@ -47,8 +48,6 @@ const fromEnd = (glyphs: ReadonlyArray<PositionedGlyph>): Array<PositionedGlyph>
     return { glyphId: glyph.glyphId, xAdvance: 0 - glyph.xAdvance, yAdvance: 0 - glyph.yAdvance, xOffset, yOffset };
   });
 };
-
-const array = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
 const runRange = (text: string, options: unknown) => {
   if (options === undefined) {
@@ -98,7 +97,7 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
   ) {
     throw new InvalidArgumentError('invalid font glyph count', 'glyph-font');
   }
-  if (!array(glyphs)) {
+  if (!isList(glyphs)) {
     throw new InvalidArgumentError('positioned glyphs must be an array', 'glyph-cluster');
   }
   checkRunGlyphs(glyphs.length);

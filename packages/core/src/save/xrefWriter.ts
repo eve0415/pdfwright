@@ -96,7 +96,7 @@ export const idArray = ([first, second]: readonly [Uint8Array, Uint8Array]): Pdf
 
 export const byteWidth = (value: number): number => {
   let width = 1;
-  while (value >= 256 ** width) {
+  while (value >= 2 ** (8 * width)) {
     width++;
   }
   return width;
@@ -128,10 +128,10 @@ class RowWriter {
     const { data, widths } = this;
     data[this.position++] = entry.type;
     for (let index = widths[0] - 1; index >= 0; index--) {
-      data[this.position++] = Math.floor(entry.field / 256 ** index) % 256;
+      data[this.position++] = Math.floor(entry.field / 2 ** (8 * index)) % 256;
     }
     for (let index = widths[1] - 1; index >= 0; index--) {
-      data[this.position++] = Math.floor(entry.generation / 256 ** index) % 256;
+      data[this.position++] = Math.floor(entry.generation / 2 ** (8 * index)) % 256;
     }
   }
 }

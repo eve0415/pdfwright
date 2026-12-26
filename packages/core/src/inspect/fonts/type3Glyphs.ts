@@ -11,7 +11,7 @@ import { forEachNameUse } from '../../content/nameUses.ts';
 import { TakenCount } from '../../error/heldCount.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { decodedBytes } from '../../filter/readStream.ts';
-import { dictionaryOf, latin1 } from '../../object/objectValues.ts';
+import { dictionaryOf, nameEquals } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 
@@ -57,7 +57,7 @@ const paintsImage = (document: DocumentInternals, operation: ContentOperation<Me
   const xObjects = dictionaryOf(document.objects.deref(resources?.get(XOBJECT)));
   const xObject = document.objects.deref(xObjects?.get(name.bytes));
   const subtype = xObject?.kind === 'stream' ? document.objects.deref(xObject.dictionary.get(SUBTYPE)) : undefined;
-  return subtype?.kind === 'name' && latin1(subtype.bytes) === 'Image';
+  return nameEquals(subtype, 'Image');
 };
 
 const readProcedure = (

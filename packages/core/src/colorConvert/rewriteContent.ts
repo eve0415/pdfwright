@@ -17,7 +17,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
-import { isTextRenderingMode } from '../content/operands.ts';
+import { FILLING_MODES, isTextRenderingMode, STROKING_MODES, TEXT_SHOWING } from '../content/operands.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -32,6 +32,7 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
 import { inlineNamesOf } from './inlineResources.ts';
@@ -319,8 +320,7 @@ const updateOverprint = (context: RewriteContext, entries: PdfDictionaryEntries)
 
 const transformed = (context: RewriteContext, source: ColorSource, values: ReadonlyArray<number>): Array<number> => {
   const output = new Float64Array(4);
-  const intent = context.options.intent === undefined || context.options.intent === 'document' ? context.state.intent : context.options.intent;
-  conversionTransform(context.options, source, intent).convert(Float64Array.from(values), output);
+  conversionTransform(context.options, source, conversionIntent(context.options, context.state.intent)).convert(Float64Array.from(values), output);
   return [...output];
 };
 
@@ -732,11 +732,6 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
 const FILL_PATH = new Set(['f', 'F', 'f*']);
 const STROKE_PATH = new Set(['S', 's']);
 const BOTH_PATH = new Set(['B', 'B*', 'b', 'b*']);
-export const TEXT_SHOW: ReadonlySet<string> = new Set(['Tj', 'TJ', "'", '"']);
-/** The text rendering modes that fill and that stroke (ISO 32000-1:2008, 9.3.6, Table 106). */
-export const TEXT_FILL: ReadonlySet<number> = new Set([0, 2, 4, 6]);
-export const TEXT_STROKE: ReadonlySet<number> = new Set([1, 2, 5, 6]);
-
 const NO_NEEDS: ModeNeeds = { zero: false, one: false };
 
 /** What painting with the fill colour of `state`, its stroke colour or both needs. */
@@ -818,7 +813,7 @@ const textNeeds = (context: RewriteContext, operation: SpannedContentOperation<M
   }
   const font = fontOf(context, state.font);
   if (font === undefined) {
-    return paintNeeds(state, { fill: TEXT_FILL.has(state.textRenderMode), stroke: TEXT_STROKE.has(state.textRenderMode) });
+    return paintNeeds(state, { fill: FILLING_MODES.has(state.textRenderMode), stroke: STROKING_MODES.has(state.textRenderMode) });
   }
   // ISO 32000-1:2008, 9.3.6: no rendering mode but 3 has any effect on text in a Type 3 font, whose glyphs paint as their own operators do.
   if (state.textRenderMode === 3) {
@@ -902,7 +897,7 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
     }
     return;
   }
-  if (TEXT_SHOW.has(operator) && context.textNeutralised) {
+  if (TEXT_SHOWING.has(operator) && context.textNeutralised) {
     neutralise(context, operation.start, operation.end);
   }
 };

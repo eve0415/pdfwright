@@ -1,15 +1,16 @@
 import type { ByteSource } from '../parse/byteSource.ts';
-import type { LexContext, LexLimits } from '../parse/lexer.ts';
+import type { LexLimits } from '../parse/lexer.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { STOP_POLL_BYTES } from '../error/workBudget.ts';
+import { nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { isRegular, isWhitespace } from '../parse/characterClass.ts';
+import { isDigit, isRegular, isWhitespace, startsNumber } from '../parse/characterClass.ts';
 import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
-import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit } from '../parse/lexer.ts';
+import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit, quietLexContext } from '../parse/lexer.ts';
 import { chargeLexer, DEFAULT_MAX_OBJECT_VALUES, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 export interface HeaderLocation {
@@ -33,20 +34,9 @@ const HEADER = [0x25, 0x50, 0x44, 0x46, 0x2d];
 const STARTXREF = [0x73, 0x74, 0x61, 0x72, 0x74, 0x78, 0x72, 0x65, 0x66];
 const EOF = [0x25, 0x25, 0x45, 0x4f, 0x46];
 const XREF = [0x78, 0x72, 0x65, 0x66];
-const XREF_NAME = [0x58, 0x52, 0x65, 0x66];
 const HEADER_SEARCH = 1024;
 const TRAILER_SEARCH = 4096;
 const CORRECTION = 64;
-
-// A context per use, so that interned names do not outlive it.
-const quiet = ({ maxTokenBytes, maxObjectBytes }: LexLimits): LexContext => ({
-  maxTokenBytes,
-  maxObjectBytes,
-  warn: (): void => {
-    // Probing for structure reports nothing; the parse that follows reports what it finds.
-  },
-  names: new Map(),
-});
 
 const matchesAt = (bytes: Uint8Array, position: number, pattern: ReadonlyArray<number>): boolean =>
   position >= 0 && pattern.every((byte, index) => bytes[position + index] === byte);
@@ -68,11 +58,6 @@ const lastIndexOf = (bytes: Uint8Array, pattern: ReadonlyArray<number>): number 
   }
   return -1;
 };
-
-const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
-
-// ISO 32000-1:2008, 7.3.3: the bytes a numeric object starts with, a digit, a sign or a period.
-const startsNumber = (byte: number | undefined): boolean => isDigit(byte) || byte === 0x2b || byte === 0x2d || byte === 0x2e;
 
 // CWE-400: a search past the fixed head or tail of the file charges each block of 1,024 bytes to the running operation before it reads it, so that it is refused at the budget rather than after reading the file.
 // The first occurrence of `pattern` that starts at `from` or later.
@@ -142,7 +127,7 @@ export const locateHeader = (source: ByteSource): HeaderLocation | undefined => 
 const readStartxref = (source: ByteSource, keyword: number, limits: LexLimits): StartxrefLocation | undefined => {
   const meter = currentMeter();
   try {
-    return source.parseAt(keyword, quiet(limits), meter, (window, local, context, parseMeter) => {
+    return source.parseAt(keyword, quietLexContext(limits), meter, (window, local, context, parseMeter) => {
       const lexer = new Lexer(window, local, context);
       try {
         lexer.next();
@@ -202,8 +187,7 @@ const TYPE = pdfName('Type').bytes;
 // ISO 32000-1:2008, 7.5.8.2, Table 17, Type: "shall be XRef for a cross-reference stream".
 const isXrefStreamDictionary = (lexer: Lexer, limits: ProbeLimits): boolean => {
   const value = parseObject(lexer, 64, fileValueLimit(limits));
-  const type = value.kind === 'dictionary' ? value.entries.get(TYPE) : undefined;
-  return type?.kind === 'name' && type.bytes.length === XREF_NAME.length && matchesAt(type.bytes, 0, XREF_NAME);
+  return value.kind === 'dictionary' && nameEquals(value.entries.get(TYPE), 'XRef');
 };
 
 // ISO 32000-1:2008, 7.3.10: an indirect object begins with its object number, its generation number and the keyword obj.
@@ -228,7 +212,7 @@ const objectHeaderAt = (lexer: Lexer, local: number): boolean => {
 const startsStreamSection = (source: ByteSource, offset: number, limits: ProbeLimits): boolean => {
   const meter = currentMeter();
   try {
-    return source.parseAt(offset, quiet(limits), meter, (window, local, context, parseMeter) => {
+    return source.parseAt(offset, quietLexContext(limits), meter, (window, local, context, parseMeter) => {
       const lexer = new Lexer(window, local, context);
       try {
         return objectHeaderAt(lexer, local) && isXrefStreamDictionary(lexer, limits);
@@ -245,12 +229,15 @@ const startsStreamSection = (source: ByteSource, offset: number, limits: ProbeLi
   }
 };
 
+/** Whether the bytes at `offset` are the keyword xref, which starts a classic cross-reference section (ISO 32000-1:2008, 7.5.4). */
+export const startsClassicSection = (source: ByteSource, offset: number): boolean => XREF.every((byte, index) => source.byteAt(offset + index) === byte);
+
 // A section starts with the keyword xref or with the header "n g obj" of a cross-reference stream.
 const startsSection = (source: ByteSource, offset: number, limits: ProbeLimits): boolean => {
   if (offset < 0 || offset >= source.length || isRegular(source.byteAt(offset - 1) ?? 0)) {
     return false;
   }
-  if (XREF.every((byte, index) => source.byteAt(offset + index) === byte)) {
+  if (startsClassicSection(source, offset)) {
     return !isRegular(source.byteAt(offset + 4) ?? 0);
   }
   // ISO 32000-1:2008, 7.3.10 and 7.3.3: the header of a cross-reference stream starts with an integer, and a number starts with a digit, a sign or a period, so no other byte is lexed from, such as white space or the start of a string, whose token can run to the end of the file.

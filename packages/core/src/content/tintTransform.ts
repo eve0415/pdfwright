@@ -15,6 +15,7 @@ import { boundedReal, createBoundedFunctionReader } from '../function/boundedFun
 import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../function/functionCost.ts';
 import { functionReads } from '../function/functionReads.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
+import { referenceKey } from '../object/objectValues.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
@@ -188,12 +189,7 @@ export class TintTransforms {
     }
     const value = space.items[3];
     // A transform depends only on its function, so spaces that name one indirect function share its transform; a direct function is known by its indirect space.
-    const key =
-      value?.kind === 'reference'
-        ? `function ${String(value.objectNumber)} ${String(value.generation)}`
-        : reference !== undefined
-          ? `space ${String(reference.objectNumber)} ${String(reference.generation)}`
-          : undefined;
+    const key = value?.kind === 'reference' ? `function ${referenceKey(value)}` : reference !== undefined ? `space ${referenceKey(reference)}` : undefined;
     const slot = key === undefined ? this.direct.get(space) : this.keyed.get(key);
     if (slot !== undefined && slot.built !== 'dropped') {
       if (slot !== this.newest && this.held.delete(slot)) {

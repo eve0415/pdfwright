@@ -52,6 +52,15 @@ export const registerInternals = (document: LoadedDocument, parts: DocumentInter
 /** The internals of a document this library loaded, or undefined for any other value. */
 export const internalsOf = (document: LoadedDocument): DocumentInternals | undefined => internals.get(document);
 
+/** The internals of the document an inspection call is given; a value loadDocument did not return throws InvalidArgumentError, whose argument is `document`. */
+export const inspectedInternals = (document: LoadedDocument): DocumentInternals => {
+  const parts = internals.get(document);
+  if (parts === undefined) {
+    throw new InvalidArgumentError('the document was not loaded by loadDocument', undefined, 'document');
+  }
+  return parts;
+};
+
 /** The internals of a document this library loaded, for a call that takes no other document; any other value throws ValidationError. */
 export const requireInternals = (document: LoadedDocument): DocumentInternals => {
   const parts = internals.get(document);

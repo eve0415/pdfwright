@@ -10,6 +10,7 @@ import type { Separation, SeparationRecord } from './separation.ts';
 import type { PdfShading, ShadingRecord } from './shading.ts';
 import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -18,7 +19,7 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } f
 import { DEVICE_COMPONENTS } from './color.ts';
 import { dropAdded } from './dropAdded.ts';
 import { formRecord } from './formRecord.ts';
-import { colorantKey, separationObject } from './separation.ts';
+import { separationObject } from './separation.ts';
 
 // The resources one content stream uses, registered while it is built and named in the order they are first used; shared by created and loaded documents.
 
@@ -345,7 +346,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
     },
     registerSeparation: separation => {
       const record = separationRecord(records, separation);
-      const key = `separation:${colorantKey(record.name)}`;
+      const key = `separation:${hexText(record.name)}`;
       const existing = resources.colorSpaces.get(key);
       if (existing !== undefined) {
         return existing.name;

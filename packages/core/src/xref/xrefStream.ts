@@ -8,6 +8,7 @@ import type { XrefSection } from './xrefSection.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
+import { nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
@@ -30,10 +31,6 @@ const TYPE = pdfName('Type').bytes;
 const SIZE = pdfName('Size').bytes;
 const INDEX = pdfName('Index').bytes;
 const W = pdfName('W').bytes;
-const XREF = pdfName('XRef').bytes;
-
-const isName = (value: PdfDirectObject | undefined, name: Uint8Array): boolean =>
-  value?.kind === 'name' && value.bytes.length === name.length && value.bytes.every((byte, index) => byte === name[index]);
 
 // ISO 32000-1:2008, 7.5.8.2: "The values of all entries shown in Table 17 shall be direct objects; indirect references shall not be permitted. For arrays (the Index and W entries), all of their elements shall be direct objects as well."
 const integers = (value: PdfDirectObject | undefined, key: string, offset: number): Array<number> => {
@@ -166,7 +163,7 @@ export const readXrefStream = (source: ByteSource, offset: number, context: Xref
   );
   const { value, source: extent } = object;
   const at = extent.objectStart;
-  if (value.kind !== 'stream' || !isName(value.dictionary.get(TYPE), XREF)) {
+  if (value.kind !== 'stream' || !nameEquals(value.dictionary.get(TYPE), 'XRef')) {
     throw new ParseError('not a cross-reference stream', at);
   }
   const { dictionary } = value;

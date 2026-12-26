@@ -9,6 +9,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { isTruncatedInput } from '../error/truncatedInput.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { undoPngBytes } from '../filter/predictor.ts';
 import { decodeChunks, InflateOutput, inflateStreamInto, inflateZlib } from '../flate/inflate.ts';
@@ -232,7 +233,7 @@ const readHeader = (chunk: Chunk): Header => {
 
 // PNG Third Edition, 10.1: image data and iCCP profiles are zlib datastreams with deflate compression.
 const inflateFailure = (error: unknown, offset: number, what: string): never => {
-  if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+  if (unreadable(error)) {
     return fail(offset, `${what} is invalid: ${error.message}`, isTruncatedInput(error) ? 'image-truncated' : 'image-invalid');
   }
   throw error;

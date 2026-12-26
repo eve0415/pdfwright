@@ -1,10 +1,10 @@
 import type { ByteSource } from '../parse/byteSource.ts';
-import type { LexContext, LexLimits } from '../parse/lexer.ts';
+import type { LexLimits } from '../parse/lexer.ts';
 import type { XrefSection } from './xrefSection.ts';
 
 import { allocate } from '../error/allocation.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit } from '../parse/lexer.ts';
+import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit, quietLexContext } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 
 import { loadHolders } from './loadHeld.ts';
@@ -344,21 +344,11 @@ export interface HeaderMismatch {
   readonly offset: number;
 }
 
-// A context per use, so that interned names do not outlive it.
-const quiet = ({ maxTokenBytes, maxObjectBytes }: LexLimits): LexContext => ({
-  maxTokenBytes,
-  maxObjectBytes,
-  warn: (): void => {
-    // Only the header's presence is checked here; parsing the object later reports what it finds.
-  },
-  names: new Map(),
-});
-
 /** Whether the bytes at `offset` begin with the header "n g obj" of the expected object, white space allowed before it (ISO 32000-1:2008, 7.3.10); the three tokens read are charged to the running operation. */
 export const headerMatches = (source: ByteSource, offset: number, expected: { objectNumber: number; generation: number }, limits: LexLimits): boolean => {
   const meter = currentMeter();
   try {
-    return source.parseAt(offset, quiet(limits), meter, (window, local, context, parseMeter) => {
+    return source.parseAt(offset, quietLexContext(limits), meter, (window, local, context, parseMeter) => {
       const lexer = new Lexer(window, local, context);
       try {
         const number = lexer.next();

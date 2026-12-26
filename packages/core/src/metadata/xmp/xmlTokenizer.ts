@@ -48,8 +48,8 @@ export interface XmlLimits {
 
 export const DEFAULT_XML_LIMITS: XmlLimits = { maxDepth: 64, maxAttributes: 256, maxTokens: 160_000 };
 
-// XML 1.0 (Fifth Edition), 2.2, production [2] Char: tab, line feed, carriage return, and the scalar values from U+0020 other than surrogates, U+FFFE and U+FFFF.
-const INVALID_CHARACTER = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/u;
+/** A character XML 1.0 (Fifth Edition), 2.2, production [2] Char, leaves out: one other than tab, line feed, carriage return and the scalar values from U+0020 other than surrogates, U+FFFE and U+FFFF. None can appear in XML text, even as a reference. */
+export const INVALID_CHARACTER: RegExp = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/u;
 // XML 1.0, 2.3, productions [4] and [4a], widened to every character from U+0080, since a name only has to be matched against its closing tag and namespace declarations.
 const NAME = /[A-Za-z_:\u0080-\u{10FFFF}][\w.:\u0080-\u{10FFFF}-]*/uy;
 const SPACE = /[ \t\r\n]*/uy;

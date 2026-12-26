@@ -7,7 +7,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
-import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
+import { dictionaryOf, latin1Bytes, nameEquals } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -47,7 +47,7 @@ export const shapeOf = (bytes: StreamBytes, maxNesting: number): Shape => {
 
 /** The procedure that glyph `name` of a Type 3 font names in `charProcs`, or null for a code without a name or whose name is not a key there, which paints nothing (ISO 32000-1:2008, 9.6.5 b). */
 export const glyphProcedure = (charProcs: PdfDictionaryEntries, name: string | undefined): PdfReference | null => {
-  const value = name === undefined ? undefined : charProcs.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+  const value = name === undefined ? undefined : charProcs.get(latin1Bytes(name));
   return value?.kind === 'reference' ? value : null;
 };
 

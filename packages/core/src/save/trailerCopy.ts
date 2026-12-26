@@ -2,16 +2,9 @@ import type { TrailerChange } from '../document/editedObjects.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 
 import { holdsName } from '../object/longNameKeys.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 // ISO 32000-1:2008, 7.5.6: "The added trailer shall contain all the entries except the Prev entry (if present) from the previous trailer".
 // XRefStm is also left out: 7.5.8.4 ties it to the section whose stream it names, and copying it forward would search that stream before the sections it follows.

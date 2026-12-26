@@ -1,12 +1,11 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 
 import { isUnreadableObject } from '../document/unreadableObject.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
+import { unreadable } from '../error/unreadable.ts';
+import { decodedDataOrError } from '../filter/readStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { currentMeter, mustPropagate } from '../operation/operation.ts';
+import { mustPropagate } from '../operation/operation.ts';
 import { IN_FILE } from '../xref/objectIndex.ts';
 
 /** The objects that hold metadata packets, by object number. */
@@ -34,10 +33,6 @@ export interface ScannedPackets {
 // XMP Part 1 7.3.2, Figure 6: the header processing instruction starts with <?xpacket begin=.
 const HEADER: ReadonlyArray<number> = [...new TextEncoder().encode('<?xpacket begin=')];
 const FILTER = pdfName('Filter').bytes;
-
-const ignore = (): void => {
-  // Warnings from decoding a packet do not change how many headers it holds.
-};
 
 const count = (bytes: Uint8Array): number => {
   let found = 0;
@@ -72,18 +67,11 @@ const decodedCount = (document: DocumentInternals, objectNumber: number): number
     if (value.kind !== 'stream' || !value.dictionary.has(FILTER)) {
       return undefined;
     }
-    return count(
-      decodeStream(value, {
-        maxDecodedBytes: document.maxDecodedBytes,
-        joinIdentity: document.objects.store.joinStream,
-        meter: currentMeter(),
-        warn: ignore,
-        deref: item => document.objects.deref(item),
-      }),
-    );
+    const decoded = decodedDataOrError(document, value);
+    return unreadable(decoded) ? 0 : count(decoded);
   } catch (error: unknown) {
     // A stream that cannot be decoded within its own limits holds no packet that can be counted; the operation's budget running out ends the operation.
-    if (!mustPropagate(error) && (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof ResourceLimitError)) {
+    if (!mustPropagate(error) && (unreadable(error) || error instanceof ResourceLimitError)) {
       return 0;
     }
     throw error;

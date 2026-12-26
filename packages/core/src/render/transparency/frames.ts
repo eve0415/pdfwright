@@ -1,5 +1,5 @@
+import type { BlendMode } from '../../content/blendModes.ts';
 import type { SoftMask } from '../../content/interpreter.ts';
-import type { BlendMode } from '../blend.ts';
 import type { ColourMode, NamedColorants, RenderColours } from '../colour/renderColour.ts';
 import type { Blending, CoverageMask, Raster } from '../composite.ts';
 import type { CompositeTarget } from '../page/pageRender.ts';
@@ -14,12 +14,10 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { compositeArea, compositeBand, compositeColours, compositeKnockout, compositeLayer, compositeNonIsolated, underlayBackdrop } from '../composite.ts';
 import { bufferLimitName } from '../page/renderWarnings.ts';
-import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, intersectBounds, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
+import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, intersectBounds, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES, unionBounds } from '../path.ts';
 import { pastRenderBytes } from '../renderMemory.ts';
 
 import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMaskArea } from './softMasks.ts';
-
-const LITTLE_ENDIAN = new Uint8Array(Uint16Array.of(1).buffer, 0, 1)[0] === 1;
 
 /** The bytes a buffered frame's record is reserved at beside its pixels: the frame, its raster, its box, the wrapper of its pixel array without the pixels, the entry and level that hold it, and for a soft mask's frame what it is reduced with. Measured at 430 to 500 bytes of heap on Node for a group's, and about 50 more for a soft mask's. */
 export const BUFFER_RECORD_BYTES = 1024;
@@ -174,10 +172,8 @@ const groupAlphaBytes = (frame: BufferFrame): number => (frame.groupAlpha === un
 const needsBackdrop = (frame: BufferFrame | undefined): boolean =>
   frame !== undefined && frame.kind === 'group' && !frame.isolated && frame.groupAlpha === undefined && !frame.backdropRefused;
 
-const union = (a: Bounds | undefined, b: Bounds): Bounds =>
-  a === undefined
-    ? b
-    : { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) };
+// What a buffer has painted once `area` is painted too.
+const dirtied = (dirty: Bounds | undefined, area: Bounds): Bounds => (dirty === undefined ? area : unionBounds(dirty, area));
 
 // One paint's compositing kernel, over the buffer, mask and blending it is routed to.
 type Kernel = (raster: Raster, mask?: CoverageMask, blending?: Blending) => void;
@@ -338,7 +334,8 @@ export class Frames {
           if (red === 255 && green === 255 && blue === 255) {
             rgba.fill(255);
           } else {
-            const packed = LITTLE_ENDIAN ? ((255 << 24) | (blue << 16) | (green << 8) | red) >>> 0 : ((red << 24) | (green << 16) | (blue << 8) | 255) >>> 0;
+            // The word an engine of either byte order reads one pixel's four bytes as.
+            const [packed = 0] = new Uint32Array(Uint8Array.of(red, green, blue, 255).buffer, 0, 1);
             new Uint32Array(rgba.buffer, rgba.byteOffset, pixels).fill(packed);
           }
         }
@@ -455,7 +452,7 @@ export class Frames {
     } else {
       compositeLayer(parent.raster, frame.raster, area, frame.alpha, mask, blendingOf(frame.blendMode, parent.groupAlpha));
     }
-    parent.dirty = union(parent.dirty, area);
+    parent.dirty = dirtied(parent.dirty, area);
   }
 
   /**
@@ -543,7 +540,7 @@ export class Frames {
         });
       },
       knockout: (fill, stroke) => {
-        route(union(fill.band, stroke.band), (raster, mask, blending) => {
+        route(unionBounds(fill.band, stroke.band), (raster, mask, blending) => {
           compositeKnockout(raster, fill, stroke, mask, blending);
         });
       },
@@ -576,6 +573,6 @@ export class Frames {
       this.charges.blended(pixels);
     }
     paint(frame.raster, mask, blendingOf(paintBlend, frame.groupAlpha));
-    frame.dirty = union(frame.dirty, area);
+    frame.dirty = dirtied(frame.dirty, area);
   }
 }

@@ -13,42 +13,41 @@ import type {
   PaintEvent,
 } from '../../content/interpreter.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
+import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { HeldAccount } from '../../operation/heldBytes.ts';
+import type { HeldAccount, HeldBytes } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 
 import { sameBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes, withoutParameters } from '../../content/defaultColorSpace.ts';
-import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
-  CLIP_PATHS_HELD,
+  DEFAULT_MAX_GLYPHS,
   INSPECTION_KEPT_CONTENT_LIMITS,
-  FILLING_MODES,
+  interpretationHolders,
   interpretPage,
   interpreterLimits,
   paintAlpha,
   paintOverprint,
   paintOverprintMode,
-  STROKING_MODES,
 } from '../../content/interpreter.ts';
+import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
-import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
-import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
+import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
-import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
@@ -59,7 +58,6 @@ import { isType3Text, markBeforeColour, ownSpaceCount, paintsInTextColour, patte
 import { SpellingStreams } from './spellingStreams.ts';
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
-const MAX_GLYPHS = 1_000_000;
 // The colours a walk keeps resolved by value, and the most components a colour kept has, so that the keys they hold stay small.
 const MAX_KEPT_RESOLUTIONS = 4096;
 const MAX_KEYED_COMPONENTS = 32;
@@ -492,7 +490,7 @@ const NO_EXTENSION: PaintExtension<object, never> = {
 /** Walks one page's paints for one call, keeping frozen snapshots of what paints share. */
 class PaintWalker<G extends object, E extends object> {
   private readonly read: ObjectReader;
-  private readonly objects: NonNullable<ReturnType<typeof internalsOf>>['objects'];
+  private readonly objects: DocumentInternals['objects'];
   private readonly defaults: DefaultColorSpaces;
   private readonly palettes: IndexedPalettes;
   private readonly tints: TintTransforms;
@@ -550,7 +548,7 @@ class PaintWalker<G extends object, E extends object> {
   stopped = false;
 
   constructor(
-    parts: NonNullable<ReturnType<typeof internalsOf>>,
+    parts: DocumentInternals,
     visit: (item: (PagePaint & G) | E) => 'stop' | undefined,
     extension: PaintExtension<G, E>,
     optionalContent: OptionalContent | undefined,
@@ -1030,10 +1028,7 @@ class PaintWalker<G extends object, E extends object> {
     }
     // A family name is the same space however often the content spells it. The reference a space was read from is one `colourIn` hands the tint transforms while no edit has changed it.
     const space = use.space?.kind === 'name' ? (colorSpaceFamily(this.read, use.space) ?? use.space) : use.space;
-    const live =
-      use.reference !== undefined && use.revision === this.objects.objectRevision
-        ? `${String(use.reference.objectNumber)} ${String(use.reference.generation)}`
-        : '';
+    const live = use.reference !== undefined && use.revision === this.objects.objectRevision ? referenceKey(use.reference) : '';
     const key = `${live}/${use.components.join(' ')}`;
     if (this.keptRevision !== this.objects.objectRevision) {
       this.keptRevision = this.objects.objectRevision;
@@ -1434,10 +1429,7 @@ export const runPaintWalk = <G extends object, E extends object>(
   formsOf: () => NonNullable<WalkPaintsOptions['forms']>,
 ): PaintWalk =>
   withCappedDocumentOperation(document, processedBytesCap(call, options), () => {
-    const parts = internalsOf(document);
-    if (parts === undefined) {
-      throw new InvalidArgumentError('the document was not loaded by loadDocument');
-    }
+    const parts = inspectedInternals(document);
     // A callback without type checking can be anything.
     const callback: unknown = visit;
     if (typeof callback !== 'function') {
@@ -1446,21 +1438,8 @@ export const runPaintWalk = <G extends object, E extends object>(
     const limits = interpreterLimits(call, options);
     const mode = optionalContentMode(call, options.optionalContent);
     const forms = formsOf();
-    const maxHeldBytes = heldBytesCap(call, options, parts);
-    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call });
-    const unnest = nestHeld(parts, held);
-    try {
-      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
-      const holding = held.limited ? held : undefined;
-      const release = holding === undefined ? undefined : holdDocument(parts, holding);
-      try {
-        return walk(parts, pageIndex, visit, options, { limits, mode, forms }, extension, holding);
-      } finally {
-        release?.();
-      }
-    } finally {
-      unnest();
-    }
+    const held = ledger ?? callLedger(call, heldBytesCap(call, options, parts));
+    return withHeldDocument(parts, held, holding => walk(parts, pageIndex, visit, options, { limits, mode, forms }, extension, holding));
   });
 
 interface WalkSettings {
@@ -1471,7 +1450,7 @@ interface WalkSettings {
 
 // Walks the page's paints, with the holders taking through `holding` when it is given and giving everything back before it returns or throws.
 const walk = <G extends object, E extends object>(
-  parts: NonNullable<ReturnType<typeof internalsOf>>,
+  parts: DocumentInternals,
   pageIndex: number,
   visit: (item: (PagePaint & G) | E) => 'stop' | undefined,
   options: Omit<WalkPaintsOptions, 'forms'>,
@@ -1489,6 +1468,7 @@ const walk = <G extends object, E extends object>(
   const walker = new PaintWalker(parts, visit, extension, reader === 'ignore' ? undefined : reader, holding);
   const { draw } = walker.extension;
   const { clips } = extension;
+  const { held, kept } = interpretationHolders(holding);
   const readHeld = holding?.account('The objects read');
   // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
   const read = new Set<number>();
@@ -1506,7 +1486,7 @@ const walk = <G extends object, E extends object>(
           ...limits,
           ...INSPECTION_KEPT_CONTENT_LIMITS,
           ...(clips === undefined ? null : { maxClipPaths: clips.maxClipPaths, maxClipPathBytes: clips.maxClipPathBytes, lostTextClips: 'keep' }),
-          maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
+          maxGlyphs: options.maxGlyphs ?? DEFAULT_MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: reader,
           // The groups each paint is under, which optional content ignored does not read.
@@ -1515,14 +1495,12 @@ const walk = <G extends object, E extends object>(
           forms,
           // A form walked once for each state keys its state by the resource chain's identity.
           resourceChains: forms === 'once-per-state' ? 'all' : 'bounded',
-          held: holding?.account('The content interpretation'),
+          held,
           kept:
-            holding === undefined
+            holding === undefined || kept === undefined
               ? undefined
               : {
-                  clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
-                  content: holding.account('The kept content'),
-                  fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
+                  ...kept,
                   forms: holding.account('The form states'),
                   ...(clips === undefined ? null : { clipCopies: clips.copies }),
                 },

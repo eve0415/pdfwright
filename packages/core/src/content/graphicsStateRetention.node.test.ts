@@ -2,35 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
 import { renderPage } from '../render/renderPage.ts';
+import { heldBytes } from '../testing/heldHeap.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// Node's process.memoryUsage takes no arguments and returns an object.
-const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
-
-// The heap and ArrayBuffer bytes still held after two collections; the node project starts its workers with --expose-gc.
-const heldBytes = (): number => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  // Node defines globalThis.process with a getter.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
-  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
-  if (!isCollector(gc) || typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
-    throw new Error('the node project must expose gc and process.memoryUsage');
-  }
-  gc();
-  gc();
-  const usage = node.memoryUsage();
-  if (!('heapUsed' in usage) || !('arrayBuffers' in usage)) {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  const { heapUsed, arrayBuffers } = usage;
-  if (typeof heapUsed !== 'number' || typeof arrayBuffers !== 'number') {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  return heapUsed + arrayBuffers;
-};
 
 const SENTINEL = 9999;
 const form = '/Type/XObject/Subtype/Form/BBox[0 0 1 1]';

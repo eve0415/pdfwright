@@ -213,7 +213,7 @@ export const convertedMesh = (document: LoadedDocument): MeshInfo => {
   }
   return {
     data,
-    colorSpace: new TextDecoder('latin1').decode(color.bytes),
+    colorSpace: latin1Text(color.bytes),
     decodeLength: decode.items.length,
     componentBits: componentBits.value,
     shadingType: shadingType.value,

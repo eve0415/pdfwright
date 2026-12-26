@@ -9,27 +9,26 @@ import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { CidFontSubtype, FontEncodingSummary, FontModel, FontSubtype, FontWarningCode } from '../../font/fontModel.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { HeldBytes } from '../../operation/heldBytes.ts';
 import type { ResourceWalk, UnreadableObject } from '../../resourceGraph/walkResources.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
 import { hexText } from '../../bytes/hexText.ts';
-import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
-import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
-import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
-import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
+import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { TakenCount } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
+import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { BYTES_OBJECT_BYTES, fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
 import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { walkAcroFormResources, walkAnnotationResources, walkPageResources, walkResources } from '../../resourceGraph/walkResources.ts';
@@ -170,14 +169,6 @@ const PROBLEM_OF_WARNING: Readonly<Record<FontWarningCode, FontProblemCode>> = {
   'to-unicode-unreadable': 'to-unicode-unreadable',
   'to-unicode-range-overflow': 'to-unicode-range-overflow',
   'widths-unknown': 'widths-missing',
-};
-
-const internals = (document: LoadedDocument): DocumentInternals => {
-  const parts = internalsOf(document);
-  if (parts === undefined) {
-    throw new InvalidArgumentError('the document was not loaded by loadDocument');
-  }
-  return parts;
 };
 
 // ISO 32000-1:2008, 9.6.2.2: the standard 14 fonts are Type 1 fonts, told by their BaseFont names.
@@ -724,45 +715,20 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
  */
 export const listFontsHeld = (document: LoadedDocument, options: ListFontsOptions, ledger: HeldBytes | undefined): FontInventory =>
   withCappedDocumentOperation(document, processedBytesCap('listFonts', options), () => {
-    const parts = internals(document);
+    const parts = inspectedInternals(document);
     // A value outside the type, as a caller without type checking can pass, is refused rather than read as true.
     if (options.shownOn !== undefined && typeof options.shownOn !== 'boolean') {
       throw new InvalidArgumentError(`listFonts: shownOn ${shownValue(options.shownOn)} is not a boolean`);
     }
     const limits = interpreterLimits('listFonts', options);
-    const maxHeldBytes = heldBytesCap('listFonts', options, parts);
-    const held = ledger ?? new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'listFonts' });
-    const unnest = nestHeld(parts, held);
-    try {
-      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside, so that without one they do no counting work and nothing they decide depends on it.
-      const holding = held.limited ? held : undefined;
-      const release = holding === undefined ? undefined : holdDocument(parts, holding);
-      try {
-        return listPages(parts, options, limits, holding);
-      } finally {
-        release?.();
-      }
-    } finally {
-      unnest();
-    }
+    const held = ledger ?? callLedger('listFonts', heldBytesCap('listFonts', options, parts));
+    return withHeldDocument(parts, held, holding => listPages(parts, options, limits, holding));
   });
 
 // Walks the resources of every page and, unless `shownOn` is false, its content through one font cache, with the holders taking through `holding` when it is given and giving everything back before it returns or throws.
 const listPages = (parts: DocumentInternals, options: ListFontsOptions, limits: InterpreterLimits, holding: HeldBytes | undefined): FontInventory => {
   const fonts = new FontCache(parts, options.cmapProvider, 'whole-call');
-  const releaseFonts =
-    holding === undefined
-      ? undefined
-      : fonts.holdIn(
-          holding.elastic(
-            'The font cache',
-            bytes => {
-              fonts.dropHeld(bytes);
-            },
-            'call',
-            FONT_CACHE_HELD,
-          ),
-        );
+  const releaseFonts = holdWholeCallFonts(fonts, holding);
   const inventory = holding === undefined ? undefined : new TakenCount(holding.account('The font inventory'));
   const listing: Listing = {
     document: parts,
@@ -779,14 +745,7 @@ const listPages = (parts: DocumentInternals, options: ListFontsOptions, limits: 
         : {
             inventory,
             procedures: holding.account('The Type 3 glyph procedures'),
-            interpretation: {
-              held: holding.account('The content interpretation'),
-              kept: {
-                clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
-                content: holding.account('The kept content'),
-                fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
-              },
-            },
+            interpretation: interpretationHolders(holding),
           },
   };
   try {

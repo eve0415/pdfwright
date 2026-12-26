@@ -14,12 +14,13 @@ import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFuncti
 
 import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { latin1 } from '../object/objectValues.ts';
+import { latin1, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { CategoryItems, patternShading, shadingItems } from './categoryItems.ts';
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { spotSpaces } from './convertSpots.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
@@ -27,7 +28,7 @@ import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { shadingIntents, useKey } from './paintScan.ts';
-import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
+import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { DEFAULT_TOLERANCE } from './sampleCmykFunction.ts';
 import { convertedBackground, convertedShadingFunction } from './shadingFunction.ts';
 import { planShadingSpace } from './shadingSpace.ts';
@@ -117,9 +118,6 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const intentOf = ({ options, intent }: ShadingContext): RenderingIntent =>
-  options.intent === undefined || options.intent === 'document' ? (intent ?? 'relativeColorimetric') : options.intent;
-
 const planShading = (
   context: ShadingContext,
   reference: PdfReference | undefined,
@@ -141,7 +139,7 @@ const planShading = (
     cache: context.spots.memo.spaces,
   });
   if (space.kind !== 'rgb' && space.kind !== 'gray') {
-    const planned = planShadingSpace(context, color, { resolved: space, intent: intentOf(context) });
+    const planned = planShadingSpace(context, color, { resolved: space, intent: conversionIntent(context.options, context.intent) });
     return planned === undefined ? undefined : { reference, shading, conversion: planned, background: undefined };
   }
   const channels = space.kind === 'rgb' ? 3 : 1;
@@ -154,7 +152,7 @@ const planShading = (
   if (functionValue === undefined) {
     return invalid('function shading has no Function');
   }
-  const intent = intentOf(context);
+  const intent = conversionIntent(context.options, context.intent);
   const transform = conversionTransform(context.options, space.source, intent);
   const conversion = `${intent}|${spaceKey(space, context.spots.memo.spaces)}`;
   const key = `${functionText(functionValue)}|${String(dimensions)}|${domain.join(' ')}|${conversion}`;

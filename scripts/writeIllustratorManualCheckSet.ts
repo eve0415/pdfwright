@@ -1,5 +1,5 @@
 import type { NativeData, PrivateDataOptions } from '../packages/illustrator/src/container/privateData.ts';
-import type { Coordinate, IllustratorDocument } from '../packages/illustrator/src/model/illustratorDocument.ts';
+import type { IllustratorDocument } from '../packages/illustrator/src/model/illustratorDocument.ts';
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 import { cmyk, createDocument, loadDocument, mm, pdfDate, pdfName, pt, rect } from '../packages/core/src/index.ts';
 import { attachIllustratorData } from '../packages/illustrator/src/attachIllustratorData.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
+import { rulerOrigin } from '../packages/illustrator/src/model/canvas.ts';
+import { coordinateNumber } from '../packages/illustrator/src/model/coordinateNumber.ts';
 import { firstArtboard } from '../packages/illustrator/src/model/firstArtboard.ts';
 import { prepareDocument } from '../packages/illustrator/src/model/prepareDocument.ts';
 import { formatNativeNumber } from '../packages/illustrator/src/native/formatNativeNumber.ts';
@@ -78,7 +80,6 @@ export const contentSizeFrame = (native: Uint8Array): Uint8Array => {
   output.set(frame.subarray(6), 9);
   return output;
 };
-const coordinate = (value: Coordinate): number => (typeof value === 'number' ? value : Number(value.numerator) / Number(value.denominator));
 
 const makePdf = (model: IllustratorDocument, native: NativeData, options: PrivateDataOptions): Uint8Array => {
   const document = createDocument();
@@ -145,14 +146,14 @@ const referencePage = (model: IllustratorDocument): Uint8Array => {
   const page = createDocument();
   const artboard = firstArtboard(model);
   const items = model.layers.flatMap(layer => layer.items);
-  page.addPage({ mediaBox: rect(pt(0), pt(0), pt(coordinate(artboard.width)), pt(coordinate(artboard.height))) }).draw(content => {
+  page.addPage({ mediaBox: rect(pt(0), pt(0), pt(coordinateNumber(artboard.width)), pt(coordinateNumber(artboard.height))) }).draw(content => {
     content.strokeColor(cmyk(0, 0, 0, 1));
     content.fillColor(cmyk(0, 0, 0, 1));
     content.lineWidth(0.5);
     for (const item of items) {
       if (item.kind === 'raster' && item.bounds !== undefined) {
         const { x, y, width, height } = item.bounds;
-        content.path(outline => outline.rect(coordinate(x), coordinate(y), coordinate(width), coordinate(height)));
+        content.path(outline => outline.rect(coordinateNumber(x), coordinateNumber(y), coordinateNumber(width), coordinateNumber(height)));
         content.stroke();
       }
       if (item.kind !== 'path') {
@@ -160,12 +161,12 @@ const referencePage = (model: IllustratorDocument): Uint8Array => {
       }
       for (const subpath of item.geometry.subpaths) {
         content.path(outline => {
-          outline.moveTo(coordinate(subpath.start[0]), coordinate(subpath.start[1]));
+          outline.moveTo(coordinateNumber(subpath.start[0]), coordinateNumber(subpath.start[1]));
           for (const segment of subpath.segments) {
             if (segment.kind === 'line') {
-              outline.lineTo(coordinate(segment.to[0]), coordinate(segment.to[1]));
+              outline.lineTo(coordinateNumber(segment.to[0]), coordinateNumber(segment.to[1]));
             } else if (segment.kind === 'curve') {
-              const [x1, y1, x2, y2, x, y] = [...segment.control1, ...segment.control2, ...segment.to].map(coordinate);
+              const [x1, y1, x2, y2, x, y] = [...segment.control1, ...segment.control2, ...segment.to].map(value => coordinateNumber(value));
               outline.curveTo(x1 ?? 0, y1 ?? 0, x2 ?? 0, y2 ?? 0, x ?? 0, y ?? 0);
             }
           }
@@ -178,10 +179,10 @@ const referencePage = (model: IllustratorDocument): Uint8Array => {
       }
       const { shape } = item.fill.paint.gradient;
       const start = shape.kind === 'linear' ? shape.start : shape.center;
-      const end = shape.kind === 'linear' ? shape.end : ([coordinate(shape.center[0]) + coordinate(shape.radius), shape.center[1]] as const);
-      content.path(square => square.rect(coordinate(start[0]) - 2, coordinate(start[1]) - 2, 4, 4));
+      const end = shape.kind === 'linear' ? shape.end : ([coordinateNumber(shape.center[0]) + coordinateNumber(shape.radius), shape.center[1]] as const);
+      content.path(square => square.rect(coordinateNumber(start[0]) - 2, coordinateNumber(start[1]) - 2, 4, 4));
       content.fill('nonzero');
-      content.path(square => square.rect(coordinate(end[0]) - 2, coordinate(end[1]) - 2, 4, 4));
+      content.path(square => square.rect(coordinateNumber(end[0]) - 2, coordinateNumber(end[1]) - 2, 4, 4));
       content.stroke();
     }
   });
@@ -354,9 +355,9 @@ export const writeDiagnosticLadder = async (directory: string, relativeExport: s
   add('diagnostic-05-registration.pdf', insertAfter(insertBefore(current, '%AI3_Cropmarks:', registrationComment), '0 0 Pb\r', registration));
   const textDocument = blockThrough(source, ['%AI11_BeginTextDocument\r', '%AI11_EndTextDocument\r']);
   const artboard = firstArtboard(model);
-  const rulerX = Math.floor(8191.5 - coordinate(artboard.width) / 2);
-  const height = coordinate(artboard.height);
-  const rulerY = Math.floor(8191.5 - height / 2) + height;
+  const height = coordinateNumber(artboard.height);
+  const [rulerX, rulerLow] = rulerOrigin(coordinateNumber(artboard.width), height, false);
+  const rulerY = rulerLow + height;
   const textDocumentString = textDocument.toString('utf8');
   if (!Buffer.from(textDocumentString).equals(textDocument)) {
     throw new Error('diagnostic text document is not UTF-8 safe to splice');

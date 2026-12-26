@@ -8,29 +8,13 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
+import { collect } from '../../testing/heldHeap.ts';
 import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { RenderColours } from './renderColour.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// The node project starts its workers with --expose-gc.
-const collect = async (): Promise<void> => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  // A WeakRef keeps its target until the job that made or read it has ended, so each collection runs in a later task.
-  for (let pass = 0; pass < 5; pass += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
-    gc();
-  }
-};
 
 // A resolver over a document of `objects` whose parsed objects are not cached, so that nothing but the resolver can hold a space it was given.
 const resolverOver = (objects: ReadonlyArray<TestObject>): RenderColours => {

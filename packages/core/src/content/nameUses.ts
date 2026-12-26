@@ -2,6 +2,7 @@ import type { ResourceCategory } from '../document/resourceSharing.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { ContentOperand, InlineImage } from './contentOperations.ts';
 
+import { holdsName } from '../object/longNameKeys.ts';
 import { latin1 } from '../object/objectValues.ts';
 
 import { directValues } from './contentOperations.ts';
@@ -37,7 +38,7 @@ export const forEachNameUse = (
       use(first, head.bytes);
     }
   } else if (operator === 'cs' || operator === 'CS') {
-    if (head?.kind === 'name' && !NAMED_FAMILIES.has(latin1(head.bytes))) {
+    if (head?.kind === 'name' && !holdsName(NAMED_FAMILIES, latin1(head.bytes))) {
       use('ColorSpace', head.bytes);
     }
   } else if (operator === 'scn' || operator === 'SCN') {
@@ -52,7 +53,7 @@ export const forEachNameUse = (
     }
   } else if (image !== undefined) {
     const space = inlineImageParameters(directValues(image.parameters)).get('ColorSpace');
-    if (space?.kind === 'name' && !INLINE_FAMILIES.has(latin1(space.bytes))) {
+    if (space?.kind === 'name' && !holdsName(INLINE_FAMILIES, latin1(space.bytes))) {
       use('ColorSpace', space.bytes);
     }
   }

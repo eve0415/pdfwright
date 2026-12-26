@@ -1,3 +1,4 @@
+import { latin1 } from '../object/objectValues.ts';
 import { cutDetail } from '../warning/warningText.ts';
 
 /** Typed codes for tolerated or reconstructed PDF damage, from header and cross-reference repairs to stream and page problems under ISO 32000-1:2008, 7.5, and `warnings-truncated`, the last warning of a document that kept only its first 1,024, whose detail counts the rest. */
@@ -50,9 +51,9 @@ export interface LoadWarning {
 /** The most bytes of the file a load warning's detail quotes. */
 export const MAX_QUOTED_BYTES = 256;
 
-/** Bytes of the file as a load warning's detail quotes them: each of the first MAX_QUOTED_BYTES as the Latin-1 character of its value, so that a cut never splits a character, then `…` when there were more, decoded in one step so that the detail holds one flat string. */
+/** Bytes of the file as a load warning's detail quotes them: each of the first MAX_QUOTED_BYTES as the Latin-1 character of its value, so that a cut never splits a character, then `…` when there were more. */
 export const quotedBytes = (bytes: Uint8Array): string => {
-  const quoted = String.fromCharCode(...bytes.subarray(0, MAX_QUOTED_BYTES));
+  const quoted = latin1(bytes.subarray(0, MAX_QUOTED_BYTES));
   return bytes.length > MAX_QUOTED_BYTES ? `${quoted}…` : quoted;
 };
 

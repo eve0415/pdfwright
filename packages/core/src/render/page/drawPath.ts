@@ -11,9 +11,8 @@ import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { vectorLength } from '../../number/vectorLength.ts';
-import { clipCoverage } from '../clip.ts';
-import { multiplyBytes } from '../coverageBytes.ts';
+import { clipBounds, clipCoverage } from '../clip.ts';
+import { multiplyBytes, roundHalfUp } from '../coverageBytes.ts';
 import { MODE_TEST_SEGMENTS } from '../coverageMode.ts';
 import { Flattener, flattenPath } from '../flatten.ts';
 import { guardBandFlat } from '../guardBand.ts';
@@ -25,10 +24,11 @@ import {
   HeldTally,
   intersectBounds,
   MAX_PATH_SEGMENTS,
-  pixelBounds,
   SUBPATH_POINT_BYTES,
   SUBPATH_RECORD_BYTES,
   subpathBytes,
+  unionBounds,
+  unitOf,
 } from '../path.ts';
 import { strokePath } from '../stroke.ts';
 
@@ -171,15 +171,6 @@ const JOINS = ['miter', 'round', 'bevel'] as const;
 const SQRT2 = Math.sqrt(2);
 // The singular values are computed through a difference that cancels for a similarity, so a pen exactly a pixel across can come out up to about 1e-8 short of it; a pen within a millionth of a pixel of one pixel is taken as one pixel.
 const PIXEL_SLACK = 1e-6;
-
-// The unit vector along a nonzero vector, scaled by its largest coordinate first so that neither square overflows or underflows.
-const unitOf = ({ x, y }: Point): Point => {
-  const scale = Math.max(Math.abs(x), Math.abs(y));
-  const u = x / scale;
-  const v = y / scale;
-  const length = vectorLength(u, v);
-  return { x: u / length, y: v / length };
-};
 
 // The box of the points it is given one at a time, as Math.min and Math.max fold them, undefined for none or where a coordinate is NaN.
 class PointBox {
@@ -462,20 +453,13 @@ export interface StrokePart {
   readonly alpha: number;
 }
 
-const roundByte = (value: number): number => Math.floor(value + 0.5);
-
 /**
  * Cuts the unclipped coverages of a fill and a stroke by the clip once, in place, so that the knockout of the two cut coverages is the knockout of the unclipped ones cut by the clip (ISO 32000-1:2008, 8.5.4 and 11.7.4.4).
  * With the clip's coverage k at a pixel, found over the union of the two bands as clipCoverage multiplies in a rectangle's area, as a share of the page box's while a soft mask's group is drawn (CompositeTarget.partialPage), and a mask, the stroke becomes fs' = k × fs and the fill ff' = k × ff × (1 − fs) / (1 − fs'), which leaves k × (1 − fs) × ff of the fill beside k × fs of the stroke, each rounded to a byte; where k is 255 both are unchanged.
  * The clip's coverage, one byte per pixel of the union, is reserved with the memory while it is held, and its pixels are charged as cells.
  */
 const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stroke: PartCoverage): void => {
-  const union: Bounds = {
-    left: Math.min(fill.band.left, stroke.band.left),
-    top: Math.min(fill.band.top, stroke.band.top),
-    right: Math.max(fill.band.right, stroke.band.right),
-    bottom: Math.max(fill.band.bottom, stroke.band.bottom),
-  };
+  const union = unionBounds(fill.band, stroke.band);
   const pixels = bandPixels(union);
   surface.charges.cells(pixels);
   if (
@@ -516,7 +500,7 @@ const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stro
         }
         const fs = strokeRow !== undefined && x >= strokeBand.left && x < strokeBand.right ? (stroke.coverage[strokeRow + x] ?? 0) : 0;
         const cut = multiplyBytes(k, fs);
-        fill.coverage[index] = cut === 255 ? ff : Math.min(255, roundByte((k * ff * (255 - fs)) / (255 * (255 - cut))));
+        fill.coverage[index] = cut === 255 ? ff : Math.min(255, roundHalfUp((k * ff * (255 - fs)) / (255 * (255 - cut))));
       }
     }
     for (let y = strokeBand.top; y < strokeBand.bottom; y++) {
@@ -577,10 +561,7 @@ const paintSources = (surface: FillSurface, clip: Clip, fill: FillSource | undef
   const { target } = surface;
   const page = target.partialPage;
   // A knockout's parts are scanned within the pixels the clip can reach and cut by the clip afterwards; while a soft mask's group is drawn, within the page box too, so that they take the part of the page's last pixels on the page as the clip's other paints do (CompositeTarget.partialPage).
-  let box = pixelBounds(clip.rect);
-  if (clip.mask !== undefined) {
-    box = intersectBounds(box, clip.mask.bounds);
-  }
+  let box = clipBounds(clip);
   if (page !== undefined) {
     box = intersectBounds(box, page);
   }

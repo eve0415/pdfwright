@@ -16,6 +16,7 @@ import { changedObjectBytes } from '../save/mergeSerialize.ts';
 
 import { readChange } from './editedObjects.ts';
 import { checkPageBox, createInheritedCache, inherited, readPageRectangle } from './loadedPage.ts';
+import { PAGE_BOXES } from './pageTree.ts';
 
 interface SavedBoxContext {
   readonly changes: ReadonlyMap<number, ObjectChange>;
@@ -187,7 +188,7 @@ export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<
     }
     const left: Array<BoxName> = [];
     let inheritedCrop = false;
-    for (const name of ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const) {
+    for (const name of PAGE_BOXES) {
       const entry = boxEntry(edited, page, { name, cache: editedCache });
       if (entry === undefined) {
         continue;

@@ -32,7 +32,7 @@ import { BlendingSpaces } from './blendingSpaces.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 import { ItemPoints, convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
-import { ImageReads, orientation, readPageImage } from './pageImages.ts';
+import { ImageReads, orientation, readPageImage, referenceKey } from './pageImages.ts';
 import { areaOf, hasSegment, strokeGeometryOf } from './pathGeometry.ts';
 import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
 
@@ -657,8 +657,7 @@ class PageReader {
     if ('construct' in chain) {
       return { kind: 'refused', construct: chain.construct };
     }
-    const { objectNumber, generation } = paint.image;
-    const key = `${String(objectNumber)} ${String(generation)}`;
+    const key = referenceKey(paint.image);
     let image = this.images.get(key);
     if (image === undefined) {
       image = readPageImage(this.document, this.reads, paint.image);

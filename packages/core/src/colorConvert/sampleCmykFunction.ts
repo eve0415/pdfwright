@@ -7,6 +7,7 @@ import { labEvaluator } from '../color/profilePipeline.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { wholePower } from '../number/wholePower.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -53,7 +54,7 @@ const evaluated = (config: CmykFunctionConfig, input: ReadonlyArray<number>): Fl
 
 const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
   const { dimensions, domain } = config;
-  const count = grid ** dimensions;
+  const count = wholePower(grid, dimensions);
   if (!Number.isSafeInteger(count) || count > 100_000) {
     throw new ResourceLimitError('color-function-samples', 'colour function table exceeds the sampling limit');
   }
@@ -61,7 +62,7 @@ const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
   for (let index = 0; index < count; index++) {
     const inputs: Array<number> = [];
     for (let axis = 0; axis < dimensions; axis++) {
-      const fraction = (Math.floor(index / grid ** axis) % grid) / (grid - 1);
+      const fraction = (Math.floor(index / wholePower(grid, axis)) % grid) / (grid - 1);
       inputs.push((domain[axis * 2] ?? 0) + fraction * ((domain[axis * 2 + 1] ?? 1) - (domain[axis * 2] ?? 0)));
     }
     values.set(evaluated(config, inputs), index * 4);
@@ -75,14 +76,15 @@ const centreError = (config: CmykFunctionConfig, values: Float64Array, grid: num
   const lab = labEvaluator(destination, 'relativeColorimetric', config.lut8LabEncoding ?? 'icc');
   const cells = grid - 1;
   let measured = cells;
-  while (measured ** dimensions > MAXIMUM_GRID) {
+  while (wholePower(measured, dimensions) > MAXIMUM_GRID) {
     measured--;
   }
+  const count = wholePower(measured, dimensions);
   const corners = 2 ** dimensions;
-  const strides = Array.from({ length: dimensions }, (_, axis) => grid ** axis);
+  const strides = Array.from({ length: dimensions }, (_, axis) => wholePower(grid, axis));
   let maximum = 0;
-  for (let index = 0; index < measured ** dimensions; index++) {
-    const cell = strides.map((_, axis) => Math.floor(((Math.floor(index / measured ** axis) % measured) * cells) / measured));
+  for (let index = 0; index < count; index++) {
+    const cell = strides.map((_, axis) => Math.floor(((Math.floor(index / wholePower(measured, axis)) % measured) * cells) / measured));
     const input = cell.map((position, axis) => {
       const low = domain[axis * 2] ?? 0;
       return low + ((position + 0.5) / cells) * ((domain[axis * 2 + 1] ?? 1) - low);

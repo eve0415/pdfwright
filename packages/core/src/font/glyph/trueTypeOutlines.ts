@@ -5,7 +5,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { ARGS_ARE_WORDS, HAVE_SCALE, HAVE_TWO_BY_TWO, HAVE_XY_SCALE, MORE_COMPONENTS, argumentBytes, transformBytes } from '../trueType/componentRecord.ts';
 import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM, glyphLocations } from '../trueType/glyphBounds.ts';
-import { sfntReader } from '../trueType/sfnt.ts';
+import { sfntReader, signed16 } from '../trueType/sfnt.ts';
 
 import { GlyphPathBuilder, MAX_OUTLINE_CONTOURS, MAX_OUTLINE_POINTS } from './glyphPath.ts';
 
@@ -75,8 +75,6 @@ export interface TrueTypeOutlines {
    */
   readonly outline: (glyph: number, work?: OutlineWork, keep?: (units: number) => boolean) => TrueTypeGlyph;
 }
-
-const signed16 = (value: number): number => (value >= 0x80_00 ? value - 0x1_00_00 : value);
 
 const fail = (message: string, offset: number, reason: ParseReason = 'font-invalid'): ParseError => new ParseError(message, offset, reason);
 

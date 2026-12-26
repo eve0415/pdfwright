@@ -62,7 +62,7 @@ interface ExistingIntent {
 }
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const sameIdentity = (a: IccProfile, b: IccProfile): boolean => a.identity.every((byte, index) => byte === b.identity[index]);
+const sameIdentity = (a: IccProfile, b: IccProfile): boolean => sameBytes(a.identity, b.identity);
 
 interface ReadExistingInput {
   readonly internals: DocumentInternals;

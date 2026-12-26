@@ -1,44 +1,12 @@
-/** The standard blend modes (ISO 32000-1:2008, 11.3.5, Tables 136 and 137); the content interpreter reads Compatible as Normal. */
-export type BlendMode =
-  | 'Normal'
-  | 'Multiply'
-  | 'Screen'
-  | 'Overlay'
-  | 'Darken'
-  | 'Lighten'
-  | 'ColorDodge'
-  | 'ColorBurn'
-  | 'HardLight'
-  | 'SoftLight'
-  | 'Difference'
-  | 'Exclusion'
-  | 'Hue'
-  | 'Saturation'
-  | 'Color'
-  | 'Luminosity';
+import type { BlendMode } from '../content/blendModes.ts';
 
-const BLEND_MODES = {
-  Normal: true,
-  Multiply: true,
-  Screen: true,
-  Overlay: true,
-  Darken: true,
-  Lighten: true,
-  ColorDodge: true,
-  ColorBurn: true,
-  HardLight: true,
-  SoftLight: true,
-  Difference: true,
-  Exclusion: true,
-  Hue: true,
-  Saturation: true,
-  Color: true,
-  Luminosity: true,
-} as const satisfies Record<BlendMode, true>;
+import { BLEND_MODES } from '../content/blendModes.ts';
 
-const isBlendMode = (name: string): name is BlendMode => Object.hasOwn(BLEND_MODES, name);
+const NAMES: ReadonlySet<string> = new Set(BLEND_MODES);
 
-/** The blend mode a name gives, Normal for a name that is not a standard blend mode (ISO 32000-1:2008, 11.3.5: an unrecognised name is treated as Normal). */
+const isBlendMode = (name: string): name is BlendMode => NAMES.has(name);
+
+/** The blend mode a name gives, Normal for a name that is not a standard blend mode (ISO 32000-1:2008, 11.3.5: an unrecognised name is treated as Normal), Compatible, which the content interpreter reads as Normal, included. */
 export const blendModeOf = (name: string): BlendMode => (isBlendMode(name) ? name : 'Normal');
 
 const screen = (backdrop: number, source: number): number => backdrop + source - backdrop * source;

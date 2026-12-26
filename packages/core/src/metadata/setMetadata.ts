@@ -16,12 +16,13 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 import { changedObjectChunks } from '../save/mergeSerialize.ts';
 
-import { changesDigest, deriveInstanceId, resolveDocumentId } from './identifiers.ts';
+import { changesDigest, deriveInstanceId, resolveDocumentId, SAMPLE_ID } from './identifiers.ts';
 import { XMP_MM_NAMESPACE } from './mapping.ts';
 import { scanPackets } from './packetScan.ts';
 import { MetadataReader, readMetadataState } from './readMetadata.ts';
@@ -69,8 +70,6 @@ const TYPE = pdfName('Type').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 // ISO 32000-1:2008, Table 5: these entries describe how a stream's data is encoded or where it is kept, and the new packet is written unfiltered in the file.
 const STREAM_DATA_KEYS = new Set(['Length', 'Filter', 'DecodeParms', 'DL', 'F', 'FFilter', 'FDecodeParms']);
-
-const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
 // An identifier may be written as text or, as XMP Part 1 7.5 allows for a URI simple value, as rdf:resource.
 const packetText = (packet: ReadPacket | undefined, name: string): string | undefined => {
@@ -148,9 +147,6 @@ const packetTarget = (state: MetadataState, components: ReadonlyArray<ComponentP
   }
   return components.some(component => component.reference.objectNumber === xmp.reference.objectNumber) ? undefined : xmp.reference;
 };
-
-// Any InstanceID of the derived form serves to check that the values can be written; the real one is derived when the document is saved.
-const SAMPLE_INSTANCE_ID = 'uuid:00000000-0000-0000-0000-000000000000';
 
 const previousInstanceIds = new WeakMap<EditedObjects, string | undefined>();
 
@@ -275,7 +271,7 @@ interface Prepared {
   readonly resolved: ResolvedInput;
   readonly documentId: string;
   readonly previous: string | undefined;
-  /** The values the packet is written with, whose InstanceID is the caller's, or SAMPLE_INSTANCE_ID when it is derived. */
+  /** The values the packet is written with, whose InstanceID is the caller's, or SAMPLE_ID when it is derived. */
   readonly values: ManagedValues;
   readonly writer: CheckedWriter;
   readonly plan: Plan;
@@ -293,7 +289,7 @@ const prepare = (document: DocumentInternals, input: MetadataInput, options: Set
   const versionId = packetText(packet, 'VersionID');
   const renditionClass = packetText(packet, 'RenditionClass');
   const documentId = documentIdOf(document, packet, options.documentId);
-  const values = managedValues(resolved, input, { documentId, instanceId: options.instanceId ?? SAMPLE_INSTANCE_ID, versionId, renditionClass });
+  const values = managedValues(resolved, input, { documentId, instanceId: options.instanceId ?? SAMPLE_ID, versionId, renditionClass });
   const writer = packetWriter(state.xmp, options, { sample: values, kept: resolved.kept });
   const info = infoDictionary(state.info?.entries, resolved, input);
   const reachable = reachableObjects(document).objects;

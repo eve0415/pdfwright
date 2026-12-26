@@ -2,6 +2,7 @@ import { ValidationError } from '../../error/validationError.ts';
 import { DC_NAMESPACE, PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE, XMP_NAMESPACE } from '../mapping.ts';
 
 import { RDF_NAMESPACE } from './readXmp.ts';
+import { INVALID_CHARACTER } from './xmlTokenizer.ts';
 
 /** The values of the properties a metadata edit manages, already resolved and formatted; undefined leaves a property out. */
 export interface ManagedValues {
@@ -22,10 +23,7 @@ export interface ManagedValues {
   readonly renditionClass?: string | undefined;
 }
 
-// XML 1.0 (Fifth Edition), 2.2, production [2] Char: C0 controls other than tab, line feed and carriage return, surrogates, U+FFFE and U+FFFF cannot appear in XML text, even as references.
-const UNREPRESENTABLE = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/u;
-
-const EVERY_UNREPRESENTABLE = new RegExp(UNREPRESENTABLE, 'gu');
+const EVERY_UNREPRESENTABLE = new RegExp(INVALID_CHARACTER, 'gu');
 
 /** `value` without the characters XML 1.0 cannot carry. */
 export const representable = (value: string): string => value.replaceAll(EVERY_UNREPRESENTABLE, '');
@@ -39,7 +37,7 @@ const escapeAttribute = (value: string): string => escapeText(value).replaceAll(
 /** Throws ValidationError xmp-unrepresentable when a value holds a character XML 1.0 cannot carry, which the Info string could hold but the packet could not. */
 export const checkRepresentable = (values: ManagedValues): void => {
   for (const [name, value] of Object.entries(values)) {
-    if (typeof value === 'string' && UNREPRESENTABLE.test(value)) {
+    if (typeof value === 'string' && INVALID_CHARACTER.test(value)) {
       throw new ValidationError(`the ${name} value holds a character that XML 1.0 cannot represent`, 'xmp-unrepresentable');
     }
   }

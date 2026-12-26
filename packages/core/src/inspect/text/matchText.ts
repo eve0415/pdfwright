@@ -4,6 +4,7 @@ import type { TextFold } from './folds.ts';
 import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { GlyphLayout } from './orderGlyphs.ts';
 
+import { sameBytes } from '../../bytes/compareBytes.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
@@ -614,8 +615,7 @@ const TRANSLATION_TOLERANCE = 0.005;
 // A copy lies closer than this fraction of the font size to the first run: a shadow's offset, not a character set beside another.
 const COPY_DISTANCE = 0.25;
 
-const sameCode = (a: PageGlyph, b: PageGlyph): boolean =>
-  a.font === b.font && a.code.length === b.code.length && a.code.every((byte, index) => byte === b.code[index]);
+const sameCode = (a: PageGlyph, b: PageGlyph): boolean => a.font === b.font && sameBytes(a.code, b.code);
 
 // Whether the runs are copies of the first: the same codes in the same fonts, with origins moved by one translation per copy, shorter than a quarter of the font size and half the run's advance so that the copies overlap.
 const copies = (runs: ReadonlyArray<ReadonlyArray<PageGlyph>>): boolean => {

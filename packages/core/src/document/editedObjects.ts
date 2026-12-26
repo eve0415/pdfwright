@@ -9,6 +9,7 @@ import type { DecodedStreams, ObjectStore, Spelling } from './objectStore.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { latin1, referenceLabel } from '../object/objectValues.ts';
 import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { retainStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
@@ -127,8 +128,6 @@ export const readChange = (store: ObjectStore, objectNumber: number, generation:
   }
   return change.value;
 };
-
-const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
 // What undoes the edits of a run that has not ended: for each object it changed, the change and producer the object had when the run began, so that undoing the run costs what the run changed and not what the document holds.
 interface UndoJournal {
@@ -535,13 +534,13 @@ export class EditedObjects implements ObjectResolver {
   private current(reference: PdfReference): void {
     const generation = this.generationOf(reference.objectNumber);
     if (generation === undefined) {
-      throw new InvalidArgumentError(`object ${label(reference)} is not in use; create objects with object()`);
+      throw new InvalidArgumentError(`object ${referenceLabel(reference)} is not in use; create objects with object()`);
     }
     if (generation !== reference.generation) {
       throw new InvalidArgumentError(`object ${String(reference.objectNumber)} has generation ${String(generation)}, not ${String(reference.generation)}`);
     }
     if (this.holdsObjects(reference.objectNumber)) {
-      throw new InvalidArgumentError(`object ${label(reference)} is an object stream that holds objects in use`);
+      throw new InvalidArgumentError(`object ${referenceLabel(reference)} is an object stream that holds objects in use`);
     }
   }
 
@@ -591,7 +590,7 @@ export class EditedObjects implements ObjectResolver {
    * Size, Prev, XRefStm and ID describe the saved file and are the writers' own.
    */
   setTrailerEntry(key: Uint8Array, value: PdfDirectObject | undefined): void {
-    const name = new TextDecoder('latin1').decode(key);
+    const name = latin1(key);
     if (WRITER_KEYS.has(name)) {
       throw new InvalidArgumentError(`the trailer ${name} entry is written by the save`);
     }

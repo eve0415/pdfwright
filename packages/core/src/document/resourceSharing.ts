@@ -14,8 +14,9 @@ import { currentMeter } from '../operation/operation.ts';
 /** The resource dictionary categories of ISO 32000-1:2008, 7.8.3, Table 33 that map names to resources. */
 export type ResourceCategory = 'ExtGState' | 'ColorSpace' | 'Pattern' | 'Shading' | 'XObject' | 'Font' | 'Properties';
 
-const CATEGORIES = ['ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'XObject', 'Font', 'Properties'] as const satisfies ReadonlyArray<ResourceCategory>;
-const CATEGORY_KEYS = CATEGORIES.map(category => ({ category, key: pdfName(category).bytes }));
+/** Every resource category, in the order of Table 33. */
+export const RESOURCE_CATEGORIES: ReadonlyArray<ResourceCategory> = ['ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'XObject', 'Font', 'Properties'];
+const CATEGORY_KEYS = RESOURCE_CATEGORIES.map(category => ({ category, key: pdfName(category).bytes }));
 
 const RESOURCES = pdfName('Resources').bytes;
 
@@ -114,7 +115,7 @@ export class ResourceSharing {
   category(page: PageEntry, category: ResourceCategory, reference: PdfReference): boolean {
     // Resources that do not parse may still name a category object of the file, so it is treated as shared and copied rather than changed; they cannot name an object added since loading, such as that copy. The same goes for a category Table 33 does not have, which only a caller without type checking can ask about.
     const unknown = !this.objects.added(reference.objectNumber);
-    return CATEGORIES.includes(category) ? this.reachedByAnother(page, categoryKey(category, reference), unknown) : unknown;
+    return RESOURCE_CATEGORIES.includes(category) ? this.reachedByAnother(page, categoryKey(category, reference), unknown) : unknown;
   }
 
   private reachedByAnother(page: PageEntry, key: string, countDamaged: boolean): boolean {
@@ -289,7 +290,7 @@ export class ResourceSharing {
   // What the Resources entry of one page or page tree node names; `through` takes the number of the object a reference there names.
   private named(holder: PdfReference, through: (objectNumber: number) => void): Named {
     // The entry and the categories of the dictionary it names, each looked up once.
-    chargeItems(1 + CATEGORIES.length);
+    chargeItems(1 + RESOURCE_CATEGORIES.length);
     let reference: PdfReference | undefined;
     try {
       const dictionary = this.objects.resolve(holder.objectNumber, holder.generation);

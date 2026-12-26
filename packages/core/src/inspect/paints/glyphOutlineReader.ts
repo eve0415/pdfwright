@@ -4,14 +4,15 @@ import type { GlyphOutline } from '../../font/fontFile/parseOpenTypeFont.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { FontProvider } from '../../font/glyph/fontProvider.ts';
 import type { PdfDirectObject, PdfReference, ReadonlyPdfDictionary } from '../../object/pdfObject.ts';
+import type { HeldBytes } from '../../operation/heldBytes.ts';
 import type { PaintGlyphOutline } from './walkGeometry.ts';
 
-import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
-import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
+import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
-import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
+import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
 import { drawFont } from '../../font/drawFont.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { MAX_COMPARED_FONT_STEPS } from '../../font/fontValueComparison.ts';
@@ -19,9 +20,8 @@ import { MAX_KEPT_FONTS } from '../../font/glyph/fontOutlineReader.ts';
 import { FontProviderError } from '../../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../../font/glyph/glyphOutlineCache.ts';
 import { writtenForm } from '../../font/writtenForm.ts';
-import { latin1 } from '../../object/objectValues.ts';
+import { dottedReferenceKey, latin1 } from '../../object/objectValues.ts';
 import { ownedCopy } from '../../object/publicObject.ts';
-import { HeldBytes } from '../../operation/heldBytes.ts';
 import { currentMeter, pollStop } from '../../operation/operation.ts';
 
 import { DEFAULT_MAX_PATH_POINTS, PaintGlyphOutlines } from './paintGlyphOutlines.ts';
@@ -264,10 +264,7 @@ export class DirectKeys {
  * A document this library did not load and an option outside its type throw InvalidArgumentError, and so does a call of the reader made from inside one of its own calls, such as from its `fontProvider` or `cmapProvider` or the document's `shouldStop`, with reason `glyph-outline-reentry`, since a call keeps state of its own until it returns.
  */
 export const createGlyphOutlineReader = (document: LoadedDocument, options?: GlyphOutlineReaderOptions): GlyphOutlineReader => {
-  const parts = internalsOf(document);
-  if (parts === undefined) {
-    throw new InvalidArgumentError('the document was not loaded by loadDocument');
-  }
+  const parts = inspectedInternals(document);
   const settings = readOptions(options);
   const cap = processedBytesCap(CALL, settings);
   const maxHeldBytes = heldBytesCap(CALL, settings, parts);
@@ -276,21 +273,9 @@ export const createGlyphOutlineReader = (document: LoadedDocument, options?: Gly
   const directKeys = new DirectKeys();
 
   const read = (value: PdfDirectObject, codes: ReadonlyArray<number>, holding: HeldBytes | undefined): ReadonlyMap<number, FontGlyphOutline> => {
-    const key = value.kind === 'reference' ? `${String(value.objectNumber)}.${String(value.generation)}` : directKeys.keyOf(value);
+    const key = value.kind === 'reference' ? dottedReferenceKey(value) : directKeys.keyOf(value);
     const fonts = new FontCache(parts, settings.cmapProvider, 'whole-call', 'glyph-outlines');
-    const releaseFonts =
-      holding === undefined
-        ? undefined
-        : fonts.holdIn(
-            holding.elastic(
-              'The font cache',
-              bytes => {
-                fonts.dropHeld(bytes);
-              },
-              'call',
-              FONT_CACHE_HELD,
-            ),
-          );
+    const releaseFonts = holdWholeCallFonts(fonts, holding);
     // The public copies the result holds, counted until the call returns as walkGeometry counts a text paint's: once for each copy the outline cache keeps, and for every other.
     const copiesHeld = holding?.account('The glyph outline copies');
     const copies = new Set<GlyphOutline>();
@@ -361,48 +346,37 @@ export const createGlyphOutlineReader = (document: LoadedDocument, options?: Gly
     const value = readFont(font);
     const distinct = readCodes(codes);
     try {
-      return withCappedDocumentOperation(document, cap, () => {
-        const held = new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: CALL });
-        const unnest = nestHeld(parts, held);
-        try {
-          // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside.
-          const holding = held.limited ? held : undefined;
-          const release = holding === undefined ? undefined : holdDocument(parts, holding);
-          try {
-            // What the reader keeps across calls gives way to the call's other holders, as a font cache does.
-            const cache = holding?.elastic(
-              'The glyph outline cache',
-              () => {
-                reader.dropOutlines();
-              },
-              'call',
-              GLYPH_OUTLINE_HELD,
-            );
-            const programs = holding?.elastic(
-              'The glyph outline programs',
-              bytes => {
-                reader.dropPrograms(bytes);
-              },
-              'call',
-            );
-            // What the reader kept from earlier calls is dropped when it does not fit the call's bound.
-            const kept = Math.ceil((reader.outlineCacheBytes * GLYPH_OUTLINE_HELD.numerator) / GLYPH_OUTLINE_HELD.denominator) + reader.programBytes;
-            if (programs !== undefined && !programs.fitsAfterDropping(kept)) {
-              reader.dropKept();
-            }
-            reader.beginCall(cache === undefined || programs === undefined ? undefined : { outlines: cache, programs });
-            try {
-              return read(value, distinct, holding);
-            } finally {
-              reader.endCall();
-            }
-          } finally {
-            release?.();
+      return withCappedDocumentOperation(document, cap, () =>
+        withHeldDocument(parts, callLedger(CALL, maxHeldBytes), holding => {
+          // What the reader keeps across calls gives way to the call's other holders, as a font cache does.
+          const cache = holding?.elastic(
+            'The glyph outline cache',
+            () => {
+              reader.dropOutlines();
+            },
+            'call',
+            GLYPH_OUTLINE_HELD,
+          );
+          const programs = holding?.elastic(
+            'The glyph outline programs',
+            bytes => {
+              reader.dropPrograms(bytes);
+            },
+            'call',
+          );
+          // What the reader kept from earlier calls is dropped when it does not fit the call's bound.
+          const kept = Math.ceil((reader.outlineCacheBytes * GLYPH_OUTLINE_HELD.numerator) / GLYPH_OUTLINE_HELD.denominator) + reader.programBytes;
+          if (programs !== undefined && !programs.fitsAfterDropping(kept)) {
+            reader.dropKept();
           }
-        } finally {
-          unnest();
-        }
-      });
+          reader.beginCall(cache === undefined || programs === undefined ? undefined : { outlines: cache, programs });
+          try {
+            return read(value, distinct, holding);
+          } finally {
+            reader.endCall();
+          }
+        }),
+      );
     } catch (error: unknown) {
       // What fontProvider threw, carried out of the reader, as walkGeometry throws it.
       if (error instanceof FontProviderError) {

@@ -11,6 +11,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
 import type { ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
@@ -37,7 +38,7 @@ import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { holdsName } from '../object/longNameKeys.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { dictionaryOf, dottedReferenceKey, latin1, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameEquals, numberOf, numbersOf, presentValue } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
@@ -58,14 +59,15 @@ import {
   STOP_POLL_OPERATIONS,
 } from './contentOperations.ts';
 import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents, processComponents } from './defaultColorSpace.ts';
-import { FontSelections } from './fontSelections.ts';
+import { FontSelections, HELD_FONTS_HELD } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inlineImageKey, inlineImageParameters } from './inlineImageParameters.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
-import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
-import { checkOperands, isTextRenderingMode } from './operands.ts';
+import { IDENTITY, isFiniteMatrix, multiply, multiplyAt, transformPoint } from './matrix.ts';
+import { NAMED_FAMILIES } from './nameUses.ts';
+import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
@@ -137,7 +139,7 @@ const SHOWN_ARRAYS_HELD_BYTES = 256;
 export const CLIP_COPY_GLYPH_POINTS = 4;
 
 /** What a held-bytes ledger with a bound of its own counts `InterpretOptions.kept.clips` at: 1.1 times what it takes, above the 4.9 MiB the paths and text clip glyphs of the clipping paths kept were measured to hold at 4,718,592 bytes counted (docs/rendering.md, Memory). */
-export const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
+const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
 
 /** The default for `InterpretOptions.maxClipPaths`: 65,536 clipping paths, about 37 MB of heap at CLIP_PATH_BYTES and one point each. */
 export const MAX_CLIP_PATHS = 65_536;
@@ -186,11 +188,29 @@ export const dashCopyHeldBytes = (length: number): number => DASH_COPY_BYTES + l
 /** The default for `InterpretOptions.maxKeptGraphicsStates`, and its figure in rendering at the default keptStateScaleBytes: 4,096. */
 export const KEPT_GRAPHICS_STATES = 4096;
 
+/** The default for `InterpretOptions.maxGlyphs`, and for the option of that name of the calls that pass it on: 1,000,000. */
+export const DEFAULT_MAX_GLYPHS = 1_000_000;
+
 /** Page inspections bound kept content and tracked streams independently. */
 export const INSPECTION_KEPT_CONTENT_LIMITS: Required<Pick<InterpretOptions, 'maxKeptContentBytes' | 'maxKeptContentRecords'>> = {
   maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
   maxKeptContentRecords: 65_536,
 };
+
+/** The counts an interpretation takes what it holds through, `InterpretOptions` `held` and `kept`: accounts of a call's ledger under the names a `max-held-bytes` refusal gives, each at the figure its holder was measured at; none without a ledger. */
+export const interpretationHolders = (
+  holding: HeldBytes | undefined,
+): { readonly held?: HeldAccount; readonly kept?: { readonly clips: HeldAccount; readonly content: HeldAccount; readonly fonts: HeldAccount } } =>
+  holding === undefined
+    ? {}
+    : {
+        held: holding.account('The content interpretation'),
+        kept: {
+          clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
+          content: holding.account('The kept content'),
+          fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
+        },
+      };
 
 // The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
 type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;
@@ -928,9 +948,6 @@ const INITIAL_STATE: GraphicsState = {
   group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
 };
 
-// 8.6.5.1 and 8.6.6.1: these family names select a colour space directly; any other name is a ColorSpace resource.
-const FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
-
 // 8.6.8, Table 74: the initial colour CS and cs set in the families whose initial colour depends on nothing but the family. "In a Pattern colour space, the initial colour shall be a pattern object that causes nothing to be painted", which has no components.
 const INITIAL_COMPONENTS: ReadonlyMap<string, ReadonlyArray<number>> = new Map([
   ['DeviceGray', [0]],
@@ -956,13 +973,8 @@ const INLINE_FAMILIES = new Map([
   ['Indexed', 'Indexed'],
 ]);
 
-/** ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill glyphs. */
-export const FILLING_MODES: ReadonlySet<number> = new Set([0, 2, 4, 6]);
-// Table 106: render modes 4 to 7 add the glyphs to the path for clipping.
+// ISO 32000-1:2008, 9.3.6, Table 106: render modes 4 to 7 add the glyphs to the path for clipping.
 const CLIPPING_MODES: ReadonlySet<number> = new Set([4, 5, 6, 7]);
-
-/** Table 106: render modes 1, 2, 5 and 6 stroke glyphs; 3 and 7 paint nothing. */
-export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
 
 /**
  * The alpha a paint event's space at an index is painted at: the stroke alpha for a stroke, the second space of a fill-stroke and the stroke space of text, the fill alpha otherwise, times the alpha of the enclosing transparency groups (ISO 32000-1:2008, 11.6.4.4).
@@ -996,9 +1008,6 @@ const strokes = (kind: PaintKind, state: GraphicsState, index: number): boolean 
 const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => (strokes(kind, state, index) ? state.strokeAlpha : state.fillAlpha);
 
 const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number => ownAlpha(kind, state, index) * state.group.alpha;
-
-// Whether every entry of a matrix is finite: products of finite `cm` operands can overflow (ISO 32000-1:2008, 8.3.4).
-const finiteMatrix = (matrix: ReadonlyArray<number>): boolean => matrix.every(value => Number.isFinite(value));
 
 // Table 60: s, b and b* close the path before painting it, and f*, B* and b* fill by the even-odd rule.
 const CLOSING_PAINTS: ReadonlySet<string> = new Set(['s', 'b', 'b*']);
@@ -1594,7 +1603,7 @@ class Interpreter {
     const limits = interpreterLimits('interpretPage', options);
     this.maxOperations = limits.maxOperations;
     this.maxContentBytes = limits.maxContentBytes;
-    this.maxGlyphs = options.maxGlyphs ?? 1_000_000;
+    this.maxGlyphs = options.maxGlyphs ?? DEFAULT_MAX_GLYPHS;
     this.draw = options.draw;
     const maxPathPoints: unknown = options.maxPathPoints ?? MAX_PATH_POINTS;
     if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
@@ -1765,8 +1774,8 @@ class Interpreter {
   private readAgain(selection: FontSelection, found: FoundFont | undefined, read: FontRead): FontModel | undefined {
     const { key, reference } = selection;
     // As at Tf, a font that resolves to null or cannot be parsed is no font.
-    const resolved = reference === undefined ? undefined : this.quietly(reference);
-    const value = reference === undefined ? this.foundAgain(found, key) : resolved === undefined || resolved.kind === 'null' ? undefined : reference;
+    const resolved = reference === undefined ? undefined : presentValue(this.quietly(reference));
+    const value = reference === undefined ? this.foundAgain(found, key) : resolved === undefined ? undefined : reference;
     if (value === undefined) {
       const missing =
         found === undefined
@@ -2163,7 +2172,7 @@ class Interpreter {
     if (this.handlers.ambiguous === undefined) {
       return;
     }
-    const entries = object?.kind === 'dictionary' ? object.entries : object?.kind === 'stream' ? object.dictionary : undefined;
+    const entries = dictionaryOf(object);
     if (entries !== undefined && repeatsKeys(entries) && !this.repeatedReported.has(entries)) {
       this.repeatedReported.add(entries);
       this.ambiguity('a dictionary repeats a key, which renderers read differently');
@@ -2323,7 +2332,7 @@ class Interpreter {
     }
     if (this.memo !== undefined) {
       this.shallowest = Math.min(this.shallowest ?? Infinity, scope.context.sources.length);
-      if (!finiteMatrix(state.ctm)) {
+      if (!isFiniteMatrix(state.ctm)) {
         this.unplacedPaints++;
       }
       // Table 113: the paints of a d1 glyph procedure are in the colour of the text, so a consumer reads the fill and stroke colours of the state rather than the operation's own spaces.
@@ -2439,7 +2448,7 @@ class Interpreter {
     const state = transfer === undefined ? this.frame.state : { ...this.frame.state, transfer };
     this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font, this.shadingOverprint(kind, overprints));
     // 8.7.3.1: a cell runs at the pattern matrix, so a cell replicated over an area under a matrix that is not finite is told apart from any other only here.
-    const unplaced = finiteMatrix(this.frame.state.ctm) ? 0 : 1;
+    const unplaced = isFiniteMatrix(this.frame.state.ctm) ? 0 : 1;
     for (const cell of cells) {
       this.unplacedCells += unplaced;
       try {
@@ -2730,7 +2739,7 @@ class Interpreter {
     },
   ): Scope {
     const resolved = this.deref(resources);
-    const own = resolved === undefined || resolved.kind === 'null' ? undefined : dictionaryOf(resolved);
+    const own = dictionaryOf(resolved);
     this.dictionaryExpected(resolved, `${source.kind} ${reference === undefined ? parent.owner : dottedReferenceKey(reference)}`, 'its Resources');
     const key = reference === undefined ? parent.owner : dottedReferenceKey(reference);
     let owner = holder ?? key;
@@ -3837,7 +3846,7 @@ class Interpreter {
     }
     const { key, reference, glyphMatrix, type3 } = model;
     const font: ProcedureFont = { key, reference, glyphMatrix, charProcs: type3?.charProcs, resources: type3?.resources };
-    const value = name === undefined ? undefined : font.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
+    const value = name === undefined ? undefined : font.charProcs?.get(latin1Bytes(name));
     const stream = this.deref(value);
     const data =
       name === undefined || stream?.kind !== 'stream'
@@ -3891,7 +3900,7 @@ class Interpreter {
   // A colour space operand: a family name, or a ColorSpace resource (8.6.3).
   private colorSpace(step: Step, name: Uint8Array, previous: ReadonlyArray<number> | undefined): ColorSpaceUse {
     const family = latin1(name);
-    if (holdsName(FAMILIES, family)) {
+    if (holdsName(NAMED_FAMILIES, family)) {
       // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources of the content and of every stream drawing it first.
       if (this.handlers.ambiguous !== undefined) {
         const { resourceChain, inherited } = step.scope;
@@ -4447,7 +4456,12 @@ class Interpreter {
 
   // The key of a draw of a form that can be skipped, or undefined for a form an edit set or added, whose data its caller may change without an edit, and for a draw under a current transformation matrix that is not finite or in a tiling cell a paint under one draws, whose paints a consumer reports as having no position, which the key, leaving out the matrix, cannot tell from a draw under a finite one. Its parts other than colours and sources are a few numbers each, and colours and sources are described once for each object, so a key costs a bounded amount whatever the content.
   private formKey({ scope }: Step, reference: PdfReference, hidden: Hiding, revision: number): string | undefined {
-    if (this.memo === undefined || this.document.objects.changes.has(reference.objectNumber) || !finiteMatrix(this.frame.state.ctm) || this.unplacedCells > 0) {
+    if (
+      this.memo === undefined ||
+      this.document.objects.changes.has(reference.objectNumber) ||
+      !isFiniteMatrix(this.frame.state.ctm) ||
+      this.unplacedCells > 0
+    ) {
       return undefined;
     }
     const key = this.memo.key({

@@ -6,7 +6,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 
-import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
+import { convertImageRow, imageByteRows } from './imageRows.ts';
 
 // ICC.1:2022, 10.11: matching XYZ lookup tables preserve the first three channels and complement the first in the fourth.
 const source = iccProfile({ deviceToPcs: { 0: lut8(3, 3, bits => bits.map(value => value * 255)) } });
@@ -22,20 +22,6 @@ const convertTooMuch = (): void => {
 };
 
 describe('image row samples', () => {
-  // ISO 32000-1:2008, 8.9.3: samples occupy the high-order bits first, including both bytes of a 16-bit component.
-  it('reads every component across byte boundaries at each image bit depth', () => {
-    for (const [bits, bytes, expected] of [
-      [1, [0xb2, 0x69], [1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1]],
-      [2, [0x1b, 0xe4], [0, 1, 2, 3, 3, 2, 1, 0]],
-      [4, [0x1e, 0xa3], [1, 14, 10, 3]],
-      [8, [17, 203, 5, 128], [17, 203, 5, 128]],
-      [16, [0x12, 0x34, 0xab, 0xcd, 0x00, 0xff], [0x12_34, 0xab_cd, 0x00_ff]],
-    ] as const) {
-      const row = Uint8Array.from(bytes);
-      expect(expected.map((_, index) => readImageSample(row, index, bits))).toStrictEqual(expected);
-    }
-  });
-
   it('converts every 16-bit pixel and writes both bytes of each output channel', () => {
     const input = Uint8Array.of(0x12, 0x34, 0xab, 0xcd, 0x56, 0x78, 0x01, 0x02, 0x89, 0xab, 0xfe, 0xdc);
     expect(convertImageRow(input, { width: 2, channels: 3, bits: 16, transform, decode: undefined })).toStrictEqual(

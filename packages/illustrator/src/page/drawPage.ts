@@ -22,14 +22,14 @@ import { isUint8Array } from '@pdfwright/core/codec';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { unionBounds } from '../geometry/bounds.ts';
 import { bleedSides } from '../model/bleedSides.ts';
-import { coordinateLength, coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateLength, coordinateNumber, writtenNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { plateSpot, swatchPlate } from '../model/processSwatch.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 
-import { itemsOnPage, measureItems, writtenNumber } from './pageItems.ts';
+import { itemsOnPage, measureItems } from './pageItems.ts';
 
 export interface DrawPageOptions {
   /** The compressed planes of the write, shared with the native copy; a fresh store is used when omitted. */
