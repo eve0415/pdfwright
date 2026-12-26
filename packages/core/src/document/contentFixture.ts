@@ -8,8 +8,18 @@ import { pdfReference } from '../object/pdfObject.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { createContentHooks, createResourceRecord } from './resourceRecord.ts';
 
-/** The handles of a document of its own, whose separations and images content may name. Its colour spaces and shadings all have object 1, so that only their names can be told apart. */
-export const contentHandles = (): DocumentHandles => createDocumentHandles({ fractionDigits: 5, asciiOnlyColorants: false, object: () => pdfReference(1, 0) });
+/** The handles of a document of its own, whose colour spaces, shadings, separations, images and groups content may name. Each object it adds has a number of its own, as in a document. */
+export const contentHandles = (): DocumentHandles => {
+  let objects = 0;
+  return createDocumentHandles({
+    fractionDigits: 5,
+    asciiOnlyColorants: false,
+    object: () => {
+      objects += 1;
+      return pdfReference(objects, 0);
+    },
+  });
+};
 
 /** The hooks of one content stream of the document `handles` belongs to, with resources of its own. */
 export const contentHooks = ({
