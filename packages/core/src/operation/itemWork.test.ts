@@ -1,3 +1,6 @@
+import type { EditedObjects } from '../document/editedObjects.ts';
+import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { RevisedObjects } from './itemWork.ts';
 import type { OperationLimits } from './operation.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -5,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { numbersOf } from '../object/objectValues.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
 import { chargeItems, operationMemo } from './itemWork.ts';
@@ -39,17 +42,62 @@ const asked = (counts: ReadonlyArray<number>): number => {
   return asks - before;
 };
 
+const UNEDITED = { objectRevision: 0 } as const satisfies RevisedObjects;
+
 // A reader through a memo of its own that notes each read, whose values are as many bytes long as given.
-const counting = (): { readonly read: (object: object, value: string, bytes?: number, revision?: number) => string; readonly reads: Array<string> } => {
+const counting = (): {
+  readonly read: (object: object, value: string, bytes?: number, objects?: RevisedObjects) => string;
+  readonly reads: Array<string>;
+} => {
   const reads: Array<string> = [];
   const memo = operationMemo<{ readonly text: string; readonly bytes: number }>(({ bytes }) => bytes);
   return {
     reads,
-    read: (object, value, bytes = 0, revision = 0) =>
-      memo(object, revision, () => {
+    read: (object, value, bytes = 0, objects = UNEDITED) =>
+      memo(object, objects, () => {
         reads.push(value);
         return { text: value, bytes };
       }).text,
+  };
+};
+
+// A document whose object 3 is an array that names object 4, the number 7, and its objects.
+const sharedArray = (): { readonly document: LoadedDocument; readonly objects: EditedObjects } => {
+  const { bytes } = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+        { number: 2, body: '<< /Type /Pages /Kids [] /Count 0 >>' },
+        { number: 3, body: '[4 0 R 5 6]' },
+        { number: 4, body: '7' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+  const document = loadDocument(bytes);
+  const objects = internalsOf(document)?.objects;
+  if (objects === undefined) {
+    throw new TypeError('loadDocument registered no internals');
+  }
+  return { document, objects };
+};
+
+const ARRAY = pdfReference(3, 0);
+const NUMBER = pdfReference(4, 0);
+
+// Reads object 3 as numbers through a memo of its own, charging its items.
+const widthsReader = (): ((objects: EditedObjects) => ReadonlyArray<number> | undefined) => {
+  const memo = operationMemo<ReadonlyArray<number> | undefined>(numbers => 8 * (numbers?.length ?? 0));
+  return objects => {
+    const array = objects.deref(ARRAY);
+    if (array?.kind !== 'array') {
+      throw new TypeError('object 3 is not an array');
+    }
+    return memo(array, objects, () => {
+      chargeItems(array.items.length);
+      return numbersOf({ objects }, array);
+    });
   };
 };
 
@@ -93,13 +141,15 @@ describe('operationMemo', () => {
     const { read, reads } = counting();
     const object = {};
     const owner = {};
+    const objects = { objectRevision: 0 };
     withOperation([owner], UNLIMITED, () => {
-      read(object, 'first');
-      withOperation([owner], UNLIMITED, () => read(object, 'nested'));
-      read(object, 'edited', 0, 1);
-      read(object, 'same edit', 0, 1);
+      read(object, 'first', 0, objects);
+      withOperation([owner], UNLIMITED, () => read(object, 'nested', 0, objects));
+      objects.objectRevision = 1;
+      read(object, 'edited', 0, objects);
+      read(object, 'same edit', 0, objects);
     });
-    withOperation([owner], UNLIMITED, () => read(object, 'next call'));
+    withOperation([owner], UNLIMITED, () => read(object, 'next call', 0, objects));
     expect(reads).toStrictEqual(['first', 'edited', 'next call']);
   });
 
@@ -111,12 +161,12 @@ describe('operationMemo', () => {
     let failed = 0;
     inOperation(() => {
       for (let time = 0; time < 2; time++) {
-        memo(object, 0, () => {
+        memo(object, UNEDITED, () => {
           absent++;
           return undefined;
         });
         expect(() =>
-          memo(damaged, 0, () => {
+          memo(damaged, UNEDITED, () => {
             failed++;
             throw new RangeError('damaged');
           }),
@@ -168,49 +218,79 @@ describe('operationMemo', () => {
     expect(() => read({}, 'a')).toThrow(OperationScopeError);
   });
 
-  it('charges the items of an array that many objects of a file share once', () => {
-    const { bytes } = buildPdf([
-      {
-        xref: 'classic',
-        objects: [
-          { number: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
-          { number: 2, body: '<< /Type /Pages /Kids [] /Count 0 >>' },
-          { number: 3, body: '[4 0 R 5 6]' },
-          { number: 4, body: '7' },
-        ],
-        trailer: '/Root 1 0 R',
-      },
-    ]);
-    const document = loadDocument(bytes);
-    const objects = internalsOf(document)?.objects;
-    const widths = operationMemo<ReadonlyArray<number> | undefined>(numbers => 8 * (numbers?.length ?? 0));
-    // Reads object 3 as each of `count` fonts naming it would, and gives what that charged after the first resolution parsed it.
-    const readings = (count: number): { readonly charged: number; readonly values: Array<unknown> } =>
-      withDocumentOperation(document, () => {
-        const shared = pdfReference(3, 0);
-        const values: Array<unknown> = [];
-        objects?.deref(pdfReference(4, 0));
-        objects?.deref(shared);
-        const before = currentMeter().used;
-        for (let font = 0; font < count; font++) {
-          const array = objects?.deref(shared);
-          if (objects !== undefined && array?.kind === 'array') {
-            values.push(
-              widths(array, objects.objectRevision, () => {
-                chargeItems(array.items.length);
-                return numbersOf({ objects }, array);
-              }),
-            );
-          }
-        }
-        return { charged: currentMeter().used - before, values };
+  it('reads an object again when an edit is made while it is read', () => {
+    const { document, objects } = sharedArray();
+    const memo = operationMemo<string>(() => 0);
+    const reads = withDocumentOperation(document, () => {
+      const object = {};
+      const first = memo(object, objects, () => {
+        objects.set(NUMBER, pdfInteger(8));
+        return 'before the edit';
       });
-    expect(readings(3)).toStrictEqual({
+      return [first, memo(object, objects, () => 'after it')];
+    });
+    expect(reads).toStrictEqual(['before the edit', 'after it']);
+  });
+
+  it('charges the items of an array that many objects of a file share once', () => {
+    const { document, objects } = sharedArray();
+    const widths = widthsReader();
+    // Object 3 as each of 3 fonts naming it reads it, and what that charges once the first resolution has parsed it.
+    const readings = withDocumentOperation(document, () => {
+      objects.deref(NUMBER);
+      objects.deref(ARRAY);
+      const before = currentMeter().used;
+      const values = [widths(objects), widths(objects), widths(objects)];
+      return { charged: currentMeter().used - before, values };
+    });
+    expect(readings).toStrictEqual({
       charged: 3 * 128,
       values: [
         [7, 5, 6],
         [7, 5, 6],
         [7, 5, 6],
+      ],
+    });
+  });
+
+  it('reads an array again through the original once a fork read before its edit is adopted at the same revision', () => {
+    const { document, objects } = sharedArray();
+    const widths = widthsReader();
+    const readings = withDocumentOperation(document, () => {
+      const fork = objects.fork();
+      const before = { revision: fork.objectRevision, values: widths(fork) };
+      fork.set(NUMBER, pdfInteger(99));
+      objects.adopt(fork);
+      return [before, { revision: objects.objectRevision, values: widths(objects) }];
+    });
+    expect(readings).toStrictEqual([
+      { revision: 1, values: [7, 5, 6] },
+      { revision: 1, values: [99, 5, 6] },
+    ]);
+  });
+
+  it('keeps what an array reads as through a fork apart from what it reads as through the original at the same revision', () => {
+    const { document, objects } = sharedArray();
+    const widths = widthsReader();
+    const readings = withDocumentOperation(document, () => {
+      const fork = objects.fork();
+      fork.set(NUMBER, pdfInteger(99));
+      objects.set(NUMBER, pdfInteger(1));
+      objects.set(NUMBER, pdfInteger(2));
+      objects.deref(ARRAY);
+      const before = currentMeter().used;
+      const values = [widths(fork), widths(objects), widths(fork), widths(objects)];
+      return { revisions: [fork.objectRevision, objects.objectRevision], values, charged: currentMeter().used - before };
+    });
+    // Each of the two reads the memo runs charges the 3 items.
+    expect(readings).toStrictEqual({
+      revisions: [2, 2],
+      charged: 2 * 3 * 128,
+      values: [
+        [99, 5, 6],
+        [2, 5, 6],
+        [99, 5, 6],
+        [2, 5, 6],
       ],
     });
   });
