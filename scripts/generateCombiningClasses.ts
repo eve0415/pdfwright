@@ -12,9 +12,9 @@ const CORE_SHA256 = '09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50
 const AGE_SOURCE = 'https://www.unicode.org/Public/18.0.0/ucd/DerivedAge.txt';
 const AGE_SHA256 = '58b04334e3a31f9612694bbc3f6bff4a302b7d424565bca9c47e30aa74f8dbac';
 
-// NFC agrees with Unicode 17.0 in Node 26.13.1, Bun 1.4.5, Chromium 159 and workerd 1.20261123.1.
-// Deno 2.9.6 reports 17.0 but its normalization agrees through 16.0, so cap the age at 16.0.
-const NFC_MAX_AGE = 16;
+// NFC gives the same result for every code point assigned by Unicode 17.0 in Node 26.15.1, Bun 1.5.0, Deno 2.9.10, Chromium 161 and workerd 1.20261217.1.
+// Bun implements Unicode 18.0 and the others 17.0, so cap the age at 17.0.
+const NFC_MAX_AGE = 17;
 
 const input = process.argv[2];
 if (input === undefined) {
