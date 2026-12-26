@@ -176,6 +176,8 @@ describe('graphics state', () => {
     ['Lab whose Range ends at 0', '/LZ', [0, 0, 0]],
     ['ICCBased', '/I', [0]],
     ['ICCBased whose Range excludes 0', '/IR', [0.25, -0.5, 0]],
+    // 8.6.5.5: the parameter is a profile stream, so a dictionary is not one, whatever N it holds.
+    ['ICCBased of a dictionary that is not a stream', '/ID', []],
     ['Indexed', '/X', [0]],
     ['Separation', '/S', [1]],
     ['DeviceN of three colorants', '/N', [1, 1, 1]],
@@ -187,7 +189,7 @@ describe('graphics state', () => {
     const { selects } = run(
       {
         content: `${name} cs ${name} CS`,
-        resources: `/ColorSpace<</C/DeviceCMYK/G[/CalGray<</WhitePoint[0.9505 1 1.089]>>]/R[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/L[/Lab<</WhitePoint[0.9505 1 1.089]>>]/LR[/Lab<</WhitePoint[0.9505 1 1.089]/Range[10 20 -30 -5]>>]/LZ[/Lab<</WhitePoint[0.9505 1 1.089]/Range[0 20 -30 0]>>]/I[/ICCBased 120 0 R]/IR[/ICCBased 121 0 R]/X[/Indexed/DeviceRGB 1<000000FFFFFF>]/S[/Separation/Spot/DeviceCMYK ${tint}]/N[/DeviceN[/A/B/C]/DeviceCMYK 122 0 R]/P[/Pattern/DeviceRGB]>>`,
+        resources: `/ColorSpace<</C/DeviceCMYK/G[/CalGray<</WhitePoint[0.9505 1 1.089]>>]/R[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/L[/Lab<</WhitePoint[0.9505 1 1.089]>>]/LR[/Lab<</WhitePoint[0.9505 1 1.089]/Range[10 20 -30 -5]>>]/LZ[/Lab<</WhitePoint[0.9505 1 1.089]/Range[0 20 -30 0]>>]/I[/ICCBased 120 0 R]/IR[/ICCBased 121 0 R]/ID[/ICCBased<</N 3>>]/X[/Indexed/DeviceRGB 1<000000FFFFFF>]/S[/Separation/Spot/DeviceCMYK ${tint}]/N[/DeviceN[/A/B/C]/DeviceCMYK 122 0 R]/P[/Pattern/DeviceRGB]>>`,
       },
       [
         { number: 120, body: streamBody('/N 1', '') },

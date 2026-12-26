@@ -14,6 +14,7 @@ import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
+import type { ObjectReader } from './defaultColorSpace.ts';
 import type { FontSelection } from './fontSelections.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
 import type { InspectWarning, InspectWarningCode, InspectWarningReason } from './inspectWarning.ts';
@@ -92,8 +93,6 @@ const APPEARANCE = pdfName('AP').bytes;
 const NORMAL_APPEARANCE = pdfName('N').bytes;
 const APPEARANCE_STATE = pdfName('AS').bytes;
 const FLAGS = pdfName('F').bytes;
-const RANGE = pdfName('Range').bytes;
-const COMPONENT_COUNT = pdfName('N').bytes;
 const RECT = pdfName('Rect').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
 const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
@@ -955,10 +954,6 @@ const INITIAL_COMPONENTS: ReadonlyMap<string, ReadonlyArray<number>> = new Map([
   ['Indexed', [0]],
   ['Separation', [1]],
 ]);
-
-// 8.6.5.4, Table 65: a Lab space's Range defaults to [-100 100 -100 100]; 8.6.5.5, Table 66: an ICCBased space's to [0.0 1.0] for each of its N components.
-const LAB_RANGE = [-100, 100, -100, 100];
-const ICC_COMPONENTS = new Set([1, 3, 4]);
 
 const clampedZero = (minimum: number, maximum: number): number => Math.min(Math.max(0, minimum), maximum);
 
@@ -3983,40 +3978,31 @@ class Interpreter {
 
   // 8.6.8, Table 74: "In a Lab or ICCBased colour space, the initial colour shall have all components equal to 0.0 unless that falls outside the intervals specified by the space's Range entry, in which case the nearest valid value shall be substituted"; "In a Separation or DeviceN colour space, the initial tint value shall be 1.0 for all colorants". A space that cannot be read has none.
   private initialComponents(space: PdfObject | undefined, previous: ReadonlyArray<number> | undefined): ReadonlyArray<number> {
-    const family = space?.kind === 'array' ? this.deref(space.items[0]) : space;
-    if (family?.kind !== 'name') {
-      this.stateOperands.release(previous);
-      return [];
-    }
-    const name = latin1(family.bytes);
-    const fixed = INITIAL_COMPONENTS.get(name);
+    const read: ObjectReader = value => (value?.kind === 'stream' ? value : this.deref(value));
+    const name = colorSpaceFamily(read, space);
+    const fixed = name === undefined ? undefined : INITIAL_COMPONENTS.get(name);
     if (fixed !== undefined) {
       this.stateOperands.release(previous);
       return fixed;
     }
-    const parameter = space?.kind === 'array' ? this.deref(space.items[1]) : undefined;
+    // A DeviceN space's ranges are two numbers a colorant, however many it names, so its components are made from the names, after the count is checked.
     if (name === 'DeviceN') {
-      if (parameter?.kind === 'array') {
-        currentMeter().charge(parameter.items.length * TINT_BYTES);
-        return this.stateOperands.replace(previous, parameter.items.length, () => parameter.items.map(() => 1));
+      const names = space?.kind === 'array' ? this.deref(space.items[1]) : undefined;
+      if (names?.kind === 'array') {
+        currentMeter().charge(names.items.length * TINT_BYTES);
+        return this.stateOperands.replace(previous, names.items.length, () => names.items.map(() => 1));
       }
-      this.stateOperands.release(previous);
-      return [];
+    } else {
+      const ranges = componentRanges(read, space);
+      if (ranges !== undefined) {
+        const count = ranges.length / 2;
+        return this.stateOperands.replace(previous, count, () =>
+          Array.from({ length: count }, (_, index) => clampedZero(ranges[index * 2] ?? 0, ranges[index * 2 + 1] ?? 0)),
+        );
+      }
     }
-    const dictionary = dictionaryOf(parameter);
-    if (name === 'Lab') {
-      const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = this.numbers(dictionary?.get(RANGE), 4) ?? LAB_RANGE;
-      return this.stateOperands.replace(previous, 3, () => [0, clampedZero(aMinimum, aMaximum), clampedZero(bMinimum, bMaximum)]);
-    }
-    const count = numberOf(this.deref(dictionary?.get(COMPONENT_COUNT)));
-    if (name !== 'ICCBased' || count === undefined || !ICC_COMPONENTS.has(count)) {
-      this.stateOperands.release(previous);
-      return [];
-    }
-    const bounds = this.numbers(dictionary?.get(RANGE), count * 2);
-    return this.stateOperands.replace(previous, count, () =>
-      Array.from({ length: count }, (_, index) => clampedZero(bounds?.[index * 2] ?? 0, bounds?.[index * 2 + 1] ?? 1)),
-    );
+    this.stateOperands.release(previous);
+    return [];
   }
 
   private currentColour(target: 'fill' | 'stroke', { scope }: Step): ColorSpaceUse | undefined {
