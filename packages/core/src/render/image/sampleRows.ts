@@ -1,5 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { StreamProducer } from '../../document/editedObjects.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
+import type { GeneratedData } from '../../filter/streamedChunks.ts';
 import type { JpegScale, JpegScaleChooser } from '../../jpeg/decodeJpeg.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
@@ -132,12 +134,34 @@ const sampleRows = function* (chunks: Iterable<Uint8Array>, size: number, count:
   throw new ParseError(`the data ends at row ${String(made)}`, made * size + filled, 'image-truncated');
 };
 
+// The most bytes of samples the DEFLATE encoder of a producer gathers before it encodes them, and what it holds for each of them: the byte itself, a match token of 4 bytes, and at most about a byte of output.
+const PRODUCER_BLOCK_BYTES = 1_048_576;
+const PRODUCER_BYTES_PER_SAMPLE_BYTE = 6;
+
+// The encoded data of a stream a producer generates, made as it is read and never held whole. Each reading converts the source image again from its first row, where the producer charges the size of the images it reads to the image budget alone and once an operation, so that size is charged to the processed-bytes meter before each reading, and each chunk as encoded data is.
+// What the producer's encoder holds for the `declared` bytes it encodes is reserved against `memory` while the chunks are read.
+const producedChunks = function* (produce: StreamProducer, declared: number, memory: RenderMemory): Generator<Uint8Array> {
+  const meter = currentMeter();
+  meter.charge((produce.images ?? []).reduce((bytes, image) => bytes + image.declared, 0));
+  const held = Math.min(declared, PRODUCER_BLOCK_BYTES) * PRODUCER_BYTES_PER_SAMPLE_BYTE;
+  memory.reserve(held);
+  try {
+    for (const chunk of produce()) {
+      meter.charge(chunk.byteLength);
+      yield chunk;
+    }
+  } finally {
+    memory.release(held);
+  }
+};
+
 /**
  * Decodes the rows of one sample stream as they are read, inside the running operation, charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for the filters before DCTDecode:
  * - no filter: rows cut from the data;
  * - a lone FlateDecode without a predictor: inflated once as rows are read, each inflated chunk charged to the processed-bytes meter as it is made, and no row read past the last one asked for;
  * - DCTDecode, alone or after other filters, which are decoded whole first within the document's maxDecodedBytes, charged as the stream decoding charges, since the JPEG decoder reads its data whole; data alone in a source read in pages across pages is read a page at a time instead, keeping the two pages read last and reading none after the one that holds the EOI marker, its scans read again from the first one's start for the rows, which reads again the pages from there to the last scan's end that it no longer keeps: through decodeJpeg, at the scale jpegScaleOf picks for `cells` once its frame header is read, with DecodeParms ColorTransform, row by row, holding one MCU row, which is reserved against `memory`, and its coefficients, which `maxCoefficientBytes` bounds, with no bound on its samples, which are not held; each MCU row's output rows are charged before it is decoded, and a frame that keeps its coefficients is charged its coefficient bytes for each scan before its first row;
  * - any other chain of the stream filters, a lone FlateDecode with a PNG or TIFF predictor (ISO 32000-1:2008, 7.4.4.4) among them: decoded as chunks by streamedChunks as rows are read, each filter's and predictor's output charged to the processed-bytes meter as it is made, its stages' buffers reserved against `memory`, and no row read past the last one asked for, with no bound on its decoded size, which is not held; more than MAX_FILTER_STAGES filters that decode throw ResourceLimitError `render-filter-stages` at the first row, and, unless `predictorRows` is `any`, a predictor row longer than the image row ResourceLimitError `predictor-row-bytes` before its stage reads its input;
+ * - data a producer generates (SampleStream `produce`), which a colour conversion encodes with FlateDecode: decoded as chunks as it is generated, whatever its chain of stream filters, neither it nor its output held whole, charged and reserved as `producedChunks` says;
  * - JPXDecode, JBIG2Decode, CCITTFaxDecode or a filter this library does not implement: `undecodable`.
  * Data that ends before the declared rows, encoded data that ends inside an element included except in the filters before DCTDecode, which are decoded whole, throws ParseError `image-truncated` at the length decoded; a decoder's other errors and limits propagate.
  */
@@ -172,6 +196,25 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
   const { width, height, channels, bits } = options;
   const size = rowBytes(width, channels, bits);
   const shape = { kind: 'rows', width, height, channels, bits } as const;
+  const decodedChunks = (data: StreamBytes | GeneratedData): Generator<Uint8Array> =>
+    streamedChunks(data, filters, {
+      meter: currentMeter(),
+      memory: options.memory,
+      deref,
+      // FlateDecode trailer warnings leave the decoded rows usable, and the lone FlateDecode path and the filters before DCTDecode report none either.
+      warn: () => undefined,
+      // Nothing is read on after a filter ends, since no warning is reported.
+      readOn: () => false,
+      maxPredictorRowBytes: options.predictorRows === 'any' ? Number.POSITIVE_INFINITY : size,
+    });
+  const { produce } = stream;
+  if (produce !== undefined) {
+    chargeImage(stream.key, options.declared);
+    return {
+      ...shape,
+      rows: sampleRows(untilTruncated(decodedChunks({ chunks: producedChunks(produce, options.declared, options.memory) })), size, height, true),
+    };
+  }
   chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
   if (filters.length === 0) {
     return { ...shape, rows: sampleRows(imageByteRows(stream.data, size), size, height, false) };
@@ -185,18 +228,8 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
       return { ...shape, rows: sampleRows(untilTruncated(chunks), size, height, true) };
     }
   }
-  const chunks = streamedChunks(stream.data, filters, {
-    meter: currentMeter(),
-    memory: options.memory,
-    deref,
-    // FlateDecode trailer warnings leave the decoded rows usable, and the lone FlateDecode path and the filters before DCTDecode report none either.
-    warn: () => undefined,
-    // Nothing is read on after a filter ends, since no warning is reported.
-    readOn: () => false,
-    maxPredictorRowBytes: options.predictorRows === 'any' ? Number.POSITIVE_INFINITY : size,
-  });
   // Encoded data that ends inside an element ends the rows as data that ends early does, as imageRows reads it.
   // An identity Crypt filter passes the source bytes on, so a chain of nothing else gives no chunk of its own (ISO 32000-1:2008, 7.4.10).
   const decoded = filters.some(({ name }) => name !== 'Crypt');
-  return { ...shape, rows: sampleRows(untilTruncated(chunks), size, height, decoded) };
+  return { ...shape, rows: sampleRows(untilTruncated(decodedChunks(stream.data)), size, height, decoded) };
 };

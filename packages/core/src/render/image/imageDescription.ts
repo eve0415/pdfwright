@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { StreamProducer } from '../../document/editedObjects.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
@@ -41,6 +42,8 @@ export interface SampleStream {
   readonly dictionary: PdfDictionaryEntries;
   readonly data: StreamBytes;
   readonly filters: ReadonlyArray<StreamFilter>;
+  /** What generates the encoded data of a stream that a colour conversion made and no save has written yet, whose `data` is then empty; undefined for every other stream. */
+  readonly produce?: StreamProducer | undefined;
   /** What the image budget charges once per operation: the stream object, or for an inline image its data. */
   readonly key: WeakKey;
 }
@@ -324,13 +327,15 @@ export const readImageEntries = (
   };
 };
 
+/** A stream of samples as its object or inline image gives it, before its filters' parameters are read (SampleStream). */
+export type StreamSource = Omit<SampleStream, 'filters'>;
+
 // A sample stream whose filters are `names`, each with the item at its position in DecodeParms (ISO 32000-1:2008, 7.3.8.2, Table 5), read as readStreamFilters reads it, each a dictionary or null as filterNames found them.
-const sampleStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, key: WeakKey, names: FilterNames, deref: Deref): SampleStream => {
+const sampleStream = (source: StreamSource, names: FilterNames, deref: Deref): SampleStream => {
+  const { dictionary } = source;
   const parameters = deref(dictionary.get(DECODE_PARMS));
   return {
-    dictionary,
-    data,
-    key,
+    ...source,
     filters: names.map((name, index) => {
       const item = parameters?.kind === 'array' ? deref(parameters.items[index]) : index === 0 ? parameters : undefined;
       return { name, parameters: item?.kind === 'dictionary' ? item.entries : undefined };
@@ -338,18 +343,24 @@ const sampleStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, key: 
   };
 };
 
+/** The producer of the stream `value` refers to (SampleStream `produce`), undefined for a value that is not a reference, since only an indirect object has one. */
+export const producerAt = (document: DocumentInternals, value: PdfObject | undefined): StreamProducer | undefined =>
+  value?.kind === 'reference' ? document.objects.producedStreams.get(value.objectNumber) : undefined;
+
 // The stream of an image's SMask or Mask entry, which readImageEntries found to be a stream in the same revision of the document's objects.
-const maskStream = (dictionary: PdfDictionaryEntries, mask: SoftMaskEntries | StencilMaskEntries, deref: Deref): SampleStream => {
-  const object = deref(dictionary.get(mask.kind === 'soft-mask' ? SMASK : MASK));
+const maskStream = (document: DocumentInternals, dictionary: PdfDictionaryEntries, mask: SoftMaskEntries | StencilMaskEntries, deref: Deref): SampleStream => {
+  const entry = dictionary.get(mask.kind === 'soft-mask' ? SMASK : MASK);
+  const object = deref(entry);
   if (object?.kind !== 'stream') {
     throw damaged(`${maskWords(mask.kind)} is not a stream`);
   }
-  return sampleStream(object.dictionary, object.data, object, mask.filters, deref);
+  const { data } = object;
+  return sampleStream({ dictionary: object.dictionary, data, produce: producerAt(document, entry), key: object }, mask.filters, deref);
 };
 
 // The soft mask an image's dictionary gave `mask`, with its stream and, when it is not DeviceGray, its ColorSpace.
-const softMaskImage = (dictionary: PdfDictionaryEntries, mask: SoftMaskEntries, deref: Deref): SoftMaskImage => {
-  const stream = maskStream(dictionary, mask, deref);
+const softMaskImage = (document: DocumentInternals, dictionary: PdfDictionaryEntries, mask: SoftMaskEntries, deref: Deref): SoftMaskImage => {
+  const stream = maskStream(document, dictionary, mask, deref);
   return {
     kind: 'soft-mask',
     stream,
@@ -365,33 +376,29 @@ const softMaskImage = (dictionary: PdfDictionaryEntries, mask: SoftMaskEntries, 
 /**
  * The description of an image whose dictionary or inline parameters gave `entries` in the current revision of the document's objects: its sample stream taken from `source`, the image budget keyed to `source.key`, the stream object or an inline image's data, and its SMask or Mask stream taken again from the dictionary, each filter's parameters read from DecodeParms by position, so that no Filter or DecodeParms array is read again; its Decode, colour key and its mask's Decode and Matte are given with their counts, their items unread (NumberArray).
  */
-export const describeImage = (
-  document: DocumentInternals,
-  entries: ImageEntries,
-  source: { readonly dictionary: PdfDictionaryEntries; readonly data: StreamBytes; readonly key: WeakKey },
-): ImageDescription => {
+export const describeImage = (document: DocumentInternals, entries: ImageEntries, source: StreamSource): ImageDescription => {
   const deref = derefOf(document);
   const { mask } = entries;
   return {
-    stream: sampleStream(source.dictionary, source.data, source.key, entries.filters, deref),
+    stream: sampleStream(source, entries.filters, deref),
     stencil: entries.stencil,
     width: entries.width,
     height: entries.height,
     bitsPerComponent: entries.bitsPerComponent,
     decode: numbersEntry(deref(source.dictionary.get(DECODE)), deref),
     interpolate: entries.interpolate,
-    mask: maskImage(source.dictionary, mask, deref),
+    mask: maskImage(document, source.dictionary, mask, deref),
     ignoredMasks: entries.ignoredMasks,
   };
 };
 
 // The mask an image's dictionary gave `mask`, with its stream and arrays taken again from the dictionary.
-const maskImage = (dictionary: PdfDictionaryEntries, mask: ImageEntries['mask'], deref: Deref): ImageDescription['mask'] => {
+const maskImage = (document: DocumentInternals, dictionary: PdfDictionaryEntries, mask: ImageEntries['mask'], deref: Deref): ImageDescription['mask'] => {
   switch (mask?.kind) {
     case 'soft-mask':
-      return softMaskImage(dictionary, mask, deref);
+      return softMaskImage(document, dictionary, mask, deref);
     case 'stencil-mask': {
-      const stream = maskStream(dictionary, mask, deref);
+      const stream = maskStream(document, dictionary, mask, deref);
       return {
         kind: 'stencil-mask',
         stream,

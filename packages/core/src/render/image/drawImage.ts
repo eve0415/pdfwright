@@ -29,7 +29,7 @@ import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels } from '../path.ts';
 
 import { gridLine, gridTolerance, imageBand, pastLine, squareMeetsBand, withImageCoverage } from './imageCoverage.ts';
-import { describeImage } from './imageDescription.ts';
+import { describeImage, producerAt } from './imageDescription.ts';
 import { isJpeg, maskWords, matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows } from './sampleRows.ts';
 import { alphaRow, colourKeyRow, unblendRow } from './samples.ts';
@@ -557,8 +557,8 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   }
   const source =
     shape.kind === 'image'
-      ? { dictionary: shape.image.dictionary, data: shape.image.data, key: shape.image }
-      : { dictionary: shape.parameters, data: shape.image.data, key: shape.image.data };
+      ? { dictionary: shape.image.dictionary, data: shape.image.data, produce: producerAt(page.document, shape.reference), key: shape.image }
+      : { dictionary: shape.parameters, data: shape.image.data, produce: undefined, key: shape.image.data };
   const reading = page.images.read(
     shape.kind === 'image' ? shape.reference : undefined,
     source.dictionary,
