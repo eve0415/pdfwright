@@ -301,6 +301,9 @@ describe('extractText under a held-bytes ledger with a bound', () => {
     const { holders: held } = holders(type3Page(`${group} Q ${group} 0 0 5 5 re f Q `));
     // 768 bytes for each clip and 640 for its index, 72 for each edge, and the clip of the page itself.
     expect(held['The clips of the glyphs']).toStrictEqual([2 * (768 + 640 + 8193 * 72) + 896, 0]);
+    // A fill after a glyph, under a clip that no glyph is shown under, keeps that clip.
+    const filled = 'BT /F3 10 Tf (a) Tj ET q 0 0 m 0 999999999 0 -999999999 0 0 c 0 999999999 0 -999999999 0 0 c W n 0 0 5 5 re f Q ';
+    expect(holders(type3Page(filled)).holders['The clips of the glyphs']).toStrictEqual([768 + 640 + 8193 * 72 + 896, 0]);
     expect(refusal(type3Page(`${group} Q ${group} Q `), { maxHeldBytes: 1_000_000 })).toStrictEqual(heldBy('The clips of the glyphs'));
   });
 
