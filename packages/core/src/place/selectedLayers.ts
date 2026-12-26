@@ -22,6 +22,7 @@ const RESOURCES = pdfName('Resources').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const FILTER = pdfName('Filter').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
+const ALTERNATES = pdfName('Alternates').bytes;
 const OC_PROPERTIES = pdfName('OCProperties').bytes;
 const GROUPS = pdfName('OCGs').bytes;
 const EXPRESSION = pdfName('VE').bytes;
@@ -81,7 +82,7 @@ export interface SelectedPlacement {
 /**
  * Filters a copied page to what it draws under a selection and writes the result over the copy, changing none of the copies the placement host keeps (ISO 32000-1:2008, 8.11.3.1).
  * The filter reads the source, so its plan names source objects; each is mapped to its copy through the page copy's references, and the pruned resource dictionaries, whose category dictionaries the page copy does not list, are rebuilt from the copies as new dictionaries, each written once however many streams read it.
- * A form variant is a new stream copying its form's dictionary without OC; an image drawn in kept content and a soft-mask group, tiling pattern, form or Type 3 font copied unfiltered whose Resources change are written as new objects in place of their copies, so that a later placement of the same page reuses the copies as they were.
+ * A form variant is a new stream copying its form's dictionary without OC; an image drawn that has an OC or Alternates entry and a soft-mask group, tiling pattern, form or Type 3 font copied unfiltered whose Resources change are written as new objects in place of their copies, so that a later placement of the same page reuses the copies as they were.
  */
 export const placeSelection = ({ page, content, selection, unlayered, budget, outside }: SelectionInput): SelectedPlacement => {
   const { source } = page;
@@ -250,13 +251,14 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     dictionary.set(RESOURCES, resourcesFor(variant.resources, original, copied));
     overlay.set(id, { kind: 'stream', dictionary, data: encoded(variant.content.bytes), views: false });
   }
-  // 8.11.3.3: an image drawn in kept content is drawn whatever its OC entry says.
+  // 8.11.3.3: an image drawn in kept content is drawn whatever its OC entry says, and 8.9.5.4: no alternate is drawn in its place.
   for (const reference of plan.images.values()) {
     for (const id of ids.get(referenceKey(reference)) ?? []) {
       const copy = page.at(id);
       if (copy?.kind === 'stream') {
         const dictionary = new PdfDictionaryEntries(copy.dictionary.entries());
         dictionary.delete(OPTIONAL_CONTENT);
+        dictionary.delete(ALTERNATES);
         overlay.set(id, { ...copy, dictionary });
       }
     }

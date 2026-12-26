@@ -2132,6 +2132,39 @@ describe('placePage with an optional content selection', () => {
     ]);
   });
 
+  it('copies an image that the content or a tiling pattern draws without its alternate images, whose groups the selection does not read', () => {
+    // Group 21, off, holds the alternate of both images that is the default for printing.
+    const image = '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode';
+    const alternates = '/Alternates[<</Image 9 0 R/DefaultForPrinting true/OC 21 0 R>>]';
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</XObject<</Im 7 0 R>>/Pattern<</P 6 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/Im Do /P scn') },
+          {
+            number: 6,
+            body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<</XObject<</In 8 0 R>>>>', '/In Do'),
+          },
+          { number: 7, body: streamBody(`${image}${alternates}`, '40>') },
+          { number: 8, body: streamBody(`${image}${alternates}`, '40>') },
+          { number: 9, body: streamBody(image, '80>') },
+          { number: 21, body: '<</Type/OCG/Name(Off)>>' },
+        ],
+        '/OCProperties<</OCGs[21 0 R]/D<<>>>>',
+      ),
+    );
+    const placed = drawn(source, NOTHING);
+    const merged = drawn(source);
+    const paths = [
+      ['XObject', 'Im'],
+      ['Pattern', 'P', 'Resources', 'XObject', 'In'],
+    ];
+    const has = (document: LoadedDocument): Array<boolean> => paths.map(path => at(document, [...path, 'Alternates']) !== undefined);
+    const saved = Array.from(placed.save().chunks, chunk => latin1Text(chunk)).join('');
+    expect([has(placed), has(merged), saved.includes('/OCG')]).toStrictEqual([[false, false], [true, true], false]);
+    expect(paths.map(path => at(placed, [...path, 'Width']))).toStrictEqual([pdfInteger(1), pdfInteger(1)]);
+  });
+
   it('writes the Resources that fonts written directly and a tiling pattern share as one object for the fonts and in the pattern', () => {
     const fonts = Array.from({ length: 3 }, (_, index) => `/F${String(100 + index)}${directFont('7 0 R')}`).join('');
     const bytes = makePdf(`/Contents[4 0 R 5 0 R]/Resources<</Font<<${fonts}>>/Pattern<</P 6 0 R>>>>`, [
