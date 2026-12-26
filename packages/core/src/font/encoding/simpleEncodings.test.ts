@@ -103,6 +103,8 @@ describe('the encodings of Annex D', () => {
       namedEncoding('MacExpertEncoding'),
       namedEncoding('StandardEncoding'),
       namedEncoding('Identity-H'),
-    ]).toStrictEqual([WIN_ANSI_ENCODING, MAC_ROMAN_ENCODING, MAC_EXPERT_ENCODING, undefined, undefined]);
+      // A name a file writes can be that of a property every object has.
+      namedEncoding('constructor'),
+    ]).toStrictEqual([WIN_ANSI_ENCODING, MAC_ROMAN_ENCODING, MAC_EXPERT_ENCODING, undefined, undefined, undefined]);
   });
 });

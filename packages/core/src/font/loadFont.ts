@@ -45,6 +45,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
 import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
+import { isPredefinedEncodingName } from './encoding/simpleEncodings.ts';
 import { ESTIMATED_EXTENT, readDescriptor, verticalExtent } from './fontDescriptor.ts';
 import { keepWrittenForm } from './fontValueComparison.ts';
 import { withoutSubsetTag } from './fontValues.ts';
@@ -657,7 +658,7 @@ const simpleEncoding = (source: FontSource, value: PdfDirectObject | undefined, 
   }
   if (encoding.kind === 'name') {
     const text = latin1(encoding.bytes);
-    const name = text === 'MacRomanEncoding' || text === 'WinAnsiEncoding' || text === 'MacExpertEncoding' ? text : 'other';
+    const name = isPredefinedEncodingName(text) ? text : 'other';
     return { kind: 'named', name, bytes: encoding.bytes };
   }
   if (encoding.kind !== 'dictionary') {
