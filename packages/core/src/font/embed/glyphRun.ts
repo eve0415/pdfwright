@@ -2,7 +2,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { MAX_CLUSTER_CODE_UNITS } from '../fontFile/textUnits.ts';
 
-/** One already-shaped glyph, using its original TrueType glyph ID and font units, with positive Y upward; advances and offsets must be finite with magnitude at most 2,147,483,647. */
+/** One already-shaped glyph, using the font's original glyph ID and font units, with positive Y upward; advances and offsets must be finite with magnitude at most 2,147,483,647. */
 export interface PositionedGlyph {
   /** Original glyph ID, including 0 for .notdef; never a subset ID or CID. */
   readonly glyphId: number;
