@@ -312,7 +312,7 @@ const ALLOWED = {
   'object/pdfObject.ts: new Uint8Array(text.length)': { sites: 1, why: 'D: one byte for each character of a JS string the caller already holds' },
   'object/valueDigest.ts: new Uint32Array(doubles.buffer)': {
     sites: 1,
-    why: 'a view over the buffer of an eight-byte Float64Array (ECMA-262 16th edition (ES2025), 23.2.5.1); a `.buffer` argument is not read as a view in general, since a field named `buffer` is a Uint8Array at flate/chunkedInflateOutput.ts:18',
+    why: 'a view over the buffer of an eight-byte Float64Array (ECMA-262 16th edition (ES2025), 23.2.5.1); a `.buffer` argument is not read as a view in general, since `ChunkedInflateOutput.buffer` in flate/chunkedInflateOutput.ts is a Uint8Array',
   },
   'parse/endstreamIndex.ts: Uint16Array.from(entries)': {
     sites: 1,
