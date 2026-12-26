@@ -57,6 +57,7 @@ import { ARRAY_KEY, POINT_KEY, outlineNative } from './nativeOutline.ts';
 import { NativeScanner, matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes } from './nativeTokenizer.ts';
 import { unboundedWork } from './nativeWork.ts';
 import { skipLog } from './skippedNativeContent.ts';
+import { visitPaints } from './visitPaints.ts';
 
 export interface NativeReadResult {
   readonly document: IllustratorDocument<Uint8Array>;
@@ -2144,30 +2145,34 @@ const checkModelDepth = (items: ReadonlyArray<Item<Uint8Array>>, offsets: WeakMa
 /** The spots and dash patterns retained items paint with and, for a gradient, the stops that every path it fills shares, which are not walked for each path. */
 type KeptDefinitions = Set<DashPattern | SpotColor | GradientRead['stops']>;
 
-const collectKept = (items: ReadonlyArray<Item<Uint8Array>>, kept: KeptDefinitions): void => {
-  for (const item of items) {
-    if (item.kind === 'path') {
-      const fill = item.fill?.paint;
-      const { stroke } = item;
-      if (fill?.kind === 'spot') {
-        kept.add(fill.spot);
-      } else if (fill?.kind === 'gradient') {
-        kept.add(fill.gradient.stops);
-      }
-      if (stroke?.paint.kind === 'spot') {
-        kept.add(stroke.paint.spot);
+// Walks the retained items once: returns the definitions they use, and records whether they paint registration and each process swatch with its definition's offset.
+const noteKeptPaints = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState): KeptDefinitions => {
+  const { registration, work } = state;
+  const kept: KeptDefinitions = new Set();
+  visitPaints(items, {
+    path: (paint, stroke) => {
+      if (paint.kind === 'spot') {
+        kept.add(paint.spot);
+      } else if (paint.kind === 'gradient') {
+        kept.add(paint.gradient.stops);
+      } else if (paint.kind === 'registration') {
+        registration.painted = true;
       }
       if (stroke?.dash !== undefined) {
         kept.add(stroke.dash);
       }
-    } else if (item.kind === 'raster') {
-      if (item.color.space === 'spot') {
-        kept.add(item.color.spot);
+    },
+    raster: color => {
+      if (color.space === 'spot') {
+        kept.add(color.spot);
+      } else if (color.space === 'process') {
+        const { offset, bytes } = state.swatches.get(color.swatch) ?? { offset: 0, bytes: 0 };
+        work.hold(bytes);
+        registration.keptSwatches.set(color.swatch, offset);
       }
-    } else {
-      collectKept(item.items, kept);
-    }
-  }
+    },
+  });
+  return kept;
 };
 
 // Each retained spot name with the bytes of its native literal, which give the page colorant for a name that is not UTF-8, and its alternate.
@@ -2178,6 +2183,7 @@ const checkKeptDefinitions = (items: ReadonlyArray<Item<Uint8Array>>, state: Lay
   const { registration, work } = state;
   work.release(state.lineBytes);
   state.lineBytes = 0;
+  const kept = noteKeptPaints(items, state);
   if (state.spots.size === 0 && state.dashes.size === 0) {
     return;
   }
@@ -2195,8 +2201,6 @@ const checkKeptDefinitions = (items: ReadonlyArray<Item<Uint8Array>>, state: Lay
     registration.keptSpots.set(spot, offset);
   };
   // An entire group can be discarded after its paints are read. Check only retained paints, in the order their definitions appear.
-  const kept: KeptDefinitions = new Set();
-  collectKept(items, kept);
   for (const { value } of state.dashes.values()) {
     if (kept.has(value)) {
       work.hold(DASH_LENGTH_BYTES * value.array.length);
@@ -2214,25 +2218,6 @@ const checkKeptDefinitions = (items: ReadonlyArray<Item<Uint8Array>>, state: Lay
       for (const [spot, at] of definition.spotOffsets) {
         check(spot, at);
       }
-    }
-  }
-};
-
-// Records whether the retained items paint registration, and each retained process swatch with its definition's offset.
-const noteKeptNames = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState): void => {
-  const { registration } = state;
-  for (const item of items) {
-    if (item.kind === 'path') {
-      registration.painted ||= item.fill?.paint.kind === 'registration' || item.stroke?.paint.kind === 'registration';
-    } else if (item.kind === 'raster') {
-      if (item.color.space === 'process') {
-        const { swatch } = item.color;
-        const { offset, bytes } = state.swatches.get(swatch) ?? { offset: 0, bytes: 0 };
-        state.work.hold(bytes);
-        registration.keptSwatches.set(swatch, offset);
-      }
-    } else {
-      noteKeptNames(item.items, state);
     }
   }
 };
@@ -2328,7 +2313,6 @@ const parseLayer = (cursor: Cursor, log: SkipLog, spots: SpotAlternates, registr
   expectLine(cursor, '%AI5_EndLayer--');
   const color: readonly [number, number, number] = [real(lb[8], lbLine.offset), real(lb[9], lbLine.offset), real(lb[10], lbLine.offset)];
   checkKeptDefinitions(items, state, spots);
-  noteKeptNames(items, state);
   return { name, visible: lb[0] === '1', printable: lb[3] === '1', locked: lb[2] === '0', opacity, color, items };
 };
 
