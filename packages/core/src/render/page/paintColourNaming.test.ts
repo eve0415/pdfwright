@@ -269,6 +269,36 @@ describe('a long resource name', () => {
     expect([two.shown, twenty.shown, twenty.long]).toStrictEqual([{ pixels: RED, warnings: [] }, { pixels: RED, warnings: [] }, two.long]);
   });
 
+  // A page that selects a direct dictionary, whose read is not kept, `states` times.
+  const blended = (states: number) =>
+    drawn(
+      `1 0 0 rg ${'/GS0 gs '.repeat(states)}`,
+      '/ExtGState 100 0 R',
+      [
+        { number: 100, body: '<</GS0<</BM 101 0 R>>>>' },
+        { number: 101, body: `/${NAME}` },
+      ],
+      1,
+    );
+
+  it('of a blend mode is decoded no more often for twenty gs operators than for two', () => {
+    const two = blended(2);
+    const twenty = blended(20);
+    expect([two.shown.pixels, twenty.shown, twenty.long]).toStrictEqual([RED, two.shown, two.long]);
+  });
+
+  it('of a font that cannot be drawn is decoded no more often for twenty strings than for two', () => {
+    const FONT: TestObject = { number: 100, body: `<</Type/Font/Subtype/TrueType/BaseFont/${NAME}/FirstChar 97/LastChar 97/Widths[1000]>>` };
+    const strings = (count: number) => drawn(`BT /F0 4 Tf ${'(a) Tj '.repeat(count)}ET`, '/Font<</F0 100 0 R>>', [FONT], 0);
+    const two = strings(2);
+    const twenty = strings(20);
+    expect([two.shown.warnings, twenty.shown.warnings, twenty.long]).toStrictEqual([
+      [{ kind: 'font-not-drawn', detail: NAME.slice(0, 256) }],
+      two.shown.warnings,
+      two.long,
+    ]);
+  });
+
   it('is quoted by its first 256 bytes in the detail of a warning, which is cut to 256 characters', () => {
     const { shown: page } = drawn(`/${NAME} cs 1 0 0 sc`, `/ColorSpace<</${NAME}[/ICCBased 103 0 R]>>`, [UNUSABLE_PROFILE], 1);
     expect(page).toStrictEqual({ pixels: RED, warnings: [{ kind: 'icc-profile-unusable', detail: `colour space /${NAME}`.slice(0, 256) }] });

@@ -5,7 +5,7 @@ import type { TestPage } from '../../testing/textPdf.ts';
 import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { gray } from '../../document/color.ts';
@@ -4433,6 +4433,29 @@ describe('direct fonts whose dictionaries an edit changes while a page is walked
 const irregular = (objects: string): InspectWarning => ({
   code: 'renderers-differ',
   detail: `${objects} not regularly written: a number of more than 32 characters, a name renderers read differently, an integer without endobj, an object the cross-reference data has no entry for, a stream that does not end where its Length says, an object stream whose header or Length renderers read differently, or an object that cannot be read again`,
+});
+
+// How many names of more than 256 bytes are decoded in a walk of a page that selects `count` graphics state parameter dictionaries, all of whose BM is one name of 5,000 bytes.
+const longNamesDecoded = (count: number) => {
+  const states = Array.from({ length: count }, (_, index) => `/G${String(index)}`);
+  const bytes = textPdfBytes({
+    pages: [
+      {
+        content: `${states.map(state => `${state} gs`).join(' ')} ${FILL}`,
+        resources: `/ExtGState<<${states.map(state => `${state}<</BM 10 0 R>>`).join('')}>>`,
+      },
+    ],
+    objects: [{ number: 10, body: `/${'N'.repeat(5000)}` }],
+  });
+  using spell = vi.spyOn(String, 'fromCharCode');
+  const { paints } = walkOnce(bytes, {});
+  return { paints: paints.length, long: spell.mock.calls.filter(codes => codes.length > 256).length };
+};
+
+describe('a long blend mode name', () => {
+  it('that many graphics state parameter dictionaries refer to is decoded no more often for twenty of them than for two', () => {
+    expect(longNamesDecoded(20)).toStrictEqual({ paints: 1, long: longNamesDecoded(2).long });
+  });
 });
 
 describe('reasons of warnings', () => {
