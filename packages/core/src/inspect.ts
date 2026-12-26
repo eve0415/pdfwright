@@ -80,7 +80,6 @@ export type {
   InvisibleBecause,
   PageGlyph,
   PageText,
-  TextFont,
 } from './inspect/text/extractText.ts';
 export type { TextFold } from './inspect/text/folds.ts';
 export type { EmbeddedCmap } from './inspect/text/glyphEvidence.ts';
@@ -89,5 +88,6 @@ export { matchText } from './inspect/text/matchText.ts';
 export type { DuplicateRuns, FoldApplied, MatchTextOptions, TextDifference, TextMatch } from './inspect/text/matchText.ts';
 export { groupGlyphs, orderGlyphs } from './inspect/text/orderGlyphs.ts';
 export type { GlyphLayout } from './inspect/text/orderGlyphs.ts';
+export type { TextFont } from './inspect/text/shownFonts.ts';
 export type { ActualTextSpan } from './inspect/text/textUnits.ts';
 export type { ClipClass, Quad } from './content/clip.ts';
