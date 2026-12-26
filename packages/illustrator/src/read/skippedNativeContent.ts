@@ -71,52 +71,44 @@ interface Tally {
   readonly firstOffset: number;
 }
 
+/** The tally of each kind counted so far. */
+type SkipTallies = ReadonlyMap<SkippedNativeKind, Tally>;
+
 /** The per-kind tally of skipped content, which a construct left out whole can roll back to the position before it was read. */
 export interface SkipLog {
-  /** The position to roll back to. */
-  readonly mark: () => number;
+  /** The position to roll back to, the same object until another construct is counted. */
+  readonly mark: () => SkipTallies;
   /** Raises `UnsupportedFeatureError` for content of `kind` at `offset` when the caller refuses such content, and does nothing otherwise. */
   readonly refuse: (kind: RefusedNativeKind, offset: number, description: string) => void;
   /** Counts one construct of `kind` starting at `offset`, after refusing it when the caller refuses such content. */
   readonly skip: (kind: SkippedNativeKind, offset: number, description: string) => void;
   /** Forgets every construct counted since `mark`, because a construct around them is left out whole. */
-  readonly rollback: (mark: number) => void;
+  readonly rollback: (mark: SkipTallies) => void;
   /** One entry per kind counted, ordered by first offset. */
   readonly report: () => Array<SkippedNativeContent>;
 }
 
-/** A log whose size is the number of constructs counted; the report it gives is bounded by the number of kinds. */
+/** A log whose size is bounded by the number of kinds, whatever number of constructs it counts. */
 export const skipLog = (unsupportedContent: UnsupportedNativeContent): SkipLog => {
-  const tallies = new Map<SkippedNativeKind, Tally>();
-  // Each entry is the tally a count replaced, so that rolling back restores it, or removes the kind when it had none.
-  const journal: Array<{ readonly kind: SkippedNativeKind; readonly previous: Tally | undefined }> = [];
+  // Replaced rather than changed by each count, so that a position is the tallies it was taken at.
+  let tallies: SkipTallies = new Map();
   const refuse = (kind: RefusedNativeKind, offset: number, description: string): void => {
     if (unsupportedContent === 'refuse') {
       throw new IllustratorUnsupportedFeatureError(`${clippedMessage(description)} at native byte ${String(offset)}`, REFUSAL_REASONS[kind]);
     }
   };
   return {
-    mark: () => journal.length,
+    mark: () => tallies,
     refuse,
     skip: (kind, offset, description) => {
       if (kind !== 'emptied-group') {
         refuse(kind, offset, description);
       }
-      const previous = tallies.get(kind);
-      journal.push({ kind, previous });
-      tallies.set(
-        kind,
-        previous === undefined ? { count: 1, firstOffset: offset } : { count: previous.count + 1, firstOffset: Math.min(previous.firstOffset, offset) },
-      );
+      const { count, firstOffset } = tallies.get(kind) ?? { count: 0, firstOffset: offset };
+      tallies = new Map(tallies).set(kind, { count: count + 1, firstOffset: Math.min(firstOffset, offset) });
     },
     rollback: mark => {
-      for (let entry = journal.length > mark ? journal.pop() : undefined; entry !== undefined; entry = journal.length > mark ? journal.pop() : undefined) {
-        if (entry.previous === undefined) {
-          tallies.delete(entry.kind);
-        } else {
-          tallies.set(entry.kind, entry.previous);
-        }
-      }
+      tallies = mark;
     },
     report: () => [...tallies].map(([kind, { count, firstOffset }]) => ({ kind, count, firstOffset })).toSorted((a, b) => a.firstOffset - b.firstOffset),
   };

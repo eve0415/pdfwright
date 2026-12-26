@@ -1857,7 +1857,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       }
       const clip = { kind: 'clipGroup', locked, clip: clipped.clip.geometry, items: clipped.items } as const;
       // Return an emptied clip without an opacity group so the caller keeps its inner skip counts.
-      if (end.opacity === 1 || (clip.items.length === 0 && log.mark() > mark)) {
+      if (end.opacity === 1 || (clip.items.length === 0 && log.mark() !== mark)) {
         return { item: clip };
       }
       state.wrapsClip = true;
@@ -1921,7 +1921,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
 /** The object read last in a run of items: where it starts, the skip log's position before it, and whether its item was kept. */
 interface Previous {
   readonly offset: number;
-  readonly mark: number;
+  readonly mark: ReturnType<SkipLog['mark']>;
   readonly kept: boolean;
   /** Whether a named appearance followed it already. */
   readonly named: boolean;
@@ -2054,7 +2054,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       log.rollback(mark);
       log.skip(skip, offset, description);
       previous = { offset, mark, kept: false, named, emptied: false };
-    } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() > mark) {
+    } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() !== mark) {
       // Keep the inner skip counts for a group emptied by skips.
       log.skip('emptied-group', offset, 'native group whose items were all left out');
       previous = { offset, mark, kept: false, named: false, emptied: true };
