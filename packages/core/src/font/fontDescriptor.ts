@@ -10,6 +10,7 @@ const FLAGS = pdfName('Flags').bytes;
 const MISSING_WIDTH = pdfName('MissingWidth').bytes;
 const ASCENT = pdfName('Ascent').bytes;
 const DESCENT = pdfName('Descent').bytes;
+const CAP_HEIGHT = pdfName('CapHeight').bytes;
 const FONT_BBOX = pdfName('FontBBox').bytes;
 const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 
@@ -39,6 +40,10 @@ export const readDescriptorEntry = (source: FontSource, entry: PdfDirectObject |
     missingWidth: numberOf(source.objects.deref(dictionary?.get(MISSING_WIDTH))) ?? 0,
   };
 };
+
+/** A descriptor's CapHeight in glyph space. Table 122: "The vertical coordinate of the top of flat capital letters, measured from the baseline." */
+export const capHeight = (source: FontSource, descriptor: PdfDictionaryEntries | undefined): number | undefined =>
+  numberOf(source.objects.deref(descriptor?.get(CAP_HEIGHT)));
 
 // ISO 32000-1:2008, 7.9.5: "A rectangle shall be written as an array of four numbers giving the coordinates of a pair of diagonally opposite corners", so the y range is normalised; Chromium writes a Type 3 FontBBox with its top below its bottom.
 // Table 112, FontBBox: "If all four elements of the rectangle are zero, a conforming reader shall make no assumptions about glyph sizes based on the font bounding box."

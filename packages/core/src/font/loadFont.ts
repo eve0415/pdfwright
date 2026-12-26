@@ -43,7 +43,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
 import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
-import { readDescriptor, verticalExtent } from './fontDescriptor.ts';
+import { capHeight, readDescriptor, verticalExtent } from './fontDescriptor.ts';
 import { keepWrittenForm } from './fontValueComparison.ts';
 import { withoutSubsetTag } from './fontValues.ts';
 import { simpleGlyphNames, simpleWidths } from './simpleFont.ts';
@@ -680,6 +680,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
       writingMode: 0,
       glyphMatrix,
       verticalExtent: extentWithMetrics(verticalExtent(source, descriptor.dictionary, subtype === 'Type3' ? dictionary.get(FONT_BBOX) : undefined), standard),
+      capHeight: capHeight(source, descriptor.dictionary),
       collectionMap: undefined,
       type3,
       ...embeddedTablesOf(context, kept),
@@ -967,6 +968,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
       writingMode,
       glyphMatrix: THOUSANDTH,
       verticalExtent: verticalExtent(source, descriptorDictionary),
+      capHeight: capHeight(source, descriptorDictionary),
       collectionMap: mapName === undefined ? undefined : { name: mapName, available: ucs2 !== undefined },
       type3: undefined,
       ...embeddedTablesOf(context, kept),
@@ -1066,6 +1068,7 @@ export const loadFont = (
       writingMode: 0,
       glyphMatrix: THOUSANDTH,
       verticalExtent: { descent: -200, ascent: 800, estimated: true },
+      capHeight: undefined,
       toUnicode: 'absent',
       encoding: { kind: 'unreadable', reason },
       collectionMap: undefined,

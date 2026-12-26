@@ -147,6 +147,8 @@ export interface FontModel {
   /** Glyph space to text space: FontMatrix for a Type 3 font (9.2.4), [0.001 0 0 0.001 0 0] for every other font. */
   readonly glyphMatrix: Matrix;
   readonly verticalExtent: VerticalExtent;
+  /** The font descriptor's CapHeight in glyph space (ISO 32000-1:2008, Table 122), whatever its value; undefined when there is none. */
+  readonly capHeight: number | undefined;
   readonly toUnicode: 'present' | 'absent' | 'unreadable';
   readonly encoding: FontEncodingSummary;
   /** The registry–ordering–UCS2 map a Type 0 font's encoding text comes from (ISO 32000-1:2008, 9.10.2), and whether the provider supplied it. */

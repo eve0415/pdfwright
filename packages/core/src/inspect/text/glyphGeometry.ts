@@ -19,6 +19,8 @@ export interface GlyphGeometry {
   readonly core: Quad;
   /** The core box inset by CORE_BOX_TOLERANCE on every side, or to its centre line where it is narrower than twice that: what a cut must reach to count. */
   readonly coreInner: Quad;
+  /** The font's CapHeight in glyph space, 0 where it gives none, for a glyph in horizontal writing whose core box stands in for ink its font, other than a Type 3 font, does not give; undefined for every other. */
+  readonly capHeight: number | undefined;
   readonly fontSize: number;
   /**
    * Whether the glyph cannot be seen for its size: the em square, one unit of text space, maps to the paper, on which a unit of user space is UserUnit points long (ISO 32000-1:2008, 7.7.3.3, Table 30), with an absolute determinant below 10⁻⁶ or narrower than half a point in its thinnest direction. A UserUnit below 1 counts as 1, since the "range of supported values shall be implementation-dependent".
@@ -271,6 +273,7 @@ export const glyphGeometry = (
     quad: quadOf(trm, box.rectangle),
     core: quadOf(trm, measured),
     coreInner: quadOf(trm, inset(measured)),
+    capHeight: ink === undefined && font.writingMode === 0 && font.type3 === undefined ? (font.capHeight ?? 0) : undefined,
     fontSize: vectorLength(trm[2], trm[3]),
     degenerate: seen === undefined,
     extentEstimated: box.estimated,

@@ -37,7 +37,7 @@ import { HeldBytes } from '../../operation/heldBytes.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 import { glyphGeometry } from './glyphGeometry.ts';
-import { boxHolds, partInBox, reachesInto, somePoint, visibleBox } from './pageEdge.ts';
+import { boxHolds, edgeBoxes, partInBox, reachesInto, somePoint, visibleBox } from './pageEdge.ts';
 import { ActualTextSpans } from './textUnits.ts';
 
 const MCID = pdfName('MCID').bytes;
@@ -130,6 +130,7 @@ export interface PageGlyph {
    * The edge of the page is the CropBox reduced to the MediaBox (ISO 32000-1:2008, 14.11.2.1); a glyph that reaches no more than CORE_BOX_TOLERANCE into it is hidden `entirely`, and a glyph in a tiling pattern's cell, whose place is unknown, is not tested against it.
    * The ink box is the bounding box of an embedded TrueType glyph or the d1 box of a Type 3 glyph, so that a cut through the blank part of a glyph's em, such as the space beside a punctuation mark, does not count.
    * Where the font gives no ink box (other font programs, d0 glyphs, glyphs without outlines, damaged programs), the core box stands in: the advance box limited, in horizontal writing, to the ideographic em box from 0.12 em below the baseline to 0.88 em above it, and in vertical writing to one em across the column centred on the glyph. An ascent above the em box and a Latin descender below 0.12 em lie outside it.
+   * The edge of the page is measured against less of a horizontal core box where the glyph's text is a Latin letter, a digit or common punctuation, so that a page cropped to its text does not cut it: from the baseline up, unless the character descends in most typefaces, and to the height of the font's capitals, its CapHeight or 0.65 em where it gives none over 0.3 em, or 0.7 of that for a small letter without an ascender. Other text keeps the whole core box, so that a page cropped to it can report a cut where only blank space is cut off.
    * In a Type 3 font drawn in device pixels, whose glyphs are more than two units of text space wide, or whose em square is too small to see, the box is the glyph's whole d1 box or FontBBox extent, and the tolerance 0.1 units of text space.
    */
   readonly coreHidden: 'none' | 'partly' | 'entirely';
@@ -413,7 +414,8 @@ interface Hiders {
 // How much of a glyph the clip, the fills or the edge of the page hide, the first two at the same grid of points as covers are tested.
 // The core box is entirely hidden when every point is; partly when a point of the box inset by CORE_BOX_TOLERANCE is, so that a cut must reach that deep from some side.
 // The edge of the page is not sampled, since a page can lie between the points of a large glyph: a glyph whose inset box does not reach into the page is entirely hidden, so that one set just past the edge does not count as showing, and the points are spread over the part of each box on the page.
-const hiddenPart = ({ core, inner }: GlyphBoxes, { covers, clip, box }: Hiders): PageGlyph['coreHidden'] => {
+const hiddenPart = (glyph: PageGlyph, boxes: GlyphBoxes, { covers, clip, box }: Hiders): PageGlyph['coreHidden'] => {
+  const { core, inner } = boxes;
   const hides = (x: number, y: number): boolean => clip.classifyPoint(x, y) === 'outside' || covers.hides(x, y);
   if (box === undefined) {
     if (!someSample(core, hides, false)) {
@@ -421,10 +423,11 @@ const hiddenPart = ({ core, inner }: GlyphBoxes, { covers, clip, box }: Hiders):
     }
     return someSample(inner, hides, true) ? 'partly' : 'none';
   }
-  if (!reachesInto(inner, box) || !somePoint(partInBox(core, box), COVER_SAMPLES, (x, y) => !hides(x, y))) {
+  const { shown, whole } = edgeBoxes(boxes, glyph);
+  if (!reachesInto(shown, box) || !somePoint(partInBox(core, box), COVER_SAMPLES, (x, y) => !hides(x, y))) {
     return 'entirely';
   }
-  return !boxHolds(box, inner) || somePoint(partInBox(inner, box), COVER_SAMPLES, hides) ? 'partly' : 'none';
+  return !boxHolds(box, whole) || somePoint(partInBox(inner, box), COVER_SAMPLES, hides) ? 'partly' : 'none';
 };
 
 // The first contributing show's font supplies the evidence for its key.
@@ -593,7 +596,7 @@ class TextCollector {
   readonly sequences: Array<number> = [];
   // The clip each glyph was painted under, so that only the part of its box the clip shows needs covering.
   private readonly clips: Array<Clip> = [];
-  // Each glyph's core box, and that box inset by CORE_BOX_TOLERANCE.
+  // Each glyph's core box, that box inset by CORE_BOX_TOLERANCE, and the font's CapHeight where the core box stands in for its ink.
   private readonly cores: Array<GlyphBoxes> = [];
   // The latest text-show event's sequence, and for each of its glyphs in a Type 3 font the index of its PageGlyph and what decides its visibility, until its procedure has run.
   private type3: { sequence: number; glyphs: Array<{ index: number; state: GraphicsState; visibility: Visibility } | undefined> } | undefined;
@@ -771,7 +774,7 @@ class TextCollector {
       }
       this.sequences.push(event.sequence);
       this.clips.push(state.clip);
-      this.cores.push({ core: geometry.core, inner: geometry.coreInner });
+      this.cores.push({ core: geometry.core, inner: geometry.coreInner, capHeight: geometry.capHeight });
       this.glyphs.push({
         index,
         code,
@@ -909,7 +912,7 @@ class TextCollector {
         continue;
       }
       const covered = coveredBy(index, { quad: glyph.quad, clip });
-      const coreHidden = hiddenPart(boxes, { covers: index, clip, box: this.cutBy(visible, glyph, at) });
+      const coreHidden = hiddenPart(glyph, boxes, { covers: index, clip, box: this.cutBy(visible, glyph, at) });
       if (covered || coreHidden !== 'none') {
         result[at] = { ...glyph, covered, coreHidden };
       }

@@ -454,6 +454,11 @@ describe('text matching', () => {
     ]);
   });
 
+  it('matches capitals on a page cropped to them', () => {
+    // Capitals 0.7 em high from (100, 700); the box that stands in for their ink reaches 0.12 em below the baseline and 0.88 em above it.
+    expect(statusOf({ texts: ['A', 'H'], content: line(2), entries: '/CropBox[100 700 120 707]' }, 'AH')).toBe('match');
+  });
+
   it('says nothing of a space the edge of the page cuts unless white space is compared', () => {
     // The space spans 110 to 120.
     const proof = { texts: ['山', ' '], content: line(2), entries: '/CropBox[0 0 114 800]' };

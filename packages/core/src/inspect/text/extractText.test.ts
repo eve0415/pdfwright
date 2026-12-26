@@ -1496,7 +1496,12 @@ describe('text extraction', () => {
     it.each<[string, TestPage, PageGlyph['coreHidden']]>([
       ['0.1 em into it from the left', { entries: '/CropBox[101 0 600 800]' }, 'none'],
       ['0.11 em into it from the left', { entries: '/CropBox[101.1 0 600 800]' }, 'partly'],
-      ['0.11 em into it from the top', { entries: '/CropBox[0 0 600 206.9]' }, 'partly'],
+      ['0.099 em into it from the 0.7 em its capitals rise', { entries: '/CropBox[0 0 600 206.01]' }, 'none'],
+      ['0.101 em into it from the height its capitals rise to', { entries: '/CropBox[0 0 600 205.99]' }, 'partly'],
+      ['0.1 em into it from the baseline', { entries: '/CropBox[0 201 600 800]' }, 'none'],
+      ['0.11 em into it from the baseline', { entries: '/CropBox[0 201.1 600 800]' }, 'partly'],
+      ['so that only the space below its baseline shows', { entries: '/CropBox[0 0 600 200]' }, 'entirely'],
+      ['above its capital height, so that a tall one could still show', { entries: '/CropBox[0 206 600 800]' }, 'partly'],
       ['so that 0.11 em of it shows', { entries: '/CropBox[0 0 101.1 800]' }, 'partly'],
       ['so that 0.1 em of it shows', { entries: '/CropBox[0 0 101 800]' }, 'entirely'],
       ['off it', { entries: '/CropBox[0 0 100 800]' }, 'entirely'],
@@ -1523,6 +1528,44 @@ describe('text extraction', () => {
       ['a page outside its clip', { content: '0 0 190 800 re W n BT /F1 1000 Tf (A) Tj ET', entries: '/CropBox[200 300 240 340]' }, 'entirely'],
     ])('tells whether a glyph larger than the page shows on it: %s', (_, page, expected) => {
       expect(one(extract({ ...page, resources: FONT_RESOURCES }).glyphs).coreHidden).toBe(expected);
+    });
+
+    // Helvetica gives no ink box and no CapHeight; at 10 points its letters rise to 7.2 and its p goes down to −2.1.
+    it.each<[string, string, string, ReadonlyArray<PageGlyph['coreHidden']>]>([
+      ['capitals, cropped to their ink', 'AH', '0 0 600 7.2', ['none', 'none']],
+      ['capitals under a clip as large as the page', 'AH', '0 0 600 7.2', ['none', 'none']],
+      ['capitals cut across the middle', 'AH', '0 0 600 4', ['partly', 'partly']],
+      ['small letters cropped to their ink', 'nox', '0 0 600 5.3', ['none', 'none', 'none']],
+      ['letters that go below the baseline, cropped to their ink', 'Hp', '0 -2.1 600 7.2', ['none', 'none']],
+      ['a letter that goes below the baseline, cut there', 'Hp', '0 0 600 7.2', ['none', 'partly']],
+      ['a character not known to stand on the baseline', String.raw`H\265`, '0 0 600 7.2', ['none', 'partly']],
+    ])('judges ink the font gives no box for by its character at the edge of the page: %s', (label, text, box, expected) => {
+      const clip = label.includes('clip') ? '0 0 600 7.2 re W n ' : '';
+      const shown = extract({
+        content: `${clip}BT /T 10 Tf (${text}) Tj ET`,
+        resources: '/Font<</T<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>>>',
+        mediaBox: box,
+      }).glyphs;
+      expect(shown.map(glyph => glyph.coreHidden)).toStrictEqual(expected);
+    });
+
+    // At 10 points an edge at 4.51 lies 0.099 em under the top of capitals 0.55 em high and 0.109 em under that of capitals 0.56 em high; without a CapHeight they are taken to be 0.65 em high.
+    it.each([
+      ['550', ['none', 'none', 'none']],
+      ['560', ['partly', 'none', 'none']],
+      ['0', ['partly', 'partly', 'none']],
+    ])('takes the height of a capital at the edge of the page from its font, unless that is too low to be true: a CapHeight of %s', (height, expected) => {
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 105, body: '<</Type/Font/Subtype/Type1/BaseFont/Low/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 112 0 R>>' },
+        {
+          number: 112,
+          body: `<</Type/FontDescriptor/FontName/Low/Flags 32/FontBBox[0 -300 1000 900]/ItalicAngle 0/Ascent 900/Descent -300/CapHeight ${height}/StemV 80>>`,
+        },
+      ];
+      const hidden = ['4.51', '5.49', '5.51'].map(
+        edge => one(extract({ content: 'BT /T 10 Tf (A) Tj ET', resources: '/Font<</T 105 0 R>>', mediaBox: `0 0 600 ${edge}` }, objects).glyphs).coreHidden,
+      );
+      expect(hidden).toStrictEqual(expected);
     });
 
     it('does not test a glyph of a tiling pattern’s cell against the edge of the page, since its place is unknown', () => {
@@ -1728,7 +1771,7 @@ describe('optional content', () => {
 
   it('reads text that optional content hides as invisible for that reason first, and as drawn when optional content is ignored', () => {
     // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn"; the reason comes before the render mode, so hidden text in mode 3 says optional content.
-    const content = 'BT /F1 10 Tf 100 200 Td (A) Tj /OC /Off BDC (B) Tj 3 Tr (A) Tj 0 Tr EMC /OC /On BDC (B) Tj EMC ET';
+    const content = 'BT /F1 10 Tf (A) Tj /OC /Off BDC (B) Tj 3 Tr (A) Tj 0 Tr EMC /OC /On BDC (B) Tj EMC ET';
     expect([flags(read(content)), flags(read(content, [], { optionalContent: 'ignore' }))]).toStrictEqual([
       [
         [true, undefined, false, 'none'],
@@ -1820,7 +1863,7 @@ describe('optional content', () => {
       extractText(
         loadDocument(
           textPdfBytes({
-            pages: [{ content: '/OC /On BDC BT /F1 10 Tf 100 200 Td (A) Tj ET EMC', resources: RESOURCES }],
+            pages: [{ content: '/OC /On BDC BT /F1 10 Tf (A) Tj ET EMC', resources: RESOURCES }],
             objects: [...FONTS, ...GROUPS],
             catalog: `/OCProperties<</OCGs[${groups}]/D<</ON[${Array.from({ length: on }, () => '120 0 R').join(' ')}]/AS[<</Event/Print/Category[${categories}]/OCGs[${groups}]>>]>>>>`,
           }),
@@ -1850,7 +1893,7 @@ describe('optional content', () => {
     const bytes = textPdfBytes({
       pages: [
         {
-          content: 'BT /F1 10 Tf 100 200 Td /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /D BDC (B) Tj EMC ET',
+          content: 'BT /F1 10 Tf /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /D BDC (B) Tj EMC ET',
           resources: `${FONT_RESOURCES}/Properties<</A 130 0 R/B 131 0 R/C 132 0 R/D 133 0 R>>`,
         },
       ],
@@ -1894,7 +1937,7 @@ describe('optional content', () => {
     const bytes = textPdfBytes({
       pages: [
         {
-          content: 'BT /F1 10 Tf 100 200 Td /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /G BDC (B) Tj EMC /OC /V BDC (A) Tj EMC ET',
+          content: 'BT /F1 10 Tf /OC /A BDC (A) Tj EMC /OC /B BDC (B) Tj EMC /OC /C BDC (A) Tj EMC /OC /G BDC (B) Tj EMC /OC /V BDC (A) Tj EMC ET',
           resources: `${FONT_RESOURCES}/Properties<</A 140 0 R/B 141 0 R/C 142 0 R/G 130 0 R/V 133 0 R>>`,
         },
       ],

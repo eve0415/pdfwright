@@ -297,6 +297,10 @@ Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and
 
 `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
 `coreHidden` also counts what the edge of the page hides, the `CropBox` reduced to the `MediaBox`.
+It is measured on the glyph's ink box where the font gives one, as embedded TrueType programs of Type 0 fonts and `d1` Type 3 glyphs do.
+Elsewhere, as with Type 1, CFF and standard 14 fonts, a box from 0.12 em below the baseline to 0.88 em above it stands in for the ink.
+The edge of the page cuts a Latin letter, a digit or common punctuation in such a font only past the heights the character reaches in most typefaces, so text on a page cropped to it is not cut.
+Other characters keep the whole box, so on a page cropped tightly to them they can be reported as cut where only blank space is.
 
 ### Optional content and renderer differences
 
@@ -403,7 +407,7 @@ It is `unverified`, which a person must check, when the texts agree only on weak
 - `variant-unverified`: only an ActualText span carries an intended variation selector.
 - `glyph-unchecked`: a Type 0 font with a `CIDFontType2` descendant embeds a TrueType program without a usable Unicode cmap, so nothing confirms which glyph a code shows.
 - `no-glyph-evidence`: an ActualText span none of whose glyphs is compared lies between compared glyphs.
-- `partly-hidden`: the clip, later opaque rectangles or the edge of the page cut more than 0.1 em into compared glyphs.
+- `partly-hidden`: the clip, later opaque rectangles or the edge of the page cut more than 0.1 em into compared glyphs, measured as `coreHidden` is.
 - `clip-unknown`: visible glyphs that are not compared because their clip is unknown may print beside the compared text.
 - `page-incomplete`: some of the page's content could not be read, so what it would have drawn is unknown.
 

@@ -1,6 +1,8 @@
 import type { Quad } from '../../content/clip.ts';
 import type { Point } from '../../content/path.ts';
-import type { PageText } from './extractText.ts';
+import type { PageGlyph, PageText } from './extractText.ts';
+
+import { CORE_BOX_TOLERANCE } from './glyphGeometry.ts';
 
 /** The part of the page that is seen, [llx lly urx ury] in its default user space. */
 export type PageBox = readonly [number, number, number, number];
@@ -97,4 +99,89 @@ export const somePoint = (polygon: Polygon, samples: number, test: (x: number, y
 export interface GlyphBoxes {
   readonly core: Quad;
   readonly inner: Quad;
+  readonly capHeight: number | undefined;
 }
+
+// How far the ink of a character reaches in most Latin typefaces: whether it goes below the baseline, and whether it rises to about the height of the capitals or of the small letters without an ascender.
+interface Reach {
+  readonly descends: boolean;
+  readonly small: boolean;
+}
+
+// An f descends in many italics.
+const REACHES: ReadonlyArray<readonly [string, Reach]> = [
+  ['ABCDEFGHIKLMNOPRSTUVWXYZ0123456789bdhiklt!?%&#"\'', { descends: false, small: false }],
+  ['acemnorsuvwxz.:-–—', { descends: false, small: true }],
+  ['JQfj()[]/@$', { descends: true, small: false }],
+  ['gpqy,;', { descends: true, small: true }],
+];
+const REACH_OF: ReadonlyMap<string, Reach> = new Map(
+  REACHES.flatMap(([characters, reach]) => Array.from(characters, character => [character, reach] as const)),
+);
+
+// The longest text whose characters are looked up, that of a ligature such as ffi; a longer one is no single glyph's shape.
+const MAX_LIGATURE = 3;
+
+// How far the ink of a glyph with this text reaches; undefined for text that says nothing of it.
+const reachOf = (text: string | null): Reach | undefined => {
+  if (text === null || text === '' || text.length > MAX_LIGATURE) {
+    return undefined;
+  }
+  let found: Reach | undefined;
+  for (const character of text) {
+    const reach = REACH_OF.get(character);
+    if (reach === undefined) {
+      return undefined;
+    }
+    found = found === undefined ? reach : { descends: found.descends || reach.descends, small: found.small && reach.small };
+  }
+  return found;
+};
+
+// The height of capitals, in ems, where the font gives none or one too low to be true: with CORE_BOX_TOLERANCE taken off it lies under the 0.56 em of Courier's capitals and over most of the 0.72 em of Helvetica's.
+const CAPITALS = 0.65;
+const LEAST_CAPITALS = 0.3;
+// The height of small letters without an ascender, as a share of that of the capitals, which is 0.68 for Times, 0.73 for Helvetica and 0.76 for Courier.
+const SMALL_LETTERS = 0.7;
+
+/**
+ * The boxes a cut by the edge of the page is measured against, each inset by CORE_BOX_TOLERANCE: the glyph shows when `shown` reaches into the page, and is whole when the page holds `whole`.
+ * Both are the inner box, except where that comes from a core box that stands in for ink the font does not give. The core box reaches below the baseline and above the capitals, so a page cropped to its text would cut the box of each letter and the ink of none. There `whole` spans the heights the character's ink reaches in most typefaces, up to the font's CapHeight (ISO 32000-1:2008, Table 122), and `shown` only leaves out what lies below the baseline of a character that stands on it, since the height is a guess.
+ */
+export const edgeBoxes = (
+  { core, inner, capHeight }: GlyphBoxes,
+  { origin, fontSize, text }: Pick<PageGlyph, 'origin' | 'fontSize' | 'text'>,
+): { readonly shown: Quad; readonly whole: Quad } => {
+  const reach = capHeight === undefined ? undefined : reachOf(text);
+  // The core box's side from its bottom up; its origin side starts at the baseline's height below or above the glyph's origin.
+  const [upX, upY] = [core[6] - core[0], core[7] - core[1]];
+  const side = Math.sqrt(upX * upX + upY * upY);
+  if (reach === undefined || capHeight === undefined || !(side > 0 && side < Infinity)) {
+    return { shown: inner, whole: inner };
+  }
+  // Heights over the baseline in ems, along the side.
+  const bottom = ((core[0] - origin[0]) * upX + (core[1] - origin[1]) * upY) / side / fontSize;
+  const top = bottom + side / fontSize;
+  const innerBottom = top - bottom > 2 * CORE_BOX_TOLERANCE ? bottom + CORE_BOX_TOLERANCE : (bottom + top) / 2;
+  const capitals = capHeight / 1000 >= LEAST_CAPITALS ? capHeight / 1000 : CAPITALS;
+  // The inner box over other heights: its origin and far corners moved along the side.
+  const over = (low: number, high: number): Quad => {
+    if (!(high - low > 2 * CORE_BOX_TOLERANCE)) {
+      return inner;
+    }
+    const from = ((low + CORE_BOX_TOLERANCE - innerBottom) * fontSize) / side;
+    const to = ((high - CORE_BOX_TOLERANCE - innerBottom) * fontSize) / side;
+    return [
+      inner[0] + upX * from,
+      inner[1] + upY * from,
+      inner[2] + upX * from,
+      inner[3] + upY * from,
+      inner[2] + upX * to,
+      inner[3] + upY * to,
+      inner[0] + upX * to,
+      inner[1] + upY * to,
+    ];
+  };
+  const low = reach.descends ? bottom : Math.max(bottom, 0);
+  return { shown: over(low, top), whole: over(low, Math.min(top, reach.small ? SMALL_LETTERS * capitals : capitals)) };
+};
