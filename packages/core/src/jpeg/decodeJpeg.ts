@@ -1199,10 +1199,7 @@ export const labelledRgb = (components: ReadonlyArray<{ readonly id: number }>):
 
 const conversionOf = (count: number, transform: number): Conversion => (transform === 0 || count === 1 ? 'none' : count === 3 ? 'ycbcr' : 'ycck');
 
-// Completes the image at its EOI marker.
-// What decodeJpegRows gives beside each decoded image.
-const bands = new WeakMap<DecodedJpeg, Omit<RowByRowJpeg, 'jpeg'>>();
-
+// Completes the image at its EOI marker, or where data that lacks one ends.
 const finishImage = (input: {
   readonly state: ParserState;
   readonly data: ByteView;
@@ -1210,7 +1207,7 @@ const finishImage = (input: {
   readonly limits: Limits;
   readonly scale: JpegScale;
   readonly colorTransform: 0 | 1 | undefined;
-}): DecodedJpeg => {
+}): RowByRowJpeg => {
   const { state, data, position, limits, scale, colorTransform } = input;
   const { frame, adobeColorTransform, scans } = state;
   const [first] = scans;
@@ -1289,8 +1286,7 @@ const finishImage = (input: {
       rows: SpanView.is(data) ? () => rowSource(() => coefficientRows(image)) : () => coefficientRows(image),
     };
   }
-  bands.set(decoded, { bandBytes: rowBytes(frame, blockSize), bandRows: frame.maxVertical * blockSize, passed, ambiguousTransform });
-  return decoded;
+  return { jpeg: decoded, bandBytes: rowBytes(frame, blockSize), bandRows: frame.maxVertical * blockSize, passed, ambiguousTransform };
 };
 
 const checkFrameMarker = (marker: number): void => {
@@ -1325,7 +1321,7 @@ const inputView = (input: MemoryStreamBytes): ByteView => {
 };
 
 // decodeJpeg and decodeJpegRows: `tolerant` reads the file for its samples alone and lifts the default bound on the output samples, which a caller holding one row at a time does not hold; `scaleOf`, when given, picks the scale in place of `options.scale` once the frame header is read.
-const decodeWith = (data: ByteView, options: DecodeJpegOptions, tolerant: boolean, scaleOf?: JpegScaleChooser): DecodedJpeg => {
+const decodeWith = (data: ByteView, options: DecodeJpegOptions, tolerant: boolean, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
     return invalid(0, 'missing start of image');
   }
@@ -1382,8 +1378,8 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, tolerant: boolea
   if (SpanView.is(data)) {
     data.checkCurrentSpan();
   }
-  const finish = (position: number): DecodedJpeg => finishImage({ state, data, position, limits, scale, colorTransform: requestedTransform });
-  const read = (): DecodedJpeg => {
+  const finish = (position: number): RowByRowJpeg => finishImage({ state, data, position, limits, scale, colorTransform: requestedTransform });
+  const read = (): RowByRowJpeg => {
     let position = 2;
     for (;;) {
       const current = markerAt(data, position, state);
@@ -1452,7 +1448,7 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, tolerant: boolea
  * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a Huffman table that a scan selects whose code lengths oversubscribe the tree, a DC Huffman table that a scan selects listing a category above 11, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  * A coefficient buffer, row buffer or ICC profile within its limit that the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
-export const decodeJpeg = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(inputView(input), options, false);
+export const decodeJpeg = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => decodeWith(inputView(input), options, false).jpeg;
 
 /** The first damage that reading a JPEG for its samples alone passed over, recorded as its rows are decoded. */
 export interface PassedDamage {
@@ -1485,7 +1481,5 @@ export const decodeJpegRows = (input: MemoryStreamBytes, options: DecodeJpegOpti
   decodeViewRows(inputView(input), options, scaleOf);
 
 /** decodeJpegRows over a byte view the library made, such as a SpanView that reads data in a source read in pages a page at a time as the decoder reaches it, so that no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1). */
-export const decodeViewRows = (data: ByteView, options: DecodeJpegOptions, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
-  const jpeg = decodeWith(data, options, true, scaleOf);
-  return { jpeg, ...(bands.get(jpeg) ?? { bandBytes: 0, bandRows: 1, passed: { error: undefined }, ambiguousTransform: false }) };
-};
+export const decodeViewRows = (data: ByteView, options: DecodeJpegOptions, scaleOf?: JpegScaleChooser): RowByRowJpeg =>
+  decodeWith(data, options, true, scaleOf);
