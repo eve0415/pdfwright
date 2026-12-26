@@ -175,7 +175,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
         };
       },
       prepareText: (text, placeMarks, missingGlyph) => {
-        const run = textRun(text, font, internals, placeMarks, program.glyphBounds, missingGlyph, selections);
+        const run = textRun(text, font, internals, placeMarks, missingGlyph, selections);
         return { ...prepare(run.units), spans: run.spans };
       },
     }),

@@ -1,5 +1,4 @@
 import type { ShowTextOptions } from '../../document/textObject.ts';
-import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 import type { MarkPlacement } from './markPlacement.ts';
 import type { OpenTypeInternals } from './openTypeInternals.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
@@ -91,7 +90,6 @@ export const horizontalRun = (
   font: OpenTypeFont,
   internals: OpenTypeInternals,
   placeMarks: boolean,
-  bounds: TrueTypeGlyphBounds['bounds'] | undefined,
   missingGlyph: MissingGlyph,
   form: ClusterForm = unchanged,
 ): TextRun => {
@@ -124,8 +122,8 @@ export const horizontalRun = (
     let placeMark: ReturnType<typeof markPlacer> | undefined;
     for (const glyph of glyphs) {
       if (placeMarks && glyph.mark) {
-        placeMark ??= markPlacer(bounds?.(base.glyph), font.advanceWidth(base.glyph) * scale);
-        marks.push(placeMark(bounds?.(glyph.glyph), font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
+        placeMark ??= markPlacer(internals.placementBounds(base.glyph), font.advanceWidth(base.glyph) * scale);
+        marks.push(placeMark(internals.placementBounds(glyph.glyph), font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
         units.push({ glyph: glyph.glyph, text: '', positioned: true });
       }
     }
@@ -155,10 +153,9 @@ export const drawnGlyphs = (
   font: OpenTypeFont,
   internals: OpenTypeInternals,
   placeMarks: boolean,
-  bounds: TrueTypeGlyphBounds['bounds'] | undefined,
   missingGlyph: MissingGlyph,
 ): ReadonlyArray<DrawnGlyph> => {
-  const run = horizontalRun(text, font, internals, placeMarks, bounds, missingGlyph);
+  const run = horizontalRun(text, font, internals, placeMarks, missingGlyph);
   const glyphs: Array<DrawnGlyph> = [];
   let pen = 0;
   const draw = (units: ReadonlyArray<EncodedTextUnit>): void => {

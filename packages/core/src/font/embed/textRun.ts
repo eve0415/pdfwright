@@ -1,7 +1,6 @@
 import type { MissingGlyph, TextRun, TextSpan } from '../fontFile/horizontalRun.ts';
 import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
-import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 import type { VerticalSelections } from './verticalText.ts';
 
 import { VerticalTextError } from '../../error/unsupportedFeatureError.ts';
@@ -52,16 +51,15 @@ export const textRun = (
   font: OpenTypeFont,
   internals: OpenTypeInternals,
   placeMarks: boolean,
-  bounds: TrueTypeGlyphBounds['bounds'] | undefined,
   missingGlyph: MissingGlyph,
   vertical: VerticalSelections | undefined,
 ): TextRun => {
   if (vertical === undefined) {
-    return horizontalRun(text, font, internals, placeMarks, bounds, missingGlyph);
+    return horizontalRun(text, font, internals, placeMarks, missingGlyph);
   }
   const scripts = resolvedScriptTags(text);
   // A cluster's remaining mark is refused before any of its glyphs takes a vertical form.
-  return horizontalRun(text, font, internals, false, undefined, missingGlyph, glyphs => {
+  return horizontalRun(text, font, internals, false, missingGlyph, glyphs => {
     const mark = glyphs.find(glyph => glyph.mark);
     if (mark !== undefined) {
       throw new VerticalTextError(

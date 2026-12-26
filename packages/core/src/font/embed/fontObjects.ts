@@ -3,7 +3,6 @@ import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { CffGlyphWalks } from '../cff/charstring.ts';
 import type { CffOutlineInternals, TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
-import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -14,7 +13,7 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
 import { objectAt } from '../cff/cffTable.ts';
 import { charstringRefusalError } from '../cff/charstring.ts';
-import { glyphBoxes, glyphHeaders } from '../trueType/glyphBounds.ts';
+import { glyphHeaders } from '../trueType/glyphBounds.ts';
 
 import { cidVerticalMetrics, cidWidths, glyphVerticalMetrics } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
@@ -38,8 +37,6 @@ export interface FontProgram {
   /** For a program that holds a copy of a glyph for each code that shows it: the bytes that copy takes, CID 0's included, and the most all copies may take. */
   readonly copies: { readonly bytes: (glyph: number) => number; readonly limit: number } | undefined;
   readonly checkGlyphs: (glyphs: Iterable<number>) => void;
-  /** The ink bounds of a glyph in ems, which `marks: 'place'` positions marks by, or undefined for a font whose bounds cannot be read. */
-  readonly glyphBounds: TrueTypeGlyphBounds['bounds'] | undefined;
   readonly build: (units: ShownUnits, numbers: FontNumbers, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }
 
@@ -239,20 +236,12 @@ const trueTypeObjects = (
   });
 };
 
-// A TrueType glyph's bounds, as its `glyf` header states them.
-const trueTypeBounds = (font: OpenTypeFont, internals: TrueTypeOutlineInternals): TrueTypeGlyphBounds['bounds'] | undefined => {
-  const loca = internals.tables.get('loca');
-  const glyf = internals.tables.get('glyf');
-  return loca === undefined || glyf === undefined ? undefined : glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
-};
-
 export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutlineInternals): FontProgram => ({
   objectCount: 6,
   // Identity-H gives two-byte codes, and CID 0 is .notdef, which content never shows (ISO 32000-1:2008, 9.7.5.2, Table 118).
   maxCodes: 65_535,
   copies: undefined,
   checkGlyphs: createGlyphCheck(internals, font.glyphCount),
-  glyphBounds: trueTypeBounds(font, internals),
   build: (units, numbers, taken, fractionDigits) => trueTypeObjects(font, internals, units, numbers, taken, fractionDigits),
 });
 
@@ -300,7 +289,6 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
               nameKeyedCheck(walks, glyph);
             }
           },
-    glyphBounds: walks.bounds,
     build: (units, numbers, taken, fractionDigits) => {
       const name = baseFontName(font.postScriptName, font.familyName);
       const subset = cffSubset(table, cff, name, units.glyphs);
