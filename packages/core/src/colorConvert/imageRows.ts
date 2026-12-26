@@ -60,7 +60,7 @@ const convertRow16 = (input: Uint8Array, parameters: RowParameters, result: Uint
 };
 
 /** Returns a reader that decodes one pixel's components into a reused buffer. */
-const pixelDecoder = (parameters: RowParameters): ((input: Uint8Array, pixel: number) => Float64Array) => {
+const pixelDecoder = (parameters: Pick<RowParameters, 'channels' | 'bits' | 'decode' | 'matte'>): ((input: Uint8Array, pixel: number) => Float64Array) => {
   const { channels, bits, decode, matte } = parameters;
   const maximum = 2 ** bits - 1;
   const source = new Float64Array(channels);
@@ -106,6 +106,31 @@ export const convertImageRow = (input: Uint8Array, parameters: RowParameters): U
     }
   }
   return result;
+};
+
+/** Writes into `target` the gray that `gray` gives each pixel of a row of three components, clipped to 0 to 1, as 16 bits for a row of 16-bit samples and as 8 for any other. */
+export const grayImageRow = (
+  input: Uint8Array,
+  parameters: Pick<RowParameters, 'width' | 'bits' | 'decode'> & { readonly gray: (values: ReadonlyArray<number>) => number },
+  target: Uint8Array,
+): void => {
+  const { width, bits, decode, gray } = parameters;
+  const decodePixel = pixelDecoder({ channels: 3, bits, decode, matte: undefined });
+  const maximum = bits === 16 ? 65_535 : 255;
+  const values = [0, 0, 0];
+  for (let pixel = 0; pixel < width; pixel++) {
+    const [first = 0, second = 0, third = 0] = decodePixel(input, pixel);
+    values[0] = first;
+    values[1] = second;
+    values[2] = third;
+    const sample = Math.round(Math.min(1, Math.max(0, gray(values))) * maximum);
+    if (bits === 16) {
+      target[pixel * 2] = Math.floor(sample / 256);
+      target[pixel * 2 + 1] = sample % 256;
+    } else {
+      target[pixel] = sample;
+    }
+  }
 };
 
 /** Borrows complete rows from their spans and assembles at most one split row at a time. The caller has checked the total byte count. */
