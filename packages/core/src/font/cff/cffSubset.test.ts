@@ -179,6 +179,25 @@ describe('cffSubset', () => {
     expect([layout.charStrings.offSize, charstring(subset.bytes, layout, 0), charstring(subset.bytes, layout, 1)]).toStrictEqual([offSize, [14], glyph]);
   });
 
+  it('copies every Private DICT operator of Table 23 but Subrs byte for byte, and no other operator', () => {
+    // Adobe Technical Note #5176, Table 23: BlueValues, OtherBlues, FamilyBlues, FamilyOtherBlues, BlueScale, BlueShift, BlueFuzz, StdHW, StdVW, StemSnapH, StemSnapV, ForceBold, LanguageGroup, ExpansionFactor and initialRandomSeed, each with operands of its own; the generator writes defaultWidthX and nominalWidthX, and 12 15 is a reserved operator.
+    const operators = [[6], [7], [8], [9], [12, 9], [12, 10], [12, 11], [10], [11], [12, 12], [12, 13], [12, 14], [12, 17], [12, 18], [12, 19], [12, 15]];
+    const table = syntheticCffTable({
+      ...SOURCE,
+      keying: { kind: 'name', defaultWidthX: 600, nominalWidthX: 650 },
+      extraDict: { private: operators.flatMap((operator, index) => [...dictNumber(20 + index), ...operator]) },
+    }).bytes;
+    const source = checkCffTable(table, SOURCE.glyphs.length);
+    const { subset, layout } = written([1], table, source);
+    const copied = privateOf(subset.bytes, layout, 1).toSorted(([left], [right]) => left - right);
+    expect(copied.map(([key]) => key)).toStrictEqual([6, 7, 8, 9, 10, 11, 20, 21, 1209, 1210, 1211, 1212, 1213, 1214, 1217, 1218, 1219]);
+    expect(copied).toStrictEqual(
+      privateOf(table, source, 1)
+        .filter(([key]) => key !== 1215)
+        .toSorted(([left], [right]) => left - right),
+    );
+  });
+
   it('writes .notdef alone when no CID is shown', () => {
     const { subset, layout } = written([]);
     expect([layout.charStrings.count, operand(layout, 1234), subset.bytes[operand(layout, 15)]]).toStrictEqual([1, 1, 0]);
