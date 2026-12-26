@@ -764,6 +764,38 @@ describe('listOptionalContent pages', () => {
     });
   });
 
+  // 11.3.3: at source alpha 0 the result is the backdrop, whatever paints the glyph; the font has no procedure for its glyph.
+  it('reads Type 3 text without a glyph procedure at alpha 0 as unpainted and at alpha 0.001 as painted', () => {
+    const resources = `/Font<</E 92 0 R>>/ExtGState<</Z<</ca 0/CA 0>>/S<</ca 0.001/CA 0.001>>>>`;
+    const content = `q /Z gs ${show('A', 'E', 0)} Q q /S gs ${show('B', 'E', 0)} Q`;
+    const objects = [{ number: 92, body: TYPE3.replace('/a 90 0 R', '') }];
+    expect(pageFields(listOptionalContent(pagesFile([{ content, resources }], { objects })))).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [], []],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // 9.6.5, Table 113: a d1 glyph's shape is painted in the colour of the text, its fill colour, whichever operator paints it in the procedure.
+  it('judges the stroke of a d1 glyph by the fill colour of its text', () => {
+    const objects = [
+      { number: 90, body: streamBody('', '1000 0 0 0 1000 1000 d1 100 w 100 100 500 500 re S') },
+      { number: 91, body: TYPE3 },
+    ];
+    const content = `q /Pattern cs ${show('A', 'T', 0)} Q q /Pattern CS ${show('B', 'T', 0)} Q`;
+    expect(pageFields(listOptionalContent(pagesFile([{ content, resources: '/Font<</T 91 0 R>>' }], { objects })))).toStrictEqual({
+      groups: [
+        ['A', [0], []],
+        ['B', [0], [0]],
+        ['C', [], []],
+      ],
+      unlayered: [],
+    });
+  });
+
   // 8.5.3, Table 59: n ends a path without filling or stroking it, also after W.
   it('reads a group around a path that only clips, or around nothing, as named but unpainted', () => {
     expect(pageFields(listOptionalContent(pagesFile([{ content: `/OC /A BDC 0 0 10 10 re W n EMC /OC /B BDC EMC /OC /C BDC ${FILL} EMC` }])))).toStrictEqual({
@@ -815,6 +847,19 @@ describe('listOptionalContent pages', () => {
         ['A', [0], []],
         ['B', [0], [0]],
         ['C', [0], []],
+      ],
+      unlayered: [],
+    });
+  });
+
+  // 8.5.3, Table 60: B fills and then strokes, so the stroke marks the page where the fill, with no pattern chosen, does not.
+  it('reads a fill and stroke by either of its colours', () => {
+    const content = '/Pattern cs /OC /A BDC 0 0 10 10 re B EMC /Pattern CS /OC /B BDC 0 0 10 10 re B EMC';
+    expect(pageFields(listOptionalContent(pagesFile([{ content }])))).toStrictEqual({
+      groups: [
+        ['A', [0], [0]],
+        ['B', [0], []],
+        ['C', [], []],
       ],
       unlayered: [],
     });
