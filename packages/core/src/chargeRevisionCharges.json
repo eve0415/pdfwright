@@ -461,6 +461,10 @@
     "renderPage.directTransferPastBuild": 4200484,
     "walkGeometry.imageDefaults": 19375,
     "encodedStream.sharedParameters": 4124,
-    "walkPaints.cubicTint": 7721
+    "walkPaints.cubicTint": 7721,
+    "encodedStream.parameterString": 3973,
+    "checkPdfX4.unreachedSpace": 14679,
+    "compareDocuments.namedSpaces": 54884,
+    "convertToCmyk.namedSpaces": 426098
   }
 }
