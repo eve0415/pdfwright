@@ -18,7 +18,20 @@ export interface SplicedPacket {
   readonly transcoded: boolean;
 }
 
-const key = (namespace: string, name: string): string => `${namespace}\n${name}`;
+/** Values by namespace and then by local name, so that a property in another namespace is passed over without reading its names together, however long the namespace name it shares with others. */
+type ByName<Value> = ReadonlyMap<string, ReadonlyMap<string, Value>>;
+
+const byName = <Value>(entries: ReadonlyArray<readonly [namespace: string, name: string, value: Value]>): ByName<Value> => {
+  const names = new Map<string, Map<string, Value>>();
+  for (const [namespace, name, value] of entries) {
+    const inNamespace = names.get(namespace) ?? new Map<string, Value>();
+    inNamespace.set(name, value);
+    names.set(namespace, inNamespace);
+  }
+  return names;
+};
+
+const named = <Value>(names: ByName<Value>, { namespace, localName }: ReadProperty): Value | undefined => names.get(namespace)?.get(localName);
 
 // XML 1.0, 2.8, production [23] XMLDecl, and 4.3.3, productions [80] EncodingDecl and [81] EncName: the encoding pseudo-attribute of an XML declaration at the start of the text.
 const ENCODING_DECLARATION = /^(<\?xml[ \t\r\n][^?]*?[ \t\r\n]encoding[ \t\r\n]*=[ \t\r\n]*)(["'])[A-Za-z][\w.-]*\2/u;
@@ -58,8 +71,13 @@ const sameValue = (left: XmpValue, right: XmpValue): boolean => {
   });
 };
 
-/** Each managed property's key with the value the new rdf:Description gives it, or the value a kept property already has. */
-const expectedValues = (packet: ReadPacket, values: ManagedValues, kept: ReadonlySet<MappedKey>): ReadonlyMap<string, XmpValue | undefined> => {
+/** What the edited packet holds for a managed property: the value the new rdf:Description gives it, or with `kept` the value the property already has; undefined when it holds none. */
+interface Expected {
+  readonly value: XmpValue | undefined;
+  readonly kept: boolean;
+}
+
+const expectedValues = (packet: ReadPacket, values: ManagedValues, kept: ReadonlySet<MappedKey>): ByName<Expected> => {
   const byKey = {
     Title: arrayValue('Alt', values.title),
     Author: arrayValue('Seq', values.author),
@@ -71,24 +89,29 @@ const expectedValues = (packet: ReadPacket, values: ManagedValues, kept: Readonl
     ModDate: textValue(values.modifyDate),
     Trapped: textValue(values.trapped),
   } as const satisfies Record<MappedKey, XmpValue | undefined>;
-  const value = (row: (typeof MAPPED_ROWS)[number]): XmpValue | undefined =>
-    kept.has(row.key) ? packet.properties.find(property => property.namespace === row.namespace && property.localName === row.name)?.value : byKey[row.key];
-  const expected = new Map([
-    ...MAPPED_ROWS.map(row => [key(row.namespace, row.name), value(row)] as const),
-    [key(XMP_NAMESPACE, 'MetadataDate'), textValue(values.metadataDate)],
-    [key(XMP_MM_NAMESPACE, 'DocumentID'), textValue(values.documentId)],
-    [key(XMP_MM_NAMESPACE, 'InstanceID'), textValue(values.instanceId)],
+  const mapped = (row: (typeof MAPPED_ROWS)[number]): Expected =>
+    kept.has(row.key)
+      ? { value: packet.properties.find(property => property.namespace === row.namespace && property.localName === row.name)?.value, kept: true }
+      : { value: byKey[row.key], kept: false };
+  const written = (value: string | undefined): Expected => ({ value: textValue(value), kept: false });
+  return byName<Expected>([
+    ...MAPPED_ROWS.map(row => [row.namespace, row.name, mapped(row)] as const),
+    [XMP_NAMESPACE, 'MetadataDate', written(values.metadataDate)],
+    [XMP_MM_NAMESPACE, 'DocumentID', written(values.documentId)],
+    [XMP_MM_NAMESPACE, 'InstanceID', written(values.instanceId)],
+    ...(values.pdfxVersion === undefined
+      ? []
+      : ([
+          [XMP_MM_NAMESPACE, 'VersionID', written(values.versionId)],
+          [XMP_MM_NAMESPACE, 'RenditionClass', written(values.renditionClass)],
+          [PDFX_ID_NAMESPACE, 'GTS_PDFXVersion', written(values.pdfxVersion)],
+        ] as const)),
   ]);
-  if (values.pdfxVersion !== undefined) {
-    expected.set(key(XMP_MM_NAMESPACE, 'VersionID'), textValue(values.versionId));
-    expected.set(key(XMP_MM_NAMESPACE, 'RenditionClass'), textValue(values.renditionClass));
-    expected.set(key(PDFX_ID_NAMESPACE, 'GTS_PDFXVersion'), textValue(values.pdfxVersion));
-  }
-  return expected;
 };
 
-const LEGACY: ReadonlyMap<string, string> = new Map(
-  MAPPED_ROWS.flatMap(row => row.legacy.map(([namespace, prefix, name]) => [key(namespace, name), `${prefix}:${name}`] as const)),
+// The legacy properties, as their conventional prefix and name.
+const LEGACY: ByName<string> = byName(
+  MAPPED_ROWS.flatMap(row => row.legacy.map(([namespace, prefix, name]) => [namespace, name, `${prefix}:${name}`] as const)),
 );
 
 // The white space before a property goes with it, so that removing an attribute leaves no gap and removing an element no blank line.
@@ -137,33 +160,22 @@ const emptiedDescriptions = (packet: ReadPacket, text: string, removed: Readonly
 };
 
 // A splice defect must not ship a packet that disagrees with Info, so the result is read back and each managed property compared with its value.
-const readsBack = (bytes: Uint8Array, expected: ReadonlyMap<string, XmpValue | undefined>, maxTokens: number): boolean => {
+const readsBack = (bytes: Uint8Array, expected: ByName<Expected>, maxTokens: number): boolean => {
   const read = parseXmp(bytes, maxTokens);
   if (!read.ok) {
     return false;
   }
-  // Each occurrence is appended in place, so that a packet repeating one name many times is still checked in linear time.
-  const found = new Map<string, Array<XmpValue>>();
-  for (const property of read.packet.properties) {
-    const name = key(property.namespace, property.localName);
-    const occurrences = found.get(name);
-    if (occurrences === undefined) {
-      found.set(name, [property.value]);
-    } else {
-      occurrences.push(property.value);
-    }
-  }
-  if ([...LEGACY.keys()].some(name => found.has(name))) {
-    return false;
-  }
-  return [...expected].every(([name, value]) => {
-    const occurrences = found.get(name) ?? [];
-    if (value === undefined) {
-      return occurrences.length === 0;
-    }
-    const [only] = occurrences;
-    return occurrences.length === 1 && only !== undefined && sameValue(only, value);
-  });
+  // Each managed property that has a value occurs once with that value, and nothing else managed or legacy occurs.
+  const missing = new Set([...expected.values()].flatMap(names => [...names.values()]).filter(({ value }) => value !== undefined));
+  return (
+    read.packet.properties.every(property => {
+      const managed = named(expected, property);
+      if (managed === undefined) {
+        return named(LEGACY, property) === undefined;
+      }
+      return missing.delete(managed) && managed.value !== undefined && sameValue(property.value, managed.value);
+    }) && missing.size === 0
+  );
 };
 
 /**
@@ -182,12 +194,8 @@ export const splicePacket = (
   const kept = options.kept ?? new Set<MappedKey>();
   const maxTokens = options.maxTokens ?? DEFAULT_XML_LIMITS.maxTokens;
   const expected = expectedValues(packet, values, kept);
-  const keptNames = new Set(MAPPED_ROWS.filter(row => kept.has(row.key)).map(row => key(row.namespace, row.name)));
   const removed = packet.properties
-    .filter(property => {
-      const name = key(property.namespace, property.localName);
-      return (expected.has(name) && !keptNames.has(name)) || LEGACY.has(name);
-    })
+    .filter(property => named(expected, property)?.kept === false || named(LEGACY, property) !== undefined)
     .toSorted((left, right) => left.textSpan.start - right.textSpan.start);
   // When a second packet header follows the trailer, everything after the trailer is dropped so that the stream holds one packet; otherwise data after the trailer is kept as written.
   const text =
@@ -229,6 +237,6 @@ export const splicePacket = (
   if (!readsBack(bytes, expected, maxTokens)) {
     throw new ValidationError('the edited packet does not read back with the values written into it', 'xmp-unreadable');
   }
-  const removedLegacy = removed.flatMap(property => LEGACY.get(key(property.namespace, property.localName)) ?? []);
+  const removedLegacy = removed.flatMap(property => named(LEGACY, property) ?? []);
   return { bytes, removedLegacy, transcoded };
 };

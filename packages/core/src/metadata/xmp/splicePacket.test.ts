@@ -249,6 +249,20 @@ describe('splicing managed properties into an existing packet', () => {
     });
   });
 
+  // 30,000 properties in one namespace whose name is 20,000 characters long: reading that name for each of them would take 600,000,000 steps in the splice and as many when it is read back, which does not finish within the test timeout.
+  it('replaces the managed properties beside many in one long namespace', () => {
+    const uri = `urn:${'u'.repeat(20_000)}`;
+    const others = Array.from({ length: 30_000 }, (_, index) => `<a:p${String(index)}/>`).join('');
+    const start = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:a="${uri}" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">${others}`;
+    const result = splice(`${start} <pdf:Producer>a</pdf:Producer> <pdf:Author>b</pdf:Author></rdf:Description></rdf:RDF>`);
+    const written = new TextDecoder().decode(result?.bytes);
+    // Compared as a boolean, so that a failure does not print the text.
+    expect([
+      result?.removedLegacy,
+      written === `${start}</rdf:Description>${managedDescription(VALUES, { about: '', resetLanguage: false })}\n</rdf:RDF>`,
+    ]).toStrictEqual([['pdf:Author'], true]);
+  });
+
   // The result is read back, so a property the splice did not know of and left in place is caught rather than shipped.
   it.each([
     ['a legacy property', '<pdf:Title>Legacy</pdf:Title>', 'Title'],
