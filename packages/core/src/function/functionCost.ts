@@ -8,16 +8,17 @@ import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { readCalculatorProgram } from './calculatorFunction.ts';
-import { PRECHARGED_INPUTS, SAMPLE_BYTES } from './pdfFunction.ts';
+import { interpolationBits, PRECHARGED_INPUTS, SAMPLE_BYTES } from './pdfFunction.ts';
 
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const SIZE = pdfName('Size').bytes;
 const RANGE = pdfName('Range').bytes;
 const BITS_PER_SAMPLE = pdfName('BitsPerSample').bytes;
+const ORDER = pdfName('Order').bytes;
 const C0 = pdfName('C0').bytes;
 const FUNCTIONS = pdfName('Functions').bytes;
 const DOMAIN = pdfName('Domain').bytes;
-// The processed bytes an evaluation charges, measured to follow the time it takes whatever the functions' types: for the work of an evaluation besides its functions; for an evaluation that fails, which builds an error; for each output of a sampled function, which it also reads on bounds, and each of the 2^m samples it interpolates for it and each bit and input of each; for each output of an exponential function; for a stitching function, for each of its subfunctions, whose Bounds it searches on bounds too, and for each output of its Range, which it clips and checks on bounds; for each byte of a calculator program, for each of its inputs and outputs, which it clips and copies, and for each operator in it that does more than one step of arithmetic.
+// The processed bytes an evaluation charges, measured to follow the time it takes whatever the functions' types: for the work of an evaluation besides its functions; for an evaluation that fails, which builds an error; for each output of a sampled function, which it also reads on bounds, and each of the samples it interpolates for it, 2 or 4 for each input, and each bit and input of each; for each output of an exponential function; for a stitching function, for each of its subfunctions, whose Bounds it searches on bounds too, and for each output of its Range, which it clips and checks on bounds; for each byte of a calculator program, for each of its inputs and outputs, which it clips and copies, and for each operator in it that does more than one step of arithmetic.
 export const EVALUATION_BYTES = 192;
 export const FAILED_EVALUATION_BYTES = 512;
 const SAMPLED_OUTPUT_BYTES = 64;
@@ -100,7 +101,7 @@ const operatorCost = (words: ReadonlyArray<CalculatorWord>): number =>
   words.reduce((sum, word) => sum + (typeof word === 'string' ? (OPERATOR_BYTES.get(word) ?? 0) : operatorCost(word.words)), 0);
 
 /**
- * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: each of the n outputs of a sampled function of m inputs and its 2^m × (BitsPerSample + m) sample bits and inputs (ISO 32000-1:2008, 7.10.2), or where m is past PRECHARGED_INPUTS each input, the evaluation itself charging for the samples it reads, each output of an exponential function, its C0 or one where C0 is absent or null (7.10.3), a stitching function, each of its subfunctions and each output of its Range plus its costliest subfunction, the one an evaluation evaluates (7.10.4, and 7.10.1, Table 38, for the Range that clips every function's outputs), and each byte, input and output and costly operator of a calculator program, `streams` giving each stream's decoded data (7.10.5).
+ * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: each of the n outputs of a sampled function of m inputs and its 2^m × (BitsPerSample + m) sample bits and inputs, with 4 in place of 2 for each input it interpolates cubically (`interpolationBits`) (ISO 32000-1:2008, 7.10.2), or where m is past PRECHARGED_INPUTS each input, the evaluation itself charging for the samples it reads, each output of an exponential function, its C0 or one where C0 is absent or null (7.10.3), a stitching function, each of its subfunctions and each output of its Range plus its costliest subfunction, the one an evaluation evaluates (7.10.4, and 7.10.1, Table 38, for the Range that clips every function's outputs), and each byte, input and output and costly operator of a calculator program, `streams` giving each stream's decoded data (7.10.5).
  * Each object, and each Functions array however many stitching functions share it, is costed once, one processed byte for each object and each array entry walked, so that the walk is linear in the graph.
  * `kept` gains the bytes each function object and each calculator program are counted as holding (`KEPT_FUNCTION_BYTES`, `KEPT_PROGRAM_BYTES`).
  */
@@ -134,7 +135,16 @@ export const evaluationCost = (
   if (type === 0) {
     const inputs = items(SIZE).length;
     const outputs = items(RANGE).length / 2;
-    const samples = inputs > PRECHARGED_INPUTS ? 0 : (1 << inputs) * ((numberOf(entry(dictionary, BITS_PER_SAMPLE)) ?? 0) + inputs);
+    const order = numberOf(entry(dictionary, ORDER)) ?? 1;
+    let samples = 0;
+    if (inputs <= PRECHARGED_INPUTS) {
+      let cornerBits = inputs;
+      if (order === 3) {
+        const sizes = items(SIZE).map(item => numberOf(item.kind === 'reference' ? resolve(item) : item) ?? 0);
+        cornerBits = sizes.reduce((bits, size) => bits + interpolationBits(order, size), 0);
+      }
+      samples = (1 << cornerBits) * ((numberOf(entry(dictionary, BITS_PER_SAMPLE)) ?? 0) + inputs);
+    }
     cost = outputs * (SAMPLED_OUTPUT_BYTES + SAMPLE_BYTES * samples) + (inputs > PRECHARGED_INPUTS ? SAMPLE_BYTES * inputs : 0);
   } else if (type === 2) {
     cost = EXPONENTIAL_OUTPUT_BYTES * (entry(dictionary, C0) === undefined ? 1 : items(C0).length);

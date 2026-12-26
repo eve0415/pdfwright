@@ -4,7 +4,7 @@ import type { PdfDictionaryEntries, PdfObject } from '../object/pdfObject.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { evaluationCost } from '../function/functionCost.ts';
-import { pdfFunctionReader } from '../function/pdfFunction.ts';
+import { interpolationBits, pdfFunctionReader } from '../function/pdfFunction.ts';
 import { dictionaryOf, numbersOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -29,6 +29,7 @@ const UNKNOWN_SHAPE_GRID = 256;
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const SIZE = pdfName('Size').bytes;
 const ENCODE = pdfName('Encode').bytes;
+const ORDER = pdfName('Order').bytes;
 // What the rounding of an interval that is a whole number of steps can add to their count.
 const STEP_ROUNDING = 1e-9;
 
@@ -36,14 +37,15 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-/** The steps between samples that the first input of a sampled function takes over its Domain, which Encode maps to them and by default to all of them (ISO 32000-1:2008, 7.10.2, Table 39). */
+/** The steps between samples that the first input of a sampled function takes over its Domain, which Encode maps to them and by default to all of them (ISO 32000-1:2008, 7.10.2, Table 39), counted twice where it interpolates cubically between them, so that a curve that crosses its chord halfway is seen. */
 const sampleSteps = (internals: DocumentInternals, entries: PdfDictionaryEntries | undefined): number => {
   const [low = 0, high] = numbersOf(internals, entries?.get(ENCODE)) ?? [];
-  const [size = 1] = high === undefined ? (numbersOf(internals, entries?.get(SIZE)) ?? []) : [];
-  return Math.abs((high ?? size - 1) - low);
+  const order = integerIn(internals, entries?.get(ORDER)) ?? 1;
+  const [size = 1] = high === undefined || order === 3 ? (numbersOf(internals, entries?.get(SIZE)) ?? []) : [];
+  return Math.abs((high ?? size - 1) - low) * interpolationBits(order, size);
 };
 
-// ISO 32000-1:2008, 7.10.2 to 7.10.5: a sampled function is linear between its samples and an exponential one monotonic, while a stitching or calculator function can take any shape. An input outside the Domain is clipped to it (7.10.1), so over a wider interval all that the function does takes up only a part of it.
+// ISO 32000-1:2008, 7.10.2 to 7.10.5: a sampled function is linear or a cubic between its samples and an exponential one monotonic, while a stitching or calculator function can take any shape. An input outside the Domain is clipped to it (7.10.1), so over a wider interval all that the function does takes up only a part of it.
 const minimumGrid = (internals: DocumentInternals, object: PdfObject, domain: ReadonlyArray<number>, over: ReadonlyArray<number>): number => {
   const [low = 0, high = 1] = domain;
   if (low === high) {
