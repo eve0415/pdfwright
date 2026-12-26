@@ -267,6 +267,7 @@ const IMAGE_MASK = key('ImageMask');
 const COLOR_SPACE = key('ColorSpace');
 const DECODE = key('Decode');
 const SMASK = key('SMask');
+const SMASK_IN_DATA = key('SMaskInData');
 const MASK = key('Mask');
 const MATTE = key('Matte');
 const N = key('N');
@@ -533,6 +534,16 @@ const pageImage = (
       return known;
     },
   };
+};
+
+/** Whether an image XObject has a soft mask, an SMask or the opacity its JPEG 2000 data holds (ISO 32000-1:2008, 11.6.5.3; 8.9.5, Table 89, SMaskInData), or may have one: an SMaskInData that is not a number written in its dictionary is taken for one. */
+export const hasSoftMask = (document: LoadedDocument, reference: PdfReference): boolean => {
+  const image = document.read(reference, { streamData: 'omit' });
+  if (image.kind !== 'stream') {
+    return true;
+  }
+  const inData = image.dictionary.get(SMASK_IN_DATA);
+  return image.dictionary.has(SMASK) || (inData !== undefined && numberOf(inData) !== 0);
 };
 
 // The alpha plane of the soft mask, or why it is refused; a plane of 255 where there is none.

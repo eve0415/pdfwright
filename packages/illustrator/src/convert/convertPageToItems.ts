@@ -32,7 +32,7 @@ import { BlendingSpaces } from './blendingSpaces.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 import { ItemPoints, convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
-import { ImageReads, orientation, readPageImage } from './pageImages.ts';
+import { ImageReads, hasSoftMask, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, hasSegment, strokeGeometryOf } from './pathGeometry.ts';
 import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
 
@@ -115,7 +115,7 @@ export interface ConvertPageToItemsOptions {
  * - `soft-mask`: a soft mask applies to the paint or a group it is in (11.6.5).
  * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`, `type3-stroke-colour`: renderers disagree on what the paint shows, as `UnknownReason` describes; `type3-stroke-colour` is a paint of a d1 Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text (Table 113).
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
- * - `knockout`: the paint is in a knockout group (11.4.6), or is the fill or the stroke of one operator that paints both, of which the stroke knocks the fill out (11.7.4.4), where their alpha constants differ and the stroke's is below 1 or the stroke overprints, or where the constants are equal and below 1 and the stroke alone overprints. It is also the fill of such an operator whose stroke is refused as another construct, where the stroke's constant is below 1 or it overprints over a fill whose constant is, so that no fill is left where the page shows none.
+ * - `knockout`: the paint is in a knockout group (11.4.6), or is the fill or the stroke of one operator that paints both, of which the stroke knocks the fill out (11.7.4.4), where their alpha constants differ and the stroke's is below 1 or the stroke overprints, or where the constants are equal and below 1 and the stroke alone overprints. It is also the fill of such an operator whose stroke is refused as another construct, a stroke in a tiling pattern's colour whose cell paints something among them, where the stroke's constant is below 1, or the fill's is and the stroke overprints or a paint of its cell may let what lies below show, by its overprint, an alpha below 1, a soft mask or a blend mode, so that no fill is left where the page shows none.
  * - `geometry-not-finite`: the paint's matrix, a glyph's matrix, or a point of a clip around it, is not finite, or the walk gives no glyphs for text, as for a string whose font cannot be read.
  * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB and grey images but not for Lab ones, which it keeps, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray or an ICCBased space of other than four components, for which `convertToCmyk` of `@pdfwright/core/print` is the route, one in Lab or DeviceN, which it does not make one the model holds, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
@@ -359,11 +359,23 @@ const sameShape = (first: Shape, second: Shape): boolean =>
 // The shape a path or text paint paints, where the walk gives one.
 const shapeOf = (paint: GeometryPaint): Shape | undefined => (paint.operation === 'text-fill' || paint.operation === 'text-stroke' ? paint.glyphs : paint.path);
 
-// Whether a stroke that leaves no mark still knocks out the fill its operator paints under it, as one at an alpha constant of 0 does (ISO 32000-1:2008, 11.7.4.4).
-const knocksOutUnseen = (paint: GeometryPaint): boolean => paint.mark === 'none' && paint.noMarkBecause === 'alpha';
+// Whether the fill `fill`, kept without the stroke its operator paints, would show where the page does not show it: `paint` is that stroke, which no item holds, or a paint of the tiling cell it is drawn with. ISO 32000-1:2008, 11.7.4.4: the two composite as one object, in which the stroke knocks the fill out wherever it has shape, also where an alpha constant of 0 leaves it no mark. That cannot be told from an opaque stroke over the fill, which lets nothing show through it. At alpha constants of 1 the stroke composites over the fill as over any paint below it, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 draw it.
+const altersFill = (document: LoadedDocument, paint: GeometryPaint, fill: PageFill): boolean => {
+  // The paints of a cell a layer hides, or in no pattern, have no shape.
+  if (paint.mark === 'none' && paint.noMarkBecause !== 'alpha') {
+    return false;
+  }
+  const stroke = paint.cells[0] ?? paint;
+  return stroke.alphaConstant < 1 || (fill.alpha < 1 && showsThrough(document, paint, fill.chain.groups.length));
+};
 
-// Whether the fill `fill` of the operator that paints a stroke shows under the stroke other than as the fill alone and an opaque stroke over it would: the stroke knocks it out (ISO 32000-1:2008, 11.7.4.4), which an opaque stroke that replaces every plate it paints over hides. At alpha constants of 1 an overprinting stroke leaves the fill's plates as it leaves any below it.
-const altersFill = (stroke: GeometryPaint, fill: PageFill): boolean => stroke.alphaConstant < 1 || (stroke.overprint && fill.alpha < 1);
+// Whether what lies below a paint, drawn in tiling cells and in transparency groups past the first `groups`, may show where it paints: it, a cell or a group is at an alpha below 1, it is under a soft mask, its own or its image's, or blended, or it or a cell overprints. A cell is judged paint by paint, not by what its paints cover together.
+const showsThrough = (document: LoadedDocument, paint: GeometryPaint, groups: number): boolean =>
+  [paint, ...paint.cells].some(({ alphaConstant, overprint }) => alphaConstant < 1 || overprint) ||
+  paint.transparencyGroups.slice(groups).some(({ alpha }) => alpha < 1) ||
+  paint.blendMode !== 'Normal' ||
+  paint.softMasked ||
+  (paint.image !== undefined && hasSoftMask(document, paint.image));
 
 // Whether the shape has a line or curve, without which neither a fill nor a stroke of it paints anything here: a stroke's dot of a closed single point under round caps is refused before this is asked (ISO 32000-1:2008, 8.5.3.1 and 8.5.3.2).
 const shapeHasSegment = (shape: Shape): boolean => ('segments' in shape ? hasSegment(shape) : glyphsHaveSegment(shape));
@@ -428,6 +440,13 @@ interface AddedSpot {
   readonly name: string;
 }
 
+// A fill as the page reader keeps it, with the paint that gave it and the spot it added.
+interface ReadFill {
+  readonly paint: GeometryPaint;
+  readonly draw: PageFill;
+  readonly added: AddedSpot | undefined;
+}
+
 // Reads the page's paints one at a time as fills, strokes and refusals that no placement changes, in paint order. Each clip node and each pair of a clip and a draw of the transparency groups is resolved once, since the walk shares them between paints; a paint that shows nothing is dropped and a refusal kept once per construct with its count, so what is held grows only with what the placements will hold.
 class PageReader {
   readonly draws: Array<PageDraw> = [];
@@ -440,8 +459,8 @@ class PageReader {
   private readonly images = new Map<string, PageImage | ImageRefusal>();
   private readonly maskColours = new WeakMap<PageImage, Map<string, Uint8Array>>();
   readonly refusals = new Map<RefusedConstruct, number>();
-  // The paint read last, what it gave, and the spot it added to those above.
-  private previous: { readonly paint: GeometryPaint; readonly draw: PageDraw; readonly added: AddedSpot | undefined } | undefined;
+  // The fill read last, unless its operator's stroke refused it.
+  private filled: ReadFill | undefined;
   private readonly clips = new WeakMap<PaintClip, ClipOutcome>();
   private readonly surroundings = new WeakMap<PaintClip, WeakMap<ReadonlyArray<PaintTransparencyGroup>, Surroundings>>();
   private readonly unclipped = new WeakMap<ReadonlyArray<PaintTransparencyGroup>, Surroundings>();
@@ -463,43 +482,46 @@ class PageReader {
 
   read(paint: GeometryPaint): void {
     this.added = undefined;
-    const fill = this.fillBefore(paint);
-    const draw = this.draw(paint, fill);
+    const draw = this.draw(paint, this.fillBefore(paint));
+    const { filled } = this;
+    // The stroke of the fill's operator shares its shape, and in a tiling pattern's colour is given as the paints of its cell, which name the fill.
     if (
-      fill !== undefined &&
-      fill.shape === shapeOf(paint) &&
-      (draw === undefined ? knocksOutUnseen(paint) : draw.kind === 'refused' && altersFill(paint, fill))
+      filled !== undefined &&
+      draw?.kind !== 'stroke' &&
+      (shapeOf(paint) === filled.draw.shape || paint.cells[0]?.fill === filled.paint.sequence) &&
+      altersFill(this.document, paint, filled.draw)
     ) {
-      this.retractFill();
+      this.retract(filled);
     }
-    if (draw === undefined) {
-      this.previous = undefined;
-      return;
+    if (draw?.kind === 'fill') {
+      this.filled = { paint, draw, added: this.added };
     }
-    this.previous = { paint, draw, added: this.added };
-    this.keep(draw);
+    if (draw !== undefined) {
+      this.keep(draw);
+    }
   }
 
   // The fill read just before a paint under the same clip and transparency groups.
   private fillBefore({ sequence, clip, transparencyGroups }: GeometryPaint): PageFill | undefined {
-    const { previous } = this;
-    return previous?.draw.kind === 'fill' &&
-      previous.paint.sequence + 1 === sequence &&
-      previous.paint.clip === clip &&
-      previous.paint.transparencyGroups === transparencyGroups
-      ? previous.draw
+    const { filled } = this;
+    return filled !== undefined &&
+      filled.paint.sequence + 1 === sequence &&
+      filled.paint.clip === clip &&
+      filled.paint.transparencyGroups === transparencyGroups
+      ? filled.draw
       : undefined;
   }
 
-  // Refuses the fill read last, the last draw kept, for the stroke its operator paints. It is written nowhere, so a colorant it alone gave is not held against later ones.
-  private retractFill(): void {
-    this.draws.pop();
-    const added = this.previous?.added;
+  // Refuses the fill read last for the stroke its operator paints, in its place before what was refused of that stroke. It is written nowhere, so a colorant it alone gave is not held against later ones.
+  private retract({ draw, added }: ReadFill): void {
+    this.filled = undefined;
+    const [, ...after] = this.draws.splice(this.draws.lastIndexOf(draw));
     if (added !== undefined) {
       this.spots.delete(added.key);
       this.spotNames.delete(added.name);
     }
     this.keep(KNOCKOUT);
+    this.draws.push(...after);
   }
 
   // Keeps a draw, or counts a refusal and keeps it once for its construct.

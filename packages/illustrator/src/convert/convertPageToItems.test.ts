@@ -855,6 +855,66 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    // The walk gives a stroke in a tiling pattern's colour as the paints of its cell alone.
+    describe("the fill of B whose stroke is in a tiling pattern's colour", () => {
+      const CELL = '1 g 0 0 5 5 re f';
+      // The pattern, object 5, whose cell of `content` finds a state for each case, the group 6 and the pattern 7 painting a square, and the images 8, without a soft mask, 9, with one, and 10, with one in its data.
+      const tiled = (content: string): SourcePage => ({
+        content: `${CMYK} /Pattern CS /P SCN /G gs 0 0 10 10 re B 50 40 20 30 re f`,
+        objects: [
+          {
+            number: 5,
+            body: streamBody(
+              '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</ExtGState<</Half<</ca 0.5>>/None<</ca 0>>/Over<</op true/OPM 1>>/Multiply<</BM/Multiply>>/Masked<</SMask<</S/Luminosity/G 6 0 R>>>>>>/XObject<</X 6 0 R/Plain 8 0 R/Soft 9 0 R/Inner 10 0 R>>/Pattern<</Q 7 0 R>>>>',
+              content,
+            ),
+          },
+          { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 5 5]/Group<</S/Transparency/CS/DeviceGray>>', CELL) },
+          { number: 7, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', CELL) },
+          ...['/SMaskInData 0', '/SMask 8 0 R', '/SMaskInData 1/Filter/JPXDecode'].map((entries, at) => ({
+            number: 8 + at,
+            body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray${entries}`, '\u0040'),
+          })),
+        ],
+      });
+
+      it.each([
+        { state: '/ca 1/CA 0.5', cell: CELL, paints: 1, kept: false },
+        { state: '/ca 1/CA 0', cell: CELL, paints: 1, kept: false },
+        { state: '/ca 0.5/CA 0.5', cell: CELL, paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1/OP true/op false/OPM 1', cell: CELL, paints: 1, kept: false },
+        // A cell that paints nothing, as in the Pattern space's initial colour (8.6.8, Table 74), knocks nothing out.
+        { state: '/ca 1/CA 0.5', cell: '', paints: 0, kept: true },
+        { state: '/ca 1/CA 0.5', cell: '/Pattern cs 0 0 5 5 re f', paints: 0, kept: true },
+        // An opaque stroke hides the fill under it wherever its cell paints, unless a paint of the cell lets what is below show.
+        { state: '/ca 0.5/CA 1', cell: `${CELL} /Plain Do /X Do`, paints: 3, kept: true },
+        { state: '/ca 0.5/CA 1', cell: '1 g 0 0 2 5 re f /Half gs 2 0 3 5 re f', paints: 2, kept: false },
+        { state: '/ca 0.5/CA 1', cell: `/None gs ${CELL}`, paints: 0, kept: false },
+        { state: '/ca 0.5/CA 1', cell: `/Over gs ${CELL}`, paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: `/Multiply gs ${CELL}`, paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '1 g 0 0 2 5 re f /Masked gs 2 0 3 5 re f', paints: 2, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '/Half gs /X Do', paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '/Half gs /Pattern cs /Q scn 0 0 5 5 re f', paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '/Soft Do', paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '/Inner Do', paints: 1, kept: false },
+        // At alpha constants of 1 the stroke composites over the fill as over any paint below it.
+        { state: '/ca 1/CA 1/OP true/op true/OPM 1', cell: `/Half gs ${CELL}`, paints: 1, kept: true },
+      ])('is refused with it under $state and a cell of $cell, unless it is kept: $kept', ({ state, cell, paints, kept }) => {
+        const [converted] = convert({ ...tiled(cell), resources: `/Pattern<</P 5 0 R>>/ExtGState<</G<<${state}>>>>` }).placements;
+        const refused = [...(kept ? [] : [{ construct: 'knockout', count: 1 }]), ...(paints === 0 ? [] : [{ construct: 'tiling-pattern', count: paints }])];
+        expect([converted?.item?.items.length, converted?.refused]).toStrictEqual([kept ? 2 : 1, refused]);
+      });
+
+      it('is kept before a stroke of the same path in that colour that another operator paints', () => {
+        const page = { ...tiled(CELL), content: `${CMYK} /Pattern CS /P SCN /G gs 0 0 10 10 re f 0 0 10 10 re S` };
+        const [converted] = convert({ ...page, resources: '/Pattern<</P 5 0 R>>/ExtGState<</G<</CA 0.5>>>>' }).placements;
+        expect([converted?.item?.items, converted?.refused]).toStrictEqual([
+          [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL }],
+          [{ construct: 'tiling-pattern', count: 1 }],
+        ]);
+      });
+    });
+
     it.each([
       { state: '/ca 0.5/CA 0.5', refused: ['stroke-transform', 'knockout'], kept: 0 },
       { state: '/ca 1/CA 1', refused: ['stroke-transform'], kept: 1 },
@@ -1505,9 +1565,18 @@ describe('convertPageToItems', () => {
         state: '/ca 1/CA 0.5',
         outcome: [['knockout', 'spot-identity'], 1],
       },
+      {
+        case: "a stroke in a tiling pattern's colour, known by the second paint of its cell",
+        content: '/G gs /A cs 1 sc /Pattern CS /P SCN 0 0 10 10 re B',
+        state: '/ca 0.5/CA 1',
+        outcome: [['knockout', 'tiling-pattern'], 1],
+      },
     ])('takes no colorant from a fill refused as knockout for $case', ({ content, state, outcome }) => {
       const page = twice('0 0.25 0.75 0.5', `${content} /B cs 1 sc 20 0 10 10 re f`);
-      expect(outcomes({ ...page, resources: `${page.resources ?? ''}/ExtGState<</G<<${state}>>>>` }, AT_ORIGIN)).toStrictEqual([outcome]);
+      const cell = '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</ExtGState<</H<</ca 0.5>>>>>>';
+      const objects = [{ number: 5, body: streamBody(cell, '0 0 2 5 re f /H gs 2 0 3 5 re f') }];
+      const resources = `${page.resources ?? ''}/Pattern<</P 5 0 R>>/ExtGState<</G<<${state}>>>>`;
+      expect(outcomes({ ...page, objects, resources }, AT_ORIGIN)).toStrictEqual([outcome]);
     });
 
     // The first stroke is refused by the writer's rule for miter limits, then by the placement for its uneven pen, and then by one placement of two.
