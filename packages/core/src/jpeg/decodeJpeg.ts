@@ -3,6 +3,7 @@ import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { CoefficientScan, ScanProgress } from './jpegCoefficients.ts';
 import type { ExifOrientation, IccChunks } from './jpegMetadata.ts';
 import type { ProgressiveScan, ProgressiveScanComponent } from './jpegProgressive.ts';
+import type { HeaderBudgets } from './jpegSteps.ts';
 import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent, SegmentBounds } from './jpegSyntax.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
@@ -39,6 +40,7 @@ import {
   readJfifMajorVersion,
 } from './jpegMetadata.ts';
 import { decodeProgressiveScan } from './jpegProgressive.ts';
+import { BASE_DECODE_STEPS, chargeSegments, decodeSteps, defaultDecodeSteps, STEPS_MESSAGE } from './jpegSteps.ts';
 import { buildHuffmanTable, byte, entropyReader, invalid, segment, word, ZIGZAG } from './jpegSyntax.ts';
 
 /** A JPEG whose headers have been read; its samples are decoded when `rows` is iterated. */
@@ -223,17 +225,6 @@ interface ParserState {
   /** The steps of marker segments, fill bytes and tables, every step but the entropy-coded bytes, which `steps` also counts. */
   segmentSteps: WorkBudget;
 }
-
-/** The budgets reading the headers charges: entropy-coded bytes to `steps` alone, and every other step to both. */
-interface HeaderBudgets {
-  readonly steps: WorkBudget;
-  readonly segmentSteps: WorkBudget;
-}
-
-const chargeSegments = (budgets: HeaderBudgets, count: number): void => {
-  budgets.segmentSteps.charge(count);
-  budgets.steps.charge(count);
-};
 
 interface Limits {
   /** Set when the frame header is read where a chooser picks the scale; nothing before the frame header reads it. */
@@ -767,21 +758,6 @@ const renderRow = (
 
 // DQT, DHT, DRI, COM and SOS; APPn is checked by range.
 const BETWEEN_SCANS: ReadonlySet<number> = new Set([0xdb, 0xc4, 0xdd, 0xfe, 0xda]);
-
-const STEPS_MESSAGE = 'JPEG decoding exceeds maxDecodeSteps';
-
-const decodeSteps = (limit: number, used: number): WorkBudget => {
-  const steps = new WorkBudget(limit, 'max-decode-steps', STEPS_MESSAGE);
-  steps.charge(used);
-  return steps;
-};
-
-// The steps reading the headers may take before the frame header is read, and the steps every default limit adds to the frame's own.
-const BASE_DECODE_STEPS = 65_536;
-
-// The default maxDecodeSteps: steps per coefficient of the padded component grids, and the base. DecodeJpegOptions.maxDecodeSteps documents what a frame can take against it.
-const defaultDecodeSteps = (frame: Frame, progressive: boolean): number =>
-  (progressive ? 96 : 16) * 64 * paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows, 0) + BASE_DECODE_STEPS;
 
 // What an iteration of `rows` charges before it decodes a scan: the coefficient positions of its band in each block it codes, 64 for a sequential scan, the entropy-coded bytes and the restart markers.
 const scanSteps = (frame: Frame, scan: ScanEntry): number =>
