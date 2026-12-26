@@ -108,5 +108,7 @@
  * They include `extractText` of a page that narrows its clip again and again without saving it, filling a rectangle flush with its corner after each, whose clip keeps only the rectangles no other holds.
  * They include `renderPage` of a page that selects twice a graphics state written directly in its resources, whose BM array and dash array are read at each selection, and twice a DeviceN space whose colorant names are read once for the fills in it.
  * They include `extractText` of a page that shows text three times in a DeviceN space of process colorants alone and once in one that names a spot colorant, whose names are each read once for the text in it.
+ * They include `extractText` of a page that begins a clipping path with a line that has no current point, which only moves there.
+ * They include `renderPage` of a page whose re overrides an m before it, which records the point they share once.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;
