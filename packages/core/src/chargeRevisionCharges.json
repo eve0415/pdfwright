@@ -1,5 +1,5 @@
 {
-  "revision": 96,
+  "revision": 97,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -295,6 +295,7 @@
     "renderPage.eighthJpegSoftMask": 14491,
     "renderPage.parentChain": 9317,
     "renderPage.parentCycle": 4910,
+    "renderPage.appearanceStates": 12399,
     "renderPage.keptParents": 724152,
     "renderPage.offPageImageArrays": 108663,
     "renderPage.offPageImage": 3014,

@@ -107,5 +107,6 @@
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  * They include `renderPage` of two combs of 20 thin teeth, one whose long sides cross many pixel rows in few columns and one whose long sides cross many columns in few rows, each scanned in the accumulate mode and charged each piece its sides are cut into.
  * They include `renderPage` of a page whose image `convertToCmyk` converted and no save has written, which converts the image again as it is drawn.
+ * They include `renderPage`, in a document that sets NeedAppearances, of an annotation and a widget whose AS names are one name of 500 bytes, charged its bytes each time it is looked up in their appearance subdictionary.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;

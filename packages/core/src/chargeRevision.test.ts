@@ -189,6 +189,7 @@ const expectedInputs = {
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
   parentCycleSource: '76adb84e74090b268dedcaac918df33edf4bc682c8f916e50deafebbb8bf6ef9',
+  appearanceStatesSource: 'ffe4f69f8b870b0d690a8dacf6154ad963b21b5aa7ea718b5b0e7fa4e856bfb2',
   keptParentsSource: '6e4a6973ad4106cfdc3b5c0b5add0af1bfdd67de20dc9cf794e34898e04837b9',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   offPageImageArraysSource: '24dfe69d724d58cb72026ee0628d5ea51c6d334c96e4e7786e985f577338e1a6',
@@ -3234,6 +3235,24 @@ const parentCycleSource = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
+// A Square and a text field's widget whose AS refers to one name of 500 bytes, the one state of the appearance subdictionary both share, in a document that sets NeedAppearances: each annotation looks the state up once, and the widget once more for the warning.
+const appearanceStatesSource = (): Uint8Array<ArrayBuffer> => {
+  const state = 'S'.repeat(500);
+  return Uint8Array.from(
+    textPdfBytes({
+      pages: [{ content: '', resources: '', entries: '/CropBox[0 0 40 30]/Annots[100 0 R 101 0 R]' }],
+      objects: [
+        { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[2 2 12 8]/F 4/AS 102 0 R/AP<</N 103 0 R>>>>' },
+        { number: 101, body: '<</Type/Annot/Subtype/Widget/FT/Tx/T(field)/Rect[14 2 24 8]/F 4/AS 102 0 R/AP<</N 103 0 R>>>>' },
+        { number: 102, body: `/${state}` },
+        { number: 103, body: `<</${state} 104 0 R>>` },
+        { number: 104, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '1 0 0 rg 0 0 10 10 re f') },
+      ],
+      catalog: '/AcroForm<</NeedAppearances true>>',
+    }),
+  );
+};
+
 // Three widgets over a chain of 1,025 parent fields, objects 11 to 1035, of which only 1035 has a field type, Sig: the first walks all 1,025, each step charged PARENT_STEP_BYTES, and keeps the type for the first 1,024 it read; the second, whose Parent is 1034, the last kept, takes it without a step, and the third, whose Parent is 1035, which was not kept, reads it in one step.
 const keptParentsSource = (): Uint8Array<ArrayBuffer> =>
   widgetsSource(
@@ -3980,6 +3999,7 @@ const inputs = {
   eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
   parentChainSource: parentChainSource(),
   parentCycleSource: parentCycleSource(),
+  appearanceStatesSource: appearanceStatesSource(),
   keptParentsSource: keptParentsSource(),
   offPageImageArraysSource: offPageImageArraysSource(),
   offPageImageSource: offPageImageSource(),
@@ -5682,6 +5702,7 @@ const chargeMeasurements = () => {
     'renderPage.eighthJpegSoftMask': () => drawn(inputs.eighthJpegSoftMaskSource),
     'renderPage.parentChain': () => drawn(inputs.parentChainSource, { annotations: 'printable' }),
     'renderPage.parentCycle': () => rendered(inputs.parentCycleSource, { annotations: 'printable' }),
+    'renderPage.appearanceStates': () => rendered(inputs.appearanceStatesSource),
     'renderPage.keptParents': () => drawn(inputs.keptParentsSource, { annotations: 'printable' }),
     'renderPage.offPageImageArrays': () => drawn(inputs.offPageImageArraysSource),
     'renderPage.offPageImage': () => drawn(inputs.offPageImageSource),
