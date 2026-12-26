@@ -1,9 +1,11 @@
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
@@ -14,6 +16,12 @@ export interface StitchedCmykFunction {
 }
 
 export type ConvertedCmykFunction = SampledCmykFunction | StitchedCmykFunction;
+
+/** Whether a function is a stitching function, whose FunctionType, 3, may be indirect as any dictionary value may (ISO 32000-1:2008, 7.3.10 and 7.10.4). */
+export const isStitchingFunction = (internals: DocumentInternals | undefined, source: PdfObject): boolean => {
+  const type = internals?.objects.deref(dictionaryOf(source)?.get(pdfName('FunctionType').bytes));
+  return type?.kind === 'integer' && type.value === 3;
+};
 
 /** Keeps Domain, Bounds and Encode while replacing each Type 3 child with a sampled CMYK function. */
 export const stitchCmykFunction = (document: LoadedDocument, source: PdfObject, compose: (child: PdfObject) => SampledCmykFunction): StitchedCmykFunction => {

@@ -14,6 +14,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
 import { convertMeshSamples } from './meshSamples.ts';
+import { isStitchingFunction } from './stitchCmykFunction.ts';
 
 const FUNCTION = pdfName('Function').bytes;
 const DOMAIN = pdfName('Domain').bytes;
@@ -157,8 +158,7 @@ const grayFunction = (
   }
   const source = config.value.kind === 'array' ? undefined : resolvedFunction(internals, config.value);
   const dictionary = entriesOf(source);
-  const type = dictionary?.get(pdfName('FunctionType').bytes);
-  if (type?.kind === 'integer' && type.value === 3 && config.dimensions === 1 && dictionary !== undefined) {
+  if (source !== undefined && dictionary !== undefined && config.dimensions === 1 && isStitchingFunction(internals, source)) {
     const functions = dictionary.get(pdfName('Functions').bytes);
     if (functions?.kind !== 'array' || functions.items.length === 0) {
       throw new ValidationError('luminosity stitching function has no children', 'color-space');

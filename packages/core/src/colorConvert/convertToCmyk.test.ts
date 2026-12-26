@@ -295,6 +295,50 @@ const stitchedGraph = (outputs: string): Array<TestObject> => [
   { number: 12, body: `<</FunctionType 2/Domain[0 1]/C0[${outputs}]/C1[${outputs}]/N 1>>` },
 ];
 
+// The number of subfunctions the function of the converted shading that `shadings` holds has, or undefined when it is not a stitching function.
+const subfunctions = (document: LoadedDocument, shadings: PdfObject | undefined): number | undefined => {
+  const shading = shadings?.kind === 'dictionary' ? resolved(document, shadings.entries.get(pdfName('Sh').bytes)) : undefined;
+  const dictionary = shading?.kind === 'stream' ? shading.dictionary : shading?.kind === 'dictionary' ? shading.entries : undefined;
+  const written = resolved(document, dictionary?.get(pdfName('Function').bytes));
+  const functions = written?.kind === 'dictionary' ? resolved(document, written.entries.get(pdfName('Functions').bytes)) : undefined;
+  return functions?.kind === 'array' ? functions.items.length : undefined;
+};
+
+// ISO 32000-1:2008, 7.10.4: a stitching function selects its subfunctions at its Bounds, so one kept as it is keeps a step there exact.
+describe('a stitching function with an indirect FunctionType', () => {
+  const step: ReadonlyArray<TestObject> = [
+    { number: 6, body: '<</FunctionType 7 0 R/Domain[0 1]/Functions[8 0 R 9 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
+    { number: 7, body: '3' },
+    { number: 8, body: '<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>' },
+    { number: 9, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 1]/C1[0 0 1]/N 1>>' },
+  ];
+  const axialStep = { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function 6 0 R>>' };
+  const meshStep = {
+    number: 5,
+    body: streamBody(
+      '/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 100 0 100 0 1]/Function 6 0 R',
+      triangle,
+    ),
+  };
+  const group = streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</Shading<</Sh 5 0 R>>>>', '/Sh sh');
+  const mask = { resources: '/ExtGState<</GS<</SMask<</S/Luminosity/G 10 0 R>>>>>>', content: '/GS gs 1 0 0 rg 0 0 10 10 re f' };
+
+  it.each([
+    ['an axial shading', axialStep],
+    ['a mesh', meshStep],
+  ])('stays a stitching function in %s', (_, shading) => {
+    const { document } = converted('/Shading<</Sh 5 0 R>>', '/Sh sh', [shading, ...step]);
+    expect(subfunctions(document, resolved(document, document.page(0).resources().get(pdfName('Shading').bytes)))).toBe(2);
+  });
+
+  it('stays a stitching function in a shading of a luminosity mask', () => {
+    const { document } = converted(mask.resources, mask.content, [axialStep, ...step, { number: 10, body: group }]);
+    const form = document.get(pdfReference(10, 0));
+    const resources = form.kind === 'stream' ? resolved(document, form.dictionary.get(pdfName('Resources').bytes)) : undefined;
+    expect(subfunctions(document, resources?.kind === 'dictionary' ? resolved(document, resources.entries.get(pdfName('Shading').bytes)) : undefined)).toBe(2);
+  });
+});
+
 describe('replaced function objects', () => {
   it('deletes every object of an axial shading function graph', () => {
     const shading = { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function 6 0 R>>' };

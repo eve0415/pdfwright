@@ -26,7 +26,7 @@ import { subdivideMesh } from './meshSubdivision.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
-import { stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
+import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 export interface MeshConversionReport {
   readonly meshes: number;
@@ -227,28 +227,25 @@ const convertedMeshFunction = (
 ): ConvertedCmykFunction => {
   const { value, channels, transform, domain } = config;
   const original = decodedFunction(scan, value);
-  if (original.kind === 'dictionary' && original.entries.get(pdfName('FunctionType').bytes)?.kind === 'integer') {
-    const type = original.entries.get(pdfName('FunctionType').bytes);
-    if (type?.kind === 'integer' && type.value === 3) {
-      const read = functionReader(scan);
-      return stitchCmykFunction(scan.document, original, child => {
-        const decoded = decodedFunction(scan, child);
-        if (decoded.kind !== 'dictionary' && decoded.kind !== 'stream') {
-          return invalid('mesh stitching subfunction is invalid');
-        }
-        const fn = read(decoded);
-        const childDomain = fn.domain;
-        if (childDomain.length !== 2) {
-          return invalid('mesh stitching subfunction must take one input');
-        }
-        const evaluate = (input: ReadonlyArray<number>): Float64Array => {
-          const output = new Float64Array(4);
-          transform.convert(Float64Array.from(fn(input)), output);
-          return output;
-        };
-        return sampleCmykFunction({ dimensions: 1, domain: childDomain, evaluate, destination: scan.options.outputProfile });
-      });
-    }
+  if (original.kind === 'dictionary' && isStitchingFunction(internalsOf(scan.document), original)) {
+    const read = functionReader(scan);
+    return stitchCmykFunction(scan.document, original, child => {
+      const decoded = decodedFunction(scan, child);
+      if (decoded.kind !== 'dictionary' && decoded.kind !== 'stream') {
+        return invalid('mesh stitching subfunction is invalid');
+      }
+      const fn = read(decoded);
+      const childDomain = fn.domain;
+      if (childDomain.length !== 2) {
+        return invalid('mesh stitching subfunction must take one input');
+      }
+      const evaluate = (input: ReadonlyArray<number>): Float64Array => {
+        const output = new Float64Array(4);
+        transform.convert(Float64Array.from(fn(input)), output);
+        return output;
+      };
+      return sampleCmykFunction({ dimensions: 1, domain: childDomain, evaluate, destination: scan.options.outputProfile });
+    });
   }
   const fn = functionEvaluator(scan, value, channels);
   const evaluate = (values: ReadonlyArray<number>): Float64Array => {

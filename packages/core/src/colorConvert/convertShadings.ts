@@ -25,7 +25,7 @@ import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
-import { stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
+import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 export interface ShadingConversionReport {
   readonly shadings: number;
@@ -178,14 +178,7 @@ const sampledShading = (config: {
 }): ConvertedCmykFunction => {
   const { context, value, transform, channels, dimensions, domain } = config;
   const sourceFunction = decodedFunction(context.document, value);
-  let entries: PdfDictionaryEntries | undefined;
-  if (sourceFunction.kind === 'dictionary') {
-    ({ entries } = sourceFunction);
-  } else if (sourceFunction.kind === 'stream') {
-    ({ dictionary: entries } = sourceFunction);
-  }
-  const functionType = entries?.get(pdfName('FunctionType').bytes);
-  if (functionType?.kind === 'integer' && functionType.value === 3 && dimensions === 1) {
+  if (dimensions === 1 && isStitchingFunction(internalsOf(context.document), sourceFunction)) {
     return stitchedShading(context, sourceFunction, transform);
   }
   const fn = evaluator(context.document, value, channels);

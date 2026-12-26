@@ -26,7 +26,7 @@ import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
-import { stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
+import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 export interface SpotConversionReport {
   readonly separations: number;
@@ -157,16 +157,8 @@ const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'se
 };
 
 const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }): ConvertedTint => {
-  const { tint } = space;
-  let entries: PdfDictionaryEntries | undefined;
-  if (tint.kind === 'dictionary') {
-    ({ entries } = tint);
-  } else if (tint.kind === 'stream') {
-    ({ dictionary: entries } = tint);
-  }
-  const type = internalsOf(context.document)?.objects.deref(entries?.get(pdfName('FunctionType').bytes));
   const read = functionReader(context.document);
-  return type?.kind === 'integer' && type.value === 3 ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
+  return isStitchingFunction(internalsOf(context.document), space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
 };
 
 const checkNChannel = (context: SpotContext, original: Extract<PdfDirectObject, { kind: 'array' }>): void => {
