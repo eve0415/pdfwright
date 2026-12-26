@@ -78,6 +78,7 @@ import { materializeFonts } from './appendContent.ts';
 import { isolationOf } from './contentScope.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { internalsOf, registerInternals } from './documentInternals.ts';
+import { documentVersion } from './documentVersion.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
@@ -964,7 +965,6 @@ class LoadedPdf implements LoadedDocument {
   private versionChange(changes: Map<number, ObjectChange>, warnings: Array<SaveWarning>): void {
     const needsTransparency =
       this.features.transparency || this.placed.groupNumbers.size > 0 || [...this.placed.imageNumbers.values()].some(numbers => numbers.mask !== undefined);
-    // ISO 32000-1:2008, Tables 99 and 101: visibility expressions and locked layers require PDF 1.6.
     // ISO 32000-1:2008, 14.9.4: replacement text requires PDF 1.4.
     const needsActualText = [...this.placed.fontNumbers.keys()].some(font => font.needsActualText());
     const needsEmbeddedFonts = this.placed.fontNumbers.size > 0;
@@ -975,23 +975,16 @@ class LoadedPdf implements LoadedDocument {
     const needsIccBased = this.handles.iccSpaces.length > 0;
     // ISO 32000-1:2008, 8.6.3 and Table 74: shadings and the sh operator are PDF 1.3.
     const needsShading = this.handles.shadings.length > 0;
+    // ISO 32000-1:2008, 8.11 and Tables 99 and 101: optional content requires PDF 1.5, and visibility expressions and locked layers PDF 1.6.
     const needed =
       this.features.optionalContentVersion ||
       (needsTransparency || needsActualText ? 14 : needsEmbeddedFonts || needsProgressiveJpeg || needsIccBased || needsShading ? 13 : 0);
     const root = this.sourceStructure.trailer.get(ROOT);
-    if (needed === 0 || root?.kind !== 'reference') {
+    if (needed === 0 || root?.kind !== 'reference' || documentVersion(this.internals) >= needed) {
       return;
     }
     const catalog = this.get(root);
     if (catalog.kind !== 'dictionary') {
-      return;
-    }
-    const declared = catalog.entries.get(VERSION);
-    const effective = Math.max(
-      versionNumber(this.sourceStructure.headerVersion),
-      declared?.kind === 'name' ? versionNumber(new TextDecoder().decode(declared.bytes)) : 0,
-    );
-    if (effective >= needed) {
       return;
     }
     // Table 28 makes the catalog Version itself "(Optional; PDF 1.4)", so a reader of PDF 1.3 or earlier would not see a 1.3 there: the entry raises a file to 1.4 whatever it needs.

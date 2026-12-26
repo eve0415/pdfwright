@@ -1381,12 +1381,15 @@ describe('save modes', () => {
   });
 
   // ISO 32000-1:2008, 7.5.2: the catalog Version, when later than the header's, is the file's version.
-  it('keeps a catalog Version of 1.5 in a PDF 1.3 file that gains transparency', () => {
+  it.each([
+    { name: 'direct', version: '/1.5', expected: pdfName('1.5') },
+    { name: 'indirect', version: ' 9 0 R', expected: pdfReference(9, 0) },
+  ])('keeps a $name catalog Version of 1.5 in a PDF 1.3 file that gains transparency', ({ version, expected }) => {
     const pdf = buildPdf(
       [
         {
           xref: 'classic',
-          objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R/Version/1.5>>' }, ...onePageTree],
+          objects: [{ number: 1, body: `<</Type/Catalog/Pages 2 0 R/Version${version}>>` }, ...onePageTree, { number: 9, body: '/1.5' }],
           trailer: '/Root 1 0 R',
         },
       ],
@@ -1397,7 +1400,7 @@ describe('save modes', () => {
       builder.graphicsState({ fillAlpha: 0.5 });
     });
     const saved = document.save();
-    expect([saved.warnings, loadDocument(saved.chunks).catalog().get(pdfName('Version').bytes)]).toStrictEqual([[], pdfName('1.5')]);
+    expect([saved.warnings, loadDocument(saved.chunks).catalog().get(pdfName('Version').bytes)]).toStrictEqual([[], expected]);
   });
 });
 
