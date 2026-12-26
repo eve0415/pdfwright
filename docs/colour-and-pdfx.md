@@ -281,7 +281,13 @@ With `pdfx`, the pass:
 
 The pass lowers a header or catalog version above 1.6 to 1.6, the version ISO 15930-7:2010, Table 1 gives for PDF/X-4, and the next `save()` reports `version-lowered` in its warnings.
 
-PDF 2.0 has text strings in UTF-8, which PDF 1.6 reads as other characters (ISO 32000-1:2008, 7.9.2.2), so lowering a PDF 2.0 file writes them as UTF-16BE: every value of Info, and the titles of outlines, the text of annotations and form fields, layer names, page label prefixes, file specification names, the language and alternate text of structure elements and the text of output intents. Strings in the property lists of content streams, and strings of entries that PDF does not define as text, stay as they are stored.
+PDF 2.0 has text strings in UTF-8, which PDF 1.6 reads as other characters (ISO 32000-1:2008, 7.9.2.2), so lowering a PDF 2.0 file writes them as UTF-16BE: every value of Info, and the titles of outlines, the text of annotations and form fields, layer names, page label prefixes, file specification names, collection items, the units of measurements, the language and alternate text of structure elements, the metadata of document parts and the text of output intents. That includes strings in an array, strings and arrays that are objects of their own, and text streams, such as a long field value or a script.
+
+These stay as they are stored:
+
+- strings in the property lists of content streams
+- strings of entries that PDF does not define as text, such as the keys of name trees, and the `Script` of a requirement handler, which names such a key
+- text streams that cannot be decoded
 
 Placing optional content requires PDF 1.5, or PDF 1.6 when it writes visibility expressions or locked groups.
 
