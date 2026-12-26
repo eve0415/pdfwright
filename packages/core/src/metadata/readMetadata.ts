@@ -158,6 +158,7 @@ export class MetadataReader {
           deref: item => this.document.objects.deref(item),
         }),
         this.maxXmpTokens,
+        currentMeter(),
       );
     } catch (error: unknown) {
       // The operation's budget running out ends the operation rather than making this one stream undecodable.

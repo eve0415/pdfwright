@@ -5,6 +5,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../../error/validationError.ts';
+import { WorkBudget } from '../../error/workBudget.ts';
 import { comparison } from '../../testing/byteComparison.ts';
 
 import { parseXmp } from './readXmp.ts';
@@ -261,6 +262,16 @@ describe('splicing managed properties into an existing packet', () => {
       result?.removedLegacy,
       written === `${start}</rdf:Description>${managedDescription(VALUES, { about: '', resetLanguage: false })}\n</rdf:RDF>`,
     ]).toStrictEqual([['pdf:Author'], true]);
+  });
+
+  it('charges reading the result back as reading any packet', () => {
+    const source = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:p="urn:p">${'<p:a/>'.repeat(20)}</rdf:Description></rdf:RDF>`;
+    const read = parseXmp(encode(source));
+    const spliced = new WorkBudget(Number.MAX_SAFE_INTEGER, 'max-processed-bytes', 'unbounded');
+    const result = read.ok ? splicePacket(read.packet, VALUES, { work: spliced }).bytes : new Uint8Array();
+    const parsed = new WorkBudget(Number.MAX_SAFE_INTEGER, 'max-processed-bytes', 'unbounded');
+    parseXmp(result, undefined, parsed);
+    expect([result.length > source.length, spliced.used]).toStrictEqual([true, parsed.used]);
   });
 
   // The result is read back, so a property the splice did not know of and left in place is caught rather than shipped.

@@ -17,6 +17,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 import { changedObjectChunks } from '../save/mergeSerialize.ts';
 
@@ -108,30 +109,34 @@ interface PacketSample {
   readonly kept: ReadonlySet<MappedKey>;
 }
 
-const packetWriter = (xmp: DocumentPacket | undefined, options: SetMetadataOptions, { sample, kept }: PacketSample): PacketWriter => {
+/** How the packet is written, and the packet written with the sample values. */
+interface CheckedWriter {
+  readonly write: PacketWriter;
+  readonly sample: WrittenPacket;
+}
+
+const packetWriter = (xmp: DocumentPacket | undefined, options: SetMetadataOptions, { sample, kept }: PacketSample): CheckedWriter => {
+  const replacement = (): CheckedWriter => ({ write: writeNew, sample: writeNew(sample) });
   if (xmp === undefined || (xmp.stream === undefined && !('packet' in xmp))) {
-    writeNew(sample);
-    return writeNew;
+    return replacement();
   }
   const replace = options.unreadableXmp === 'replace';
   if (!('packet' in xmp)) {
     if (replace) {
-      writeNew(sample);
-      return writeNew;
+      return replacement();
     }
     throw new ValidationError(`the document packet cannot be read (${xmp.unreadable}); pass unreadableXmp 'replace' to discard it`, 'xmp-unreadable');
   }
   const { packet } = xmp;
-  const splice: PacketWriter = values => splicePacket(packet, values, { kept, maxTokens: xmpTokenLimit(options) });
+  const maxTokens = xmpTokenLimit(options);
+  const splice: PacketWriter = values => splicePacket(packet, values, { kept, maxTokens, work: currentMeter() });
   try {
-    splice(sample);
-    return splice;
+    return { write: splice, sample: splice(sample) };
   } catch (error: unknown) {
     if (!(error instanceof ValidationError) || error.reason !== 'xmp-unreadable' || !replace) {
       throw error;
     }
-    writeNew(sample);
-    return writeNew;
+    return replacement();
   }
 };
 
@@ -259,14 +264,20 @@ interface ProducedPacket {
   readonly written: WrittenPacket;
 }
 
+const producedPacket = (dictionary: PdfDictionaryEntries, instanceId: string, written: WrittenPacket): ProducedPacket => ({
+  value: { kind: 'stream', dictionary, data: written.bytes },
+  instanceId,
+  written,
+});
+
 interface Prepared {
   readonly state: MetadataState;
   readonly resolved: ResolvedInput;
   readonly documentId: string;
   readonly previous: string | undefined;
-  readonly versionId: string | undefined;
-  readonly renditionClass: string | undefined;
-  readonly write: PacketWriter;
+  /** The values the packet is written with, whose InstanceID is the caller's, or SAMPLE_INSTANCE_ID when it is derived. */
+  readonly values: ManagedValues;
+  readonly writer: CheckedWriter;
   readonly plan: Plan;
   readonly graph: Graph;
 }
@@ -282,15 +293,13 @@ const prepare = (document: DocumentInternals, input: MetadataInput, options: Set
   const versionId = packetText(packet, 'VersionID');
   const renditionClass = packetText(packet, 'RenditionClass');
   const documentId = documentIdOf(document, packet, options.documentId);
-  const write = packetWriter(state.xmp, options, {
-    sample: managedValues(resolved, input, { documentId, instanceId: options.instanceId ?? SAMPLE_INSTANCE_ID, versionId, renditionClass }),
-    kept: resolved.kept,
-  });
+  const values = managedValues(resolved, input, { documentId, instanceId: options.instanceId ?? SAMPLE_INSTANCE_ID, versionId, renditionClass });
+  const writer = packetWriter(state.xmp, options, { sample: values, kept: resolved.kept });
   const info = infoDictionary(state.info?.entries, resolved, input);
   const reachable = reachableObjects(document).objects;
   const components = state.reader.components(reachable, state.catalog?.reference.objectNumber);
   const target = packetTarget(state, components);
-  return { state, resolved, documentId, previous, versionId, renditionClass, write, plan: { info, target }, graph: { reachable, components, target } };
+  return { state, resolved, documentId, previous, values, writer, plan: { info, target }, graph: { reachable, components, target } };
 };
 
 /**
@@ -306,7 +315,7 @@ export const setMetadata = (document: LoadedDocument, input: MetadataInput, opti
       throw new InvalidArgumentError('setMetadata needs a document from loadDocument');
     }
     const keep = options.revisions === 'keep';
-    const { state, resolved, documentId, previous, versionId, renditionClass, write, plan, graph } = prepare(internals, input, options);
+    const { state, resolved, documentId, previous, values, writer, plan, graph } = prepare(internals, input, options);
     const supersededPackets = keep ? supersededCount(internals, state, graph) : undefined;
     // Every edit is made on a fork of the document's edits, and adopted only once all of them, and the packet, have been made without an error.
     const objects = internals.objects.fork();
@@ -320,22 +329,21 @@ export const setMetadata = (document: LoadedDocument, input: MetadataInput, opti
     }
     const excluded = new Set([placement.packet.objectNumber]);
     const metadataDate = xmpDateString(input.modificationDate);
-    // When the InstanceID is derived, the digest covers every other object the save writes, the Info dictionary included, and the packet with a fixed-width placeholder.
+    const { instanceId: supplied } = options;
+    // A supplied InstanceID gives one packet. When it is derived, the digest covers every other object the save writes, the Info dictionary included, and the packet with a fixed-width placeholder.
     const produce = (changes: ReadonlyMap<number, ObjectChange>, fractionDigits: number): ProducedPacket => {
+      if (supplied !== undefined) {
+        return producedPacket(placement.dictionary, supplied, writer.sample);
+      }
       const serializeOptions = { store: objects.store, fractionDigits };
       const serialize = ({ objectNumber, value }: { readonly objectNumber: number; readonly value: PdfObject }): ReadonlyArray<Uint8Array> =>
         changedObjectChunks(objectNumber, value, serializeOptions);
-      let { instanceId } = options;
-      if (instanceId === undefined) {
-        const draft = write(managedValues(resolved, input, { documentId, instanceId: SAMPLE_INSTANCE_ID, versionId, renditionClass }));
-        const digest = createMd5()
-          .update(changesDigest(changes, excluded, serialize))
-          .update(draft.bytes)
-          .digest();
-        instanceId = deriveInstanceId({ documentId, metadataDate, previous, changes: digest });
-      }
-      const written = write(managedValues(resolved, input, { documentId, instanceId, versionId, renditionClass }));
-      return { value: { kind: 'stream', dictionary: placement.dictionary, data: written.bytes }, instanceId, written };
+      const digest = createMd5()
+        .update(changesDigest(changes, excluded, serialize))
+        .update(writer.sample.bytes)
+        .digest();
+      const instanceId = deriveInstanceId({ documentId, metadataDate, previous, changes: digest });
+      return producedPacket(placement.dictionary, instanceId, writer.write({ ...values, instanceId }));
     };
     const current = produce(objects.changes, DEFAULT_FRACTION_DIGITS);
     objects.set(placement.packet, current.value);

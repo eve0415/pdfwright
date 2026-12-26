@@ -1,3 +1,6 @@
+import type { WorkBudget } from '../../error/workBudget.ts';
+
+import { VALUE_WEIGHT } from '../../error/workBudget.ts';
 import { TextBuffer } from '../../unicode/textBuffer.ts';
 
 import { RefusalError } from './xmlRefusal.ts';
@@ -112,6 +115,7 @@ class Tokenizer {
   private readonly text: string;
   private readonly limits: XmlLimits;
   private readonly visit: (token: XmlToken) => void;
+  private readonly work: WorkBudget | undefined;
   private tokenCount = 0;
   private readonly open: Array<string> = [];
   private position = 0;
@@ -119,10 +123,11 @@ class Tokenizer {
   private rootSeen = false;
   private trailerSeen = false;
 
-  constructor(text: string, limits: XmlLimits, visit: (token: XmlToken) => void) {
+  constructor(text: string, limits: XmlLimits, visit: (token: XmlToken) => void, work: WorkBudget | undefined) {
     this.text = text;
     this.limits = limits;
     this.visit = visit;
+    this.work = work;
   }
 
   private emit(token: XmlToken): void {
@@ -215,6 +220,7 @@ class Tokenizer {
     this.position++;
     const name = this.name();
     const attributes: Array<XmlAttribute> = [];
+    const names = new Set<string>();
     for (;;) {
       const space = this.match(SPACE) ?? '';
       if (this.text.startsWith('/>', this.position) || this.text.startsWith('>', this.position)) {
@@ -227,11 +233,13 @@ class Tokenizer {
       if (space === '') {
         throw new RefusalError('not-well-formed', this.position);
       }
+      this.work?.charge(VALUE_WEIGHT);
       const attribute = this.attribute();
       // XML 1.0, 3.1, well-formedness constraint Unique Att Spec.
-      if (attributes.some(other => other.name === attribute.name)) {
+      if (names.has(attribute.name)) {
         throw new RefusalError('not-well-formed', attribute.span.start);
       }
+      names.add(attribute.name);
       attributes.push(attribute);
     }
     const selfClosing = this.text.startsWith('/>', this.position);
@@ -334,11 +342,15 @@ class Tokenizer {
     const invalid = INVALID_CHARACTER.exec(this.text)?.index ?? this.text.length;
     while (!this.trailerSeen && this.position < this.text.length) {
       // Markup always makes a token, and so does character data inside the root element, an invalid character included; the token past the limit is refused before it is read.
-      if (this.tokenCount >= this.limits.maxTokens && (this.text[this.position] === '<' || this.open.length > 0)) {
+      const makesToken = this.text[this.position] === '<' || this.open.length > 0;
+      if (this.tokenCount >= this.limits.maxTokens && makesToken) {
         throw new RefusalError('too-many-tokens', this.position);
       }
       if (this.position >= invalid) {
         break;
+      }
+      if (makesToken) {
+        this.work?.charge(VALUE_WEIGHT);
       }
       try {
         if (this.text[this.position] === '<') {
@@ -368,10 +380,11 @@ class Tokenizer {
  * Tokenizes XML text without validating it and without a document type: a DOCTYPE declaration is refused, so no entity is ever declared, and only the five predefined entities and character references are expanded.
  * Element nesting and attributes per element are limited; the scan is a loop over the text, never recursion.
  * The text must hold one root element, with only white space, comments and processing instructions around it; after the root element, an xpacket trailer processing instruction ends the text read.
+ * `work`, when given, is charged VALUE_WEIGHT for each token and for each attribute, before it is read.
  */
-export const visitXml = (text: string, visit: (token: XmlToken) => void, limits: XmlLimits = DEFAULT_XML_LIMITS): XmlVisitResult => {
+export const visitXml = (text: string, visit: (token: XmlToken) => void, limits: XmlLimits = DEFAULT_XML_LIMITS, work?: WorkBudget): XmlVisitResult => {
   try {
-    new Tokenizer(text, limits, visit).run();
+    new Tokenizer(text, limits, visit, work).run();
     return { ok: true };
   } catch (error: unknown) {
     if (error instanceof RefusalError) {

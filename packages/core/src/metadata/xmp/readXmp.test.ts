@@ -78,7 +78,11 @@ interface CountedRead {
   readonly steps: number;
 }
 
-// The work parseXmp charges: one step per namespace binding it stores in a scope, and one per character of a key it hashes to find duplicate properties.
+// What lexing `text` and building its tree charges: its bytes, 128 for each token and each attribute, and 384 for each element.
+const lexed = (text: string, counts: { readonly tokens: number; readonly attributes: number; readonly elements: number }): number =>
+  new TextEncoder().encode(text).length + 128 * (counts.tokens + counts.attributes) + 384 * counts.elements;
+
+// The work parseXmp charges: what `lexed` counts, one step per namespace binding it stores in a scope, and one per character of a key it hashes to find duplicate properties.
 const work = (text: string): CountedRead => {
   const budget = new WorkBudget(Number.MAX_SAFE_INTEGER, 'max-xmp-tokens', 'unbounded');
   const result = parseXmp(new TextEncoder().encode(text), DEFAULT_XML_LIMITS.maxTokens, budget);
@@ -342,7 +346,8 @@ describe('reading XMP packets', () => {
   it('hashes a long namespace name once, not once per property', () => {
     const uri = `urn:${'u'.repeat(10_000)}`;
     const names = Array.from({ length: 1000 }, (_, index) => `a${String(index)}`);
-    const { result, steps } = work(packet(`<rdf:Description xmlns:p="${uri}">${names.map(name => `<p:${name}/>`).join('')}<p:a0/></rdf:Description>`));
+    const text = packet(`<rdf:Description xmlns:p="${uri}">${names.map(name => `<p:${name}/>`).join('')}<p:a0/></rdf:Description>`);
+    const { result, steps } = work(text);
     const localCharacters = [...names, 'a0'].reduce((sum, name) => sum + name.length, 0);
     expect({
       // Each namespace is compared with the URI rather than joined to its local name, so that the assertion builds no long strings.
@@ -353,7 +358,8 @@ describe('reading XMP packets', () => {
     }).toStrictEqual({
       properties: [...names, 'a0'].map(name => [true, name]),
       findings: [{ code: 'duplicate-property', detail: `${uri.slice(0, 256)}… occurs more than once` }],
-      steps: 3 + uri.length + localCharacters,
+      // The wrapper's two processing instructions, and start and end tags of three elements around the properties.
+      steps: lexed(text, { tokens: 2 + 6 + 1001, attributes: 3, elements: 3 + 1001 }) + 3 + uri.length + localCharacters,
     });
   });
 
@@ -366,9 +372,8 @@ describe('reading XMP packets', () => {
       close = `</w${String(level)}>${close}`;
     }
     const leaves = '<z:q xmlns:z="urn:z"/>'.repeat(1000);
-    const { result, steps } = work(
-      `${open}<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" xmlns:n0_0="urn:inner"><p:v>${leaves}</p:v><n0_0:x/><n59_255:y/></rdf:Description></rdf:RDF>${close}`,
-    );
+    const text = `${open}<rdf:RDF ${RDF}><rdf:Description xmlns:p="urn:p" xmlns:n0_0="urn:inner"><p:v>${leaves}</p:v><n0_0:x/><n59_255:y/></rdf:Description></rdf:RDF>${close}`;
+    const { result, steps } = work(text);
     expect({
       properties: result.ok ? result.packet.properties.map(property => [`${property.namespace}${property.localName}`, property.value]) : result.reason,
       // 60 × 256 wrapper bindings, rdf, p and the inner n0_0, and one per leaf; then the three namespace names and three local names hashed.
@@ -379,8 +384,31 @@ describe('reading XMP packets', () => {
         ['urn:innerx', { kind: 'text', text: '', language: undefined }],
         ['urn:59_255y', { kind: 'text', text: '', language: undefined }],
       ],
-      steps: 60 * 256 + 3 + 1000 + 'urn:p'.length + 'urn:inner'.length + 'urn:59_255'.length + 3,
+      steps:
+        lexed(text, { tokens: 2 * 63 + 1002, attributes: 60 * 256 + 3 + 1000, elements: 63 + 1002 }) +
+        60 * 256 +
+        3 +
+        1000 +
+        'urn:p'.length +
+        'urn:inner'.length +
+        'urn:59_255'.length +
+        3,
     });
+  });
+
+  it('charges a token, an attribute and an element before reading or building them', () => {
+    const text = '<a b="1"><c/></a>';
+    // The bytes, then for the start tag its token, its attribute and its element, then the token and the element of the empty tag, and the token of the end tag; the packet is refused then, since it has no rdf:RDF.
+    const charges = [text.length, 128, 128, 384, 128, 384, 128];
+    const totals = charges.map((_, index) => charges.slice(0, index + 1).reduce((sum, charge) => sum + charge, 0));
+    // The work counted when a budget one step short of each total refuses.
+    const refusedAt = totals.map(total => {
+      const budget = new WorkBudget(total - 1, 'max-processed-bytes', 'exhausted');
+      expect(() => parseXmp(new TextEncoder().encode(text), DEFAULT_XML_LIMITS.maxTokens, budget)).toThrow(ResourceLimitError);
+      return budget.used;
+    });
+    expect(refusedAt).toStrictEqual(totals);
+    expect(work(text)).toStrictEqual({ result: { ok: false, reason: 'no-rdf' }, steps: totals.at(-1) });
   });
 
   it.each([

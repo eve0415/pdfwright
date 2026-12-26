@@ -26,6 +26,8 @@ The default is 160,000 XML tokens per packet, in addition to fixed limits of 64 
 
 Packets past the cap are reported as unreadable with reason `too-many-tokens`. `setMetadata` refuses to discard one unless `unreadableXmp: 'replace'` is supplied.
 
+Reading a packet also counts against `maxProcessedBytes`: its bytes, and a fixed charge for each token, attribute and element, made before each is read. A packet that passes the operation's budget throws `ResourceLimitError` with reason `max-processed-bytes` rather than being reported as unreadable.
+
 ### Scopes
 
 `readMetadata(document, { scope })` chooses how much of the file it reads.
@@ -206,6 +208,8 @@ Its `findings` say what else a caller may need to know:
 The edit walks every object reachable from the trailer and reads every other object in use to find orphaned metadata. Parsed objects are cached up to `parsedObjectCacheBytes`, so objects that do not fit are parsed again on each pass.
 
 Stream bytes borrowed from the input cost the cache nothing, since the document keeps the input anyway. Segmented descriptors and any contiguous copies that readers need count against the cache budget.
+
+An edit reads the packet, then reads the packet it writes back to check that it holds the values. When the InstanceID is derived it writes the packet once more, there and at each save, and reads that back too.
 
 A rewrite unpacks any object stream that holds a changed object.
 

@@ -9,6 +9,7 @@ import type { XmpValue } from './xmp/readXmp.ts';
 import { describe, expect, it } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
+import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -977,6 +978,32 @@ describe('setting document metadata', () => {
     const reloaded = saved(document);
     expect([packetProperties(reloaded).filter(name => name === 'title'), codes(reloaded), infoText(reloaded, 'Title')]).toStrictEqual([['title'], [], 'T']);
   });
+
+  // Every read of a packet charges 512 bytes for each empty element, so what a thousand more of them add tells how many times the packet was read.
+  it.each([
+    // Setting reads the packet, the one written to check the values and the one with the InstanceID; saving derives the InstanceID again and reads that packet.
+    ['derived', {}, 3, 1],
+    // With the InstanceID given, the packet that checked the values is the one written.
+    ['given', { instanceId: 'uuid:given-instance' }, 2, 0],
+  ] satisfies Array<[string, SetMetadataOptions, number, number]>)(
+    'reads the packet no more often than it writes another, with a %s InstanceID',
+    (_, options, set, save) => {
+      const spent = (elements: number): readonly [number, number] => {
+        const document = load('/Metadata 4 0 R', [
+          { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet('<x:p xmlns:x="u"/>'.repeat(elements))) },
+        ]);
+        const setting = createBudget([document]);
+        setting.run(() => setMetadata(document, INPUT, options));
+        const saving = createBudget([document]);
+        saving.run(() => document.save().toBytes());
+        return [setting.processedBytes.spent, saving.processedBytes.spent];
+      };
+      const [setFew, saveFew] = spent(1);
+      const [setMany, saveMany] = spent(1001);
+      const perRead = 1000 * (512 + 128 + '<x:p xmlns:x="u"/>'.length);
+      expect([Math.floor((setMany - setFew) / perRead), Math.floor((saveMany - saveFew) / perRead)]).toStrictEqual([set, save]);
+    },
+  );
 
   it('writes the default RenditionClass and VersionID of a new PDF/X packet', () => {
     const document = load('');

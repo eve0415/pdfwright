@@ -1,3 +1,4 @@
+import type { WorkBudget } from '../../error/workBudget.ts';
 import type { MappedKey } from '../mapping.ts';
 import type { ReadDescription, ReadPacket, ReadProperty, XmpValue } from './readXmp.ts';
 import type { ManagedValues } from './writeXmp.ts';
@@ -8,7 +9,6 @@ import { MAPPED_ROWS, PDFX_ID_NAMESPACE, XMP_MM_NAMESPACE, XMP_NAMESPACE } from 
 
 import { parseXmp } from './readXmp.ts';
 import { managedDescription } from './writeXmp.ts';
-import { DEFAULT_XML_LIMITS } from './xmlTokenizer.ts';
 
 export interface SplicedPacket {
   readonly bytes: Uint8Array;
@@ -159,9 +159,16 @@ const emptiedDescriptions = (packet: ReadPacket, text: string, removed: Readonly
   return [...emptied].map(({ textSpan }) => ({ start: textSpan.start, end: withSpaceAfter(text, textSpan.end) }));
 };
 
+interface ReadBackOptions {
+  /** Most XML tokens in the packet written; the default of `parseXmp` when absent. */
+  readonly maxTokens?: number;
+  /** Charged what `parseXmp` charges for the packet written. */
+  readonly work?: WorkBudget;
+}
+
 // A splice defect must not ship a packet that disagrees with Info, so the result is read back and each managed property compared with its value.
-const readsBack = (bytes: Uint8Array, expected: ByName<Expected>, maxTokens: number): boolean => {
-  const read = parseXmp(bytes, maxTokens);
+const readsBack = (bytes: Uint8Array, expected: ByName<Expected>, { maxTokens, work }: ReadBackOptions): boolean => {
+  const read = parseXmp(bytes, maxTokens, work);
   if (!read.ok) {
     return false;
   }
@@ -189,10 +196,10 @@ const readsBack = (bytes: Uint8Array, expected: ByName<Expected>, maxTokens: num
 export const splicePacket = (
   packet: ReadPacket,
   values: ManagedValues,
-  options: { readonly kept?: ReadonlySet<MappedKey>; readonly maxTokens?: number } = {},
+  options: ReadBackOptions & { readonly kept?: ReadonlySet<MappedKey> } = {},
 ): SplicedPacket => {
   const kept = options.kept ?? new Set<MappedKey>();
-  const maxTokens = options.maxTokens ?? DEFAULT_XML_LIMITS.maxTokens;
+
   const expected = expectedValues(packet, values, kept);
   const removed = packet.properties
     .filter(property => named(expected, property)?.kept === false || named(LEGACY, property) !== undefined)
@@ -234,7 +241,7 @@ export const splicePacket = (
     result = result.replace(ENCODING_DECLARATION, '$1$2UTF-8$2');
   }
   const bytes = new TextEncoder().encode(result);
-  if (!readsBack(bytes, expected, maxTokens)) {
+  if (!readsBack(bytes, expected, options)) {
     throw new ValidationError('the edited packet does not read back with the values written into it', 'xmp-unreadable');
   }
   const removedLegacy = removed.flatMap(property => named(LEGACY, property) ?? []);
