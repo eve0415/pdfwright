@@ -105,5 +105,7 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
+ * They include `renderPage` of two combs of 20 thin teeth, one whose long sides cross many pixel rows in few columns and one whose long sides cross many columns in few rows, each scanned in the accumulate mode and charged each piece its sides are cut into.
+ * They include `renderPage` of a page whose image `convertToCmyk` converted and no save has written, which converts the image again as it is drawn.
  */
-export const CHARGE_REVISION: number = 95;
+export const CHARGE_REVISION: number = 96;
