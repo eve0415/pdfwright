@@ -6,9 +6,9 @@ import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
-import { Clip, rectanglePath } from './clip.ts';
+import { Clip, KeptClips, rectanglePath } from './clip.ts';
 import { IDENTITY, transformPoint } from './matrix.ts';
 import { PathBuilder } from './path.ts';
 
@@ -337,6 +337,17 @@ describe('clip work', () => {
   );
 
   it(
+    'charges a clip 768 bytes and 32 for each edge it keeps, and one past the vertex limit, which keeps none, 768',
+    inOperationOf(() => {
+      const charged = [new PathBuilder(IDENTITY), rectanglePath([0, 0, 9, 9], IDENTITY), manyVertices(10_000), manyVertices(10_001)].map(path => {
+        const [, bytes] = measured(() => Clip.NONE.intersect(path, 'nonzero'));
+        return bytes;
+      });
+      expect(charged).toStrictEqual([768, 768 + 4 * 32, 768 + 10_000 * 32, 768]);
+    }),
+  );
+
+  it(
     'answers a point farther than 1e-6 inside an axis-aligned rectangle, or a chain of them, without walking edges',
     inOperationOf(() => {
       const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
@@ -399,7 +410,7 @@ describe('clip work', () => {
   );
 
   it('runs a test that the processed-bytes budget holds exactly and refuses it one byte short', () => {
-    const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
+    const comb = inOperation(() => Clip.NONE.intersect(manyVertices(12), 'nonzero'));
     const classify = (maxProcessedBytes: number): string =>
       withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => comb.classifyPoint(50, 50));
     expect(classify(104)).toBe('inside');
@@ -413,7 +424,8 @@ describe('clip work', () => {
       const path = new PathBuilder(IDENTITY);
       path.rectangle([0, 0, 100, 100]);
       path.moveTo(50, 50);
-      expect(measured(() => Clip.NONE.intersect(path, 'nonzero').classifyPoint(30, 30))).toStrictEqual(['inside', 8]);
+      const clip = Clip.NONE.intersect(path, 'nonzero');
+      expect(measured(() => clip.classifyPoint(30, 30))).toStrictEqual(['inside', 8]);
     }),
   );
 
@@ -769,6 +781,32 @@ describe('clip work', () => {
         Clip.NONE.intersect(spike, 'nonzero').classifyPoint(0, -0.25),
         Clip.NONE.intersect(wedge, 'nonzero').classifyQuad(far),
       ]).toStrictEqual(['inside', 'outside', 'partial']);
+    }),
+  );
+});
+
+describe('kept clips', () => {
+  it(
+    'counts each clip and each it was made from once, with the index of a path of 16 edges or more, and gives all of it back',
+    inOperationOf(() => {
+      const taken: Array<number> = [];
+      const kept = new KeptClips({
+        reserve: bytes => {
+          taken.push(bytes);
+        },
+        release: bytes => {
+          taken.push(-bytes);
+        },
+      });
+      const outer = Clip.NONE.intersect(manyVertices(15), 'nonzero');
+      const [inner, other] = [outer.intersect(manyVertices(16), 'nonzero'), outer.intersect(manyVertices(10_001), 'nonzero')];
+      for (const clip of [Clip.NONE, inner, outer, inner, other]) {
+        kept.keep(clip);
+      }
+      kept.releaseHeld();
+      kept.releaseHeld();
+      const [walked, indexed] = [768 + 15 * 32, 768 + 640 + 16 * 72];
+      expect(taken).toStrictEqual([indexed, walked, 768, -(indexed + walked + 768), -0]);
     }),
   );
 });

@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { Intervals } from './bands.ts';
 import type { Matrix } from './matrix.ts';
 import type { Point } from './path.ts';
@@ -19,6 +20,15 @@ export type ClipClass = 'inside' | 'outside' | 'partial' | 'unknown';
 // A point closer than this to a clip boundary counts as on it, and so as inside: a glyph set flush against a clip edge is not clipped.
 const ON_EDGE = 1e-6;
 
+// The bytes a Clip is counted at beside the edges of its path and their index: 768, above the 709 bytes that 50,000 clips of one rectangle each held beside their edges on Node 26, measured as heap used plus ArrayBuffers after a forced collection.
+const CLIP_HELD_BYTES = 768;
+// The bytes each edge holds: four numbers of 8 bytes.
+const EDGE_BYTES = 32;
+// The most bytes the index of a path holds for each of its edges: ENTRIES_PER_EDGE band entries, a band's offset and the last query, of 4 bytes each.
+const INDEX_EDGE_BYTES = 40;
+// The bytes an index is counted at beside its edges: 640, above the 619 bytes more that 20,000 clips of 16 edges held once indexed, measured in the same way.
+const INDEX_HELD_BYTES = 640;
+
 /** A rectangle [llx lly urx ury] transformed into page space as a closed path, such as a form's BBox (8.10.1). */
 export const rectanglePath = ([left, bottom, right, top]: readonly [number, number, number, number], matrix: Matrix): PathBuilder => {
   const path = new PathBuilder(matrix);
@@ -34,12 +44,12 @@ interface Bounds {
 }
 
 interface ClipPath {
-  /** The path's subpaths of two or more points. */
-  readonly polygons: ReadonlyArray<ReadonlyArray<Point>>;
+  /** The edges of the path's subpaths of two or more points, four numbers each: the x and y of the edge's start and those of its end. A subpath has an edge from each of its points to the next, and one from the last back to the first: 8.5.3.3.1, "Any subpaths that are open shall be implicitly closed before being filled". */
+  readonly segments: Float64Array;
+  /** The number of those edges, which a test against the path walks. */
+  readonly edges: number;
   readonly rule: FillRule;
   readonly bounds: Bounds;
-  /** The edges a test against the path walks: one for each point of every polygon. */
-  readonly edges: number;
   /** Whether the path is one rectangle with sides parallel to the page axes, positive area and coordinates within RECTANGLE_LIMIT, so that a point well inside its bounds is inside it without walking its edges. */
   readonly rectangle: boolean;
   /** The path's edges listed by band, built at the first test that walks them; null when the path is not indexed. */
@@ -47,7 +57,6 @@ interface ClipPath {
 }
 
 interface EdgeIndex {
-  readonly edges: ReadonlyArray<readonly [Point, Point]>;
   /** Edges by the horizontal bands their y spans, widened by the margin, meet. */
   readonly rows: Bands;
   /** For each edge, the last query that listed it, so that a quad test takes each edge once. */
@@ -79,8 +88,24 @@ const isRectangle = (polygons: ReadonlyArray<ReadonlyArray<Point>>): boolean => 
   );
 };
 
-const edgeCount = (polygons: ReadonlyArray<ReadonlyArray<Point>>): number => polygons.reduce((total, polygon) => total + polygon.length, 0);
+// The edges of the polygons, as ClipPath keeps them; `edges` is the number of their points.
+const segmentsOf = (polygons: ReadonlyArray<ReadonlyArray<Point>>, edges: number): Float64Array => {
+  const segments = new Float64Array(EDGE_NUMBERS * edges);
+  let at = 0;
+  for (const polygon of polygons) {
+    for (const [index, [x, y]] of polygon.entries()) {
+      const [nextX, nextY] = polygon[index + 1] ?? polygon[0] ?? [x, y];
+      segments[at++] = x;
+      segments[at++] = y;
+      segments[at++] = nextX;
+      segments[at++] = nextY;
+    }
+  }
+  return segments;
+};
 
+// The numbers of each edge in ClipPath `segments`.
+const EDGE_NUMBERS = 4;
 // A path of fewer edges is walked whole: its walk costs no more than a lookup in an index.
 const INDEXED_EDGES = 16;
 // The entries an index of a path of E edges may hold, as a multiple of E: past it the bands are halved, so that edges spanning many bands cannot make the index quadratic in E.
@@ -92,36 +117,27 @@ const buildIndex = (path: ClipPath): EdgeIndex | null => {
   if (path.edges < INDEXED_EDGES) {
     return null;
   }
-  const edges = [...edgesOf(path.polygons)];
+  const { segments, edges } = path;
   let largest = 0;
-  for (const [[ax, ay], [bx, by]] of edges) {
-    largest = Math.max(largest, Math.abs(ax), Math.abs(ay), Math.abs(bx), Math.abs(by));
+  for (const value of segments) {
+    largest = Math.max(largest, Math.abs(value));
   }
   // Math.max gives NaN for a NaN coordinate, which fails this test too.
   if (!(largest <= RECTANGLE_LIMIT)) {
-    charge(edges.length);
+    charge(edges);
     return null;
   }
   const margin = ON_EDGE * (1 + 2 ** -40) + 2 ** -44 * largest;
-  const spans: Intervals = {
-    lows: Float64Array.from(edges, ([a, b]) => Math.min(a[1], b[1]) - margin),
-    highs: Float64Array.from(edges, ([a, b]) => Math.max(a[1], b[1]) + margin),
-  };
-  const { bounds } = path;
-  const rows = Bands.build(spans, [bounds.bottom - margin, bounds.top + margin], ENTRIES_PER_EDGE * edges.length);
-  charge(edges.length + rows.steps);
-  return rows.bands === undefined ? null : { edges, rows: rows.bands, seen: new Int32Array(edges.length), query: 0 };
-};
-
-const listedEdges = (index: EdgeIndex, items: Int32Array): Array<readonly [Point, Point]> => {
-  const edges: Array<readonly [Point, Point]> = [];
-  for (const item of items) {
-    const edge = index.edges[item];
-    if (edge !== undefined) {
-      edges.push(edge);
-    }
+  const spans: Intervals = { lows: new Float64Array(edges), highs: new Float64Array(edges) };
+  for (let edge = 0; edge < edges; edge++) {
+    const [ay, by] = [segments[EDGE_NUMBERS * edge + 1] ?? 0, segments[EDGE_NUMBERS * edge + 3] ?? 0];
+    spans.lows[edge] = Math.min(ay, by) - margin;
+    spans.highs[edge] = Math.max(ay, by) + margin;
   }
-  return edges;
+  const { bounds } = path;
+  const rows = Bands.build(spans, [bounds.bottom - margin, bounds.top + margin], ENTRIES_PER_EDGE * edges);
+  charge(edges + rows.steps);
+  return rows.bands === undefined ? null : { rows: rows.bands, seen: new Int32Array(edges), query: 0 };
 };
 
 const indexOf = (path: ClipPath): EdgeIndex | null => {
@@ -155,25 +171,13 @@ const meet = (a: Bounds, b: Bounds): Bounds => ({
 const overlaps = (a: Bounds, b: Bounds): boolean => a.left <= b.right && b.left <= a.right && a.bottom <= b.top && b.bottom <= a.top;
 
 // The sign of the turn from a→b to a→p: positive when p lies to the left of the line through a and b.
-const cross = (a: Point, b: Point, p: Point): number => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+const cross = (ax: number, ay: number, bx: number, by: number, px: number, py: number): number => (bx - ax) * (py - ay) - (by - ay) * (px - ax);
 
-const onSegment = (a: Point, b: Point, p: Point): boolean => {
-  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+const onSegment = (ax: number, ay: number, bx: number, by: number, px: number, py: number): boolean => {
+  const [dx, dy] = [bx - ax, by - ay];
   const length = dx * dx + dy * dy;
-  const t = length === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length));
-  return vectorLength(a[0] + t * dx - p[0], a[1] + t * dy - p[1]) <= ON_EDGE;
-};
-
-// Every edge of the polygons, each closed implicitly: 8.5.3.3.1, "Any subpaths that are open shall be implicitly closed before being filled".
-const edgesOf = function* (polygons: ReadonlyArray<ReadonlyArray<Point>>): Generator<readonly [Point, Point]> {
-  for (const polygon of polygons) {
-    for (const [index, point] of polygon.entries()) {
-      const next = polygon[(index + 1) % polygon.length];
-      if (next !== undefined) {
-        yield [point, next];
-      }
-    }
-  }
+  const t = length === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / length));
+  return vectorLength(ax + t * dx - px, ay + t * dy - py) <= ON_EDGE;
 };
 
 // 8.5.3.3.2 and 8.5.3.3.3: the winding number counts signed crossings of a ray from the point, and the even-odd rule takes its parity; a point on the boundary is inside.
@@ -190,39 +194,53 @@ const insidePath = (path: ClipPath, p: Point): boolean => {
   }
   // An edge whose y span, widened by the margin, leaves out p.y neither crosses the ray from p, which needs p.y within the span, nor passes within ON_EDGE of p, so the walk gives the same answer without it.
   const index = Number.isFinite(p[0]) && Number.isFinite(p[1]) ? indexOf(path) : null;
-  const listed = index === null ? undefined : listedEdges(index, index.rows.itemsOf(index.rows.band(p[1])));
-  charge(1 + (listed === undefined ? path.edges : listed.length));
-  const walked = listed ?? edgesOf(path.polygons);
+  const listed = index?.rows.itemsOf(index.rows.band(p[1]));
+  const count = listed?.length ?? path.edges;
+  charge(1 + count);
+  const { segments } = path;
+  const [px, py] = p;
   let winding = 0;
-  for (const [a, b] of walked) {
-    if (onSegment(a, b, p)) {
+  for (let item = 0; item < count; item++) {
+    const at = EDGE_NUMBERS * (listed?.[item] ?? item);
+    const [ax, ay, bx, by] = [segments[at] ?? 0, segments[at + 1] ?? 0, segments[at + 2] ?? 0, segments[at + 3] ?? 0];
+    if (onSegment(ax, ay, bx, by, px, py)) {
       return true;
     }
-    if (a[1] <= p[1]) {
-      if (b[1] > p[1] && cross(a, b, p) > 0) {
+    if (ay <= py) {
+      if (by > py && cross(ax, ay, bx, by, px, py) > 0) {
         winding++;
       }
-    } else if (b[1] <= p[1] && cross(a, b, p) < 0) {
+    } else if (by <= py && cross(ax, ay, bx, by, px, py) < 0) {
       winding--;
     }
   }
   return path.rule === 'nonzero' ? winding !== 0 : Math.abs(winding) % 2 === 1;
 };
 
-// Whether the segments cross at a point inside both, not merely touching.
-const crosses = ([a, b]: readonly [Point, Point], [c, d]: readonly [Point, Point]): boolean => {
-  const [d1, d2, d3, d4] = [cross(c, d, a), cross(c, d, b), cross(a, b, c), cross(a, b, d)];
-  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+// Whether the side from (ax, ay) to (bx, by) and the edge from (cx, cy) to (dx, dy) cross at a point inside both, not merely touching.
+const crosses = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number): boolean => {
+  const [d1, d2] = [cross(cx, cy, dx, dy, ax, ay), cross(cx, cy, dx, dy, bx, by)];
+  if (!((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0))) {
+    return false;
+  }
+  const [d3, d4] = [cross(ax, ay, bx, by, cx, cy), cross(ax, ay, bx, by, dx, dy)];
+  return (d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0);
 };
 
-// Whether a point lies strictly inside a convex quadrilateral.
-const strictlyInsideQuad = (corners: ReadonlyArray<Point>, p: Point): boolean => {
-  const signs = corners.map((corner, index) => Math.sign(cross(corner, corners[(index + 1) % corners.length] ?? corner, p)));
-  return signs.every(sign => sign > 0) || signs.every(sign => sign < 0);
+// Whether a point lies strictly inside a convex quadrilateral: to the same side of each of its four sides.
+const strictlyInsideQuad = ([x0, y0, x1, y1, x2, y2, x3, y3]: Quad, px: number, py: number): boolean => {
+  const sign = Math.sign(cross(x0, y0, x1, y1, px, py));
+  return (
+    Math.abs(sign) === 1 &&
+    Math.sign(cross(x1, y1, x2, y2, px, py)) === sign &&
+    Math.sign(cross(x2, y2, x3, y3, px, py)) === sign &&
+    Math.sign(cross(x3, y3, x0, y0, px, py)) === sign
+  );
 };
 
 interface Candidates {
-  readonly edges: ReadonlyArray<readonly [Point, Point]>;
+  /** The numbers of the edges, each once. */
+  readonly edges: ReadonlyArray<number>;
   /** The bands and band entries read to find them. */
   readonly scanned: number;
 }
@@ -251,40 +269,46 @@ const boxCandidates = (path: ClipPath, corners: ReadonlyArray<Point>): Candidate
     charge(lists.length);
     return undefined;
   }
-  const edges: Array<readonly [Point, Point]> = [];
+  const edges: Array<number> = [];
   for (const list of lists) {
     for (const item of list) {
-      const edge = index.edges[item];
-      if (seen[item] !== query && edge !== undefined) {
+      if (seen[item] !== query) {
         seen[item] = query;
-        edges.push(edge);
+        edges.push(item);
       }
     }
   }
   return { edges, scanned };
 };
 
-const classifyAgainst = (path: ClipPath, corners: ReadonlyArray<Point>, quadBounds: Bounds): 'inside' | 'outside' | 'partial' => {
+const classifyAgainst = (path: ClipPath, quad: Quad, corners: ReadonlyArray<Point>, quadBounds: Bounds): 'inside' | 'outside' | 'partial' => {
   charge(1);
   if (!overlaps(path.bounds, quadBounds)) {
     return 'outside';
   }
   charge(QUAD_SETUP_STEPS);
-  const [x0, y0] = corners[0] ?? [0, 0];
-  const [x2, y2] = corners[2] ?? [0, 0];
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
   const samples = [...corners, [(x0 + x2) / 2, (y0 + y2) / 2] as const];
   const inside = samples.filter(sample => insidePath(path, sample)).length;
   if (inside !== 0 && inside !== samples.length) {
     return 'partial';
   }
   // All samples agree, but the boundary may still pass through the quad: an edge crossing one of its sides, a vertex within it, or an edge between two points of its boundary, whose midpoint is then within it.
-  const sides = corners.map((corner, index) => [corner, corners[(index + 1) % corners.length] ?? corner] as const);
   const near = boxCandidates(path, corners);
-  charge(near === undefined ? QUAD_EDGE_STEPS * path.edges : near.scanned + QUAD_EDGE_STEPS * near.edges.length);
-  for (const edge of near?.edges ?? edgesOf(path.polygons)) {
-    const [[ax, ay], [bx, by]] = edge;
-    const midpoint = [(ax + bx) / 2, (ay + by) / 2] as const;
-    if (sides.some(side => crosses(side, edge)) || strictlyInsideQuad(corners, edge[0]) || strictlyInsideQuad(corners, midpoint)) {
+  const count = near?.edges.length ?? path.edges;
+  charge(QUAD_EDGE_STEPS * count + (near?.scanned ?? 0));
+  const { segments } = path;
+  for (let item = 0; item < count; item++) {
+    const at = EDGE_NUMBERS * (near?.edges[item] ?? item);
+    const [ax, ay, bx, by] = [segments[at] ?? 0, segments[at + 1] ?? 0, segments[at + 2] ?? 0, segments[at + 3] ?? 0];
+    if (
+      crosses(x0, y0, x1, y1, ax, ay, bx, by) ||
+      crosses(x1, y1, x2, y2, ax, ay, bx, by) ||
+      crosses(x2, y2, x3, y3, ax, ay, bx, by) ||
+      crosses(x3, y3, x0, y0, ax, ay, bx, by) ||
+      strictlyInsideQuad(quad, ax, ay) ||
+      strictlyInsideQuad(quad, (ax + bx) / 2, (ay + by) / 2)
+    ) {
       return 'partial';
     }
   }
@@ -317,7 +341,8 @@ export class Clip {
   /** 8.5.4: "The initial clipping path shall include the entire page." */
   static readonly NONE: Clip = new Clip(undefined, undefined, 0);
 
-  private readonly parent: Clip | undefined;
+  /** The clip this one was made from by intersecting it, undefined where it keeps none of that clip's paths. */
+  readonly parent: Clip | undefined;
   private readonly path: ClipPath | undefined;
   /** The number of vertices of all the clip's paths. */
   readonly vertices: number;
@@ -348,17 +373,20 @@ export class Clip {
         : meet(narrowed, { left: left + ON_EDGE, bottom: bottom + ON_EDGE, right: right - ON_EDGE, top: top - ON_EDGE });
   }
 
-  /** This clip intersected with a path, as W or W* followed by a painting operator make it. */
+  /** This clip intersected with a path, as W or W* followed by a painting operator make it. Charges the running operation CLIP_HELD_BYTES, and EDGE_BYTES for each edge kept, before it keeps them. */
   intersect(path: PathBuilder, rule: FillRule): Clip {
     const vertices = this.vertices + path.vertices;
     // Past the limit the clip is only ever classified `unknown`, so no path of it is kept.
     if (vertices > MAX_CLIP_VERTICES) {
+      currentMeter().charge(CLIP_HELD_BYTES);
       return new Clip(undefined, undefined, vertices);
     }
     const polygons = path.polygons();
+    const edges = polygons.reduce((total, polygon) => total + polygon.length, 0);
+    currentMeter().charge(CLIP_HELD_BYTES + EDGE_BYTES * edges);
     return new Clip(
       this,
-      { polygons, rule, bounds: boundsOf(polygons.flat()), edges: edgeCount(polygons), rectangle: isRectangle(polygons), index: undefined },
+      { segments: segmentsOf(polygons, edges), edges, rule, bounds: boundsOf(polygons.flat()), rectangle: isRectangle(polygons), index: undefined },
       vertices,
     );
   }
@@ -366,6 +394,12 @@ export class Clip {
   /** This clip intersected with a path whose shape is not known, such as glyph outlines, which makes every later classification `unknown`. */
   intersectUnknown(): Clip {
     return new Clip(undefined, undefined, Math.max(this.vertices, MAX_CLIP_VERTICES + 1));
+  }
+
+  /** The bytes the clip is counted at beside its parent: CLIP_HELD_BYTES and EDGE_BYTES for each edge, with INDEX_HELD_BYTES and INDEX_EDGE_BYTES for each edge more for a path that is indexed at the first test that walks it. */
+  get heldBytes(): number {
+    const edges = this.path?.edges ?? 0;
+    return CLIP_HELD_BYTES + edges * EDGE_BYTES + (edges < INDEXED_EDGES ? 0 : INDEX_HELD_BYTES + edges * INDEX_EDGE_BYTES);
   }
 
   private *paths(): Generator<ClipPath> {
@@ -427,7 +461,7 @@ export class Clip {
     const quadBounds = boundsOf(corners);
     let result: ClipClass = 'inside';
     for (const path of this.paths()) {
-      const found = classifyAgainst(path, corners, quadBounds);
+      const found = classifyAgainst(path, quad, corners, quadBounds);
       if (found === 'outside') {
         return 'outside';
       }
@@ -440,5 +474,36 @@ export class Clip {
       return 'outside';
     }
     return result;
+  }
+}
+
+/**
+ * Counts through `held` the clips a call keeps after the graphics states that set them are gone, each one, and each it was made from, once, before it is kept, until `releaseHeld` (CWE-770); with no `held` it counts nothing.
+ * A clip kept by no more than the graphics states in force is not counted: the paths of each hold at most MAX_CLIP_VERTICES together.
+ */
+export class KeptClips {
+  private readonly held: HeldCount | undefined;
+  private readonly counted = new WeakSet<Clip>();
+  private bytes = 0;
+
+  constructor(held?: HeldCount) {
+    this.held = held;
+  }
+
+  keep(clip: Clip): void {
+    if (this.held === undefined) {
+      return;
+    }
+    for (let kept: Clip | undefined = clip; kept !== undefined && kept !== Clip.NONE && !this.counted.has(kept); kept = kept.parent) {
+      const { heldBytes } = kept;
+      this.held.reserve(heldBytes);
+      this.bytes += heldBytes;
+      this.counted.add(kept);
+    }
+  }
+
+  releaseHeld(): void {
+    this.held?.release(this.bytes);
+    this.bytes = 0;
   }
 }

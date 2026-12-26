@@ -15,7 +15,7 @@ import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { GlyphGeometry } from './glyphGeometry.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
-import { Clip } from '../../content/clip.ts';
+import { Clip, KeptClips } from '../../content/clip.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
@@ -194,7 +194,7 @@ export interface ExtractTextOptions {
   readonly maxProcessedBytes?: number;
   /**
    * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs, such as from a `cmapProvider`, also counts what it holds of its own in the enclosing call's bound, which bounds it even without a bound of its own, and what the document holds is counted once, in the outermost call (CWE-770).
-   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText` and 120 for each marked-content sequence it lists, and 336 bytes a glyph more for its box and clip kept until the call ends; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
+   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText` and 120 for each marked-content sequence it lists, and 336 bytes a glyph more for its boxes kept until the call ends; 768 bytes for each clipping path a glyph or fill was painted under, kept as long, with 32 for each edge of its flattened path, or 640 and 72 an edge for a path of 16 edges or more; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
   readonly maxHeldBytes?: number;
@@ -231,6 +231,7 @@ const COVER_HELD_BYTES = 152;
 interface CollectorHeld {
   readonly records: HeldCount;
   readonly boxes: HeldCount;
+  readonly clips: HeldCount;
   readonly pending: HeldCount;
 }
 
@@ -568,6 +569,8 @@ class TextCollector {
   readonly sequences: Array<number> = [];
   // The clip each glyph was painted under, so that only the part of its box the clip shows needs covering.
   private readonly clips: Array<Clip> = [];
+  /** Counts the clips the glyphs and the covers after them keep until the call ends. */
+  readonly keptClips: KeptClips;
   // Each glyph's core box, and that box inset by CORE_BOX_TOLERANCE.
   private readonly cores: Array<readonly [Quad, Quad]> = [];
   // The latest text-show event's sequence, and for each of its glyphs in a Type 3 font the index of its PageGlyph and what decides its visibility, until its procedure has run.
@@ -591,6 +594,7 @@ class TextCollector {
     this.changedBetween = changedBetween;
     this.warnings = warnings;
     this.held = held;
+    this.keptClips = new KeptClips(held?.clips);
     this.spans = new ActualTextSpans(document);
   }
 
@@ -599,6 +603,7 @@ class TextCollector {
     this.held?.records.release(this.heldRecords);
     this.held?.boxes.release(this.heldBoxes);
     this.held?.pending.release(this.heldPending);
+    this.keptClips.releaseHeld();
     this.heldRecords = 0;
     this.heldBoxes = 0;
     this.heldPending = 0;
@@ -706,6 +711,7 @@ class TextCollector {
         this.heldPending += PENDING_TYPE3_HELD_BYTES;
         pending.push({ index, state, visibility });
       }
+      this.keptClips.keep(state.clip);
       this.sequences.push(event.sequence);
       this.clips.push(state.clip);
       this.cores.push([geometry.core, geometry.coreInner]);
@@ -944,7 +950,12 @@ const collectText = (
     warnings,
     holding === undefined
       ? undefined
-      : { records: holding.account('The glyph records'), boxes: holding.account('The glyph boxes'), pending: holding.account('The pending Type 3 glyphs') },
+      : {
+          records: holding.account('The glyph records'),
+          boxes: holding.account('The glyph boxes'),
+          clips: holding.account('The clips of the glyphs'),
+          pending: holding.account('The pending Type 3 glyphs'),
+        },
   );
   const coversHeld = holding?.account('The covers');
   const indexHeld = holding?.account('The cover index');
@@ -977,6 +988,7 @@ const collectText = (
         coversHeld?.reserve(COVER_HELD_BYTES);
         const first = collector.sequences[0];
         if (first !== undefined && event.sequence > first) {
+          collector.keptClips.keep(event.clip);
           covers.push(event);
         }
       },

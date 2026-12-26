@@ -93,6 +93,8 @@ Inherited codespace ranges are shared between CMaps instead of copied into each 
 `extractText` tests each glyph's boxes and each opaque rectangle fill against the clipping path in force, and charges the tests to the call's `maxProcessedBytes` in steps of 8 bytes.
 A glyph takes one box test and point tests at a grid of 5 by 5 points on its boxes: 27 for a glyph inside the clip that no later fill covers, and at most 75.
 
+Before any test, a curve of a path is charged 16 bytes for each of the up to 4,096 chords it is flattened into, and each clipping path 768 bytes and 32 for each edge it keeps.
+
 The steps a test costs are:
 
 - A point test takes one step for each path of the clip it visits and one for each edge it walks.
