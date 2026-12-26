@@ -561,6 +561,15 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
       throw bytesLimit(maxBytes);
     }
   };
+  // Records an object whose content looks names up in Resources, written as an object of its own or directly: as the owner of its Resources, or among those without any.
+  const noteResources = (value: PdfObject): void => {
+    const owner = resourceOwner(reader, value);
+    if (owner?.has(RESOURCES) === true) {
+      resourceOwners.add(owner);
+    } else if (owner !== undefined) {
+      resourceless++;
+    }
+  };
   // Pushed one by one: spreading a large array into push can exceed the engine's argument limit.
   const pushChildren = (value: PdfObject, owner: number, role: CopyRole): void => {
     if (value.kind === 'array') {
@@ -696,13 +705,8 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
     closure.prior.push(prior);
     closure.anew.push(prior === undefined);
     reached.set(objectNumber, index);
-    const owner = role === 'name-map' && value.kind === 'dictionary' ? undefined : resourceOwner(reader, value);
-    if (owner !== undefined) {
-      if (owner.has(RESOURCES)) {
-        resourceOwners.add(owner);
-      } else {
-        resourceless++;
-      }
+    if (role !== 'name-map' || value.kind !== 'dictionary') {
+      noteResources(value);
     }
     if (typed(value)) {
       grow(index, TYPED_ARRAY_BYTES);
@@ -730,9 +734,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
           severedReferences++;
           continue;
         }
-        if (value.entries.has(RESOURCES) && resourceOwner(reader, value) !== undefined) {
-          resourceOwners.add(value.entries);
-        }
+        noteResources(value);
         const key = tagKeyOf(reader, value);
         if (key !== undefined) {
           fonts.push({ entries: value.entries, key, index: undefined, owner });
