@@ -1,4 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -7,7 +8,7 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
 
@@ -43,8 +44,8 @@ const MEBIBYTE = 1024 * 1024;
 const WHITE = { x: 0.9505, y: 1, z: 1.089 };
 const gammaOf = (index: number): number => 1 + index / 1000;
 
-// A page that draws SOURCES images of one RGB sample, each in a CalRGB space of its own.
-const calibratedImages = (): LoadedDocument => {
+// A page that draws SOURCES images of one RGB sample, each in the ColorSpace that `spaceOf` gives for its index, with `objects` added to the file.
+const imagesIn = (spaceOf: (index: number) => string, objects: ReadonlyArray<TestObject> = []): LoadedDocument => {
   const numbers = Array.from({ length: SOURCES }, (_, index) => index);
   return loadDocument(
     buildPdf([
@@ -61,15 +62,25 @@ const calibratedImages = (): LoadedDocument => {
           { number: 4, body: streamBody('', numbers.map(index => `/I${String(index)} Do`).join(' ')) },
           ...numbers.map(index => ({
             number: 5 + index,
-            body: streamBody(
-              `/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${String(gammaOf(index))} 1 1]>>]`,
-              '\u0010\u0080\u00C0',
-            ),
+            body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace${spaceOf(index)}`, '\u0010\u0080\u00C0'),
           })),
+          ...objects,
         ],
       },
     ]).bytes,
   );
+};
+
+const calibratedImages = (): LoadedDocument => imagesIn(index => `[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${String(gammaOf(index))} 1 1]>>]`);
+
+const PADDING = 200_000;
+
+// The sRGB profile followed by PADDING zero bytes that its header counts (ICC.1:2010, 7.2.2).
+const paddedProfile = (): Uint8Array => {
+  const bytes = new Uint8Array(srgbBytes.length + PADDING);
+  bytes.set(srgbBytes);
+  new DataView(bytes.buffer).setUint32(0, bytes.length);
+  return bytes;
 };
 
 // A row cache takes 512 KiB, so one for each source would take 50 MiB.
@@ -86,6 +97,22 @@ describe('the memory colour transforms hold', () => {
     expect(report.images.converted).toBe(SOURCES);
     expect(held).toBeLessThan(8 * MEBIBYTE);
     // The images are produced from their sources when the document is saved.
+    expect(document.save().toBytes().length).toBeGreaterThan(SOURCES);
+  });
+
+  it('holds one copy of the profile that the images of a converted document share', async () => {
+    const number = 5 + SOURCES;
+    const document = imagesIn(() => `[/ICCBased ${String(number)} 0 R]`, [{ number, body: streamBody('/N 3', latin1Text(paddedProfile())) }]);
+    const before = await heldBuffers();
+    const report = convertToCmyk(document, {
+      sourceRgbProfile: srgbBytes,
+      outputProfile: fograBytes,
+      outputIntent: { outputConditionIdentifier: 'FOGRA28' },
+    });
+    const held = (await heldBuffers()) - before;
+    expect(report.images.converted).toBe(SOURCES);
+    // A copy for each image would take 20 MB.
+    expect(held).toBeLessThan(8 * MEBIBYTE);
     expect(document.save().toBytes().length).toBeGreaterThan(SOURCES);
   });
 
