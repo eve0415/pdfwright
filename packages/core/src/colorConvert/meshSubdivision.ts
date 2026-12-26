@@ -1,4 +1,5 @@
 import type { ColorTransform } from '../color/createColorTransform.ts';
+import type { Lut8LabEncoding } from '../color/pcs.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 
 import { deltaE2000 } from '../color/deltaE2000.ts';
@@ -46,6 +47,8 @@ export interface MeshSubdivisionOptions {
   readonly verticesPerRow?: number | undefined;
   readonly transform: ColorTransform;
   readonly destination: IccProfile;
+  /** How a lut8 tag of `destination` is read when interpolation errors are measured: the conversion's own choice, `icc` by default. */
+  readonly lut8LabEncoding?: Lut8LabEncoding | undefined;
   readonly maxBytes: number;
 }
 
@@ -387,7 +390,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
   const coordinateBits = Math.max(options.coordinateBits, 16);
   const componentBits = Math.max(options.componentBits, 8);
   const writer = new MeshBitWriter();
-  const lab = labEvaluator(options.destination, 'relativeColorimetric', 'icc');
+  const lab = labEvaluator(options.destination, 'relativeColorimetric', options.lut8LabEncoding ?? 'icc');
   const recordBytes = Math.ceil((8 + 2 * coordinateBits + 4 * componentBits) / 8);
   const maxTriangles = Math.floor(options.maxBytes / (recordBytes * 3));
   let outputBytes = 0;

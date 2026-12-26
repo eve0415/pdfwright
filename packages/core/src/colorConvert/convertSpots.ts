@@ -142,7 +142,8 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
     transform.convert(Float64Array.from(original(tints)), output);
     return output;
   };
-  return sampleCmykFunction({ dimensions, domain: original.domain, evaluate, destination: context.options.outputProfile, grid: 17 });
+  const { outputProfile: destination, lut8LabEncoding } = context.options;
+  return sampleCmykFunction({ dimensions, domain: original.domain, evaluate, destination, lut8LabEncoding, grid: 17 });
 };
 
 const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: PdfFunctionReader): StitchedCmykFunction => {

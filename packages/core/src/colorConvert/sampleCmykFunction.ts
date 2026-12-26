@@ -1,3 +1,4 @@
+import type { Lut8LabEncoding } from '../color/pcs.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -20,6 +21,8 @@ export interface CmykFunctionConfig {
   readonly domain: ReadonlyArray<number>;
   readonly evaluate: (values: ReadonlyArray<number>) => Float64Array;
   readonly destination: IccProfile;
+  /** How a lut8 tag of `destination` is read when midpoint errors are measured: the conversion's own choice, `icc` by default. */
+  readonly lut8LabEncoding?: Lut8LabEncoding | undefined;
   readonly grid?: number;
   readonly minimumGrid?: number;
   readonly midpointTolerance?: number;
@@ -51,7 +54,7 @@ const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
 
 const midpointError = (config: CmykFunctionConfig, values: Float64Array, grid: number): number => {
   const { domain, evaluate, destination } = config;
-  const lab = labEvaluator(destination, 'relativeColorimetric', 'icc');
+  const lab = labEvaluator(destination, 'relativeColorimetric', config.lut8LabEncoding ?? 'icc');
   let maximum = 0;
   for (let index = 0; index < grid - 1; index++) {
     const input = (domain[0] ?? 0) + ((index + 0.5) / (grid - 1)) * ((domain[1] ?? 1) - (domain[0] ?? 0));
