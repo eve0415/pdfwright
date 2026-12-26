@@ -764,6 +764,27 @@ describe('loading documents', () => {
     const later = buildPdf([{ xref: 'classic', objects: [catalog, linearization, pages], trailer: '/Root 1 0 R' }]);
     expect([loadDocument(first.bytes).structure.linearized, loadDocument(later.bytes).structure.linearized]).toStrictEqual([true, false]);
   });
+
+  it.each([
+    { reason: 'max-nesting', body: '[[[[1]]]]', limits: { maxNesting: 3 } },
+    { reason: 'max-object-values', body: '[1 2 3 4 5 6 7 8]', limits: { maxObjectValues: 8 } },
+    { reason: 'max-token-bytes', body: `/${'n'.repeat(40)}`, limits: { maxTokenBytes: 40 } },
+    { reason: 'max-object-bytes', body: `(${'s'.repeat(80)})`, limits: { maxObjectBytes: 79 } },
+  ])('loads a file whose first object passes $reason, refusing only the read of that object', ({ reason, body, limits }) => {
+    const objects = [{ number: 3, body }, catalog, pages];
+    const document = loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes, limits);
+    const read = () => document.get(pdfReference(3, 0));
+    expect(document.structure.linearized).toBe(false);
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason }));
+  });
+
+  it('refuses a file whose first object the processed bytes do not reach', () => {
+    const objects = [{ number: 3, body: `[${'1 '.repeat(5000)}]` }, catalog, pages];
+    const load = () => loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes, { maxProcessedBytes: 20_000 });
+    expect(load).toThrow(ResourceLimitError);
+    expect(load).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
 });
 
 // `sections` cross-reference streams, each after a string of 20,000 letters e, with Length 0 and every endstream keyword but the last overwritten at the same length, so that the data of each runs to the end of the file; with `stream`, the first section also holds stream 9, whose data runs there too.
