@@ -35,6 +35,7 @@ import { memoryStreamBytes, sameStreamBytes, streamBytesFromSpans, streamSpans }
 import { currentMeter, mustPropagate } from '../operation/operation.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
+import { CategoryWalk } from './categoryItems.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
@@ -2646,14 +2647,12 @@ export const scanShadingIntents = (
   const seen = carrierSeen();
   const listed: Array<{ readonly page: number; readonly carriers: ReadonlyArray<ResourceCarrier> }> = [];
   let shaded = false;
+  const categories = new CategoryWalk({ deref: value => scan.lookUp(value) });
   const names = (resources: PdfDictionaryEntries): boolean => {
     if (resources.has(SHADING)) {
       return true;
     }
-    const patterns = scan.lookUp(resources.get(PATTERN));
-    return [...(patterns?.kind === 'dictionary' ? patterns.entries.entries() : [])].some(([, value]) =>
-      integerIs(scan.lookUp(entriesOf(scan.lookUp(value))?.get(PATTERN_TYPE)), 2),
-    );
+    return [...categories.entries(resources, PATTERN)].some(([, value]) => integerIs(scan.lookUp(entriesOf(scan.lookUp(value))?.get(PATTERN_TYPE)), 2));
   };
   for (let index = 0; index < document.pageCount; index++) {
     const entry = internals.pages[index];

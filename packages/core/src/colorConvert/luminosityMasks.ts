@@ -29,6 +29,7 @@ import { inMemory } from '../object/publicObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { CategoryWalk } from './categoryItems.ts';
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { imageByteRows, readImageSample } from './imageRows.ts';
@@ -103,6 +104,7 @@ interface MaskScan {
   readonly resources: Array<MaskResource>;
   readonly kept: Set<number>;
   readonly approximated: Set<number>;
+  readonly categories: CategoryWalk;
   readonly seenForms: Set<number>;
   readonly seenCarriers: Set<number>;
   /** The XObjects each scanned page, form or carrier draws with Do, by object number. */
@@ -809,11 +811,7 @@ const drawnObjects = (scan: MaskScan, roots: ReadonlyArray<number>): Set<number>
 };
 
 const scanForms = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
+  for (const [, value] of scan.categories.entries(resources, XOBJECT)) {
     if (value.kind !== 'reference' || scan.seenForms.has(value.objectNumber)) {
       continue;
     }
@@ -856,11 +854,7 @@ const scanCarrier = (scan: MaskScan, reference: PdfReference, fallback: PdfDicti
 };
 
 const scanPatterns = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(PATTERN));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
+  for (const [, value] of scan.categories.entries(resources, PATTERN)) {
     if (value.kind !== 'reference') {
       continue;
     }
@@ -876,11 +870,7 @@ const scanPatterns = (scan: MaskScan, resources: PdfDictionaryEntries): void => 
 };
 
 const scanGlyphs = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
-  const category = scan.internals.objects.deref(resources.get(FONT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
+  for (const [, value] of scan.categories.entries(resources, FONT)) {
     const font = scan.internals.objects.deref(value);
     if (font?.kind !== 'dictionary' || nameOf(scan.internals.objects.deref(font.entries.get(SUBTYPE))) !== 'Type3') {
       continue;
@@ -1175,6 +1165,7 @@ export const prepareLuminosityMasks = (document: LoadedDocument, options: Rewrit
     resources: [],
     kept: new Set(),
     approximated: new Set(),
+    categories: new CategoryWalk(internals.objects),
     seenForms: new Set(),
     seenCarriers: new Set(),
     draws: new Map(),

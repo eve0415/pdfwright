@@ -4,7 +4,7 @@ import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { ShadingItems } from './categoryItems.ts';
 import type { MeshSampleOptions } from './meshSamples.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
@@ -19,6 +19,7 @@ import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { shadingItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { convertMeshSamples } from './meshSamples.ts';
@@ -37,7 +38,7 @@ export interface MeshConversionReport {
   }>;
 }
 
-interface MeshScan {
+interface MeshScan extends ShadingItems {
   readonly document: LoadedDocument;
   readonly options: RewriteColorOptions;
   readonly plans: Map<number, MeshPlan>;
@@ -67,9 +68,6 @@ interface EncodedMesh {
   readonly cappedTriangles: number | undefined;
 }
 
-const SHADING = pdfName('Shading').bytes;
-const PATTERN = pdfName('Pattern').bytes;
-const PATTERN_TYPE = pdfName('PatternType').bytes;
 const SHADING_TYPE = pdfName('ShadingType').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const BITS_PER_COORDINATE = pdfName('BitsPerCoordinate').bytes;
@@ -394,46 +392,21 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
   };
 };
 
-const scanResources = (scan: MeshScan, visit: ResourceVisit): void => {
+const scanResources = (scan: MeshScan, resources: PdfDictionaryEntries): void => {
   const internals = internalsOf(scan.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const planReference = (value: PdfDirectObject): void => {
-    if (value.kind !== 'reference' || scan.plans.has(value.objectNumber)) {
-      return;
-    }
-    const shading = internals.objects.deref(value);
-    if (shading?.kind !== 'stream') {
-      return;
-    }
-    const plan = meshPlan(scan, { reference: value, shading }, visit.resources);
-    if (plan !== undefined) {
-      scan.plans.set(value.objectNumber, plan);
-    }
-  };
-  const category = internals.objects.deref(visit.resources.get(SHADING));
-  if (category?.kind === 'dictionary') {
-    for (const [, value] of category.entries.entries()) {
-      planReference(value);
-    }
-  }
-  const patterns = internals.objects.deref(visit.resources.get(PATTERN));
-  if (patterns?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of patterns.entries.entries()) {
-    const pattern = internals.objects.deref(value);
-    if (pattern?.kind !== 'dictionary') {
-      continue;
-    }
-    const type = pattern.entries.get(PATTERN_TYPE);
-    if (type?.kind !== 'integer' || type.value !== 2) {
-      continue;
-    }
-    const shading = pattern.entries.get(SHADING);
-    if (shading !== undefined) {
-      planReference(shading);
+  for (const items of [scan.shadings, scan.patternShadings]) {
+    for (const reference of items.take(resources)) {
+      const shading = scan.plans.has(reference.objectNumber) ? undefined : internals.objects.deref(reference);
+      if (shading?.kind !== 'stream') {
+        continue;
+      }
+      const plan = meshPlan(scan, { reference, shading }, resources);
+      if (plan !== undefined) {
+        scan.plans.set(reference.objectNumber, plan);
+      }
     }
   }
 };
@@ -445,7 +418,7 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const scan: MeshScan = { document, options, plans: new Map() };
+  const scan: MeshScan = { document, options, plans: new Map(), ...shadingItems(internals.objects, 'stream') };
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
@@ -455,7 +428,7 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
-        scanResources(scan, visit);
+        scanResources(scan, visit.resources);
       },
     });
     if (unreadable.length > 0) {

@@ -1,17 +1,21 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { CategoryItems } from './categoryItems.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { imageItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { checkConversionRefusals } from './preflight.ts';
@@ -60,8 +64,6 @@ interface ImageUpdate {
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const RESOURCES = pdfName('Resources').bytes;
-const XOBJECT = pdfName('XObject').bytes;
-const SUBTYPE = pdfName('Subtype').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -101,16 +103,20 @@ export const convertIndexedColorSpace = (context: IndexedContext, value: PdfDire
   return pdfArray([pdfName('Indexed'), pdfName('DeviceCMYK'), pdfInteger(resolved.hival), pdfString(lookup, 'hex')]);
 };
 
-const convertedResources = (context: IndexedContext): ResourceResult => {
+/** `unconverted` keeps the references of the ColorSpace categories found to hold nothing to convert, which holds for every resource dictionary that names them, so that none is read again. */
+const convertedResources = (context: IndexedContext, unconverted: Set<string>): ResourceResult => {
   const { document, resources, options } = context;
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const colors = internals.objects.deref(resources.get(COLOR_SPACE));
+  const oldColors = resources.get(COLOR_SPACE);
+  const shared = oldColors?.kind === 'reference' ? referenceKey(oldColors) : undefined;
+  const colors = shared !== undefined && unconverted.has(shared) ? undefined : internals.objects.deref(oldColors);
   if (colors?.kind !== 'dictionary') {
     return { resources: undefined, discarded: [], count: 0 };
   }
+  chargeItems(colors.entries.size);
   const mapped = new PdfDictionaryEntries(colors.entries.entries());
   const discarded: Array<PdfReference> = [];
   let count = 0;
@@ -126,46 +132,37 @@ const convertedResources = (context: IndexedContext): ResourceResult => {
     count++;
   }
   if (count === 0) {
+    if (shared !== undefined) {
+      unconverted.add(shared);
+    }
     return { resources: undefined, discarded: [], count };
   }
   const changed = new PdfDictionaryEntries(resources.entries());
   changed.set(COLOR_SPACE, pdfDictionary(mapped));
-  const oldColors = resources.get(COLOR_SPACE);
   if (oldColors?.kind === 'reference') {
     discarded.push(oldColors);
   }
   return { resources: changed, discarded, count };
 };
 
-const pageUpdate = (document: LoadedDocument, index: number, options: RewriteColorOptions): PageResult => {
+const pageUpdate = (document: LoadedDocument, index: number, options: RewriteColorOptions, unconverted: Set<string>): PageResult => {
   const page = document.page(index);
-  const converted = convertedResources({ document, resources: page.resources(), options });
+  const converted = convertedResources({ document, resources: page.resources(), options }, unconverted);
   return {
     update: converted.resources === undefined ? undefined : { reference: page.reference, resources: converted.resources, discarded: converted.discarded },
     count: converted.count,
   };
 };
 
-const planImages = (context: IndexedContext, updates: Map<number, ImageUpdate>): void => {
+const planImages = (context: IndexedContext, images: CategoryItems<PdfReference>, updates: Map<number, ImageUpdate>): void => {
   const { document, resources, options } = context;
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const category = internals.objects.deref(resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
-    if (value.kind !== 'reference') {
-      continue;
-    }
+  for (const value of images.take(resources)) {
     const image = internals.objects.deref(value);
     if (image?.kind !== 'stream') {
-      continue;
-    }
-    const subtype = internals.objects.deref(image.dictionary.get(SUBTYPE));
-    if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Image') {
       continue;
     }
     const original = image.dictionary.get(COLOR_SPACE);
@@ -190,7 +187,7 @@ const planImages = (context: IndexedContext, updates: Map<number, ImageUpdate>):
 const planCarriers = (
   context: IndexedContext,
   page: { index: number; reference: PdfReference },
-  state: { seen: CarrierSeen; updates: Array<CarrierUpdate> },
+  state: { seen: CarrierSeen; updates: Array<CarrierUpdate>; unconverted: Set<string> },
 ): number => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
@@ -198,7 +195,7 @@ const planCarriers = (
   }
   let count = 0;
   for (const carrier of resourceCarriers(internals, { ...page, resources: context.resources }, state.seen)) {
-    const converted = convertedResources({ document: context.document, resources: carrier.resources, options: context.options });
+    const converted = convertedResources({ document: context.document, resources: carrier.resources, options: context.options }, state.unconverted);
     if (converted.resources !== undefined) {
       state.updates.push({ carrier, resources: converted.resources, discarded: converted.discarded });
       count += converted.count;
@@ -215,12 +212,14 @@ export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteC
     return invalid('document internals are unavailable');
   }
   const updates: Array<PageUpdate> = [];
+  const images = imageItems(internals.objects);
   const imageUpdates = new Map<number, ImageUpdate>();
   const carrierUpdates: Array<CarrierUpdate> = [];
+  const unconverted = new Set<string>();
   const seenCarriers = carrierSeen();
   let indexed = 0;
   for (const [index, entry] of internals.pages.entries()) {
-    const planned = pageUpdate(document, index, options);
+    const planned = pageUpdate(document, index, options, unconverted);
     if (planned.update !== undefined) {
       updates.push(planned.update);
     }
@@ -231,13 +230,14 @@ export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteC
       {
         seen: seenCarriers,
         updates: carrierUpdates,
+        unconverted,
       },
     );
     const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(index).resources() };
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
-        planImages({ document, resources: visit.resources, options }, imageUpdates);
+        planImages({ document, resources: visit.resources, options }, images, imageUpdates);
       },
     });
     if (unreadable.length > 0) {
