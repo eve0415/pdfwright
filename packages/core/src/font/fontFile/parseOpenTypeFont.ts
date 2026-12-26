@@ -154,7 +154,7 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   readonly glyphId: (codePoint: number) => number;
   /** Whether `glyphId(codePoint)` is not 0. */
   readonly hasGlyph: (codePoint: number) => boolean;
-  /** The advance width of a glyph from `hmtx`; a glyph at or past numberOfHMetrics takes the last advance width the table lists. Throws InvalidArgumentError for an ID that is not from 0 to glyphCount − 1. */
+  /** The advance width of a glyph from `hmtx`; a glyph at or past numberOfHMetrics takes the last advance width the table lists. Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1. */
   readonly advanceWidth: (glyphId: number) => number;
   /**
    * A glyph's ink box [xMin, yMin, xMax, yMax] in font units, returned frozen, or undefined for a glyph with no outline: an empty `loca` entry, a simple glyph whose numberOfContours is 0, or a charstring that draws nothing. No limit applies to its size.
@@ -221,6 +221,12 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    */
   readonly textGlyphs: (text: string, fontSize: number, options?: TextGlyphsOptions) => ReadonlyArray<TextGlyph>;
 }
+
+const checkFontSize = (fontSize: number): void => {
+  if (!Number.isFinite(fontSize) || fontSize < 0) {
+    throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
+  }
+};
 
 // OpenType 1.9.1, OS/2, fsType: bits 0 to 3 hold one usage permission, bit 8 forbids subsetting and bit 9 allows only bitmaps to be embedded.
 const embeddingOf = (os2: Os2Table): OpenTypeEmbedding => {
@@ -399,6 +405,11 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     cff === undefined
       ? { outlines: 'truetype', tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics, verticalAlternates }
       : { outlines: 'cff', tables, cmap, longMetrics: hhea.longMetrics, ...cff, verticalAlternates };
+  const checkGlyphId = (glyph: number): void => {
+    if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
+      throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
+    }
+  };
   const font: OpenTypeFont<ArrayBuffer> = Object.freeze({
     format,
     outlines,
@@ -431,21 +442,15 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     glyphId,
     hasGlyph: (codePoint: number): boolean => glyphId(codePoint) !== 0,
     advanceWidth: (glyph: number): number => {
-      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
-        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`);
-      }
+      checkGlyphId(glyph);
       return advance(glyph);
     },
     glyphBounds: (glyph: number): GlyphBox | undefined => {
-      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
-        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
-      }
+      checkGlyphId(glyph);
       return glyphBox(glyph, 'font-glyph-bounds');
     },
     glyphOutline: (glyph: number): GlyphOutline | undefined => {
-      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
-        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
-      }
+      checkGlyphId(glyph);
       // The check glyphBounds makes refuses a CFF glyph as `show` refuses it, before the reader, which draws seac, reads it.
       if (glyphBox(glyph, 'font-glyph-outline') === undefined) {
         return undefined;
@@ -454,22 +459,16 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
       return path.verbs.length === 0 ? undefined : glyphOutlineOf(path);
     },
     verticalMetrics: (glyph: number): OpenTypeVerticalMetrics | undefined => {
-      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
-        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
-      }
+      checkGlyphId(glyph);
       return verticalMetrics?.(glyph);
     },
     verticalAlternate: (glyph: number, alternateOptions?: VerticalAlternateOptions): number => {
-      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
-        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
-      }
+      checkGlyphId(glyph);
       return verticalAlternates.alternate(glyph, alternateOptions);
     },
     textWidth: (text: string, fontSize: number, options?: TextOptions): number => {
       const placeMarks = shouldPlaceMarks(options?.marks);
-      if (!Number.isFinite(fontSize) || fontSize < 0) {
-        throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
-      }
+      checkFontSize(fontSize);
       let units = 0;
       if (hasMarkCodePoints(text)) {
         for (const cluster of sourceClusters(text)) {
@@ -505,9 +504,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     },
     inkBounds: (text: string, fontSize: number, options?: TextOptions): GlyphBox | undefined => {
       const placeMarks = shouldPlaceMarks(options?.marks);
-      if (!Number.isFinite(fontSize) || fontSize < 0) {
-        throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
-      }
+      checkFontSize(fontSize);
       const { unitsPerEm } = headValues;
       let box: [number, number, number, number] | undefined;
       for (const { glyph, pen, mark } of drawnGlyphs(text, font, internals, placeMarks, placementBounds, 'notdef')) {
@@ -529,9 +526,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     },
     textGlyphs: (text: string, fontSize: number, options?: TextGlyphsOptions): ReadonlyArray<TextGlyph> => {
       const placeMarks = shouldPlaceMarks(options?.marks);
-      if (!Number.isFinite(fontSize) || fontSize < 0) {
-        throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
-      }
+      checkFontSize(fontSize);
       const missingGlyph = missingGlyphMode(options?.missingGlyph);
       const { unitsPerEm } = headValues;
       return Object.freeze(
