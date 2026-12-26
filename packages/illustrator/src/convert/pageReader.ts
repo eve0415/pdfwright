@@ -20,10 +20,18 @@ import { sameShape, shapeHasSegment, shapeOf } from './pageDraws.ts';
 import { readPageImage, referenceKey } from './pageImages.ts';
 import { penUnder } from './strokePen.ts';
 
-// A paint under DEEP clip nodes or more, which every placement refuses, so that the page holds it once with its other refusals.
+// A paint under a clip chain that is `deep`, which every placement refuses, so that the page holds it once with its other refusals.
 const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' };
 const KNOCKOUT: PageRefusal = { kind: 'refused', construct: 'knockout' };
 const SPOT_IDENTITY: PageRefusal = { kind: 'refused', construct: 'spot-identity' };
+
+// The refusal of a paint that a blend mode or a knockout group composites otherwise than the items would.
+const compositingRefusal = ({ blendMode, transparencyGroups }: GeometryPaint): PageRefusal | undefined => {
+  if (blendMode !== 'Normal') {
+    return { kind: 'refused', construct: 'blend-mode' };
+  }
+  return transparencyGroups.some(group => group.knockout) ? KNOCKOUT : undefined;
+};
 
 // An image's samples are what the converter reads, so the walk's not reading them refuses nothing.
 const UNKNOWN_CONSTRUCT = {
@@ -205,18 +213,13 @@ export class PageReader {
     if (shape === undefined || transform === undefined) {
       return undefined;
     }
-    if (paint.blendMode !== 'Normal') {
-      return { kind: 'refused', construct: 'blend-mode' };
+    const refusal = compositingRefusal(paint);
+    if (refusal !== undefined) {
+      return refusal;
     }
-    if (paint.transparencyGroups.some(group => group.knockout)) {
-      return KNOCKOUT;
-    }
-    const chain = this.clipChains.chain(paint.clip, paint.transparencyGroups);
-    if (chain === 'empty') {
-      return undefined;
-    }
-    if (chain !== 'deep' && 'construct' in chain) {
-      return { kind: 'refused', construct: chain.construct };
+    const chain = this.surroundingsOf(paint);
+    if (chain === undefined || (chain !== 'deep' && 'construct' in chain)) {
+      return chain;
     }
     const converted = convertColour(paint);
     if ('construct' in converted) {
@@ -271,11 +274,9 @@ export class PageReader {
     if (paint.image === undefined) {
       return { kind: 'refused', construct: 'inline-image' };
     }
-    if (paint.blendMode !== 'Normal') {
-      return { kind: 'refused', construct: 'blend-mode' };
-    }
-    if (paint.transparencyGroups.some(group => group.knockout)) {
-      return KNOCKOUT;
+    const refusal = compositingRefusal(paint);
+    if (refusal !== undefined) {
+      return refusal;
     }
     if (paint.overprint) {
       return { kind: 'refused', construct: 'image-overprint' };
@@ -284,16 +285,13 @@ export class PageReader {
     if (paint.alphaConstant <= 0) {
       return undefined;
     }
-    const chain = this.clipChains.chain(paint.clip, paint.transparencyGroups);
-    if (chain === 'empty') {
-      return undefined;
-    }
+    const chain = this.surroundingsOf(paint);
     // No placement draws an image nested so deep, so it is not read, whatever its own data would refuse it for.
     if (chain === 'deep') {
       return DEEP_REFUSAL;
     }
-    if ('construct' in chain) {
-      return { kind: 'refused', construct: chain.construct };
+    if (chain === undefined || 'construct' in chain) {
+      return chain;
     }
     const key = referenceKey(paint.image);
     let image = this.images.get(key);
@@ -330,6 +328,15 @@ export class PageReader {
           transform,
         }
       : SPOT_IDENTITY;
+  }
+
+  // The clip chain and transparency groups a paint is drawn in, `deep` where no placement can nest them, the refusal of a clip that cannot be written, or undefined where the clips enclose no area.
+  private surroundingsOf({ clip, transparencyGroups }: GeometryPaint): Surroundings | PageRefusal | 'deep' | undefined {
+    const chain = this.clipChains.chain(clip, transparencyGroups);
+    if (chain === 'empty') {
+      return undefined;
+    }
+    return chain !== 'deep' && 'construct' in chain ? { kind: 'refused', construct: chain.construct } : chain;
   }
 
   // The approximations made in a colour, with that of a process colour whose transparency groups or page composite it in another space than DeviceCMYK; a spot keeps its own plate there (ISO 32000-1:2008, 11.7.3).
