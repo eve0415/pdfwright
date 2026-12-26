@@ -1,9 +1,11 @@
-import type { Vector } from '../geometry/bounds.ts';
 import type { DashPattern, LineJoin, PathGeometry, Point } from '../model/illustratorDocument.ts';
-import type { AffineMatrix } from './convertPageToItems.ts';
+import type { Vector } from './bounds.ts';
 
-import { miterTip, subpathCorners } from '../geometry/bounds.ts';
-import { coordinateNumber } from '../geometry/coordinateNumber.ts';
+import { miterTip, subpathCorners } from './bounds.ts';
+import { coordinateNumber } from './coordinateNumber.ts';
+
+/** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
+export type AffineMatrix = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
 
 /** The accuracy every conversion keeps at the output, in points. */
 export const ACCURACY = 0.01;

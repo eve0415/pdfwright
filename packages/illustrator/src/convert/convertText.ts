@@ -1,38 +1,10 @@
-import type { PathGeometry, Point, Segment, Subpath } from '../model/illustratorDocument.ts';
-import type { AffineMatrix, RefusedConstruct } from './convertPageToItems.ts';
-import type { GlyphOutline } from '@pdfwright/core';
+import type { AffineMatrix } from '../geometry/transform.ts';
+import type { PathGeometry, Subpath } from '../model/illustratorDocument.ts';
+import type { RefusedConstruct } from './convertPageToItems.ts';
 import type { PaintGlyph } from '@pdfwright/core/inspect';
 
-import { compose } from './transform.ts';
-
-/** The subpaths of a glyph's outline, each point as `map` places it, added to `subpaths`; `GlyphOutline` closes every subpath with `h` and holds none without a segment. */
-export const outlineSubpaths = ({ segments: letters, points }: GlyphOutline, map: (x: number, y: number) => Point, subpaths: Array<Subpath>): void => {
-  let at = 0;
-  const next = (): Point => {
-    const point = map(points[at] ?? Number.NaN, points[at + 1] ?? Number.NaN);
-    at += 2;
-    return point;
-  };
-  let start: Point = [0, 0];
-  let segments: Array<Segment> = [];
-  for (const letter of letters) {
-    if (letter === 'm') {
-      start = next();
-      segments = [];
-    } else if (letter === 'l') {
-      segments.push({ kind: 'line', to: next() });
-    } else if (letter === 'q') {
-      const control = next();
-      segments.push({ kind: 'quadratic', control, to: next() });
-    } else if (letter === 'c') {
-      const control1 = next();
-      const control2 = next();
-      segments.push({ kind: 'curve', control1, control2, to: next() });
-    } else {
-      subpaths.push({ start, segments });
-    }
-  }
-};
+import { outlineSubpaths } from '../geometry/pathGeometry.ts';
+import { compose } from '../geometry/transform.ts';
 
 const glyphHasSegment = ({ outline }: PaintGlyph): boolean => outline?.kind === 'outline' && /[lqc]/v.test(outline.path.segments);
 

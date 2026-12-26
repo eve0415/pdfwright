@@ -9,16 +9,16 @@ import { walkGeometry } from '@pdfwright/core/inspect';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 
+import { areaOf, hasSegment, strokeGeometryOf } from '../geometry/pathGeometry.ts';
+import { scaledDash } from '../geometry/transform.ts';
 import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
 import { decodeZstandard } from '../testing/decodeZstandard.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
-import { areaOf, hasSegment, strokeGeometryOf } from './pathGeometry.ts';
-import { scaledDash } from './transform.ts';
 
-vi.mock(import('./pathGeometry.ts'), { spy: true });
-vi.mock(import('./transform.ts'), { spy: true });
+vi.mock(import('../geometry/pathGeometry.ts'), { spy: true });
+vi.mock(import('../geometry/transform.ts'), { spy: true });
 
 interface SourcePage {
   readonly content: string;

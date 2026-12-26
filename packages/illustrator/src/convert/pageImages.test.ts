@@ -1,5 +1,6 @@
+import type { AffineMatrix } from '../geometry/transform.ts';
 import type { Item, PathGeometry, RasterBounds, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
-import type { AffineMatrix, ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convertPageToItems.ts';
+import type { ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convertPageToItems.ts';
 import type { TestObject } from '@pdfwright/core/testing';
 
 import { InvalidArgumentError, ResourceLimitError, createBudget, loadDocument, pdfArray, pdfDate, pdfReal, pdfReference, pt } from '@pdfwright/core';

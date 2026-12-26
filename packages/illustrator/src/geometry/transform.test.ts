@@ -1,5 +1,5 @@
 import type { PathGeometry, Point, Segment } from '../model/illustratorDocument.ts';
-import type { AffineMatrix } from './convertPageToItems.ts';
+import type { AffineMatrix } from './transform.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
