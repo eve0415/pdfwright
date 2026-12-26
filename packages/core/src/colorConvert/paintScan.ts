@@ -9,6 +9,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
+import type { OverprintSearch } from './overprintResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
@@ -36,6 +37,7 @@ import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
+import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, intentOf, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
@@ -172,12 +174,6 @@ const OPERAND_SPACES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceCMYK',
 const INLINE_SPACES: ReadonlySet<string> = new Set([...OPERAND_SPACES, 'G', 'CMYK']);
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
-
-/** The overprint state names that conversion in a resource dictionary adds, and the steps the search takes. */
-interface OverprintSearch {
-  readonly names: OverprintNames;
-  readonly steps: number;
-}
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -1291,18 +1287,7 @@ class PaintScan {
     if (known !== undefined) {
       return known;
     }
-    const states = this.dictionary(scope.entries.get(EXT_G_STATE));
-    let steps = 0;
-    let found: OverprintNames | undefined;
-    for (let index = 0; found === undefined; index += 2) {
-      const names = { off: `PWOPM${String(index)}`, on: `PWOPM${String(index + 1)}` };
-      steps++;
-      // The same search as `chooseOverprintNames`, which the writers of the other passes use.
-      if (states?.has(pdfName(names.off).bytes) !== true && states?.has(pdfName(names.on).bytes) !== true) {
-        found = names;
-      }
-    }
-    const result = { names: found, steps };
+    const result = searchOverprintNames(this.dictionary(scope.entries.get(EXT_G_STATE)));
     this.overprintNames.set(id, result);
     return result;
   }
