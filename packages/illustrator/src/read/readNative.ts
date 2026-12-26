@@ -1053,8 +1053,11 @@ const transparencyOf = ({ text, offset }: LineRecord): Transparency => {
 
 const objectState = (value: Transparency): Pick<PathItem, 'transparency'> => (value.kind === 'object' ? { transparency: value.transparency } : {});
 
+// The line that opens an art dictionary.
+const ART_DICTIONARY = '%_/ArtDictionary :';
+
 const skipArtDictionary = (cursor: Cursor): void => {
-  expectLine(cursor, '%_/ArtDictionary :');
+  expectLine(cursor, ART_DICTIONARY);
   while (!cursor.done() && peekLine(cursor) !== '%_;') {
     // Every line of an art dictionary is a comment, so a line that is not one would be artwork.
     const { text, offset } = cursor.takeRecord();
@@ -1064,6 +1067,12 @@ const skipArtDictionary = (cursor: Cursor): void => {
   }
   expectLine(cursor, '%_;');
   expectLine(cursor, '%_');
+};
+
+const skipArtDictionaries = (cursor: Cursor): void => {
+  while (peekLine(cursor) === ART_DICTIONARY) {
+    skipArtDictionary(cursor);
+  }
 };
 
 // A named appearance: a number, then one non-empty PostScript literal string, then XW, so that a second command on the line is never taken as part of the name.
@@ -1087,7 +1096,7 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
     return false;
   }
   const offset = cursor.at();
-  if (line === '%_/ArtDictionary :') {
+  if (line === ART_DICTIONARY) {
     skipArtDictionary(cursor);
     return true;
   }
@@ -1423,9 +1432,7 @@ const readCompoundMembers = (
       cursor.takeLine();
       cursor.takeLine();
       readCompoundMembers(cursor, state, 'U', depth + 1, members, hidden);
-      while (peekLine(cursor) === '%_/ArtDictionary :') {
-        skipArtDictionary(cursor);
-      }
+      skipArtDictionaries(cursor);
       if (peekLine(cursor) === '9 () XW') {
         cursor.takeLine();
       }
@@ -1716,9 +1723,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   const neutral = { opacity: 1, isolated: false, blendMode: 'Normal' } as const;
   state.loose = false;
   state.named = false;
-  while (peekLine(cursor) === '%_/ArtDictionary :') {
-    skipArtDictionary(cursor);
-  }
+  skipArtDictionaries(cursor);
   if (peekLine(cursor) === '9 () XW') {
     cursor.takeLine();
     return neutral;
@@ -1753,7 +1758,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     if (!consumeStateLine(cursor, state)) {
       break;
     }
-    state.loose ||= line !== '%_/ArtDictionary :';
+    state.loose ||= line !== ART_DICTIONARY;
   }
   if (peekLine(cursor) !== '0 0 Xd') {
     // Without 0 0 Xd, a transparency line here may be the object's or the next object's, so only the neutral one is read, as state for the objects after it.
@@ -1826,9 +1831,7 @@ const finishClipItems = (cursor: Cursor, ending: ItemScope['ending'], offset: nu
   if (ending !== 'clip') {
     throw unsupported('native clipping path outside a clipping group', offset);
   }
-  while (peekLine(cursor) === '%_/ArtDictionary :') {
-    skipArtDictionary(cursor);
-  }
+  skipArtDictionaries(cursor);
   if (peekLine(cursor) !== 'Q') {
     throw unsupported('native clipping path is not the last object of its clipping group', cursor.at());
   }
@@ -1925,9 +1928,7 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       expectLine(cursor, 'U');
       if (grouped.clip !== undefined) {
         // A group that holds its clipping group's clipping path clips as that path does, so it ends with no transparency and no appearance of its own.
-        while (peekLine(cursor) === '%_/ArtDictionary :') {
-          skipArtDictionary(cursor);
-        }
+        skipArtDictionaries(cursor);
         expectLine(cursor, '9 () XW');
         return { clip: grouped.clip, at: offset };
       }
@@ -2017,7 +2018,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       return { items, clip: undefined, first };
     }
     if (consumeStateLine(cursor, state)) {
-      apart ||= line !== '%_/ArtDictionary :';
+      apart ||= line !== ART_DICTIONARY;
       continue;
     }
     first ??= offset;
@@ -2045,15 +2046,11 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       const drawn = parseItems(cursor, { ending: 'group', depth: scope.depth + 1, clipObject: ending === 'clip' }, state, skipLog('skip'));
       releaseItems(state, itemBytes);
       expectLine(cursor, 'U');
-      while (peekLine(cursor) === '%_/ArtDictionary :') {
-        skipArtDictionary(cursor);
-      }
+      skipArtDictionaries(cursor);
       expectLine(cursor, '9 () XW');
       expectLine(cursor, '0 Ae');
       checkPluginLine(cursor.takeRecord());
-      while (peekLine(cursor) === '%_/ArtDictionary :') {
-        skipArtDictionary(cursor);
-      }
+      skipArtDictionaries(cursor);
       expectLine(cursor, '9 () XW');
       state.loose = false;
       state.named = false;
@@ -2097,9 +2094,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     if ('clip' in read) {
       // A clipping group's clipping path may be the only object of a group that is the clipping group's last object.
       if (ending === 'group' && scope.clipObject === true && previous === undefined) {
-        while (peekLine(cursor) === '%_/ArtDictionary :') {
-          skipArtDictionary(cursor);
-        }
+        skipArtDictionaries(cursor);
         if (peekLine(cursor) !== 'U') {
           throw unsupported('native clipping path is not the only object of its group', cursor.at());
         }
