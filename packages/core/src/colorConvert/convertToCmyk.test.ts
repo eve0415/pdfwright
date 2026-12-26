@@ -2258,6 +2258,81 @@ const streamsBy = (document: LoadedDocument, key: string): { having: Array<numbe
   return { having, without };
 };
 
+// What conversion makes of an operator that needs overprint mode 0.
+const bracketed = (paint: string): string => `/PWOPM0 gs\n${paint}\n/PWOPM1 gs`;
+
+// A Font category whose F is a Type 3 font with the glyph procedure `glyph` for A.
+const oneGlyphFont = (glyph: number): string =>
+  `/Font<</F<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A ${String(glyph)} 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]/Resources<<>>>>>>`;
+
+// ISO 32000-1:2008, 9.3.6: no text rendering mode but 3 has any effect on text in a Type 3 font, whose glyphs paint as their own operators do (9.6.5); 8.6.7: overprint mode 1 leaves the ink below a component written as 0, which a converted colour must not.
+describe('text in a Type 3 font under overprint mode 1', () => {
+  const OVERPRINT = '/ExtGState<</On<</OP true/op true/OPM 1>>>>';
+  // What the page content and the glyphs A and B become where the content shows text with the fill `0 0 0 rg`, whose conversion has zeros, and the stroke `1 0 0 0 K`, whose zeros the document gives.
+  const shown = (content: string, glyphs: { readonly A: string; readonly B?: string }, procedures = '/A 6 0 R/B 7 0 R') => {
+    const font = `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<${procedures}>>/Encoding<</Differences[65/A/B]>>/FirstChar 65/LastChar 66/Widths[1 1]/Resources<<>>>>`;
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: `${OVERPRINT}/Font<</F 5 0 R>>`, content: `/On gs 0 0 0 rg 1 0 0 0 K /F 1 Tf ${content}` }],
+        [
+          { number: 5, body: font },
+          { number: 6, body: streamBody('', glyphs.A) },
+          { number: 7, body: streamBody('', glyphs.B ?? '1 0 d0') },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const contents = entryAt(document, document.page(0).reference, ['Contents']);
+    const text = contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : '';
+    return { text: text.replace('/On gs 0 0 0 1 k 1 0 0 0 K /F 1 Tf ', ''), glyph: streamText(document, 6) };
+  };
+  const square = '0 0 1 1 re';
+
+  it.each([
+    { paints: 'a DeviceCMYK colour of its own', glyph: `1 0 d0 .2 0 0 0 k ${square} f`, bracket: false },
+    { paints: 'nothing', glyph: '1 0 d0', bracket: false },
+    { paints: 'the fill it starts with', glyph: `1 0 d0 ${square} f`, bracket: true },
+    { paints: 'the stroke it starts with', glyph: `1 0 d0 ${square} S`, bracket: false },
+    { paints: 'a shape filled', glyph: `1 0 0 0 1 1 d1 .2 0 0 0 k ${square} f`, bracket: true },
+    { paints: 'a shape stroked', glyph: `1 0 0 0 1 1 d1 ${square} S`, bracket: false },
+  ])('is bracketed where a glyph that paints $paints needs it: $bracket', ({ glyph, bracket }) => {
+    for (const mode of [0, 1, 2]) {
+      const { text, glyph: written } = shown(`${String(mode)} Tr (A) Tj`, { A: glyph });
+      expect([text, written]).toStrictEqual([`${String(mode)} Tr ${bracket ? bracketed('(A) Tj') : '(A) Tj'}`, glyph]);
+    }
+  });
+
+  it('is bracketed for a colour that a glyph sets and conversion gives a zero, for the strings that show the glyph alone', () => {
+    const glyph = `1 0 d0 0 0 0 rg ${square} f`;
+    const { text, glyph: written } = shown('(B) Tj (AB) Tj 3 Tr (A) Tj', { A: glyph });
+    expect([text, written]).toStrictEqual([`(B) Tj ${bracketed('(AB) Tj')} 3 Tr (A) Tj`, glyph.replace('0 0 0 rg', '0 0 0 1 k')]);
+  });
+
+  it.each([
+    { paints: 'both with its fill and in DeviceCMYK', content: '(A) Tj', glyphs: { A: `1 0 d0 ${square} f .2 0 0 0 k ${square} f` } },
+    { paints: 'with its fill beside one in DeviceCMYK', content: '(AB) Tj', glyphs: { A: `1 0 d0 ${square} f`, B: `1 0 d0 .2 0 0 0 k ${square} f` } },
+  ])('is refused where one operator shows a glyph that paints $paints', ({ content, glyphs }) => {
+    expect(() => shown(content, glyphs)).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'overprint-mode-change' }));
+  });
+
+  it('is bracketed in a form without Resources on the page whose font of that name needs it alone', () => {
+    const pages = [6, 7].map(glyph => ({ resources: `${OVERPRINT}${oneGlyphFont(glyph)}/XObject<</Fm 5 0 R>>`, content: '/On gs 0 0 0 rg /Fm Do' }));
+    const document = loadDocument(
+      documentBytes(pages, [
+        { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]', '/F 1 Tf (A) Tj') },
+        { number: 6, body: streamBody('', `1 0 d0 .2 0 0 0 k ${square} f`) },
+        { number: 7, body: streamBody('', `1 0 d0 ${square} f`) },
+      ]),
+    );
+    convertToCmyk(document, cmykOptions);
+    const forms = [0, 1].map(index => {
+      const form = entryAt(document, document.page(index).reference, ['Resources', 'XObject', 'Fm']);
+      return form?.kind === 'reference' ? streamText(document, form.objectNumber) : undefined;
+    });
+    expect(forms).toStrictEqual(['/F 1 Tf (A) Tj', `/F 1 Tf ${bracketed('(A) Tj')}`]);
+  });
+});
+
 interface Everywhere {
   readonly groups: ConversionReport['groups'];
   readonly content: string | undefined;

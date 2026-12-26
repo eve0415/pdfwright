@@ -12,7 +12,7 @@ The RGB arrays of annotations (`C`, `IC`, and `BG` and `BC` of `MK`) are convert
 
 Exact black (every component 0) in RGB and calibrated-gray fill, stroke and annotation colours becomes K-only by default, and `pureBlack: 'convert'` converts it instead.
 
-Paint in a converted colour with a zero component that would leave a plate unpainted under overprint mode 1 is bracketed with graphics states that set mode 0 ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `overprintMode: 'refuse'` throws `ValidationError` with reason `overprint-mode-change` instead. One operator that fills and strokes, overprinting such a colour and a DeviceCMYK colour of the document with a zero component, throws the same error with either setting, because no mode suits both.
+Paint in a converted colour with a zero component that would leave a plate unpainted under overprint mode 1 is bracketed with graphics states that set mode 0 ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `overprintMode: 'refuse'` throws `ValidationError` with reason `overprint-mode-change` instead. One operator that fills and strokes, overprinting such a colour and a DeviceCMYK colour of the document with a zero component, throws the same error with either setting, because no mode suits both. Text in a Type 3 font needs what the paint operators of the glyphs it shows do, whatever the text rendering mode, and one string that shows glyphs of both kinds throws it too.
 
 RGB transparency groups are blended in CMYK after conversion, so transparent and blended regions can differ from the RGB rendering.
 
@@ -202,7 +202,7 @@ With the `document` intent:
 Content is read once for each start state and set of resource values that convert it differently. Repeated work costs these steps:
 
 - Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode.
-- Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` operators select, since an image mask is converted there as a path is.
+- Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` and `Tf` operators select, since an image mask is converted there as a path is, and text in a Type 3 font as its glyphs are.
 - Resolving such a name again in another resource dictionary costs a step for each colour space it reaches and the bytes of their colorant names and lookup data.
 - Searching there for the free overprint state or image names costs a step for each pair of state names or each XObject entry it examines.
 - Looking up again in another resource dictionary the objects that content without Resources of its own names costs a step for each name it looks up and each tiling pattern without Resources it paints.

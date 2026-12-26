@@ -3,7 +3,6 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
-import type { Descriptor } from '../font/fontDescriptor.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
@@ -13,6 +12,7 @@ import type { OverprintSearch } from './overprintResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
+import type { Paints, Shape } from './type3Glyphs.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
@@ -44,8 +44,9 @@ import { namedIntent } from './namedIntent.ts';
 import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
+import { contentUses, DEFAULT_STATE, drawsImageMask, REWRITE_MAX_NESTING, rewriteContentColors, TEXT_FILL, TEXT_SHOW, TEXT_STROKE } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { glyphProcedure, NO_DESCRIPTOR, shapeOf, type3Font } from './type3Glyphs.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
 export const carrierScanBudget = (maxCarrierScanSteps?: number): WorkBudget => {
@@ -170,8 +171,6 @@ const APPEARANCE_STATES = ['N', 'R', 'D'].map(state => pdfName(state).bytes);
 const PAGE_OVERPRINT_NAMES = { off: 'PWOPM0', on: 'PWOPM1' } as const satisfies OverprintNames;
 // A converted glyph that needs overprint states is refused, so the names those states would take never reach its content.
 const GLYPH_OVERPRINT_NAMES = PAGE_OVERPRINT_NAMES;
-// ISO 32000-1:2008, 9.6.6.3: a Type 3 font's glyph names come from its Encoding alone, so its font descriptor is not read for them.
-const NO_DESCRIPTOR = { dictionary: undefined, symbolic: false, nonsymbolic: false, missingWidth: 0 } as const satisfies Descriptor;
 const NULL = { kind: 'null' } as const satisfies PdfDirectObject;
 // ISO 32000-1:2008, 8.6.8, Table 74, and 8.9.7, Table 94: the names that are no ColorSpace resource, in an operand of cs and CS and in an inline image, besides those of DeviceRGB, which reads DefaultRGB.
 const OPERAND_SPACES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceCMYK', 'Pattern']);
@@ -251,6 +250,7 @@ type Read = (
   | { readonly kind: 'default-rgb' }
   | { readonly kind: 'state'; readonly name: Uint8Array }
   | { readonly kind: 'image-mask'; readonly name: Uint8Array }
+  | { readonly kind: 'type3-font'; readonly name: Uint8Array }
   | { readonly kind: 'overprint-names' }
   | { readonly kind: 'image-names' }
 ) & { readonly slot: number };
@@ -276,8 +276,10 @@ interface Facts {
   readonly encoded: number;
   readonly decoded: number;
   readonly reads: ReadonlyArray<Read>;
-  /** The names its Do operators select, whose value is whether each is an image mask, which conversion reads only under overprint mode 1. */
+  /** The names its Do and Tf operators select, whose value is whether each is an image mask and which Type 3 font each is, which conversion reads only under overprint mode 1. */
   readonly masks: ReadonlyArray<Read>;
+  /** Whether it shows text, which can be in the font it starts with. */
+  readonly shows: boolean;
   /** In plan mode, every name its operators look up in its resources, which Resources written for it from its scope must hold as that scope does. */
   readonly lookups: ReadonlyArray<Lookup>;
   bytes: StreamBytes | undefined;
@@ -331,12 +333,6 @@ interface Reached {
   readonly fresh: boolean;
 }
 
-/** Whether something paints with the fill and with the stroke colour in force where it is painted. */
-interface Paints {
-  readonly fill: boolean;
-  readonly stroke: boolean;
-}
-
 const NO_PAINT: Paints = { fill: false, stroke: false };
 const BOTH_PAINT: Paints = { fill: true, stroke: true };
 
@@ -388,31 +384,6 @@ interface Sink {
   /** Whether what one of them paints was found in the resources of the page, which another page can give other values, as a d1 glyph of a font without Resources finds its XObjects. */
   pageDependent: boolean;
 }
-
-const SHAPE_FILL = new Set(['f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'BI', 'Tj', 'TJ', "'", '"']);
-const SHAPE_STROKE = new Set(['S', 's', 'B', 'B*', 'b', 'b*', 'Tj', 'TJ', "'", '"']);
-
-/** What a d1 glyph paints with the colours of the text that shows it: its paths, inline image masks and text, and the names of the XObjects its Do operators paint, which its resources decide. */
-interface Shape {
-  readonly paints: Paints;
-  readonly names: ReadonlyArray<Uint8Array>;
-}
-
-// ISO 32000-1:2008, Table 113: a d1 glyph "specifies only shape", which its paths, image masks and anything it paints draw in the colours of the text that shows it; what text in it paints is not followed, so it counts as painting with both.
-const shapeOf = (bytes: StreamBytes, maxNesting: number): Shape => {
-  let fill = false;
-  let stroke = false;
-  const names = new Map<string, Uint8Array>();
-  for (const { operator, operands } of readContentByteSpans(bytes, maxNesting)) {
-    fill ||= SHAPE_FILL.has(operator);
-    stroke ||= SHAPE_STROKE.has(operator);
-    const [name] = operands;
-    if (operator === 'Do' && name?.kind === 'name') {
-      names.set(hex(name.bytes), name.bytes);
-    }
-  }
-  return { paints: { fill, stroke }, names: [...names.values()] };
-};
 
 /** What a d1 glyph paints with the colours of the text that shows it, and whether it looks a name up in the resources of the page. */
 interface StencilPaint extends Paints {
@@ -531,7 +502,7 @@ const pageDiscoveryContent = (data: StreamBytes, maxNesting: number): StreamByte
   return streamBytesFromSpans(parts, view.length);
 };
 
-const nameRead = (reads: Map<string, Read>, intern: Intern, kind: 'space' | 'state' | 'image-mask', name: Uint8Array): void => {
+const nameRead = (reads: Map<string, Read>, intern: Intern, kind: 'space' | 'state' | 'image-mask' | 'type3-font', name: Uint8Array): void => {
   const text = `${kind} ${hex(name)}`;
   if (!reads.has(text)) {
     reads.set(text, { kind, name, slot: intern(text) });
@@ -583,6 +554,7 @@ const lookupAdd = (lookups: Map<string, Lookup>, intern: Intern, category: Uint8
 };
 
 interface StreamReads {
+  readonly shows: boolean;
   readonly reads: Array<Read>;
   readonly masks: Array<Read>;
   readonly lookups: Array<Lookup>;
@@ -590,7 +562,7 @@ interface StreamReads {
 
 /**
  * The names whose values in its scope a stream's conversion depends on, taken from the operators that resolve them: the colour spaces cs, CS and inline images name, DefaultRGB where content reaches DeviceRGB, the graphics states gs selects, and, for content whose conversion adds overprint states or image XObjects, the names those take.
- * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all; the names that Do selects are given apart, because under overprint mode 1 an image mask, which paints with the nonstroking colour, is converted as a path is.
+ * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all; the names that Do and Tf select are given apart, because under overprint mode 1 an image mask, which paints with the nonstroking colour, is converted as a path is, and what text in a Type 3 font paints depends on its glyphs.
  * In plan mode it also gives every name the operators look up in the stream's resources, those reads and the names Do, Tf, scn, SCN, sh, BDC and DP look up (ISO 32000-1:2008, Table 33), which Resources written for the stream from its scope must hold.
  */
 const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): StreamReads => {
@@ -598,6 +570,7 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
   const reads = new Map<string, Read>();
   const masks = new Map<string, Read>();
   const lookups = new Map<string, Lookup>();
+  let shows = false;
   for (const operation of readContentByteSpans(bytes, maxNesting)) {
     const { operator, operands } = operation;
     const [operand] = operands;
@@ -607,6 +580,7 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
     if (mode === 'intents') {
       continue;
     }
+    shows ||= TEXT_SHOW.has(operator);
     if (operator === 'Do') {
       lookupAdd(lookups, intern, XOBJECT, operand);
       if (operand?.kind === 'name') {
@@ -614,6 +588,9 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
       }
     } else if (operator === 'Tf') {
       lookupAdd(lookups, intern, FONT, operand);
+      if (operand?.kind === 'name') {
+        nameRead(masks, intern, 'type3-font', operand.bytes);
+      }
     } else if (operator === 'sh') {
       lookupAdd(lookups, intern, SHADING, operand);
     } else if (operator === 'scn' || operator === 'SCN') {
@@ -648,7 +625,7 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
       lookupAdd(lookups, intern, EXT_G_STATE, { kind: 'name', bytes: read.name });
     }
   }
-  return { reads: [...reads.values()], masks: [...masks.values()], lookups: [...lookups.values()] };
+  return { reads: [...reads.values()], masks: [...masks.values()], lookups: [...lookups.values()], shows };
 };
 
 /** One step for each colour space that `space` holds and one for each byte of its colorant names and lookup data, which is what resolving it and keying it read. */
@@ -664,9 +641,6 @@ const spaceSteps = (space: SourceSpace): number => {
   }
   return 1;
 };
-
-const TEXT_FILL = new Set([0, 2, 4, 6]);
-const TEXT_STROKE = new Set([1, 2, 5, 6]);
 
 /** The parts of a start state that conversion of a stream reads, as text whose colour spaces are the small integers `spaceId` gives them. */
 const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceId: (space: SourceSpace) => number): string => {
@@ -1379,6 +1353,13 @@ class PaintScan {
     if (read.kind === 'image-mask') {
       return { text: String(drawsImageMask(value => this.lookUp(value), scope.entries, { kind: 'name', bytes: read.name })), steps: 1 };
     }
+    if (read.kind === 'type3-font') {
+      const font = this.dictionary(scope.entries.get(FONT))?.get(read.name);
+      if (type3Font(value => this.lookUp(value), font) === undefined) {
+        return { text: '-', steps: 1 };
+      }
+      return { text: font?.kind === 'reference' ? referenceKey(font) : `${this.categoryId(scope, FONT)} ${hex(read.name)}`, steps: 1 };
+    }
     if (read.kind === 'overprint-names') {
       const { names, steps } = this.overprintNamesIn(scope);
       return { text: names.off, steps };
@@ -1420,7 +1401,7 @@ class PaintScan {
       encoded: invocation.stream?.data.byteLength ?? data.byteLength,
       decoded: data.byteLength,
       ...(invocation.kind === 'page'
-        ? { reads: [], masks: [], lookups: [] }
+        ? { reads: [], masks: [], lookups: [], shows: false }
         : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.intern(text) })),
       bytes: data,
       reached: false,
@@ -1819,7 +1800,11 @@ class PaintScan {
       if (type3.charProcs === undefined) {
         continue;
       }
-      const start: Start = { state: glyphStartState(use.entry), font, intentKnown: invocation.start.intentKnown || !use.inherited };
+      const start: Start = {
+        state: use.neutralised ? { ...use.entry, overprintMode: 0 } : use.entry,
+        font,
+        intentKnown: invocation.start.intentKnown || !use.inherited,
+      };
       const scope = type3.scope ?? invocation.page.scope;
       for (const value of this.glyphsShown(font, type3.entries, type3.charProcs, use.codes)) {
         // A procedure already found to start with d1 is not looked up again.
@@ -1873,10 +1858,7 @@ class PaintScan {
       }
       let procedure = procedures[code];
       if (procedure === undefined) {
-        const name = names[code];
-        const value = name === undefined ? undefined : charProcs.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
-        // ISO 32000-1:2008, 9.6.5 b): a code whose glyph name is not a key in CharProcs paints nothing.
-        procedure = value?.kind === 'reference' ? value : null;
+        procedure = glyphProcedure(charProcs, names[code]);
         procedures[code] = procedure;
       }
       if (procedure !== null) {
@@ -2000,9 +1982,9 @@ class PaintScan {
     }
     const { state } = invocation.start;
     const startsWithZero = state.fillKeptZero || state.strokeKeptZero;
-    // Whether a Do operator draws an image mask, and whether a DeviceCMYK colour the content starts with has a zero component, matter only under overprint mode 1, which the content starts in or a graphics state it selects sets.
+    // Whether a Do operator draws an image mask, which Type 3 font text is shown in, and whether a DeviceCMYK colour the content starts with has a zero component matter only under overprint mode 1, which the content starts in or a graphics state it selects sets.
     const overprinted =
-      (facts.masks.length > 0 || startsWithZero) &&
+      (facts.masks.length > 0 || facts.shows || startsWithZero) &&
       (state.overprintMode === 1 || facts.reads.some(read => read.kind === 'state' && this.setsOverprintMode(invocation.scope, read.name)));
     const reads = overprinted ? [...facts.reads, ...facts.masks] : facts.reads;
     // What its Do operators draw can also select such a state.
@@ -2014,7 +1996,8 @@ class PaintScan {
     facts.reached = true;
     const values = reads.map(read => String(this.value(invocation.scope, read))).join(',');
     const kept = keptZeros ? `|${String(state.fillKeptZero)}|${String(state.strokeKeptZero)}` : '';
-    const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}${kept}`;
+    const shown = overprinted && facts.shows ? `|${String(invocation.start.font.uid)}` : '';
+    const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}${kept}${shown}`;
     let interpretation = this.interpretations.get(conversion);
     if (interpretation === undefined) {
       interpretation = this.interpret(invocation, facts, keptZeros ? state : { ...state, fillKeptZero: false, strokeKeptZero: false });
