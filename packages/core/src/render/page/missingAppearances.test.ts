@@ -1,4 +1,4 @@
-import type { MissingAppearanceEvent } from '../../content/interpreter.ts';
+import type { MissingAppearanceEvent } from '../../content/contentEvents.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 

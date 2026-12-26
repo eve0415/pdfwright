@@ -3,17 +3,10 @@ import type { FontGlyph } from '../font/fontModel.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
+import type { ColorSelectEvent, CoverEvent, MissingAppearanceEvent, PaintEvent, TextShowEvent } from './contentEvents.ts';
+import type { ColorSpaceUse } from './graphicsState.ts';
 import type { InspectWarning } from './inspectWarning.ts';
-import type {
-  ColorSelectEvent,
-  ColorSpaceUse,
-  CoverEvent,
-  InterpretOptions,
-  InterpretResult,
-  MissingAppearanceEvent,
-  PaintEvent,
-  TextShowEvent,
-} from './interpreter.ts';
+import type { InterpretOptions, InterpretResult } from './interpretOptions.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';

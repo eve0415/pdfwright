@@ -1,5 +1,6 @@
 import type { InspectWarningCode } from '../../content/inspectWarning.ts';
-import type { ContentLimits, InterpreterLimits, InterpretOptions } from '../../content/interpreter.ts';
+import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
+import type { InterpretOptions } from '../../content/interpretOptions.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
@@ -14,7 +15,9 @@ import type { ResourceWalk, UnreadableObject } from '../../resourceGraph/walkRes
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
 import { hexText } from '../../bytes/hexText.ts';
-import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { interpretPage } from '../../content/interpreter.ts';
+import { interpreterLimits } from '../../content/interpreterLimits.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders } from '../../content/interpretOptions.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
 import { heldBytesCap, processedBytesCap, requireInternals, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';

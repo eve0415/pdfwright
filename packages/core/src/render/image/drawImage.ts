@@ -1,4 +1,4 @@
-import type { DrawShape, PaintEvent } from '../../content/interpreter.ts';
+import type { DrawShape, PaintEvent } from '../../content/contentEvents.ts';
 import type { Matrix } from '../../number/matrix.ts';
 import type { CellGrid, Span } from '../../resample/boxReducer.ts';
 import type { ColourConverter, RenderSpace, SampleRowConverter } from '../colour/renderColour.ts';

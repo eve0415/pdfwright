@@ -1,5 +1,5 @@
 import type { Quad } from '../../content/clip.ts';
-import type { CoverEvent } from '../../content/interpreter.ts';
+import type { CoverEvent } from '../../content/contentEvents.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';

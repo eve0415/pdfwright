@@ -1,4 +1,4 @@
-import type { PaintEvent } from '../../content/interpreter.ts';
+import type { PaintEvent } from '../../content/contentEvents.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';

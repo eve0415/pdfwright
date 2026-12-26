@@ -1,20 +1,9 @@
+import type { ContentSource, DrawEvent, DrawnEvent, DrawShape, MarkedContent, MissingAppearanceEvent, PaintEvent } from '../../content/contentEvents.ts';
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
+import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 import type { InspectWarning, InspectWarningCode } from '../../content/inspectWarning.ts';
-import type {
-  AnnotationSelection,
-  ColorSpaceUse,
-  ContentLimits,
-  ContentSource,
-  DrawEvent,
-  DrawnEvent,
-  DrawShape,
-  InterpretControl,
-  InterpreterLimits,
-  InterpretOptions,
-  MarkedContent,
-  MissingAppearanceEvent,
-  PaintEvent,
-} from '../../content/interpreter.ts';
+import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
+import type { AnnotationSelection, InterpretControl, InterpretOptions } from '../../content/interpretOptions.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
@@ -25,18 +14,12 @@ import type { HeldAccount, HeldBytes } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 
 import { sameBytes } from '../../bytes/compareBytes.ts';
+import { paintAlpha, paintOverprint, paintOverprintMode } from '../../content/contentEvents.ts';
 import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes, withoutParameters } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import {
-  inspectedAnnotations,
-  INSPECTION_KEPT_CONTENT_LIMITS,
-  interpretationHolders,
-  interpretPage,
-  interpreterLimits,
-  paintAlpha,
-  paintOverprint,
-  paintOverprintMode,
-} from '../../content/interpreter.ts';
+import { interpretPage } from '../../content/interpreter.ts';
+import { interpreterLimits } from '../../content/interpreterLimits.ts';
+import { inspectedAnnotations, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders } from '../../content/interpretOptions.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';

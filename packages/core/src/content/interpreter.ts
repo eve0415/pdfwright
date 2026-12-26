@@ -1,35 +1,48 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { InheritedCache } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
-import type { HeldCount, HeldMultiplier } from '../error/heldCount.ts';
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { FontRead } from '../font/boundedFonts.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
 import type { DrawFont } from '../font/drawFont.ts';
-import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
+import type { FontModel, FontString } from '../font/fontModel.ts';
 import type { Matrix } from '../number/matrix.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
-import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
 import type { ContentOperation, InlineImage, SpannedContentOperation } from '../parse/contentOperations.ts';
-import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
+import type { ContentSource, DrawEvent, DrawnEvent, DrawShape, GlyphDrawnEvent, MarkedContent, PaintContext, PaintEvent, PaintKind } from './contentEvents.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 import type { FontSelection } from './fontSelections.ts';
+import type {
+  ColorSpaceUse,
+  ColourUse,
+  DrawClip,
+  FontUse,
+  FoundFont,
+  GraphicsState,
+  GroupCompositing,
+  LineStyle,
+  PatternUse,
+  SoftMask,
+} from './graphicsState.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
 import type { InspectWarning, InspectWarningCode, InspectWarningReason, WarningSubject } from './inspectWarning.ts';
+import type { AnnotationSelection, InterpretControl, InterpretHandlers, InterpretOptions, InterpretResult } from './interpretOptions.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
+import type { DrawGlyph, DrawGlyphs, ShownGlyphs } from './shownGlyphs.ts';
 
 import { requirePage } from '../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { allocate, copiedBytes } from '../error/allocation.ts';
 import { HeldMirror } from '../error/heldCount.ts';
-import { optionReader, readLimit } from '../error/optionReader.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
@@ -47,7 +60,6 @@ import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import {
   directValues,
   MAX_CONTENT_DEPTH,
-  MAX_OPERATIONS,
   MAX_STATE_DEPTH,
   PATH_CONSTRUCTION,
   readContentByteSpans,
@@ -58,19 +70,44 @@ import { inlineImageKey, inlineImageParameters } from '../parse/inlineImageParam
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../resourceGraph/fontKey.ts';
 
-import { Clip, rectanglePath } from './clip.ts';
+import { rectanglePath } from './clip.ts';
 import { blendModeOf } from './compositing.ts';
+import { alphaOf, ownAlpha, strokes } from './contentEvents.ts';
 import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents, processComponents } from './defaultColorSpace.ts';
-import { FontSelections, HELD_FONTS_HELD } from './fontSelections.ts';
+import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
+import { adjustmentDisplacement, enterGroup, glyphDisplacement, INITIAL_STATE } from './graphicsState.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
+import {
+  CLIP_COPY_GLYPH_POINTS,
+  CLIP_GLYPH_BYTES,
+  CLIP_GLYPH_HEAP_BYTES,
+  CLIP_PATH_BYTES,
+  dashCopyHeldBytes,
+  EDITED_ANNOTATION_BYTES,
+  interpreterLimits,
+  KEPT_CONTENT_RECORD_BYTES,
+  KEPT_GRAPHICS_STATES,
+  MAX_CLIP_GLYPHS,
+  MAX_CLIP_PATHS,
+  MAX_KEPT_RESOURCE_CHAINS,
+  RESOURCE_CHAIN_BYTES,
+  RESOURCE_CHAIN_ENTRY_BYTES,
+  SHOWN_ARRAYS_HELD_BYTES,
+  SHOWN_GLYPH_HELD_BYTES,
+  SHOWN_SLOT_HELD_BYTES,
+  TINT_BYTES,
+} from './interpreterLimits.ts';
+import { ANNOTATION_SELECTIONS } from './interpretOptions.ts';
 import { NAMED_FAMILIES } from './nameUses.ts';
 import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
+import { drawGlyphAt, NO_SHOWN_GLYPHS } from './shownGlyphs.ts';
+import { lineStyle, lineWidth, miterLimit, outside32Bits, PARAMETER_CHECKS, RESOURCE_KINDS, validDash, VALUE_RULES } from './valueRules.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 const FONT = pdfName('Font').bytes;
@@ -106,62 +143,11 @@ const FLAGS = pdfName('F').bytes;
 const RECT = pdfName('Rect').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
 const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
-const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const TRANSFER = pdfName('TR').bytes;
 const TRANSFER_2 = pdfName('TR2').bytes;
 const ROOT = pdfName('Root').bytes;
 const ACRO_FORM = pdfName('AcroForm').bytes;
 const NEED_APPEARANCES = pdfName('NeedAppearances').bytes;
-/** The default for `InterpretOptions.maxClipGlyphs`: 262,144 glyphs. */
-export const MAX_CLIP_GLYPHS = 262_144;
-
-/** The processed bytes a glyph kept in a clip is charged: the six 8-byte numbers of the matrix it keeps, as a recorded point is charged its two coordinates. */
-export const CLIP_GLYPH_BYTES = 48;
-
-/**
- * The bytes a glyph added to a clip is counted against `InterpretOptions.maxClipPathBytes`, from the show operator that adds it until the clip node that keeps it is dropped: the glyph's entry, its matrix and its slot in the node's array.
- * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, at a paint after ET, with 10,000 to 60,000 glyphs of one string kept in a text clip against the same string in render mode 0: 159 to 164 bytes a glyph.
- */
-export const CLIP_GLYPH_HEAP_BYTES = 164;
-
-/**
- * The bytes a shown string is counted through `InterpretOptions.held` for each byte of it, before its font splits it, until the string and its glyph procedures are done: a slot of 8 bytes in the array of codes the split reads and one in the array of glyphs it gives, a string giving at most one glyph a byte (ISO 32000-1:2008, 9.4.3).
- */
-const SHOWN_SLOT_HELD_BYTES = 16;
-
-/** The bytes a shown string whose glyphs are kept for a paint, a glyph procedure or a text handler is counted through `InterpretOptions.held` for each glyph, before the arrays are made: six 8-byte numbers of its text matrix and a byte for whether its position is known. */
-const SHOWN_GLYPH_HELD_BYTES = 49;
-
-/** The bytes such a string's two typed arrays are counted beside their elements. */
-const SHOWN_ARRAYS_HELD_BYTES = 256;
-
-/** The points `InterpretOptions.kept.clipCopies` counts each glyph of a text clip as: four, for the six numbers of the glyph's matrix and the fields that name the glyph, since `walkGeometry`, which counts a point at 88 bytes, measured its copy of a glyph at 274 bytes, above the 264 of three points. */
-export const CLIP_COPY_GLYPH_POINTS = 4;
-
-/** What a held-bytes ledger with a bound of its own counts `InterpretOptions.kept.clips` at: 1.1 times what it takes, above the 4.9 MiB the paths and text clip glyphs of the clipping paths kept were measured to hold at 4,718,592 bytes counted (docs/rendering.md, Memory). */
-const CLIP_PATHS_HELD: HeldMultiplier = { numerator: 11, denominator: 10 };
-
-/** The default for `InterpretOptions.maxClipPaths`: 65,536 clipping paths, about 37 MB of heap at CLIP_PATH_BYTES and one point each. */
-export const MAX_CLIP_PATHS = 65_536;
-
-/**
- * The bytes the paths, text clip glyphs and the fonts of those glyphs may count at once, `maxClipPathBytes` of the interpretation `renderPage` gives at its default keptStateScaleBytes, which scales it, and `walkGeometry` gives: 4.5 MiB, past which ResourceLimitError `clip-paths` ends the page.
- * It exceeds the largest clipping path the renderer draws, 4,325,393 bytes: MAX_PATH_SEGMENTS curves, each in a subpath of its own, two verb bytes and four points of 16 bytes each, and a last move of 17 bytes, so that no clipping path that can be drawn ends a page alone; text clips count 164 bytes a glyph and each font of their glyphs at least 768 bytes once for each text object (DrawFont `counted`), so that more than 28,771 glyphs kept in clips at once end the page, and fewer beside their fonts: 28,765 glyphs in one Helvetica written directly in the page's resources, which counts 1,181 bytes.
- */
-export const DRAWN_CLIP_PATH_BYTES = 4_718_592;
-
-/** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation `renderPage` gives at its default keptStateScaleBytes, which scales it, and `walkGeometry` gives: 8,192: measured on Node 26, the clipping paths kept hold up to about 10.2 MiB of records between the interpreter's nodes and the renderer's records, as 8,191 triangle clips do, and 8,191 clipping rectangles about 7.5 MiB with their paths, about 960 bytes each, beside a mask for a node that is not a rectangle, which maxRenderBytes reserves; past it ResourceLimitError `clip-paths` ends the page. */
-export const DRAWN_CLIP_PATHS = 8192;
-
-/**
- * The processed bytes a clipping path kept for a draw handler is charged as a node of the clip, beside the PATH_POINT_BYTES of each point of its path: the heap the node, its path and the path's two typed arrays hold.
- * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200,000 nodes kept against the same content keeping none: 560, 576 and 608 bytes a node for paths of one, two and four points, which is 544 beside the 16 charged for each point. A text clip holds about 240 bytes beside CLIP_GLYPH_HEAP_BYTES for each glyph, against this and CLIP_GLYPH_BYTES for each glyph.
- */
-export const CLIP_PATH_BYTES = 544;
-
-// The processed bytes each tint of the initial colour of a DeviceN space is charged: the 8-byte number cs or CS makes for it (8.6.8, Table 74).
-const TINT_BYTES = 8;
-
 const ISOLATED = pdfName('I').bytes;
 const KNOCKOUT = pdfName('K').bytes;
 const LINE_WIDTH = pdfName('LW').bytes;
@@ -170,68 +156,8 @@ const LINE_JOIN = pdfName('LJ').bytes;
 const MITER_LIMIT = pdfName('ML').bytes;
 const DASH = pdfName('D').bytes;
 
-/** The default for `InterpretOptions.maxContentBytes`: 256 MiB. */
-export const MAX_CONTENT_BYTES = 268_435_456;
-
-/** The decoded content kept for later draws by inspection and by rendering at its default keptStateScaleBytes: 4 MiB. */
-export const DEFAULT_KEPT_CONTENT_BYTES = 4_194_304;
-
-/** The bytes a copy of an ExtGState's dash array holds beside its values: the array, its backing store's header and slack, and its entry in the map that keeps one for each indirect ExtGState. */
-export const DASH_COPY_BYTES = 384;
-
-/** The bytes each value of a copied dash array holds: its slot, and the number V8 keeps apart for a value that is not a small integer once the array is frozen. */
-export const DASH_COPY_VALUE_BYTES = 32;
-
-/** The bytes the content interpreter counts for one copy of an ExtGState's dash array of `length` values, from before the copy is made until the interpretation ends: DASH_COPY_BYTES and DASH_COPY_VALUE_BYTES a value, at least what the copy holds in V8. */
-export const dashCopyHeldBytes = (length: number): number => DASH_COPY_BYTES + length * DASH_COPY_VALUE_BYTES;
-
-/** The default for `InterpretOptions.maxKeptGraphicsStates`, and its figure in rendering at the default keptStateScaleBytes: 4,096. */
-export const KEPT_GRAPHICS_STATES = 4096;
-
-/** The default for `InterpretOptions.maxGlyphs`, and for the option of that name of the calls that pass it on: 1,000,000. */
-export const DEFAULT_MAX_GLYPHS = 1_000_000;
-
-/** Page inspections bound kept content and tracked streams independently. */
-export const INSPECTION_KEPT_CONTENT_LIMITS: Required<Pick<InterpretOptions, 'maxKeptContentBytes' | 'maxKeptContentRecords'>> = {
-  maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
-  maxKeptContentRecords: 65_536,
-};
-
-/** The counts an interpretation takes what it holds through, `InterpretOptions` `held` and `kept`: accounts of a call's ledger under the names a `max-held-bytes` refusal gives, each at the figure its holder was measured at; none without a ledger. */
-export const interpretationHolders = (
-  holding: HeldBytes | undefined,
-): { readonly held?: HeldAccount; readonly kept?: { readonly clips: HeldAccount; readonly content: HeldAccount; readonly fonts: HeldAccount } } =>
-  holding === undefined
-    ? {}
-    : {
-        held: holding.account('The content interpretation'),
-        kept: {
-          clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
-          content: holding.account('The kept content'),
-          fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
-        },
-      };
-
 // The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
 type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;
-
-/** The number of resource chains a page interpretation can build before it empties the memo in `bounded` mode or starts charging new chains in `all` mode. */
-const MAX_KEPT_RESOURCE_CHAINS = 4096;
-
-/**
- * The processed bytes charged before a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_ENTRY_BYTES for each dictionary, to account for the chain and the records a paint walk can keep for it.
- * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, on pages whose forms each draw two forms with Resources of their own, against the same page one level shallower: 476 to 484 bytes a chain of 18 or 19 dictionaries, 916 of 55 and 1,037 of 65, about 256 beside 12 for each dictionary; with a fill in each form and forms walked once for each state, 715, 1,175 and 1,294, about 470 beside 13 for each dictionary, which this and RESOURCE_CHAIN_ENTRY_BYTES charge 816, 1,392 and 1,552.
- */
-const RESOURCE_CHAIN_BYTES = 512;
-
-/** The processed bytes charged per dictionary when a resource chain is built past MAX_KEPT_RESOURCE_CHAINS in `all` mode, beside RESOURCE_CHAIN_BYTES. */
-const RESOURCE_CHAIN_ENTRY_BYTES = 16;
-
-/**
- * The processed bytes charged for each annotation of a page's Annots array that an edit set, written in a page dictionary an edit set or as an object an edit set or added, before the annotation is read, in every call that reads annotations (CWE-770, CWE-400).
- * No parse charges such an array or the annotations written in it, and no `maxObjectValues` bounds its length, while the optional content reader keeps a membership for the OC entry of each annotation it reads. Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, rendering 50,000 such annotations held about 499 bytes each when each OC entry named a missing object and 816 when each was a membership dictionary written directly with warnings of its own, at most 0.80 bytes for each byte this charges.
- */
-const EDITED_ANNOTATION_BYTES = 1024;
 
 /** The appearance that an annotation's AS, whose name is `state`, selects from an appearance subdictionary (ISO 32000-1:2008, 12.5.5). The lookup reads the whole name, which any number of annotations may refer to, so its bytes are charged first. */
 export const appearanceOfState = (states: PdfDictionaryEntries, state: Uint8Array): PdfDirectObject | undefined => {
@@ -241,147 +167,6 @@ export const appearanceOfState = (states: PdfDictionaryEntries, state: Uint8Arra
 
 // The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
 const NO_RESOURCES: Readonly<Record<string, never>> = Object.freeze({});
-
-/**
- * A content stream being interpreted: the page's content, a form XObject, a tiling pattern's cell, a Type 3 glyph procedure, an annotation's appearance stream, or the transparency group of a soft mask.
- * Streams are identified by reference, which a well-formed file always has because ISO 32000-1:2008, 7.3.8.1 says "All streams shall be indirect objects".
- */
-export type ContentSource =
-  | { readonly kind: 'page' }
-  | { readonly kind: 'form'; readonly reference: PdfReference | undefined }
-  | { readonly kind: 'tiling-pattern'; readonly reference: PdfReference | undefined; readonly coloured: boolean }
-  | {
-      readonly kind: 'type3-glyph';
-      readonly reference: PdfReference | undefined;
-      readonly font: string;
-      readonly glyphName: string;
-      readonly described: 'd0' | 'd1' | undefined;
-    }
-  | { readonly kind: 'annotation'; readonly index: number; readonly printable: boolean }
-  | { readonly kind: 'soft-mask'; readonly group: PdfReference | undefined };
-
-/** Whether colour operators take effect: 8.6.8 restricts them "In any glyph description that uses the d1 operator" and "In the content stream of an uncoloured tiling pattern", where they are ignored. */
-export type ColourUse = 'used' | 'd1-glyph' | 'uncolored-pattern';
-
-/** Where a paint or text-show event happened. */
-export interface PaintContext {
-  /** The content streams being interpreted, outermost first: the page or an annotation appearance, then any forms, patterns, glyph procedures and soft-mask groups inside it. */
-  readonly sources: ReadonlyArray<ContentSource>;
-  readonly colour: ColourUse;
-}
-
-/** A pattern that scn or SCN selected in a Pattern colour space. */
-export interface PatternUse {
-  readonly name: Uint8Array;
-  readonly reference: PdfReference | undefined;
-  readonly value: PdfObject | undefined;
-  /** The graphics state at the beginning of the content stream whose scn or SCN chose the pattern, the pattern's parent content stream, which ISO 32000-1:2008, 8.7.3.1 installs before a tiling pattern's cell is painted. */
-  readonly parentState: GraphicsState;
-  /** Whether colour operators take effect in that stream, and so in a coloured cell it paints. */
-  readonly parentColour: ColourUse;
-}
-
-/** A colour space as a content stream selected it, and the colour set in it. */
-export interface ColorSpaceUse {
-  /** A family name, or the value a ColorSpace resource names, resolved; undefined when the operand named no resource. */
-  readonly space: PdfObject | undefined;
-  /** The ColorSpace resource name the operand used; undefined for a family name. */
-  readonly resourceName: Uint8Array | undefined;
-  /** The colour's components as last set, or the initial colour CS or cs set with the space (ISO 32000-1:2008, 8.6.8, Table 74); empty in a Pattern space until a pattern is set, and in a space that cannot be read. */
-  readonly components: ReadonlyArray<number>;
-  /** In a Pattern space, the pattern scn or SCN selected. */
-  readonly pattern: PatternUse | undefined;
-  /** The indirect object the ColorSpace resource refers to, when it is one, which stays the same however often the space is parsed again. */
-  readonly reference?: PdfReference;
-  /** The document's object revision when `space` was read from `reference`; after an edit, `space` may no longer be what `reference` resolves to. */
-  readonly revision?: number;
-}
-
-/** A soft mask set by a graphics state parameter dictionary's SMask entry (ISO 32000-1:2008, 11.6.5.2, Table 144). */
-export interface SoftMask {
-  readonly dictionary: PdfDictionaryEntries;
-  /** S, compared by its bytes and never decoded: `Alpha` or `Luminosity`, or undefined when S is absent, not a name, or any other name (ISO 32000-1:2008, 11.6.5.2, Table 144). */
-  readonly subtype: 'Alpha' | 'Luminosity' | undefined;
-  /** G: the transparency group XObject whose rendering defines the mask. */
-  readonly group: PdfReference | undefined;
-  /** 11.6.5.2: the group's Matrix concatenated with "the current transformation matrix at the moment the soft mask is established in the graphics state with the gs operator" defines the mask's coordinate system. */
-  readonly ctm: Matrix;
-}
-
-/** A font a graphics state selected by Tf or gs: its selection, and for a font written directly where it was found, so that it can be found again once the reserve releases the selection's model. */
-export interface FontUse {
-  readonly selection: FontSelection;
-  readonly found: FoundFont | undefined;
-}
-
-/** Where Tf or gs found a font written directly: the Resources dictionary of the stream that selected it, the owner of those resources, and the Font resource name or the ExtGState resource name whose Font array holds the font. */
-export interface FoundFont {
-  readonly resources: PdfDictionaryEntries | undefined;
-  readonly owner: string;
-  readonly category: 'font' | 'graphics-state';
-  readonly name: Uint8Array;
-}
-
-/** The graphics state parameters the interpreter keeps (ISO 32000-1:2008, 8.4.1), including the text state (9.3.1), which q and Q save and restore with the rest. */
-export interface GraphicsState {
-  readonly ctm: Matrix;
-  /** The current clipping path in page space (8.5.4), with its curves flattened, evaluated only for a cover handler: for any other it stays the clip the content starts with, whatever W, W* or a form's BBox does. The glyphs that text render modes 4 to 7 add make it unknown, since glyph outlines are not read. */
-  readonly clip: Clip;
-  readonly fill: ColorSpaceUse;
-  readonly stroke: ColorSpaceUse;
-  readonly font: FontUse | undefined;
-  /** Tfs. */
-  readonly fontSize: number;
-  /** Tc. */
-  readonly characterSpacing: number;
-  /** Tw. */
-  readonly wordSpacing: number;
-  /** Th: Tz divided by 100 (9.3.4). */
-  readonly horizontalScaling: number;
-  /** TL. */
-  readonly leading: number;
-  /** Tr, 0 to 7 (9.3.6, Table 106). */
-  readonly renderMode: number;
-  /** Trise. */
-  readonly rise: number;
-  /** ca, the nonstroking alpha constant (8.4.5, Table 58). */
-  readonly fillAlpha: number;
-  /** CA, the stroking alpha constant. */
-  readonly strokeAlpha: number;
-  /** The current blend mode, a name from 11.3.5, Tables 136 and 137; Compatible reads as Normal. */
-  readonly blendMode: string;
-  readonly softMask: SoftMask | undefined;
-  /** OP, whether stroking overprints (ISO 32000-1:2008, 8.4.5, Table 58; 8.6.7). Like op and OPM, it is read only under `overprint: 'read'` or for a cover handler and keeps its initial value otherwise. */
-  readonly strokeOverprint: boolean;
-  /** op, whether painting other than stroking overprints; an OP entry with no op entry beside it sets it as well (Table 58). */
-  readonly fillOverprint: boolean;
-  /** OPM, the overprint mode (8.6.7). An entry that is not a boolean for OP or op, or not the integer 0 or 1 for OPM, is ignored. */
-  readonly overprintMode: 0 | 1;
-  /**
-   * The transfer function TR2, or else TR, last set (ISO 32000-1:2008, 8.4.5, Table 58; 10.4), as written: a function, an array of four, or a name other than Identity and Default; undefined for the identity and for the function in effect at the start of the page, which is none.
-   * In a tiling cell it starts as that of the cell's parent stream (8.7.3.1), and `group.transfer` holds the paint's; for a paint in a shading pattern whose ExtGState sets one, it is that one (8.7.4.1, Table 76).
-   */
-  readonly transfer: PdfDirectObject | undefined;
-  /** The line parameters a stroke uses (ISO 32000-1:2008, 8.4.3); kept only for a draw handler, and their initial values otherwise. */
-  readonly line: LineStyle;
-  /** The clipping paths in force, as a draw handler needs them, innermost first; kept only for a draw handler, and undefined otherwise. */
-  readonly drawClip: DrawClip | undefined;
-  /** How the transparency groups enclosing the content are composited, a tiling pattern's cell counting as one composited with the transparency of the paint that draws it (ISO 32000-1:2008, 11.6.7): the product of their alpha constants, the first blend mode other than Normal, and whether any of them is soft-masked. Content is seen at `fillAlpha` × `group.alpha`. */
-  readonly group: GroupCompositing;
-}
-
-/** The line parameters of the graphics state (ISO 32000-1:2008, 8.4.1, Table 52; 8.4.3), as w, J, j, M and d or a graphics state parameter dictionary's LW, LC, LJ, ML and D last set them; a value outside what Table 52 and 8.4.3.6 allow is ignored. */
-export interface LineStyle {
-  readonly width: number;
-  /** 0 butt, 1 round, 2 projecting square (Table 54). */
-  readonly cap: number;
-  /** 0 miter, 1 round, 2 bevel (Table 55). */
-  readonly join: number;
-  readonly miterLimit: number;
-  /** The dash array, empty for a solid line, and the dash phase (8.4.3.6). */
-  readonly dash: ReadonlyArray<number>;
-  readonly dashPhase: number;
-}
 
 type DashStyle = Pick<LineStyle, 'dash' | 'dashPhase'>;
 const EMPTY_DASH: ReadonlyArray<number> = Object.freeze([]);
@@ -430,473 +215,10 @@ interface KeptGraphicsState {
   readonly font: { readonly value: PdfReference; readonly size: number } | undefined;
 }
 
-/**
- * A glyph a text paint draws or a text clip adds: what the renderer reads of its font (DrawFont), which holds no font model, the glyph as the font model reads the code, and the matrix that maps its glyph space, scaled by the font matrix to text space units, to page space: the text rendering matrix Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4).
- * In vertical writing the text position is the glyph's origin 1, and the matrix first moves origin 0 there by the position vector's negative (9.2.4), when the font gives one.
- */
-export interface DrawGlyph {
-  readonly font: DrawFont;
-  readonly glyph: FontGlyph;
-  readonly matrix: Matrix;
-  /** False after a glyph whose displacement is unknown or a string that could not be split, until a text-positioning operator sets the position again; the matrix then places the glyph where the position was last known. */
-  readonly positionKnown: boolean;
-}
-
-/** The glyphs of one text paint: the glyphs the string showed, and the font and the text state that `drawGlyphAt` places each with. */
-export interface DrawGlyphs {
-  readonly font: DrawFont;
-  readonly shown: ShownGlyphs;
-  /** [Tfs×Th 0 0 Tfs 0 Trise] of ISO 32000-1:2008, 9.4.4. */
-  readonly textScale: Matrix;
-  readonly ctm: Matrix;
-  readonly writingMode: 0 | 1;
-}
-
-/** Glyph `index` of a text paint with its text rendering matrix, Trm = [Tfs×Th 0 0 Tfs 0 Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4), from its origin 0, which vertical writing puts at −v from the text position (9.2.4); undefined past the last glyph. */
-export const drawGlyphAt = ({ font, shown, textScale, ctm, writingMode }: DrawGlyphs, index: number): DrawGlyph | undefined => {
-  const glyph = shown.glyphs[index];
-  if (glyph === undefined) {
-    return undefined;
-  }
-  const matrix = multiply(textScale, multiplyAt(shown.textMatrices, 6 * index, ctm));
-  const vertical = writingMode === 1 ? glyph.vertical : undefined;
-  return {
-    font,
-    glyph,
-    matrix: vertical === undefined ? matrix : multiply([1, 0, 0, 1, -vertical.vx, -vertical.vy], matrix),
-    positionKnown: shown.positionKnown[index] === 1,
-  };
-};
-
-/**
- * One clipping path the current clip is the intersection of, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): a path W or W* made, a form's BBox under the form's matrix (8.10.1), or the glyphs a text object showed in render modes 4 to 7, whose outlines are combined into one path at ET (9.3.6).
- * A path node's `origin` is `content` for a path W or W* made and `bbox` for the BBox of a form, transparency group, soft mask group or annotation appearance (8.10.1, Table 95; 11.6.5.2; 12.5.5) or of a tiling cell (8.7.3.1, Table 75); a renderer clips by both alike.
- * A glyphs node's `lost` says that the text object also showed a string in a clipping mode that could not be read, so that its clip can be larger than that of `glyphs`, which holds those that were read.
- * Nodes are shared, so a consumer can key what it computes for a clip by the node.
- */
-export type DrawClip =
-  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule; readonly origin: 'content' | 'bbox'; readonly parent: DrawClip | undefined }
-  | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph>; readonly lost: boolean; readonly parent: DrawClip | undefined };
-
-/** The compositing of enclosing transparency group XObjects (ISO 32000-1:2008, 11.6.6), which Table 52 says reset the blend mode, soft mask and alpha constants inside them. */
-export interface GroupCompositing {
-  readonly alpha: number;
-  readonly blendMode: string;
-  readonly softMasked: boolean;
-  /**
-   * The transfer function of the paint that draws the tiling cell the content is in, which 11.7.5.2 applies, "in effect at the time of painting the last (topmost) elementary graphics object", where the cell's own state comes from the start of its parent stream (8.7.3.1); the innermost paint's that has one, undefined outside a cell and where none has.
-   * Ghostscript 10.05.1 applies the cell's own and Poppler 25.03 the paint's.
-   */
-  readonly transfer: PdfDirectObject | undefined;
-}
-
-/** A marked-content sequence open where an event happened (ISO 32000-1:2008, 14.6). */
-export interface MarkedContent {
-  /** Tells sequences apart: unique within one interpretation. */
-  readonly id: number;
-  readonly tag: Uint8Array;
-  /** The property list of BDC, inline or from the Properties resources (14.6.2); undefined for BMC or a name the resources do not define. */
-  readonly properties: PdfDictionaryEntries | undefined;
-  /** For BDC with the tag OC and a named property list, the visibility its optional content group or membership dictionary gives the sequence (ISO 32000-1:2008, 8.11.3.2); undefined for other sequences, for a list that has no effect, and when optional content is ignored. */
-  readonly optionalContent: 'visible' | 'hidden' | undefined;
-  /** Under `optionalContentRecording: 'record'`, for BDC with the tag OC and a named property list, the entry of the Properties resource the name selects, as written, a reference to the group or membership dictionary where it is indirect, whatever optional content the interpretation reads (ISO 32000-1:2008, 8.11.3.2); absent for other sequences, for an inline property list, which 8.11.3.2 does not make optional content, and when nothing is recorded. */
-  readonly optionalContentValue?: PdfDirectObject;
-  /** Present with `optionalContentValue`: how many of the `optionalContentValues` of a paint inside the sequence enclose it, those of the stream the sequence began in, so that a consumer can order the two lists by nesting; a stream drawn inside the sequence continues it and adds its own entries after them. */
-  readonly optionalContentDepth?: number;
-  /** The position, among the open sequences, of the innermost one that optional content hides, this one included; undefined when none is hidden. */
-  readonly hiddenFrom: number | undefined;
-  /** The same for a sequence that optional content hides in a reading renderers agree on (see `PaintEvent.contested`). */
-  readonly agreedFrom: number | undefined;
-  /** The text object open when the sequence began, numbered in order of BT; undefined outside one. 14.6 forbids a sequence to cross BT and ET. */
-  readonly textObject: number | undefined;
-}
-
-export type PaintKind = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'inline-image-mask' | 'shading';
-
-/**
- * A painting operation. `colorSpaces` are the spaces it paints in: the fill space, the stroke space or both for paths and text, an image's own space or the fill space for an image mask, a shading's space.
- * A Pattern space is followed by the space the pattern paints in when it has one: a shading pattern's shading space, or an uncoloured tiling pattern's base space with the components set by scn; a coloured tiling pattern's cell reports its own events.
- * A `clip` event is a path ended by n after W or W*, which paints nothing; its spaces are the fill and stroke spaces current when it was built.
- * Text in a Type 3 font gives one `text` event before each glyph it draws: in the fill space for a `d1` glyph, whose shape is painted in the colour of the text, and for a glyph whose procedure is missing or cannot be decoded; in no space for any other glyph, whose procedure's own events report what it paints (ISO 32000-1:2008, 9.6.5, Table 113).
- */
-export interface PaintEvent {
-  readonly kind: PaintKind;
-  readonly colorSpaces: ReadonlyArray<ColorSpaceUse>;
-  /** Resources active in the content stream, including Default* device-colour replacements. */
-  readonly resources: PdfDictionaryEntries | undefined;
-  /** The resources of the page and of each stream drawing the content, outermost first, ending with `resources`; renderers differ in which of them a Default colour space comes from (8.6.5.6). */
-  readonly resourceChain: ReadonlyArray<PdfDictionaryEntries | undefined>;
-  /** For each of `colorSpaces`, the index of the operation's own space it belongs to: its own index for the fill, stroke, image or shading space, the index of the Pattern space for a space a pattern paints in. */
-  readonly spaceOf: ReadonlyArray<number>;
-  /** The graphics state the paint happened in. */
-  readonly state: GraphicsState;
-  readonly context: PaintContext;
-  /** The open marked-content sequences, outermost first. */
-  readonly markedContent: ReadonlyArray<MarkedContent>;
-  /** The event's position among every event of the interpretation. */
-  readonly sequence: number;
-  /** Whether optional content hides the paint (ISO 32000-1:2008, 8.11.3.1): it "shall not be drawn", though the state it changes is changed; always false when optional content is ignored. */
-  readonly hidden: boolean;
-  /** Whether only optional content that renderers read differently hides the paint, so that some of them draw it: a membership dictionary they read otherwise (see `Membership.contested`), or an annotation's OC entry, which Ghostscript 10.05.1 ignores when printing. */
-  readonly contested: boolean;
-  /** Under `optionalContentRecording: 'record'`, the OC entries, as written, of the annotation, the forms and the image drawing the paint, outermost first, each of which 8.11.3.3 applies to everything it draws; the OC values of the open marked-content sequences are on `markedContent`. Absent when nothing is recorded. */
-  readonly optionalContentValues?: ReadonlyArray<PdfDirectObject>;
-  /** Under `overprint: 'read'`, for each of the operation's own spaces that a shading pattern paints in, the overprint flag and mode its ExtGState puts into effect while the pattern is painted (ISO 32000-1:2008, 8.7.4.1, Table 76), where it sets OP, op or OPM; absent when no such pattern sets one. `paintOverprint` and `paintOverprintMode` read it. */
-  readonly shadingOverprint?: ReadonlyArray<{ readonly overprint: boolean; readonly mode: 0 | 1 } | undefined>;
-}
-
-/** A colour space selected as the current fill or stroke space: CS, cs, or one of the operators that also set a device space (8.6.8, Table 74). Where the context's `colour` is not `used` the selection is ignored and the state keeps its colour, and a pattern that SCN or scn chooses there is reported as a selection of its own. */
-export interface ColorSelectEvent {
-  readonly target: 'fill' | 'stroke';
-  readonly use: ColorSpaceUse;
-  readonly context: PaintContext;
-  readonly sequence: number;
-  /** Whether the selection is in content a reader may skip whole: a form, image or annotation that its own OC entry hides, which 8.11.3.1 says "may be skipped entirely", or a tiling cell or Type 3 glyph procedure that a hidden paint or text would draw. A selection merely inside hidden marked content is not skippable, since 8.11.3.1 has it "still be applied". */
-  readonly skippable: boolean;
-}
-
-/**
- * The glyphs one string shows, with the text matrix in force when each is painted, packed so that a string of n glyphs holds the font's array of its glyphs, 6 × n numbers and n bytes, rather than an object and a matrix for each glyph.
- * Glyph i's text matrix is `textMatrices[6i]` to `textMatrices[6i + 5]`, [a b c d e f] as ISO 32000-1:2008, 8.3.4 writes it.
- */
-export interface ShownGlyphs {
-  readonly glyphs: ReadonlyArray<FontGlyph>;
-  readonly textMatrices: Float64Array;
-  /** For each glyph, 0 after a glyph whose displacement is unknown or a string that could not be split, until a text-positioning operator sets the position again, and 1 otherwise. */
-  readonly positionKnown: Uint8Array;
-}
-
-const NO_SHOWN_GLYPHS: ShownGlyphs = { glyphs: [], textMatrices: new Float64Array(0), positionKnown: new Uint8Array(0) };
-
-/** One string shown by Tj, ', " or one string of a TJ array, with the glyphs it split into and the state they were shown in. Text shown inside a Type 3 glyph procedure is painting of the glyph, reported by paint events only. */
-export interface TextShowEvent {
-  readonly font: FontModel;
-  readonly string: Uint8Array;
-  /** The sum of the TJ numbers between the previous string and this one, in thousandths of text space; undefined when there are none. */
-  readonly adjustment: number | undefined;
-  /** The text matrix where the string begins, after the TJ numbers before it, and whether that position is known; the first glyph has the same, and a string that could not be split has no glyphs to carry it. */
-  readonly textMatrix: Matrix;
-  readonly positionKnown: boolean;
-  readonly shown: ShownGlyphs;
-  /** Why the string could not be split into glyphs, when it could not. */
-  readonly unsplit: Exclude<FontString, { readonly kind: 'glyphs' }> | undefined;
-  readonly state: GraphicsState;
-  readonly context: PaintContext;
-  /** The open marked-content sequences, outermost first. */
-  readonly markedContent: ReadonlyArray<MarkedContent>;
-  readonly sequence: number;
-  /** Whether optional content hides the text (ISO 32000-1:2008, 8.11.3.1); the text position moves either way. */
-  readonly hidden: boolean;
-  /** Whether the text is in the cell of a tiling pattern that a paint under a current transformation matrix that is not finite replicates (ISO 32000-1:2008, 8.7.3.1), so that the text's own finite matrices give it no position on the page. */
-  readonly unplaced: boolean;
-}
-
-/**
- * An opaque fill of a rectangle with sides parallel to the page axes, alone or among up to MAX_RECTANGLES that do not overlap in one path, not wholly clipped away: alpha 1, blend mode Normal, no soft mask, a colour space that is not a Pattern or a None separation.
- * Whatever the page showed there before, where the clip lets the fill paint, is hidden, except what `leavesSpots` says a fill leaves. Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that can leave process colorants as they were (8.6.7; 11.7.4.5, Table 149): one in a Separation or DeviceN space, which leaves every colorant it does not name, and one in overprint mode 1 in a space of four components, unless every component is known to be above 0, since that mode leaves the colorant of a component of 0.
- */
-export interface CoverEvent {
-  /** [left bottom right top] in page space. */
-  readonly rectangle: readonly [number, number, number, number];
-  /** The clip the fill was painted under: only the part of the rectangle inside it covers anything. */
-  readonly clip: Clip;
-  /** Whether the fill overprints, so that it hides what is painted in process colorants and leaves what spot colorants paint below it. */
-  readonly leavesSpots: boolean;
-  readonly context: PaintContext;
-  readonly sequence: number;
-}
-
-/** A glyph of page text in a Type 3 font whose procedure ran, with how many paint events the procedure made, how many of them optional content does not hide, and how many of those are seen at their alpha constant. */
-export interface GlyphDrawnEvent {
-  /** The `sequence` of the TextShowEvent that showed the glyph. */
-  readonly text: number;
-  /** The glyph's index in that event's `shown.glyphs`. */
-  readonly glyph: number;
-  readonly described: 'd0' | 'd1' | undefined;
-  readonly paints: number;
-  readonly visiblePaints: number;
-  readonly seenPaints: number;
-}
-
-/**
- * The paints of a tiling pattern's cell or a Type 3 glyph procedure, after it runs: the `sequence` of the paint event that drew it, the index of that event's own space whose shape or colour the cell or procedure gives, and how many paint events it made and how many of them optional content does not hide.
- * A paint whose cell or procedure made paints, all hidden, leaves no mark: 8.7.3.3 paints an uncoloured cell's shape in the base colour and Table 113 a d1 glyph's shape in the colour of the text.
- */
-export interface DrawnEvent {
-  readonly paint: number;
-  readonly space: number;
-  readonly paints: number;
-  readonly visiblePaints: number;
-}
-
-/**
- * An annotation the annotations mode chooses whose normal appearance is not drawn as it stands: it has no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one (ISO 32000-1:2008, 12.5.5), or it is a widget in a document whose interactive form sets NeedAppearances, "specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document" (12.7.2, Table 218); the appearance a widget has is still drawn. A widget whose appearance stream cannot be decoded is reported as `no-normal-appearance` whether or not NeedAppearances is set.
- */
-export interface MissingAppearanceEvent {
-  /** The annotation's index in the page's Annots array. */
-  readonly index: number;
-  readonly printable: boolean;
-  /** Whether the annotation's own OC entry hides it (8.11.3.3); always false when optional content is ignored. */
-  readonly hidden: boolean;
-  /** Whether renderers differ on hiding it, as they do for every annotation an OC entry hides; see `PaintEvent.contested`. */
-  readonly contested: boolean;
-  readonly reason: 'no-normal-appearance' | 'need-appearances';
-  readonly sequence: number;
-  /** Under `optionalContentRecording: 'record'`, the annotation's OC entry, as written, which 8.11.3.3 applies to it; absent when it has none and when nothing is recorded. */
-  readonly optionalContentValue?: PdfDirectObject;
-}
-
-/** What a paint draws: a path filled or stroked by the fill rule, the glyphs of text in a font other than Type 3, whose glyph procedures report their own paints, an image XObject or image mask with its dictionary, an inline image with its parameters under their full key names (Table 93), or a shading. */
-export type DrawShape =
-  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule }
-  | { readonly kind: 'glyphs'; readonly glyphs: DrawGlyphs }
-  | { readonly kind: 'image'; readonly image: PdfStream; readonly reference: PdfReference | undefined }
-  | { readonly kind: 'inline-image'; readonly image: InlineImage<MemoryStreamBytes>; readonly parameters: PdfDictionaryEntries }
-  | { readonly kind: 'shading'; readonly shading: PdfObject; readonly reference: PdfReference | undefined };
-
-/**
- * What a renderer needs of content, in content order, each event numbered by `sequence` among draw events only.
- * A `paint` is a paint event with what it draws: the state gives the CTM that places an image or a shading, the colours, line parameters, own alpha constants, blend mode, soft mask and clip, and `event.hidden` whether optional content hides it. A tiling pattern's cell is drawn after the paint whose colour it is, between `begin-tiling` and `end-tiling`.
- * A `clip` reports each clipping path added to the state's `drawClip`; the state restores it with Q and at the end of a form, glyph procedure or cell, as it does the rest.
- * `begin-group` and `end-group` enclose a transparency group XObject drawn by Do or as an annotation's appearance, composited with its own alpha, blend mode and soft mask (ISO 32000-1:2008, 11.6.6); inside it the paints' own alpha constants start at 1, and `paintAlpha` folds the group's alpha into them, which a renderer that composites the group as a unit must not apply again. `begin-soft-mask` and `end-soft-mask` enclose the drawing of a soft mask's group where gs sets it (11.6.5.2).
- * `drop-soft-mask` follows each `begin-soft-mask`, `begin` being its sequence, as soon as neither the current graphics state nor any saved one can hold the mask again: at the gs that replaces it, before that gs's own `begin-soft-mask`; at the Q that restores a state without it; and at the end of the content stream that set it, before that stream's own end event where it has one. The masks still set when a stream ends are dropped innermost first: the current state's, then those of the states q saved, the last saved first. An interpretation that a limit or a handler's stop ends gives no drop for the masks still held.
- */
-export type DrawEvent =
-  | { readonly kind: 'paint'; readonly event: PaintEvent; readonly shape: DrawShape; readonly sequence: number }
-  | {
-      readonly kind: 'clip';
-      readonly clip: DrawClip;
-      readonly context: PaintContext;
-      /** The open marked-content sequences, outermost first, as a paint event there would carry them. */
-      readonly markedContent: ReadonlyArray<MarkedContent>;
-      /** The current transformation matrix where the clip is made, inside a form, cell or group for the clip of its BBox. */
-      readonly ctm: Matrix;
-      /** Whether optional content hides the content the clip is made in, as a paint event there would say; the clip applies either way (ISO 32000-1:2008, 8.11.3.1), and a renderer reads neither this nor `markedContent`. */
-      readonly hidden: boolean;
-      /** Under `optionalContentRecording: 'record'`, the OC entries a paint event there would carry (`PaintEvent.optionalContentValues`); absent when nothing is recorded. */
-      readonly optionalContentValues?: ReadonlyArray<PdfDirectObject>;
-      readonly sequence: number;
-    }
-  | {
-      readonly kind: 'begin-group';
-      readonly form: PdfStream;
-      readonly reference: PdfReference | undefined;
-      /** The group's I and K (Table 147). */
-      readonly isolated: boolean;
-      readonly knockout: boolean;
-      /** The nonstroking alpha constant, blend mode and soft mask the group is composited with (11.6.4.4), not folded into any enclosing group's. */
-      readonly alpha: number;
-      readonly blendMode: string;
-      readonly softMask: SoftMask | undefined;
-      /** The state the group's content starts in, with the form's matrix and BBox clip. */
-      readonly state: GraphicsState;
-      /** The clip in force where the group is drawn, which its BBox clip intersects. */
-      readonly clip: DrawClip | undefined;
-      readonly hidden: boolean;
-      readonly sequence: number;
-    }
-  | {
-      readonly kind: 'begin-soft-mask';
-      readonly mask: SoftMask;
-      readonly form: PdfStream;
-      /** The state the mask group's content starts in, with the group's matrix and its BBox clip (8.10.2, Table 95, BBox: the boundaries "shall be used to clip the form XObject", which a transparency group is, 11.6.6), which has no parent: the group is drawn in a context of its own (11.6.5.2). */
-      readonly state: GraphicsState;
-      /** The clip in force where gs set the mask, which bounds every paint and group the mask can apply to. */
-      readonly clip: DrawClip | undefined;
-      readonly sequence: number;
-    }
-  | {
-      readonly kind: 'begin-tiling';
-      readonly pattern: PdfStream;
-      readonly reference: PdfReference | undefined;
-      /** The `sequence` of the draw event of the paint the cell is drawn for; undefined when that paint has no draw event, as for a Type 3 glyph's paint or a path paint with no path. */
-      readonly paint: number | undefined;
-      /** The index of the paint's own colour space whose pattern the cell is, 0 for a fill and the index of the stroke space for a stroke. */
-      readonly space: number;
-      /** The alpha constant of the paint's fill or stroke, not folded into any enclosing group's, which the cell's result is composited with (11.6.7). */
-      readonly alpha: number;
-      readonly coloured: boolean;
-      /** The state the cell's content starts in, with the pattern matrix. */
-      readonly state: GraphicsState;
-      readonly hidden: boolean;
-      readonly sequence: number;
-    }
-  | { readonly kind: 'end-group' | 'end-soft-mask' | 'end-tiling'; readonly begin: number; readonly sequence: number }
-  | { readonly kind: 'drop-soft-mask'; readonly begin: number; readonly sequence: number };
-
-/**
- * Which annotations' normal appearances are drawn after the page content (ISO 32000-1:2008, 12.5.3, Table 165):
- * - `none`: no annotation;
- * - `view`: those displayed on a screen, whose flags set neither Hidden nor NoView;
- * - `printable`: those that print, whose flags set Print and not Hidden;
- * - `all`: every one, whatever its flags.
- */
-export type AnnotationSelection = 'none' | 'view' | 'printable' | 'all';
-
-/** The limits on the content of one page, each a non-negative safe integer that takes its default when it is undefined; `null` and any other value throw InvalidArgumentError with reason `invalid-limit`. */
-export interface ContentLimits {
-  /** The content operations a page may execute, counting each operator, and a form's, tiling pattern cell's, Type 3 glyph procedure's, soft-mask group's and annotation appearance's each time it is drawn; past it ResourceLimitError `max-operations` is thrown. Default 10,000,000. */
-  readonly maxOperations?: number;
-  /** The decoded content bytes a page may lex, summed over its content streams and counting a form's, tiling pattern cell's, Type 3 glyph procedure's, soft-mask group's and annotation appearance's each time it is drawn; past it ResourceLimitError `max-content-bytes` is thrown. Default 268,435,456 (256 MiB). */
-  readonly maxContentBytes?: number;
-  /** The glyphs a page may show, counting those of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance each time it is drawn; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */
-  readonly maxGlyphs?: number;
-}
-
-/** What an event handler returns: `stop` ends the interpretation at the event, which `InterpretResult.stopped` then says; anything else goes on. */
-export type InterpretControl = 'stop' | undefined;
-
-export interface InterpretHandlers {
-  /**
-   * Called with each paint, and for a text paint with the font it shows, as the interpreter read it for the paint, which the state's selection no longer gives once the reserve released its model; undefined for a paint of any other kind.
-   * The font is passed beside the event rather than in it, so that a handler that keeps an event, such as one waiting for a Type 3 glyph's procedure to run, keeps no model while the procedure runs.
-   * With a draw handler, `shape` is the shape of the `paint` draw event made right after this call with the same event, the same object, so that a handler can read a paint and its shape together; undefined for a paint that has no draw event, and without a draw handler.
-   */
-  readonly paint?: (event: PaintEvent, font: FontModel | undefined, shape: DrawShape | undefined) => InterpretControl;
-  /** Called after the procedure of each glyph of page text in a Type 3 font runs. */
-  readonly glyph?: (event: GlyphDrawnEvent) => InterpretControl;
-  /** Called after each tiling pattern cell and Type 3 glyph procedure runs. */
-  readonly drawn?: (event: DrawnEvent) => InterpretControl;
-  readonly cover?: (event: CoverEvent) => InterpretControl;
-  readonly text?: (event: TextShowEvent) => InterpretControl;
-  readonly select?: (event: ColorSelectEvent) => InterpretControl;
-  /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
-  readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
-  /**
-   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 93), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
-   */
-  readonly ambiguous?: (detail: string) => InterpretControl;
-  /** Asked, when forms run once for each state, before a draw of a form whose first run made paint events is skipped, with the number of sources of the shallowest of them: true when a paint event with that many sources would end something the handler waits for, and the draw is then run, so that what the handler does at that event happens where running the form makes it happen. It must not call out of the interpretation. */
-  readonly endsWait?: (shallowest: number) => boolean;
-  /** Given to the reader of every content stream as `LexContext.irregularToken`, with offsets in the token's stream. */
-  readonly irregularToken?: (offset: number, kind: IrregularToken) => void;
-  /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
-  readonly fontKey?: (key: string) => InterpretControl;
-  /** Called with what a renderer draws; without it nothing it alone needs is read, kept or charged. */
-  readonly draw?: (event: DrawEvent) => InterpretControl;
-  /** Receives every warning in report order with its full detail, so the interpretation keeps no warning list and determines `complete` the same way, and what the warning is about where it is about one thing. */
-  readonly warning?: (warning: InspectWarning, subject?: WarningSubject) => void;
-  /** Called under `optionalContentRecording: 'record'` with each optional content value the content reaches where it reaches it, whether or not anything is painted under it: the value of each BDC with the tag OC and a named property list, and the OC entry of each form and image drawn and of each annotation whose appearance is drawn (ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3). */
-  readonly optionalContentNamed?: (event: OptionalContentNamedEvent) => void;
-}
-
-/** An optional content value the content reaches; see InterpretHandlers `optionalContentNamed`. */
-export interface OptionalContentNamedEvent {
-  /** The entry as written, a reference to the group or membership dictionary where it is indirect. */
-  readonly value: PdfDirectObject;
-}
-
-export interface InterpretOptions extends InterpretHandlers, ContentLimits {
-  /** The document's font cache, shared between pages so that each font is read once; a new one is made when absent. */
-  readonly fonts?: FontCache;
-  /** Inherited page attributes shared between pages. */
-  readonly inheritance?: InheritedCache;
-  /** Which annotations' normal appearances are drawn after the page content: none by default. */
-  readonly annotations?: AnnotationSelection;
-  /** The points one path keeps for a draw handler, MAX_PATH_POINTS by default; past it ResourceLimitError `path-points` is thrown. */
-  readonly maxPathPoints?: number;
-  /** The glyphs text in render modes 4 to 7 adds to clips for a draw handler over a page, counting text in Type 3 glyph procedures, forms and patterns each time it is drawn, MAX_CLIP_GLYPHS by default; past it ResourceLimitError `clip-glyphs` is thrown. */
-  readonly maxClipGlyphs?: number;
-  /** Whether a draw handler is given a clip node with no glyphs for a text object whose every string in render modes 4 to 7 could not be read, kept, counted and charged as any clipping path; `omit`, the default, leaves the clip as it is there, as for a text object that shows no glyph (ISO 32000-1:2008, 9.3.6). */
-  readonly lostTextClips?: 'keep' | 'omit';
-  /** The clipping paths a draw handler is given that the page keeps at once, every path and text clip and every form's and tiling cell's BBox, counting those of every stream drawing the current one, MAX_CLIP_PATHS by default; past it ResourceLimitError `clip-paths` is thrown. A clipping path is kept until Q or the end of its stream. */
-  readonly maxClipPaths?: number;
-  /**
-   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a verb, a move included, and points, 16 bytes each, as its RawPath keeps them from the node's clip event until Q or the end of its stream drops the node, and CLIP_GLYPH_HEAP_BYTES for each glyph of a text clip, and the DrawFont `counted` bytes of each font of its glyphs, which count everything the DrawFont keeps of the font, once for each text object, from the show operator that adds them, in the text object of the current stream or of a stream drawing it, until its node is dropped or its text object or stream ends without making one; none for a node's own record. Past it ResourceLimitError `clip-paths` is thrown, before the node or the glyphs are kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`, and the glyphs apart from `maxClipGlyphs`.
-   */
-  readonly maxClipPathBytes?: number;
-  /** The most lines, curves and closing lines a draw handler can draw of one clipping path: a clipping path of more is given to it with every verb and no points, which holds and is counted against `maxClipPathBytes` as its verbs only. Absent, every clipping path keeps its points. */
-  readonly maxDrawnClipSegments?: number;
-  /** The most lines, curves and closing lines a draw handler can draw of one painted path: a path of more is given to it in its paint event with every verb and no points, so that only its verbs are copied from the path as content built it. Absent, every painted path keeps its points. */
-  readonly maxDrawnPathSegments?: number;
-  /**
-   * The decoded bytes of form, soft-mask group and annotation appearance content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it. Content that would take the kept bytes past the bound is decoded and charged again at each draw, including parsing the objects its Filter and DecodeParms name when the document's cache has dropped them. Absent, kept content is bounded by `maxContentBytes` alone.
-   */
-  readonly maxKeptContentBytes?: number;
-  /** The number of streams tracked for keeping from their first decode until the page ends or an edit drops the records. A stream first decoded past the count is decoded and charged again at each draw. Defaults to `maxKeptContentBytes / 512`, rounded down, or the draws the operations allow when no byte bound is set. */
-  readonly maxKeptContentRecords?: number;
-  /**
-   * The graphics state parameter dictionaries the page keeps as gs read them, for later gs operators that select the same resource, from that read until the call ends or an edit of the document's objects drops them, the one selected least recently dropped past the count and read again at its next selection. Default KEPT_GRAPHICS_STATES; 0 keeps none.
-   */
-  readonly maxKeptGraphicsStates?: number;
-  /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
-  readonly optionalContent?: OptionalContent | 'ignore';
-  /**
-   * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent` with its `optionalContentDepth`, the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, and the OC entry of an annotation whose appearance is missing, on its MissingAppearanceEvent, which OptionalContent `groupsOf` turns into groups; and it calls `optionalContentNamed` with each of those values where the content reaches it. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them and calls no `optionalContentNamed`. A draw `once-per-state` skips makes no events, so nothing is recorded for it, and `optionalContentNamed` is refused with `once-per-state`.
-   */
-  readonly optionalContentRecording?: 'off' | 'record';
-  /** `read` reads the overprint parameters OP, op and OPM of each graphics state parameter dictionary gs selects into the graphics state (ISO 32000-1:2008, 8.4.5, Table 58), and those of a shading pattern's ExtGState into the paint event's `shadingOverprint` (8.7.4.1, Table 76). `ignore`, the default, reads none of them and leaves the state's overprint parameters at their initial values, unless a cover handler is given, which needs them. */
-  readonly overprint?: 'ignore' | 'read';
-  /**
-   * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
-   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, one drawn under a current transformation matrix that is not finite or in a tiling cell that a paint under one draws, and one whose run made a paint event under such a matrix are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey`, `glyph` or `optionalContentNamed` handler, whose events depend on more than the key holds.
-   */
-  readonly forms?: 'every-draw' | 'once-per-state';
-  /**
-   * `bounded`, the default, shares resource chains until MAX_KEPT_RESOURCE_CHAINS have been built, then empties the memo before building the next chain.
-   * `all` preserves chain identity while the parent chain and Resources remain reachable, so `forms: 'once-per-state'` can use it to skip a draw.
-   * In `all` mode, every chain built past the first MAX_KEPT_RESOURCE_CHAINS is charged before it is built, whether earlier chains remain reachable or have been collected.
-   */
-  readonly resourceChains?: 'bounded' | 'all';
-  /**
-   * Takes the bytes of what the interpretation holds of its operands, its copies of ExtGState dash arrays and the glyphs fonts make for one string alone, before it holds them, and gives them back when it drops them: operandHeldBytes for each operand from the time it is read until its operator has run, and the tables that finding the ends of inline images needs from before each is allocated to the end of its stream (`InlineImageEnds`), so that the operands before a Do stay counted while its form runs; SHOWN_SLOT_HELD_BYTES for each byte of a shown string before its font splits it, and SHOWN_GLYPH_HELD_BYTES for each glyph and SHOWN_ARRAYS_HELD_BYTES more before the arrays that keep its glyphs' text matrices are made, until the string and its glyph procedures are done; dashCopyHeldBytes for each array of the `D` entry of a graphics state parameter dictionary that gs copies (ISO 32000-1:2008, 8.4.5, Table 58), until the interpretation ends; and what FontModel `glyphs` takes for the glyphs a shown string makes outside its font's store (9.4.3), until the string and the glyph procedures of a Type 3 font (9.6.5) are done, or, when the string adds them to a text clip (9.3.6), until the interpretation ends. Absent, nothing is counted.
-   * The font cache made when `fonts` is absent takes through it too, as FontCache `releaseHeld` describes, and gives back when the interpretation ends; a cache passed as `fonts` takes through the HeldCount it was made with.
-   */
-  readonly held?: HeldCount | undefined;
-  /**
-   * The counts of what the interpretation keeps across operators, each taking what its holder counts and giving back what the holder drops once dropped and the rest when the interpretation ends. Absent, nothing is counted.
-   * `clips` takes what `maxClipPathBytes` counts of the clipping paths kept, their paths, text clip glyphs and the fonts of those glyphs, before a node or a glyph is kept, and gives back what a Q or the end of a stream drops, while the records of the clipping paths kept, which only `maxClipPaths` bounds, are not taken; `content` takes the decoded content kept for later draws, and KEPT_CONTENT_RECORD_BYTES for each stream tracked for keeping, before the content is kept or the stream tracked; `fonts` takes what the selections' reserve of dropped fonts counts (MAX_HELD_FONT_BYTES), once a model enters it and the oldest past the bound are let go; `forms`, with `forms: 'once-per-state'`, takes what the memo of form draws keeps, as FormMemo counts it with a HeldCount.
-   * `clipCopies`, for a draw handler that keeps a copy of each clipping path from its clip event until the interpreter drops the node, makes `clips` also take `node` bytes for each node and `point` bytes for each of its points, counting each glyph of a text clip as CLIP_COPY_GLYPH_POINTS points and a path given with no points as none, with the node and back when a Q or the end of a stream drops it; `maxClipPathBytes` does not count them. Absent, both are 0.
-   */
-  readonly kept?:
-    | {
-        readonly clips: HeldCount;
-        readonly content: HeldCount;
-        readonly fonts: HeldCount;
-        readonly forms?: HeldCount;
-        readonly clipCopies?: { readonly node: number; readonly point: number };
-      }
-    | undefined;
-}
-
-/** The values of AnnotationSelection, in the order a refusal lists them. */
-export const ANNOTATION_SELECTIONS: ReadonlyArray<AnnotationSelection> = ['none', 'view', 'printable', 'all'];
-
-/** The `annotations` option of the inspection function `call`, or undefined when it is absent. */
-export const inspectedAnnotations = (call: string, value: unknown): AnnotationSelection | undefined =>
-  optionReader(call, 'inspect-options').oneOf('annotations', value, ANNOTATION_SELECTIONS);
-
 const FORM_MODES = ['every-draw', 'once-per-state'] as const;
 
 // The options of interpretPage, which its callers in the library set, having checked those a caller of theirs gave.
 const interpretOption = optionReader('interpretPage', 'inspect-options');
-
-/** The limits of the content interpreter, each a non-negative safe integer. */
-export type InterpreterLimits = Required<ContentLimits>;
-
-/**
- * The limits of the content interpreter that the public function `call` is given, with their defaults applied.
- * A limit that is not a non-negative safe integer, as a caller without type checking can pass, is refused rather than compared: no count is ever past NaN.
- */
-export const interpreterLimits = (call: string, options: ContentLimits): InterpreterLimits => ({
-  maxOperations: readLimit(call, 'maxOperations', options.maxOperations) ?? MAX_OPERATIONS,
-  maxContentBytes: readLimit(call, 'maxContentBytes', options.maxContentBytes) ?? MAX_CONTENT_BYTES,
-  maxGlyphs: readLimit(call, 'maxGlyphs', options.maxGlyphs) ?? DEFAULT_MAX_GLYPHS,
-});
-
-export interface InterpretResult {
-  /** False when some content could not be read or interpreted: undecodable streams, bad operands, missing resources. */
-  readonly complete: boolean;
-  readonly warnings: ReadonlyArray<InspectWarning>;
-  /** The count of warnings omitted from this list, when any. */
-  readonly droppedWarnings?: number;
-  /** The operations executed, counting the one whose event a handler stopped at. */
-  readonly operations: number;
-  /** Whether a handler stopped the interpretation: the rest of the content and the annotations were not interpreted, and nothing was reported of what the stop left open. */
-  readonly stopped: boolean;
-  /** Present only when forms run once for each state: the draws skipped, and the draws run in a state the memo could not store because it had reached its bound of entries or of characters. */
-  readonly formReuse?: { readonly skipped: number; readonly pastBounds: number };
-}
 
 // Thrown when a handler stops the interpretation, through every stream being interpreted, to interpretPage; private, so no caller can throw or catch it.
 class Stopped extends Error {
@@ -912,37 +234,6 @@ const stopAt = (control: InterpretControl): void => {
   if (control === 'stop') {
     throw STOPPED;
   }
-};
-
-const INITIAL_COLOR: ColorSpaceUse = { space: pdfName('DeviceGray'), resourceName: undefined, components: [0], pattern: undefined };
-
-// ISO 32000-1:2008, 8.4.1, Table 52 and 9.3.1, Table 104: the initial values of the parameters kept.
-const INITIAL_STATE: GraphicsState = {
-  ctm: IDENTITY,
-  clip: Clip.NONE,
-  fill: INITIAL_COLOR,
-  stroke: INITIAL_COLOR,
-  font: undefined,
-  fontSize: 0,
-  characterSpacing: 0,
-  wordSpacing: 0,
-  horizontalScaling: 1,
-  leading: 0,
-  renderMode: 0,
-  rise: 0,
-  fillAlpha: 1,
-  strokeAlpha: 1,
-  blendMode: 'Normal',
-  softMask: undefined,
-  // Table 52: overprint off, overprint mode 0.
-  strokeOverprint: false,
-  fillOverprint: false,
-  overprintMode: 0,
-  transfer: undefined,
-  // Table 52: line width 1.0, cap and join 0, miter limit 10.0, a solid line.
-  line: { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
-  drawClip: undefined,
-  group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
 };
 
 // 8.6.8, Table 74: the initial colour CS and cs set in the families whose initial colour depends on nothing but the family. "In a Pattern colour space, the initial colour shall be a pattern object that causes nothing to be painted", which has no components.
@@ -973,71 +264,9 @@ const INLINE_FAMILIES = new Map([
 // ISO 32000-1:2008, 9.3.6, Table 106: render modes 4 to 7 add the glyphs to the path for clipping.
 const CLIPPING_MODES: ReadonlySet<number> = new Set([4, 5, 6, 7]);
 
-/**
- * The alpha a paint event's space at an index is painted at: the stroke alpha for a stroke, the second space of a fill-stroke and the stroke space of text, the fill alpha otherwise, times the alpha of the enclosing transparency groups (ISO 32000-1:2008, 11.6.4.4).
- * Text fills before it strokes, and text in a Type 3 font is painted in its fill space only.
- */
-export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => alphaOf(kind, state, index);
-
-/** The alpha constant of a paint event's space at an index, chosen as `paintAlpha` chooses it, before the alpha of the enclosing transparency groups is applied: what a renderer compositing each group as a unit paints the space at inside the group (ISO 32000-1:2008, 11.6.4.4). */
-export const ownPaintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => ownAlpha(kind, state, index);
-
-/** Whether a paint event's space at an index overprints (ISO 32000-1:2008, 8.6.7): OP for the space `paintAlpha` paints at the stroke alpha, op for any other, or the flag a shading pattern painting the space sets (8.7.4.1, Table 76). */
-export const paintOverprint = ({ kind, state, shadingOverprint }: Pick<PaintEvent, 'kind' | 'state' | 'shadingOverprint'>, index: number): boolean =>
-  shadingOverprint?.[index]?.overprint ?? (strokes(kind, state, index) ? state.strokeOverprint : state.fillOverprint);
-
-/** The overprint mode in force for a paint event's space at an index (ISO 32000-1:2008, 8.6.7): OPM, or the one a shading pattern painting the space sets (8.7.4.1, Table 76). */
-export const paintOverprintMode = ({ state, shadingOverprint }: Pick<PaintEvent, 'state' | 'shadingOverprint'>, index: number): 0 | 1 =>
-  shadingOverprint?.[index]?.mode ?? state.overprintMode;
-
-// Whether the space at an index is painted with the stroking parameters.
-const strokes = (kind: PaintKind, state: GraphicsState, index: number): boolean => {
-  if (kind === 'fill-stroke') {
-    return index === 1;
-  }
-  if (kind === 'text') {
-    return state.font?.selection.isType3 !== true && (index > 0 || !FILLING_MODES.has(state.renderMode));
-  }
-  return kind === 'stroke';
-};
-
-// The alpha constant of the space at an index, before the enclosing groups' alpha is applied.
-const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => (strokes(kind, state, index) ? state.strokeAlpha : state.fillAlpha);
-
-const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number => ownAlpha(kind, state, index) * state.group.alpha;
-
 // Table 60: s, b and b* close the path before painting it, and f*, B* and b* fill by the even-odd rule.
 const CLOSING_PAINTS: ReadonlySet<string> = new Set(['s', 'b', 'b*']);
 const EVEN_ODD_PAINTS: ReadonlySet<string> = new Set(['f*', 'B*', 'b*']);
-
-// The line parameters the operators of 8.4.3 and a graphics state parameter dictionary (Table 58) both set, each undefined where the value is not one the parameter takes, which leaves the parameter as it is.
-// Table 54 and Table 55: a line cap or join style, 0 to 2.
-const lineStyle = (value: PdfObject | undefined): number | undefined =>
-  value?.kind === 'integer' && value.value >= 0 && value.value <= 2 ? value.value : undefined;
-
-// 8.4.3.2: a line width, not negative.
-const lineWidth = (value: PdfObject | undefined): number | undefined => {
-  const width = numberOf(value);
-  return width !== undefined && width >= 0 ? width : undefined;
-};
-
-// 8.4.3.5: a miter limit, positive.
-const miterLimit = (value: PdfObject | undefined): number | undefined => {
-  const limit = numberOf(value);
-  return limit !== undefined && limit > 0 ? limit : undefined;
-};
-
-// 8.4.3.6: whether the items of a dash array, read by `read`, are numbers not negative and not all 0; an empty array gives a solid line. Every item is read, even past one that is not allowed, so that each that cannot be read is reported.
-const allowedDash = (items: ReadonlyArray<PdfDirectObject>, read: (value: PdfDirectObject) => PdfObject | undefined): boolean => {
-  let valid = true;
-  let nonzero = items.length === 0;
-  for (const item of items) {
-    const length = numberOf(read(item));
-    valid &&= length !== undefined && length >= 0;
-    nonzero ||= length !== 0;
-  }
-  return valid && nonzero;
-};
 
 // 8.4.3: the operators that set the line parameters.
 const LINE_OPERATORS: ReadonlySet<string> = new Set(['w', 'J', 'j', 'M', 'd']);
@@ -1057,167 +286,12 @@ const PATH_PAINTS = new Map<string, 'fill' | 'stroke' | 'fill-stroke'>([
   ['b*', 'fill-stroke'],
 ]);
 
-// Table 52: blend mode, soft mask and alpha constants reset "at the beginning of execution of a transparency group XObject"; the group is composited with the blend mode and soft mask in force where it is drawn, and 11.6.4.4 says "The nonstroking alpha constant shall also be applied when painting a transparency group’s results onto its backdrop".
-const enterGroup = (state: GraphicsState): GraphicsState => ({
-  ...state,
-  group: {
-    alpha: state.group.alpha * state.fillAlpha,
-    blendMode: state.group.blendMode === 'Normal' ? state.blendMode : state.group.blendMode,
-    softMasked: state.group.softMasked || state.softMask !== undefined,
-    // 11.7.5.2: "the rendering parameters associated with a group object are ignored".
-    transfer: state.group.transfer,
-  },
-  fillAlpha: 1,
-  strokeAlpha: 1,
-  blendMode: 'Normal',
-  softMask: undefined,
-});
-
 // Whether every colorant of a DeviceN space is None, by its array of names, which every fill in the space asks.
 const paintsNone = operationMemo<boolean>(() => 0);
 
 const number = (values: ReadonlyArray<PdfDirectObject>, index: number): number => numberOf(values[index]) ?? 0;
 
 const nameBytes = (value: PdfDirectObject | undefined): Uint8Array => (value?.kind === 'name' ? value.bytes : new Uint8Array());
-
-/**
- * The displacement a glyph moves the text position by, in unscaled text space, before the next glyph (ISO 32000-1:2008, 9.4.4):
- * tx = ((w0 − Tj/1000) × Tfs + Tc + Tw) × Th in horizontal writing and ty = (w1 − Tj/1000) × Tfs + Tc + Tw in vertical writing, where 9.3.4 says horizontal scaling applies to Tc and Tw only "If the writing mode is horizontal".
- * TJ numbers are applied apart from the glyph (see `adjustmentDisplacement`). Undefined when the font gives no width or vertical metrics for the glyph.
- */
-export const glyphDisplacement = (glyph: FontGlyph, writingMode: 0 | 1, state: GraphicsState): readonly [number, number] | undefined => {
-  // 9.3.3: word spacing applies to "the single-byte character code 32", which the font model flags.
-  const wordSpacing = glyph.wordSpace ? state.wordSpacing : 0;
-  if (writingMode === 1) {
-    if (glyph.vertical === undefined) {
-      return undefined;
-    }
-    return [0, glyph.vertical.w1 * state.fontSize + state.characterSpacing + wordSpacing];
-  }
-  if (glyph.width === undefined) {
-    return undefined;
-  }
-  return [(glyph.width * state.fontSize + state.characterSpacing + wordSpacing) * state.horizontalScaling, 0];
-};
-
-/** The displacement of a TJ number: Table 109, "This amount shall be subtracted from the current horizontal or vertical coordinate, depending on the writing mode", in thousandths of text space, scaled by Th only horizontally (9.3.4). */
-export const adjustmentDisplacement = (adjustment: number, writingMode: 0 | 1, state: GraphicsState): readonly [number, number] =>
-  writingMode === 1 ? [0, (-adjustment / 1000) * state.fontSize] : [(-adjustment / 1000) * state.fontSize * state.horizontalScaling, 0];
-
-// Table 58: the type and values of each graphics state parameter. Ghostscript 10.05.1 drops a whole dictionary with an entry it refuses, where MuPDF 1.25.1 and Poppler 25.03 ignore the entry alone; it accepts the others below with any value.
-const isNumber = (value: PdfObject | undefined): boolean => (value?.kind === 'integer' || value?.kind === 'real') && !outside32Bits(numberOf(value));
-const isFunction = (value: PdfObject | undefined): boolean => {
-  const type = numberOf(dictionaryOf(value)?.get(FUNCTION_TYPE));
-  return type === 0 || type === 2 || type === 3 || type === 4;
-};
-const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => names.some(name => nameEquals(value, name));
-
-// ISO 32000-1:2008, 8.4.3.6, Tables 52 and 58: whether a D entry is a dash array and a phase that d would take. Every value is read before the entry is judged, as allowedDash reads its items.
-const validDash = (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean => {
-  if (value?.kind !== 'array') {
-    return false;
-  }
-  // An entry is read at each gs that selects a dictionary not kept, however long the entry or its dash array is.
-  chargeItems(value.items.length);
-  const [lengths, phase] = value.items.map(read);
-  if (lengths?.kind === 'array') {
-    chargeItems(lengths.items.length);
-  }
-  const allowed = lengths?.kind === 'array' && allowedDash(lengths.items, read);
-  return allowed && value.items.length === 2 && numberOf(phase) !== undefined;
-};
-
-// Table 58: TR is a function, an array of four or a name, and TR2 the same with the name Default among them.
-const isTransfer = (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean =>
-  value?.kind === 'name' ||
-  isFunction(value) ||
-  (value?.kind === 'array' && value.items.length === 4 && value.items.every(item => isFunction(read(item)) || read(item)?.kind === 'name'));
-
-const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean> =
-  new Map<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean>([
-    ['LW', isNumber],
-    ['FL', isNumber],
-    ['SM', isNumber],
-    ['CA', isNumber],
-    ['ca', isNumber],
-    ['ML', value => isNumber(value) && miterLimit(value) !== undefined],
-    ['LC', value => value?.kind === 'integer'],
-    ['LJ', value => lineStyle(value) !== undefined],
-    ['OPM', value => value?.kind === 'integer' && (value.value === 0 || value.value === 1)],
-    ['OP', value => value?.kind === 'boolean'],
-    ['op', value => value?.kind === 'boolean'],
-    ['SA', value => value?.kind === 'boolean'],
-    ['RI', value => value?.kind === 'name'],
-    ['D', (value, read) => validDash(value, read) && value?.kind === 'array' && isNumber(read(value.items[1]))],
-    [
-      'Font',
-      (value, read) => {
-        if (value?.kind !== 'array' || value.items.length > 2) {
-          return false;
-        }
-        const [font, size] = value.items;
-        return dictionaryOf(read(font)) !== undefined && isNumber(read(size));
-      },
-    ],
-    ['BG', value => value !== undefined && value.kind !== 'null'],
-    ['UCR', value => value !== undefined && value.kind !== 'null'],
-    ['BG2', value => isFunction(value) || isNamed(value, ['Default'])],
-    ['UCR2', value => isFunction(value) || isNamed(value, ['Default'])],
-    ['TR', isTransfer],
-    ['TR2', isTransfer],
-    ['HT', value => value !== undefined && value.kind !== 'null' && (value.kind !== 'name' || isNamed(value, ['Default']))],
-    ['SMask', value => value?.kind !== 'name' || isNamed(value, ['None'])],
-    ['BM', value => value?.kind === 'array' || blendModeOf(value) !== undefined],
-  ]);
-
-// Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
-const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
-
-// 7.8.3, Table 33: what each resource category holds.
-const RESOURCE_KINDS: ReadonlyMap<string, ReadonlyArray<PdfObject['kind']>> = new Map<string, ReadonlyArray<PdfObject['kind']>>([
-  ['ExtGState', ['dictionary']],
-  ['ColorSpace', ['name', 'array']],
-  ['Pattern', ['dictionary', 'stream']],
-  ['Shading', ['dictionary', 'stream']],
-  ['XObject', ['stream']],
-  ['Font', ['dictionary']],
-  ['Properties', ['dictionary']],
-]);
-
-const unit = (value: PdfDirectObject): boolean => {
-  const number = numberOf(value);
-  return number !== undefined && number >= 0 && number <= 1;
-};
-const integerIn =
-  (low: number, high: number) =>
-  ([value]: ReadonlyArray<PdfDirectObject>): boolean =>
-    value?.kind === 'integer' && value.value >= low && value.value <= high;
-
-// The values each operator's clause allows, beyond the types of its signature: colour components of the device operators within 0 to 1 (8.6.8, Table 74), a render mode one of Table 106, line cap and join styles of Table 54, a line width not negative and a miter limit and flatness positive (Table 52), and a dash array of lengths not negative and not all 0 (8.4.3.6).
-const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) => boolean> = new Map<
-  string,
-  (values: ReadonlyArray<PdfDirectObject>) => boolean
->([
-  ['g', values => values.every(value => unit(value))],
-  ['G', values => values.every(value => unit(value))],
-  ['rg', values => values.every(value => unit(value))],
-  ['RG', values => values.every(value => unit(value))],
-  ['k', values => values.every(value => unit(value))],
-  ['K', values => values.every(value => unit(value))],
-  ['Tr', integerIn(0, 7)],
-  ['J', ([value]) => lineStyle(value) !== undefined],
-  ['j', ([value]) => lineStyle(value) !== undefined],
-  ['w', ([value]) => lineWidth(value) !== undefined],
-  ['M', ([value]) => miterLimit(value) !== undefined],
-  [
-    'i',
-    ([value]) => {
-      const number = numberOf(value);
-      return number !== undefined && number >= 0 && number <= 100;
-    },
-  ],
-  ['d', ([array]) => array?.kind === 'array' && allowedDash(array.items, item => item)],
-]);
 
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
 
@@ -1339,9 +413,6 @@ const streamFrame = (state: GraphicsState, outer?: StreamFrame, markedContent: R
   pendingClipFontBytes: outer?.pendingClipFontBytes ?? 0,
   activeStreams: outer?.activeStreams ?? 0,
 });
-
-// How many bytes of the renderer's content bound allow one tracked stream, including its reference, kept entry, and the view and buffer of decoded data. Empty forms decoded into buffers of their own held about 312 bytes each in Node 26.
-const KEPT_CONTENT_RECORD_BYTES = 512;
 
 // A form's decoded content, and what decoding its data charged, which each later draw charges again.
 interface KeptContent {

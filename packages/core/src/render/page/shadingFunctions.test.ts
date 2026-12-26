@@ -1,4 +1,4 @@
-import type { ColorSpaceUse } from '../../content/interpreter.ts';
+import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderedPage } from '../renderPage.ts';

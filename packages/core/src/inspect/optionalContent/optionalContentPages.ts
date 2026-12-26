@@ -1,6 +1,8 @@
+import type { MarkedContent, PaintEvent } from '../../content/contentEvents.ts';
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { AnnotationSelection, InterpreterLimits, MarkedContent, PaintEvent } from '../../content/interpreter.ts';
+import type { InterpreterLimits } from '../../content/interpreterLimits.ts';
+import type { AnnotationSelection } from '../../content/interpretOptions.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
@@ -8,7 +10,8 @@ import type { HeldBytes } from '../../operation/heldBytes.ts';
 
 import { colorSpaceFamily } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage } from '../../content/interpreter.ts';
+import { interpretPage } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders } from '../../content/interpretOptions.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { createInheritedCache } from '../../document/loadedPage.ts';
 import { unreadable } from '../../error/unreadable.ts';

@@ -1,4 +1,4 @@
-import type { ContentLimits, InterpreterLimits } from '../content/interpreter.ts';
+import type { ContentLimits, InterpreterLimits } from '../content/interpreterLimits.ts';
 import type { OperandStorage } from '../content/operands.ts';
 import type { OptionalContent } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
@@ -13,7 +13,7 @@ import type { Pruning, UsedNames } from './resourceNames.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { isRegular, isWhitespace } from '../bytes/characterClass.ts';
-import { interpreterLimits } from '../content/interpreter.ts';
+import { interpreterLimits } from '../content/interpreterLimits.ts';
 import { forEachNameUse } from '../content/nameUses.ts';
 import { checkOperands, isTextRenderingMode, TEXT_SHOWING } from '../content/operands.ts';
 import { allocate } from '../error/allocation.ts';

@@ -1,4 +1,4 @@
-import type { SoftMask } from '../../content/interpreter.ts';
+import type { SoftMask } from '../../content/graphicsState.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';

@@ -1,4 +1,5 @@
-import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
+import type { DrawClip } from '../../content/graphicsState.ts';
+import type { DrawGlyph } from '../../content/shownGlyphs.ts';
 import type { DrawFont } from '../../font/drawFont.ts';
 import type { GlyphPath } from '../../font/glyph/glyphPath.ts';
 import type { Matrix } from '../../number/matrix.ts';
