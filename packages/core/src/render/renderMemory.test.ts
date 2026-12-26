@@ -1,6 +1,7 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 
 import { RenderMemory } from './renderMemory.ts';
 
@@ -119,4 +120,67 @@ it('ensures bytes up to what is left beside the reservations and refuses one byt
   expect(() => {
     memory.ensure(-1);
   }).toThrow(RangeError);
+});
+
+// A kept buffer of `bytes` that writes `name` into `dropped` when it is dropped.
+const keptBuffer = (name: string, bytes: number, dropped: Array<string>) => ({
+  bytes,
+  drop: (): void => {
+    dropped.push(name);
+  },
+});
+
+describe('a kept buffer', () => {
+  it('is dropped only by a reservation that does not fit beside it, the one kept first before the others', () => {
+    const dropped: Array<string> = [];
+    const memory = new RenderMemory({ maxRenderBytes: 100 });
+    expect([memory.keep(keptBuffer('first', 30, dropped)), memory.keep(keptBuffer('second', 20, dropped))]).toStrictEqual([true, true]);
+    memory.reserve(50);
+    expect([memory.usedBytes, [...dropped]]).toStrictEqual([100, []]);
+    memory.reserve(1);
+    expect([memory.usedBytes, [...dropped]]).toStrictEqual([71, ['first']]);
+  });
+
+  it('is kept only where it fits with nothing dropped, and never when a reservation is refused whatever is dropped', () => {
+    const dropped: Array<string> = [];
+    const memory = new RenderMemory({ maxRenderBytes: 100 });
+    memory.reserve(40);
+    memory.keep(keptBuffer('first', 30, dropped));
+    expect([memory.fits(30), memory.fits(31), memory.keep(keptBuffer('second', 31, dropped))]).toStrictEqual([true, false, false]);
+    expect(() => {
+      memory.reserve(61);
+    }).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+    expect([memory.usedBytes, [...dropped]]).toStrictEqual([70, []]);
+    memory.reserve(60);
+    expect([memory.usedBytes, dropped]).toStrictEqual([100, ['first']]);
+  });
+
+  it('is no longer counted once forgotten, and forgetting it again counts nothing', () => {
+    const memory = new RenderMemory({ maxRenderBytes: 100 });
+    const buffer = keptBuffer('first', 30, []);
+    memory.keep(buffer);
+    memory.forget(buffer);
+    memory.forget(buffer);
+    expect(memory.usedBytes).toBe(0);
+  });
+
+  it('cannot be given back as a reservation', () => {
+    const memory = new RenderMemory({ maxRenderBytes: 100 });
+    memory.reserve(10);
+    memory.keep(keptBuffer('first', 30, []));
+    expect(() => {
+      memory.release(11);
+    }).toThrow(RangeError);
+    expect(memory.usedBytes).toBe(40);
+  });
+
+  it('gives its bytes to another holder of the ledger before the ledger refuses it', () => {
+    const dropped: Array<string> = [];
+    const held = new HeldBytes({ maxBytes: 100, reason: 'max-held-bytes', call: 'renderPage' });
+    const memory = new RenderMemory({ maxRenderBytes: 1000 }, held);
+    memory.keep(keptBuffer('first', 60, dropped));
+    expect([memory.fits(40), memory.fits(41)]).toStrictEqual([true, false]);
+    held.account('Another holder').reserve(41);
+    expect([memory.usedBytes, held.usedBytes, dropped]).toStrictEqual([0, 41, ['first']]);
+  });
 });

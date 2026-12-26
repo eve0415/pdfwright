@@ -1,5 +1,5 @@
 {
-  "revision": 126,
+  "revision": 127,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -454,6 +454,9 @@
     "renderPage.tallCombFill": 5244,
     "renderPage.wideCombFill": 8441,
     "renderPage.convertedImage": 465043,
-    "renderPage.appearanceStates": 12399
+    "renderPage.appearanceStates": 12399,
+    "renderPage.repeatedMesh": 105549,
+    "renderPage.blendedBackdropGroup": 6229,
+    "renderPage.maskImageInBuffer": 17692
   }
 }

@@ -221,7 +221,7 @@ export class ClipChain {
   // The box a node's mask covers: its own pixel box within the parent's rectangle, the parent's mask and the buffer.
   private maskBox(own: Bounds, parent: Clip): Bounds {
     const { target } = this.surface;
-    let box = intersectBounds(pixelBounds(own), pixelBounds(parent.rect));
+    let box = intersectBounds(pixelBounds(parent.rect), pixelBounds(own));
     if (parent.mask !== undefined) {
       box = intersectBounds(box, parent.mask.bounds);
     }
@@ -295,7 +295,7 @@ export class ClipChain {
         });
         if (rect !== undefined) {
           const narrowed = intersectBounds(parent.rect, rect);
-          // A rectangle off the page leaves an empty box whose sides can lie past 2^53, so it clips to the box of no pixel at the origin.
+          // A rectangle that shares nothing with the clip around it needs no mask kept.
           if (narrowed.right <= narrowed.left || narrowed.bottom <= narrowed.top) {
             return { clip: NOTHING, bytes: 0 };
           }
@@ -388,7 +388,7 @@ export class ClipChain {
   private unite(flat: FlatPath, mask: Mask): void {
     const { memory, charges } = this.surface;
     const flatBounds = pathBounds(flat);
-    const band = intersectBounds(pixelBounds(flatBounds), mask.bounds);
+    const band = intersectBounds(mask.bounds, pixelBounds(flatBounds));
     const pixels = bandPixels(band);
     if (pixels === 0) {
       return;
@@ -496,7 +496,7 @@ export class ClipChain {
     if (union === undefined) {
       return 'nothing';
     }
-    // The union is not projected onto the guard box, so a union wholly off the page leaves an empty box whose sides can lie past 2^53; such a box covers no pixel, and none of the outlines reaches the page.
+    // None of the outlines reaches the page.
     const box = this.maskBox(union, parent);
     if (box.right <= box.left || box.bottom <= box.top) {
       return 'nothing';

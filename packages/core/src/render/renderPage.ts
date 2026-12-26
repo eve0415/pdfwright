@@ -52,6 +52,7 @@ import { ClipChain } from './page/clipChain.ts';
 import { deviceSpace } from './page/deviceSpace.ts';
 import { PageDrawer } from './page/drawPage.ts';
 import { TextDrawer } from './page/drawText.ts';
+import { MeshColours } from './page/meshColours.ts';
 import { MissingAppearances } from './page/missingAppearances.ts';
 import { PaintColours, SHADING_HELD } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
@@ -556,6 +557,7 @@ const paintPage = (
   const chain = new ClipChain(surface, root, device.matrix, text, warn);
   const paints = new PaintColours(colours, parts, warn, keptStateScaleBytes, holding?.account('The shading outputs', SHADING_HELD));
   const transfers = new TransferTables(parts, keptStateScaleBytes, holding?.account('The transfer tables'));
+  const meshes = new MeshColours(memory);
   const drawer = new PageDrawer({
     surface,
     frames,
@@ -571,6 +573,7 @@ const paintPage = (
     predictorRows: settings.predictorRows,
     images: new ImageReads(parts, keptStateScaleBytes),
     masks: frames.masks,
+    meshes,
     transfers,
     pageResources: pageResourcesOnce(parts, pageIndex),
     omitColorants,
@@ -621,6 +624,7 @@ const paintPage = (
       drawer.release();
       frames.release();
     } finally {
+      meshes.release();
       chain.release();
       text.releaseHeld();
       colours.releaseHeld();

@@ -208,7 +208,7 @@ describe('compositeArea', () => {
 
   it("skips a band wholly outside the mask's box only when the mask is 0 outside it", () => {
     const outsideMask = { left: 3, top: 2, right: 4, bottom: 3 };
-    expect(compositeArea(box, row(0, 2), mask(outsideMask, [255], 0))).toMatchObject({ left: 3, right: 3 });
+    expect(compositeArea(box, row(0, 2), mask(outsideMask, [255], 0))).toMatchObject({ left: 2, right: 2 });
     expect(compositeArea(box, row(0, 2), mask(outsideMask, [255], 153))).toStrictEqual(row(0, 2));
   });
 

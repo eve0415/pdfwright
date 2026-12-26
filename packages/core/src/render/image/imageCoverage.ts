@@ -101,7 +101,7 @@ export const pastLine = (p: Point, q: Point, centre: Point, gx: number, gy: numb
 const clamp = (value: number, size: number): number => Math.min(size, Math.max(0, value));
 
 /**
- * The pixels an image whose unit square `toDevice` maps may cover under the clip of the paint being drawn: the pixel box of the square's corners within the clip's rectangle, its mask's bounds and the target, empty when the image lies wholly off the page or under an empty clip. It charges and reserves nothing. A corner of the square that is not finite throws GeometryError.
+ * The pixels an image whose unit square `toDevice` maps may cover under the clip of the paint being drawn: the pixel box of the square's corners within the clip's rectangle, its mask's bounds and the box of the buffer it is drawn into (CompositeTarget.box), empty when the image lies wholly outside that box or under an empty clip. It charges and reserves nothing. A corner of the square that is not finite throws GeometryError.
  */
 export const imageBand = (page: PageRender, toDevice: Matrix): Bounds => {
   const [a, b, c, d, e, f] = toDevice;
@@ -124,7 +124,7 @@ export const imageBand = (page: PageRender, toDevice: Matrix): Bounds => {
   if (clip.mask !== undefined) {
     band = intersectBounds(band, clip.mask.bounds);
   }
-  return intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
+  return intersectBounds(band, target.box);
 };
 
 // The relative rounding a projection of a corner onto a side's normal may carry, far above the few units in the last place its products and sums lose.

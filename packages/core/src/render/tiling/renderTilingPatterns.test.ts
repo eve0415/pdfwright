@@ -306,12 +306,31 @@ describe('the part of a cell a tile holds', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it.each([
+    ['past the right of the page', '1000000 0 5 5 re f'],
+    ['past the bottom of the page', '0 -1000000 5 5 re f'],
+    ['past the left of the page', '-1000000 0 5 5 re f'],
+  ])('draws nothing of a fill whose device box lies beyond 2^53 pixels %s, and goes on with the page', (_case, path) => {
+    const page = heavyPage(`q 1000000 0 0 1000000 0 0 cm 1000000 0 0 1000000 0 0 cm ${path} Q 1 0 0 rg 0 0 2 2 re f`);
+    expect(pixels(page)).toStrictEqual(expectedPixels(20, 20, (x, y) => (x < 2 && y < 2 ? RED : BLUE)));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('holds only the part of a cell the paint reaches, so that a cell larger than maxRenderBytes allows is drawn where the page shows less of it', () => {
     // The cell, 3000 by 3000 and blue with a red rectangle at u 1000 to 1050, v 1000 to 1100, is placed by Matrix [1 0 0 1 −1000 −1000], so the page of 100 by 100 shows u 1000 to 1100 of one copy; its whole tile, 36,000,000 bytes, would pass the default maxRenderBytes.
     const page = drawn(100, 100, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 100 100 re f', [
       tiling(10, 1, '/BBox[0 0 3000 3000]/XStep 3000/YStep 3000/Matrix[1 0 0 1 -1000 -1000]', '0 0 1 rg 0 0 3000 3000 re f 1 0 0 rg 1000 1000 50 100 re f'),
     ]);
     expect(pixels(page)).toStrictEqual(expectedPixels(100, 100, x => (x < 50 ? RED : BLUE)));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('holds only the part of a large cell the paint reaches where its BBox is as wide as its step and neither is a whole number of pixels', () => {
+    // The step 9008.5 takes 9009 pixels, and so does the BBox, 8982.6 + 25.9 wide, whatever its product with 9009 / 9008.5 rounds to; the whole tile would pass the default maxRenderBytes.
+    const page = drawn(100, 100, '/Pattern<</P 10 0 R>>', '/Pattern cs /P scn 0 0 100 100 re f', [
+      tiling(10, 1, '/BBox[-25.9 -25.9 8982.6 8982.6]/XStep 9008.5/YStep 9008.5', '1 0 0 rg -30 -30 9100 9100 re f'),
+    ]);
+    expect(pixels(page)).toStrictEqual(expectedPixels(100, 100, () => RED));
     expect(page.warnings).toStrictEqual([]);
   });
 
@@ -337,6 +356,16 @@ describe('the render memory a tile reserves', () => {
   // The tile of the 2 by 2 BBox, 4 bytes a pixel and a record of 1,024 bytes, is granted only with 9 bytes a pixel and 1,288 bytes still free beside it: 16 + 1,024 + 36 + 1,288 = 2,364 bytes, the page's own buffer being bounded by maxPixels instead.
   const content = '0 1 0 rg 0 0 8 4 re f /Pattern cs /P scn 0 0 8 4 re f';
   const objects = [tiling(10, 1, '/BBox[0 0 2 2]/XStep 4/YStep 4', '1 0 0 rg 0 0 2 2 re f')];
+  // A page of 400 by 400 pixels filled through a cell of 1 by 100, red over v 0 to 30, blue over v 30 to 80 and empty above.
+  const whole = (maxRenderBytes: number) =>
+    drawn(
+      400,
+      400,
+      '/Pattern<</P 10 0 R>>',
+      '/Pattern cs /P scn 0 0 400 400 re f',
+      [tiling(10, 1, '/BBox[0 0 1 100]/XStep 1/YStep 100', '1 0 0 rg 0 0 1 30 re f 0 0 1 rg 0 30 1 50 re f')],
+      { maxRenderBytes },
+    );
   // The warnings a render under `maxHeldBytes` gives, and whether each says the tile would pass maxHeldBytes.
   const kinds = (maxHeldBytes: number) =>
     drawn(8, 4, '/Pattern<</P 10 0 R>>', content, objects, { maxHeldBytes }).warnings.map(({ kind, detail, reason }) => ({
@@ -358,6 +387,19 @@ describe('the render memory a tile reserves', () => {
       },
     ]);
     expect(pixels(refused)[0]).toStrictEqual([128, 128, 128, 255]);
+  });
+
+  it('reserves the colours a paint takes from its tile for a strip of the band at a time, and draws each strip in its place', () => {
+    // The tile of 1 by 100 pixels holds 400 bytes and its record 1,024, the coverage of the page of 400 by 400 pixels 160,000, and the colours of the 40 rows of 400 pixels that 16,384 pixels hold 64,000; the 100 rows of a cell are no whole number of strips.
+    const page = whole(225_424);
+    expect(page.warnings).toStrictEqual([]);
+    expect(pixels(page)).toStrictEqual(
+      expectedPixels(400, 400, (_x, y) => {
+        const v = wrapped(y, 100);
+        return v < 30 ? RED : v < 80 ? BLUE : WHITE;
+      }),
+    );
+    expect(whole(225_423).warnings.map(({ kind, reason }) => ({ kind, reason }))).toStrictEqual([{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }]);
   });
 
   it('grants the tile at the least maxHeldBytes that holds it beside what the call holds, and draws the pattern flat one byte under, naming maxHeldBytes', () => {
