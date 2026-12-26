@@ -32,6 +32,14 @@ interface Patch {
   readonly colors: ReadonlyArray<ReadonlyArray<number>>;
 }
 
+/** The part of a patch between two values of each of its parameters. */
+interface Quad {
+  readonly u0: number;
+  readonly v0: number;
+  readonly u1: number;
+  readonly v1: number;
+}
+
 interface VertexRecord {
   readonly vertex: Vertex;
   readonly flag: number;
@@ -46,7 +54,7 @@ export interface MeshSubdivisionOptions {
   readonly flagBits: number;
   readonly decode: ReadonlyArray<number>;
   readonly verticesPerRow?: number | undefined;
-  readonly transform: ColorTransform;
+  readonly transform: Pick<ColorTransform, 'convert'>;
   readonly destination: IccProfile;
   readonly maxBytes: number;
 }
@@ -62,7 +70,7 @@ export interface SubdividedMesh {
 const component = (raw: number, bits: number, range: { low: number; high: number }): number => range.low + (raw / (2 ** bits - 1)) * (range.high - range.low);
 
 // CWE-770: a mesh of a few bytes is refined into up to 4 MiB of triangles, each of which converts and compares colours, so each colour converted is charged as one value.
-const converted = (transform: ColorTransform, rgb: ReadonlyArray<number>): ReadonlyArray<number> => {
+const converted = (transform: Pick<ColorTransform, 'convert'>, rgb: ReadonlyArray<number>): ReadonlyArray<number> => {
   chargeItems(1);
   const output = new Float64Array(4);
   transform.convert(Float64Array.from(rgb), output);
@@ -253,7 +261,7 @@ const bernstein = (value: number): ReadonlyArray<number> => [(1 - value) ** 3, 3
 
 const distance = (actual: Point, x: number, y: number): number => Math.hypot(actual.x - x, actual.y - y);
 
-const patchTriangles = (patch: Patch, type: 6 | 7, transform: ColorTransform): ReadonlyArray<Triangle> => {
+const patchTriangles = (patch: Patch, type: 6 | 7, transform: Pick<ColorTransform, 'convert'>): ReadonlyArray<Triangle> => {
   const control = tensorPoints(patch, type);
   const position = (u: number, v: number): Point => {
     const bu = bernstein(u);
@@ -282,9 +290,9 @@ const patchTriangles = (patch: Patch, type: 6 | 7, transform: ColorTransform): R
     );
     return { ...position(u, v), rgb, cmyk: converted(transform, rgb), parameter: { u, v, surface: sample } };
   };
-  const triangles: Array<Triangle> = [];
-  const refine = (quad: { u0: number; v0: number; u1: number; v1: number; depth: number }): void => {
-    const { u0, v0, u1, v1, depth } = quad;
+  const quads: Array<Quad> = [];
+  const refine = (quad: Quad, depth: number): void => {
+    const { u0, v0, u1, v1 } = quad;
     // The nine positions of a quad take about as long as converting a colour.
     chargeItems(1);
     const a = position(u0, v0);
@@ -302,17 +310,25 @@ const patchTriangles = (patch: Patch, type: 6 | 7, transform: ColorTransform): R
       distance(position(u1, vm), (b.x + d.x) / 2, (b.y + d.y) / 2),
     );
     if (geometryError > 0.1 && depth < MAX_MESH_SUBDIVISION_DEPTH) {
-      refine({ u0, v0, u1: um, v1: vm, depth: depth + 1 });
-      refine({ u0: um, v0, u1, v1: vm, depth: depth + 1 });
-      refine({ u0, v0: vm, u1: um, v1, depth: depth + 1 });
-      refine({ u0: um, v0: vm, u1, v1, depth: depth + 1 });
+      refine({ u0, v0, u1: um, v1: vm }, depth + 1);
+      refine({ u0: um, v0, u1, v1: vm }, depth + 1);
+      refine({ u0, v0: vm, u1: um, v1 }, depth + 1);
+      refine({ u0: um, v0: vm, u1, v1 }, depth + 1);
       return;
     }
-    const corners = [sample(u1, v0), sample(u0, v1)] as const;
-    triangles.push([sample(u0, v0), ...corners], [...corners, sample(u1, v1)]);
+    quads.push(quad);
   };
-  refine({ u0: 0, v0: 0, u1: 1, v1: 1, depth: 0 });
-  return triangles;
+  refine({ u0: 0, v0: 0, u1: 1, v1: 1 }, 0);
+  // ISO 32000-1:2008, 8.7.4.5.7: of the points of a folded patch that share a place, the one with the largest v is painted, and of those with that v the one with the largest u.
+  return quads
+    .toSorted((left, right) => left.v0 - right.v0 || left.u0 - right.u0)
+    .flatMap(({ u0, v0, u1, v1 }): ReadonlyArray<Triangle> => {
+      const corners = [sample(u1, v0), sample(u0, v1)] as const;
+      return [
+        [sample(u0, v0), ...corners],
+        [...corners, sample(u1, v1)],
+      ];
+    });
 };
 
 const patches = (reader: MeshBitReader, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<Triangle> => {
@@ -357,7 +373,7 @@ const trianglesOf = (data: Uint8Array, options: MeshSubdivisionOptions, maxTrian
   return patches(reader, options, maxTriangles);
 };
 
-const midpoint = (a: Vertex, b: Vertex, transform: ColorTransform): Vertex => {
+const midpoint = (a: Vertex, b: Vertex, transform: Pick<ColorTransform, 'convert'>): Vertex => {
   const pa = a.parameter;
   const pb = b.parameter;
   if (pa !== undefined && pb !== undefined && pa.surface === pb.surface) {
@@ -367,7 +383,7 @@ const midpoint = (a: Vertex, b: Vertex, transform: ColorTransform): Vertex => {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, rgb, cmyk: converted(transform, rgb) };
 };
 
-const centroid = (triangle: Triangle, transform: ColorTransform): Vertex => {
+const centroid = (triangle: Triangle, transform: Pick<ColorTransform, 'convert'>): Vertex => {
   const [a, b, c] = triangle;
   const pa = a.parameter;
   const pb = b.parameter;
@@ -392,7 +408,7 @@ const encodeCoordinate = (value: number, bits: number, range: { low: number; hig
   return Math.round(Math.min(1, Math.max(0, fraction)) * (2 ** bits - 1));
 };
 
-/** Refines each source triangle until converting its RGB edge midpoints agrees with interpolation of the CMYK vertices. */
+/** Refines each source triangle, in the order they are painted in, until converting its RGB edge midpoints agrees with interpolation of the CMYK vertices. */
 export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions): SubdividedMesh => {
   const coordinateBits = Math.max(options.coordinateBits, 16);
   const componentBits = Math.max(options.componentBits, 8);
@@ -424,12 +440,11 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
     }
     triangleCount++;
   };
-  const pending = trianglesOf(data, options, maxTriangles).map(triangle => ({ triangle, depth: 0 }));
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (current === undefined) {
-      break;
-    }
+  // ISO 32000-1:2008, 8.7.4.5.5: a later triangle is painted over an earlier one, so the next one to write is kept last.
+  const pending = trianglesOf(data, options, maxTriangles)
+    .map(triangle => ({ triangle, depth: 0 }))
+    .toReversed();
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     const { triangle, depth } = current;
     const [a, b, c] = triangle;
     const ab = midpoint(a, b, options.transform);
@@ -448,10 +463,10 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
         throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
       }
       pending.push(
-        { triangle: [a, ab, ca], depth: depth + 1 },
-        { triangle: [ab, b, bc], depth: depth + 1 },
         { triangle: [ca, bc, c], depth: depth + 1 },
         { triangle: [ab, bc, ca], depth: depth + 1 },
+        { triangle: [ab, b, bc], depth: depth + 1 },
+        { triangle: [a, ab, ca], depth: depth + 1 },
       );
     } else {
       if (error > 0.5) {

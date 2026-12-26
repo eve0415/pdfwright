@@ -1,3 +1,6 @@
+import type { ColorTransform } from '../color/createColorTransform.ts';
+import type { MeshSubdivisionOptions, SubdividedMesh } from './meshSubdivision.ts';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
@@ -8,6 +11,7 @@ import { parseIccProfile } from '../icc/iccProfile.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 
+import { MeshBitReader } from './meshBits.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
 
 const destination = parseIccProfile(fograBytes);
@@ -70,5 +74,75 @@ describe('the work of refining a mesh', () => {
     const { triangles, charged, conversions } = refine(patch(0, CORNERS));
     expect(triangles).toBeGreaterThan(100);
     expect([conversions > triangles * 4, charged]).toStrictEqual([true, (1 + conversions) * VALUE_WEIGHT]);
+  });
+});
+
+/** Gives the components of an RGB colour as cyan, magenta and yellow, which interpolate as it does, so that no triangle is split for its colour. */
+const COMPONENTS: Pick<ColorTransform, 'convert'> = {
+  convert: (input, output) => {
+    output.set([input[0] ?? 0, input[1] ?? 0, input[2] ?? 0, 0]);
+  },
+};
+
+const subdivided = (data: Uint8Array, options: Partial<MeshSubdivisionOptions> & Pick<MeshSubdivisionOptions, 'type'>): SubdividedMesh =>
+  inOperation(() =>
+    subdivideMesh(data, {
+      coordinateBits: 8,
+      componentBits: 8,
+      flagBits: 8,
+      decode: [0, 255, 0, 255, 0, 1, 0, 1, 0, 1],
+      transform: COMPONENTS,
+      destination,
+      maxBytes: 4 * 1024 * 1024,
+      ...options,
+    }),
+  );
+
+interface WrittenVertex {
+  readonly x: number;
+  readonly y: number;
+  readonly color: ReadonlyArray<number>;
+}
+
+/** The triangles of a refined mesh, whose vertices each hold a flag of 8 bits, two coordinates of 16 and four components of 8, with the components as they were read from 8 bits. */
+const triangles = ({ data }: SubdividedMesh): ReadonlyArray<ReadonlyArray<WrittenVertex>> => {
+  const reader = new MeshBitReader(data);
+  const vertices: Array<WrittenVertex> = [];
+  while (reader.remainingBits > 0) {
+    reader.read(8);
+    vertices.push({ x: reader.read(16), y: reader.read(16), color: [reader.read(8), reader.read(8), reader.read(8), reader.read(8)] });
+  }
+  return Array.from({ length: vertices.length / 3 }, (_, index) => vertices.slice(index * 3, index * 3 + 3));
+};
+
+const meshVertex = (x: number, y: number, color: ReadonlyArray<number>): ReadonlyArray<number> => [0, x, y, ...color];
+const flatTriangle = (color: ReadonlyArray<number>): ReadonlyArray<number> =>
+  [[0, 0] as const, [200, 0] as const, [0, 200] as const].flatMap(([x, y]) => meshVertex(x, y, color));
+
+// ISO 32000-1:2008, 8.7.4.5.5 to 8.7.4.5.8: the triangles and patches of a mesh are painted in the order of its data, the later over the earlier.
+describe('the order of the triangles of a refined mesh', () => {
+  it('is that of the triangles they come from', () => {
+    const split = [...meshVertex(0, 0, [255, 0, 0]), ...meshVertex(200, 0, [0, 255, 0]), ...meshVertex(0, 200, [0, 0, 255])];
+    const colors = [
+      [255, 0, 0],
+      [0, 255, 0],
+    ] as const;
+    const mesh = triangles(subdivided(Uint8Array.from([...flatTriangle(colors[0]), ...split, ...flatTriangle(colors[1])]), { type: 4, transform }));
+    const written = colors.map(color => triangles(subdivided(Uint8Array.from(flatTriangle(color)), { type: 4, transform }))[0]);
+    expect(mesh.length).toBeGreaterThan(3);
+    expect([mesh[0], mesh.at(-1)]).toStrictEqual(written);
+    expect(mesh.slice(1, -1)).not.toContainEqual(written[0]);
+  });
+
+  it('paints the part of a folded patch with the larger v, and then the larger u, last', () => {
+    // 8.7.4.5.7: of the points of a patch that share a place, the one with the largest v is painted, and of those the one with the largest u. The sides along which v grows go out to x = 200 and come back.
+    const points = [0, 0, 200, 40, 200, 80, 0, 120, 20, 150, 20, 180, 0, 255, 200, 220, 200, 200, 0, 160, 10, 60, 10, 30];
+    // Red is v and green is u: the four corners are those at (u, v) = (0, 0), (0, 1), (1, 1) and (1, 0).
+    const colors = [0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0];
+    const quads = triangles(subdivided(Uint8Array.from([0, ...points, ...colors]), { type: 6 })).flatMap((triangle, index) =>
+      index % 2 === 0 ? [triangle[0]?.color.slice(0, 2) ?? []] : [],
+    );
+    expect(quads.length).toBeGreaterThan(16);
+    expect(quads).toStrictEqual(quads.toSorted(([v = 0, u = 0], [otherV = 0, otherU = 0]) => v - otherV || u - otherU));
   });
 });
