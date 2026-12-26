@@ -112,7 +112,8 @@ const checkEntryLengths = (chain: SectionChain, log: AttemptLog): void => {
   }
 };
 
-const firstObjectIsLinearization = (store: ObjectStore): boolean => {
+/** The file's linearization parameter dictionary, or undefined when its first object is not one (ISO 32000-1:2008, Annex F: it is the first indirect object in the file). */
+export const linearizationDictionary = (store: ObjectStore): { readonly objectNumber: number; readonly entries: PdfDictionaryEntries } | undefined => {
   let first: number | undefined;
   let offset = Number.POSITIVE_INFINITY;
   for (const number of store.index.inUse()) {
@@ -122,14 +123,13 @@ const firstObjectIsLinearization = (store: ObjectStore): boolean => {
       first = number;
     }
   }
-  // Annex F: the linearization parameter dictionary is the first indirect object in the file.
   const value = first === undefined ? undefined : store.load(first)?.value;
-  return value?.kind === 'dictionary' && value.entries.has(LINEARIZED);
+  return first !== undefined && value?.kind === 'dictionary' && value.entries.has(LINEARIZED) ? { objectNumber: first, entries: value.entries } : undefined;
 };
 
 const linearized = (store: ObjectStore): boolean => {
   try {
-    return firstObjectIsLinearization(store);
+    return linearizationDictionary(store) !== undefined;
   } catch (error: unknown) {
     // The probe reads one object nothing may refer to; a damaged one there is not the linearization dictionary, and it is reported if something reads it.
     if (error instanceof ParseError && !(error instanceof GenerationMismatchError)) {

@@ -11,7 +11,7 @@ import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { versionNumber } from '../document/readStructure.ts';
+import { linearizationDictionary, versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
@@ -33,7 +33,6 @@ import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './traile
 import { idArray, MAX_TABLE_GENERATION, MAX_TABLE_OFFSET, predictedCoveringStream, UNUSED_ROW_CHARGE, writeCoveringTable } from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
-const LINEARIZED = pdfName('Linearized').bytes;
 const H = pdfName('H').bytes;
 const S = pdfName('S').bytes;
 const N = pdfName('N').bytes;
@@ -126,24 +125,15 @@ export class FullRewriter {
     return value?.kind === 'stream' && value.dictionary.has(S);
   }
 
-  // Annex F: the linearization dictionary is the first object and its H entry gives the offsets of the hint streams; the rewrite does not keep the layout they describe.
+  // Annex F: the linearization dictionary's H entry gives the offsets of the hint streams; the rewrite does not keep the layout they describe.
   private dropLinearization(): void {
     const { store } = this.input;
-    let first: number | undefined;
-    let lowest = Number.POSITIVE_INFINITY;
-    for (const number of store.index.inUse()) {
-      const entry = store.index.get(number);
-      if (entry.type === IN_FILE && entry.location < lowest) {
-        lowest = entry.location;
-        first = number;
-      }
-    }
-    const value = first === undefined ? undefined : store.loadWithoutData(first)?.value;
-    if (first === undefined || value?.kind !== 'dictionary' || !value.entries.has(LINEARIZED)) {
+    const linearization = linearizationDictionary(store);
+    if (linearization === undefined) {
       return;
     }
-    this.dropped.add(first);
-    const hints = value.entries.get(H);
+    this.dropped.add(linearization.objectNumber);
+    const hints = linearization.entries.get(H);
     const offsets = new Set(
       hints?.kind === 'array' ? hints.items.filter((_, index) => index % 2 === 0).map(item => (item.kind === 'integer' ? item.value : -1)) : [],
     );
