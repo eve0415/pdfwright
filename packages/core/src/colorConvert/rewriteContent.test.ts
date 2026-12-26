@@ -133,6 +133,50 @@ describe('image masks under overprint mode 1', () => {
   });
 });
 
+// ISO 32000-1:2008, 8.6.5.8: the rendering intent is that in force when an object is painted.
+describe('colours set before the rendering intent they are painted with', () => {
+  const RESOURCES = '/ExtGState<</Abs<</RI/AbsoluteColorimetric>>/On<</OP true/op true/OPM 1>>>>/ColorSpace<</CS[/ICCBased 5 0 R]>>';
+  const text = (content: string, options = {}): string => latin1Text(rewrite(content, RESOURCES, options).bytes);
+  const absolute = (color: string): string => text(`/AbsoluteColorimetric ri ${color}`).slice('/AbsoluteColorimetric ri '.length);
+  const path = '0 0 10 10 re B';
+  const FILL = '1 0 0 rg';
+  const STROKE = '/CS CS .2 .4 .6 SC';
+
+  it.each([
+    { name: 'ri', change: '/AbsoluteColorimetric ri' },
+    { name: 'the RI of a graphics state', change: '/Abs gs' },
+  ])('converts them again after $name', ({ change }) => {
+    expect(absolute(FILL)).not.toBe(text(FILL));
+    const stroke = absolute(STROKE).replace('/DeviceCMYK CS ', '');
+    expect(text(`${FILL} ${STROKE} ${change} ${path}`)).toBe(`${text(FILL)} ${text(STROKE)} ${change}\n${absolute(FILL)}\n${stroke} ${path}`);
+  });
+
+  it('keeps the colour and the intent that Q restores', () => {
+    const changed = `/AbsoluteColorimetric ri\n${absolute(FILL)} ${path} Q`;
+    expect(text(`${FILL} q /AbsoluteColorimetric ri ${path} Q /RelativeColorimetric ri ${path}`)).toBe(
+      `${text(FILL)} q ${changed} /RelativeColorimetric ri ${path}`,
+    );
+  });
+
+  it.each([
+    { name: 'exact black', color: '0 0 0 rg', options: {} },
+    { name: 'a DeviceCMYK colour set after a converted one', color: `${FILL} 0 1 0 0 k`, options: {} },
+    { name: 'a colour converted with a chosen intent', color: FILL, options: { intent: 'perceptual' } },
+    { name: 'a colour converted with the intent selected again', color: `${FILL} /RelativeColorimetric ri`, options: {}, change: '/RelativeColorimetric ri' },
+  ])('leaves $name as it is', ({ color, options, change = '/AbsoluteColorimetric ri' }) => {
+    expect(text(`${color} ${change} ${path}`, options)).toBe(`${text(color, options)} ${change} ${path}`);
+  });
+
+  it('takes the zero components that overprint mode 1 goes by from the colour converted last', () => {
+    // This teal has a zero component under the absolute intent alone.
+    const color = '0 .7 .8 rg';
+    expect([text(color), absolute(color)]).toStrictEqual([expect.not.stringMatching(/(?:^| )0 /u), expect.stringMatching(/(?:^| )0 /u)]);
+    expect(text(`/On gs ${color} /AbsoluteColorimetric ri 0 0 1 1 re f`)).toBe(
+      `/On gs ${text(color)} /AbsoluteColorimetric ri\n${absolute(color)} /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs`,
+    );
+  });
+});
+
 // ISO 32000-1:2008, 8.6.7: overprint mode 1 leaves the ink below a component written as 0.
 describe('paths under overprint mode 1', () => {
   const resources = '/ExtGState<</On<</OP true/op true/OPM 1>>>>';

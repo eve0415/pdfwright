@@ -161,6 +161,7 @@ Such a glyph whose conversion would need an overprint state or an image XObject 
 
 With the `document` intent:
 
+- a fill or stroke colour is converted with the intent in force where content paints with it, so one that is set before an `ri` or `RI` that changes the intent is set again after it, except that a colour that a form, pattern or glyph starts with keeps the intent in force where it was set
 - a shading is sampled with the intent in force where `sh` paints it
 - a shading pattern is sampled with its `ExtGState` `RI` or else the intent that the content in whose resources it is defined started with
 - a shading painted with two intents throws `ValidationError` with reason `color-space`
