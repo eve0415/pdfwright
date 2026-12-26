@@ -36,7 +36,8 @@ The transcode setting:
 - writes Flate CMYK image data as the saved stream is read, including JPEGs moved from inline images to image XObjects
 - honours Adobe APP14 and PDF `DCTDecode` `ColorTransform` values
 - limits an MCU row to 4 MiB
-- limits total decoded JPEG samples, and on its own a JPEG's reassembled APP2 ICC profile, to `loadDocument`'s `maxDecodedBytes` (16 MiB by default)
+- limits total decoded JPEG samples to `loadDocument`'s `maxDecodedBytes` (16 MiB by default)
+- ignores an ICC profile in the JPEG's APP2 segments, damaged or not, since the image's `ColorSpace` gives its colour
 - refuses JPEG 2000 under this setting
 
 Unsupported JPEG processes throw `UnsupportedFeatureError` with a `jpeg-*` reason.
@@ -209,7 +210,7 @@ A lone `FlateDecode` is decoded by image row, and a JPEG selected for transcodin
 
 For unfiltered image XObjects and those with a single FlateDecode filter, sample data longer than the dimensions allow throws `ValidationError` with reason `color-space`.
 
-A converted JPEG image XObject or inline JPEG selected for transcoding must fit its decoded samples, and on their own the bytes of its APP2 ICC profile, within `maxDecodedBytes`. `measureByteLength()` regenerates the encoded stream to count it without retaining it.
+A converted JPEG image XObject or inline JPEG selected for transcoding must fit its decoded samples within `maxDecodedBytes`. `measureByteLength()` regenerates the encoded stream to count it without retaining it.
 
 Other inline RGB images are decoded whole and limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
 

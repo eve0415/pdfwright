@@ -24,18 +24,6 @@ const rowsOf = (rows: Iterable<Uint8Array>): Array<Array<number>> => Array.from(
 const iccChunk = (sequence: number, count: number, samples: ReadonlyArray<number>): Array<number> =>
   segment(0xe2, [...new TextEncoder().encode('ICC_PROFILE\0'), sequence, count, ...samples]);
 
-// The offset of the ParseError a call throws, or undefined when it throws none.
-const parseErrorOffset = (call: () => void): number | undefined => {
-  try {
-    call();
-  } catch (error: unknown) {
-    if (error instanceof ParseError) {
-      return error.offset;
-    }
-  }
-  return undefined;
-};
-
 describe('decodeJpegRows', () => {
   it('gives the rows decodeJpeg gives, with the same header', () => {
     const { jpeg } = decodeJpegRows(GREY);
@@ -44,17 +32,25 @@ describe('decodeJpegRows', () => {
     expect({ ...jpeg, rows: undefined }).toStrictEqual({ ...whole, rows: undefined });
   });
 
-  it('decodes samples past maxDecodedBytes, which decodeJpeg refuses before any row, since its caller holds one row at a time', () => {
+  it('bounds its samples by maxDecodedBytes only when it is given, since its caller holds one row at a time', () => {
     // 24 × 20 × 1 = 480 output bytes.
     expect(() => decodeJpeg(GREY, { maxDecodedBytes: 479 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(decodeJpeg(GREY, { maxDecodedBytes: 480 }).height).toBe(20);
-    const { jpeg } = decodeJpegRows(GREY, { maxDecodedBytes: 1 });
-    expect(rowsOf(jpeg.rows())).toStrictEqual(rowsOf(decodeJpeg(GREY).rows()));
+    expect(() => decodeJpegRows(GREY, { maxDecodedBytes: 479 })).toThrow(ResourceLimitError);
+    expect(() => decodeJpegRows(GREY, { maxDecodedBytes: 479 })).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(decodeJpegRows(GREY, { maxDecodedBytes: 480 }).jpeg.height).toBe(20);
+    // 4,104 × 4,104 grey samples pass decodeJpeg's default of 16 MiB, and decodeJpegRows has none; no row is decoded here, so the scan holds one block.
+    const large = jpeg(
+      [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 4104, width: 4104, components: [[1, 0x11, 0]] }), sos([[1, 0x00]])],
+      entropyBytes('00000'),
+    );
+    expect(() => decodeJpeg(large)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(decodeJpegRows(large).jpeg.height).toBe(4104);
   });
 
-  it('walks a first scan of a frame of height 0 under the 65,535 lines DNL may give, not under maxDecodedBytes, which it does not bound', () => {
+  it('walks a first scan of a frame of height 0 under the 65,535 lines DNL may give, not under the default maxDecodedBytes, which does not bound it', () => {
     // ITU-T T.81 (1992), B.2.2 and B.2.5: a grey frame 2,048 wide with Y = 0 whose DNL gives 1,040 lines, 256 by 130 blocks restarted after each row of blocks. Each block is a DC difference of +2,047 or −2,047 in turn, its category 11 code of 4 bits, 11 magnitude bits and the 1-bit end of block, 2 bytes, so the first scan holds 130 × 512 entropy-coded bytes and 129 restart markers, 66,818 bytes, before DNL.
-    // Until DNL the walk is bounded by the default steps of the tallest frame its limits allow, 65,535 lines here; a bound taken from maxDecodedBytes of 1 would allow no line, leaving the 65,536 steps of a frame with no blocks, which the scan's bytes pass.
+    // Until DNL the walk is bounded by the default steps of the tallest frame its limits allow, 65,535 lines here; a maxDecodedBytes of 1 allows no line, leaving the 65,536 steps of a frame with no blocks, which the scan's bytes pass.
     // Each row of blocks begins at the predicted DC 0, so its blocks have the DC terms 2,047 and 0 in turn, 128 + 2,047 clamped to 255 and 128, and every row is 255 eight times, then 128 eight times, 128 times over.
     const width = 2048;
     const lines = 1040;
@@ -66,7 +62,8 @@ describe('decodeJpegRows', () => {
       dnl: { frameHeight: 0, lines },
     });
     const expected = Uint8Array.from({ length: width }, (_, column) => (Math.floor(column / 8) % 2 === 0 ? 255 : 128));
-    const { jpeg: decoded } = decodeJpegRows(bytes, { maxDecodedBytes: 1 });
+    const { jpeg: decoded } = decodeJpegRows(bytes);
+    expect(() => decodeJpegRows(bytes, { maxDecodedBytes: 1 })).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
     let rows = 0;
     let unlike = 0;
     for (const row of decoded.rows()) {
@@ -78,23 +75,15 @@ describe('decodeJpegRows', () => {
     expect([decoded.sofHeight, decoded.frameHeight, rows, unlike]).toStrictEqual([0, lines, lines, 0]);
   });
 
-  it('holds no ICC profile, and refuses the APP2 segments of one as decodeJpeg does', () => {
-    // A profile of two chunks written second first, which decodeJpeg joins in sequence order, read at an eighth of its size, one sample, so that decodeJpeg's bound on samples passes too.
-    const eighth = { scale: 'eighth' } as const;
-    const profiled = dcJpeg({ width: 8, height: 8, differences: [7], before: [iccChunk(2, 2, [3, 4]), iccChunk(1, 2, [1, 2])] });
-    const { jpeg } = decodeJpegRows(profiled, { ...eighth, maxDecodedBytes: 4 });
-    const whole = decodeJpeg(profiled, { ...eighth, maxDecodedBytes: 4 });
-    expect([jpeg.iccProfile, whole.iccProfile, rowsOf(jpeg.rows())]).toStrictEqual([undefined, Uint8Array.of(1, 2, 3, 4), rowsOf(whole.rows())]);
-    // One byte under the profile's four, and a profile whose second chunk is missing, refused with the offset decodeJpeg gives.
-    for (const short of [() => decodeJpegRows(profiled, { ...eighth, maxDecodedBytes: 3 }), () => decodeJpeg(profiled, { ...eighth, maxDecodedBytes: 3 })]) {
-      expect(short).toThrow(ResourceLimitError);
-      expect(short).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
-    }
-    const missing = dcJpeg({ width: 8, height: 8, differences: [7], before: [iccChunk(1, 2, [1, 2])] });
-    const offset = parseErrorOffset(() => decodeJpeg(missing));
-    expect(offset).toBeTypeOf('number');
-    expect(() => decodeJpegRows(missing)).toThrow(ParseError);
-    expect(() => decodeJpegRows(missing)).toThrow(expect.objectContaining({ reason: 'image-invalid', offset }));
+  it.each([
+    ['whole', [iccChunk(2, 2, [3, 4]), iccChunk(1, 2, [1, 2])]],
+    ['with a chunk missing', [iccChunk(1, 2, [1, 2])]],
+    ['with a chunk numbered 0', [iccChunk(0, 1, [1, 2])]],
+    ['with a repeated chunk', [iccChunk(1, 1, [1, 2]), iccChunk(1, 1, [1, 2])]],
+  ])('gives the rows of a JPEG whose ICC profile is %s, and no profile', (_name, before) => {
+    // The bound is that of its two samples, which does not count a profile.
+    const { jpeg: decoded } = decodeJpegRows(dcJpeg({ width: 2, height: 1, differences: [7], before }), { maxDecodedBytes: 2 });
+    expect([decoded.iccProfile, rowsOf(decoded.rows())]).toStrictEqual([undefined, [[135, 135]]]);
   });
 
   it('still refuses an MCU row past maxRowBytes', () => {

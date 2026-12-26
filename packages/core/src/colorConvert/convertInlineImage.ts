@@ -14,7 +14,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream, deflateZlib } from '../flate/deflate.ts';
-import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
@@ -213,7 +213,10 @@ const transcodeCompressedInline = (config: InlineConfig, values: ReadonlyMap<str
   // This conversion of this inline image, charged at its declared size before the JPEG is parsed.
   const read = { image: {}, declared: 3 * width * height, encoded: image.data };
   chargeImage(read.image, read.declared);
-  const jpeg = decodeJpeg(image.data, colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform });
+  const { jpeg } = decodeJpegRows(
+    image.data,
+    colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
+  );
   if (jpeg.components !== 3 || jpeg.width !== width || jpeg.height !== height) {
     return invalid('inline JPEG frame geometry differs from its dictionary');
   }

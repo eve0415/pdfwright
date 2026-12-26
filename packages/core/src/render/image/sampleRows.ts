@@ -84,13 +84,12 @@ export interface SampleRowsOptions {
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
-const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
+const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, options: SampleRowsOptions, deref: Deref): SampleRows => {
   const colorTransform = readColorTransform(filter.parameters, deref);
   const { width, height, cells } = options;
   const scaleOf: JpegScaleChooser = components => (cells === undefined ? 'full' : jpegScaleOf(width, height, cells, components));
   const opened = openJpegRows(encoded, {
     colorTransform,
-    maxDecodedBytes: document.maxDecodedBytes,
     maxCoefficientBytes: options.maxCoefficientBytes,
     maxScans: undefined,
     channels: options.channels,
@@ -157,7 +156,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     const meter = currentMeter();
     if (dct === 0) {
       chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
-      return jpegRowsOf(stream.data, filter, document, options, deref);
+      return jpegRowsOf(stream.data, filter, options, deref);
     }
     // The stream decoding charges the encoded bytes and each filter's output, so only the declared size is charged here.
     chargeImage(stream.key, options.declared);
@@ -167,7 +166,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
       true,
       undefined,
     );
-    return jpegRowsOf(data, filter, document, options, deref);
+    return jpegRowsOf(data, filter, options, deref);
   }
   const { width, height, channels, bits } = options;
   const size = rowBytes(width, channels, bits);

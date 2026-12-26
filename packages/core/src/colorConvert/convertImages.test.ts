@@ -320,3 +320,27 @@ describe('the image bytes of saving a converted image', () => {
     });
   });
 });
+
+// An APP2 ICC_PROFILE segment holding chunk `sequence` of `count`, as long as the one `jpeg` holds after its SOI marker (ICC.1:2022, Annex B.4).
+const iccChunk = (sequence: number, count: number): Array<number> =>
+  segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, sequence, count, 19, 41, 57]);
+// `jpeg` without that segment.
+const BARE_JPEG = Uint8Array.of(0xff, 0xd8, ...jpeg.subarray(2 + iccChunk(1, 1).length));
+
+const transcoded = (bytes: Uint8Array): Uint8Array => {
+  const document = loadDocument(bytes);
+  convertToCmyk(document, { ...CONVERSION, compressedRgbImages: 'transcode' });
+  return document.save().toBytes();
+};
+
+describe.each([
+  ['an image XObject', (data: Uint8Array) => drawing('/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode', data)],
+  ['an inline image', (data: Uint8Array) => page(`BI /W 8 /H 8 /BPC 8 /CS /RGB /F /DCT ID\n${latin1Text(data)}\nEI`, '', [])],
+] as const)('transcoding the JPEG of %s for its samples alone', (_place, drawn) => {
+  it.each([['a chunk of its ICC profile missing', Uint8Array.of(0xff, 0xd8, ...iccChunk(1, 2), ...BARE_JPEG.subarray(2))]])(
+    'gives one with %s the file of the same JPEG without it',
+    (_name, data) => {
+      expect(transcoded(drawn(data))).toStrictEqual(transcoded(drawn(BARE_JPEG)));
+    },
+  );
+});

@@ -35,7 +35,6 @@ export const readColorTransform = (parameters: PdfDictionaryEntries | undefined,
 /** How a JPEG's rows are opened: the DecodeParms ColorTransform, the decoder's limits, `maxScans` undefined for the decoder's default, the components the image's colour space has, and the chooser of its scale, or undefined for full scale. */
 export interface JpegRowsOptions {
   readonly colorTransform: 0 | 1 | undefined;
-  readonly maxDecodedBytes: number;
   readonly maxCoefficientBytes: number;
   readonly maxScans: number | undefined;
   readonly channels: number;
@@ -49,7 +48,6 @@ export interface JpegRowsOptions {
 export const openJpegRows = (encoded: StreamBytes, options: JpegRowsOptions): RowByRowJpeg => {
   // ISO 32000-1:2008, 7.4.8, Table 13: ColorTransform, which an Adobe marker in the data overrides.
   const limits = {
-    maxDecodedBytes: options.maxDecodedBytes,
     maxCoefficientBytes: options.maxCoefficientBytes,
     ...(options.maxScans === undefined ? null : { maxScans: options.maxScans }),
   };

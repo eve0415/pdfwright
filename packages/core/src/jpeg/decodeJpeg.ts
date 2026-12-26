@@ -1,7 +1,7 @@
 import type { ByteView } from '../object/spanView.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { CoefficientScan } from './jpegCoefficients.ts';
-import type { ExifOrientation, IccAssembly, IccChunks } from './jpegMetadata.ts';
+import type { ExifOrientation, IccChunks } from './jpegMetadata.ts';
 import type { ProgressiveScan, ProgressiveScanComponent } from './jpegProgressive.ts';
 import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent, SegmentBounds } from './jpegSyntax.ts';
 
@@ -225,15 +225,13 @@ interface Limits {
   blockSize: BlockSize;
   readonly maxRowBytes: number;
   readonly maxDecodedBytes: number;
-  // The output samples accepted: maxDecodedBytes for decodeJpeg, whose caller may hold them all; unbounded for decodeJpegRows, whose caller holds one row at a time.
+  // The output samples accepted: maxDecodedBytes for decodeJpeg, whose caller may hold them all; unbounded for decodeJpegRows without that option, whose caller holds one row at a time.
   readonly maxSampleBytes: number;
   readonly maxCoefficientBytes: number;
   readonly maxScans: number;
   readonly maxDecodeSteps: number | undefined;
-  /** Whether data that ends inside a scan's entropy-coded data ends the scan there, for decodeJpegRows, whose caller draws the rows decoded before the end. */
-  readonly endsAtData: boolean;
-  /** Whether the ICC profile is copied out of its APP2 segments, for decodeJpeg, or only checked, for decodeJpegRows, whose caller does not read it. */
-  readonly iccProfile: IccAssembly;
+  /** Whether the file is read for its samples alone, as decodeJpegRows describes, so that what does not change them is not refused. */
+  readonly tolerant: boolean;
 }
 
 // Fixed constants and evaluation order make IDCT rounding repeatable across runtimes.
@@ -1020,8 +1018,14 @@ const coefficientRows = function* (image: CoefficientImage): Generator<Uint8Arra
   }
 };
 
-const parseHeaderSegment = (input: { readonly state: ParserState; readonly data: ByteView; readonly marker: number; readonly bounds: SegmentBounds }): void => {
-  const { state, data, marker, bounds } = input;
+const parseHeaderSegment = (input: {
+  readonly state: ParserState;
+  readonly data: ByteView;
+  readonly marker: number;
+  readonly bounds: SegmentBounds;
+  readonly tolerant: boolean;
+}): void => {
+  const { state, data, marker, bounds, tolerant } = input;
   // JFIF 1.02: an APP0 segment whose identifier is "JFIF\0" gives the version's major and minor bytes after it, within 14 bytes of fixed fields; libjpeg reads the version from every such segment, between scans too.
   const jfif = [74, 70, 73, 70, 0];
   if (marker === 0xe0 && bounds.end - bounds.start >= 14 && jfif.every((value, index) => byteAt(data, bounds.start + index) === value)) {
@@ -1058,7 +1062,10 @@ const parseHeaderSegment = (input: { readonly state: ParserState; readonly data:
       }
     }
   } else if (marker === 0xe2 && isIccSegment(data, bounds)) {
-    readIccChunk(data, bounds, state.iccChunks);
+    // A caller that reads the samples alone is given no profile, so its segments are not read.
+    if (!tolerant) {
+      readIccChunk(data, bounds, state.iccChunks);
+    }
   } else if (marker === 0xe1 && !state.exifRead && isExifSegment(data, bounds)) {
     state.exifRead = true;
     state.orientation = readExifOrientation(data, bounds);
@@ -1143,14 +1150,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0) {
     maxSkippedRestarts = restartInterval === 0 ? 0 : Math.floor((scanBlocks(frame, components) - 1) / restartInterval);
   }
-  const { end, marker, markerStart, restarts, invalidSkippedOffset } = scanEnd(
-    data,
-    start,
-    state.steps,
-    restartInterval,
-    limits.endsAtData,
-    maxSkippedRestarts,
-  );
+  const { end, marker, markerStart, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, restartInterval, limits.tolerant, maxSkippedRestarts);
   state.steps.charge(end - start);
   // ITU-T T.81 (1992), B.1.1.2: the marker that ends the scan is read from the last of the fill bytes before it, which scanEnd has walked, so that a source read in pages is not read again from the first; they are charged where markerAt would charge them.
   let next = markerStart;
@@ -1167,7 +1167,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
     return invalid(end, 'frame of height 0 has no define number of lines segment');
   }
   if (first) {
-    state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start, limits.maxDecodedBytes, limits.iccProfile);
+    state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start, limits.maxDecodedBytes);
   }
   if (progressive !== undefined) {
     state.scans.push({ kind: 'progressive', data, start, end, restartInterval, restarts, invalidSkippedOffset, ...progressive });
@@ -1305,8 +1305,8 @@ const inputView = (input: MemoryStreamBytes): ByteView => {
   return byteView(retainStreamBytes(input));
 };
 
-// decodeJpeg and decodeJpegRows: `rowByRow` lifts the bound maxDecodedBytes puts on the output samples, which a caller holding one row at a time does not hold; `scaleOf`, when given, picks the scale in place of `options.scale` once the frame header is read.
-const decodeWith = (data: ByteView, options: DecodeJpegOptions, rowByRow: boolean, scaleOf?: JpegScaleChooser): DecodedJpeg => {
+// decodeJpeg and decodeJpegRows: `tolerant` reads the file for its samples alone and lifts the default bound on the output samples, which a caller holding one row at a time does not hold; `scaleOf`, when given, picks the scale in place of `options.scale` once the frame header is read.
+const decodeWith = (data: ByteView, options: DecodeJpegOptions, tolerant: boolean, scaleOf?: JpegScaleChooser): DecodedJpeg => {
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
     return invalid(0, 'missing start of image');
   }
@@ -1324,12 +1324,11 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, rowByRow: boolea
     blockSize: scale === 'eighth' ? 1 : 8,
     maxRowBytes,
     maxDecodedBytes,
-    maxSampleBytes: rowByRow ? Number.MAX_SAFE_INTEGER : maxDecodedBytes,
+    maxSampleBytes: tolerant && (options.maxDecodedBytes ?? undefined) === undefined ? Number.MAX_SAFE_INTEGER : maxDecodedBytes,
     maxCoefficientBytes: positiveInteger(options.maxCoefficientBytes, 32 * 1024 * 1024, 'maxCoefficientBytes'),
     maxScans: positiveInteger(options.maxScans, 500, 'maxScans'),
     maxDecodeSteps: requestedSteps === undefined ? undefined : positiveInteger(requestedSteps, 0, 'maxDecodeSteps'),
-    endsAtData: rowByRow,
-    iccProfile: rowByRow ? 'check' : 'copy',
+    tolerant,
   };
   const requestedTransform: unknown = options.colorTransform;
   if (requestedTransform !== undefined && requestedTransform !== 0 && requestedTransform !== 1) {
@@ -1392,7 +1391,7 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, rowByRow: boolea
       continue;
     }
     const before = state.frame;
-    parseHeaderSegment({ state, data, marker: current.marker, bounds });
+    parseHeaderSegment({ state, data, marker: current.marker, bounds, tolerant });
     state.segmentAfterScan = state.scans.length > 0;
     if (before === undefined && state.frame !== undefined) {
       if (scaleOf !== undefined) {
@@ -1430,8 +1429,11 @@ export interface RowByRowJpeg {
 }
 
 /**
- * Reads a JPEG as decodeJpeg does, with the same options and limits, and the same errors but for data cut short (below), for a caller that takes each row `rows` yields as it is yielded and keeps none of them: its output samples are not bounded by `maxDecodedBytes`, since such a caller holds one MCU row at a time, `bandBytes`, which `maxRowBytes` bounds, beside the coefficient buffer of a progressive frame or a sequential frame in several scans, which `maxCoefficientBytes` bounds. Its `iccProfile` is undefined: the APP2 segments of an ICC profile are checked as decodeJpeg checks them, `maxDecodedBytes` bounding the profile they make, but not copied into one.
+ * Reads the samples of a JPEG that a PDF image holds, as decodeJpeg does with the same options and limits, for a caller that takes each row `rows` yields as it is yielded and keeps none of them: `maxDecodedBytes` bounds its output samples only when it is given, since such a caller holds one MCU row at a time, `bandBytes`, which `maxRowBytes` bounds, beside the coefficient buffer of a progressive frame or a sequential frame in several scans, which `maxCoefficientBytes` bounds.
+ * What does not change the samples is not refused, where decodeJpeg throws ParseError:
+ * - the APP2 segments of an ICC profile are not read, and `iccProfile` is undefined, since the image's ColorSpace gives its colour (ISO 32000-1:2008, 8.9.5.1, Table 89).
  * A frame of height 0 takes its height from DNL within the 65535-line format limit alone. `scaleOf`, when given, picks the scale from the frame components' sampling factors once the frame header is read, in place of `options.scale`.
+ *
  * Data that ends inside the entropy-coded data of a sequential frame in one scan, short of its EOI marker, ends the scan there instead of being refused: `rows` yields the rows of every MCU row decoded before the end and then throws ParseError `image-truncated`, or every row when the data holds the whole scan. A progressive frame, or one in several scans, cut short is refused as decodeJpeg refuses it.
  */
 export const decodeJpegRows = (input: MemoryStreamBytes, options: DecodeJpegOptions = {}, scaleOf?: JpegScaleChooser): RowByRowJpeg =>

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { deflateZlib } from '../../flate/deflate.ts';
 import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
-import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
+import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, segment, sof, sos } from '../../testing/jpegFixture.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an opaque image covers whole holds the image's colour as drawn.
 
@@ -156,7 +156,8 @@ describe('filters that are not decoded', () => {
 });
 
 // A 16 by 24 grey JPEG of three MCU rows of two flat 8 by 8 blocks, greys 148 and 113, 163 and 151, 160 and 190; its entropy-coded data starts at offset 149, and its first 6 bytes hold MCU rows 0 and 1 whole but not row 2.
-const CUT_JPEG = dcJpeg({ width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] });
+const CUT_IMAGE = { width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] };
+const CUT_JPEG = dcJpeg(CUT_IMAGE);
 
 const drawJpeg = (data: Uint8Array) =>
   renderImagePage({
@@ -226,6 +227,15 @@ describe('damaged data', () => {
         rgba: rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)),
         warnings: [],
       });
+    });
+
+    it.each([
+      // ICC.1:2022, Annex B.4: chunk 1 of 2, with no chunk 2.
+      ['an ICC profile whose second chunk is missing', dcJpeg({ ...CUT_IMAGE, before: [segment(0xe2, [...text('ICC_PROFILE\0'), 1, 2, 7])] })],
+    ])('draws a JPEG with %s whole and with no warning, since its samples do not depend on it', (_name, data) => {
+      const page = drawJpeg(data);
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+      expect(page.warnings).toStrictEqual([]);
     });
 
     it('draws the placeholder for a progressive JPEG cut inside its scan, since its rows come only after its last scan', () => {

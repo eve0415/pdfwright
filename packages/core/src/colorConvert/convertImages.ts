@@ -25,7 +25,7 @@ import { undoPredictor } from '../filter/predictor.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { inflateStreamChunks } from '../flate/inflate.ts';
-import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
@@ -614,7 +614,7 @@ const transcodeJpegImage = (
   const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
   // Charged before the JPEG is parsed, so that a declared size past the budget is refused before any of it is decoded.
   chargeImage(read.image, read.declared);
-  const jpeg = decodeJpeg(
+  const { jpeg } = decodeJpegRows(
     memoryStreamBytes(image.data),
     colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
   );
