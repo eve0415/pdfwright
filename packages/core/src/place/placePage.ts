@@ -726,7 +726,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     const { catalog } = page;
     const placed = typeof optionalContent === 'string' ? undefined : selected(page, optionalContent);
     const copies: Copies = placed ?? page;
-    const features = placed === undefined ? featuresOf(page, pageRoots(page)) : featuresOf(placed, [pdfDictionary(placed.resources), page.copy.group]);
+    const features = placed === undefined ? featuresOf(page, pageRoots(page)) : featuresOf(placed, [placed.resources, page.copy.group]);
     const { colorants, overprint, transparency } = features;
     const layers =
       typeof optionalContent === 'string'
@@ -766,11 +766,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       [key('Matrix'), pdfArray(matrix.map(pdfReal))],
       [
         RESOURCES,
-        placed !== undefined
-          ? pdfDictionary(placed.resources)
-          : resources?.kind === 'dictionary' && page.copy.resources !== undefined
-            ? page.copy.resources
-            : pdfDictionary(),
+        placed !== undefined ? placed.resources : resources?.kind === 'dictionary' && page.copy.resources !== undefined ? page.copy.resources : pdfDictionary(),
       ],
       ...contents.entries,
     ]);

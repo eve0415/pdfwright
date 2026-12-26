@@ -12,6 +12,7 @@ import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { filterLayers, LayerPlan, layerResources } from './filterLayers.ts';
@@ -67,11 +68,11 @@ export interface SelectionInput {
 
 /** What a placement under a selection writes in place of the page's content and Resources. */
 export interface SelectedPlacement {
-  /** The form's Resources, a new direct dictionary whose references name copies. */
-  readonly resources: PdfDictionaryEntries;
+  /** The form's Resources, a new dictionary whose references name copies: written directly, or, when a form variant or another copied stream holds it too, a reference to it that `at` looks up. */
+  readonly resources: PdfDirectObject;
   /** The page's filtered content, Flate-encoded. */
   readonly content: Uint8Array;
-  /** Looks up copies as the page copy does, with each form variant under a new negative id and the images and unfiltered streams the filter changes written in place of their copies. */
+  /** Looks up copies as the page copy does, with each form variant and each resource dictionary that several objects hold under a new negative id and the images and unfiltered streams the filter changes written in place of their copies. */
   readonly at: PageCopy['at'];
   /** The groups OCProperties OCGs lists, in its order, that the page's content names and the selection turns on. */
   readonly kept: ReadonlyArray<PdfReference>;
@@ -79,7 +80,7 @@ export interface SelectedPlacement {
 
 /**
  * Filters a copied page to what it draws under a selection and writes the result over the copy, changing none of the copies the placement host keeps (ISO 32000-1:2008, 8.11.3.1).
- * The filter reads the source, so its plan names source objects; each is mapped to its copy through the page copy's references, and the pruned resource dictionaries, whose category dictionaries the page copy does not list, are rebuilt as new direct dictionaries from the copies.
+ * The filter reads the source, so its plan names source objects; each is mapped to its copy through the page copy's references, and the pruned resource dictionaries, whose category dictionaries the page copy does not list, are rebuilt from the copies as new dictionaries, each written once however many streams read it.
  * A form variant is a new stream copying its form's dictionary without OC; an image drawn in kept content and a soft-mask group, tiling pattern, form or Type 3 font copied unfiltered whose Resources change are written as new objects in place of their copies, so that a later placement of the same page reuses the copies as they were.
  */
 export const placeSelection = ({ page, content, selection, unlayered, budget, outside }: SelectionInput): SelectedPlacement => {
@@ -159,15 +160,27 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
       fresh.set(variant, { id: -1 - fresh.size, copy });
     }
   }
-  // The names each filtered stream adds to the XObject resources of the dictionary it reads, with the id of the variant each draws.
-  const names = new Map<PdfDictionaryEntries | undefined, Array<readonly [string, number]>>();
+  let nextId = -1 - fresh.size;
+  // Writes `value` as an object of its own, under a new id.
+  const objectOf = (value: PdfDirectObject): PdfReference => {
+    const id = nextId--;
+    overlay.set(id, { kind: 'value', value });
+    return { kind: 'reference', objectNumber: id, generation: 0 };
+  };
+  // What reads each source resource dictionary, a dictionary the page lacks included: how many objects written here hold its copy, and the names its filtered streams add to its XObject resources, each with the id of the variant it draws, unique within the dictionary.
+  const readers = new Map<PdfDictionaryEntries | undefined, { holders: number; readonly names: Map<string, number>; written: PdfReference | undefined }>();
+  const readerOf = (dictionary: PdfDictionaryEntries | undefined) => {
+    const known = readers.get(dictionary) ?? { holders: 0, names: new Map<string, number>(), written: undefined };
+    readers.set(dictionary, known);
+    return known;
+  };
   const record = (dictionary: PdfDictionaryEntries | undefined, stream: FilteredContent): void => {
-    const added = names.get(dictionary) ?? [];
-    names.set(dictionary, added);
+    const reader = readerOf(dictionary);
+    reader.holders++;
     for (const [name, variant] of stream.names) {
       const written = fresh.get(variant);
       if (written !== undefined) {
-        added.push([name, written.id]);
+        reader.names.set(name, written.id);
       }
     }
   };
@@ -177,26 +190,38 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
       record(variant.resources, variant.content);
     }
   }
-  // The copy of the source resource dictionary `dictionary`, held as `original` in the source and as `copy` in the copy, pruned as the plan prunes it, with the names its filtered streams add when `named` is set.
+  for (const { reference, resources: held } of pruned.holders) {
+    readerOf(held).holders += ids.get(referenceKey(reference))?.length ?? 0;
+  }
+  // The copy of the source resource dictionary `dictionary`, held as `original` in the source and as `copy` in the copy, pruned as the plan prunes it, with the names its filtered streams add. One that several objects hold, as forms without Resources all hold the page's, is made once and written as an object they all name, so that what is held and written grows with the dictionary and not with its holders.
   const resourcesFor = (
     dictionary: PdfDictionaryEntries | undefined,
     original: PdfDirectObject | undefined,
     copy: PdfDirectObject | undefined,
-    named: boolean,
-  ): PdfDictionaryEntries => {
+  ): PdfDirectObject => {
+    const reader = readerOf(dictionary);
+    if (reader.written !== undefined) {
+      return reader.written;
+    }
     const kept = dictionary === undefined ? undefined : (pruned.dictionaries.get(dictionary) ?? dictionary);
     const written = kept === undefined ? undefined : translate({ kind: 'dictionary', entries: kept }, original, copy);
     const entries = new PdfDictionaryEntries(written?.kind === 'dictionary' ? written.entries.entries() : []);
-    const added = named ? (names.get(dictionary) ?? []) : [];
-    if (added.length > 0) {
+    if (reader.names.size > 0) {
       const category = copyDeref(entries.get(XOBJECT));
-      const xObjects = new PdfDictionaryEntries(category?.kind === 'dictionary' ? category.entries.entries() : []);
-      for (const [name, id] of added) {
+      const held = category?.kind === 'dictionary' ? category.entries : undefined;
+      chargeItems((held?.size ?? 0) + reader.names.size);
+      const xObjects = new PdfDictionaryEntries(held?.entries());
+      for (const [name, id] of reader.names) {
         xObjects.set(pdfName(name).bytes, { kind: 'reference', objectNumber: id, generation: 0 });
       }
       entries.set(XOBJECT, { kind: 'dictionary', entries: xObjects });
     }
-    return entries;
+    const value: PdfDirectObject = { kind: 'dictionary', entries };
+    if (reader.holders < 2) {
+      return value;
+    }
+    reader.written = objectOf(value);
+    return reader.written;
   };
 
   for (const [variant, { id, copy }] of fresh) {
@@ -209,7 +234,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     const form = sourceDeref(variant.form);
     const own = form?.kind === 'stream' ? form.dictionary.get(RESOURCES) : undefined;
     const [original, copied] = sourceDeref(own)?.kind === 'dictionary' ? [own, copy.dictionary.get(RESOURCES)] : [page.resourceReference, page.copy.resources];
-    dictionary.set(RESOURCES, { kind: 'dictionary', entries: resourcesFor(variant.resources, original, copied, true) });
+    dictionary.set(RESOURCES, resourcesFor(variant.resources, original, copied));
     overlay.set(id, { kind: 'stream', dictionary, data: encoded(variant.content.bytes), views: false });
   }
   // 8.11.3.3: an image drawn in kept content is drawn whatever its OC entry says.
@@ -233,7 +258,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
         continue;
       }
       const entries = new PdfDictionaryEntries(copied.entries());
-      entries.set(RESOURCES, { kind: 'dictionary', entries: resourcesFor(held, original?.get(RESOURCES), copied.get(RESOURCES), false) });
+      entries.set(RESOURCES, resourcesFor(held, original?.get(RESOURCES), copied.get(RESOURCES)));
       overlay.set(id, copy.kind === 'stream' ? { ...copy, dictionary: entries } : { kind: 'value', value: { kind: 'dictionary', entries } });
     }
   }
@@ -289,7 +314,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   }
 
   return {
-    resources: resourcesFor(resources, page.resourceReference, page.copy.resources, true),
+    resources: resourcesFor(resources, page.resourceReference, page.copy.resources),
     content: encoded(filtered.bytes),
     at: overlayLookup(overlay, page.at),
     kept,

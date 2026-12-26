@@ -1611,6 +1611,12 @@ const colorants = (content: string): Array<string> =>
 const keptOfA = (document: LoadedDocument) =>
   placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } }).placement.optionalContent.kept;
 
+// The value `path` leads to from the Resources of the form that places a page, references read through but for the last, and the keys of the dictionary there.
+const at = (placed: LoadedDocument, path: ReadonlyArray<string>): PdfDirectObject | undefined =>
+  path.reduce<PdfDirectObject | undefined>((holder, name) => dictionaryOf(get(placed, holder))?.get(key(name)), formEntry(placed, 'Resources'));
+const keysAt = (placed: LoadedDocument, path: ReadonlyArray<string>): Array<string> =>
+  Array.from(dictionaryOf(get(placed, at(placed, path)))?.entries() ?? [], ([name]) => latin1Text(name));
+
 const formBox = '/Type/XObject/Subtype/Form/BBox[0 0 9 9]';
 const names = (count: number, name: (index: number) => string): string => Array.from({ length: count }, (_, index) => `/${name(index)} 8 0 R `).join('');
 // A page drawing `forms` forms whose Resources name one Font dictionary of `entries` entries, /K100 on; each form selects /K130 and then /K110, or /K111 for the second form and so on.
@@ -1642,6 +1648,22 @@ const sharedProcedures = (fonts: number, procedures: number): Uint8Array =>
       fonts,
       '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]/Resources<<>>/CharProcs 7 0 R>>',
     ),
+  ]);
+
+// A page drawing `count` forms that read its resources, having no Resources of their own or naming the page's.
+const formsOnPageResources = (count: number, own: string): Uint8Array =>
+  makePdf('/Contents 4 0 R/Resources 7 0 R', [
+    { number: 4, body: using(count, 'Do') },
+    { number: 7, body: `<</XObject${listing(count)}>>` },
+    ...numbered(count, streamBody(`${formBox}${own}`, '0 0 9 9 re f')),
+  ]);
+// A page painting `count` tiling patterns, which are copied unfiltered, that name one resource dictionary holding a property list they do not use.
+const patternsOnOneDictionary = (count: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</Pattern${listing(count)}>>`, [
+    { number: 4, body: using(count, 'scn') },
+    { number: 7, body: '<</Font<</Kept 8 0 R>>/Properties<</Dropped<</MCID 0>>>>>>' },
+    { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ...numbered(count, streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources 7 0 R', '0 0 5 5 re f')),
   ]);
 
 describe('placePage with an optional content selection', () => {
@@ -2046,13 +2068,28 @@ describe('placePage with an optional content selection', () => {
     expect(perEntry(source, 5) - perEntry(source, 1)).toBe(4 * 128);
   });
 
+  it.each([
+    ['forms without Resources', formsOnPageResources(3, ''), 'XObject', ['XObject'], ['PWLAYER0', 'PWLAYER1', 'PWLAYER2']],
+    ["forms that name the page's Resources", formsOnPageResources(3, '/Resources 7 0 R'), 'XObject', ['XObject'], ['PWLAYER0', 'PWLAYER1', 'PWLAYER2']],
+    ['tiling patterns that name one dictionary', patternsOnOneDictionary(3), 'Pattern', ['Font'], ['Kept']],
+  ])('writes the resources that %s share as one object', (_, bytes, category, categories, names) => {
+    const placed = drawn(loadDocument(bytes), NOTHING);
+    const holders = keysAt(placed, [category]);
+    const resources = holders.map(name => at(placed, [category, name, 'Resources']));
+    const [first] = resources;
+    expect([first?.kind, holders.length, resources]).toStrictEqual(['reference', 3, [first, first, first]]);
+    const shared = [category, holders[0] ?? '', 'Resources'];
+    expect([keysAt(placed, shared), keysAt(placed, [...shared, ...categories])]).toStrictEqual([categories, names]);
+  });
+
+  it('charges linear work for forms without Resources', () => {
+    const [forty, eighty] = [40, 80].map(forms => probe(formsOnPageResources(forms, ''), NOTHING).charge);
+    expect(eighty).toBeLessThanOrEqual(2 * (forty ?? 0));
+  });
+
   it('keeps the entries of a shared Font dictionary that each form uses, in the order the dictionary holds them', () => {
     const placed = drawn(loadDocument(sharedFonts(2, 40)), NOTHING);
-    const entry = (holder: PdfDirectObject | undefined, name: string): PdfDirectObject | undefined => dictionaryOf(get(placed, holder))?.get(key(name));
-    const variants = [...(dictionaryOf(get(placed, entry(formEntry(placed, 'Resources'), 'XObject')))?.entries() ?? [])];
-    const kept = variants.map(([, form]) =>
-      Array.from(dictionaryOf(get(placed, entry(entry(form, 'Resources'), 'Font')))?.entries() ?? [], ([name]) => latin1Text(name)),
-    );
+    const kept = keysAt(placed, ['XObject']).map(name => keysAt(placed, ['XObject', name, 'Resources', 'Font']));
     expect(kept).toStrictEqual([
       ['K110', 'K130'],
       ['K111', 'K130'],
