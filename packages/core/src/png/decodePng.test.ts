@@ -582,7 +582,7 @@ describe('PNG files with whole samples and a damaged ancillary chunk', () => {
   });
 });
 
-// A hand-built truecolour value whose channel count is too small for its colour type, which decodePng never returns.
+// A hand-built truecolour value for tests that replace its dimensions; it holds no samples, since those dimensions are refused, or give no pixels, before any is read.
 const TRUECOLOR: DecodedPng = {
   width: 2,
   height: 1,
