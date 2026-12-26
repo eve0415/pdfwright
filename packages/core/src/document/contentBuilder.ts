@@ -89,7 +89,7 @@ export interface CurrentGraphicsState extends TextStateKnowledge {
   overprintMode: 0 | 1 | 'inherited';
 }
 
-export type BlendingSpace = 'DeviceCMYK' | 'DeviceRGB' | 'DeviceGray' | 'inherited';
+export type BlendingSpace = DeviceColor['kind'] | 'inherited';
 
 // Whether one condition of an invisible white paint holds, or depends on the state the form inherits.
 export type WhiteCondition = boolean | 'inherited';
@@ -119,22 +119,23 @@ export interface ContentSummary {
   readonly depth: number;
 }
 
+// What the document whose content is built gives the builder: each register hook names the resource in the content's Resources, the same name for the same resource, and refuses a handle the document did not make.
 export interface ContentHooks {
-  registerGraphicsState?: (options: GraphicsStateOptions) => string;
-  registerSeparation?: (separation: Separation) => string;
-  registerIccSpace?: (space: IccBased) => string;
-  registerShading?: (shading: PdfShading) => string;
-  registerImage?: (image: PdfImage) => string;
-  imageMask?: (image: PdfImage) => boolean;
-  groupSummary?: (group: PdfGroup) => ContentSummary;
+  registerGraphicsState: (options: GraphicsStateOptions) => string;
+  registerSeparation: (separation: Separation) => string;
+  registerIccSpace: (space: IccBased) => string;
+  registerShading: (shading: PdfShading) => string;
+  registerImage: (image: PdfImage) => string;
+  imageMask: (image: PdfImage) => boolean;
+  groupSummary: (group: PdfGroup) => ContentSummary;
   // Refuses a mask this document cannot write; the mask returned keeps nothing of the caller's.
-  softMask?: (mask: SoftMask) => SoftMask;
-  registerGroup?: (group: PdfGroup) => string;
-  registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
-  registerOptionalContentGroup?: (group: PdfOptionalContentGroup) => string;
-  registerFont?: (font: PdfFont) => string;
-  prepareText?: (font: PdfFont, text: string, placeMarks: boolean, missingGlyph: MissingGlyph) => PreparedText;
-  prepareGlyphs?: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
+  softMask: (mask: SoftMask) => SoftMask;
+  registerGroup: (group: PdfGroup) => string;
+  registerForm: (form: PdfForm) => { readonly name: string; readonly reset: string };
+  registerOptionalContentGroup: (group: PdfOptionalContentGroup) => string;
+  registerFont: (font: PdfFont) => string;
+  prepareText: (font: PdfFont, text: string, placeMarks: boolean, missingGlyph: MissingGlyph) => PreparedText;
+  prepareGlyphs: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
   blendingSpace?: BlendingSpace;
   // True for a form, which starts from the graphics state of whatever content invokes it (ISO 32000-1:2008, 8.10.1).
@@ -234,8 +235,6 @@ export interface ContentSession {
   readonly finish: () => FinishedContent;
 }
 
-const EMPTY_SUMMARY: ContentSummary = { whiteRequirements: [], depth: 0 };
-
 // A condition of a form's paint where the form is placed: what the form set itself, or what it inherits from the caller.
 const settledCondition = (condition: WhiteCondition, caller: WhiteCondition): WhiteCondition => (condition === 'inherited' ? caller : condition);
 
@@ -261,22 +260,6 @@ const INITIAL_STATE: CurrentGraphicsState = {
   overprintStroke: false,
   overprintMode: 0,
   ...INITIAL_TEXT,
-};
-
-/** What tells a soft mask apart from others in one content stream: its group by an ordinal `groups` gives it, since handles have no text of their own. */
-export const softMaskKey = <Group extends object>(
-  mask: { readonly kind: SoftMask['kind']; readonly group: Group; readonly backdrop?: ReadonlyArray<number> | undefined } | 'None' | undefined,
-  groups: Map<Group, number>,
-): string | undefined => {
-  if (mask === undefined || mask === 'None') {
-    return mask;
-  }
-  let ordinal = groups.get(mask.group);
-  if (ordinal === undefined) {
-    ordinal = groups.size;
-    groups.set(mask.group, ordinal);
-  }
-  return JSON.stringify([mask.kind, ordinal, mask.backdrop]);
 };
 
 const graphicsStateOption = optionReader('graphicsState', 'graphics-state-options');
@@ -397,7 +380,7 @@ const DEVICE_OPERATORS = {
   DeviceGray: ['g', 'G'],
 } as const satisfies Record<DeviceColor['kind'], readonly [string, string]>;
 
-export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks = {}): ContentSession => {
+export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks): ContentSession => {
   const commands: Array<string> = [];
   let finished = false;
   // A failed callback can leave a text object or a marked-content sequence open.
@@ -462,13 +445,6 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   const blendingSpace = hooks.blendingSpace ?? 'DeviceCMYK';
   const whiteRequirements = new Map<string, WhiteRequirement>();
   const stack: Array<CurrentGraphicsState> = [];
-  const localStates = new Map<string, string>();
-  const maskGroups = new Map<object, number>();
-  const localSeparations = new Map<Separation, string>();
-  const localIccSpaces = new Map<IccBased, string>();
-  const localImages = new Map<PdfImage, string>();
-  const localGroups = new Map<PdfGroup, string>();
-  const localFonts = new Map<PdfFont, string>();
   const number = (value: ContentNumber): string => (typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
   // The determinant is exact at the precision of the emitted matrix.
   const scaled = (value: string): bigint => {
@@ -492,25 +468,6 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     if (Number(number(value)) < 0) {
       throw new ValidationError(`${name} must be non-negative`);
     }
-  };
-  const separationName = (separation: Separation): string => {
-    let name = localSeparations.get(separation);
-    if (name === undefined) {
-      name = hooks.registerSeparation?.(separation) ?? `CS${String(localSeparations.size + 1)}`;
-      localSeparations.set(separation, name);
-    }
-    return name;
-  };
-  const iccSpaceName = (space: IccBased): string => {
-    let name = localIccSpaces.get(space);
-    if (name === undefined) {
-      if (hooks.registerIccSpace === undefined) {
-        throw new ValidationError('an ICCBased colour needs content of the document that created its space', 'foreign-color-space');
-      }
-      name = hooks.registerIccSpace(space);
-      localIccSpaces.set(space, name);
-    }
-    return name;
   };
   // Writes a colour's operators and gives the colour checked, with components of its own, which becomes the current colour.
   const paintColor = (color: DeviceColor | Separation | IccColor, tint: number | undefined, stroking: boolean): DeviceColor | Separation | IccColor => {
@@ -538,7 +495,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
         throw new ValidationError('an ICCBased colour needs as many components in [0, 1] as its space has', 'color-components');
       }
       const operands = line(stroking ? 'SCN' : 'scn', components);
-      const name = iccSpaceName(color.space);
+      const name = hooks.registerIccSpace(color.space);
       push(`/${name} ${stroking ? 'CS' : 'cs'}\n`);
       push(operands);
       return { kind: 'ICCBased', space: color.space, components };
@@ -547,7 +504,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       if (tint === undefined || !Number.isFinite(tint) || tint < 0 || tint > 1) {
         throw new ValidationError('separation tint must be in [0, 1]');
       }
-      push(`/${separationName(color)} ${stroking ? 'CS' : 'cs'}\n`);
+      push(`/${hooks.registerSeparation(color)} ${stroking ? 'CS' : 'cs'}\n`);
       emit(stroking ? 'SCN' : 'scn', [tint]);
       return color;
     }
@@ -771,47 +728,22 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     graphicsState: (options): void => {
       afterPath(STATE_CHANGE);
       const normalized = normalizeGraphicsState(options, state, mask => {
-        if (hooks.softMask === undefined) {
-          throw new ValidationError('a soft mask needs content of the document that created its group', 'soft-mask');
-        }
         const checked = hooks.softMask(mask);
         // The mask's group is a form of its own, painted with what follows (ISO 32000-1:2008, 11.6.5.2).
-        reach(depth + 1 + (hooks.groupSummary?.(checked.group) ?? EMPTY_SUMMARY).depth);
+        reach(depth + 1 + hooks.groupSummary(checked.group).depth);
         return checked;
       });
-      const key = JSON.stringify([
-        normalized.fillAlpha,
-        normalized.strokeAlpha,
-        normalized.blendMode,
-        normalized.overprintStroke,
-        normalized.overprintFill,
-        normalized.overprintMode,
-        softMaskKey(normalized.softMask, maskGroups),
-      ]);
-      let name = localStates.get(key);
-      if (name === undefined) {
-        name = hooks.registerGraphicsState?.(normalized) ?? `GS${String(localStates.size + 1)}`;
-        localStates.set(key, name);
-      }
-      push(`/${name} gs\n`);
+      push(`/${hooks.registerGraphicsState(normalized)} gs\n`);
     },
     shading: (shading): void => {
       outsidePath('a shading cannot be painted');
-      const name = hooks.registerShading?.(shading);
-      if (name === undefined) {
-        throw new ValidationError('a shading needs content of the document that created it', 'foreign-shading');
-      }
-      push(`/${name} sh\n`);
+      push(`/${hooks.registerShading(shading)} sh\n`);
     },
     image: (image, matrix, options): void => {
       outsidePath('an image cannot be drawn');
-      const record = hooks.imageMask?.(image) === true ? assessPaint(false, options) : undefined;
+      const record = hooks.imageMask(image) ? assessPaint(false, options) : undefined;
       reach(depth + 1);
-      let name = localImages.get(image);
-      if (name === undefined) {
-        name = hooks.registerImage?.(image) ?? `Im${String(localImages.size + 1)}`;
-        localImages.set(image, name);
-      }
+      const name = hooks.registerImage(image);
       // ISO 32000-1:2008, 8.9.4 paints an image XObject into the unit square under the current transformation matrix.
       emit('q');
       emit('cm', matrix);
@@ -840,24 +772,17 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       }
       const transform = [writtenA, writtenB, writtenC, writtenD, number(e), number(f)].join(' ');
       reach(depth + 2);
-      const resource = hooks.registerForm?.(form);
-      if (resource === undefined) {
-        throw new ValidationError('a placed form needs a target document', 'foreign-form');
-      }
+      const resource = hooks.registerForm(form);
       // ISO 32000-1:2008, 8.4.2 and 8.5.2: the path is outside the saved graphics state. End it before Q restores the caller's clip.
       push(`q\n${transform} cm\n/${resource.reset} gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/${resource.name} Do\nn\nQ\n`);
     },
     group: (group, matrix, options): void => {
       outsidePath('a group cannot be drawn');
-      const summary = hooks.groupSummary?.(group) ?? EMPTY_SUMMARY;
+      const summary = hooks.groupSummary(group);
       // The placement's own q, then Do, which ISO 32000-1:2008, 8.10.1 says "Saves the current graphics state", then the form's own nesting.
       reach(depth + 2 + summary.depth);
       const records = assessGroup(summary, options);
-      let name = localGroups.get(group);
-      if (name === undefined) {
-        name = hooks.registerGroup?.(group) ?? `Fm${String(localGroups.size + 1)}`;
-        localGroups.set(group, name);
-      }
+      const name = hooks.registerGroup(group);
       emit('q');
       emit('cm', matrix);
       push(`/${name} Do\n`);
@@ -869,10 +794,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     optionalContent: (group, draw): void => {
       outsideText();
       betweenPaths();
-      const name = hooks.registerOptionalContentGroup?.(group);
-      if (name === undefined) {
-        throw new ValidationError('optional content needs a group created by this document', 'foreign-optional-content-group');
-      }
+      const name = hooks.registerOptionalContentGroup(group);
       const previous = optionalContentSaveDepth;
       optionalContentSaveDepth = depth;
       // ISO 32000-1:2008, 8.11.3.2 and 14.6.2: the OC tag takes a named property list and brackets complete graphics objects.
@@ -900,26 +822,9 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
             push,
             number,
             state: () => state,
-            registerFont: font => {
-              let name = localFonts.get(font);
-              if (name === undefined) {
-                name = hooks.registerFont?.(font) ?? `F${String(localFonts.size + 1)}`;
-                localFonts.set(font, name);
-              }
-              return name;
-            },
-            prepareText: (font, text, placeMarks, missingGlyph) => {
-              if (hooks.prepareText === undefined) {
-                throw new ValidationError('this content has no document to encode text with');
-              }
-              return hooks.prepareText(font, text, placeMarks, missingGlyph);
-            },
-            prepareGlyphs: (font, clusters) => {
-              if (hooks.prepareGlyphs === undefined) {
-                throw new InvalidArgumentError('glyph drawing needs an embedded font', 'glyph-font');
-              }
-              return hooks.prepareGlyphs(font, clusters);
-            },
+            registerFont: hooks.registerFont,
+            prepareText: hooks.prepareText,
+            prepareGlyphs: hooks.prepareGlyphs,
             checkFill: options => assessPaint(false, options),
           },
           draw,

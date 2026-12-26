@@ -44,7 +44,7 @@ import { zeroRunZlib } from '../testing/zeroRunZlib.ts';
 
 import { createBudget } from './budget.ts';
 import { internalsOf, withDocumentOperation } from './documentInternals.ts';
-import { openImageRows } from './imageRows.ts';
+import { openImageRows, readImageRowsOptions } from './imageRows.ts';
 import { loadDocument } from './loadDocument.ts';
 import { readDecodedStream } from './loadedStreams.ts';
 
@@ -1942,26 +1942,33 @@ describe('imageRows', () => {
       expect(mustPropagate(error)).toBe(true);
     });
 
-    it.each([
-      null,
-      false,
-      17,
-      'options',
-      { maxRowBytes: -1 },
-      { maxRowBytes: 0.5 },
-      { maxRowBytes: '8' },
-      { predictorRows: 'none' },
-      { predictorRows: true },
-      { maxCoefficientBytes: 0 },
-      { maxCoefficientBytes: 1.5 },
-      { maxCoefficientBytes: '8' },
-    ])('refuses the options %j', options => {
+    it.each<readonly [unknown, string]>([
+      [null, 'options'],
+      [false, 'options'],
+      [17, 'options'],
+      ['options', 'options'],
+      [{ maxRowBytes: -1 }, 'options.maxRowBytes'],
+      [{ maxRowBytes: 0.5 }, 'options.maxRowBytes'],
+      [{ maxRowBytes: '8' }, 'options.maxRowBytes'],
+      [{ maxProcessedBytes: -1 }, 'options.maxProcessedBytes'],
+      [{ maxFilterOutputBytes: -1 }, 'options.maxFilterOutputBytes'],
+      [{ maxCoefficientBytes: 0 }, 'options.maxCoefficientBytes'],
+      [{ maxCoefficientBytes: 1.5 }, 'options.maxCoefficientBytes'],
+      [{ maxCoefficientBytes: '8' }, 'options.maxCoefficientBytes'],
+      [{ maxScans: 0 }, 'options.maxScans'],
+      [{ maxHeldBytes: -1 }, 'options.maxHeldBytes'],
+      [{ predictorRows: 'none' }, 'options.predictorRows'],
+      [{ predictorRows: true }, 'options.predictorRows'],
+      [{ colorSpaceResources: 5 }, 'options.colorSpaceResources'],
+      [{ onIndirectRead: 17 }, 'options.onIndirectRead'],
+      [{ onWarning: 17 }, 'options.onWarning'],
+    ])('refuses the options %j with the argument %s', (options, argument) => {
       const document = load();
       const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
       const objects = internalObjects(document);
-      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+      const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions(options)));
       expect(open).toThrow(InvalidArgumentError);
-      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options', argument }));
     });
   });
 
@@ -2070,7 +2077,9 @@ describe('imageRows', () => {
       );
       const expected = document.decodeStream(reference).data.slice(0, 3509);
       const objects = internalObjects(document);
-      const rows = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, { predictorRows: 'any' }));
+      const rows = withDocumentOperation(document, () =>
+        openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions({ predictorRows: 'any' })),
+      );
       const read: Array<Uint8Array> = [];
       const charged = chargeOf(() => {
         read.push(...rows());
@@ -2457,11 +2466,16 @@ describe('imageRows', () => {
       const objects = internalObjects(document);
       const warnings: Array<string> = [];
       const open = withDocumentOperation(document, () =>
-        openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, {
-          onWarning: (warning: LoadWarning) => {
-            warnings.push(warning.code);
-          },
-        }),
+        openImageRows(
+          objects,
+          reference,
+          Number.MAX_SAFE_INTEGER,
+          readImageRowsOptions({
+            onWarning: (warning: LoadWarning) => {
+              warnings.push(warning.code);
+            },
+          }),
+        ),
       );
       let read: ReturnType<typeof rowsUntilError> = { rows: [], error: undefined };
       const charged = chargeOf(() => {
@@ -2602,7 +2616,7 @@ describe('imageRows', () => {
       const reference = addImage(document, { ...gray(100, 1), Filter: pdfName('ASCIIHexDecode') }, encoded);
       const objects = internalObjects(document);
       const read = (options: ImageRowsOptions) => {
-        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions(options)));
         return chargeOf(() => {
           expect(Array.from(open())).toStrictEqual([tallRows[0]]);
         });
@@ -2716,7 +2730,7 @@ describe('imageRows', () => {
       const reference = addImage(document, { ...gray(100, 1), ...flate() }, encoded);
       const objects = internalObjects(document);
       const read = (options: ImageRowsOptions) => {
-        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, options));
+        const open = withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions(options)));
         return chargeOf(() => {
           expect(Array.from(open())).toHaveLength(1);
         });

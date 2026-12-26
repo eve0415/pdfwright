@@ -4,8 +4,8 @@ import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../ob
 import type { CallbackResult } from '../operation/deferredResult.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { EndstreamIndex } from '../parse/endstreamIndex.ts';
-import type { FileSource } from '../parse/indirectObject.ts';
-import type { LexContext } from '../parse/lexer.ts';
+import type { FileSource, ParsedIndirectObject } from '../parse/indirectObject.ts';
+import type { IrregularToken, LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { HeaderMismatch, ObjectIndex } from '../xref/objectIndex.ts';
@@ -206,6 +206,17 @@ const LENGTH = pdfName('Length').bytes;
 const quietly = (): void => {
   // Reported when the object was first read.
 };
+
+// The `LexContext.irregularToken` that records in `spelling` what it is told of: an irregular literal string is one that holds a CARRIAGE RETURN, and an irregular number or name makes the object irregular.
+const recordIn =
+  (spelling: { regular: boolean; carriageReturn: boolean }) =>
+  (_offset: number, kind: IrregularToken): void => {
+    if (kind === 'string') {
+      spelling.carriageReturn = true;
+    } else {
+      spelling.regular = false;
+    }
+  };
 
 /** The objects of a source file: resolved lazily from their byte spans and kept in a bounded cache. */
 export class ObjectStore {
@@ -803,7 +814,6 @@ export class ObjectStore {
     this.nest();
     this.resolving.add(objectNumber);
     try {
-      const meter = currentMeter();
       const context = {
         ...this.context,
         warn: (warning: LoadWarning): void => {
@@ -811,31 +821,43 @@ export class ObjectStore {
           this.context.warn(warning);
         },
       };
-      const parsed = this.source.parseAt(entry.location, context, meter, (window, local, lexContext, parseMeter) =>
-        parseIndirectObject(
-          window,
-          local,
-          {
-            ...lexContext,
-            maxNesting: this.context.maxNesting,
-            maxObjectValues: this.context.maxObjectValues,
-            resolveLength: (number, generation) =>
-              aside === undefined ? this.resolveLength(number, generation) : aside(() => this.resolveLength(number, generation)),
-            endstreams: this.endstreams,
-            source: this.source,
-            data,
-          },
-          parseMeter,
-        ),
+      return this.parseInFile(objectNumber, entry, context, data, (number, generation) =>
+        aside === undefined ? this.resolveLength(number, generation) : aside(() => this.resolveLength(number, generation)),
       );
-      if (parsed.objectNumber !== objectNumber || parsed.generation !== entry.generation) {
-        throw new ParseError(`object ${String(objectNumber)} ${String(entry.generation)} is not at its cross-reference offset`, entry.location);
-      }
-      return parsed;
     } finally {
       this.resolving.delete(objectNumber);
       this.depth--;
     }
+  }
+
+  // Parses the object of the file at the offset of its in-use entry, and refuses one whose header gives another object number or generation (ISO 32000-1:2008, 7.3.10 and 7.5.4). Every parse of an object of the file is this one, so that reading it again for its spelling judges what was read.
+  private parseInFile(
+    objectNumber: number,
+    entry: { readonly location: number; readonly generation: number },
+    context: LexContext,
+    data: 'read' | 'skip',
+    resolveLength: (objectNumber: number, generation: number) => number | undefined,
+  ): ParsedIndirectObject {
+    const parsed = this.source.parseAt(entry.location, context, currentMeter(), (window, local, lexContext, parseMeter) =>
+      parseIndirectObject(
+        window,
+        local,
+        {
+          ...lexContext,
+          maxNesting: this.context.maxNesting,
+          maxObjectValues: this.context.maxObjectValues,
+          resolveLength,
+          endstreams: this.endstreams,
+          source: this.source,
+          data,
+        },
+        parseMeter,
+      ),
+    );
+    if (parsed.objectNumber !== objectNumber || parsed.generation !== entry.generation) {
+      throw new ParseError(`object ${String(objectNumber)} ${String(entry.generation)} is not at its cross-reference offset`, entry.location);
+    }
+    return parsed;
   }
 
   /**
@@ -974,37 +996,12 @@ export class ObjectStore {
       warn: warning => {
         read.regular &&= warning.code !== 'stream-length-recovered';
       },
-      irregularToken: (_offset, kind) => {
-        if (kind === 'string') {
-          read.carriageReturn = true;
-        } else {
-          read.regular = false;
-        }
-      },
+      irregularToken: recordIn(read),
     };
-    const meter = currentMeter();
-    const parsed = this.source.parseAt(entry.location, context, meter, (window, local, lexContext, parseMeter) =>
-      parseIndirectObject(
-        window,
-        local,
-        {
-          ...lexContext,
-          maxNesting: this.context.maxNesting,
-          maxObjectValues: this.context.maxObjectValues,
-          resolveLength: number => {
-            lengths.push(number);
-            return lengthOf(number);
-          },
-          endstreams: this.endstreams,
-          source: this.source,
-          data,
-        },
-        parseMeter,
-      ),
-    );
-    if (parsed.objectNumber !== objectNumber || parsed.generation !== entry.generation) {
-      throw new ParseError(`object ${String(objectNumber)} ${String(entry.generation)} is not at its cross-reference offset`, entry.location);
-    }
+    const parsed = this.parseInFile(objectNumber, entry, context, data, number => {
+      lengths.push(number);
+      return lengthOf(number);
+    });
     return {
       value: parsed.value,
       spelling: { regular: read.regular && closedInteger(parsed.value, parsed.source), carriageReturn: read.carriageReturn },
@@ -1020,19 +1017,12 @@ export class ObjectStore {
     }
     const { value, source } = kept;
     const end = source.stream?.dictionaryEnd ?? source.valueEnd;
-    let regular = true;
-    let carriageReturn = false;
+    const spelling = { regular: true, carriageReturn: false };
     const context: LexContext = {
       maxTokenBytes: this.context.maxTokenBytes,
       maxObjectBytes: this.context.maxObjectBytes,
       warn: quietly,
-      irregularToken: (_offset, kind) => {
-        if (kind === 'string') {
-          carriageReturn = true;
-        } else {
-          regular = false;
-        }
-      },
+      irregularToken: recordIn(spelling),
     };
     const meter = currentMeter();
     this.source.parseAt(source.valueStart, context, meter, (window, local, lexContext, parseMeter) => {
@@ -1045,7 +1035,7 @@ export class ObjectStore {
         chargeLexer(parseMeter, lexer);
       }
     });
-    regular &&= closedInteger(value, source);
+    spelling.regular &&= closedInteger(value, source);
     // A stream ends where its Length says when the Length is the length of the data it was read with.
     const lengths: Array<number> = [];
     if (value.kind === 'stream' && source.stream !== undefined) {
@@ -1054,9 +1044,9 @@ export class ObjectStore {
         lengths.push(length.objectNumber);
       }
       const declared = length?.kind === 'reference' ? lengthOf(length.objectNumber) : length?.kind === 'integer' ? length.value : undefined;
-      regular &&= declared === source.stream.dataEnd - source.stream.dataStart;
+      spelling.regular &&= declared === source.stream.dataEnd - source.stream.dataStart;
     }
-    return { value, spelling: { regular, carriageReturn }, lengths };
+    return { value, spelling, lengths };
   }
 
   // An object of the file read as the Length of a stream, or as a value a decode needs: with no Length of its own followed.
@@ -1193,8 +1183,7 @@ export class ObjectStore {
 
   // A member of an object stream whose container is regular, read with a context of its own so that its warnings, reported when it was first read, are not reported again.
   private member(objectNumber: number, entry: { readonly location: number; readonly generation: number }, decoded: Map<number, DecodedObjectStream>): Reread {
-    let regular = true;
-    let carriageReturn = false;
+    const spelling = { regular: true, carriageReturn: false };
     this.announceObject(objectNumber);
     const value = parseMember(
       this.decodedStream(entry.location, decoded),
@@ -1202,17 +1191,11 @@ export class ObjectStore {
       {
         ...this.context,
         warn: quietly,
-        irregularToken: (_offset, kind) => {
-          if (kind === 'string') {
-            carriageReturn = true;
-          } else {
-            regular = false;
-          }
-        },
+        irregularToken: recordIn(spelling),
       },
       currentMeter(),
     );
-    return { value, spelling: { regular, carriageReturn }, lengths: [] };
+    return { value, spelling, lengths: [] };
   }
 
   /** The parsed object, from the cache when present. */

@@ -1,20 +1,25 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
+import type { DeviceColor } from './color.ts';
 import type { ImageEncoding, ImageInput } from './encodedImage.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { ZlibDeflater, deflateZlib } from '../flate/deflate.ts';
+import { streamMd5 } from '../hash/streamMd5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { sameStreamBytes } from '../object/streamBytes.ts';
 
 import { separationObject } from './separation.ts';
 
 /** A device colour space or document-owned Separation for an image XObject under ISO 32000-1:2008, 8.9.5.1, Table 89. */
-export type ImageColorSpace = 'DeviceRGB' | 'DeviceCMYK' | 'DeviceGray' | Separation;
+export type ImageColorSpace = DeviceColor['kind'] | Separation;
 
 /** Interleaved 8-bit samples or packed 1-bit stencil rows. */
 export interface ImageSamples {
@@ -113,17 +118,68 @@ export interface SoftMaskRecord extends ImageEncoding {
 export interface ImageRecord extends ImageEncoding {
   readonly width: number;
   readonly height: number;
-  readonly colorSpace: 'DeviceRGB' | 'DeviceCMYK' | 'DeviceGray' | 'ImageMask' | SeparationRecord;
+  readonly components: 1 | 3 | 4;
+  readonly colorSpace: DeviceColor['kind'] | 'ImageMask' | SeparationRecord;
   readonly softMask: SoftMaskRecord | undefined;
 }
 
 /** Owned encoding and layout shared by prepared image attachments. */
 export interface PreparedImageRecord extends Omit<ImageRecord, 'colorSpace'> {
-  readonly components: 1 | 3 | 4;
   readonly bitsPerComponent: 1 | 8;
 }
 
 const preparedImages = new WeakMap<PreparedImage, PreparedImageRecord>();
+
+// What a soft mask's samples are read by: masks alike in it, with the same encoded data, are one mask. DecodeParms of predictor 1 say what their absence does (ISO 32000-1:2008, 7.4.4.3, Table 8).
+const softMaskLayout = ({ width, height, filter, decodeParms }: SoftMaskRecord): string =>
+  JSON.stringify([
+    width,
+    height,
+    filter,
+    ...(decodeParms === undefined || decodeParms.predictor === 1
+      ? []
+      : [decodeParms.predictor, decodeParms.colors, decodeParms.bitsPerComponent, decodeParms.columns]),
+  ]);
+
+interface SharedMask<Written> {
+  readonly data: StreamBytes;
+  written: Written;
+}
+
+/** The soft masks a document has written, each with what the writer keeps of it, so that images whose masks are alike share one object. */
+export class SoftMasks<Written> {
+  private readonly masks = new Map<string, Array<SharedMask<Written>>>();
+  // The list each mask was added to, in the order they were added.
+  private readonly added: Array<Array<SharedMask<Written>>> = [];
+
+  /** What was written for a mask alike `mask`, where `holds` says it still stands, and otherwise what `write` writes for it now. */
+  share(mask: SoftMaskRecord, holds: (written: Written) => boolean, write: () => Written): Written {
+    const key = `${hexText(streamMd5(mask.data))} ${softMaskLayout(mask)}`;
+    const alike = this.masks.get(key) ?? [];
+    const shared = alike.find(candidate => sameStreamBytes(candidate.data, mask.data));
+    if (shared !== undefined) {
+      if (!holds(shared.written)) {
+        shared.written = write();
+      }
+      return shared.written;
+    }
+    const written = write();
+    alike.push({ data: mask.data, written });
+    this.added.push(alike);
+    this.masks.set(key, alike);
+    return written;
+  }
+
+  /** Notes the masks added so far; the function returned forgets those added since. */
+  checkpoint(): () => void {
+    const { length } = this.added;
+    return () => {
+      for (const alike of this.added.splice(length)) {
+        alike.pop();
+      }
+    };
+  }
+}
 
 const validDimension = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
@@ -169,7 +225,7 @@ const refuseEncodedImage = (): never => {
   throw new InvalidArgumentError('encoded image data must be prepared with prepareFlateImage or prepareJpegImage', 'invalid-image-options');
 };
 
-// Deflates one plane of interleaved 8-bit samples, `count` bytes at `offset` in every pixel of `stride` bytes, de-interleaving one row at a time into a reused buffer. The output is deflateZlib's for the plane joined (flate/deflate.ts:68-71).
+// Deflates one plane of interleaved 8-bit samples, `count` bytes at `offset` in every pixel of `stride` bytes, de-interleaving one row at a time into a reused buffer. ZlibDeflater gives the same bytes however its input is divided, so the output is deflateZlib's for the plane joined.
 const deflatePlane = (
   bytes: Uint8Array,
   width: number,
@@ -358,11 +414,10 @@ export const imageObject = (image: ImageRecord, softMaskObjectNumber?: number): 
   }
   if (image.inverted === true) {
     // ISO 32000-1:2008, 8.9.5.2, Table 89: Decode [1 0] for each component maps a sample of 0 to 1, which reverses inverted samples, such as Adobe's inverted CMYK after DCT decoding (7.4.8).
-    const components = image.colorSpace === 'DeviceCMYK' ? 4 : image.colorSpace === 'DeviceRGB' ? 3 : 1;
     dictionary.set(
       pdfName('Decode').bytes,
       pdfArray(
-        Array.from({ length: components }, () => [1, 0])
+        Array.from({ length: image.components }, () => [1, 0])
           .flat()
           .map(pdfInteger),
       ),

@@ -85,7 +85,8 @@ import { dropAdded } from './dropAdded.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
-import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows } from './imageRows.ts';
+import { SoftMasks } from './image.ts';
+import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows, readImageRowsOptions } from './imageRows.ts';
 import { createdGroupVersion, listCreatedGroup, orderAwaits, orderLoadedGroups, separatedGroup } from './loadedLayers.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
@@ -486,8 +487,8 @@ const sessionOptions = (options: LoadOptions, sourceLength: number): Omit<LoadSe
   return { ...limits, maxPinnedObjectStreamBytes: count(options.maxPinnedObjectStreamBytes, pinnedDefault, 'maxPinnedObjectStreamBytes') };
 };
 
-const recoverySaveWarnings = (log: LoadLog): Array<SaveWarning> =>
-  log.unreadableObjects.map(objectNumber => ({
+const recoverySaveWarnings = (unreadableObjects: ReadonlyArray<number>): Array<SaveWarning> =>
+  unreadableObjects.map(objectNumber => ({
     code: 'recovery-object-dropped',
     detail: `unreadable object ${String(objectNumber)} was left out after reconstruction`,
     objectNumber,
@@ -497,13 +498,10 @@ interface LoadedParts {
   readonly read: ReadStructure;
   readonly log: LoadLog;
   readonly pages: ReadonlyArray<PageEntry>;
-  readonly maxNesting: number;
-  readonly maxDecodedBytes: number;
   readonly limits: OperationLimits & { readonly maxSourceReadBytes: number };
   readonly asciiOnlyColorants: boolean;
   readonly documentLimits: DocumentLimits;
   readonly loadSpent: LoadedDocument['loadSpent'];
-  readonly maxHeldBytes: number;
 }
 
 const VERSION = pdfName('Version').bytes;
@@ -527,11 +525,12 @@ class LoadedPdf implements LoadedDocument {
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly settledStreams: ContentContext['settledStreams'] = new Map();
   private readonly editKeys: ContentContext['editKeys'] = new WeakMap();
+  private readonly softMasks: ContentContext['softMasks'] = new SoftMasks();
   private readonly layers: LoadedLayers = { groups: [], written: undefined };
   /** The handles of `layers.groups`, in the same order. */
   private readonly layerHandles: Array<PdfOptionalContentGroup> = [];
   private readonly base: SaveBase | undefined;
-  private readonly maxDecodedBytes: number;
+  private readonly unreadableObjects: ReadonlyArray<number>;
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
   private readonly documentLimits: DocumentLimits;
   private readonly spent: LoadedDocument['loadSpent'];
@@ -546,7 +545,7 @@ class LoadedPdf implements LoadedDocument {
       object: value => this.object(value),
     });
     this.base = parts.read.base;
-    this.maxDecodedBytes = parts.maxDecodedBytes;
+    this.unreadableObjects = parts.read.unreadableObjects ?? [];
     this.operationLimits = parts.limits;
     this.documentLimits = parts.documentLimits;
     this.spent = parts.loadSpent;
@@ -573,10 +572,10 @@ class LoadedPdf implements LoadedDocument {
       pages: this.pages,
       structure: this.sourceStructure,
       base: this.base,
-      maxDecodedBytes: parts.maxDecodedBytes,
+      maxDecodedBytes: parts.documentLimits.maxDecodedBytes,
       ...parts.limits,
-      maxNesting: parts.maxNesting,
-      maxHeldBytes: parts.maxHeldBytes,
+      maxNesting: parts.documentLimits.maxNesting,
+      maxHeldBytes: parts.documentLimits.maxHeldBytes,
       loadWarnings: parts.log.warnings.length,
       lowerPdfX4Version: catalogLowered => {
         this.pdfx4Version = true;
@@ -707,6 +706,7 @@ class LoadedPdf implements LoadedDocument {
       dropAdded(formNumbers),
       dropAdded(copiedNumbers),
       dropAdded(registeredOptionalContent),
+      this.softMasks.checkpoint(),
     ];
     const fonts = new Map(this.placed.fontNumbers);
     const fontBuilds = new Map(this.fontBuilds);
@@ -764,6 +764,7 @@ class LoadedPdf implements LoadedDocument {
         features: this.features,
         settledStreams: this.settledStreams,
         editKeys: this.editKeys,
+        softMasks: this.softMasks,
         isolation: items => isolationOf(this.internals, items),
         updateCatalog: this.updateCatalog,
         fontBuilds: this.fontBuilds,
@@ -875,7 +876,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   decodeStream(reference: PdfReference, options?: DecodeStreamOptions): DecodedStream {
-    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options, this.shown, internalsOf(this)));
+    return this.operation(() => readDecodedStream(this.objects, reference, this.documentLimits.maxDecodedBytes, options, this.shown, internalsOf(this)));
   }
 
   encodedStream(reference: PdfReference): EncodedStream {
@@ -884,10 +885,11 @@ class LoadedPdf implements LoadedDocument {
 
   imageRows(reference: PdfReference, options?: ImageRowsOptions): ImageRows {
     const { maxProcessedBytes, rows } = this.operation(() => {
-      const processed = imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options);
+      const checked = readImageRowsOptions(options);
+      const processed = imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, checked);
       return {
         maxProcessedBytes: processed,
-        rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown, imageRowsHeld(this.internals, options)),
+        rows: openImageRows(this.objects, reference, this.documentLimits.maxDecodedBytes, checked, this.shown, imageRowsHeld(this.internals, checked)),
       };
     });
     return Object.assign(readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes }), rows.layout);
@@ -913,8 +915,9 @@ class LoadedPdf implements LoadedDocument {
     if (stream.dictionary.has(EXTERNAL_FILE)) {
       throw new InvalidArgumentError('an external-file stream cannot have its local data replaced');
     }
-    if (data.length > this.maxDecodedBytes) {
-      throw new ResourceLimitError('max-decoded-bytes', `replacement stream exceeds maxDecodedBytes (${String(this.maxDecodedBytes)} bytes)`);
+    const { maxDecodedBytes } = this.documentLimits;
+    if (data.length > maxDecodedBytes) {
+      throw new ResourceLimitError('max-decoded-bytes', `replacement stream exceeds maxDecodedBytes (${String(maxDecodedBytes)} bytes)`);
     }
     const compressed = deflateZlib(data);
     const dictionary = cloneDictionaryShallow(stream.dictionary);
@@ -1056,7 +1059,7 @@ class LoadedPdf implements LoadedDocument {
     // New objects, then the Length objects of produced streams, are numbered above every number the source uses; the limit is checked before the save hook and the page box check serialize references to them.
     refuseObjectNumber(this.objects.size + this.objects.producedStreams.size - 1);
     const changes = new Map(this.objects.changes);
-    const warnings: Array<SaveWarning> = recoverySaveWarnings(this.log);
+    const warnings: Array<SaveWarning> = recoverySaveWarnings(this.unreadableObjects);
     const lowerVersion = this.pdfx4Version && versionNumber(this.sourceStructure.headerVersion) > 16;
     if (lowerVersion || this.pdfx4CatalogLowered) {
       warnings.push({ code: 'version-lowered', detail: 'the PDF version was lowered to 1.6 for PDF/X-4 output' });
@@ -1157,35 +1160,13 @@ export const loadDocumentHeld = (
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
   return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => {
-    const document = load(source, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes, held: loadHeld });
+    // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
+    const endstreams = new EndstreamIndex(source);
+    const load = (): LoadedDocument => loadParts(source, endstreams, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes });
+    const document = loadHeld === undefined ? load() : holdLoad(loadHeld, source, endstreams, load);
     registerSourceOwner(document, allowance);
     return document;
   });
-};
-
-const load = (
-  source: ByteSource,
-  {
-    options,
-    limits,
-    maxLoadProcessedBytes,
-    maxHeldBytes,
-    maxLoadHeldBytes,
-    held,
-  }: {
-    options: LoadOptions;
-    limits: LoadedParts['limits'];
-    maxLoadProcessedBytes: number;
-    maxHeldBytes: number;
-    maxLoadHeldBytes: number;
-    held: HeldBytes | undefined;
-  },
-): LoadedDocument => {
-  // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
-  const endstreams = new EndstreamIndex(source);
-  return held === undefined
-    ? loadParts(source, endstreams, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes })
-    : holdLoad(held, source, endstreams, () => loadParts(source, endstreams, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes }));
 };
 
 const loadParts = (
@@ -1290,8 +1271,6 @@ const loadParts = (
     read: { ...read, structure: { ...read.structure, status } },
     log,
     pages,
-    maxNesting: session.options.maxNesting,
-    maxDecodedBytes: session.options.maxDecodedBytes,
     limits,
     asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
     documentLimits: Object.freeze({
@@ -1312,6 +1291,5 @@ const loadParts = (
       maxLoadHeldBytes,
     }),
     loadSpent,
-    maxHeldBytes,
   });
 };

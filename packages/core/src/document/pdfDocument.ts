@@ -2,33 +2,31 @@ import type { CreatedMetadataOptions, SuppliedMetadata } from '../metadata/creat
 import type { DocumentInfo } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject, PdfVersion } from '../write/writeDocument.ts';
+import type { DeviceColor } from './color.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHost } from './documentHost.ts';
-import type { FontNumbers, FontRecord, WritingMode } from './fontRecord.ts';
+import type { FontFace, FontNumbers, FontRecord } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
-import type { ImageRecord, SoftMaskRecord } from './image.ts';
+import type { ImageRecord } from './image.ts';
 import type { DocumentPieceInfoInput, PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
 import type { PdfRect } from './rect.ts';
 import type { GroupRecord, ImageObjectNumbers, ResourceNumbers, ResourceRecord } from './resourceRecord.ts';
 import type { OptionalContentGroupRecord, OptionalContentOrderRecord, PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
-import { hexText } from '../bytes/hexText.ts';
 import { pdfDateObject } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { streamMd5 } from '../hash/streamMd5.ts';
 import { formatLength } from '../length/length.ts';
 import { createdPacket, packetStream, validateCreatedMetadata } from '../metadata/createdMetadata.ts';
 import { documentInfoDictionary } from '../metadata/documentInfo.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
-import { retainStreamBytes, sameStreamBytes } from '../object/streamBytes.ts';
+import { retainStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, defaultMaxImageBytes, defaultMaxProcessedBytes, withOperation } from '../operation/operation.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { writeDocument } from '../write/writeDocument.ts';
@@ -36,10 +34,10 @@ import { writeDocument } from '../write/writeDocument.ts';
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { dropAdded } from './dropAdded.ts';
-import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
+import { numberFonts, registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
-import { imageObject, softMaskObject } from './image.ts';
+import { SoftMasks, imageObject, softMaskObject } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
 import { checkpointResources, createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
@@ -89,7 +87,7 @@ export interface PageOptions {
   /** Optional artwork boundary. */
   artBox?: PdfRect;
   /** Page transparency group and its compositing colour space. */
-  group?: { colorSpace: 'DeviceCMYK' | 'DeviceRGB' | 'DeviceGray' };
+  group?: { colorSpace: DeviceColor['kind'] };
 }
 
 /** Creates pages, plates, images, groups, optional content, objects, and page-piece data, then saves buffered bytes under ISO 32000-1:2008, 7.7–8.11 and 14.5. */
@@ -113,7 +111,6 @@ export interface PdfPage {
 }
 
 interface PageBuildContext {
-  fractionDigits: number;
   contentStart: number;
   resourceNumbers: ResourceNumbers;
 }
@@ -151,35 +148,19 @@ const validateBox = (box: PdfRect, mediaBox: PdfRect, fractionDigits: number): v
   }
 };
 
-// What a soft mask's samples are read by: masks alike in it, with the same encoded data, are one mask. DecodeParms of predictor 1 say what their absence does (ISO 32000-1:2008, 7.4.4.3, Table 8).
-const softMaskLayout = ({ width, height, filter, decodeParms }: SoftMaskRecord): string =>
-  JSON.stringify([
-    width,
-    height,
-    filter,
-    ...(decodeParms === undefined || decodeParms.predictor === 1
-      ? []
-      : [decodeParms.predictor, decodeParms.colors, decodeParms.bitsPerComponent, decodeParms.columns]),
-  ]);
-
 const allocateImageNumbers = (images: ReadonlyArray<ImageRecord>, firstNumber: number) => {
   let nextNumber = firstNumber;
   const numbersByImage = new Map<ImageRecord, ImageObjectNumbers>();
-  const masks = new Map<string, Array<{ readonly data: StreamBytes; readonly number: number }>>();
+  const masks = new SoftMasks<number>();
   for (const image of images) {
     const numbers: ImageObjectNumbers = { parent: nextNumber };
     if (image.softMask !== undefined) {
-      const mask = image.softMask;
-      const key = `${hexText(streamMd5(mask.data))} ${softMaskLayout(mask)}`;
-      const candidates = masks.get(key) ?? [];
-      const shared = candidates.find(candidate => sameStreamBytes(candidate.data, mask.data));
-      if (shared === undefined) {
-        numbers.mask = nextNumber++;
-        candidates.push({ data: mask.data, number: numbers.mask });
-        masks.set(key, candidates);
-      } else {
-        numbers.mask = shared.number;
-      }
+      // Every number a created document gives a mask stands until it is saved.
+      numbers.mask = masks.share(
+        image.softMask,
+        () => true,
+        () => nextNumber++,
+      );
       numbers.parent = nextNumber;
     }
     nextNumber++;
@@ -217,31 +198,27 @@ const allocateGroupNumbers = (groups: ReadonlyArray<GroupRecord>, firstNumber: n
   return numbers;
 };
 
-// Fonts some page or group draws, in the order embedFont added them; a font no content draws is not written. Each drawn font's block starts with the Type 0 font of its horizontal handle when content draws that, else of its vertical one, and the vertical Type 0 font of a font drawn both ways follows every block, so a document that draws only horizontal handles numbers its fonts as it would without vertical writing.
+// Fonts some page or group draws, in the order embedFont added them; a font no content draws is not written. numberFonts is given their faces in that order, so a document that draws only horizontal handles numbers its fonts as it would without vertical writing.
 const allocateFontNumbers = (fonts: ReadonlyArray<FontRecord>, users: ReadonlyArray<ResourceRecord>, firstNumber: number) => {
-  const drawn = new Map<FontRecord, Set<WritingMode>>();
+  const drawn = new Map<FontRecord, Array<FontFace>>();
   for (const user of users) {
     for (const face of user.fonts.keys()) {
-      const modes = drawn.get(face.font) ?? new Set();
-      modes.add(face.writingMode);
-      drawn.set(face.font, modes);
+      const faces = drawn.get(face.font) ?? [];
+      faces.push(face);
+      drawn.set(face.font, faces);
     }
   }
   const numbers = new Map<FontRecord, FontNumbers>();
   let nextNumber = firstNumber;
-  for (const font of fonts) {
-    const modes = drawn.get(font);
-    if (modes !== undefined) {
+  numberFonts(
+    numbers,
+    fonts.flatMap(font => drawn.get(font) ?? []),
+    count => {
       const first = nextNumber;
-      numbers.set(font, modes.has('horizontal') ? { first, horizontal: first, vertical: undefined } : { first, horizontal: undefined, vertical: first });
-      nextNumber += font.objectCount;
-    }
-  }
-  for (const [font, fontNumbers] of numbers) {
-    if (fontNumbers.horizontal !== undefined && drawn.get(font)?.has('vertical') === true) {
-      numbers.set(font, { ...fontNumbers, vertical: nextNumber++ });
-    }
-  }
+      nextNumber += count;
+      return first;
+    },
+  );
   return { numbers, nextNumber };
 };
 
@@ -534,7 +511,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
         if (record === undefined) {
           continue;
         }
-        const value = pageObject(record, { fractionDigits, contentStart: nextContentNumber, resourceNumbers });
+        const value = pageObject(record, { contentStart: nextContentNumber, resourceNumbers });
         objects.push({ objectNumber: index + pageStart, generation: 0, value });
         nextContentNumber += record.contents.length;
       }

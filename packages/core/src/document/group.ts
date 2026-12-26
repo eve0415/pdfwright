@@ -1,4 +1,5 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { DeviceColor } from './color.ts';
 import type { PieceInfoInput, PieceInfoRecord } from './pieceInfo.ts';
 import type { PdfRect } from './rect.ts';
 
@@ -20,7 +21,7 @@ export interface GroupOptions {
   /** Whether later group objects knock out earlier ones. */
   knockout?: boolean;
   /** Compositing colour space for the group. */
-  colorSpace?: 'DeviceCMYK' | 'DeviceRGB' | 'DeviceGray';
+  colorSpace?: DeviceColor['kind'];
 }
 
 /** A transparency group form XObject created by, and usable only in, the document that returned it. */
@@ -33,7 +34,7 @@ export interface GroupAttributes {
   readonly bbox: PdfRect;
   readonly isolated: boolean;
   readonly knockout: boolean;
-  readonly colorSpace: 'DeviceCMYK' | 'DeviceRGB' | 'DeviceGray' | undefined;
+  readonly colorSpace: DeviceColor['kind'] | undefined;
 }
 
 export const groupAttributes = (options: GroupOptions, fractionDigits: number): GroupAttributes => {

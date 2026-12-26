@@ -24,6 +24,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { appendPageContent } from './appendContent.ts';
 import { pageGeometry } from './pageGeometry.ts';
 import { addPageResource } from './pageResources.ts';
+import { nodeEntries, pageDictionary, referenceLabel } from './pageTree.ts';
 import { rect } from './rect.ts';
 
 /** One of the five page boundaries defined by ISO 32000-1:2008, 7.7.3.3, Table 30. */
@@ -125,16 +126,6 @@ const USER_UNIT = pdfName('UserUnit').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const LAST_MODIFIED = pdfName('LastModified').bytes;
 const PIECE_INFO = pdfName('PieceInfo').bytes;
-
-const label = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
-
-const dictionaryOf = (resolver: ObjectResolver, reference: PdfReference): PdfDictionaryEntries => {
-  const value = resolver.resolve(reference.objectNumber, reference.generation);
-  if (value.kind !== 'dictionary') {
-    throw new ParseError(`page tree object ${label(reference)} is not a dictionary`, 0);
-  }
-  return value.entries;
-};
 
 /** Reads a number, or throws ParseError naming the object and key; a real may hold an exact length set by an edit. */
 export const numberValue = (value: PdfObject | undefined, where: string): number => {
@@ -239,7 +230,7 @@ const fromAncestors = (
     }
     visited.push(node);
     try {
-      const value = dictionaryOf(resolver, node.reference).get(key);
+      const value = nodeEntries(resolver, node.reference).get(key);
       if (presentOnce(resolver, value, cache)) {
         inheritance = { found: { value, from: node.reference } };
         break;
@@ -270,7 +261,7 @@ export const inherited = (
   }
   let inheritance: Inheritance;
   try {
-    const own = dictionaryOf(resolver, entry.reference).get(key);
+    const own = nodeEntries(resolver, entry.reference).get(key);
     inheritance = presentOnce(resolver, own, cache) ? { found: { value: own } } : fromAncestors(resolver, entry, key, { name, cache });
   } catch (error: unknown) {
     inheritance = { error };
@@ -287,7 +278,7 @@ const effectiveBox = (resolver: ObjectResolver, found: Found, where: string): Ef
 };
 
 const mediaBoxOf = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): EffectiveBox => {
-  const page = label(entry.reference);
+  const page = referenceLabel(entry.reference);
   const media = inherited(resolver, entry, { key: MEDIA_BOX, cache });
   // Table 30, MediaBox: "(Required; inheritable)".
   if (media === undefined) {
@@ -299,29 +290,31 @@ const mediaBoxOf = (resolver: ObjectResolver, entry: PageEntry, cache?: Inherite
 // Table 30, CropBox: "Default value: the value of MediaBox".
 const cropBoxOf = (resolver: ObjectResolver, entry: PageEntry, mediaBox: EffectiveBox, cache?: InheritedCache): EffectiveBox => {
   const crop = inherited(resolver, entry, { key: CROP_BOX, cache });
-  return crop === undefined ? { rect: [...mediaBox.rect], explicit: false } : effectiveBox(resolver, crop, `the CropBox of page ${label(entry.reference)}`);
+  return crop === undefined
+    ? { rect: [...mediaBox.rect], explicit: false }
+    : effectiveBox(resolver, crop, `the CropBox of page ${referenceLabel(entry.reference)}`);
 };
 
 // Table 30, BleedBox, TrimBox and ArtBox: "Default value: the value of CropBox". Those three are not inheritable.
 const productionBoxOf = (resolver: ObjectResolver, entry: PageEntry, name: 'BleedBox' | 'TrimBox' | 'ArtBox', cropBox: EffectiveBox): EffectiveBox => {
-  const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
+  const value = nodeEntries(resolver, entry.reference).get(pdfName(name).bytes);
   return present(resolver, value)
-    ? effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`)
+    ? effectiveBox(resolver, { value }, `the ${name} of page ${referenceLabel(entry.reference)}`)
     : { rect: [...cropBox.rect], explicit: false };
 };
 
 const userUnitOf = (resolver: ObjectResolver, entry: PageEntry): number => {
-  const unit = dictionaryOf(resolver, entry.reference).get(USER_UNIT);
+  const unit = nodeEntries(resolver, entry.reference).get(USER_UNIT);
   // Table 30, UserUnit: "(Optional; PDF 1.6) ... Default value: 1.0".
-  return present(resolver, unit) ? numberValue(resolver.deref(unit), `the UserUnit of page ${label(entry.reference)}`) : 1;
+  return present(resolver, unit) ? numberValue(resolver.deref(unit), `the UserUnit of page ${referenceLabel(entry.reference)}`) : 1;
 };
 
 export const effectivePageBox = (resolver: ObjectResolver, entry: PageEntry, name: BoxName, knownMediaBox?: EffectiveBox): EffectiveBox => {
   // A BleedBox, TrimBox or ArtBox of the page's own needs neither the CropBox nor the MediaBox.
   if (name !== 'MediaBox' && name !== 'CropBox') {
-    const value = dictionaryOf(resolver, entry.reference).get(pdfName(name).bytes);
+    const value = nodeEntries(resolver, entry.reference).get(pdfName(name).bytes);
     if (present(resolver, value)) {
-      return effectiveBox(resolver, { value }, `the ${name} of page ${label(entry.reference)}`);
+      return effectiveBox(resolver, { value }, `the ${name} of page ${referenceLabel(entry.reference)}`);
     }
   }
   const mediaBox = knownMediaBox ?? mediaBoxOf(resolver, entry);
@@ -343,7 +336,7 @@ export interface PlacementBoxes {
 const rotateOf = (resolver: ObjectResolver, entry: PageEntry, cache?: InheritedCache): number => {
   const rotate = inherited(resolver, entry, { key: ROTATE, cache });
   // Table 30, Rotate: "(Optional; inheritable) ... Default value: 0".
-  return rotate === undefined ? 0 : numberValue(resolver.deref(rotate.value), `the Rotate of page ${label(entry.reference)}`);
+  return rotate === undefined ? 0 : numberValue(resolver.deref(rotate.value), `the Rotate of page ${referenceLabel(entry.reference)}`);
 };
 
 /** Reads only what placing the page by `name` needs: the box and the boxes it defaults to (ISO 32000-1:2008, 7.7.3.3, Table 30), the MediaBox, Rotate and UserUnit, so a malformed box it does not use is never read. */
@@ -396,15 +389,7 @@ export const effectiveResources = (resolver: ObjectResolver, entry: PageEntry, c
   }
   const value = resolver.deref(found.value);
   if (value?.kind !== 'dictionary') {
-    throw new ParseError(`the Resources of page ${label(entry.reference)} is not a dictionary`, 0);
-  }
-  return value.entries;
-};
-
-const pageDictionary = (objects: PageObjects, reference: PdfReference): PdfDictionaryEntries => {
-  const value = objects.get(reference);
-  if (value.kind !== 'dictionary') {
-    throw new ParseError(`page ${label(reference)} is not a dictionary`, 0);
+    throw new ParseError(`the Resources of page ${referenceLabel(entry.reference)} is not a dictionary`, 0);
   }
   return value.entries;
 };
@@ -432,13 +417,13 @@ const setBox = (objects: PageObjects, entry: PageEntry, [name, corners]: readonl
     if (name === 'MediaBox') {
       let supplied = false;
       for (let node = entry.parent; node !== undefined; node = node.parent) {
-        if (present(objects, dictionaryOf(objects, node.reference).get(key))) {
+        if (present(objects, nodeEntries(objects, node.reference).get(key))) {
           supplied = true;
           break;
         }
       }
       if (!supplied) {
-        throw new ValidationError(`page ${label(entry.reference)} inherits no MediaBox, so its own cannot be removed`);
+        throw new ValidationError(`page ${referenceLabel(entry.reference)} inherits no MediaBox, so its own cannot be removed`);
       }
     }
     dictionary.delete(key);
@@ -481,12 +466,12 @@ export const createLoadedPage = (context: ContentContext, entry: PageEntry, inde
     },
     addResource: (category, value, options) =>
       addPageResource(context, entry, options?.prefix === undefined ? { category, value } : { category, value, prefix: options.prefix }),
-    lastModified: () => copied(resolver.deref(dictionaryOf(resolver, entry.reference).get(LAST_MODIFIED))),
+    lastModified: () => copied(resolver.deref(nodeEntries(resolver, entry.reference).get(LAST_MODIFIED))),
     setLastModified: date => {
       const dictionary = pageDictionary(resolver, entry.reference);
       // Table 30, LastModified: "(Required if PieceInfo is present; optional otherwise; PDF 1.3)".
       if (date === undefined && dictionary.has(PIECE_INFO)) {
-        throw new ValidationError(`page ${label(entry.reference)} has PieceInfo, which requires LastModified`);
+        throw new ValidationError(`page ${referenceLabel(entry.reference)} has PieceInfo, which requires LastModified`);
       }
       if (date === undefined) {
         dictionary.delete(LAST_MODIFIED);
@@ -495,6 +480,6 @@ export const createLoadedPage = (context: ContentContext, entry: PageEntry, inde
       }
       resolver.set(entry.reference, { kind: 'dictionary', entries: dictionary });
     },
-    pieceInfo: () => copied(resolver.deref(dictionaryOf(resolver, entry.reference).get(PIECE_INFO))),
+    pieceInfo: () => copied(resolver.deref(nodeEntries(resolver, entry.reference).get(PIECE_INFO))),
   };
 };
