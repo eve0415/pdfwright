@@ -1,5 +1,5 @@
+import type { PaintEvent } from '../../content/contentEvents.ts';
 import type { ColorSpaceUse } from '../../content/graphicsState.ts';
-import type { PaintEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { FontSource } from '../../font/fontValues.ts';

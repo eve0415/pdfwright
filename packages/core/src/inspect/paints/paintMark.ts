@@ -1,8 +1,8 @@
+import type { PaintEvent } from '../../content/contentEvents.ts';
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { ColorSpaceUse } from '../../content/graphicsState.ts';
-import type { PaintEvent } from '../../content/interpreter.ts';
 
-import { ownPaintAlpha } from '../../content/interpreter.ts';
+import { ownPaintAlpha } from '../../content/contentEvents.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { dictionaryOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';

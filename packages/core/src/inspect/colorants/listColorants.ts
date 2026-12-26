@@ -1,7 +1,8 @@
+import type { ColorSelectEvent, DrawnEvent, PaintContext, PaintEvent, TextShowEvent } from '../../content/contentEvents.ts';
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { ColorSelectEvent, DrawnEvent, InterpretOptions, PaintContext, PaintEvent, TextShowEvent } from '../../content/interpreter.ts';
+import type { InterpretOptions } from '../../content/interpreter.ts';
 import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';

@@ -1,8 +1,9 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
+import type { PaintEvent } from './contentEvents.ts';
 import type { DrawClip } from './graphicsState.ts';
 import type { InspectWarning } from './inspectWarning.ts';
-import type { InterpretOptions, PaintEvent } from './interpreter.ts';
+import type { InterpretOptions } from './interpreter.ts';
 
 import { describe, expect, it } from 'vitest';
 

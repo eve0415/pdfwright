@@ -1,6 +1,6 @@
 import type { BlendMode } from '../../content/blendModes.ts';
+import type { DrawEvent, DrawShape, PaintEvent } from '../../content/contentEvents.ts';
 import type { SoftMask } from '../../content/graphicsState.ts';
-import type { DrawEvent, DrawShape, PaintEvent } from '../../content/interpreter.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { DrawGlyph } from '../../content/shownGlyphs.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
@@ -23,7 +23,7 @@ import type { MeshColours } from './meshColours.ts';
 import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
 
-import { ownPaintAlpha } from '../../content/interpreter.ts';
+import { ownPaintAlpha } from '../../content/contentEvents.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { drawGlyphAt } from '../../content/shownGlyphs.ts';
 import { allocate } from '../../error/allocation.ts';

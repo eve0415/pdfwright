@@ -1,4 +1,4 @@
-import type { PaintContext } from '../../content/interpreter.ts';
+import type { PaintContext } from '../../content/contentEvents.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { ResourceCategory } from '../../document/resourceSharing.ts';
 import type { PdfDictionaryEntries, PdfObject, PdfReference } from '../../object/pdfObject.ts';

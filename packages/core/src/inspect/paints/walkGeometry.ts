@@ -1,5 +1,6 @@
+import type { DrawEvent, DrawShape, PaintEvent } from '../../content/contentEvents.ts';
 import type { DrawClip, GraphicsState, LineStyle } from '../../content/graphicsState.ts';
-import type { DrawEvent, DrawShape, InterpretControl, PaintEvent } from '../../content/interpreter.ts';
+import type { InterpretControl } from '../../content/interpreter.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { DrawGlyph, DrawGlyphs } from '../../content/shownGlyphs.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
@@ -23,7 +24,7 @@ import type {
   WalkPaintsOptions,
 } from './walkPaints.ts';
 
-import { ownPaintAlpha } from '../../content/interpreter.ts';
+import { ownPaintAlpha } from '../../content/contentEvents.ts';
 import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS } from '../../content/interpreterLimits.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { drawGlyphAt } from '../../content/shownGlyphs.ts';

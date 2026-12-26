@@ -1,7 +1,8 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
+import type { DrawEvent, DrawShape, PaintEvent, TextShowEvent } from './contentEvents.ts';
 import type { DrawClip } from './graphicsState.ts';
-import type { DrawEvent, DrawShape, InterpretOptions, PaintEvent, TextShowEvent } from './interpreter.ts';
+import type { InterpretOptions } from './interpreter.ts';
 import type { RawPath } from './rawPath.ts';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -18,7 +19,8 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { interpretPage, paintAlpha } from './interpreter.ts';
+import { paintAlpha } from './contentEvents.ts';
+import { interpretPage } from './interpreter.ts';
 import { CLIP_GLYPH_BYTES, MAX_CLIP_GLYPHS } from './interpreterLimits.ts';
 import { OptionalContent } from './optionalContent.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from './rawPath.ts';

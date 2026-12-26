@@ -1,4 +1,4 @@
-import type { MarkedContent } from '../../content/interpreter.ts';
+import type { MarkedContent } from '../../content/contentEvents.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';

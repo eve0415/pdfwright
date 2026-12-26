@@ -1,8 +1,9 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
+import type { ColorSelectEvent, CoverEvent, GlyphDrawnEvent, PaintEvent, TextShowEvent } from './contentEvents.ts';
 import type { InspectWarning } from './inspectWarning.ts';
-import type { ColorSelectEvent, CoverEvent, GlyphDrawnEvent, InterpretOptions, InterpretResult, PaintEvent, TextShowEvent } from './interpreter.ts';
+import type { InterpretOptions, InterpretResult } from './interpreter.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
