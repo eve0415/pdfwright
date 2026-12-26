@@ -3,12 +3,10 @@ import type { DocumentInternals } from './documentInternals.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
-import { versionNumber } from './readStructure.ts';
+import { PDF_X4_VERSION, versionNumber } from './readStructure.ts';
 
 const ROOT = pdfName('Root').bytes;
 const VERSION = pdfName('Version').bytes;
-// The version PDF/X version lowering writes into the header at a save.
-const PDF_X4_VERSION = 16;
 
 /**
  * The PDF version a document conforms to, as `versionNumber` writes it: the later of the header version and the catalog Version, which may be an indirect object (ISO 32000-1:2008, 7.5.2, and Table 28, which gives the catalog Version as the version "if later than the version specified" in the header).

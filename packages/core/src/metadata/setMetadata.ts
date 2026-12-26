@@ -101,7 +101,6 @@ type PacketWriter = (values: ManagedValues) => WrittenPacket;
 
 const writeNew: PacketWriter = values => ({ bytes: newPacket(values), removedLegacy: [], transcoded: false });
 
-// The packet is spliced when it can be read; one that cannot be read, or whose edit does not read back, is replaced only when the caller allows it.
 interface PacketSample {
   /** Values of the form the packet holds, to check that they can be written. */
   readonly sample: ManagedValues;
@@ -115,6 +114,7 @@ interface CheckedWriter {
   readonly sample: WrittenPacket;
 }
 
+// The packet is spliced when it can be read; one that cannot be read, or whose edit does not read back, is replaced only when the caller allows it.
 const packetWriter = (xmp: DocumentPacket | undefined, options: SetMetadataOptions, { sample, kept }: PacketSample): CheckedWriter => {
   const replacement = (): CheckedWriter => ({ write: writeNew, sample: writeNew(sample) });
   if (xmp === undefined || (xmp.stream === undefined && !('packet' in xmp))) {
@@ -160,13 +160,13 @@ interface Placement {
   readonly dictionary: PdfDictionaryEntries;
 }
 
-// ISO 32000-1:2008, Table 15, Info, and Table 28, Metadata: both "shall be an indirect reference", so a direct Info becomes an object and the trailer names it.
 interface Plan {
   readonly info: PdfDictionaryEntries;
   /** The existing stream the packet replaces in place, or undefined for a new object. */
   readonly target: PdfReference | undefined;
 }
 
+// ISO 32000-1:2008, Table 15, Info, and Table 28, Metadata: both "shall be an indirect reference", so a direct Info becomes an object and the trailer names it.
 const placeObjects = (document: DocumentInternals, state: MetadataState, plan: Plan): Placement => {
   const { info, target } = plan;
   const { objects } = document;
