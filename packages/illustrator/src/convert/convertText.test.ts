@@ -271,7 +271,7 @@ describe('transparency', () => {
     ]);
   });
 
-  it('refuses the fill of text at ca 0.5 and the stroke at CA 0.5 as text-transparency, each by its own alpha constant', () => {
+  it('refuses the fill of text at ca 0.5 and the stroke at CA 0.5 as text-transparency, each by its own alpha constant, and the fill the stroke knocks out', () => {
     // 9.3.8: text knockout makes the text object one elementary object.
     const fillOnly = alphas('/ca 0.5/CA 1');
     expect([refused(fillOnly), rounded(items(fillOnly))]).toStrictEqual([
@@ -279,9 +279,13 @@ describe('transparency', () => {
       [{ kind: 'path', geometry: letterL(10, 20), stroke: { ...inks([1, 0, 0, 0]), width: 1 } }],
     ]);
     const strokeOnly = alphas('/ca 1/CA 0.5');
-    expect([refused(strokeOnly), rounded(items(strokeOnly))]).toStrictEqual([
-      [{ construct: 'text-transparency', count: 1 }],
-      [{ kind: 'path', geometry: letterL(10, 20), fill: inks([0, 0, 1, 0]) }],
+    // 11.7.4.4: the fill does not show through the stroke that mode 2 paints with it, so it is not left whole without the stroke.
+    expect([refused(strokeOnly), items(strokeOnly)]).toStrictEqual([
+      [
+        { construct: 'knockout', count: 1 },
+        { construct: 'text-transparency', count: 1 },
+      ],
+      undefined,
     ]);
     // In mode 1, a ca of 0.5 is not the stroke's alpha constant.
     expect(refused(alphas('/ca 0.5/CA 1', 1))).toStrictEqual([]);
