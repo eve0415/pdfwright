@@ -25,19 +25,27 @@ describe('deflateDataEnd', () => {
   });
 
   // RFC 1951, 3.2.7: literals A and 256, and the length code 257, with the distance code 1, of 2 bytes, or none at all.
+  // Codes near the end of the bytes are read one at a time and those before them together, so each block is read as it is and before 200 literals of one bit.
   it.each([
-    ['a distance that reaches the first byte', [65, 65, [257, 1], 256] as const, { 1: 1 }, true],
-    ['a distance before the first byte', [65, [257, 1], 256] as const, { 1: 1 }, false],
-    ['a length in a block with no distance codes', [65, 65, 257, 256] as const, {}, false],
+    ['a distance that reaches the first byte', [65, 65, [257, 1]] as const, { 1: 1 }, true],
+    ['a distance before the first byte', [65, [257, 1]] as const, { 1: 1 }, false],
+    ['a length in a block with no distance codes', [65, 65, 257] as const, {}, false],
   ])('ends data with %s only where it inflates', (_, symbols, distance, whole) => {
-    const stream = zlib(dynamicBlock(lengths(258, { 65: 1, 256: 2, 257: 2 }), lengths(2, distance), symbols), latin1Bytes('AAAAA'));
-    let inflated = true;
-    try {
-      inflateZlib(stream);
-    } catch {
-      inflated = false;
+    for (const literals of [0, 200]) {
+      const block = dynamicBlock(lengths(258, { 65: 1, 256: 2, 257: 2 }), lengths(2, distance), [
+        ...symbols,
+        ...Array.from({ length: literals }, () => 65),
+        256,
+      ]);
+      const stream = zlib(block, latin1Bytes('A'.repeat(5 + literals)));
+      let inflated = true;
+      try {
+        inflateZlib(stream);
+      } catch {
+        inflated = false;
+      }
+      expect([inflated, endOf(stream)]).toStrictEqual([whole, whole ? 3 + stream.length - 4 : undefined]);
     }
-    expect([inflated, endOf(stream)]).toStrictEqual([whole, whole ? 3 + stream.length - 4 : undefined]);
   });
 
   it.each([
