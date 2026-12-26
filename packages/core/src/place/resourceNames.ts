@@ -3,8 +3,9 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
 import { latin1 } from '../object/objectValues.ts';
-import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { forEachEntry, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 /** A category of a resource dictionary that content operators name entries of (ISO 32000-1:2008, 7.8.3, Table 33). */
 export type ResourceCategory = 'XObject' | 'Font' | 'ExtGState' | 'ColorSpace' | 'Pattern' | 'Shading' | 'Properties';
@@ -98,46 +99,80 @@ export const addName = (names: UsedNames, category: ResourceCategory, name: stri
 /** Values to write in place of entries of a resource dictionary's categories, by category and name as Latin-1 text. */
 export type ReplacedEntries = ReadonlyMap<ResourceCategory, ReadonlyMap<string, PdfDirectObject>>;
 
-/** The copy of a resource dictionary that `pruning` keeps of it, given the names used, with `deref` resolving its values and each entry `replaced` names written as the value given there: `resources` itself when the copy would drop and replace nothing, and otherwise a new dictionary whose pruned categories, and those holding a replaced entry, are new direct dictionaries in the source's order, a pruned category left empty or that is no dictionary being left out, since no name resolves in it. */
-export const prunedResources = (
+// An entry of a category dictionary, with its place among the others.
+interface CategoryEntry {
+  readonly position: number;
+  readonly name: Uint8Array;
+  readonly value: PdfDirectObject;
+}
+
+const NO_NAMES: ReadonlySet<string> = new Set();
+
+/** Gives the copy of a resource dictionary that `pruning` keeps of it, given the names used, with each entry `replaced` names written as the value given there. */
+export type PruneResources = (
   resources: PdfDictionaryEntries,
   used: UsedNames | undefined,
   pruning: Pruning,
-  deref: (value: PdfDirectObject) => PdfObject | undefined,
   replaced?: ReplacedEntries,
-): PdfDictionaryEntries => {
-  const copy = new PdfDictionaryEntries();
-  let changed = false;
-  for (const [key, value] of resources.entries()) {
-    const category = CATEGORIES.get(latin1(key));
-    const pruned = pruning === 'names' || category === 'Properties';
-    const swaps = category === undefined ? undefined : replaced?.get(category);
-    const object = category === undefined || (!pruned && swaps === undefined) ? undefined : deref(value);
-    if (category === undefined || object?.kind !== 'dictionary') {
-      if (category !== undefined && pruned) {
-        changed = true;
-      } else {
-        copy.set(key, value);
+) => PdfDictionaryEntries;
+
+/**
+ * Makes the pruning of the resource dictionaries of one placement, with `deref` resolving their values. It returns `resources` itself when the copy would drop and replace nothing, and otherwise a new dictionary whose pruned categories, and those holding a replaced entry, are new direct dictionaries in the source's order, a pruned category left empty or that is no dictionary being left out, since no name resolves in it.
+ * Any number of resource dictionaries can name one category dictionary, so its entries are read, and charged, once, after which a pruned copy of it costs the names used rather than its size; a copy that keeps every entry charges them again.
+ */
+export const resourcePruner = (deref: (value: PdfDirectObject) => PdfObject | undefined): PruneResources => {
+  const indices = new Map<PdfDictionaryEntries, ReadonlyMap<string, CategoryEntry>>();
+  const indexOf = (entries: PdfDictionaryEntries): ReadonlyMap<string, CategoryEntry> => {
+    const known = indices.get(entries);
+    if (known !== undefined) {
+      return known;
+    }
+    chargeItems(entries.size);
+    const index = new Map<string, CategoryEntry>();
+    forEachEntry(entries, (name, value) => {
+      index.set(latin1(name), { position: index.size, name, value });
+    });
+    indices.set(entries, index);
+    return index;
+  };
+  return (resources, used, pruning, replaced) => {
+    const copy = new PdfDictionaryEntries();
+    let changed = false;
+    for (const [key, value] of resources.entries()) {
+      const category = CATEGORIES.get(latin1(key));
+      const pruned = pruning === 'names' || category === 'Properties';
+      const swaps = category === undefined ? undefined : replaced?.get(category);
+      const object = category === undefined || (!pruned && swaps === undefined) ? undefined : deref(value);
+      if (category === undefined || object?.kind !== 'dictionary') {
+        if (category !== undefined && pruned) {
+          changed = true;
+        } else {
+          copy.set(key, value);
+        }
+        continue;
       }
-      continue;
-    }
-    const names = used?.get(category);
-    const kept = new PdfDictionaryEntries();
-    for (const [name, entry] of object.entries.entries()) {
-      const text = latin1(name);
-      const swap = swaps?.get(text);
-      if (pruned && names?.has(text) !== true && !(category === 'ColorSpace' && DEFAULT_SPACES.has(text))) {
-        changed = true;
-      } else if (swap === undefined) {
-        kept.set(name, entry);
+      const index = indexOf(object.entries);
+      let texts: Iterable<string> = index.keys();
+      if (pruned) {
+        texts = new Set([...(used?.get(category) ?? NO_NAMES), ...(category === 'ColorSpace' ? DEFAULT_SPACES : NO_NAMES)]);
       } else {
-        kept.set(name, swap);
-        changed = true;
+        chargeItems(index.size);
+      }
+      const kept: Array<CategoryEntry> = [];
+      for (const text of texts) {
+        const entry = index.get(text);
+        const swap = entry === undefined ? undefined : swaps?.get(text);
+        if (entry !== undefined) {
+          kept.push(swap === undefined ? entry : { ...entry, value: swap });
+          changed ||= swap !== undefined;
+        }
+      }
+      changed ||= kept.length < index.size;
+      if (kept.length > 0 || !pruned) {
+        const entries = kept.sort((left, right) => left.position - right.position).map(({ name, value }) => [name, value] as const);
+        copy.set(key, { kind: 'dictionary', entries: new PdfDictionaryEntries(entries) });
       }
     }
-    if (kept.size > 0 || !pruned) {
-      copy.set(key, { kind: 'dictionary', entries: kept });
-    }
-  }
-  return changed ? copy : resources;
+    return changed ? copy : resources;
+  };
 };

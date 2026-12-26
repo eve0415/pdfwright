@@ -27,11 +27,12 @@ import { entryNamed, PdfDictionaryEntries } from '../object/pdfDictionaryEntries
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter, pollStop } from '../operation/operation.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 
-import { addName, categoryKey, forEachNameUse, prunedResources } from './resourceNames.ts';
+import { addName, categoryKey, forEachNameUse, resourcePruner } from './resourceNames.ts';
 
 /** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
 export interface LayerFilterBudget extends InterpreterLimits {
@@ -705,7 +706,9 @@ class Filter {
     let name = names.byVariant.get(variant);
     if (name === undefined) {
       const xObjects = this.named('XObject');
+      // Each resource dictionary numbers its own names, so any number of them can look up the names one XObject dictionary uses.
       do {
+        chargeItems(1);
         name = `PWLAYER${String(names.next++)}`;
       } while (xObjects?.has(pdfName(name).bytes) === true);
       names.byVariant.set(variant, name);
@@ -1257,6 +1260,8 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     scanned.add(fontKey);
     const holder = value?.kind === 'reference' ? value : undefined;
     const read = own ?? page;
+    // Fonts can share one CharProcs dictionary.
+    chargeItems(charProcs.size);
     for (const [, procedure] of charProcs.entries()) {
       const stream = deref(procedure);
       if (procedure.kind !== 'reference' || stream?.kind !== 'stream') {
@@ -1329,9 +1334,10 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     }
   }
   // A dictionary whose copy differs from it: one its pruning changes, or one holding a font written directly whose Resources are such a dictionary.
+  const prune = resourcePruner(deref);
   const changes = new Set<PdfDictionaryEntries>();
   for (const [resources, level] of pruning) {
-    if (prunedResources(resources, used.get(resources), level, deref) !== resources) {
+    if (prune(resources, used.get(resources), level) !== resources) {
       changes.add(resources);
     }
   }
@@ -1418,7 +1424,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       }
     }
     building.delete(resources);
-    const copy = prunedResources(resources, used.get(resources), level, deref, replaced);
+    const copy = prune(resources, used.get(resources), level, replaced);
     if (replaced.size > 0 && depth - 1 + heightOf({ kind: 'dictionary', entries: copy }) > document.maxNesting) {
       throw tooDeepCopy();
     }
