@@ -4,7 +4,7 @@ import type { SourceNode } from '../parse/parseObject.ts';
 import type { SaveWarning } from './saveWarning.ts';
 
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -31,7 +31,7 @@ const ignore = (): void => {
   // Warnings are not under test here.
 };
 
-const parse = (text: string): Parsed => {
+const parse = (text: string, maxNesting = 256): Parsed => {
   const bytes = latin1Bytes(text);
   return {
     node: parseAnnotated(
@@ -41,7 +41,7 @@ const parse = (text: string): Parsed => {
         maxObjectBytes: Number.POSITIVE_INFINITY,
         names: new Map(),
       }),
-      256,
+      maxNesting,
     ),
     bytes,
   };
@@ -86,6 +86,30 @@ const page =
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
 const pages = { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' };
 
+// How often a merge reads the deepest string of an original nested `depth` levels deep when the integer beside it changes, and the text it writes.
+const comparisonsAt = (depth: number): readonly [number, string] => {
+  const wrap = (inner: PdfDirectObject): PdfDirectObject => Array.from({ length: depth - 1 }).reduce<PdfDirectObject>(item => pdfArray([item]), inner);
+  const parsed = parse(`${'['.repeat(depth)}(same)  1${']'.repeat(depth)}`);
+  let deepest = parsed.node;
+  while (deepest.items?.length === 1) {
+    [deepest = deepest] = deepest.items;
+  }
+  const item = deepest.items?.[0]?.value;
+  if (item?.kind !== 'string') {
+    throw new Error('missing the deepest string');
+  }
+  let reads = 0;
+  const { bytes } = item;
+  Object.defineProperty(item, 'bytes', {
+    get: () => {
+      reads++;
+      return bytes;
+    },
+  });
+  const { text } = merge(wrap(pdfArray([pdfLiteralString('same'), pdfInteger(2)])), parsed);
+  return [reads, text];
+};
+
 describe('merge serializer', () => {
   it('copies an unchanged value byte for byte', () => {
     const parsed = parse(page);
@@ -119,6 +143,32 @@ describe('merge serializer', () => {
       entries.set(pdfName('B').bytes, pdfInteger(3));
     });
     expect(merge(value, parsed).text).toBe('<</K  2.50/B 3>>');
+  });
+
+  it('stores one entry for each repeat of a duplicate key, not the entries before it again', () => {
+    const parsed = parse(`<<${'/K 1'.repeat(200)}/K  2.50>>`);
+    const value = edited(parsed, entries => {
+      entries.set(pdfName('B').bytes, pdfInteger(3));
+    });
+    using set = vi.spyOn(Map.prototype, 'set');
+    const { text, warnings } = merge(value, parsed);
+    const stored = set.mock.calls.reduce((sum, [, held]: ReadonlyArray<unknown>) => sum + (Array.isArray(held) ? held.length : 1), 0);
+    expect([text, warnings.length, stored < 2 * 201]).toStrictEqual(['<</K  2.50/B 3>>', 1, true]);
+  });
+
+  it('compares an unchanged item as often in an original nested 40 levels deep as in one nested 2, and writes both with the item copied', () => {
+    const [shallow] = comparisonsAt(2);
+    expect([shallow > 0, comparisonsAt(40)]).toStrictEqual([true, [shallow, `${'['.repeat(40)}(same)  2${']'.repeat(40)}`]]);
+  });
+
+  // The comparison walks 256 levels at a time, on the call stack.
+  it.each([255, 256, 257, 513])('keeps the spelling of what surrounds a change nested %i levels deep', depth => {
+    const parsed = parse(`${'[ '.repeat(depth)}1.50 (old)${' 2.50]'.repeat(depth)}`, 600);
+    const value = Array.from({ length: depth - 1 }).reduce<PdfDirectObject>(
+      item => pdfArray([item, pdfReal(2.5)]),
+      pdfArray([pdfReal(1.5), pdfLiteralString('new'), pdfReal(2.5)]),
+    );
+    expect(merge(value, parsed).text).toBe(`${'[ '.repeat(depth)}1.50 (new)${' 2.50]'.repeat(depth)}`);
   });
 
   it('gives the bytes a save writes for a new value, with reals rounded to the fraction digits of that save', () => {

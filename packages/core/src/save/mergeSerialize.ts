@@ -6,9 +6,11 @@ import type { SaveWarning } from './saveWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
+import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
 import { isRegular } from '../parse/characterClass.ts';
 import { STREAM_END, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
 
@@ -26,12 +28,19 @@ export interface MergeContext {
 
 const LENGTH = pdfName('Length').bytes;
 
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
+/** The last entry of the original with some key, and whether earlier entries had the key too. */
+interface LastEntry {
+  readonly entry: SourceEntry;
+  readonly repeated: boolean;
+}
+
+const lastEntries = (original: SourceNode | undefined): ReadonlyMap<string, LastEntry> => {
+  const last = new Map<string, LastEntry>();
+  for (const entry of original?.entries ?? []) {
+    const key = latin1(entry.key);
+    last.set(key, { entry, repeated: last.has(key) });
   }
-  return text;
+  return last;
 };
 
 /**
@@ -41,6 +50,8 @@ const latin1 = (bytes: Uint8Array): string => {
 class MergeWriter {
   private readonly writer: ByteWriter;
   private readonly context: MergeContext;
+  // The parts of the original whose new values differ from them, each dictionary with its last entries by key, as `compare` found them.
+  private readonly changed = new Map<SourceNode, ReadonlyMap<string, LastEntry> | undefined>();
 
   constructor(writer: ByteWriter, context: MergeContext) {
     this.writer = writer;
@@ -59,51 +70,88 @@ class MergeWriter {
     }
   }
 
-  value(value: PdfDirectObject, original: SourceNode | undefined): void {
-    const same = original !== undefined && deepEqual(value, original.value, 'strict');
+  // Compares a value with the original part it replaces and records every part that differs, so that the writer reads each answer instead of comparing what lies below it at every level.
+  // Each part of the original is reached once, whatever the value shares, so the walk is no longer than the parse that made the original.
+  private compare(value: PdfDirectObject, original: SourceNode, depth: number): boolean {
+    if (depth >= DEFAULT_WALK_LIMITS.recursionDepth) {
+      const equal = deepEqual(value, original.value, 'strict');
+      if (!equal) {
+        this.changed.set(original, undefined);
+      }
+      return equal;
+    }
+    let equal: boolean;
+    let last: ReadonlyMap<string, LastEntry> | undefined;
+    if (value.kind === 'array' && original.items !== undefined) {
+      const originals = original.items;
+      equal = value.items.length === originals.length;
+      for (const [index, item] of value.items.entries()) {
+        const counterpart = originals[index];
+        if (counterpart === undefined) {
+          break;
+        }
+        equal = this.compare(item, counterpart, depth + 1) && equal;
+      }
+    } else if (value.kind === 'dictionary' && original.value.kind === 'dictionary') {
+      last = lastEntries(original);
+      equal = value.entries.size === original.value.entries.size;
+      for (const [key, item] of value.entries.entries()) {
+        const counterpart = last.get(latin1(key))?.entry.node;
+        equal = counterpart !== undefined && this.compare(item, counterpart, depth + 1) && equal;
+      }
+    } else {
+      equal = deepEqual(value, original.value, 'strict');
+    }
+    if (!equal) {
+      this.changed.set(original, last);
+    }
+    return equal;
+  }
+
+  value(value: PdfDirectObject, original: SourceNode | undefined, depth = 0): void {
+    // One comparison answers for the levels it walks down to; below them the next one starts.
+    if (original !== undefined && depth % DEFAULT_WALK_LIMITS.recursionDepth === 0) {
+      this.compare(value, original, 0);
+    }
+    const same = original !== undefined && !this.changed.has(original);
     this.separate(same ? isRegular(this.context.bytes[original.start] ?? 0x20) : value.kind !== 'dictionary' && value.kind !== 'array' && needsSpace(value));
     if (same) {
       this.copy(original.start, original.end);
     } else if (value.kind === 'dictionary' && original?.entries !== undefined) {
-      this.dictionary(value.entries, original);
+      this.dictionary(value.entries, original, depth);
     } else if (value.kind === 'array' && original?.items !== undefined) {
-      this.array(value.items, original);
+      this.array(value.items, original, depth);
     } else {
       writePdfObject(this.writer, value, this.context);
     }
   }
 
-  dictionary(entries: PdfDictionaryEntries, original: SourceNode | undefined): void {
-    const occurrences = new Map<string, Array<SourceEntry>>();
-    for (const entry of original?.entries ?? []) {
-      const key = latin1(entry.key);
-      occurrences.set(key, [...(occurrences.get(key) ?? []), entry]);
-    }
+  private dictionary(entries: PdfDictionaryEntries, original: SourceNode, depth: number): void {
+    const lasts = this.changed.get(original) ?? lastEntries(original);
     this.writer.writeAscii('<<');
     for (const [key, value] of entries.entries()) {
-      const found = occurrences.get(latin1(key)) ?? [];
-      const last = found.at(-1);
-      if (found.length > 1) {
-        this.context.warn({
-          code: 'duplicate-key-resolved',
-          detail: `a changed dictionary had the key /${latin1(key)} more than once; only the last value is written`,
-        });
-      }
+      const last = lasts.get(latin1(key));
       if (last === undefined) {
         writeName(this.writer, key);
         if (needsSpace(value)) {
           this.writer.writeByte(0x20);
         }
       } else {
+        if (last.repeated) {
+          this.context.warn({
+            code: 'duplicate-key-resolved',
+            detail: `a changed dictionary had the key /${latin1(key)} more than once; only the last value is written`,
+          });
+        }
         // The key's own spelling and the bytes between it and its value are kept.
-        this.copy(last.keyStart, last.node.start);
+        this.copy(last.entry.keyStart, last.entry.node.start);
       }
-      this.value(value, last?.node);
+      this.value(value, last?.entry.node, depth + 1);
     }
     this.writer.writeAscii('>>');
   }
 
-  private array(items: ReadonlyArray<PdfDirectObject>, original: SourceNode): void {
+  private array(items: ReadonlyArray<PdfDirectObject>, original: SourceNode, depth: number): void {
     const originals = original.items ?? [];
     const [first] = originals;
     const last = originals.at(-1);
@@ -121,7 +169,7 @@ class MergeWriter {
           this.writer.writeByte(0x20);
         }
       }
-      this.value(item, current);
+      this.value(item, current, depth + 1);
     }
     if (last !== undefined && items.length === originals.length) {
       this.copy(last.end, original.end - 1);
@@ -135,11 +183,7 @@ const mergeStreamHead = (writer: ByteWriter, value: Extract<PdfObject, { kind: '
   const entries = parsedDictionaryEntries([...value.dictionary.entries()]);
   // Table 5, Length: "The number of bytes from the beginning of the line following the keyword stream to the last byte just before the keyword endstream".
   entries.set(LENGTH, pdfInteger(value.data.byteLength));
-  if (context.original !== undefined && deepEqual({ kind: 'dictionary', entries }, context.original.value, 'strict')) {
-    writer.writeBytes(context.bytes.subarray(context.original.start, context.original.end));
-  } else {
-    new MergeWriter(writer, context).dictionary(entries, context.original);
-  }
+  new MergeWriter(writer, context).value({ kind: 'dictionary', entries }, context.original);
   writer.writeAscii('\nstream\n');
 };
 
