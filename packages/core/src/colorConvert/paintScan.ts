@@ -10,6 +10,8 @@ import type { ContentOperand } from '../parse/contentOperations.ts';
 import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
 import type { OverprintSearch } from './overprintResources.ts';
+import type { Interpretation, Invocation, Mode, PageRoot, Reach, Scope, ShownFont, Start, StreamKind } from './paintGraph.ts';
+import type { PaintPlan, PlannedCarrier, PlannedDo, PlannedForm } from './paintPlan.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, ConvertedColor, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
@@ -52,6 +54,7 @@ import { inlineNameIndex, movedImageEntries } from './inlineResources.ts';
 import { namedIntent } from './namedIntent.ts';
 import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
+import { BOTH_PAINT, looksUpInPage, NO_PAINT, OTHER_FONT, PAGE_START } from './paintGraph.ts';
 import { carrierSeen, directFontKey, pageHolderKey, resourceCarriers } from './resourceCarriers.ts';
 import { contentUses, DEFAULT_STATE, drawsImageMask, REWRITE_MAX_NESTING, rewriteContentColors, withoutColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
@@ -62,82 +65,6 @@ export const carrierScanBudget = (maxCarrierScanSteps?: number): WorkBudget => {
   const limit = readLimit('convertToCmyk', 'maxCarrierScanSteps', maxCarrierScanSteps) ?? 16 * 1024 * 1024;
   return new WorkBudget(limit, 'max-carrier-scan-steps', `repeated carrier work takes more than maxCarrierScanSteps (${String(limit)}) steps`);
 };
-
-/** What one conversion of a content stream writes. */
-export interface PlannedOutput {
-  /** Whether conversion rewrote any operator or added any overprint state. */
-  readonly changed: boolean;
-  readonly bytes: StreamBytes;
-  readonly overprintAdjustments: number;
-  readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
-  readonly overprintNames: OverprintNames;
-}
-
-/** A Do operator of planned content and the converted form it paints. */
-export interface PlannedDo {
-  readonly use: FormUse;
-  readonly form: PlannedForm;
-}
-
-/** One converted version of a form XObject: the original object, or a copy when another version keeps it. */
-export interface PlannedForm {
-  readonly reference: PdfReference;
-  readonly stream: PdfStream;
-  /** The resource dictionary its names resolve in: its own Resources, or its painter's. */
-  readonly resources: PdfDictionaryEntries;
-  /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
-  readonly scope: number;
-  readonly start: ColorEntryState;
-  readonly output: PlannedOutput;
-  readonly dos: ReadonlyArray<PlannedDo>;
-  readonly clone: boolean;
-  /** The decoded length of its content, and whether an earlier planned form came from the same conversion of it, which writing this one repeats. */
-  readonly decodedLength: number;
-  readonly repeated: boolean;
-}
-
-/** The Do operators of a page's content and the converted forms they paint. */
-export interface PlannedPage {
-  readonly index: number;
-  readonly reference: PdfReference;
-  readonly resources: PdfDictionaryEntries;
-  /** The identity of `resources` that `PaintPlan.borrowed` is keyed by, which pages that share one resource dictionary share. */
-  readonly scope: number;
-  readonly dos: ReadonlyArray<PlannedDo>;
-}
-
-/** A coloured tiling pattern, annotation appearance or d0 Type 3 glyph and the one conversion every place that paints it agrees on. */
-export interface PlannedCarrier {
-  readonly kind: 'pattern' | 'appearance' | 'glyph';
-  readonly reference: PdfReference;
-  readonly stream: PdfStream;
-  /** The resource dictionary its names resolve in when the plan was made: its own Resources, or its painter's or its page's. */
-  readonly resources: PdfDictionaryEntries;
-  /** Whether `resources` is its own Resources; the form pass gives a carrier without them a copy of `resources` when its conversion adds overprint states or image XObjects, so that the Indexed and spot passes convert that copy as the carrier's own. */
-  readonly ownResources: boolean;
-  /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
-  readonly scope: number;
-  readonly start: ColorEntryState;
-  readonly output: PlannedOutput;
-  readonly dos: ReadonlyArray<PlannedDo>;
-}
-
-/** What the plan scan decided: every converted form, the forms each page paints, and the carriers converted once. */
-export interface PaintPlan {
-  readonly forms: ReadonlyArray<PlannedForm>;
-  readonly pages: ReadonlyArray<PlannedPage>;
-  readonly carriers: ReadonlyArray<PlannedCarrier>;
-  /** For each resource dictionary, by the identity of its scope, the names, in hexadecimal, that Do operators of content without Resources of its own look up in it, which must keep the forms they name. */
-  readonly borrowed: ReadonlyMap<number, ReadonlySet<string>>;
-  /** The Do operators of each stream that content paints, in the graphics state at each, with the resource dictionary their names resolve in. */
-  readonly painted: ReadonlyArray<{ readonly resources: PdfDictionaryEntries; readonly uses: ReadonlyArray<FormUse> }>;
-  readonly budget: WorkBudget;
-  readonly cache: SpaceCache;
-  /** The forms, by `referenceKey`, that had no Resources and to which the form pass gave Resources made from those of the content that paints them; a pattern found in them was defined in that content's resources, so it keeps starting in the state of their painter's owner. */
-  readonly inherited: Set<string>;
-  /** The name of the Pattern space over DeviceCMYK that converted content selects, as `rewriteContentColors` takes it. */
-  readonly patternSpace: PdfName | undefined;
-}
 
 /** The rendering intents that content paints each shading with: indirect shadings by object number, direct shadings by `useKey` of the scope that holds them, and the direct shadings of shading patterns by the pattern's object number, or for a direct pattern by `useKey` of the scope that holds it. */
 export interface ShadingIntents {
@@ -183,67 +110,6 @@ const INLINE_SPACES: ReadonlySet<string> = new Set([...OPERAND_SPACES, 'G', 'CMY
 
 // A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
 export const useKey = (scope: string, name: Uint8Array): string => `${scope} ${hexText(name)}`;
-
-/** A resource dictionary that content's names resolve in, with the identity the scan memoises by and the keys that the resource carrier listing gives its holder. */
-interface Scope {
-  readonly entries: PdfDictionaryEntries;
-  readonly id: string;
-  /** `id` as a small integer, which keys contain in its place. */
-  readonly uid: number;
-  /** A small integer for the dictionary itself, which streams that share one indirect Resources dictionary share, so that the values of its categories are found once for all of them. */
-  readonly dictionary: number;
-  /** The key of the page or carrier whose own Resources this is, as `directFontKey` takes it. */
-  readonly holder: string;
-  /** The key under which a direct shading in this dictionary is planned: the page's `referenceKey`, or the carrier's key. */
-  readonly useScope: string;
-  readonly page: boolean;
-}
-
-/** The font a graphics state shows text in, resolved: `id` tells fonts apart for keys, and a Type 3 font also carries what showing its glyphs reads. */
-interface ShownFont {
-  readonly id: string;
-  /** `id` as a small integer, which keys contain in its place. */
-  readonly uid: number;
-  readonly type3?: { readonly entries: PdfDictionaryEntries; readonly scope: Scope | undefined; readonly charProcs: PdfDictionaryEntries | undefined };
-}
-
-const OTHER_FONT: ShownFont = { id: 'other', uid: -1 };
-
-interface Start {
-  readonly state: ColorEntryState;
-  readonly font: ShownFont;
-  /** False for a carrier scanned from its own start for shading intents, whose start intent is that of content the scan does not know. */
-  readonly intentKnown: boolean;
-}
-
-/** The start of page content, the default graphics state (ISO 32000-1:2008, 8.4.1, Table 52), which annotation appearance streams also start in, as the standard defines no start state of their own. */
-const PAGE_START: Start = { state: DEFAULT_STATE, font: OTHER_FONT, intentKnown: true };
-
-type StreamKind = 'page' | 'appearance' | 'form' | 'pattern' | 'glyph';
-
-interface PageRoot {
-  readonly index: number;
-  readonly reference: PdfReference;
-  readonly scope: Scope;
-}
-
-interface Invocation {
-  readonly kind: StreamKind;
-  /** `referenceKey` of the stream, or `page:<index>` for page contents. */
-  readonly id: string;
-  readonly reference: PdfReference | undefined;
-  readonly stream: PdfStream | undefined;
-  readonly scope: Scope;
-  readonly ownResources: boolean;
-  readonly start: Start;
-  /** The start of the stream whose own Resources `scope` is, or of the page whose resources it is, which a pattern that `scope` defines starts in (ISO 32000-1:2008, 8.7.2 and 8.7.3.1). */
-  readonly owner: Start;
-  readonly page: PageRoot;
-  /** Reached from a carrier that nothing paints, which keeps the conversion that converts it on its own. */
-  readonly fallback: boolean;
-  /** What the scan follows from the content: everything it paints, only the forms it paints, or nothing, as for carriers that nothing paints. */
-  readonly follow: 'all' | 'forms' | 'none';
-}
 
 /** A name whose value conversion reads, with `slot`, a small integer for its kind and name, which keys contain in place of the name. */
 type Read = (
@@ -291,53 +157,11 @@ interface Facts {
   footprinted: boolean;
 }
 
-interface Interpretation {
-  readonly id: number;
-  readonly uses: ContentUses;
-  /** The font the content was interpreted starting with; a use that holds it shows the font each invocation starts with. */
-  readonly startFont: TextFont | undefined;
-  readonly output: (PlannedOutput & { readonly id: number }) | undefined;
-  /** A site's children depend on the font the content starts with. */
-  readonly needsFont: boolean;
-  /** Its sites have been resolved once, so resolving them again, in another scope or for another page, is charged. */
-  entered: boolean;
-}
-
-interface Reach {
-  /** Its position in the scan's list of reaches. */
-  readonly index: number;
-  readonly invocation: Invocation;
-  readonly interpretation: Interpretation;
-  /** The forms the content's Do operators paint, from its first visit. */
-  readonly dos: Array<{ readonly use: FormUse; readonly child: Reach }>;
-  /** The tiling patterns without Resources of their own that its content paints, and in content that nothing paints the forms without them, which look their names up in its scope and so in Resources written for it, from its first visit. */
-  readonly inheriting: Array<Reach>;
-  /** The coloured tiling patterns its content paints with, by the name, in hexadecimal, that selects each, from its first visit. */
-  readonly patterns: Array<{ readonly name: string; readonly child: Reach }>;
-  /** As `PaintScan.footprint` computed it. */
-  footprint: number | undefined;
-  /** The page bindings it was visited for, as `binding` gives them. */
-  readonly pages: Set<number>;
-  pageDependent: boolean;
-  complete: boolean;
-  /** Its sites have been resolved once. */
-  visited: boolean;
-  /** Whether what it paints paints with the fill or the stroke colour it starts with, for each page binding it was visited for, as `binding` gives them: what a page-dependent reach paints can differ between pages. */
-  readonly paints: Map<number, Paints>;
-  /** How many levels of content nest below it, for each page binding it was visited for. */
-  readonly heights: Map<number, number>;
-  /** For a page-dependent reach, the reach of the same conversion visited for each further page binding, as `bound` gives it. */
-  readonly bound: Map<number, Reach>;
-}
-
 /** A reach that a visit meets, and whether the visit made it. */
 interface Reached {
   readonly reach: Reach;
   readonly fresh: boolean;
 }
-
-const NO_PAINT: Paints = { fill: false, stroke: false };
-const BOTH_PAINT: Paints = { fill: true, stroke: true };
 
 type Edge = 'root' | 'do' | 'pattern' | 'glyph';
 
@@ -370,8 +194,6 @@ interface Frame {
   /** How many levels of content nest below it, as far as the visit has found. */
   below: number;
 }
-
-type Mode = 'plan' | 'intents';
 
 /** What the walk for carriers that nothing paints goes through next: a resource dictionary, with the key it is gone through once under, the holder of one, or a font. */
 type WalkItem =
@@ -680,11 +502,11 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceI
   ].join('|');
 };
 
-// ISO 32000-1:2008, 7.8.3: the resources of a form without Resources "shall be inherited from the resource dictionary of the page on which they are used", whatever Resources the content that paints it has or is given, while a carrier that nothing paints keeps the conversion it had before painted content was followed, in which such a form looks its names up in the resources of the content that paints it.
-const looksUpInPage = (invocation: Invocation): boolean => invocation.kind === 'form' && !invocation.ownResources && !invocation.fallback;
-
 // A glyph procedure is read as a glyph, which only d0 content paints, and converted with fixed overprint state names, while the same stream painted as a form or pattern is read as content of its own, so the two are kept apart.
 const factsKey = (invocation: Invocation): string => `${invocation.id}\u0001${invocation.kind === 'glyph' ? 'glyph' : 'content'}`;
+
+/** The key under which `PaintScan.selectsIntent` remembers its answer for a form in one scope. */
+const intentKey = ({ id, scope }: Invocation): string => `${id}|${String(scope.uid)}`;
 
 const integerIs = (value: PdfObject | undefined, expected: number): boolean => value?.kind === 'integer' && value.value === expected;
 
@@ -1320,11 +1142,10 @@ class PaintScan {
    * What a pattern or glyph that it paints with selects does not count, as those keep the colours they start with.
    */
   private selectsIntent(root: Invocation): boolean {
-    const keyOf = ({ id, scope }: Invocation): string => `${id}|${String(scope.uid)}`;
     // Forms nest as deep as content does, so they are followed from an explicit stack, which holds the forms that paint one another down to the one reached.
     const stack: Array<{ readonly key: string; readonly forms: Array<Invocation> }> = [];
     const enter = (invocation: Invocation): boolean => {
-      const key = keyOf(invocation);
+      const key = intentKey(invocation);
       const known = this.intentForms.get(key);
       if (known !== undefined) {
         return known;
@@ -2779,6 +2600,12 @@ export const shadingIntents = (document: LoadedDocument, options: RewriteColorOp
     ? scanShadingIntents(document, options, budget ?? carrierScanBudget(options.maxCarrierScanSteps), inherited)
     : { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
 
+/** What `Planner.deep` follows from a reach: the forms its Do operators paint, except those that look their names up in the page's resources, and the patterns it paints with. */
+const children = (reach: Reach): Array<Reach> => [
+  ...reach.dos.flatMap(({ child }) => (looksUpInPage(child.invocation) ? [] : [child])),
+  ...reach.patterns.map(({ child }) => child),
+];
+
 /** Decides, from the outputs of the reaches the plan scan found, which converted forms to write and which conversion each carrier keeps. */
 class Planner {
   readonly forms: Array<PlannedForm> = [];
@@ -3091,10 +2918,6 @@ class Planner {
   private deep(root: Reach): number {
     const pending: Array<{ readonly reach: Reach; expanded: boolean }> = [{ reach: root, expanded: false }];
     const active = new Set<Reach>();
-    const children = (reach: Reach): Array<Reach> => [
-      ...reach.dos.flatMap(({ child }) => (looksUpInPage(child.invocation) ? [] : [child])),
-      ...reach.patterns.map(({ child }) => child),
-    ];
     while (pending.length > 0) {
       const top = pending.at(-1);
       if (top === undefined) {
