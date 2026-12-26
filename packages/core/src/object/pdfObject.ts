@@ -2,6 +2,7 @@ import type { Length } from '../length/length.ts';
 import type { PdfObject as PublicPdfObject } from './publicObject.ts';
 import type { StreamBytes } from './streamBytes.ts';
 
+import { requireBytes } from '../bytes/requireBytes.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { formatInteger } from '../number/formatNumber.ts';
@@ -88,6 +89,7 @@ export type ReadonlyPdfObject = ReadonlyPdfDirectObject | { readonly kind: 'stre
  * @throws InvalidArgumentError with no reason when the name exceeds 127 bytes or contains zero.
  */
 export const pdfNameFromBytes = (bytes: Uint8Array): PdfName<ArrayBuffer> => {
+  requireBytes('pdfNameFromBytes', bytes, 'bytes');
   assertNameBytes(bytes);
   return { kind: 'name', bytes: Uint8Array.from(bytes) };
 };
@@ -112,14 +114,14 @@ export const pdfName = (ascii: string): PdfName<ArrayBuffer> => {
 /**
  * Copies PDF string bytes with literal encoding by default, or hex encoding when selected, under ISO 32000-1:2008, 7.3.4.
  * @param bytes The encoded string bytes.
- * @param encoding `literal` by default or `hex`; this constructor imposes no byte-length limit and throws no validation error.
+ * @param encoding `literal` by default or `hex`; this constructor imposes no byte-length limit.
+ * @throws InvalidArgumentError `invalid-stream-data` when `bytes` is not a Uint8Array.
  * @throws ResourceLimitError `allocation-failed` when the engine refuses to allocate the copy.
  */
-export const pdfString = (bytes: Uint8Array, encoding: 'literal' | 'hex' = 'literal'): PdfString<ArrayBuffer> => ({
-  kind: 'string',
-  bytes: copiedBytes(bytes, 'the bytes of a string'),
-  encoding,
-});
+export const pdfString = (bytes: Uint8Array, encoding: 'literal' | 'hex' = 'literal'): PdfString<ArrayBuffer> => {
+  requireBytes('pdfString', bytes, 'bytes');
+  return { kind: 'string', bytes: copiedBytes(bytes, 'the bytes of a string'), encoding };
+};
 
 /**
  * Encodes ASCII text as a literal PDF string under ISO 32000-1:2008, 7.3.4.

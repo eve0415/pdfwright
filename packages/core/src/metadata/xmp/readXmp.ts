@@ -1,6 +1,7 @@
 import type { WorkBudget } from '../../error/workBudget.ts';
 import type { XmlAttribute, XmlEncoding, XmlRefusal, XmlSpan, XmlToken } from './xmlTokenizer.ts';
 
+import { requireBytes } from '../../bytes/requireBytes.ts';
 import { readLimit, refusedLimit } from '../../error/optionReader.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
@@ -740,9 +741,10 @@ const publicProperty = ({ namespace, localName, form, span, value }: ReadPropert
  * Values that are not simple text, a URI, an array or a structure (XMP Part 1 7.5–7.7), or that hold such a value, are reported as opaque and never interpreted, and no DOCTYPE or entity other than the five XML predefines is read.
  * A packet that is not XMP is returned with the reason; the work is linear in the length of `bytes`.
  * @throws ResourceLimitError with reason `max-xmp-bytes` past `maxXmpBytes` bytes, before decoding any, `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements with start and end tags (an empty-element tag has no content and may sit one level deeper), or `xmp-attributes` past 256 attributes on one element.
- * @throws InvalidArgumentError with reason `invalid-limit` when `maxXmpTokens` is not a positive safe integer, or `maxXmpBytes` is not one of at most 536,870,888.
+ * @throws InvalidArgumentError with reason `invalid-stream-data` when `bytes` is not a Uint8Array, and `invalid-limit` when `maxXmpTokens` is not a positive safe integer, or `maxXmpBytes` is not one of at most 536,870,888.
  */
 export const readXmp = (bytes: Uint8Array, options: ReadXmpOptions = {}): XmpReadResult => {
+  requireBytes('readXmp', bytes, 'bytes');
   const maxTokens = xmpTokenLimit('readXmp', options);
   const maxBytes = xmpByteLimit(options);
   if (bytes.length > maxBytes) {

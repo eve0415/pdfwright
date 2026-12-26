@@ -8,6 +8,7 @@ import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { shownValue } from '../error/shownValue.ts';
 import { SpanView } from '../object/spanView.ts';
 import { SourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { twoSpanLayout } from '../object/twoSpanLayout.ts';
@@ -76,7 +77,7 @@ export class ByteSource {
         }
         const bytes = supplied[index];
         if (!isUint8Array(bytes)) {
-          throw new InvalidArgumentError('input segments must be Uint8Arrays', 'invalid-stream-data');
+          throw new InvalidArgumentError(`segment ${String(index)} of the file, ${shownValue(bytes)}, is not a Uint8Array`, 'invalid-stream-data', 'input');
         }
         const segment = borrowBytes(bytes);
         if (segment.length > 0) {
@@ -85,6 +86,12 @@ export class ByteSource {
       }
     } else if (paging !== undefined && isOfferedSource(given)) {
       this.pages = new SourcePages(given, paging);
+    } else {
+      throw new InvalidArgumentError(
+        `the file ${shownValue(given)} is not a Uint8Array, an array of them or a RandomAccessSource`,
+        'invalid-stream-data',
+        'input',
+      );
     }
     this.segments = segments;
     this.starts = [];

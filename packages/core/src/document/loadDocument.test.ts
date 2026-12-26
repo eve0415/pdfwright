@@ -780,9 +780,11 @@ describe('loading documents', () => {
     expect(() => load(withStartxref(packed.text, 5))).toThrow(EncryptedDocumentError);
   });
 
-  it('reads segments only from Uint8Arrays, so a Uint16Array holding the same values is not a PDF', () => {
+  it('reads segments only from Uint8Arrays, so a Uint16Array holding the same values is refused', () => {
     // @ts-expect-error A Uint16Array is not one of the byte inputs loadDocument accepts.
-    expect(() => loadDocument(Uint16Array.from(base.bytes))).toThrow(new ParseError('not a PDF file: no objects found', 0));
+    expect(() => loadDocument(Uint16Array.from(base.bytes))).toThrow(
+      expect.objectContaining({ name: 'InvalidArgumentError', reason: 'invalid-stream-data', argument: 'input' }),
+    );
   });
 
   // ISO 32000-1:2008, 7.3.8.2, Table 5: Length counts the stream's data bytes. When it is wrong, the loader finds the data's end at an endstream keyword, here the last one in the file, so the split may fall inside the keyword.

@@ -8,6 +8,7 @@ import type { CffOutlineInternals, OpenTypeInternals } from './openTypeInternals
 import type { TextGlyphsOptions, TextOptions } from './textOptions.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
+import { requireBytes } from '../../bytes/requireBytes.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -339,9 +340,10 @@ const checkCffOutlines = (table: Uint8Array, glyphCount: number, unitsPerEm: num
  * The font needs the `head`, `hhea`, `hmtx`, `maxp` and `cmap` tables, `loca` and `glyf` for TrueType outlines and `CFF ` for CFF outlines, and reads `OS/2`, `post` and `name` when present. Glyph lookup searches the decoded `cmap` ranges and reads one additional field for format 4 glyphIdArray entries, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
  * Vertical metrics use `vhea` and `vmtx` together, plus `VORG` when present for CFF outlines. The number of long metrics and the number of origin overrides are each bounded by `maxp` numGlyphs.
  * The `CFF ` table's header, INDEXes, DICTs, charset, FDArray, FDSelect, Private DICTs and subroutine INDEXes are checked without reading any charstring, and advance widths come from `hmtx` for both outline formats.
- * Malformed files throw ParseError with a `font-*` reason; CFF2 outlines (`font-cff2`), a synthetic CFF font (`font-cff-synthetic`), WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
+ * `data` that is not a Uint8Array throws InvalidArgumentError with reason `invalid-stream-data`. Malformed files throw ParseError with a `font-*` reason; CFF2 outlines (`font-cff2`), a synthetic CFF font (`font-cff-synthetic`), WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
 export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOptions = {}): OpenTypeFont<ArrayBuffer> => {
+  requireBytes('parseOpenTypeFont', data, 'data');
   const verticalLimits = verticalLayoutLimits(options);
   const { format, outlines, tables } = readFontTables(data, fontFileLimits('parseOpenTypeFont', options), options.face);
   const headValues = readHead(requiredTable(tables, 'head'));

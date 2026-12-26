@@ -8,7 +8,9 @@ import {
   parseIccProfile,
   parseOpenTypeFont,
   pdfDate,
+  pdfNameFromBytes,
   pdfReference,
+  pdfString,
   placePage,
   prepareFlateImage,
   prepareJpegImage,
@@ -22,6 +24,10 @@ import {
   srgbProfileBytes,
 } from '@pdfwright/core';
 import {
+  adler32,
+  createDeflateStream,
+  createFlateRunEncoder,
+  createMd5,
   decodeJpeg,
   decodePng,
   deflateRaw,
@@ -29,6 +35,7 @@ import {
   inflateChunks,
   inflateRaw,
   inflateZlib,
+  md5,
 } from '@pdfwright/core/codec';
 import {
   compareDocuments,
@@ -37,11 +44,12 @@ import {
   listColorants,
   listFonts,
   listOptionalContent,
+  readColorantName,
   walkGeometry,
   walkPaints,
 } from '@pdfwright/core/inspect';
 import { checkPdfX4, convertToCmyk, preparePdfX4Pages, writeGtsPdfxOutputIntent, writePdfX4Metadata } from '@pdfwright/core/print';
-import { encodePng, renderPage } from '@pdfwright/core/render';
+import { encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { attachIllustratorData, convertPageToItems, outlineText, readIllustratorPdf } from '@pdfwright/illustrator';
 import { describe, expect, it } from 'vitest';
@@ -357,6 +365,50 @@ describe('policies', () => {
       'accepted',
       'accepted',
     ]);
+  });
+});
+
+describe('byte inputs', () => {
+  const buffer = new Uint8Array(200).buffer;
+
+  it.each<readonly [string, (data: never) => Returned]>([
+    ['loadDocument', data => loadDocument(data)],
+    ['readContentOperations', data => readContentOperations(data)],
+    ['readTextString', data => readTextString(document, data)],
+    ['readXmp', data => readXmp(data)],
+    ['parseIccProfile', data => parseIccProfile(data)],
+    ['parseOpenTypeFont', data => parseOpenTypeFont(data)],
+    ['listFontFaces', data => listFontFaces(data)],
+    ['prepareFlateImage', data => prepareFlateImage({ ...fractions, data })],
+    ['prepareJpegImage', data => prepareJpegImage({ ...fractions, data })],
+    ['adler32', data => adler32(data)],
+    ['md5', data => md5(data)],
+    ['createMd5', data => createMd5().update(data)],
+    ['deflateRaw', data => deflateRaw(data)],
+    ['deflateZlib', data => deflateZlib(data)],
+    ['createDeflateStream', data => createDeflateStream().push(data)],
+    [
+      'createFlateRunEncoder',
+      data => {
+        createFlateRunEncoder().push(data);
+      },
+    ],
+    ['inflateRaw', data => inflateRaw(data)],
+    ['inflateZlib', data => inflateZlib(data)],
+    ['inflateChunks', data => [...inflateChunks(data)]],
+    ['decodePng', data => decodePng(data)],
+    ['decodeJpeg', data => decodeJpeg(data)],
+    ['pdfNameFromBytes', data => pdfNameFromBytes(data)],
+    ['pdfString', data => pdfString(data)],
+    ['readColorantName', data => readColorantName(data)],
+    ['resampleRows', data => resampleRows(data, { width: 1, height: 1, components: 1, bitsPerComponent: 8, targetWidth: 1, targetHeight: 1 })],
+    ['subsampleRows', data => [...subsampleRows(data, { width: 1, height: 1, channels: 1, bitsPerComponent: 8, targetWidth: 1, targetHeight: 1 })]],
+    ['readIllustratorPdf', data => readIllustratorPdf(data, {})],
+  ])('%s refuses an ArrayBuffer and a string rather than reading them as empty or damaged data', (_call, run) => {
+    for (const data of [buffer, 'data']) {
+      // @ts-expect-error -- a caller without type checking can pass any value.
+      expect(() => run(data)).toThrow(InvalidArgumentError);
+    }
   });
 });
 
