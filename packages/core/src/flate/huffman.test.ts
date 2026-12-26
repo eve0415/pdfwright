@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { SpanCursor } from '../object/spanCursor.ts';
 
-import { BitReader, SpanBitReader } from './bitReader.ts';
+import { BitReader } from './bitReader.ts';
 import { BitWriter } from './bitWriter.ts';
 import { Huffman } from './huffman.ts';
 import { canonicalCodes } from './huffmanEncoder.ts';
@@ -114,7 +114,7 @@ const referenceRead = (lengths: ReadonlyArray<number>, bytes: Uint8Array, count:
   return { symbols, error: undefined, position };
 };
 
-const tableRead = (code: Huffman, reader: BitReader | SpanBitReader, count: number): Reading => {
+const tableRead = (code: Huffman, reader: BitReader, count: number): Reading => {
   const symbols: Array<number> = [];
   try {
     while (symbols.length < count) {
@@ -183,7 +183,7 @@ describe('properties', () => {
         codeLengths.chain(lengths => fc.tuple(fc.constant(lengths), codedInput(lengths), fc.nat())),
         ([lengths, bytes, cut]) => {
           const at = cut % (bytes.length + 1);
-          const spans = new SpanBitReader(new SpanCursor({ byteLength: bytes.length, spans: [bytes.subarray(0, at), bytes.subarray(at)] }));
+          const spans = new BitReader(new SpanCursor({ byteLength: bytes.length, spans: [bytes.subarray(0, at), bytes.subarray(at)] }));
           const expected = referenceRead(lengths, bytes, 64);
           expect([tableRead(new Huffman(lengths, 0), new BitReader(bytes), 64), tableRead(new Huffman(lengths, 0), spans, 64)]).toStrictEqual([
             expected,
