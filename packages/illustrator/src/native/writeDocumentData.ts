@@ -1,9 +1,11 @@
-import type { Coordinate, IllustratorDocument } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 
+import { bleedSides } from '../model/bleedSides.ts';
+import { CANVAS_SIZE, rulerOrigin } from '../model/canvas.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 
@@ -19,13 +21,6 @@ const number = coordinateNumber;
 
 const mismatch = (): InvalidArgumentError =>
   new InvalidArgumentError('artboardUuids must hold one identifier for each artboard', undefined, 'options.artboardUuids');
-
-const bleedSides = (
-  document: IllustratorDocument,
-): { readonly top: Coordinate; readonly right: Coordinate; readonly bottom: Coordinate; readonly left: Coordinate } => {
-  const bleed = document.bleed ?? 0;
-  return typeof bleed === 'number' || 'numerator' in bleed ? { top: bleed, right: bleed, bottom: bleed, left: bleed } : bleed;
-};
 
 /**
  * Writes the minimal document-data dictionary with one entry for each artboard in the artboard array and optional bleed keys, and returns the writer offset at which each artboard's identifier stands.
@@ -44,13 +39,12 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
   const firstWidth = number(first.width);
   const firstHeight = number(first.height);
   const yOffset = topLeft ? -firstHeight : 0;
-  const rulerX = topLeft ? 8191.5 - firstWidth / 2 : Math.floor(8191.5 - firstWidth / 2);
-  const rulerY = topLeft ? 8191.5 + firstHeight / 2 : Math.floor(8191.5 - firstHeight / 2);
+  const [rulerX, rulerY] = rulerOrigin(firstWidth, firstHeight, topLeft);
   const data = createSerializedDictionaryWriter(writer);
   writer.line('%AI9_BeginDocumentData');
   data.open('Document');
   data.open('Dictionary');
-  data.int('AIDocumentCanvasSize', 16_383);
+  data.int('AIDocumentCanvasSize', CANVAS_SIZE);
   data.open('Array');
   const uuidOffsets: Array<number> = [];
   for (const [index, artboard] of document.artboards.entries()) {

@@ -3,6 +3,8 @@ import type { Length, LoadedPage } from '@pdfwright/core';
 
 import { compare, multiply, negate, pt, subtract } from '@pdfwright/core';
 
+import { coordinateLength } from './coordinateNumber.ts';
+
 /** The most artboards a document may have, which the writer writes and the reader accepts. */
 export const ARTBOARD_LIMIT = 1000;
 
@@ -11,7 +13,7 @@ const PAGE_SIZE_TOLERANCE = pt(0.005);
 
 /** Whether a side of a page's TrimBox is that of its artboard, as the reader matches the pages of several artboards. */
 export const matchesArtboard = (page: Length, artboard: Coordinate): boolean => {
-  const difference = subtract(page, typeof artboard === 'number' ? pt(artboard) : artboard);
+  const difference = subtract(page, coordinateLength(artboard));
   return compare(difference, PAGE_SIZE_TOLERANCE) <= 0 && compare(negate(difference), PAGE_SIZE_TOLERANCE) <= 0;
 };
 

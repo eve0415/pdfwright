@@ -21,7 +21,8 @@ import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { unionBounds } from '../geometry/bounds.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { bleedSides } from '../model/bleedSides.ts';
+import { coordinateLength, coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { plateSpot, swatchPlate } from '../model/processSwatch.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
@@ -55,13 +56,7 @@ interface PageResources {
   readonly images: Map<RasterItem, PdfImage> | undefined;
 }
 
-const length = (value: Coordinate) => (typeof value === 'number' ? pt(value) : value);
 const number = coordinateNumber;
-
-const bleedSides = (document: IllustratorDocument) => {
-  const bleed = document.bleed ?? 0;
-  return typeof bleed === 'number' || 'numerator' in bleed ? { top: bleed, right: bleed, bottom: bleed, left: bleed } : bleed;
-};
 
 // ISO 32000-1:2008, 8.5.2.1: each m begins a new subpath of the one current path, and h closes the subpath it ends, so an open subpath is left without it: a fill closes it implicitly (8.5.3.1), W encloses the area a fill would (8.5.4), and S treats its unconnected ends by the line cap (8.5.3.2).
 const drawGeometry = (content: ContentBuilder, geometry: PathGeometry): void => {
@@ -302,15 +297,15 @@ export const drawPage = (
   const measured = several ? model.layers.map(layer => (layer.visible === false ? [] : measureItems(layer.items, fractionDigits))) : [];
   const images = several ? new Map<RasterItem, PdfImage>() : undefined;
   const pages = model.artboards.map((artboard, artboardIndex): PdfPage => {
-    const x = length(artboard.x ?? 0);
-    const y = length(artboard.y ?? 0);
-    const width = length(artboard.width);
-    const height = length(artboard.height);
-    const mediaWidth = add(add(length(left), width), length(right));
-    const mediaHeight = add(add(length(bottom), height), length(top));
+    const x = coordinateLength(artboard.x ?? 0);
+    const y = coordinateLength(artboard.y ?? 0);
+    const width = coordinateLength(artboard.width);
+    const height = coordinateLength(artboard.height);
+    const mediaWidth = add(add(coordinateLength(left), width), coordinateLength(right));
+    const mediaHeight = add(add(coordinateLength(bottom), height), coordinateLength(top));
     const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
     // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
-    const move = artboardIndex === 0 ? ([left, bottom] as const) : ([subtract(length(left), x), subtract(length(bottom), y)] as const);
+    const move = artboardIndex === 0 ? ([left, bottom] as const) : ([subtract(coordinateLength(left), x), subtract(coordinateLength(bottom), y)] as const);
     const [minPageX, minPageY] = [number(x) - number(left), number(y) - number(bottom)];
     const [moveX, moveY] = [written(move[0]), written(move[1])];
     // The page's MediaBox in model coordinates.
@@ -328,7 +323,7 @@ export const drawPage = (
     const y0 = Math.max(0, number(bottom) + minY - number(y));
     const x1 = Math.min(number(mediaWidth), number(left) + maxX - number(x));
     const y1 = Math.min(number(mediaHeight), number(bottom) + maxY - number(y));
-    const trimBox = rect(length(left), length(bottom), add(length(left), width), add(length(bottom), height));
+    const trimBox = rect(coordinateLength(left), coordinateLength(bottom), add(coordinateLength(left), width), add(coordinateLength(bottom), height));
     const options: PageOptions = {
       mediaBox,
       cropBox: mediaBox,
@@ -344,7 +339,12 @@ export const drawPage = (
     }
     const pdfPage = document.addPage(options);
     // ISO 32000-1:2008, 8.10.2, Table 95: a form's BBox is in form space, the user space its content is drawn in, which is the model's, so it is the MediaBox moved by the artboard's corner.
-    const bbox = rect(subtract(x, length(left)), subtract(y, length(bottom)), add(add(x, width), length(right)), add(add(y, height), length(top)));
+    const bbox = rect(
+      subtract(x, coordinateLength(left)),
+      subtract(y, coordinateLength(bottom)),
+      add(add(x, width), coordinateLength(right)),
+      add(add(y, height), coordinateLength(top)),
+    );
     const resources: PageResources = { document, separation, planes, compatibility, bbox, images };
     pdfPage.draw(content => {
       content.transform(1, 0, 0, 1, move[0], move[1]);

@@ -28,7 +28,9 @@ import { gradientRamp, radialRamp, linearVector } from '../native/gradientRamp.t
 import { rasterMatrix } from '../native/writeRaster.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
-import { coordinateNumber } from './coordinateNumber.ts';
+import { bleedSides } from './bleedSides.ts';
+import { CANVAS_SIZE, rulerOffset } from './canvas.ts';
+import { coordinateLength, coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { matrixCorners, singularMatrix } from './rasterMatrix.ts';
@@ -45,8 +47,11 @@ export const GROUP_NESTING_LIMIT = 128;
 /** The lowest and highest midpoint of a gradient stop, the 13 % and 87 % Illustrator's scripting reference gives `GradientStop.midPoint`. */
 const MIDPOINT_RANGE = [0.13, 0.87] as const;
 
-/** The largest artboard width or height, in points. */
+/** The largest artboard width or height, in points, which its page with the bleed around it stays within too. */
 export const ARTBOARD_SIZE_LIMIT = 14_400;
+
+// The widest stroke the writer writes, in points.
+const STROKE_WIDTH_LIMIT = 14_400;
 
 // The most pixels of a spot raster given without samples: no array or plane its caller made bounds them, and writing them digests one byte for each (CWE-400).
 const FULL_TINT_PIXEL_LIMIT = 2 ** 32;
@@ -58,7 +63,7 @@ const pageNumber = (value: Coordinate, fractionDigits: number): number =>
 const aboveZero = (value: Coordinate): boolean => (typeof value === 'number' ? value > 0 : value.numerator > 0n);
 
 /** Whether a stroke width, in points, is wider than the writer writes. */
-export const exceedsStrokeWidthLimit = (width: number): boolean => width > 14_400;
+export const exceedsStrokeWidthLimit = (width: number): boolean => width > STROKE_WIDTH_LIMIT;
 
 /** Whether a page with reals of `fractionDigits` fractional digits, 5 by default, writes a positive width or height as 0, where the native copy keeps up to ten digits: a stroke of width 0 is the thinnest line of the device (ISO 32000-1:2008, 8.4.3.2). */
 export const vanishesOnPage = (value: Coordinate, fractionDigits = 5): boolean =>
@@ -118,10 +123,10 @@ export const rasterWithoutArea = (matrix: RasterMatrix, size: { readonly width: 
   );
 };
 
-/** The lowest and highest native coordinate on one axis of the Illustrator canvas, whose 16383 points the first artboard's size along that axis centres it in; a coordinate outside them is refused. */
+/** The lowest and highest native coordinate on one axis of the Illustrator canvas, whose `CANVAS_SIZE` points the first artboard's size along that axis centres it in; a coordinate outside them is refused. */
 export const canvasRange = (artboardSize: number): readonly [number, number] => {
-  const ruler = Math.floor(8191.5 - artboardSize / 2);
-  return [-ruler, 16_383 - ruler];
+  const ruler = rulerOffset(artboardSize);
+  return [-ruler, CANVAS_SIZE - ruler];
 };
 
 // A number or exact length that is finite; `name` names the field in the error.
@@ -297,8 +302,8 @@ const validateBleed = (bleed: unknown, width: number, height: number): void => {
       }
     }
     const [top = 0, right = top, bottom = top, left = top] = amounts;
-    if (width + left + right > 14_400 || height + top + bottom > 14_400) {
-      throw new IllustratorValidationError('page dimensions including bleed cannot exceed 14400 points', 'illustrator-model');
+    if (width + left + right > ARTBOARD_SIZE_LIMIT || height + top + bottom > ARTBOARD_SIZE_LIMIT) {
+      throw new IllustratorValidationError(`page dimensions including bleed cannot exceed ${String(ARTBOARD_SIZE_LIMIT)} points`, 'illustrator-model');
     }
   }
 };
@@ -317,7 +322,7 @@ const validateArtboards = (document: IllustratorDocument): void => {
     const width = coordinate(artboard.width, 'artboard width');
     const height = coordinate(artboard.height, 'artboard height');
     if (width <= 0 || height <= 0 || width > ARTBOARD_SIZE_LIMIT || height > ARTBOARD_SIZE_LIMIT) {
-      throw new IllustratorValidationError('artboard dimensions must be in (0, 14400] points', 'illustrator-model');
+      throw new IllustratorValidationError(`artboard dimensions must be in (0, ${String(ARTBOARD_SIZE_LIMIT)}] points`, 'illustrator-model');
     }
     const x = artboard.x === undefined ? 0 : coordinate(artboard.x, 'artboard x');
     const y = artboard.y === undefined ? 0 : coordinate(artboard.y, 'artboard y');
@@ -340,8 +345,6 @@ const validateHeader = (document: IllustratorDocument): void => {
   validateArtboards(document);
 };
 
-const lengthOf = (value: Coordinate): Length => (typeof value === 'number' ? pt(value) : value);
-
 // A side of an artboard as the native copy writes its two corners.
 const nativeSide = (corner: Coordinate, side: Coordinate): Length => {
   const low = coordinateNumber(corner);
@@ -349,13 +352,15 @@ const nativeSide = (corner: Coordinate, side: Coordinate): Length => {
 };
 
 // The page of each of several artboards has to be its artboard's size as the reader measures both: the TrimBox from its edges as the page writes them, and the artboard from its corners as the native copy does.
-const checkPageSizes = ({ artboards, bleed = 0 }: IllustratorDocument, fractionDigits: number): void => {
+const checkPageSizes = (document: IllustratorDocument, fractionDigits: number): void => {
+  const { artboards } = document;
   if (artboards.length < 2) {
     return;
   }
-  const sides = typeof bleed === 'number' || 'numerator' in bleed ? { left: bleed, bottom: bleed } : bleed;
+  const sides = bleedSides(document);
   const written = (value: Length): Length => pt(Number(formatLength(value, fractionDigits)));
-  const pageSide = (edge: Coordinate, side: Coordinate): Length => subtract(written(add(lengthOf(edge), lengthOf(side))), written(lengthOf(edge)));
+  const pageSide = (edge: Coordinate, side: Coordinate): Length =>
+    subtract(written(add(coordinateLength(edge), coordinateLength(side))), written(coordinateLength(edge)));
   for (const [index, { x = 0, y = 0, width, height }] of artboards.entries()) {
     if (!matchesArtboard(pageSide(sides.left, width), nativeSide(x, width)) || !matchesArtboard(pageSide(sides.bottom, height), nativeSide(y, height))) {
       throw new IllustratorValidationError(`fractionDigits rounds page ${String(index + 1)} away from the size of its artboard`, 'illustrator-page-size');
@@ -660,7 +665,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       }
       checkPaint(item.stroke.paint);
       if (exceedsStrokeWidthLimit(positive(item.stroke.width, 'stroke width'))) {
-        throw new IllustratorValidationError('stroke width cannot exceed 14400 points', 'illustrator-model');
+        throw new IllustratorValidationError(`stroke width cannot exceed ${String(STROKE_WIDTH_LIMIT)} points`, 'illustrator-model');
       }
       checkStrokeStyle(item.stroke);
     }
