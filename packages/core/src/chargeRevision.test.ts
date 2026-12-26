@@ -403,6 +403,7 @@ const expectedInputs = {
   selectionDeepFontChainSource: 'fc87ad46b0b2b79da723b7ed656e7971b051b2d7b383427a401a737a07ae6ea0',
   selectionSharedStateSource: '54b8e3740ae0990e6ccb7c4dc56d585fdd73280874544371076a15f0f2c2ebba',
   selectionSharedCategoriesSource: 'a60672246f320c2cf0762d45f0785f063e12e3441156f74f951655bcb0dd9acf',
+  selectionAlternatesSource: '37dc537eb32e52bdb25460c36759f44b22ce612ac8fe7f8163223fd1df2588cb',
   sharedPlacementSource: '91f9924a636eaaf341129cd46e47cd0583d477e0f412b048c9ace5eefb38baf9',
   sharedApplicationsSource: '2cca7a9891106c4803164fcf14aba279cd218b0456849757ff9b61e7023caff1',
   clipGroupsSource: '651d692c6786d3af6176994f5b6ed005e3243a7031bdebc624e33a80cc64ee88',
@@ -1881,6 +1882,35 @@ const selectionSharedCategoriesSource = (): Uint8Array<ArrayBuffer> => {
         { number: 24, body: streamBody(`${form}/Resources<<>>`, '100 100 50 60 re f') },
         { number: 100, body: '<</Properties<</X<<>>>>>>' },
         { number: 101, body: '<</Properties<</X<<>>>>>>' },
+      ],
+    },
+  ]).bytes;
+};
+
+// A page drawing an image that group 20 hides, through an XObject dictionary of its own, whose alternate images are one that group 20 hides, one without a group and two that group 21 shows, for a placement that selects group 21.
+const selectionAlternatesSource = (): Uint8Array<ArrayBuffer> => {
+  const image = '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[20 0 R 21 0 R]/D<<>>>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</XObject 5 0 R>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/Im Do') },
+        { number: 5, body: '<</Im 6 0 R>>' },
+        {
+          number: 6,
+          body: streamBody(
+            `${image}/OC 20 0 R/Alternates[<</Image 7 0 R/OC 20 0 R>><</Image 7 0 R>><</Image 8 0 R/OC 21 0 R>><</Image 7 0 R/OC 21 0 R>>]`,
+            '40>',
+          ),
+        },
+        { number: 7, body: streamBody(image, '80>') },
+        { number: 8, body: streamBody(`${image}/OC 21 0 R`, 'C0>') },
+        { number: 20, body: '<</Type/OCG/Name(Off)>>' },
+        { number: 21, body: '<</Type/OCG/Name(On)>>' },
       ],
     },
   ]).bytes;
@@ -5218,6 +5248,7 @@ const inputs = {
   selectionDeepFontChainSource: fontChainSource(84, 'deepest'),
   selectionSharedStateSource: selectionSharedStateSource(),
   selectionSharedCategoriesSource: selectionSharedCategoriesSource(),
+  selectionAlternatesSource: selectionAlternatesSource(),
   sharedPlacementSource: sharedPlacementSource(),
   sharedApplicationsSource: sharedApplicationsSource(),
   clipGroupsSource: clipGroupsSource(),
@@ -6609,6 +6640,9 @@ const chargeMeasurements = () => {
       charged(inputs.selectionSharedStateSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
     'placePage.selectionSharedCategories': () =>
       charged(inputs.selectionSharedCategoriesSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
+    // Each alternate image of a hidden one is charged up to the first the selection shows.
+    'placePage.selectionAlternates': () =>
+      charged(inputs.selectionAlternatesSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(21, 0)] } })),
     'placePage.sharedObjects': () => charged(inputs.sharedPlacementSource, document => placePage(createDocument(), document, 0)),
     // Each application is charged for the groups it applies to, in the source, in the target and on the draw.
     'placePage.sharedApplications': () => drawnPlacement(inputs.sharedApplicationsSource, inputs.sharedApplicationsSource),
