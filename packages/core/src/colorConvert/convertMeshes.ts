@@ -327,7 +327,10 @@ const scanResources = (scan: MeshScan, visit: ResourceVisit): void => {
   }
 };
 
-/** Converts unfunctioned Type 4–7 meshes to adaptively refined CMYK triangles, with the `document` intent under the intent that `usage` holds for each, samples the function of others, and replaces the alternate or base of a Separation, DeviceN or Indexed space. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections. */
+/**
+ * Converts Type 4–7 meshes, with the `document` intent under the intent that `usage` holds for each. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections.
+ * An RGB mesh without a Function is refined into CMYK triangles. A calibrated gray one has its vertices alone converted, and no error between them is measured. A mesh with a Function keeps its vertices and has the function sampled. A mesh in a Separation, DeviceN or Indexed space has the alternate or base of that space replaced.
+ */
 export const convertMeshShadings = (
   document: LoadedDocument,
   options: RewriteColorOptions,
