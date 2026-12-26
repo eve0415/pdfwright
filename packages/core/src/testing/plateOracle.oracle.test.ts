@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { readPlate, renderGsCmykPixel, renderGsRgbPixel, renderPlates, renderRgbPixel } from '../../../../scripts/plateOracle.ts';
+import { readPlate, renderGsCmykPixel, renderGsRgbPixel, renderPagePlates, renderPlates, renderRgbPixel } from '../../../../scripts/plateOracle.ts';
 
 import { textPdfBytes } from './textPdf.ts';
 
@@ -64,6 +64,16 @@ describe('Ghostscript plates', () => {
       return (await renderPlates(await written(directory, 'cyan.pdf', cyanPage), plates, true)).map(plate => new TextDecoder().decode(plate.name)).toSorted();
     });
     expect(names).toStrictEqual(['Black', 'Cyan', 'Magenta', 'Yellow']);
+  });
+
+  it('returns only the plates of the latest render of pages into a directory', async () => {
+    const spots = await withDirectory(async directory => {
+      const plates = path.join(directory, 'plates');
+      const first = await renderPagePlates(await written(directory, 'spot.pdf', spotPage), plates);
+      const second = await renderPagePlates(await written(directory, 'cyan.pdf', cyanPage), plates);
+      return [first, second].map(run => [...run.plates].map(([page, names]) => [page, names.map(name => new TextDecoder().decode(name))]));
+    });
+    expect(spots).toStrictEqual([[[1, ['Spot']]], []]);
   });
 
   it('reads the CMYK of one pixel', async () => {

@@ -1,15 +1,13 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { env } from 'node:process';
-import { text as streamText } from 'node:stream/consumers';
 
 import { describe, expect, it } from 'vitest';
 
+import { runText, runTool } from '../../../../scripts/readerOracle.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { createDocument } from '../document/pdfDocument.ts';
@@ -34,20 +32,6 @@ const INPUT = {
   trapped: 'False',
   modificationDate: MODIFIED,
 } as const;
-
-interface Run {
-  readonly code: number;
-  readonly stdout: string;
-}
-
-// Standard output alone, so that warnings on standard error cannot corrupt the JSON or the metadata a tool prints.
-const run = async (command: string, args: ReadonlyArray<string>): Promise<Run> => {
-  const child = spawn(command, args);
-  child.stderr.resume();
-  const [closed, stdout] = await Promise.all([once(child, 'close'), streamText(child.stdout)]);
-  const code: unknown = closed[0];
-  return { code: typeof code === 'number' ? code : -1, stdout };
-};
 
 const isRecord = (value: unknown): value is object => typeof value === 'object' && value !== null;
 
@@ -114,18 +98,19 @@ const inspect = async (bytes: Uint8Array): Promise<ToolView> => {
   try {
     const file = path.join(directory, 'saved.pdf');
     await writeFile(file, bytes);
+    // runText gives standard output alone, so that warnings on standard error cannot corrupt the JSON or the metadata a tool prints.
     const [check, json, meta, info] = await Promise.all([
-      run('qpdf', ['--check', file]),
-      run('qpdf', ['--json', file]),
-      run('pdfinfo', ['-meta', file]),
+      runTool('qpdf', ['--check', file]),
+      runText('qpdf', ['--json', file]),
+      runText('pdfinfo', ['-meta', file]),
       // pdfinfo prints Info values in UTF-8, poppler's default text encoding.
-      run('pdfinfo', ['-custom', file]),
+      runText('pdfinfo', ['-custom', file]),
     ]);
     return {
       check: check.code,
-      streams: metadataStreams(json.stdout),
-      meta: meta.stdout,
-      info: info.stdout,
+      streams: metadataStreams(json),
+      meta,
+      info,
       headers: latin1Text(bytes).split('<?xpacket begin=').length - 1,
     };
   } finally {

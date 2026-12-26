@@ -1,14 +1,13 @@
 import type { IllustratorDocument } from './model/illustratorDocument.ts';
 
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { text } from 'node:stream/consumers';
 
 import { cmyk, createDocument, loadDocument, pdfDate, pt, rect } from '@pdfwright/core';
 import { expect, it } from 'vitest';
+
+import { runTool } from '../../../scripts/readerOracle.ts';
 
 import { attachIllustratorData } from './attachIllustratorData.ts';
 
@@ -48,12 +47,6 @@ const model: IllustratorDocument = {
   ],
 };
 
-const qpdfCheck = async (file: string): Promise<{ readonly code: number | null; readonly output: string }> => {
-  const child = spawn('qpdf', ['--check', file]);
-  const [, stdout, stderr] = await Promise.all([once(child, 'close'), text(child.stdout), text(child.stderr)]);
-  return { code: child.exitCode, output: `${stdout}${stderr}` };
-};
-
 it('writes full and incremental saves of a page with the native copy attached that qpdf finds no fault in', async () => {
   const page = createDocument();
   page.addPage({ mediaBox: rect(pt(0), pt(0), pt(120), pt(80)) }).draw(content => {
@@ -69,7 +62,7 @@ it('writes full and incremental saves of a page with the native copy attached th
     for (const mode of ['full', 'incremental'] as const) {
       const file = path.join(directory, `${mode}.pdf`);
       await writeFile(file, document.save({ mode }).toBytes());
-      reports.push(await qpdfCheck(file));
+      reports.push(await runTool('qpdf', ['--check', file]));
     }
     expect(reports.map(({ code }) => code)).toStrictEqual([0, 0]);
     expect(reports.map(({ output }) => output.includes('No syntax or stream encoding errors found'))).toStrictEqual([true, true]);

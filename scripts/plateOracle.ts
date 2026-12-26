@@ -1,8 +1,7 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { text } from 'node:stream/consumers';
+
+import { runChecked, runTool } from './readerOracle.ts';
 
 export interface PlateFile {
   name: Uint8Array;
@@ -33,19 +32,25 @@ const decodePlateName = (fileName: string): Uint8Array => {
 const DRAWING_ERROR = 'Page drawing error';
 
 const runGhostscript = async (args: ReadonlyArray<string>): Promise<void> => {
-  const child = spawn('gs', args);
-  const [closed, stdout, stderr] = await Promise.all([once(child, 'close'), text(child.stdout), text(child.stderr)]);
-  if (closed[0] !== 0 || `${stdout}${stderr}`.includes(DRAWING_ERROR)) {
-    throw new Error(`Ghostscript exited ${String(closed[0])}: ${stdout}${stderr}`);
+  const { code, output } = await runTool('gs', args);
+  if (code !== 0 || output.includes(DRAWING_ERROR)) {
+    throw new Error(`Ghostscript exited ${String(code)}: ${output}`);
   }
+};
+
+const PROCESS_PLATES: ReadonlySet<string> = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
+
+// Makes `directory` and removes the files an earlier render left there, so that none is read as the next one's.
+const emptied = async (directory: string, left: (file: string) => boolean): Promise<void> => {
+  await mkdir(directory, { recursive: true });
+  await Promise.all((await readdir(directory)).filter(file => left(file)).map(async file => rm(path.join(directory, file))));
 };
 
 const isPlateFile = (file: string): boolean => file.startsWith('o(') && file.endsWith(').tif');
 
 /** Renders every plate of page 1 with tiffsep at `resolution` dpi, 72 by default, into `directory`, after removing plates an earlier render left there. */
 export const renderPlates = async (pdfFile: string, directory: string, includeProcess = false, resolution = 72): Promise<Array<PlateFile>> => {
-  await mkdir(directory, { recursive: true });
-  await Promise.all((await readdir(directory)).filter(file => file === 'o.tif' || isPlateFile(file)).map(async file => rm(path.join(directory, file))));
+  await emptied(directory, file => file === 'o.tif' || isPlateFile(file));
   await runGhostscript([
     '-q',
     '-dNOPAUSE',
@@ -59,9 +64,8 @@ export const renderPlates = async (pdfFile: string, directory: string, includePr
     pdfFile,
   ]);
   const files = await readdir(directory);
-  const process = new Set(['o(Cyan).tif', 'o(Magenta).tif', 'o(Yellow).tif', 'o(Black).tif']);
   return files
-    .filter(file => isPlateFile(file) && (includeProcess || !process.has(file)))
+    .filter(file => isPlateFile(file) && (includeProcess || !PROCESS_PLATES.has(file.slice(2, -5))))
     .map(file => ({ name: decodePlateName(file), file: path.join(directory, file) }));
 };
 
@@ -71,12 +75,11 @@ export interface PagePlates {
   readonly failed: ReadonlySet<number>;
 }
 
-const PROCESS_PLATES = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
-
-// tiffsep needs %d in the output name to write more than one page; each page N then gives pN.tif and one pN(name).tif per plate.
+/** Renders the plates of every page with tiffsep at `resolution` dpi, 20 by default, into `directory`, after removing the files an earlier render of pages left there. A page Ghostscript cannot draw is reported rather than refused. */
 export const renderPagePlates = async (pdfFile: string, directory: string, resolution = 20): Promise<PagePlates> => {
-  await mkdir(directory, { recursive: true });
-  const child = spawn('gs', [
+  await emptied(directory, file => /^p\d+(?:\(.*\))?\.tif$/u.test(file));
+  // tiffsep needs %d in the output name to write more than one page; each page N then gives pN.tif and one pN(name).tif per plate.
+  const { code, output } = await runTool('gs', [
     '-dNOPAUSE',
     '-dBATCH',
     '-sDEVICE=tiffsep',
@@ -85,17 +88,16 @@ export const renderPagePlates = async (pdfFile: string, directory: string, resol
     `-sOutputFile=${path.join(directory, 'p%d.tif')}`,
     pdfFile,
   ]);
-  const [closed, stdout, stderr] = await Promise.all([once(child, 'close'), text(child.stdout), text(child.stderr)]);
-  if (closed[0] !== 0) {
-    throw new Error(`Ghostscript exited ${String(closed[0])}: ${stderr}`);
+  if (code !== 0) {
+    throw new Error(`Ghostscript exited ${String(code)}: ${output}`);
   }
   const failed = new Set<number>();
   let page = 0;
-  for (const line of `${stdout}\n${stderr}`.split('\n')) {
+  for (const line of output.split('\n')) {
     const started = /^Page (\d+)$/u.exec(line.trim());
     if (started !== null) {
       page = Number(started[1]);
-    } else if (line.includes('Page drawing error')) {
+    } else if (line.includes(DRAWING_ERROR)) {
       failed.add(page);
     }
   }
@@ -225,11 +227,7 @@ export const parsePam = (bytes: Uint8Array): TiffData => {
 
 /** The RGB value of one pixel of page 1 as MuPDF draws it at 72 dpi. */
 export const renderRgbPixel = async (...[pdfFile, output, x, y]: [string, string, number, number]): Promise<readonly [number, number, number]> => {
-  const child = spawn('mutool', ['draw', '-q', '-O', '2', '-c', 'rgb', '-F', 'pam', '-o', output, pdfFile, '1']);
-  const [closed, stderr] = await Promise.all([once(child, 'close'), text(child.stderr)]);
-  if (closed[0] !== 0) {
-    throw new Error(`MuPDF exited ${String(closed[0])}: ${stderr}`);
-  }
+  await runChecked('mutool', ['draw', '-q', '-O', '2', '-c', 'rgb', '-F', 'pam', '-o', output, pdfFile, '1']);
   const image = parsePam(await readFile(output));
   if (image.samplesPerPixel !== 3) {
     throw new Error('invalid MuPDF RGB pixel');
