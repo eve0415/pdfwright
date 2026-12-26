@@ -13,7 +13,6 @@ import type {
   ReadonlyPdfDirectObject,
   ReadonlyPdfObjectWithoutData,
 } from '@pdfwright/core';
-import type { PaintSource } from '@pdfwright/core/inspect';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunctionReader, ownedCopy, pdfName } from '@pdfwright/core';
 import { allocateBytes } from '@pdfwright/core/codec';
@@ -264,8 +263,6 @@ export interface PageImage {
   /** Process CMYK samples, a spot's ink amounts with 255 its full tint, or an image mask, whose paint's colour is painted where its alpha is 255. */
   readonly colour: { readonly kind: 'cmyk' } | { readonly kind: 'spot'; readonly spot: SpotColor } | { readonly kind: 'mask' };
   readonly approximation: 'icc-profile-dropped' | 'tint-transform-linearized' | undefined;
-  /** The device space a Default colour space would replace (ISO 32000-1:2008, 8.6.5.6): DeviceCMYK for an image in it or Indexed over it, and a Separation image's alternate; undefined for an image mask and an ICCBased image. */
-  readonly device: 'DeviceCMYK' | 'DeviceGray' | undefined;
   /** Its planes in an orientation, permuted once for each orientation and shared by every placement drawing it so. */
   readonly oriented: (orientation: Orientation) => ImagePlanes;
 }
@@ -279,7 +276,6 @@ const SMASK = key('SMask');
 const MASK = key('Mask');
 const MATTE = key('Matte');
 const N = key('N');
-const RESOURCES = key('Resources');
 const RANGE = key('Range');
 
 // ISO 32000-1:2008, 7.4.1, Table 6: the filters that decode only to images that the image reader does not decode.
@@ -485,7 +481,6 @@ const pageImage = (
   height: number,
   colour: PageImage['colour'],
   approximation: PageImage['approximation'],
-  device: PageImage['device'],
   samples: Uint8Array,
   alpha: Uint8Array,
   opaque: boolean,
@@ -497,7 +492,6 @@ const pageImage = (
     height,
     colour,
     approximation,
-    device,
     oriented: turn => {
       let known = planes.get(turn);
       if (known === undefined) {
@@ -583,7 +577,7 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
       output[at] = codes(0) === painting ? 255 : 0;
       return true;
     });
-    return typeof alpha === 'string' ? alpha : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, undefined, NO_SAMPLES, alpha, false);
+    return typeof alpha === 'string' ? alpha : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, NO_SAMPLES, alpha, false);
   }
   const model = modelOf(document, reads, dictionary.get(COLOR_SPACE));
   if (typeof model === 'string') {
@@ -653,7 +647,6 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
     height,
     model.kind === 'spot' ? { kind: 'spot', spot: model.spot } : { kind: 'cmyk' },
     approximation,
-    model.kind === 'spot' ? model.transform.family : model.icc ? undefined : 'DeviceCMYK',
     samples,
     alpha.alpha,
     alpha.opaque,
@@ -673,59 +666,4 @@ export const readPageImage = (document: LoadedDocument, reads: ImageReads, refer
     }
     throw error;
   }
-};
-
-/**
- * How the Default colour spaces of the resource dictionaries an image is drawn under replace the device space `device` (ISO 32000-1:2008, 8.6.5.6), judged as `walkPaints` judges a paint's: `none` where none does; `icc` where each dictionary gives the same four-component ICCBased space for DeviceCMYK, whose components the model holds as they are; `colour-space` where they agree on another ICCBased space, which the model cannot hold; and `default-colour-space` where they give a space that is not ICCBased or do not all give the same one, which renderers resolve differently.
- */
-export type DefaultSpace = 'none' | 'icc' | 'colour-space' | 'default-colour-space';
-
-// The resource dictionary of the page or of a form a paint is in, undefined for a form without one, which draws with those around it (7.8.3).
-const resourcesOf = (document: LoadedDocument, pageIndex: number, source: PaintSource): ReadonlyPdfDictionary | undefined => {
-  let resources: ReadonlyPdfObjectWithoutData | undefined;
-  if (source.kind === 'page') {
-    resources = resolve(document, document.page(pageIndex).resourcesEntry().value);
-  } else if (source.kind === 'form' && source.objectNumber !== undefined) {
-    const location = document.objectLocation({ kind: 'reference', objectNumber: source.objectNumber, generation: 0 });
-    const form = document.read(
-      { kind: 'reference', objectNumber: source.objectNumber, generation: location.kind === 'other-generation' ? location.generation : 0 },
-      { streamData: 'omit' },
-    );
-    resources = form.kind === 'stream' ? resolve(document, form.dictionary.get(RESOURCES)) : undefined;
-  }
-  return resources?.kind === 'dictionary' ? resources.entries : undefined;
-};
-
-const sameValue = (left: ReadonlyPdfDirectObject | undefined, right: ReadonlyPdfDirectObject | undefined): boolean =>
-  left === right ||
-  (left?.kind === 'reference' && right?.kind === 'reference' && left.objectNumber === right.objectNumber && left.generation === right.generation);
-
-/** How the Default colour spaces of the page's and forms' resource dictionaries in `sources` replace `device` for an image drawn in them. */
-export const defaultSpace = (
-  document: LoadedDocument,
-  pageIndex: number,
-  sources: ReadonlyArray<PaintSource>,
-  device: 'DeviceCMYK' | 'DeviceGray',
-): DefaultSpace => {
-  const name = key(device === 'DeviceCMYK' ? 'DefaultCMYK' : 'DefaultGray');
-  const entries = sources.flatMap(source => {
-    const resources = resourcesOf(document, pageIndex, source);
-    if (resources === undefined) {
-      return [];
-    }
-    const spaces = resolve(document, resources.get(COLOR_SPACE));
-    return [spaces?.kind === 'dictionary' ? spaces.entries.get(name) : undefined];
-  });
-  const innermost = entries.at(-1);
-  if (!entries.every(entry => sameValue(entry, innermost))) {
-    return 'default-colour-space';
-  }
-  if (innermost === undefined) {
-    return 'none';
-  }
-  const [family, stream] = itemsOf(document, resolve(document, innermost));
-  if (nameOf(family) !== 'ICCBased') {
-    return 'default-colour-space';
-  }
-  return device === 'DeviceCMYK' && stream?.kind === 'stream' && numberOf(resolve(document, stream.dictionary.get(N))) === 4 ? 'icc' : 'colour-space';
 };

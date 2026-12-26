@@ -1,7 +1,7 @@
 import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterBounds, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type { Cmyk } from './colours.ts';
 import type { ConvertSettings } from './convertOptions.ts';
-import type { DefaultSpace, ImageRefusal, PageImage } from './pageImages.ts';
+import type { ImageRefusal, PageImage } from './pageImages.ts';
 import type { BoxName, InspectWarning, LoadedDocument } from '@pdfwright/core';
 import type {
   CMapProvider,
@@ -13,7 +13,6 @@ import type {
   PaintGlyphOutline,
   PaintLine,
   PaintPath,
-  PaintSource,
   PaintTransparencyGroup,
   UnknownReason,
   WalkGeometryOptions,
@@ -32,7 +31,7 @@ import { PAGE_NESTING } from '../page/drawPage.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 import { ItemPoints, convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsEncloseArea } from './convertText.ts';
-import { ImageReads, defaultSpace, orientation, readPageImage } from './pageImages.ts';
+import { ImageReads, orientation, readPageImage } from './pageImages.ts';
 import { areaOf, enclosesArea, strokeGeometryOf } from './pathGeometry.ts';
 import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
 
@@ -399,12 +398,9 @@ const strokeOf = ({ line, paint, overprint }: PageStroke, { matrix, width }: Pen
 class PageReader {
   readonly draws: Array<PageDraw> = [];
   private readonly document: LoadedDocument;
-  private readonly pageIndex: number;
   private readonly reads: ImageReads;
   // The page's space to model coordinates under each placement.
   private readonly matrices: ReadonlyArray<AffineMatrix>;
-  // How the Default colour spaces around each list of sources a walk shares between paints replace each device space.
-  private readonly defaults = new WeakMap<ReadonlyArray<PaintSource>, Map<'DeviceCMYK' | 'DeviceGray', DefaultSpace>>();
   // Each image XObject read, by its object number and generation, and the samples of each colour an image mask is painted in.
   private readonly images = new Map<string, PageImage | ImageRefusal>();
   private readonly maskColours = new WeakMap<PageImage, Map<string, Uint8Array>>();
@@ -417,10 +413,9 @@ class PageReader {
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
 
-  constructor(document: LoadedDocument, pageIndex: number, reads: ImageReads, matrices: ReadonlyArray<AffineMatrix>) {
+  constructor(document: LoadedDocument, reads: ImageReads, matrices: ReadonlyArray<AffineMatrix>) {
     this.matrices = matrices;
     this.document = document;
-    this.pageIndex = pageIndex;
     this.reads = reads;
   }
 
@@ -591,15 +586,16 @@ class PageReader {
     if (typeof image === 'string') {
       return { kind: 'refused', construct: image };
     }
-    // ISO 32000-1:2008, 8.6.5.6: a Default space replaces the device space of an image as it does a paint's, which the walk resolves for a paint and not for an image, whose colour it does not read. Replaced, a Separation's alternate is no device space the model holds.
-    const replaced = image.device === undefined ? 'none' : this.defaultSpace(paint.sources, image.device);
-    if (replaced === 'default-colour-space') {
+    // ISO 32000-1:2008, 8.6.5.6: a Default space replaces the device space of an image as it does a paint's. Four ICCBased components are held as they are, while a Separation's alternate replaced so is no device space the model holds.
+    const substitute = paint.imageSubstitute;
+    if (substitute === 'unknown') {
       return { kind: 'refused', construct: 'default-colour-space' };
     }
-    if (replaced === 'colour-space' || (replaced === 'icc' && image.colour.kind === 'spot')) {
+    const icc = substitute?.family === 'ICCBased' && substitute.components === 4 && image.colour.kind === 'cmyk';
+    if (substitute !== undefined && !icc) {
       return { kind: 'refused', construct: 'colour-space' };
     }
-    const colour = this.colourOf(paint, image, replaced === 'icc' ? 'icc-profile-dropped' : image.approximation);
+    const colour = this.colourOf(paint, image, icc ? 'icc-profile-dropped' : image.approximation);
     if ('construct' in colour) {
       return { kind: 'refused', construct: colour.construct };
     }
@@ -643,20 +639,6 @@ class PageReader {
     }
     const samples = this.constantSamples(image, `${fill.kind} ${levels.join(' ')}`, levels);
     return { mask: fill.kind === 'spot' ? { space: 'spot', spot: fill.spot, samples } : { space: 'cmyk', samples }, approximation: converted.approximation };
-  }
-
-  private defaultSpace(sources: ReadonlyArray<PaintSource>, device: 'DeviceCMYK' | 'DeviceGray'): DefaultSpace {
-    let known = this.defaults.get(sources);
-    if (known === undefined) {
-      known = new Map();
-      this.defaults.set(sources, known);
-    }
-    let outcome = known.get(device);
-    if (outcome === undefined) {
-      outcome = defaultSpace(this.document, this.pageIndex, sources, device);
-      known.set(device, outcome);
-    }
-    return outcome;
   }
 
   // A plane of the image's size repeating `levels`, made once for each image mask and colour.
@@ -1110,7 +1092,7 @@ const convert = (document: LoadedDocument, pageIndex: number, settings: ConvertS
   const { placements, box, walk: walkOptions, rows, maxItemPoints, maxRasterBytes, maxTintEvaluationBytes } = settings;
   const geometry = document.page(pageIndex).geometry(box);
   const matrices = placements.map(({ matrix }) => compose(geometry.matrix, matrix));
-  const page = new PageReader(document, pageIndex, new ImageReads(document, { maxRasterBytes, maxTintEvaluationBytes, rows }), matrices);
+  const page = new PageReader(document, new ImageReads(document, { maxRasterBytes, maxTintEvaluationBytes, rows }), matrices);
   const walk = walkGeometry(
     document,
     pageIndex,

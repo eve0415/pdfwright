@@ -1054,6 +1054,28 @@ describe('convertPageToItems images', () => {
       ]);
     });
 
+    // Glyph a draws the image and a square in DeviceCMYK. The font's Resources alone give the DefaultCMYK, or the page's too.
+    it.each([
+      { from: 'the font alone', onPage: '', refused: [{ construct: 'default-colour-space', count: 2 }], approximated: [] },
+      { from: 'the font and the page', onPage: DEFAULT_CMYK, refused: [], approximated: [{ approximation: 'icc-profile-dropped', count: 2 }] },
+    ] as const)('judges an image and a fill of a Type 3 glyph alike under a DefaultCMYK of $from', ({ onPage, refused, approximated }) => {
+      const [converted] = convert({
+        content: 'BT /T3 1 Tf (a) Tj ET',
+        resources: `/Font<</T3 6 0 R>>${onPage}`,
+        objects: [
+          imageObject(5, `${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255]),
+          {
+            number: 6,
+            body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 200 100]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 7 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]/Resources<</XObject<</I 5 0 R>>${DEFAULT_CMYK}>>>>`,
+          },
+          { number: 7, body: streamBody('', '1 0 d0 q 20 0 0 30 10 40 cm /I Do Q 0 0 0 1 k 50 40 20 30 re f') },
+          { number: 8, body: '[/ICCBased 9 0 R]' },
+          { number: 9, body: streamBody('/N 4', '') },
+        ],
+      }).placements;
+      expect([converted?.refused, converted?.approximated]).toStrictEqual([refused, approximated]);
+    });
+
     it('refuses a Separation image and fill whose DeviceCMYK alternate a DefaultCMYK replaces as colour-space', () => {
       expect(convert(defaulted(true, true, separation(), '/S cs 1 scn')).placements).toStrictEqual([
         { item: undefined, refused: [{ construct: 'colour-space', count: 2 }], approximated: [] },
