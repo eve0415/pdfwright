@@ -767,7 +767,8 @@ const writeIndexed = (png: DecodedPng, pixels: number, output: Uint8Array): void
 };
 
 const writeGray = (png: DecodedPng, pixels: number, output: Uint8Array): void => {
-  const { samples, channels, bitDepth } = png;
+  const { samples, bitDepth } = png;
+  const channels = png.colorType === 'gray-alpha' ? 2 : 1;
   const key = png.transparentColor?.[0];
   const high = bitDepth === 16;
   const scale = high ? 1 : SCALE_TO_8[bitDepth];
@@ -789,18 +790,16 @@ const writeGray = (png: DecodedPng, pixels: number, output: Uint8Array): void =>
 };
 
 const writeTruecolor = (png: DecodedPng, pixels: number, output: Uint8Array): void => {
-  const { samples, channels, bitDepth } = png;
+  const { samples, bitDepth } = png;
+  const channels = png.colorType === 'rgba' ? 4 : 3;
   const key = png.transparentColor;
   const high = bitDepth === 16;
   const scale = high ? 1 : SCALE_TO_8[bitDepth];
-  // A pixel with fewer channels than truecolour reads the ones it lacks as zero, never from the next pixel.
-  const hasGreen = channels > 1;
-  const hasBlue = channels > 2;
   for (let pixel = 0; pixel < pixels; pixel++) {
     const source = pixel * channels;
     const red = samples[source] ?? 0;
-    const green = hasGreen ? (samples[source + 1] ?? 0) : 0;
-    const blue = hasBlue ? (samples[source + 2] ?? 0) : 0;
+    const green = samples[source + 1] ?? 0;
+    const blue = samples[source + 2] ?? 0;
     const target = pixel * 4;
     output[target] = high ? Math.floor(red / 256) : red * scale;
     output[target + 1] = high ? Math.floor(green / 256) : green * scale;
@@ -825,6 +824,7 @@ const PIXEL_WRITERS = {
 /**
  * Converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel in image order.
  * 16-bit samples are reduced to their high byte (`v >> 8`), which can differ by one from the rounding PNG Third Edition, 13.12 describes; 1-, 2- and 4-bit samples are scaled exactly. Palette entries and tRNS supply colour and alpha, a colour key is matched at the stored sample depth, and no gamma or colour-space conversion is applied.
+ * The samples are read as `colorType` lays them out, with the number of channels PNG Third Edition, 6.1, Table 9 gives it.
  * A `width` or `height` that is not a non-negative safe integer throws InvalidArgumentError with reason `decoded-png` and `argument` `png.width` or `png.height`, and width × height × 4 past 2^53 − 1 throws it with `argument` `png`, before anything is allocated. An output array the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
 export const pngToRgba8 = (png: DecodedPng): Uint8Array<ArrayBuffer> => {

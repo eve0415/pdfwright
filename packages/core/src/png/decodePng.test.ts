@@ -583,38 +583,38 @@ describe('PNG files with whole samples and a damaged ancillary chunk', () => {
 });
 
 // A hand-built truecolour value whose channel count is too small for its colour type, which decodePng never returns.
-const truecolor = (channels: 1 | 2, samples: Array<number>): DecodedPng => ({
+const TRUECOLOR: DecodedPng = {
   width: 2,
   height: 1,
   colorType: 'rgb',
   bitDepth: 8,
-  channels,
+  channels: 3,
   interlaced: false,
-  samples: Uint8Array.from(samples),
+  samples: new Uint8Array(),
   palette: undefined,
   paletteAlpha: undefined,
-  transparentColor: [10, 0, 0],
+  transparentColor: undefined,
   iccProfile: undefined,
   srgbIntent: undefined,
   gamma: undefined,
   chromaticities: undefined,
   warnings: [],
-});
+};
 
 // 2^24 × 2^24 pixels of four bytes each, 2^50 bytes, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1).
 const convertTooMuch = (): void => {
-  pngToRgba8({ ...truecolor(1, []), width: 2 ** 24, height: 2 ** 24 });
+  pngToRgba8({ ...TRUECOLOR, width: 2 ** 24, height: 2 ** 24 });
 };
 
 // 2^51 − 1 pixels of four bytes each, 2^53 − 4 bytes, the largest count a width gives that does not pass 2^53 − 1.
 const convertAtLimit = (): void => {
-  pngToRgba8({ ...truecolor(1, []), width: 2 ** 51 - 1, height: 1 });
+  pngToRgba8({ ...TRUECOLOR, width: 2 ** 51 - 1, height: 1 });
 };
 
 // The reason and argument of the InvalidArgumentError converting these dimensions throws, or the name of another error, or `returned`.
 const refusal = (width: number, height: number): Array<string | undefined> => {
   try {
-    pngToRgba8({ ...truecolor(1, []), width, height });
+    pngToRgba8({ ...TRUECOLOR, width, height });
   } catch (error: unknown) {
     return error instanceof InvalidArgumentError ? [error.reason, error.argument] : [error instanceof Error ? error.name : 'thrown'];
   }
@@ -772,20 +772,13 @@ describe('converting decoded PNG to 8-bit RGBA', () => {
       [2 ** 51, 1],
     ] as const) {
       const convert = (): void => {
-        pngToRgba8({ ...truecolor(1, []), width, height });
+        pngToRgba8({ ...TRUECOLOR, width, height });
       };
       expect(convert).toThrow(InvalidArgumentError);
       expect(convert).toThrow(expect.objectContaining({ reason: 'decoded-png', argument: 'png' }));
     }
     expect(convertAtLimit).toThrow(ResourceLimitError);
     expect(convertAtLimit).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 53 - 4 }));
-  });
-
-  it('reads each truecolour pixel from its own channels only, with the channels it lacks as zero', () => {
-    expect([[...pngToRgba8(truecolor(1, [10, 20]))], [...pngToRgba8(truecolor(2, [10, 0, 20, 21]))]]).toStrictEqual([
-      [10, 0, 0, 0, 20, 0, 0, 255],
-      [10, 0, 0, 0, 20, 21, 0, 255],
-    ]);
   });
 
   it('passes 8-bit grey through and matches low-depth and 16-bit colour keys exactly', () => {
