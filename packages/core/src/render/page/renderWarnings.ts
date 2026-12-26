@@ -82,6 +82,9 @@ export type RenderWarningReason =
   | 'no-normal-appearance'
   | 'need-appearances';
 
+/** How the parts of one renderPage call report a warning, as RenderWarnings.add takes it. */
+export type WarnRender = (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+
 /** The reason of `error` a render warning built from it carries: that of a ParseError, UnsupportedFeatureError, ResourceLimitError or InvalidProfileError, or of an InvalidArgumentError other than a source refusal, which propagates rather than becoming a warning; undefined for any other value or an error without one. */
 export const errorReason = (error: unknown): RenderWarningReason | undefined =>
   error instanceof ParseError ||

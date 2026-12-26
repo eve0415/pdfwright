@@ -6,7 +6,7 @@ import type { FontProvider } from '../../font/glyph/fontProvider.ts';
 import type { GlyphPath } from '../../font/glyph/glyphPath.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
-import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
+import type { WarnRender } from './renderWarnings.ts';
 
 import { FontOutlineReader, MAX_KEPT_FONTS } from '../../font/glyph/fontOutlineReader.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES } from '../../font/glyph/fontPrograms.ts';
@@ -119,14 +119,14 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  */
 export class TextDrawer {
   private readonly outlines: FontOutlineReader;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+  private readonly warn: WarnRender;
   // The coverage mode of each outline read, held only as long as the outline itself.
   private readonly modes = new WeakMap<GlyphPath, CoverageMode>();
 
   constructor(
     document: DocumentInternals,
     provider: FontProvider | undefined,
-    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void,
+    warn: WarnRender,
     maxProgramBytes: number = DEFAULT_FONT_PROGRAM_BYTES,
     keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
     held?: { readonly outlines: HeldCount; readonly programs: HeldCount },

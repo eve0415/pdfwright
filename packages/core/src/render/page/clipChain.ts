@@ -7,7 +7,7 @@ import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSubpath } from '../
 import type { CoverageMode } from '../scan.ts';
 import type { GlyphShape, TextDrawer } from './drawText.ts';
 import type { FillSurface, FlatPart } from './pageRender.ts';
-import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
+import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { allocateBytes } from '../../error/allocation.ts';
@@ -119,15 +119,9 @@ export class ClipChain {
   private readonly root: Clip;
   private readonly device: Matrix;
   private readonly text: TextDrawer;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+  private readonly warn: WarnRender;
 
-  constructor(
-    surface: FillSurface,
-    root: Clip,
-    device: Matrix,
-    text: TextDrawer,
-    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void,
-  ) {
+  constructor(surface: FillSurface, root: Clip, device: Matrix, text: TextDrawer, warn: WarnRender) {
     this.surface = surface;
     this.root = root;
     this.device = device;

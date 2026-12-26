@@ -19,7 +19,7 @@ import type { TextDrawer } from './drawText.ts';
 import type { MeshColours } from './meshColours.ts';
 import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
-import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
+import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
 import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
 import { inverse } from '../../content/inverseMatrix.ts';
@@ -335,7 +335,7 @@ export interface PageDrawerParts {
   readonly text: TextDrawer;
   readonly colours: RenderColours;
   readonly document: DocumentInternals;
-  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+  readonly warn: WarnRender;
   readonly maxCoefficientBytes: number;
   readonly predictorRows: 'within-image-row' | 'any';
   /** The call's image readings, which every image XObject's dictionary is read through. */

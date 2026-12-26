@@ -4,7 +4,7 @@ import type { ColourMode, NamedColorants, RenderColours } from '../colour/render
 import type { Blending, CoverageMask, Raster } from '../composite.ts';
 import type { CompositeTarget } from '../page/pageRender.ts';
 import type { RenderCharges } from '../page/renderCharges.ts';
-import type { RenderWarningKind, RenderWarningReason } from '../page/renderWarnings.ts';
+import type { RenderWarningReason, WarnRender } from '../page/renderWarnings.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SoftMasks } from './softMasks.ts';
@@ -131,7 +131,7 @@ export interface FrameParts {
   /** The page box in device space, whose right and bottom sides can lie inside the buffer's last column and row. */
   readonly pageBox: Bounds;
   /** The call's warning sink. */
-  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+  readonly warn: WarnRender;
 }
 
 // The bytes a frame's group alpha holds on the render memory.
@@ -176,7 +176,7 @@ export class Frames {
   private readonly memory: RenderMemory;
   private readonly charges: RenderCharges;
   private readonly colours: Pick<RenderColours, 'mode' | 'paintColorants'>;
-  private readonly warn: FrameParts['warn'];
+  private readonly warn: WarnRender;
 
   constructor({ rgba, width, height, memory, charges, colours, masks, pageBox, warn }: FrameParts) {
     this.warn = warn;
