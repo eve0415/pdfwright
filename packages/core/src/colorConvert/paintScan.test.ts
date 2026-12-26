@@ -1365,6 +1365,8 @@ const imageSitePdf = (content: string, image: string) => (): LoadedDocument =>
 const CMYK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceCMYK/BitsPerComponent 8/Filter/ASCIIHexDecode', '00800000>');
 const MASK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', 'a');
 const RGB_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff0000 00ff80>');
+const jpegImage = (filter: string): string =>
+  streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter${filter}`, 'jpeg');
 const SPOT = '[/Separation/Ink/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]';
 const CMYK_DEVICE_N = `[/DeviceN[/Ink]/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>><</Colorants<</Ink ${SPOT}>>>>]`;
 const spotImage = (space: string): string => streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace ${space}`, 'a');
@@ -1546,8 +1548,10 @@ describe('carriers whose Do operators name forms that keep their own conversions
 describe('content that only a carrier paints', () => {
   // The glyph cannot name a copy of the form, which takes Resources from the page that paints it; the black it paints converts alike under both intents, and so does a CMYK image, whose samples are kept, while an RGB image converts with the intent at its Do.
   it('converts once a form without Resources that a glyph paints under two intents when the image it paints keeps its samples, and refuses it when the image converts', () => {
-    const document = glyphImageFormPdf(CMYK_IMAGE)();
-    expect(convertToCmyk(document, FULL).forms).toStrictEqual({ forms: 1, clones: 0 });
+    // A JPEG keeps its data, whichever spelling its Filter gives (8.9.7, Table 94).
+    for (const kept of [CMYK_IMAGE, jpegImage('/DCTDecode'), jpegImage('/DCT')]) {
+      expect(convertToCmyk(glyphImageFormPdf(kept)(), FULL).forms).toStrictEqual({ forms: 1, clones: 0 });
+    }
     for (const converted of [RGB_IMAGE, ONE_COLOR_IMAGE]) {
       const run = attempt(glyphImageFormPdf(converted));
       expect(run.convert).toThrow(expect.objectContaining(SHARED));

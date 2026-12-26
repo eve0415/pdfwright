@@ -27,7 +27,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
-import { decodeStreamBytes } from '../filter/decodeStream.ts';
+import { decodeStreamBytes, streamFilterNames } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameEquals, referenceKey } from '../object/objectValues.ts';
@@ -40,6 +40,7 @@ import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { CategoryWalk } from './categoryItems.ts';
 import { combineContentStreams } from './combinedContent.ts';
+import { compressedFilter } from './compressedFilter.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
@@ -1013,7 +1014,7 @@ class PaintScan {
         lookUp: value => this.lookUp(value),
       });
       // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, while the Indexed and spot passes convert the lookup or tint transform of an image over either.
-      const compressed = this.filterNames(image.dictionary.get(FILTER)).some(name => name === 'DCTDecode' || name === 'JPXDecode');
+      const compressed = compressedFilter(streamFilterNames(image.dictionary.get(FILTER), value => this.lookUp(value))) !== undefined;
       const converted = convertsDefinition(space) || (isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode'));
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
@@ -1023,13 +1024,6 @@ class PaintScan {
       }
       throw error;
     }
-  }
-
-  /** The names of the filters that `value`, a stream's Filter entry, names. */
-  private filterNames(value: PdfDirectObject | undefined): ReadonlyArray<string> {
-    const filters = this.lookUp(value);
-    const items = filters?.kind === 'array' ? filters.items : [value];
-    return items.map(item => latin1(nameBytes(this.lookUp(item))));
   }
 
   /** The intents in force at the Do operators of `interpretation`, by name, found once for each interpretation; empty unless conversion takes intents from the content. */

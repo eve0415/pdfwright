@@ -349,6 +349,18 @@ const jpeg = Uint8Array.of(
   0xd9,
 );
 
+// ISO 32000-1:2008, 7.3.10: a reference to an object that does not exist is a reference to null, and 7.3.9 makes an entry whose value is null the same as an absent one.
+it('converts an image whose Filter names an object that does not exist as an unfiltered one', () => {
+  const entries = '/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB';
+  const data = Uint8Array.of(255, 0, 0);
+  const samples = (filter: string): Uint8Array => {
+    const document = loadDocument(drawing(`${entries}${filter}`, data));
+    convertToCmyk(document, CONVERSION);
+    return document.decodeStream(pdfReference(5, 0)).data;
+  };
+  expect(samples('/Filter 99 0 R')).toStrictEqual(samples(''));
+});
+
 it('reads, transcodes and retains segmented JPEG data without caching a join', () => {
   const bytes = drawing('/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode', jpeg);
   const offset = latin1Text(bytes).indexOf(latin1Text(jpeg));

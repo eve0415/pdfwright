@@ -2,6 +2,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
+import { knownFilterName } from '../object/filterName.ts';
 import { latin1, nameOf } from '../object/objectValues.ts';
 import { byteAt } from '../object/spanView.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
@@ -77,19 +78,17 @@ export const unfilteredImageLengths = (operands: ReadonlyArray<PdfDirectObject>)
 
 type FirstFilter = 'jpeg' | 'hex' | 'ascii85';
 
-// ISO 32000-1:2008, 8.9.7, Table 94 abbreviates the names of filters; the first filter of a chain is the one the stored bytes are encoded with (7.4.1).
+// ISO 32000-1:2008, 7.4.1: the first filter of a chain is the one the stored bytes are encoded with.
 const FIRST_FILTERS: ReadonlyMap<string, FirstFilter> = new Map([
-  ['DCT', 'jpeg'],
   ['DCTDecode', 'jpeg'],
-  ['AHx', 'hex'],
   ['ASCIIHexDecode', 'hex'],
-  ['A85', 'ascii85'],
   ['ASCII85Decode', 'ascii85'],
 ]);
 
 const firstFilter = (parameters: ReadonlyArray<PdfDirectObject>): FirstFilter | undefined => {
   const filter = inlineImageParameters(parameters).get('Filter');
-  return FIRST_FILTERS.get(nameOf(filter?.kind === 'array' ? filter.items[0] : filter) ?? '');
+  const first = filter?.kind === 'array' ? filter.items[0] : filter;
+  return first?.kind === 'name' ? FIRST_FILTERS.get(knownFilterName(first.bytes) ?? '') : undefined;
 };
 
 const MARKER = 0xff;

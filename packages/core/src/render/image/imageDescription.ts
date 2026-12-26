@@ -7,8 +7,9 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { LONGEST_FILTER_NAME, MAX_FILTER_ENTRIES, MAX_FILTER_STAGES, readStreamFilterChain } from '../../filter/decodeStream.ts';
+import { MAX_FILTER_ENTRIES, MAX_FILTER_STAGES, readStreamFilterChain } from '../../filter/decodeStream.ts';
 import { undecodableFilter } from '../../filter/streamedChunks.ts';
+import { LONGEST_FILTER_NAME } from '../../object/filterName.ts';
 import { nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
