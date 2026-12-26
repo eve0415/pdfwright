@@ -456,11 +456,11 @@ export const createCalculatorFunction = (data: Uint8Array, inputs: number, outpu
     checkStackLength(values.length);
     const stack: Array<Value> = [...values];
     execute(tokens, stack);
-    // ISO 32000-1:2008, 7.10.5.1: the values left on the stack are the outputs, as many as Range gives and all numbers.
-    if (stack.length !== outputs) {
+    // ISO 32000-1:2008, 7.10.5.1: the values left on the stack are the outputs, as many as Range gives and all numbers. A program that leaves more, such as one that does not pop its input, is malformed, and Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 take the values on top.
+    if (stack.length < outputs) {
       throw error('output dimension mismatch', 'calculator-dimension');
     }
-    return stack.map(value => {
+    return stack.slice(stack.length - outputs).map(value => {
       if (typeof value !== 'number') {
         throw error('non-number output', 'calculator-type');
       }

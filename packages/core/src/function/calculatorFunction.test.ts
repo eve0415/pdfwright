@@ -291,9 +291,18 @@ describe('calculator programs', () => {
     ['1 -1 1 roll', 'calculator-range'],
     // ISO 32000-1:2008, 7.10.5.1: the values left on the stack are as many as the outputs, and all numbers.
     ['true', 'calculator-type'],
-    ['1 2', 'calculator-dimension'],
+    ['1 true', 'calculator-type'],
+    ['', 'calculator-dimension'],
   ])('rejects %j when it runs as %s', (body, reason) => {
     expect(parseReason(() => calculator(`{ ${body} }`)([]))).toBe(reason);
+  });
+
+  // The input 0.9, which neither program pops, stays under the two outputs, and in the second true lies under the input.
+  it.each([
+    ['one value', '{ 0.25 0.5 }', [0.9]],
+    ['two values, the lower not a number', '{ true exch 0.25 0.5 }', [0.9]],
+  ])('gives the values on top of the stack where a program leaves %s more than its outputs', (_, body, input) => {
+    expect(calculator(body, 1, 2)(input)).toStrictEqual([0.25, 0.5]);
   });
 
   it('rejects an input array of the wrong length', () => {

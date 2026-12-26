@@ -288,6 +288,10 @@ describe('tint transforms', () => {
     }).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 
+  it('gives no colour for a calculator transform that leaves more values than its outputs', () => {
+    expect([calculated('{ 0.5 }'), calculated('{ pop 0.5 }')]).toStrictEqual(['undefined', 'DeviceGray 0.5']);
+  });
+
   it('gives no colour for a calculator transform that rounds -0.5, which PostScript rounds to 0 and Poppler 25.03 to -1', () => {
     expect(evaluate(109, [0])).toBe('undefined');
   });
