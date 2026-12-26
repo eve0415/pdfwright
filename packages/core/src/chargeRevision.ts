@@ -110,5 +110,6 @@
  * They include `extractText` of two marked-content sequences that name one ActualText string, which charges its bytes once, and of the same page with no parsed-object cache, which reads the MCIDs of the open sequences once for the glyphs shown in them and charges the string again as it is parsed again.
  * They include `extractText` with no parsed-object cache of a page with text too small to see at a UserUnit of 1, for which it reads the page's UserUnit.
  * They include `extractText` of a page with a glyph the edge of the page cuts and one past it under a triangular clip, whose points past the edge are not tested against the clip.
+ * They include `extractText` of a page with a font whose descriptor gives its CapHeight as a reference, which is read with the font.
  */
-export const CHARGE_REVISION: number = 98;
+export const CHARGE_REVISION: number = 99;

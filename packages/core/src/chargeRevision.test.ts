@@ -230,6 +230,7 @@ const expectedInputs = {
   sharedActualTextSource: 'bb788fa93a2882b84499dfcfdb770486117a1bfdef42f405e008604aac026115',
   smallTextSource: '3d793fdbde0e98fe067ec2f9121072e2d1c81336b64bdebe5a5a851489a85d91',
   pageEdgeClipSource: '932f56907d71b25d4604d41c586427d0620d418f67ba9b7b80ce70e7c4b92b9f',
+  capHeightSource: '32fb6800137930e551088c47c4c7f4f934eeb70e0e4a65f4807c82b539856912',
   sharedCMapProblemsSource: '9baac4661fa5dda8e69fabc915473ce2f6c434508595d8eebd763b962702e141',
   restoredNumberSource: '5d97d528d5f46c833d36fdef4b4175c20345d4d76f29b48955b4d003da5e3e61',
   reusedTagsSource: '2e6b2632affadacd59f6b53827305ac8b4494ebcbd9f7ca8027fd5b1ff0c4eac',
@@ -867,6 +868,17 @@ const smallTextSource = (): Uint8Array<ArrayBuffer> =>
 // A page that shows a glyph the right edge of the page cuts and one past it, under a triangular clip that reaches past the page.
 const pageEdgeClipSource = (): Uint8Array<ArrayBuffer> =>
   onePage('/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>', '0 0 m 400 0 l 0 400 l h W n BT /F1 10 Tf 197 50 Td (A) Tj 30 0 Td (A) Tj ET', []);
+
+// A page that shows a glyph of a font whose descriptor gives its CapHeight as a reference.
+const capHeightSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</F1 20 0 R>>', 'BT /F1 10 Tf 10 100 Td (A) Tj ET', [
+    { number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Test/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 21 0 R>>' },
+    {
+      number: 21,
+      body: '<</Type/FontDescriptor/FontName/Test/Flags 32/FontBBox[0 -200 1000 800]/ItalicAngle 0/Ascent 800/Descent -200/CapHeight 22 0 R/StemV 80>>',
+    },
+    { number: 22, body: '700' },
+  ]);
 
 // A page whose resources name six TrueType fonts, three with each of two subset tags, whose descriptors name two font files of 1,000 and 3,000 bytes: both tags name both files, which tell the subsets apart by their bytes.
 const reusedTagsSource = (): Uint8Array<ArrayBuffer> => {
@@ -4059,6 +4071,7 @@ const inputs = {
   sharedActualTextSource: sharedActualTextSource(),
   smallTextSource: smallTextSource(),
   pageEdgeClipSource: pageEdgeClipSource(),
+  capHeightSource: capHeightSource(),
   reusedTagsSource: reusedTagsSource(),
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
@@ -4267,7 +4280,7 @@ const refusedPagedPackedSave = (): number => {
 };
 
 // An update of `targetSource` that writes the ID it is given, so that its save reads nothing of a source for one.
-const PLACED_UPDATE = { mode: 'incremental', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] } satisfies SaveOptions;
+const D_UPDATE = { mode: 'incremental', fileIdentifier: [latin1Bytes('first'), latin1Bytes('second')] } satisfies SaveOptions;
 
 // `targetSource` with the first page of `pagedJpegSource`, read in pages of 4,096 bytes under `maxSourceReadBytes`, placed with `streamData` and drawn over its page, and the update that saves it; `reads` collects the length of each read of the source.
 const placedPaged = (streamData: 'view' | 'copy', maxSourceReadBytes = Number.POSITIVE_INFINITY, reads: Array<number> = []) => {
@@ -4292,7 +4305,7 @@ const placedPaged = (streamData: 'view' | 'copy', maxSourceReadBytes = Number.PO
       into.page(0).appendContent(content => {
         content.form(form, [1, 0, 0, 1, 0, 0]);
       });
-      return into.save(PLACED_UPDATE);
+      return into.save(D_UPDATE);
     },
   };
 };
@@ -5326,6 +5339,7 @@ const chargeMeasurements = () => {
       charged(inputs.pageEdgeClipSource, document => {
         expect(extractText(document, 0).glyphs.map(glyph => glyph.coreHidden)).toStrictEqual(['partly', 'entirely']);
       }),
+    'extractText.capHeight': () => charged(inputs.capHeightSource, document => extractText(document, 0)),
     'walkPaints.restoredNumber': () => charged(inputs.restoredNumberSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.droppedFontRecords': () => charged(inputs.droppedRecordsSource, document => extractText(document, 0)),
     'extractText.forgottenFontRecord': () => charged(inputs.forgottenRecordSource, document => extractText(document, 0)),

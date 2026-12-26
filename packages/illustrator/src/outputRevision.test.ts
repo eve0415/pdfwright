@@ -220,6 +220,26 @@ const matrixRasters: IllustratorDocument = {
   ],
 };
 
+// One filled curve, whose least y lies between its ends and is the same in every runtime only when the cubic is evaluated by products.
+const curveBounds: IllustratorDocument = {
+  ...artwork,
+  artboards: [{ name: 'Curve', width: 1000, height: 1000 }],
+  layers: [
+    {
+      name: 'Curve',
+      items: [
+        {
+          kind: 'path',
+          geometry: {
+            subpaths: [{ start: [472.9, 517.79], segments: [{ kind: 'curve', control1: [253.51, 306.59], control2: [126.46, 977.36], to: [705.23, 685.05] }] }],
+          },
+          fill: { paint: { kind: 'process', cmyk: [0, 0.24, 0.65, 0.1] } },
+        },
+      ],
+    },
+  ],
+};
+
 const rawFrame = (bytes: Uint8Array): Uint8Array => {
   // The single-segment frame has one raw block and a two-byte content size (RFC 8878, 3.1.1).
   const size = bytes.length - 256;
@@ -289,6 +309,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       ),
       registration: await sha256(writeIllustratorPdf(registration)),
       matrixRasters: await sha256(writeIllustratorPdf(matrixRasters)),
+      curveBounds: await sha256(writeIllustratorPdf(curveBounds)),
     },
     expected.hashes,
     revisionMessage,
