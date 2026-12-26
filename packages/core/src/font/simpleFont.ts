@@ -4,7 +4,7 @@ import type { Descriptor } from './fontDescriptor.ts';
 import type { FontSubtype } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
-import { latin1, nameOf, numberOf, numbersOf } from '../object/objectValues.ts';
+import { latin1, nameOf, numberOf, numbersOf, presentValue } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -91,7 +91,7 @@ interface AppliedDifferences {
 
 // Reading the array charges the operation 1 for each entry and 1 for each byte of the names it gives, and keeps a count of names and of damaged entries, not the entries themselves.
 const applyDifferences = (source: FontSource, value: PdfDictionaryEntries, names: Array<string | undefined>): AppliedDifferences => {
-  const differences = source.objects.deref(value.get(DIFFERENCES));
+  const differences = presentValue(source.objects.deref(value.get(DIFFERENCES)));
   if (differences === undefined) {
     return { listed: 0, glyphIndexNames: false, codes: new Set(), problem: undefined };
   }
@@ -138,7 +138,7 @@ export const simpleGlyphNames = ({ source, font, subtype, descriptor }: SimpleFo
   const problems: Array<string> = [];
   const baseFont = nameOf(source.objects.deref(font.get(BASE_FONT)));
   const builtIn = builtInEncoding(subtype, baseFont, descriptor);
-  const encoding = source.objects.deref(font.get(ENCODING));
+  const encoding = presentValue(source.objects.deref(font.get(ENCODING)));
   let base: EncodingTable | undefined = builtIn;
   let differences = 0;
   let glyphIndexNames = false;

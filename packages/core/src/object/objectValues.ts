@@ -30,6 +30,10 @@ export const dictionaryOf = (value: PdfObject | undefined): PdfDictionaryEntries
   return value?.kind === 'stream' ? value.dictionary : undefined;
 };
 
+/** A dereferenced value, or undefined when it is null: ISO 32000-1:2008, 7.3.9 makes an entry whose value is null equivalent to an absent one, and 7.3.10 makes a reference to an undefined object a reference to null. */
+export const presentValue = (value: PdfObject | undefined): Exclude<PdfObject, { readonly kind: 'null' }> | undefined =>
+  value?.kind === 'null' ? undefined : value;
+
 /** The text of a name, by `latin1`. */
 export const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? latin1(value.bytes) : undefined);
 

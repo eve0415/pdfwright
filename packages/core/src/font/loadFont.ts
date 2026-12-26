@@ -36,7 +36,7 @@ import { TakenCount } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedData } from '../filter/readStream.ts';
-import { dictionaryOf, latin1, nameOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameOf, numbersOf, presentValue } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf, parsedDictionaryEntries, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems, operationMemo } from '../operation/itemWork.ts';
@@ -420,6 +420,9 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
     context.recording?.reads.add(value.objectNumber);
   }
   const result = context.cmaps.stream(value);
+  if (result.kind !== 'cmap' && presentValue(context.source.objects.deref(value)) === undefined) {
+    return { toUnicode: undefined, toUnicodeState: 'absent' };
+  }
   const loaded: Pick<Loaded, 'toUnicode' | 'toUnicodeState'> =
     result.kind === 'cmap' ? { toUnicode: result.cmap, toUnicodeState: 'present' } : { toUnicode: undefined, toUnicodeState: 'unreadable' };
   if (!context.includeToUnicodeWarnings) {
@@ -647,8 +650,8 @@ const embeddedTablesOf = (context: LoadContext, descriptor?: PdfDictionaryEntrie
 // ISO 32000-1:2008, Table 111, Encoding: "a name or dictionary"; Table 114 gives the dictionary's BaseEncoding and Differences.
 // A name other than the three predefined encodings is `other`, StandardEncoding included: Annex D, Table D.1, "Conforming readers shall not have a predefined encoding named StandardEncoding".
 const simpleEncoding = (source: FontSource, value: PdfDirectObject | undefined, differences: number): FontEncodingSummary => {
-  const encoding = source.objects.deref(value);
-  if (encoding === undefined || encoding.kind === 'null') {
+  const encoding = presentValue(source.objects.deref(value));
+  if (encoding === undefined) {
     return { kind: 'font-program' };
   }
   if (encoding.kind === 'name') {
@@ -1036,9 +1039,9 @@ const compositeEncoding = (
 const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   const { source } = context;
   const encodingValue = loaded.dictionary.get(ENCODING);
-  const encodingName = nameOf(source.objects.deref(encodingValue));
-  const result: CMapResult =
-    encodingValue === undefined ? { kind: 'unreadable', reason: 'the Type 0 font has no Encoding' } : context.cmaps.encoding(encodingValue);
+  const encoding = presentValue(source.objects.deref(encodingValue));
+  const encodingName = nameOf(encoding);
+  const result: CMapResult = encoding === undefined ? { kind: 'unreadable', reason: 'the Type 0 font has no Encoding' } : context.cmaps.encoding(encodingValue);
   cmapProblems(context, result);
   const descendant = descendantOf(source, loaded.dictionary);
   if (descendant === undefined) {

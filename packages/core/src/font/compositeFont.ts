@@ -6,7 +6,7 @@ import type { FontSource } from './fontValues.ts';
 
 import { TakenCount } from '../error/heldCount.ts';
 import { decodedData } from '../filter/readStream.ts';
-import { dictionaryOf, latin1, nameOf, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameOf, numberOf, numbersOf, presentValue } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 
@@ -179,7 +179,7 @@ export interface CidToGid {
  * Given `held`, the decode takes through it each buffer before it is allocated, as decodedData does, so that a map past the room left is refused before its bytes are; once the map is decoded it gives back all but the decoded map, which stays taken for the caller to give back once what the model holds, which counts the map's bytes (FontCache), takes it, and a map that fails to decode gives back everything.
  */
 export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries, held?: HeldCount): CidToGid | string => {
-  const value = source.objects.deref(descendant.get(CID_TO_GID_MAP));
+  const value = presentValue(source.objects.deref(descendant.get(CID_TO_GID_MAP)));
   if (value === undefined || nameOf(value) === 'Identity') {
     return { gid: cid => cid, bytes: 0 };
   }

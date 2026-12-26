@@ -2414,8 +2414,8 @@ describe('edits made during the call', () => {
     expect([cmapState(first), parentEdited === first, cmapState(toUnicodeEdited), cmapState(edited)]).toStrictEqual([
       ['present', 0],
       true,
-      ['unreadable', 0],
-      ['unreadable', 1],
+      ['absent', 0],
+      ['absent', 1],
     ]);
   });
 
@@ -2938,6 +2938,47 @@ const chargesOf = (font: string, own: string, count: number): ReadonlyArray<numb
     });
   });
 };
+
+// ISO 32000-1:2008, 7.3.9 and 7.3.10: an entry whose value is null, and a reference to an undefined object, are equivalent to an absent entry.
+describe('entries that refer to null', () => {
+  const CID_DESCRIPTOR = { number: 14, body: '<</Type/FontDescriptor/FontName/Test/Flags 4>>' };
+  // What the model of `font`, with `entry` in place of the mark, says of its ToUnicode and Encoding, its warnings and the glyphs of `shown`.
+  const readingOf = (font: string, entry: string, shown: Uint8Array) => {
+    const model = fontOf(font.replace('@', entry), [{ number: 11, body: 'null' }, CID_DESCRIPTOR]);
+    const string = shownBy(model, shown);
+    return [model.toUnicode, model.encoding, warningsOf(model), string.kind === 'glyphs' ? string.glyphs.map(glyph => ({ ...glyph })) : string];
+  };
+
+  it.each([
+    ['CIDToGIDMap', `<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<<${MINIMAL_CID_FONT}@>>]>>`, codes(5)],
+    ['ToUnicode', `<<${HELVETICA}@>>`, latin1Bytes('A')],
+    ['Encoding', `<<${HELVETICA}@>>`, latin1Bytes('A')],
+    ['Encoding', `<</Type/Font/Subtype/Type0/BaseFont/Test/DescendantFonts[<<${MINIMAL_CID_FONT}>>]@>>`, codes(5)],
+    ['Differences', `<<${HELVETICA}/Encoding<</BaseEncoding/WinAnsiEncoding@>>>>`, latin1Bytes('A')],
+  ] as const)('reads a %s entry that refers to null, or to no object, as an absent one', (key, font, shown) => {
+    const absent = readingOf(font, '', shown);
+    expect([readingOf(font, `/${key} 11 0 R`, shown), readingOf(font, `/${key} 99 0 R`, shown)]).toStrictEqual([absent, absent]);
+    expect(readingOf(font, `/${key} 14 0 R`, shown)).not.toStrictEqual(absent);
+  });
+
+  it('reads a UseCMap entry that refers to null, or to no object, as an absent one, which leaves the usecmap operator in force', () => {
+    const readings = ['', '/UseCMap 11 0 R', '/UseCMap 99 0 R', '/UseCMap 14 0 R'].map(entry => {
+      const font = fontOf(`<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding 12 0 R/DescendantFonts[<<${MINIMAL_CID_FONT}>>]>>`, [
+        { number: 11, body: 'null' },
+        { number: 12, body: streamBody(`/Type/CMap${entry}`, '/Identity-V usecmap 1 begincidchar <0041> 7 endcidchar') },
+        CID_DESCRIPTOR,
+      ]);
+      const string = shownBy(font, codes(0x41, 0x42));
+      return [font.writingMode, string.kind === 'glyphs' ? string.glyphs.map(({ cid }) => cid) : string.kind];
+    });
+    expect(readings).toStrictEqual([
+      [1, [7, 0x42]],
+      [1, [7, 0x42]],
+      [1, [7, 0x42]],
+      [0, 'undecodable'],
+    ]);
+  });
+});
 
 describe('dictionaries and arrays that several fonts name', () => {
   const CHAR_PROCS_FONT = '<</Type/Font/Subtype/Type3/FontBBox[0 0 750 750]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs 30 0 R>>';
