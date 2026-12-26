@@ -1,13 +1,17 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
+import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { canonical } from './contentTokens.ts';
 
 const key = pdfName('K').bytes;
+
+const hundred = (letter: string): Uint8Array => latin1Bytes(letter.repeat(100));
 
 describe('canonical operands', () => {
   it.each([
@@ -69,6 +73,36 @@ describe('canonical operands', () => {
     expect([canonical(nest(first)), canonical(nest(second))]).toStrictEqual([text, text]);
   });
 
+  it('spells up to 64 bytes of a string or name and gives longer ones beside the text', () => {
+    const longer = Uint8Array.from({ length: 300 }, (_, index) => index);
+    const [most, over] = [longer.subarray(0, 64), longer.subarray(0, 65)];
+    const hex = Array.from(most, byte => byte.toString(16).padStart(2, '0')).join('');
+    const long: Array<MemoryStreamBytes> = [];
+    const value = pdfArray([pdfString(most), pdfString(over), { kind: 'name', bytes: most }, { kind: 'name', bytes: longer }]);
+    expect(canonical(value, long)).toBe(`[(${hex}) (#65) /${hex} /#300]`);
+    expect(long).toStrictEqual([over, longer]);
+  });
+
+  it.each([0, 257])('gives the long keys and strings of a dictionary in the order of its keys, inside %i arrays', depth => {
+    const [short, key, longer] = [pdfName('Z').bytes, pdfName('A'.repeat(65)).bytes, pdfName('A'.repeat(66)).bytes];
+    const entries = [
+      [short, pdfString(hundred('b'))],
+      [longer, pdfString(hundred('a'))],
+      [key, pdfString(hundred('c'))],
+    ] as const;
+    const written = [entries, entries.toReversed()].map(each => {
+      let value: PdfDirectObject = pdfDictionary(new PdfDictionaryEntries(each));
+      for (let level = 0; level < depth; level++) {
+        value = pdfArray([value]);
+      }
+      const long: Array<MemoryStreamBytes> = [];
+      return { text: canonical(value, long), long };
+    });
+    const text = `${'['.repeat(depth)}<</#65 (#100) /#66 (#100) /5a (#100)>>${']'.repeat(depth)}`;
+    const expected = { text, long: [key, hundred('c'), longer, hundred('a'), hundred('b')] };
+    expect(written).toStrictEqual([expected, expected]);
+  });
+
   it('writes a deep shared container at both of its parents', () => {
     const shared = pdfArray([pdfInteger(7), pdfName('Z')]);
     const value = pdfArray([pdfArray([shared, pdfInteger(1)]), pdfArray([pdfInteger(2), shared])]);
@@ -82,7 +116,7 @@ describe('canonical operands', () => {
       value = pdfArray([pdfDictionary(new PdfDictionaryEntries([[key, value]])), pdfInteger(19)]);
     }
     const text = `${'[<</4b '.repeat(pairs)}n7${'>> n19]'.repeat(pairs)}`;
-    expect([canonical(value, 256), canonical(value, 257)]).toStrictEqual([text, text]);
+    expect([canonical(value, [], 256), canonical(value, [], 257)]).toStrictEqual([text, text]);
   });
 });
 

@@ -48,6 +48,8 @@ const stream = (data: string, options: LoadOptions = {}): LoadedDocument => page
 
 const content = (comparison: DocumentComparison): ReadonlyArray<PdfDifference> => comparison.differences;
 
+const compareStreams = (a: string, b: string): ReadonlyArray<PdfDifference> => content(compareDocuments(stream(a), stream(b)));
+
 const single = document('4 0 R', [{ number: 4, body: streamBody('', '0 0 m 10 10 l S 0.50 g') }]);
 
 const filtered = (filter: string): ReturnType<typeof document> =>
@@ -352,6 +354,28 @@ describe('page content comparison', () => {
     const one = document('4 0 R', [{ number: 4, body: streamBody('', `BT <${text('a', 'b')}> Tj ET`) }]);
     const two = document('4 0 R', [{ number: 4, body: streamBody('', `BT <${text('b', 'a')}> Tj ET`) }]);
     expect(content(compareDocuments(one, two))).toMatchObject([{ kind: 'page-content', commonPrefix: 1, commonSuffix: 1 }]);
+  });
+
+  // Each run of 300 bytes is one byte from the other, at its end.
+  it.each([
+    { name: 'a string', holding: (bytes: string) => `(${bytes}) Tj Q` },
+    { name: 'a name', holding: (bytes: string) => `/${bytes} gs Q` },
+    { name: 'a key', holding: (bytes: string) => `/P <</${bytes} 1>> BDC Q` },
+    { name: 'inline image data', holding: (bytes: string) => `/W 300 /H 1 /BPC 8 /CS /G ID ${bytes} EI Q` },
+  ])('compares every byte of $name too long to spell, from the start and from the end of the content', ({ holding }) => {
+    const [one, other] = ['a', 'b'].map(last => holding(`${'a'.repeat(299)}${last}`));
+    const difference = { kind: 'page-content', page: 0 };
+    expect([
+      compareStreams(`1 g ${String(one)}`, `1.0 g ${String(one)}`),
+      compareStreams(`1 g ${String(one)}`, `1.0 g ${String(other)}`),
+      compareStreams(`1 g ${String(one)}`, `q 2 g ${String(one)}`),
+      compareStreams(`1 g ${String(one)}`, `q 2 g ${String(other)}`),
+    ]).toStrictEqual([
+      [],
+      [{ ...difference, operationsA: 3, operationsB: 3, commonPrefix: 1, commonSuffix: 1 }],
+      [{ ...difference, operationsA: 3, operationsB: 4, commonPrefix: 0, commonSuffix: 2 }],
+      [{ ...difference, operationsA: 3, operationsB: 4, commonPrefix: 0, commonSuffix: 1 }],
+    ]);
   });
 
   it('reports content with operands it cannot read as undecodable', () => {

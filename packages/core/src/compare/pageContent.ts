@@ -21,7 +21,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 import { lexerForView } from '../parse/lexer.ts';
 
-import { OperationWalk } from './contentTokens.ts';
+import { OperationWalk, sameOperation } from './contentTokens.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { sameText } from './resolvedText.ts';
 import { rootPlace } from './valuePlace.ts';
@@ -350,7 +350,7 @@ const sharedTail = (a: OperationWalk, b: OperationWalk, offset: number, comparab
   }
   let suffix = 0;
   for (let index = 0; index < comparable; index++) {
-    suffix = a.next() === b.next() ? suffix + 1 : 0;
+    suffix = sameOperation(a.next(), b.next()) ? suffix + 1 : 0;
   }
   return suffix;
 };
@@ -373,7 +373,7 @@ const reportOperations = (
     let left = a.next();
     let right = b.next();
     while (left !== undefined || right !== undefined) {
-      if (left === right) {
+      if (sameOperation(left, right)) {
         if (prefix + 1 === a.count) {
           prefix++;
           prefixEndA = a.position;
