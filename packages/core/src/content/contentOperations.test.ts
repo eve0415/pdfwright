@@ -589,6 +589,19 @@ const heldAt = (content: ReadonlyArray<string>): ReadonlyArray<readonly [string,
   return [...seen, ['end', held.current()]];
 };
 
+// The most bytes held while `content` is read, all of which are given back by its end.
+const peakOf = (content: string): number => {
+  let peak = 0;
+  const held = heldRecorder();
+  const reserve = (bytes: number): void => {
+    held.reserve(bytes);
+    peak = Math.max(peak, held.current());
+  };
+  Array.from(readTransientContent([latin1Bytes(content)], 32, undefined, undefined, { reserve, release: held.release }));
+  expect(held.current()).toBe(0);
+  return peak;
+};
+
 describe('operands held', () => {
   it('counts each operand at its slot and every value it holds', () => {
     const counted = [
@@ -681,6 +694,30 @@ describe('operands held', () => {
         ['end', 0],
       ],
     ]);
+  });
+
+  // The tables hold 4 bytes for each 64 bytes of the stream, and the record of failed walks one bit for each byte.
+  it.each([
+    ['samples that white space separates from EI', `BI /W 1 /H 1 /BPC 8 /CS /G ID x${' '.repeat(65_536)} EI`, 4 * Math.ceil((31 + 65_536 + 3) / 64)],
+    [
+      'a JPEG without an end marker',
+      `BI /F /DCT ID \u00FF\u00D8\u00FF\u00DA\u0000\u0002${'a'.repeat(65_536)}`,
+      4 * Math.ceil((14 + 6 + 65_536) / 64) + Math.ceil((14 + 6 + 65_536) / 8) + 1,
+    ],
+  ])('takes the tables that find the end of %s before allocating them, until the stream ends', (_, text, tables) => {
+    // The same image, or another JPEG with an end, whose data needs no table.
+    const short = text.replace(/ {65536}/u, '').replace(/a{65536}/u, '\u00FF\u00D9\nEI');
+    expect(peakOf(text) - peakOf(short)).toBe(tables);
+    const refused = new Error('refused');
+    const reader = readTransientContent([latin1Bytes(text)], 32, undefined, undefined, {
+      reserve: bytes => {
+        if (bytes > 4096) {
+          throw refused;
+        }
+      },
+      release: () => undefined,
+    });
+    expect(() => reader.next()).toThrow(refused);
   });
 
   it('gives back what it holds when the caller stops early or reading throws', () => {

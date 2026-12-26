@@ -370,7 +370,6 @@ class OperationReader<Data extends MemoryStreamBytes> {
     const { buffer } = this;
     const context = quiet(this.names, this.irregularToken);
     this.appendedInStream = false;
-    const imageEnds = new InlineImageEnds(bytes);
     let start = 0;
     if (this.open !== undefined) {
       const resumed = this.resume(this.open, data, bytes, last, context);
@@ -382,6 +381,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
     const lexer = lexerForView(bytes, 0, start, true, context);
     // A stream other than the last may end inside an array or dictionary operand, which this lexer reports by throwing WindowEndError.
     const unfinished = last ? undefined : lexerForView(bytes, 0, 0, false, context);
+    const imageEnds = new InlineImageEnds(bytes, this.held);
     try {
       for (let token = lexer.peek(); token.kind !== 'eof'; token = lexer.peek()) {
         if (isStray(token)) {
@@ -488,6 +488,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
         }
       }
     } finally {
+      imageEnds.release();
       if (this.meter !== undefined) {
         chargeLexer(this.meter, lexer);
         if (unfinished !== undefined) {
@@ -586,7 +587,7 @@ const spannedOperations = function* <Data extends MemoryStreamBytes>(
  * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`.
  * `irregularToken`, where given, is called as `LexContext.irregularToken` is, with offsets in the token's stream, before the operation the token is an operand of is given.
  * Between streams, `endStream` receives the index of the completed stream and the bytes of any name from that stream still pending as the last operand.
- * `held`, where given, takes operandHeldBytes for each operand as it is put on the operand stack, and gives the bytes back once the operator after it has run, or once the reader is closed or throws.
+ * `held`, where given, takes operandHeldBytes for each operand as it is put on the operand stack, and gives the bytes back once the operator after it has run, or once the reader is closed or throws. It takes the tables that finding the ends of inline images needs too (`InlineImageEnds`), from before each is allocated to the end of its stream.
  */
 export const readTransientContent = (
   content: ReadonlyArray<StreamBytes>,

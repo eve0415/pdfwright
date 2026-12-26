@@ -1,7 +1,9 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
+import { HeldMirror } from '../error/heldCount.ts';
 import { latin1, nameOf } from '../object/objectValues.ts';
 import { byteAt } from '../object/spanView.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
@@ -108,11 +110,20 @@ class RunEnds {
   private readonly bytes: ByteView;
   // Whether the run continues past `position`.
   private readonly continues: (bytes: ByteView, position: number) => boolean;
+  // Takes a table's bytes before it is allocated.
+  private readonly reserve: (bytes: number) => void;
   private table: Int32Array | undefined = undefined;
 
-  constructor(bytes: ByteView, continues: (bytes: ByteView, position: number) => boolean) {
+  constructor(bytes: ByteView, continues: (bytes: ByteView, position: number) => boolean, reserve: (bytes: number) => void) {
     this.bytes = bytes;
     this.continues = continues;
+    this.reserve = reserve;
+  }
+
+  private emptyTable(): Int32Array {
+    const { bytes } = this;
+    this.reserve(Math.ceil(bytes.length / BLOCK) * Int32Array.BYTES_PER_ELEMENT);
+    return new Int32Array(Math.ceil(bytes.length / BLOCK)).fill(-1);
   }
 
   /** The first position at or after `from` where the run stops, or the stream's length. */
@@ -128,7 +139,7 @@ class RunEnds {
 
   private fromBlock(block: number): number {
     const { bytes, continues } = this;
-    const table = (this.table ??= new Int32Array(Math.ceil(bytes.length / BLOCK)).fill(-1));
+    const table = (this.table ??= this.emptyTable());
     const known = table[block] ?? -1;
     if (known >= 0) {
       return known;
@@ -213,20 +224,30 @@ interface FoundEnd {
 /**
  * What the searches for the ends of one content stream's inline images learn, so that together they stay linear in the stream's length: where white-space runs and JPEG scan data end, and the marker positions from which a JPEG walk found no end.
  * A walk from a marker position always ends the same way, so a later walk that reaches a position an earlier walk failed from stops there.
- * The tables take at most 4 bytes per 64 bytes of the stream each, and the record of failed walks one bit per byte, each allocated only when first needed.
+ * The tables take at most 4 bytes per 64 bytes of the stream each, and the record of failed walks one bit per byte, each allocated only when first needed and taken through `held` before it is, until `release` gives them back.
  */
 export class InlineImageEnds {
   private readonly bytes: ByteView;
   private readonly whitespace: RunEnds;
   private readonly scans: RunEnds;
+  private readonly held: HeldMirror;
   private failed: Uint8Array | undefined = undefined;
   // A position from which on no EI follows white space or has content after it, once a search has read to the end of the stream and found none.
   private unspacedFrom = Number.POSITIVE_INFINITY;
 
-  constructor(bytes: ByteView) {
+  constructor(bytes: ByteView, held?: HeldCount) {
     this.bytes = bytes;
-    this.whitespace = new RunEnds(bytes, whitespaceContinues);
-    this.scans = new RunEnds(bytes, scanContinues);
+    this.held = new HeldMirror(held);
+    const reserve = (count: number): void => {
+      this.held.to(this.held.bytes + count);
+    };
+    this.whitespace = new RunEnds(bytes, whitespaceContinues, reserve);
+    this.scans = new RunEnds(bytes, scanContinues, reserve);
+  }
+
+  /** Gives back what the tables took through `held`, when the reader of the stream drops them. */
+  release(): void {
+    this.held.to(0);
   }
 
   // Whether an EI that white space or the end of the stream follows is at `position`.
@@ -387,12 +408,17 @@ export class InlineImageEnds {
     return end === undefined ? undefined : this.eiAfter(end);
   }
 
+  private emptyRecord(): Uint8Array {
+    this.held.to(this.held.bytes + Math.ceil(this.bytes.length / 8) + 1);
+    return new Uint8Array(Math.ceil(this.bytes.length / 8) + 1);
+  }
+
   private failedFrom(position: number): boolean {
     return this.failed !== undefined && ((this.failed[position >> 3] ?? 0) & (1 << (position & 7))) !== 0;
   }
 
   private fail(position: number): void {
-    const failed = (this.failed ??= new Uint8Array(Math.ceil(this.bytes.length / 8) + 1));
+    const failed = (this.failed ??= this.emptyRecord());
     failed[position >> 3] = (failed[position >> 3] ?? 0) | (1 << (position & 7));
   }
 }
