@@ -33,9 +33,10 @@ import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { pageResourcesOwner } from '../../font/loadFont.ts';
-import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
+import { chargeItems } from '../../operation/itemWork.ts';
 import { walkResources } from '../../resourceGraph/walkResources.ts';
 
 import { colorSpaceColorants } from './colorSpaceColorants.ts';
@@ -235,6 +236,8 @@ class PageScan {
   private readonly uses = new Map<string, Use>();
   /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
+  /** The indirect category dictionaries of resources read, each with the category it was read as. */
+  private readonly categories = new Set<string>();
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
   private readonly defaults = new DefaultColorSpaces(value => this.read(value));
   readonly warnings: PageWarnings;
@@ -455,12 +458,26 @@ class PageScan {
 
   // 7.8.3: the colour spaces a resource dictionary names: ColorSpace resources, image XObjects' spaces, shadings' spaces and shading patterns' spaces.
   resources(resources: PdfDictionaryEntries): void {
-    // Each entry is read apart, so that one that cannot be read hides no other.
-    const values = (category: Uint8Array): Array<PdfObject> =>
-      [...(dictionaryOf(this.read(resources.get(category)))?.entries() ?? [])].flatMap(([, value]) => {
+    // Each entry is read apart, so that one that cannot be read hides no other. An indirect category dictionary is read once, however many resource dictionaries share it.
+    const values = (category: Uint8Array): Array<PdfObject> => {
+      const named = resources.get(category);
+      if (named?.kind === 'reference') {
+        const key = `${latin1(category)} ${referenceKey(named)}`;
+        if (this.categories.has(key)) {
+          return [];
+        }
+        this.categories.add(key);
+      }
+      const entries = dictionaryOf(this.read(named));
+      if (entries === undefined) {
+        return [];
+      }
+      chargeItems(entries.size);
+      return [...entries.entries()].flatMap(([, value]) => {
         const object = this.read(value);
         return object === undefined ? [] : [object];
       });
+    };
     const declare = (space: PdfObject | undefined): void => {
       this.each(space, use => {
         use.inResources = true;
