@@ -30,7 +30,7 @@ import { pdfFunctionReader } from '../../function/pdfFunction.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../../icc/iccStructure.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
@@ -1191,11 +1191,7 @@ export class RenderColours {
       return undefined;
     }
     const entries = intents.items.map(item => dictionaryOf(this.read(item))).filter(entry => entry?.get(DEST_OUTPUT_PROFILE) !== undefined);
-    const chosen =
-      entries.find(entry => {
-        const subtype = this.read(entry?.get(SUBTYPE));
-        return subtype?.kind === 'name' && latin1(subtype.bytes) === 'GTS_PDFX';
-      }) ?? entries[0];
+    const chosen = entries.find(entry => nameEquals(this.read(entry?.get(SUBTYPE)), 'GTS_PDFX')) ?? entries[0];
     const read = this.readOrError(chosen?.get(DEST_OUTPUT_PROFILE));
     // 14.11.5: a DestOutputProfile that is present but cannot be read is ignored as one that cannot be used is, and the page converts as with no output intent.
     if (unreadable(read)) {

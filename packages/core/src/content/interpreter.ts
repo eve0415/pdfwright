@@ -35,7 +35,7 @@ import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
@@ -84,7 +84,6 @@ const MATRIX = pdfName('Matrix').bytes;
 const BBOX = pdfName('BBox').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const GROUP = pdfName('Group').bytes;
-const TRANSPARENCY = pdfName('Transparency').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const APPEARANCE = pdfName('AP').bytes;
@@ -1056,7 +1055,12 @@ const enterGroup = (state: GraphicsState): GraphicsState => ({
   softMask: undefined,
 });
 
-const isNone = (value: PdfObject | undefined): boolean => value?.kind === 'name' && latin1(value.bytes) === 'None';
+// More bytes than any name this file asks one of its tables or families for has.
+const LONGEST_TABLE_NAME = 16;
+// The text of a name to look up in a table of names or compare with several, '' for one longer than any of them, so that a name of any length, which many operators may refer to, is not decoded.
+const tableName = (bytes: Uint8Array): string => (bytes.length <= LONGEST_TABLE_NAME ? latin1(bytes) : '');
+
+const isNone = (value: PdfObject | undefined): boolean => nameEquals(value, 'None');
 
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}.${String(reference.generation)}`;
 
@@ -1094,7 +1098,7 @@ const isFunction = (value: PdfObject | undefined): boolean => {
   const type = numberOf(dictionaryOf(value)?.get(FUNCTION_TYPE));
   return type === 0 || type === 2 || type === 3 || type === 4;
 };
-const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => value?.kind === 'name' && names.includes(latin1(value.bytes));
+const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => names.some(name => nameEquals(value, name));
 
 // ISO 32000-1:2008, 8.4.3.6, Tables 52 and 58. Read every value before judging the entry, even when an earlier value makes it invalid.
 const validDash = (value: Extract<PdfObject, { kind: 'array' }>, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean => {
@@ -1160,7 +1164,7 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
     ],
     ['HT', value => value !== undefined && value.kind !== 'null' && (value.kind !== 'name' || isNamed(value, ['Default']))],
     ['SMask', value => value?.kind !== 'name' || isNamed(value, ['None'])],
-    ['BM', value => value?.kind === 'array' || (value?.kind === 'name' && BLEND_MODES.has(latin1(value.bytes)))],
+    ['BM', value => value?.kind === 'array' || (value?.kind === 'name' && BLEND_MODES.has(tableName(value.bytes)))],
   ]);
 
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
@@ -1248,7 +1252,7 @@ const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 
 
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   const family = space?.kind === 'array' ? space.items[0] : space;
-  return family?.kind === 'name' && family.bytes.length === PATTERN.length && latin1(family.bytes) === 'Pattern';
+  return nameEquals(family, 'Pattern');
 };
 
 /** Whether optional content hides content: `true` in a reading every renderer shares, `contested` only in readings renderers differ on, `false` not at all. */
@@ -2158,7 +2162,7 @@ class Interpreter {
   // 7.7.3.3, Table 30: the Type of a page object "shall be Page"; Ghostscript 10.05.1 finds no page in a leaf of the page tree without it. Reported for a handler that asks.
   pageType(page: PdfObject | undefined): void {
     const type = dictionaryOf(page)?.get(TYPE);
-    if (this.handlers.ambiguous !== undefined && !(type?.kind === 'name' && latin1(type.bytes) === 'Page')) {
+    if (this.handlers.ambiguous !== undefined && !nameEquals(type, 'Page')) {
       this.ambiguity('the page object has no Type of Page');
     }
   }
@@ -2590,8 +2594,7 @@ class Interpreter {
     const value = this.deref(stream.dictionary.get(GROUP));
     this.dictionaryExpected(value, where, 'the Group of a form');
     const group = dictionaryOf(value);
-    const subtype = this.deref(group?.get(MASK_SUBTYPE));
-    return subtype?.kind === 'name' && latin1(subtype.bytes) === latin1(TRANSPARENCY);
+    return nameEquals(this.deref(group?.get(MASK_SUBTYPE)), 'Transparency');
   }
 
   private matrixOf(value: PdfDirectObject | undefined): Matrix | undefined {
@@ -3419,8 +3422,7 @@ class Interpreter {
         this.noted++;
       }
       if (value !== undefined && resolved?.kind !== 'null') {
-        const name = resolved?.kind === 'name' ? latin1(resolved.bytes) : undefined;
-        return name === 'Identity' || name === 'Default' ? undefined : value;
+        return nameEquals(resolved, 'Identity') || nameEquals(resolved, 'Default') ? undefined : value;
       }
     }
     return 'absent';
@@ -3465,7 +3467,7 @@ class Interpreter {
     const strokeAlpha = numberOf(this.deref(parameters.get(STROKE_ALPHA)));
     const blend = this.deref(parameters.get(BLEND_MODE));
     const names = blend?.kind === 'array' ? blend.items.map(item => this.deref(item)) : [blend];
-    const known = names.map(name => (name?.kind === 'name' ? latin1(name.bytes) : '')).find(name => BLEND_MODES.has(name));
+    const known = names.map(name => (name?.kind === 'name' ? tableName(name.bytes) : '')).find(name => BLEND_MODES.has(name));
     const unnamedBlend = blend !== undefined && known === undefined && blend.kind !== 'array';
     this.blendAmbiguity(step, unnamedBlend);
     const recognised = blend === undefined ? undefined : (known ?? 'Normal');
@@ -3926,7 +3928,7 @@ class Interpreter {
 
   private shadowsColorSpace(resources: PdfDictionaryEntries | undefined, name: Uint8Array, family: string): boolean {
     const value = this.quietly(dictionaryOf(this.quietly(resources?.get(COLOR_SPACE)))?.get(name));
-    return value !== undefined && value.kind !== 'null' && !(value.kind === 'name' && latin1(value.bytes) === family);
+    return value !== undefined && value.kind !== 'null' && !nameEquals(value, family);
   }
 
   // A colour space operand: a family name, or a ColorSpace resource (8.6.3).
@@ -3958,7 +3960,7 @@ class Interpreter {
       this.stateOperands.release(previous);
       return [];
     }
-    const name = latin1(family.bytes);
+    const name = tableName(family.bytes);
     const fixed = INITIAL_COMPONENTS.get(name);
     if (fixed !== undefined) {
       this.stateOperands.release(previous);
@@ -4078,7 +4080,7 @@ class Interpreter {
       const listed = list?.kind === 'name' ? this.deref(named) : list;
       const properties = dictionaryOf(listed);
       // 8.11.3.2: the sequence is optional content "only if the tag is OC and the dictionary operand is a valid optional content group or optional content membership dictionary", which "shall be a named resource listed in the Properties subdictionary".
-      const marksOptional = operator === 'BDC' && named !== undefined && latin1(nameBytes(tag)) === 'OC';
+      const marksOptional = operator === 'BDC' && named !== undefined && nameEquals(tag, 'OC');
       const optional = marksOptional && this.optionalContent !== undefined;
       const visibility = optional ? this.visibility(named) : 'none';
       const hides = visibility === 'hidden' || visibility === 'contested';
@@ -4284,8 +4286,7 @@ class Interpreter {
         decoded =
           stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where, value?.kind === 'reference' ? value : undefined) : undefined;
         const undecodable = stream?.kind === 'stream' && rectangle !== undefined && decoded === undefined;
-        const subtype = this.deref(annotation.get(SUBTYPE));
-        const widget = subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
+        const widget = nameEquals(this.deref(annotation.get(SUBTYPE)), 'Widget');
         if (widget) {
           needAppearances ??= this.needAppearances();
         }
@@ -4352,13 +4353,13 @@ class Interpreter {
   // A colour that paints over what is below: not a pattern, whose cells may leave gaps, and not only None colorants, since 8.6.6.4 says "The special colorant name None shall not produce any visible output" and 8.6.6.5 that a None component "shall never be painted"; an Indexed space paints in its base (8.6.6.3).
   private opaque(space: PdfObject | undefined, depth = 0): boolean {
     if (space?.kind === 'name') {
-      return space.bytes.length !== PATTERN.length || latin1(space.bytes) !== 'Pattern';
+      return !nameEquals(space, 'Pattern');
     }
     if (space?.kind !== 'array' || depth > 2) {
       return false;
     }
     const [family, second] = space.items;
-    const familyName = family?.kind === 'name' ? latin1(family.bytes) : undefined;
+    const familyName = family?.kind === 'name' ? tableName(family.bytes) : undefined;
     if (familyName === 'Separation') {
       return !isNone(this.deref(second));
     }
@@ -4635,7 +4636,7 @@ class Interpreter {
       return { kind: 'absent' };
     }
     // Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read the name Pattern as the family, not as a resource.
-    if (operand.kind === 'name' && latin1(operand.bytes) === 'Pattern') {
+    if (operand.kind === 'name' && nameIs(operand.bytes, 'Pattern')) {
       return { kind: 'pattern' };
     }
     const space = use?.space;
