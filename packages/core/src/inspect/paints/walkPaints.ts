@@ -27,14 +27,13 @@ import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
   CLIP_PATHS_HELD,
   INSPECTION_KEPT_CONTENT_LIMITS,
-  FILLING_MODES,
   interpretPage,
   interpreterLimits,
   paintAlpha,
   paintOverprint,
   paintOverprintMode,
-  STROKING_MODES,
 } from '../../content/interpreter.ts';
+import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { holdDocument, nestHeld } from '../../document/documentHeld.ts';

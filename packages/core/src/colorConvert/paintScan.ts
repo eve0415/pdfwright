@@ -18,6 +18,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
+import { FILLING_MODES, STROKING_MODES } from '../content/operands.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { effectiveResources, inherited } from '../document/loadedPage.ts';
@@ -41,6 +42,7 @@ import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 import { CategoryWalk } from './categoryItems.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { compressedFilter } from './compressedFilter.ts';
+import { takesDocumentIntent } from './conversionIntent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
@@ -662,21 +664,18 @@ const spaceSteps = (space: SourceSpace): number => {
   return 1;
 };
 
-const TEXT_FILL = new Set([0, 2, 4, 6]);
-const TEXT_STROKE = new Set([1, 2, 5, 6]);
-
 /** The parts of a start state that conversion of a stream reads, as text whose colour spaces are the small integers `spaceId` gives them. */
 const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceId: (space: SourceSpace) => number): string => {
   const { state } = start;
   // ISO 32000-1:2008, 9.3.6: only rendering mode 3 changes how a Type 3 font paints, and the other modes matter to conversion only through whether text fills or strokes.
   const mode3 = state.textRenderMode === 3;
-  const fills = TEXT_FILL.has(state.textRenderMode);
-  const strokes = TEXT_STROKE.has(state.textRenderMode);
+  const fills = FILLING_MODES.has(state.textRenderMode);
+  const strokes = STROKING_MODES.has(state.textRenderMode);
   if (mode === 'intents') {
     // Whether text fills or strokes decides whether it paints with the pattern a colour selects.
     return `${start.intentKnown ? state.intent : '?'}|${String(mode3)}|${String(fills)}|${String(strokes)}`;
   }
-  const intent = options.intent === undefined || options.intent === 'document' ? state.intent : '';
+  const intent = takesDocumentIntent(options) ? state.intent : '';
   return [
     spaceId(state.fill),
     spaceId(state.stroke),
@@ -1031,7 +1030,7 @@ class PaintScan {
     let known = this.doIntents.get(interpretation);
     if (known === undefined) {
       const intents = new Map<string, Set<string>>();
-      if (this.options.intent === undefined || this.options.intent === 'document') {
+      if (takesDocumentIntent(this.options)) {
         for (const use of interpretation.uses.formUses) {
           const name = hexText(use.name);
           const set = intents.get(name) ?? new Set();
@@ -1794,7 +1793,7 @@ class PaintScan {
       const type3 = font.type3;
       if (type3 === undefined) {
         // Other text fills and strokes as its rendering mode selects.
-        sink.paints[site] = { fill: TEXT_FILL.has(use.entry.textRenderMode), stroke: TEXT_STROKE.has(use.entry.textRenderMode) };
+        sink.paints[site] = { fill: FILLING_MODES.has(use.entry.textRenderMode), stroke: STROKING_MODES.has(use.entry.textRenderMode) };
         continue;
       }
       if (type3.charProcs === undefined) {
@@ -2708,7 +2707,7 @@ const scanShadingIntents = (
 
 /** The intents that `scanShadingIntents` finds for shadings, or none where the options give every shading one intent; within `maxCarrierScanSteps` steps when no budget is given. */
 export const shadingIntents = (document: LoadedDocument, options: RewriteColorOptions, budget?: WorkBudget, inherited?: ReadonlySet<string>): ShadingIntents =>
-  options.intent === undefined || options.intent === 'document'
+  takesDocumentIntent(options)
     ? scanShadingIntents(document, options, budget ?? carrierScanBudget(options.maxCarrierScanSteps), inherited)
     : { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
 

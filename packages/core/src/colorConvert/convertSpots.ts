@@ -27,6 +27,7 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { imageItems } from './categoryItems.ts';
+import { conversionIntent, takesDocumentIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionSources } from './functionSource.ts';
@@ -149,8 +150,7 @@ const checkedDimensions = (source: FunctionSource, dimensions: number): Function
 const alternateSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
 
 /** The intent that the tint transform of a space planned with `context` is converted with; with the `document` intent that of a colour space definition where nothing alone uses the space. */
-const tintIntent = ({ options, painted }: SpotContext): RenderingIntent =>
-  options.intent === undefined || options.intent === 'document' ? (painted?.() ?? 'relativeColorimetric') : options.intent;
+const tintIntent = ({ options, painted }: SpotContext): RenderingIntent => conversionIntent(options, takesDocumentIntent(options) ? painted?.() : undefined);
 
 const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: FunctionSources): SampledCmykFunction => {
   const dimensions = space.kind === 'separation' ? 1 : space.names.length;

@@ -21,9 +21,10 @@ import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
 import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
-import { drawGlyphAt, FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
+import { drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
 import { inverse } from '../../content/inverseMatrix.ts';
 import { multiply } from '../../content/matrix.ts';
+import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';

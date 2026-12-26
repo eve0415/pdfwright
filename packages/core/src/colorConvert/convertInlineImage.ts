@@ -29,6 +29,7 @@ import { chargeImage } from '../operation/operation.ts';
 import { serializeValue } from '../serialize/serializeObject.ts';
 
 import { compressedFilter } from './compressedFilter.ts';
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { chargedRows, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows } from './imageRows.ts';
@@ -82,9 +83,6 @@ interface InlineGeometry {
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
-
-const intentOf = ({ options, intent }: InlineConfig): RenderingIntent =>
-  options.intent === undefined || options.intent === 'document' ? intent : options.intent;
 
 const geometry = (entries: InlineEntries, channels: number, ceiling: number): InlineGeometry => {
   const width = entries.size('Width');
@@ -173,7 +171,7 @@ const transcodeCompressedInline = (config: InlineConfig, entries: InlineEntries,
   const rows = chargedRows(read, () => jpeg.rows());
   drainRows(rows);
   const { source } = space;
-  const intent = intentOf(config);
+  const intent = conversionIntent(options, config.intent);
   const decode = entries.decode(3);
   const produce: StreamProducer = Object.assign(
     function* () {
@@ -301,7 +299,7 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   if (data.byteLength !== inputRow * height) {
     return invalid('inline image data length does not match its dimensions');
   }
-  const transform = conversionTransform(options, space.source, intentOf(config));
+  const transform = conversionTransform(options, space.source, conversionIntent(options, config.intent));
   const decode = entries.decode(channels);
   const writer = new ByteWriter();
   for (const row of imageByteRows(data, inputRow)) {

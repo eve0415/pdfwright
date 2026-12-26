@@ -17,6 +17,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chooseOverprintNames } from './overprintResources.ts';
@@ -181,8 +182,7 @@ const annotationColor = (scan: Scan, value: PdfDirectObject | undefined): PdfDir
   if (rgb.every(component => component === 0) && scan.options.pureBlack !== 'convert') {
     return pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(0), pdfInteger(1)]);
   }
-  const intent = scan.options.intent === undefined || scan.options.intent === 'document' ? 'relativeColorimetric' : scan.options.intent;
-  const transform = conversionTransform(scan.options, { kind: 'icc', profile: scan.options.sourceRgbProfile }, intent);
+  const transform = conversionTransform(scan.options, { kind: 'icc', profile: scan.options.sourceRgbProfile }, conversionIntent(scan.options));
   const result = new Float64Array(4);
   transform.convert(Float64Array.from(rgb), result);
   return pdfArray([...result].map(component => pdfReal(component)));

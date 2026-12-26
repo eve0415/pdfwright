@@ -14,7 +14,7 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
-import { isTextRenderingMode } from '../content/operands.ts';
+import { FILLING_MODES, isTextRenderingMode, STROKING_MODES } from '../content/operands.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -26,6 +26,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
 import { inlineNamesOf } from './inlineResources.ts';
@@ -308,8 +309,7 @@ const updateOverprint = (context: RewriteContext, entries: PdfDictionaryEntries)
 
 const transformed = (context: RewriteContext, source: ColorSource, values: ReadonlyArray<number>): Array<number> => {
   const output = new Float64Array(4);
-  const intent = context.options.intent === undefined || context.options.intent === 'document' ? context.state.intent : context.options.intent;
-  conversionTransform(context.options, source, intent).convert(Float64Array.from(values), output);
+  conversionTransform(context.options, source, conversionIntent(context.options, context.state.intent)).convert(Float64Array.from(values), output);
   return [...output];
 };
 
@@ -721,8 +721,6 @@ const FILL_PATH = new Set(['f', 'F', 'f*']);
 const STROKE_PATH = new Set(['S', 's']);
 const BOTH_PATH = new Set(['B', 'B*', 'b', 'b*']);
 const TEXT_SHOW = new Set(['Tj', 'TJ', "'", '"']);
-const TEXT_FILL = new Set([0, 2, 4, 6]);
-const TEXT_STROKE = new Set([1, 2, 5, 6]);
 
 const needsNeutralisation = (context: RewriteContext, fill: boolean, stroke: boolean): boolean => {
   const { state } = context;
@@ -775,15 +773,18 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
     neutralise(context, operation.start, operation.end);
     return;
   }
-  if (TEXT_SHOW.has(operator) && needsNeutralisation(context, TEXT_FILL.has(context.state.textRenderMode), TEXT_STROKE.has(context.state.textRenderMode))) {
+  if (
+    TEXT_SHOW.has(operator) &&
+    needsNeutralisation(context, FILLING_MODES.has(context.state.textRenderMode), STROKING_MODES.has(context.state.textRenderMode))
+  ) {
     neutralise(context, operation.start, operation.end);
   }
 };
 
 /** The graphics state the glyphs that text in `state` shows start in: a text-showing operator that converted paint would change under overprint mode 1 is bracketed by states that set mode 0 (ISO 32000-1:2008, 8.6.7), so its glyphs run in mode 0. */
 export const glyphStartState = (state: ColorEntryState): ColorEntryState => {
-  const fill = TEXT_FILL.has(state.textRenderMode) && state.fillOverprint && state.fillConvertedZero;
-  const stroke = TEXT_STROKE.has(state.textRenderMode) && state.strokeOverprint && state.strokeConvertedZero;
+  const fill = FILLING_MODES.has(state.textRenderMode) && state.fillOverprint && state.fillConvertedZero;
+  const stroke = STROKING_MODES.has(state.textRenderMode) && state.strokeOverprint && state.strokeConvertedZero;
   return state.overprintMode === 1 && (fill || stroke) ? { ...state, overprintMode: 0 } : state;
 };
 

@@ -64,7 +64,7 @@ import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inlineImageKey, inlineImageParameters } from './inlineImageParameters.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
-import { checkOperands, isTextRenderingMode } from './operands.ts';
+import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
@@ -976,13 +976,8 @@ const INLINE_FAMILIES = new Map([
   ['Indexed', 'Indexed'],
 ]);
 
-/** ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill glyphs. */
-export const FILLING_MODES: ReadonlySet<number> = new Set([0, 2, 4, 6]);
-// Table 106: render modes 4 to 7 add the glyphs to the path for clipping.
+// ISO 32000-1:2008, 9.3.6, Table 106: render modes 4 to 7 add the glyphs to the path for clipping.
 const CLIPPING_MODES: ReadonlySet<number> = new Set([4, 5, 6, 7]);
-
-/** Table 106: render modes 1, 2, 5 and 6 stroke glyphs; 3 and 7 paint nothing. */
-export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
 
 /**
  * The alpha a paint event's space at an index is painted at: the stroke alpha for a stroke, the second space of a fill-stroke and the stroke space of text, the fill alpha otherwise, times the alpha of the enclosing transparency groups (ISO 32000-1:2008, 11.6.4.4).

@@ -20,6 +20,7 @@ import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { CategoryItems, patternShading, shadingItems } from './categoryItems.ts';
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { spotSpaces } from './convertSpots.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
@@ -117,9 +118,6 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const intentOf = ({ options, intent }: ShadingContext): RenderingIntent =>
-  options.intent === undefined || options.intent === 'document' ? (intent ?? 'relativeColorimetric') : options.intent;
-
 const planShading = (
   context: ShadingContext,
   reference: PdfReference | undefined,
@@ -141,7 +139,7 @@ const planShading = (
     cache: context.spots.memo.spaces,
   });
   if (space.kind !== 'rgb' && space.kind !== 'gray') {
-    const planned = planShadingSpace(context, color, { resolved: space, intent: intentOf(context) });
+    const planned = planShadingSpace(context, color, { resolved: space, intent: conversionIntent(context.options, context.intent) });
     return planned === undefined ? undefined : { reference, shading, conversion: planned, background: undefined };
   }
   const channels = space.kind === 'rgb' ? 3 : 1;
@@ -154,7 +152,7 @@ const planShading = (
   if (functionValue === undefined) {
     return invalid('function shading has no Function');
   }
-  const intent = intentOf(context);
+  const intent = conversionIntent(context.options, context.intent);
   const transform = conversionTransform(context.options, space.source, intent);
   const conversion = `${intent}|${spaceKey(space, context.spots.memo.spaces)}`;
   const key = `${functionText(functionValue)}|${String(dimensions)}|${domain.join(' ')}|${conversion}`;

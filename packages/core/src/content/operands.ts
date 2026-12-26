@@ -152,3 +152,9 @@ export const checkOperands = (operator: string, operands: ReadonlyArray<ContentO
  * A real of such a value, as in 3.0, is read as that mode, as Ghostscript 10.05.1 and MuPDF 1.25.1 read it; Ghostscript keeps the mode in force at any other number, which the others read in different ways.
  */
 export const isTextRenderingMode = (value: number): boolean => Number.isInteger(value) && value >= 0 && value <= 7;
+
+/** ISO 32000-1:2008, 9.3.6, Table 106: text rendering modes 0, 2, 4 and 6 fill glyphs. */
+export const FILLING_MODES: ReadonlySet<number> = new Set([0, 2, 4, 6]);
+
+/** Table 106: text rendering modes 1, 2, 5 and 6 stroke glyphs; 3 and 7 paint nothing. */
+export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
