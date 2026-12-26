@@ -19,6 +19,6 @@ describe('print file memory', () => {
     // The calls are synchronous, so only the samples their polls take see what they hold while they run.
     expect([measured.loadPolls > 0, measured.fullSavePolls > 0]).toStrictEqual([true, true]);
     expect(measured.peakBytes).toBeLessThanOrEqual(120_000_000);
-    expect(measured.peakResidentBytes).toBeLessThanOrEqual(450_000_000);
+    expect(measured.peakResidentBytes).toBeLessThanOrEqual(300_000_000);
   }, 120_000);
 });

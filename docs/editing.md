@@ -141,7 +141,7 @@ The input stays in memory for as long as the document and its saves are in use, 
 
 `external` is summed because Node counts `arrayBuffers` in it.
 
-A timer cannot run inside a synchronous call, so both measurements sample between the calls and also inside them, from the document's `shouldStop`. A buffer that a call holds across two asks of `shouldStop` is counted, and one that it allocates and releases between them is not, so each test also asserts that the process's peak resident size, garbage and code included, stays at or below 450,000,000 bytes.
+A timer cannot run inside a synchronous call, so both measurements sample between the calls and also inside them, from the document's `shouldStop`. A buffer that a call holds across two asks of `shouldStop` is counted, and one that it allocates and releases between them is not, so each test also asserts that the process's peak resident size, garbage and code included, stays at or below a bound: 300,000,000 bytes for this one, which peaks at about 195 MB, and 450,000,000 bytes for the conversion below, which peaks at about 285 MB.
 
 ### Colour conversion
 
