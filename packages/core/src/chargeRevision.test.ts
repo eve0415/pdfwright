@@ -69,6 +69,7 @@ const expectedInputs = {
   matteSource: 'c6cc966fec570d5e23b88cc3742a36d64bffac69b506bb987b378e5300828307',
   sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
   conversionFunctionsSource: '9c29278a5eb8e9db97ea9c0a5b49f7132c15bd1bdb31f9594190a53dbf86f3d9',
+  sharedShadingsSource: 'aef92df1baabd7ab793e8e8c2196b815c51ad8ba7d3f79d92078ef5875e343cd',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   javascriptNameTreeSource: 'c0bb8e72b255c1685e7934745149e87ff127ef2a6f65ea231a754200c004e962',
   lzwFilterFoundSource: 'e5d3e88fe5e8b581dd945c65c0a767c5950df2769b0ba2a1978fce61fb733fae',
@@ -395,6 +396,19 @@ const conversionFunctionsSource = (): Uint8Array<ArrayBuffer> => {
       { number: 10, body: streamBody(group, '/S sh') },
     ],
   );
+};
+
+// A page and a form whose Resources name one Shading and one Pattern category, which hold a shading directly and in a shading pattern, both of one function.
+const sharedShadingsSource = (): Uint8Array<ArrayBuffer> => {
+  const shading = '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function 8 0 R>>';
+  const categories = '/Shading 6 0 R/Pattern 7 0 R';
+  const paint = '/S sh /Pattern cs /P scn 0 0 10 10 re f';
+  return onePage(`${categories}/XObject<</Fm 5 0 R>>`, `${paint} /Fm Do`, [
+    { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<${categories}>>`, paint) },
+    { number: 6, body: `<</S ${shading}>>` },
+    { number: 7, body: `<</P<</PatternType 2/Shading ${shading}>>>>` },
+    { number: 8, body: '<</FunctionType 2/Domain[0 1]/C0[1 .5 0]/C1[0 .5 1]/N 1>>' },
+  ]);
 };
 
 // Three pages, two that name one Resources object and one whose own Resources name the same font and XObject categories beside colour spaces of its own, each with an annotation, two of which name one appearance subdictionary. Their graphics state sets a luminosity mask whose group draws an RGB image, whose soft mask has the entries `softMask`, and a form that draws it again.
@@ -3859,6 +3873,7 @@ const inputs = {
   convertedImageFallbackSource: convertedImageFallbackSource(),
   sharedConversionSource: sharedConversionPage(),
   conversionFunctionsSource: conversionFunctionsSource(),
+  sharedShadingsSource: sharedShadingsSource(),
   sharedCategoriesSource: sharedCategoriesSource(),
   matteSource: sharedCategoriesSource('/Matte[0 0 0]'),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
@@ -5446,6 +5461,8 @@ const chargeMeasurements = () => {
     'convertToCmyk.shared': () => charged(inputs.sharedConversionSource, document => convertToCmyk(document, conversionOptions)),
     // The functions and meshes of a page, in which each function is sampled once however often it is named.
     'convertToCmyk.functions': () => charged(inputs.conversionFunctionsSource, document => convertToCmyk(document, conversionOptions)),
+    // A Shading and a Pattern category that a page and a form name, whose entries are gone through again for the form.
+    'convertToCmyk.sharedShadings': () => charged(inputs.sharedShadingsSource, document => convertToCmyk(document, conversionOptions)),
     // Pages that share Resources, categories and appearances, under a luminosity mask whose group and form are copied with gray images.
     'convertToCmyk.sharedCategories': () => charged(inputs.sharedCategoriesSource, document => convertToCmyk(document, conversionOptions)),
     'convertToCmyk.maskImageBytes': () => {
