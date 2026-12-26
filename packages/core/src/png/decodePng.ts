@@ -443,8 +443,10 @@ const COLOR_CHUNKS = new Set(['tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP']);
 
 interface Datastream {
   readonly state: Ancillary;
-  readonly parts: ReadonlyArray<Uint8Array>;
+  /** The offsets of the first IDAT chunk and of the chunk after the last one, and the bytes of data between them. */
   readonly firstIdat: number;
+  readonly endOfIdat: number;
+  readonly idatBytes: number;
 }
 
 // PNG Third Edition, 5.6: IHDR comes first, PLTE precedes IDAT, the IDAT chunks are consecutive, and IEND comes last.
@@ -457,9 +459,10 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
     gamma: undefined,
     chromaticities: undefined,
   };
-  const parts: Array<Uint8Array> = [];
   let idat: 'before' | 'inside' | 'after' = 'before';
   let firstIdat = 0;
+  let endOfIdat = 0;
+  let idatBytes = 0;
   let chunk = readChunk(data, context.start);
   while (chunk.type !== 'IEND') {
     if (idat === 'inside' && chunk.type !== 'IDAT') {
@@ -473,7 +476,8 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
         firstIdat = chunk.offset;
       }
       idat = 'inside';
-      parts.push(chunk.data);
+      idatBytes += chunk.data.length;
+      endOfIdat = chunk.offset + chunk.data.length + 12;
     } else if (chunk.type === 'IHDR') {
       fail(chunk.offset, 'IHDR appears more than once');
     } else if (chunk.type === 'PLTE') {
@@ -499,24 +503,24 @@ const readDatastream = (data: Uint8Array, header: Header, context: { readonly st
   if (chunk.data.length > 0) {
     fail(chunk.offset, 'IEND is not empty');
   }
-  if (parts.length === 0) {
+  if (idat === 'before') {
     fail(chunk.offset, 'IDAT is missing');
   }
   if (header.info.colorType === 'indexed' && state.palette === undefined) {
     fail(chunk.offset, 'indexed-colour image has no PLTE');
   }
-  return { state, parts, firstIdat };
+  return { state, firstIdat, endOfIdat, idatBytes };
 };
 
-const concatenate = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
-  const output = allocateBytes(
-    parts.reduce((sum, part) => sum + part.length, 0),
-    'the joined PNG image data',
-  );
+// The IDAT chunks are consecutive and were checked as they were read, so their headers alone are walked again: a file can hold a chunk for every 12 of its bytes, too many to keep a view of each.
+const joinImageData = (data: Uint8Array, { firstIdat, endOfIdat, idatBytes }: Datastream): Uint8Array => {
+  const output = allocateBytes(idatBytes, 'the joined PNG image data');
   let written = 0;
-  for (const part of parts) {
-    output.set(part, written);
-    written += part.length;
+  for (let offset = firstIdat; offset < endOfIdat;) {
+    const length = uint32(data, offset);
+    output.set(data.subarray(offset + 8, offset + 8 + length), written);
+    written += length;
+    offset += length + 12;
   }
   return output;
 };
@@ -540,11 +544,12 @@ const maxBytesOption = (options: DecodePngOptions): number => {
 };
 
 const decodeSamples = (input: {
+  readonly data: Uint8Array;
   readonly header: Header;
   readonly datastream: Datastream;
   readonly maxBytes: number;
 }): Uint8Array<ArrayBuffer> | Uint16Array<ArrayBuffer> => {
-  const { header, datastream, maxBytes } = input;
+  const { data, header, datastream, maxBytes } = input;
   const filteredLength = passes(header).reduce((sum, pass) => sum + pass.height * (pass.rowBytes + 1), 0);
   const sampleCount = header.width * header.height * header.info.channels;
   const sampleBytes = sampleCount * (header.bitDepth === 16 ? 2 : 1);
@@ -552,7 +557,7 @@ const decodeSamples = (input: {
     throw new ResourceLimitError('max-decoded-bytes', `PNG image data exceeds maxDecodedBytes (${String(maxBytes)} bytes)`);
   }
   // PNG Third Edition, 10.2: the contents of all the IDAT chunks, concatenated, make up one zlib datastream.
-  const filtered = inflateImageData(concatenate(datastream.parts), filteredLength, datastream.firstIdat);
+  const filtered = inflateImageData(joinImageData(data, datastream), filteredLength, datastream.firstIdat);
   if (filtered.length !== filteredLength) {
     fail(datastream.firstIdat, 'image data is shorter than the header declares', 'image-truncated');
   }
@@ -584,7 +589,7 @@ export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): Dec
   }
   const header = readHeader(first);
   const datastream = readDatastream(data, header, { start: first.offset + first.data.length + 12, maxBytes });
-  const samples = decodeSamples({ header, datastream, maxBytes });
+  const samples = decodeSamples({ data, header, datastream, maxBytes });
   const { state } = datastream;
   return {
     width: header.width,
