@@ -40,7 +40,7 @@ export interface RewriteColorOptions {
   readonly deviceGray?: 'keep' | 'promote-to-cmyk';
   /** How lut8 Lab a and b components are scaled: 'icc' (the default) uses 255, and 'adobe' uses 256. */
   readonly lut8LabEncoding?: 'icc' | 'adobe';
-  /** 'preserve-appearance' by default: adds graphics states when converting a zero component under overprint mode 1 requires a mode change. 'refuse' throws ValidationError with reason 'overprint-mode-change' instead. */
+  /** 'preserve-appearance' by default: adds graphics states when converting a zero component under overprint mode 1 requires a mode change. 'refuse' throws ValidationError with reason 'overprint-mode-change' instead, as either does for one operator that fills and strokes, overprinting both, with such a colour and with a DeviceCMYK colour of the document that has a zero component. */
   readonly overprintMode?: 'preserve-appearance' | 'refuse';
   /** 'keep-icc-tagged' by default: keeps RGB DCT and JPX image data with its colour space or a source-profile tag. 'refuse' rejects it; 'transcode' decodes supported RGB JPEGs and writes Flate CMYK, refusing JPEG 2000. */
   readonly compressedRgbImages?: 'keep-icc-tagged' | 'refuse' | 'transcode';
@@ -84,6 +84,9 @@ export interface ColorEntryState {
   readonly overprintMode: number;
   readonly fillConvertedZero: boolean;
   readonly strokeConvertedZero: boolean;
+  /** Whether the fill colour is one the document gives in DeviceCMYK with a zero component, which overprint mode 1 leaves unpainted. */
+  readonly fillKeptZero: boolean;
+  readonly strokeKeptZero: boolean;
   readonly textRenderMode: number;
   /** The font that Tf or a graphics state's Font entry selected last, if any. */
   readonly font?: TextFont | undefined;
@@ -294,7 +297,15 @@ const formatted = (values: ReadonlyArray<number>, operator: string): string =>
 const nameToken = (name: PdfName): string => latin1(serializeObject(name, { fractionDigits: DEFAULT_FRACTION_DIGITS }));
 
 const setSpace = (context: RewriteContext, stroke: boolean, space: SourceSpace): void => {
-  context.state = stroke ? { ...context.state, stroke: space, strokeConvertedZero: false } : { ...context.state, fill: space, fillConvertedZero: false };
+  context.state = stroke
+    ? { ...context.state, stroke: space, strokeConvertedZero: false, strokeKeptZero: false }
+    : { ...context.state, fill: space, fillConvertedZero: false, fillKeptZero: false };
+};
+
+/** Notes whether `operands` give a DeviceCMYK colour that conversion keeps a zero component. */
+const setKeptZero = (context: RewriteContext, stroke: boolean, operands: ReadonlyArray<ContentOperand>): void => {
+  const zero = operands.some(operand => numberValue(operand) === 0);
+  context.state = stroke ? { ...context.state, strokeKeptZero: zero } : { ...context.state, fillKeptZero: zero };
 };
 
 const setConvertedZero = (context: RewriteContext, stroke: boolean, values: ReadonlyArray<number>): void => {
@@ -330,6 +341,11 @@ const setColorSpace = (context: RewriteContext, operation: SpannedContentOperati
     setConvertedZero(context, stroke, values);
     return `${selected}\n${formatted(values, stroke ? 'SC' : 'sc')}`;
   }
+  if (space.kind === 'deviceCmyk') {
+    // ISO 32000-1:2008, 8.6.8 Table 74: the initial colour of DeviceCMYK is 0 0 0 1.
+    context.state = stroke ? { ...context.state, strokeKeptZero: true } : { ...context.state, fillKeptZero: true };
+    return undefined;
+  }
   if (space.kind === 'deviceGray' && context.options.deviceGray === 'promote-to-cmyk') {
     setConvertedZero(context, stroke, [0, 0, 0, 1]);
     return `/DeviceCMYK ${operation.operator}`;
@@ -356,6 +372,10 @@ const setComponents = (context: RewriteContext, operation: SpannedContentOperati
   const stroke = operator === operator.toUpperCase();
   const space = selectedSpace(context, stroke);
   const last = operands.at(-1);
+  if ((space.kind === 'pattern' ? space.underlying : space)?.kind === 'deviceCmyk') {
+    setKeptZero(context, stroke, operands);
+    return undefined;
+  }
   if (space.kind === 'pattern') {
     // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern takes its colour, in the underlying colour space of the Pattern space, from the operands before its name; a coloured one has none.
     const converted =
@@ -626,7 +646,8 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
     return directGray(context, operation);
   }
   if (operator === 'k' || operator === 'K') {
-    setSpace(context, operator === 'K', { kind: 'untouched' });
+    setSpace(context, operator === 'K', { kind: 'deviceCmyk' });
+    setKeptZero(context, operator === 'K', operation.operands);
     return undefined;
   }
   if (operator === 'cs' || operator === 'CS') {
@@ -652,7 +673,12 @@ const needsNeutralisation = (context: RewriteContext, fill: boolean, stroke: boo
   if (state.overprintMode !== 1) {
     return false;
   }
-  return (fill && state.fillOverprint && state.fillConvertedZero) || (stroke && state.strokeOverprint && state.strokeConvertedZero);
+  const needed = (fill && state.fillOverprint && state.fillConvertedZero) || (stroke && state.strokeOverprint && state.strokeConvertedZero);
+  // ISO 32000-1:2008, 8.4.5, Table 58: OPM holds for the whole operator, so one that fills with one colour and strokes with the other has no mode that suits both.
+  if (needed && ((fill && state.fillOverprint && state.fillKeptZero) || (stroke && state.strokeOverprint && state.strokeKeptZero))) {
+    throw new ValidationError('one operator paints with a converted and a DeviceCMYK colour that need different overprint modes', 'overprint-mode-change');
+  }
+  return needed;
 };
 
 const neutralise = (context: RewriteContext, start: number, end: number): void => {
@@ -717,6 +743,8 @@ export const DEFAULT_STATE: ColorEntryState = {
   overprintMode: 0,
   fillConvertedZero: false,
   strokeConvertedZero: false,
+  fillKeptZero: false,
+  strokeKeptZero: false,
   textRenderMode: 0,
 };
 

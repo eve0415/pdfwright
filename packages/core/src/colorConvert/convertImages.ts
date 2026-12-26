@@ -764,7 +764,7 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     options: { iccGray: scan.options.iccGray ?? 'convert' },
   });
   if (resolved.kind !== 'rgb' && resolved.kind !== 'gray') {
-    if (scan.survey !== undefined && resolved.kind !== 'deviceGray' && resolved.kind !== 'untouched') {
+    if (scan.survey !== undefined && resolved.kind !== 'deviceGray' && resolved.kind !== 'deviceCmyk' && resolved.kind !== 'untouched') {
       scan.survey.colorSpaces = true;
     }
     return;

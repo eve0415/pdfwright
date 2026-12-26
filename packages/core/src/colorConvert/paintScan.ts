@@ -1458,11 +1458,11 @@ class PaintScan {
     return id;
   }
 
-  private interpret(invocation: Invocation, facts: Facts): Interpretation {
+  /** Reads the content of `invocation` as content that starts in `state`. */
+  private interpret(invocation: Invocation, facts: Facts, state: ColorEntryState): Interpretation {
     const again = facts.bytes === undefined;
     const bytes = this.bytesFor(invocation, facts);
     facts.interpreted = true;
-    const { state } = invocation.start;
     const lookUp = (value: PdfDirectObject | undefined): PdfObject | undefined => this.lookUp(value);
     let uses: ContentUses;
     let output: Interpretation['output'];
@@ -1986,21 +1986,26 @@ class PaintScan {
     if (facts === undefined) {
       return undefined;
     }
-    // Whether a Do operator draws an image mask matters only under overprint mode 1, which the content starts in or a graphics state it selects sets.
+    const { state } = invocation.start;
+    const startsWithZero = state.fillKeptZero || state.strokeKeptZero;
+    // Whether a Do operator draws an image mask, and whether a DeviceCMYK colour the content starts with has a zero component, matter only under overprint mode 1, which the content starts in or a graphics state it selects sets.
     const overprinted =
-      facts.masks.length > 0 &&
-      (invocation.start.state.overprintMode === 1 || facts.reads.some(read => read.kind === 'state' && this.setsOverprintMode(invocation.scope, read.name)));
+      (facts.masks.length > 0 || startsWithZero) &&
+      (state.overprintMode === 1 || facts.reads.some(read => read.kind === 'state' && this.setsOverprintMode(invocation.scope, read.name)));
     const reads = overprinted ? [...facts.reads, ...facts.masks] : facts.reads;
+    // What its Do operators draw can also select such a state.
+    const keptZeros = startsWithZero && (overprinted || facts.masks.length > 0);
     // Reaching a stream again looks up the value of each of its reads and two keys of a few integers each.
     if (facts.reached) {
       this.budget.charge(1 + reads.length);
     }
     facts.reached = true;
     const values = reads.map(read => String(this.value(invocation.scope, read))).join(',');
-    const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}`;
+    const kept = keptZeros ? `|${String(state.fillKeptZero)}|${String(state.strokeKeptZero)}` : '';
+    const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}${kept}`;
     let interpretation = this.interpretations.get(conversion);
     if (interpretation === undefined) {
-      interpretation = this.interpret(invocation, facts);
+      interpretation = this.interpret(invocation, facts, keptZeros ? state : { ...state, fillKeptZero: false, strokeKeptZero: false });
       this.interpretations.set(conversion, interpretation);
     }
     const key = [

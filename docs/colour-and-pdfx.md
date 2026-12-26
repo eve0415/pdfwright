@@ -10,6 +10,8 @@ It converts reachable RGB and calibrated paints in page content, forms, images, 
 
 Exact black (every component 0) in RGB and calibrated-gray fill, stroke and annotation colours becomes K-only by default, and `pureBlack: 'convert'` converts it instead.
 
+Paint in a converted colour with a zero component that would leave a plate unpainted under overprint mode 1 is bracketed with graphics states that set mode 0 ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `overprintMode: 'refuse'` throws `ValidationError` with reason `overprint-mode-change` instead. One operator that fills and strokes, overprinting such a colour and a DeviceCMYK colour of the document with a zero component, throws the same error with either setting, because no mode suits both.
+
 RGB transparency groups are blended in CMYK after conversion, so transparent and blended regions can differ from the RGB rendering.
 
 Colour conversion follows a shading pattern's own `ExtGState` to the resources of its `Font` and `SMask`. Reachable Type 3 glyphs, spot and Indexed font resources, and image XObjects in the soft mask are handled by the same passes as those reached through an `ExtGState` resource.

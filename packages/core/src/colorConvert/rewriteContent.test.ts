@@ -141,6 +141,33 @@ describe('paths under overprint mode 1', () => {
     const result = rewrite('/On gs 0 0.675 0.975 rg 0 0 10 10 re f', resources);
     expect(latin1Text(result.bytes)).toMatch(/^\/On gs 0\.68001 0\.18777 0 0\.0001 k \/PWOPM0 gs\n0 0 10 10 re f\n\/PWOPM1 gs$/u);
   });
+
+  // Table 58: OPM holds for a whole operator. The converted red needs mode 0, and mode 0 would paint the plates that the zeros of a DeviceCMYK colour leave.
+  it.each([
+    { name: 'a DeviceCMYK stroke', content: '1 0 0 rg 0 0 0 1 K', paint: '0 0 10 10 re B' },
+    { name: 'a DeviceCMYK fill under text', content: '0 0 0 1 k 1 0 0 RG 2 Tr', paint: '(a) Tj' },
+    { name: 'the initial colour of a DeviceCMYK space', content: '1 0 0 rg /DeviceCMYK CS', paint: '0 0 10 10 re b*' },
+    { name: 'components in a DeviceCMYK space of the resources', content: '1 0 0 rg /C CS .1 0 .1 .1 SC', paint: '0 0 10 10 re b' },
+    { name: 'an uncoloured pattern given in DeviceCMYK', content: '1 0 0 rg /P CS .1 .1 .1 0 /T SCN', paint: '0 0 10 10 re B*' },
+  ])('refuses one operator that overprints converted red and $name', ({ content, paint }) => {
+    const spaces = `${resources}/ColorSpace<</C/DeviceCMYK/P[/Pattern/DeviceCMYK]>>`;
+    expect(() => rewrite(`/On gs ${content} ${paint}`, spaces)).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'overprint-mode-change' }));
+  });
+
+  it.each([
+    { name: 'a DeviceCMYK stroke without a zero component', state: 'On', content: '.1 .1 .1 1 K', paint: 'B', bracketed: true },
+    { name: 'a DeviceCMYK stroke that is not overprinted', state: 'Fill', content: '0 0 0 1 K', paint: 'B', bracketed: true },
+    { name: 'a DeviceCMYK stroke that the operator does not paint', state: 'On', content: '0 0 0 1 K', paint: 'f', bracketed: true },
+    { name: 'a DeviceGray stroke set after a DeviceCMYK one', state: 'On', content: '0 0 0 1 K 0 G', paint: 'B', bracketed: true },
+    { name: 'a converted fill that is not overprinted', state: 'Stroke', content: '0 0 0 1 K', paint: 'B', bracketed: false },
+  ])('brackets converted red painted beside $name with overprint mode 0: $bracketed', ({ state, content, paint, bracketed }) => {
+    const states = '/ExtGState<</On<</OP true/op true/OPM 1>>/Fill<</OP false/op true/OPM 1>>/Stroke<</OP true/op false/OPM 1>>>>';
+    const red = latin1Text(rewrite('1 0 0 rg').bytes);
+    const path = `0 0 10 10 re ${paint}`;
+    expect(latin1Text(rewrite(`/${state} gs 1 0 0 rg ${content} ${path}`, states).bytes)).toBe(
+      `/${state} gs ${red} ${content} ${bracketed ? `/PWOPM0 gs\n${path}\n/PWOPM1 gs` : path}`,
+    );
+  });
 });
 
 // ISO 32000-1:2008, 8.9.7: an inline image can name a colour space of the ColorSpace resources.
