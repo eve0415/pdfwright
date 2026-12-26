@@ -235,14 +235,8 @@ describe('local Illustrator structure comparison', () => {
     const facts = readIllustratorContainer(await localSource(sample.file));
     const records = tokenizeNative(facts.native);
     const lines = textLines(records);
-    expect([
-      facts.containerVersion,
-      facts.creatorVersion,
-      facts.roundtripStreamType,
-      facts.roundtripVersion,
-      facts.frameHeaderDescriptor,
-      facts.windowDescriptor,
-    ]).toStrictEqual([9, 30, 2, 30, 0, 0x58]);
+    expect([facts.frameHeaderDescriptor, facts.windowDescriptor]).toStrictEqual([0, 0x58]);
+    expect(facts.versions()).toStrictEqual({ containerVersion: 9, creatorVersion: 30, roundtripStreamType: 2, roundtripVersion: 30 });
     expect(facts.blockLengths).toStrictEqual([...Array.from({ length: sample.blocks - 1 }, () => 65_536), sample.lastLength]);
     expect(facts.pageDate).toStrictEqual(facts.applicationDate);
     expect([lines.filter(line => line === '%AI5_BeginLayer').length, records.filter(record => record.kind === 'rasterData').length]).toStrictEqual([
@@ -251,7 +245,7 @@ describe('local Illustrator structure comparison', () => {
     ]);
     const metaDataLength = endCommentsLength(facts.native);
     expect(metaDataLength).toBeGreaterThan(0);
-    expect(facts.metaData).toStrictEqual(facts.native.slice(0, metaDataLength));
+    expect(facts.metaData()).toStrictEqual(facts.native.slice(0, metaDataLength));
   });
 
   it.skipIf(exportsDirectory === undefined).each(samples)('$file keeps observed geometry and object grammar', async sample => {
@@ -289,7 +283,7 @@ describe('local Illustrator structure comparison', () => {
     const reproduced = readIllustratorPdf(writeIllustratorPdf(observed.document));
     expect(reproduced.document).toStrictEqual(normalizeModel(observed.document));
     expect(stableKeys(reproduced)).toStrictEqual(stableKeys(observed));
-    expect([reproduced.containerVersion, reproduced.creatorVersion, reproduced.roundtripStreamType, reproduced.roundtripVersion]).toStrictEqual([9, 30, 2, 30]);
+    expect(reproduced.versions()).toStrictEqual({ containerVersion: 9, creatorVersion: 30, roundtripStreamType: 2, roundtripVersion: 30 });
     expect([reproduced.frameHeaderDescriptor, reproduced.windowDescriptor]).toStrictEqual([observed.frameHeaderDescriptor, observed.windowDescriptor]);
     expect(reproduced.pageDate).toStrictEqual(reproduced.applicationDate);
   });

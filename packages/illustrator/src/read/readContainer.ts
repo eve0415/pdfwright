@@ -36,12 +36,18 @@ export type NativePayloadCompression =
     }
   | { readonly kind: 'zlib' };
 
-export interface ContainerFacts {
-  readonly privateKeys: ReadonlyArray<string>;
+/** The integers of the Illustrator `/Private` dictionary that describe the file, each undefined where the entry is absent. */
+export interface ContainerVersions {
   readonly containerVersion: number | undefined;
   readonly creatorVersion: number | undefined;
   readonly roundtripStreamType: number | undefined;
   readonly roundtripVersion: number | undefined;
+}
+
+export interface ContainerFacts {
+  readonly privateKeys: ReadonlyArray<string>;
+  /** Reads the version entries, which the native data does not need: they are read, and one that is not an integer refused, only when this is called. */
+  readonly versions: () => ContainerVersions;
   readonly numBlock: number | undefined;
   readonly blockLengths: ReadonlyArray<number>;
   /** Block 1 when it holds only a text header and the compression wrapper starts block 2; `undefined` when the wrapper starts block 1. */
@@ -51,8 +57,8 @@ export interface ContainerFacts {
   readonly windowDescriptor: number | undefined;
   readonly pageDate: Uint8Array;
   readonly applicationDate: Uint8Array;
-  /** If unfiltered, these bytes may be a view of the PDF. */
-  readonly metaData: Uint8Array | undefined;
+  /** Decodes the `AIMetaData` stream, a copy of the native header that the native data does not need, only when this is called; undefined without the entry. If unfiltered, the bytes may be a view of the PDF. */
+  readonly metaData: () => Uint8Array | undefined;
   readonly native: Uint8Array;
   readonly pageCount: number;
   /** The exact width and height of the page's TrimBox, reduced to its MediaBox and scaled by its UserUnit; the page is read only when this is called, and only for those boxes and the CropBox the TrimBox defaults to. */
@@ -104,7 +110,7 @@ const stringBytes = (loaded: LoadedDocument, value: PdfObject | undefined, what:
   return object.bytes;
 };
 
-// The private-data entries other than the blocks are reported when present and never required to read the native data; a NumBlock entry, when present, must count the blocks.
+// The private-data entries other than the blocks are never required to read the native data, so none but NumBlock, which must count the blocks when it is present, is read with it.
 const optionalInteger = (loaded: LoadedDocument, entries: PdfDictionaryEntries, name: string): number | undefined => {
   const value = entries.get(key(name));
   if (value === undefined) {
@@ -430,10 +436,12 @@ export const readIllustratorContainer = (
   const { native, compression } = decodeWrapped(joined, offset, zstandard, maxNativeBytes);
   return {
     privateKeys,
-    containerVersion: optionalInteger(loaded, privateData, 'ContainerVersion'),
-    creatorVersion: optionalInteger(loaded, privateData, 'CreatorVersion'),
-    roundtripStreamType: optionalInteger(loaded, privateData, 'RoundtripStreamType'),
-    roundtripVersion: optionalInteger(loaded, privateData, 'RoundtripVersion'),
+    versions: () => ({
+      containerVersion: optionalInteger(loaded, privateData, 'ContainerVersion'),
+      creatorVersion: optionalInteger(loaded, privateData, 'CreatorVersion'),
+      roundtripStreamType: optionalInteger(loaded, privateData, 'RoundtripStreamType'),
+      roundtripVersion: optionalInteger(loaded, privateData, 'RoundtripVersion'),
+    }),
     numBlock,
     blockLengths,
     privateDataHeader,
@@ -442,9 +450,10 @@ export const readIllustratorContainer = (
     windowDescriptor: compression.kind === 'zstandard' ? compression.windowDescriptor : undefined,
     pageDate,
     applicationDate,
-    metaData: privateData.has(key('AIMetaData'))
-      ? contiguousStreamBytes(readPrivateStream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit).data)
-      : undefined,
+    metaData: () => {
+      const value = privateData.get(key('AIMetaData'));
+      return value === undefined ? undefined : contiguousStreamBytes(readPrivateStream(loaded, value, 'AIMetaData', blockLimit).data);
+    },
     native,
     pageCount: loaded.pageCount,
     pageTrimSize: index => pageTrimSize(loaded.page(index)),

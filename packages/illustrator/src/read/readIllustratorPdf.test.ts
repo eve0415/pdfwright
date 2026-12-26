@@ -1,4 +1,5 @@
 import type { ClipGroup, IllustratorDocument, Item, PathItem, Subpath } from '../model/illustratorDocument.ts';
+import type { ShapedPdfInput } from '../testing/illustratorShapedPdf.ts';
 import type { IllustratorPdfContents, ReadIllustratorPdfOptions } from './readIllustratorPdf.ts';
 import type { PdfReference } from '@pdfwright/core';
 
@@ -366,6 +367,22 @@ describe('clipping group transparency', () => {
     const pastLimit = thrown(() => readIllustratorPdf(pdf, { ...options, maxNativeBytes: bytes.length - 1 }));
     expect(pastLimit).toBeInstanceOf(ResourceLimitError);
     expect(pastLimit).toMatchObject({ illustratorReason: 'max-native-bytes' });
+  });
+
+  it('reads a file whose metadata stream cannot be decoded and whose version entries are not integers', () => {
+    const native = savedNative([[...paintLines, '0 1 0 0 0 Xy', ...savedPath(sibling, ['f'])]], date);
+    const blocks = privateDataBlocks('AIPDFPrivateData', [zlibWrapped(native)]);
+    const metaData = { key: 'AIMetaData', stored: Uint8Array.of(1, 2, 3), filter: 'JBIG2Decode' };
+    const pdf = (rest: Pick<ShapedPdfInput, 'streams' | 'privateEntries'>) => illustratorShapedPdf({ ...rest, pageDate: pdfDateString(date) });
+    const read = readIllustratorPdf(
+      pdf({
+        streams: [...blocks, metaData],
+        privateEntries: '/ContainerVersion (9) /CreatorVersion /Thirty /RoundtripStreamType null /RoundtripVersion 17.0',
+      }),
+      options,
+    );
+    expect(read.document).toStrictEqual(readIllustratorPdf(pdf({ streams: blocks }), options).document);
+    expect(read.document.layers[0]?.items).toMatchObject([path(sibling)]);
   });
 
   it('leaves out a final clipping group under a blend mode as object transparency through a PDF', () => {

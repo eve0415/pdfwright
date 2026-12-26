@@ -50,7 +50,7 @@ describe('illustrator PDF structure', () => {
       'RoundtripStreamType',
       'RoundtripVersion',
     ]);
-    expect([facts.containerVersion, facts.creatorVersion, facts.roundtripStreamType, facts.roundtripVersion]).toStrictEqual([9, 30, 2, 30]);
+    expect(facts.versions()).toStrictEqual({ containerVersion: 9, creatorVersion: 30, roundtripStreamType: 2, roundtripVersion: 30 });
     expect([facts.frameHeaderDescriptor, facts.windowDescriptor]).toStrictEqual([0, 0x58]);
     expect(facts.pageDate).toStrictEqual(facts.applicationDate);
   });
@@ -59,6 +59,6 @@ describe('illustrator PDF structure', () => {
     const facts = readIllustratorContainer(writeIllustratorPdf(model));
     const length = endCommentsLength(facts.native);
     expect(length).toBeGreaterThan(0);
-    expect(facts.metaData).toStrictEqual(facts.native.slice(0, length));
+    expect(facts.metaData()).toStrictEqual(facts.native.slice(0, length));
   });
 });

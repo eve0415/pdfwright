@@ -348,7 +348,8 @@ describe('illustrator manual-check file set', () => {
       const read = readIllustratorPdf(bytes);
       expect(read.document).toStrictEqual(normalizeModel(attachedPageManualCheckModel()));
       expect(read.skipped).toStrictEqual([]);
-      expect([read.roundtripVersion, read.containerVersion, read.compression.kind]).toStrictEqual([17, 11, 'zlib']);
+      expect(read.versions()).toStrictEqual({ containerVersion: 11, creatorVersion: 30, roundtripStreamType: 1, roundtripVersion: 17 });
+      expect(read.compression.kind).toBe('zlib');
       expect(new TextDecoder().decode(bytes.subarray(0, 8))).toBe('%PDF-1.7');
       const loaded = loadDocument(bytes);
       expect([loaded.pageCount, loaded.structure.sections.length, loaded.catalog().has(pdfName('OCProperties').bytes)]).toStrictEqual([1, 1, false]);

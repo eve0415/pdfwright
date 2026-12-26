@@ -252,7 +252,7 @@ describe('properties', () => {
         const wrappedLength = wrapper.length + 6 + 3 * Math.max(1, Math.ceil(length / 131_072)) + length;
         const fullBlocks = Math.floor((wrappedLength - 1) / 65_536);
         expect(read.native).toStrictEqual(bytes);
-        expect(read.metaData).toStrictEqual(bytes.slice(0, metaDataLength));
+        expect(read.metaData()).toStrictEqual(bytes.slice(0, metaDataLength));
         expect(read.blockLengths).toStrictEqual([...Array.from({ length: fullBlocks }, () => 65_536), wrappedLength - fullBlocks * 65_536]);
         expect(layout.blockLengths).toStrictEqual(read.blockLengths);
         expect(read.numBlock).toBe(fullBlocks > 0 ? fullBlocks + 1 : undefined);
