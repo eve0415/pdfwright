@@ -86,4 +86,11 @@ describe('inline image conversion', () => {
     expect(encodeAscii85(data)).toHaveLength(4097);
     expect(inflateZlib(data).data).toStrictEqual(rgbRow(pixels));
   });
+
+  it.each(['/BPC 1 /IM true', '/ImageMask true'])('leaves an image mask with %s as it is and converts the colour it paints with', mask => {
+    const image = `BI /W 8 /H 1 ${mask} ID \u000F EI`;
+    const text = latin1Text(rewrite(`1 0 0 rg ${image}`).bytes);
+    expect(text).toMatch(/^(?:[\d.]+ ){4}k BI /u);
+    expect(text.slice(text.indexOf('BI '))).toBe(image);
+  });
 });

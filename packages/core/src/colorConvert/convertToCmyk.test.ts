@@ -681,6 +681,24 @@ describe('forms drawn from converted pages', () => {
     expect(forms[0]).not.toBe(forms[1]);
   });
 
+  // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space.
+  it('converts a page and a form that each paint an inline image mask, which stays as it is', () => {
+    const mask = 'BI /W 8 /H 1 /IM true /BPC 1 ID \u000F EI';
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/XObject<</Fm 5 0 R>>', content: `0.2 0.4 0.6 rg ${mask} /Fm Do` }],
+        [{ number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', `0.9 0.5 0.1 rg ${mask}`) }],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const page = document.get(document.page(0).reference);
+    const contents = page.kind === 'dictionary' ? page.entries.get(pdfName('Contents').bytes) : undefined;
+    expect([contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : undefined, streamText(document, 5)]).toStrictEqual([
+      `${pageCmyk('rg', '0.2 0.4 0.6')}k ${mask} /Fm Do`,
+      `${pageCmyk('rg', '0.9 0.5 0.1')}k ${mask}`,
+    ]);
+  });
+
   // Operands left on the stack before BI are discarded with the inline image.
   it.each([
     { name: 'an inline image', before: '' },

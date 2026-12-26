@@ -467,6 +467,18 @@ const recordText = (context: RewriteContext, operation: SpannedContentOperation<
   markCodes(use.codes, operation.operands.at(-1));
 };
 
+const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boolean => {
+  const parameters = operation.inlineImage?.parameters ?? [];
+  for (let index = 0; index + 1 < parameters.length; index += 2) {
+    const key = parameters[index];
+    const value = parameters[index + 1];
+    if (key?.kind === 'name' && (nameText(key.bytes) === 'IM' || nameText(key.bytes) === 'ImageMask') && value?.kind === 'boolean' && value.value) {
+      return true;
+    }
+  }
+  return false;
+};
+
 const objectOperation = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const { operator } = operation;
   if (operator === 'Do') {
@@ -492,7 +504,8 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     });
     return undefined;
   }
-  if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert') {
+  // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space, and paints with the current colour.
+  if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert' && !isImageMask(operation)) {
     const name = inlineResourceName(context);
     const converted = convertInlineImage({
       document: context.document,
@@ -524,18 +537,6 @@ const selectPattern = (context: RewriteContext, operation: SpannedContentOperati
   const last = operation.operands.at(-1);
   const pattern = (operator === 'scn' || operator === 'SCN') && last?.kind === 'name' ? copiedBytes(last.bytes, 'the bytes of a name') : undefined;
   context.colors = operator === operator.toUpperCase() ? { ...context.colors, stroke: pattern } : { ...context.colors, fill: pattern };
-};
-
-const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boolean => {
-  const parameters = operation.inlineImage?.parameters ?? [];
-  for (let index = 0; index + 1 < parameters.length; index += 2) {
-    const key = parameters[index];
-    const value = parameters[index + 1];
-    if (key?.kind === 'name' && (nameText(key.bytes) === 'IM' || nameText(key.bytes) === 'ImageMask') && value?.kind === 'boolean' && value.value) {
-      return true;
-    }
-  }
-  return false;
 };
 
 const paintWith = (context: RewriteContext, channel: 'fill' | 'stroke'): void => {
