@@ -18,6 +18,7 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { compareBytes } from '../../bytes/compareBytes.ts';
+import { hexText } from '../../bytes/hexText.ts';
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
@@ -188,7 +189,14 @@ const placeOf = ({ sources }: PaintContext, hidden: boolean): Place => {
   return outer?.kind === 'annotation' && !outer.printable ? ['annotation-not-printed', ...hiding] : hiding;
 };
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+/** The components of a colour space, and the marks applied to all of them, by the key `each` was given for each. */
+interface SpaceUses {
+  readonly uses: ReadonlyArray<Use>;
+  readonly applied: Set<string>;
+}
+
+// A family name names no colorants, and the content gives a new one for each device colour it sets.
+const NO_USES: SpaceUses = { uses: [], applied: new Set() };
 
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   const family = space?.kind === 'array' ? space.items[0] : space;
@@ -235,7 +243,7 @@ class PageScan {
   private readonly document: DocumentInternals;
   private readonly uses = new Map<string, Use>();
   /** The components of each colour space read, the colorants the operations in it mark. */
-  private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
+  private readonly spaces = new Map<PdfObject, SpaceUses>();
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
   private readonly defaults = new DefaultColorSpaces(value => this.read(value));
   readonly warnings: PageWarnings;
@@ -269,9 +277,9 @@ class PageScan {
     }
   }
 
-  private colorantsOf(space: PdfObject | undefined): ReadonlyArray<SpaceColorant> {
-    if (space === undefined) {
-      return [];
+  private usesOf(space: PdfObject | undefined): SpaceUses {
+    if (space === undefined || space.kind === 'name') {
+      return NO_USES;
     }
     const known = this.spaces.get(space);
     if (known !== undefined) {
@@ -291,16 +299,18 @@ class PageScan {
       this.warn(inspectWarning('colorspace-unreadable', `a colour space cannot be read: ${error.message}`, error.reason), true);
     }
     // Colorants a DeviceN space's Colorants dictionary only lists are declared as such once, when the space is first read, whatever the operation.
-    const components: Array<SpaceColorant> = [];
+    const uses: Array<Use> = [];
     for (const colorant of colorants) {
+      const use = this.colorant(colorant);
       if (colorant.component) {
-        components.push(colorant);
+        uses.push(use);
       } else {
-        this.colorant(colorant).declared.add('nchannel-colorants');
+        use.declared.add('nchannel-colorants');
       }
     }
-    this.spaces.set(space, components);
-    return components;
+    const read: SpaceUses = { uses, applied: new Set() };
+    this.spaces.set(space, read);
+    return read;
   }
 
   private colorant({ name, kind, alternate }: SpaceColorant): Use {
@@ -313,7 +323,7 @@ class PageScan {
 
   // ISO 32000-1:2008, Table 72: the names of process components "may be arbitrary", so a name is process only in the NChannel spaces whose Process dictionary lists it; a spot use in any colour space on the page makes it spot, whatever the order the uses are met in.
   private use(name: Uint8Array, kind: ColorantKind, guessed = false): Use {
-    const key = hex(name);
+    const key = hexText(name);
     let use = this.uses.get(key);
     if (use === undefined) {
       use = { name, kind, guessed, painted: new Set(), selected: new Set(), declared: new Set(), alternates: new Map(), chosen: false, inResources: false };
@@ -325,20 +335,26 @@ class PageScan {
     return use;
   }
 
-  // Applies a mark to each component of a space.
-  each(space: PdfObject | undefined, mark: (use: Use) => void): void {
-    for (const colorant of this.colorantsOf(space)) {
-      mark(this.colorant(colorant));
+  // Applies a mark to each component of a space, once for each `key`, which names what the mark sets: a mark only sets what stays set, so applying it again for every paint in the space would change nothing.
+  private each(space: PdfObject | undefined, key: string, mark: (use: Use) => void): void {
+    const { uses, applied } = this.usesOf(space);
+    if (uses.length === 0 || applied.has(key)) {
+      return;
+    }
+    applied.add(key);
+    chargeItems(uses.length);
+    for (const use of uses) {
+      mark(use);
     }
   }
 
-  // Where a paint or selection does not count for the page, its colorants are declared for each reason.
-  private placed(place: Place, space: PdfObject | undefined, mark: (use: Use) => void): void {
+  // Where a paint or selection does not count for the page, its colorants are declared for each reason; elsewhere `mark` is applied, whose `key` is as `each` takes it.
+  private placed(place: Place, space: PdfObject | undefined, key: string, mark: (use: Use) => void): void {
     if (place.length === 0) {
-      this.each(space, mark);
+      this.each(space, key, mark);
       return;
     }
-    this.each(space, use => {
+    this.each(space, `placed ${place.join(' ')}`, use => {
       for (const reason of place) {
         use.declared.add(reason);
       }
@@ -366,7 +382,7 @@ class PageScan {
     for (const [index, space] of event.colorSpaces.entries()) {
       // A path that only clips paints nothing; the base of a Pattern space it was built in is read with the space.
       if (event.kind === 'clip') {
-        this.placed(place, this.paintedSpace(space.space, event.resources), use => {
+        this.placed(place, this.paintedSpace(space.space, event.resources), 'clip-only', use => {
           use.selected.add('clip-only');
         });
         continue;
@@ -377,7 +393,7 @@ class PageScan {
       const owner = event.spaceOf[index] ?? index;
       const operation = operationAt(event, owner);
       if (glyph && paintAlpha(event, owner) === 0) {
-        this.placed(place, this.paintedSpace(space.space, event.resources), use => {
+        this.placed(place, this.paintedSpace(space.space, event.resources), 'invisible-text', use => {
           use.selected.add('invisible-text');
         });
         continue;
@@ -385,7 +401,7 @@ class PageScan {
       const by: Array<PaintedBy> = owner === index ? [operation, ...painters] : [operation, 'pattern', ...painters];
       const painted = this.paintedSpace(space.space, event.resources);
       const paint = (): void => {
-        this.placed(place, painted, use => {
+        this.placed(place, painted, `painted ${by.join(' ')}`, use => {
           for (const painter of by) {
             use.painted.add(painter);
           }
@@ -411,7 +427,7 @@ class PageScan {
     this.shaped.delete(key);
     for (const { space, paint } of waiting) {
       if (event.paints > 0 && event.visiblePaints === 0) {
-        this.placed(['hidden-optional-content'], space, () => undefined);
+        this.placed(['hidden-optional-content'], space, '', () => undefined);
       } else {
         paint();
       }
@@ -433,12 +449,12 @@ class PageScan {
         use.declared.add(colour);
       }
     };
-    this.placed(place, event.use.space, mark);
+    this.placed(place, event.use.space, `set ${colour}`, mark);
     // A shading pattern chosen where colours are ignored names its shading's space (8.7.4.1).
     const pattern = dictionaryOf(event.use.pattern?.value);
     if (colour !== 'used' && numberOf(this.read(pattern?.get(PATTERN_TYPE))) === 2) {
       const shading = dictionaryOf(this.read(pattern?.get(SHADING)));
-      this.placed(place, this.read(shading?.get(COLOR_SPACE)), mark);
+      this.placed(place, this.read(shading?.get(COLOR_SPACE)), `set ${colour}`, mark);
     }
   }
 
@@ -449,7 +465,7 @@ class PageScan {
       return;
     }
     const reason: SelectedBy = mode === 3 ? 'invisible-text' : 'clip-only';
-    this.placed(placeOf(event.context, event.hidden), event.state.fill.space, use => {
+    this.placed(placeOf(event.context, event.hidden), event.state.fill.space, reason, use => {
       use.selected.add(reason);
     });
   }
@@ -466,7 +482,7 @@ class PageScan {
       });
     };
     const declare = (space: PdfObject | undefined): void => {
-      this.each(space, use => {
+      this.each(space, 'resources', use => {
         use.inResources = true;
       });
     };
@@ -505,7 +521,7 @@ class PageScan {
       }
       this.use(colorant.bytes, kind, true).declared.add('separation-info');
     }
-    this.each(objects.deref(info.get(COLOR_SPACE)), use => {
+    this.each(objects.deref(info.get(COLOR_SPACE)), 'separation-info', use => {
       use.declared.add('separation-info');
     });
   }

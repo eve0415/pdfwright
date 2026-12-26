@@ -854,6 +854,25 @@ describe('the work of reading shared colour spaces', () => {
   });
 });
 
+// What listing the colorants of a page with this content charges, padded to 6,000 bytes so that contents differ only in what they do. Its space N is a DeviceN space of 1,000 components.
+const thousandCost = (content: string): number => {
+  const names = upTo(1000).map(index => `/C${String(index)}`);
+  const resources = `/ColorSpace<</N[/DeviceN[${names.join('')}]/DeviceCMYK ${TINT}]>>`;
+  const document = loadDocument(textPdfBytes({ pages: [{ content: content.padEnd(6000), resources }] }));
+  const budget = createBudget([document], { maxProcessedBytes: 100_000_000 });
+  budget.run(() => listColorants(document));
+  return budget.processedBytes.spent;
+};
+
+describe('the marks of a page that paints in one space again and again', () => {
+  it('charges the components once for each way the page uses the space, not for each paint', () => {
+    const [none, one, many, both] = ['', '0 0 1 1 re f', '0 0 1 1 re f '.repeat(400), '/N CS 0 0 1 1 re f 0 0 1 1 re S 0 0 1 1 re f 0 0 1 1 re S'].map(paints =>
+      thousandCost(`/N cs ${paints}`),
+    );
+    expect([one, many, both].map(cost => (cost ?? 0) - (none ?? 0))).toStrictEqual([128_000, 128_000, 256_000]);
+  });
+});
+
 describe('damaged colour spaces', () => {
   const DAMAGED: TestObject = { number: 150, body: '<</A [ 1 2' };
 
