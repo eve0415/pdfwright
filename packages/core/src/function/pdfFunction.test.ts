@@ -382,8 +382,10 @@ describe('sampled functions', () => {
     expect(build).toThrow(pattern);
   });
 
-  it('rejects cubic spline interpolation as unsupported', () => {
-    expect(() => createPdfFunction(sampledFunction({ Order: pdfInteger(3) }, Uint8Array.of(0, 255)))).toThrow(UnsupportedFeatureError);
+  // A cubic spline through 0, 255 and 0 passes above the line between two of them.
+  it('interpolates linearly where Order asks for cubic splines', () => {
+    const evaluate = createPdfFunction(sampledFunction({ Size: numbers([3]), Order: pdfInteger(3) }, Uint8Array.of(0, 255, 0)));
+    expect([0, 0.125, 0.5, 0.75].map(input => evaluate([input]))).toStrictEqual([[0], [0.25], [1], [0.5]]);
   });
 
   // ISO 32000-1:2008, 7.10.2, Table 39: the valid Order values are 1 and 3.

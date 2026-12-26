@@ -395,6 +395,11 @@ describe('tint transforms', () => {
     ]);
   });
 
+  // Table 39: Order 3 asks for cubic splines, which Ghostscript 10.05.1 fits between two samples and Poppler 25.03 does not.
+  it('gives no colour for a sampled transform of Order 3', () => {
+    expect(sampledAtZero('/Size[2]/BitsPerSample 8/Order 3')).toBe('undefined');
+  });
+
   // Table 39 makes these integers; Ghostscript 10.05.1 and Poppler 25.03 refuse a real Size, and Poppler a real BitsPerSample.
   it('gives no colour for a sampled transform whose Size, BitsPerSample or Order is written as a real', () => {
     expect([

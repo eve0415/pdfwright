@@ -104,12 +104,9 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
   const bits = numeric(entry('BitsPerSample'), 'BitsPerSample');
   const orderValue = entry('Order');
   const order = orderValue === undefined ? 1 : numeric(orderValue, 'Order');
-  // ISO 32000-1:2008, 7.10.2, Table 39: Order is 1 for linear or 3 for cubic spline interpolation.
+  // ISO 32000-1:2008, 7.10.2, Table 39: Order is 1 for linear or 3 for cubic spline interpolation. Both give the sample itself at each sample point, and between two this interpolates linearly for either, as Poppler 25.03 does; Ghostscript 10.05.1 fits a cubic.
   if (order !== 1 && order !== 3) {
     throw new ParseError('sampled function Order must be 1 or 3', 0);
-  }
-  if (order === 3) {
-    throw new UnsupportedFeatureError('cubic sampled functions are unsupported');
   }
   if (sizes.length !== limits.domain.length / 2 || ![1, 2, 4, 8, 12, 16, 24, 32].includes(bits)) {
     throw new ParseError('invalid sampled function dimensions', 0);
