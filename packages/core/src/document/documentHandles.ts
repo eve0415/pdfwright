@@ -38,6 +38,9 @@ export interface DocumentHandles {
   /** Images and groups in creation order. */
   readonly images: ReadonlyArray<ImageRecord>;
   readonly groups: ReadonlyArray<GroupRecord>;
+  /** The ICCBased spaces and shadings whose objects the document holds, drawn with or not. */
+  readonly iccSpaces: ReadonlyArray<{ readonly space: IccBased }>;
+  readonly shadings: ReadonlyArray<PdfShading>;
   separation: (options: SeparationOptions) => Separation;
   iccBased: (options: IccBasedOptions) => IccBased;
   shading: (options: ShadingOptions) => PdfShading;
@@ -91,6 +94,8 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
     fontHost,
     images,
     groups,
+    iccSpaces,
+    shadings,
     group: (groupOptions, render): PdfGroup => {
       const attributes = groupAttributes(groupOptions, fractionDigits);
       const handle: PdfGroup = Object.freeze({

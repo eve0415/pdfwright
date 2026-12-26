@@ -31,10 +31,6 @@ import { colorSpaceValue, createContentHooks, createResourceRecord, refuseUndone
 
 export interface ContentFeatures {
   transparency: boolean;
-  /** Content draws in an ICCBased colour space. */
-  iccBased: boolean;
-  /** Content paints a shading. */
-  shading: boolean;
   optionalContentVersion: OptionalContentVersion;
 }
 
@@ -177,9 +173,6 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
     const parent = objects.add(imageObject(image, mask)).objectNumber;
     placed.imageNumbers.set(image, mask === undefined ? { parent } : { parent, mask });
   }
-  if (record.shadings.size > 0) {
-    context.features.shading = true;
-  }
   for (const form of record.forms.keys()) {
     // ISO 32000-1:2008, Table 58: the reset state uses PDF 1.4 transparency parameters.
     context.features.transparency = true;
@@ -203,9 +196,6 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
   for (const group of new Set([...record.groups.keys(), ...record.maskGroups.keys()])) {
     if (placed.groupNumbers.has(group)) {
       continue;
-    }
-    if ([...group.colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased')) {
-      context.features.iccBased = true;
     }
     place(context, group, forms);
     const resources = resourceDictionary(group, placed) ?? pdfDictionary();
@@ -400,9 +390,6 @@ const built = (
   render(session.content);
   refuseUndone(context.handles.records, record);
   const data = isolateContent(session.finish().data);
-  if ([...record.colorSpaces.values()].some(({ space }) => space.kind === 'ICCBased')) {
-    context.features.iccBased = true;
-  }
   // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
   for (const { options } of record.graphicsStates.values()) {
     if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {

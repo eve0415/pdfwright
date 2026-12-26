@@ -3,10 +3,12 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { ImageOptions } from './image.ts';
 import type { LoadedDocument } from './loadDocument.ts';
+import type { ShadingOptions, ShadingStop } from './shading.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { srgbProfileBytes } from '../color/srgbSource.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -22,12 +24,12 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
-import { cmyk } from './color.ts';
+import { cmyk, gray } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
 import { prepareJpegImage } from './encodedImage.ts';
 import { imageJpeg } from './encodedImageFixture.ts';
 import { fontHostOf } from './fontRecord.ts';
-import { entry, keys, objectText, pageContent, resolved, streamBytes } from './inspectSaved.ts';
+import { entry, keys, objectText, pageContent, reload, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
 
@@ -39,6 +41,16 @@ const page = (extra: string): Array<TestObject> => [
   { number: 3, body: `<</Type/Page/Parent 2 0 R${extra}>>` },
   { number: 4, body: streamBody('', '0 0 m 10 10 l S') },
 ];
+
+const gradient = (from: ShadingStop['color'], to: ShadingStop['color']): ShadingOptions => ({
+  kind: 'axial',
+  start: [0, 0],
+  end: [10, 0],
+  stops: [
+    { offset: 0, color: from },
+    { offset: 1, color: to },
+  ],
+});
 
 const text = (value: PdfObject): string => latin1Text(serializeObject(value, { fractionDigits: 5 }));
 
@@ -357,9 +369,63 @@ describe('appending page content', () => {
     expect(document.save({ mode: 'incremental' }).warnings).toStrictEqual([
       {
         code: 'version-raised',
-        detail: `the catalog Version is set to 1.4, the first version that reads it, for the ${reason} the new content uses, which need PDF 1.3`,
+        detail: `the catalog Version is set to 1.4, the first version that reads it, for the ${reason} added, which need PDF 1.3`,
       },
     ]);
+  });
+
+  // ISO 32000-1:2008, 8.6.5.5 and 8.7.4: ICCBased colour spaces and shadings are PDF 1.3, and iccBased and shading write their objects when called.
+  it.each<{ name: string; add: (document: LoadedDocument) => void; reason: string | undefined }>([
+    {
+      name: 'a colour space nothing draws in',
+      add: document => {
+        document.iccBased({ profile: srgbProfileBytes() });
+      },
+      reason: 'ICC-based colours',
+    },
+    {
+      name: 'a gradient nothing paints',
+      add: document => {
+        document.shading(gradient(gray(0), gray(1)));
+      },
+      reason: 'gradients',
+    },
+    {
+      name: 'a painted gradient in an ICCBased space',
+      add: document => {
+        const space = document.iccBased({ profile: srgbProfileBytes() });
+        const shading = document.shading(gradient(space.color(0, 0, 0), space.color(1, 1, 1)));
+        document.page(0).appendContent(builder => {
+          builder.shading(shading);
+        });
+      },
+      reason: 'ICC-based colours and gradients',
+    },
+    {
+      name: 'a colour space and a gradient undone with the content that created them',
+      add: document => {
+        expect(() => {
+          document.page(0).appendContent(() => {
+            const space = document.iccBased({ profile: srgbProfileBytes() });
+            document.shading(gradient(space.color(0, 0, 0), space.color(1, 1, 1)));
+            throw new RangeError('stop');
+          });
+        }).toThrow(RangeError);
+      },
+      reason: undefined,
+    },
+  ])('raises the version of a PDF 1.2 file for $name only while the file holds them', ({ add, reason }) => {
+    const document = loadDocument(
+      buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' }, ...page('/Resources<<>>')], trailer: '/Root 1 0 R' }], {
+        header: '%PDF-1.2',
+      }).bytes,
+    );
+    add(document);
+    const saved = document.save({ mode: 'incremental' });
+    expect(saved.warnings.map(({ detail }) => detail)).toStrictEqual(
+      reason === undefined ? [] : [`the catalog Version is set to 1.4, the first version that reads it, for the ${reason} added, which need PDF 1.3`],
+    );
+    expect(reload(saved).catalog().get(pdfName('Version').bytes)).toStrictEqual(reason === undefined ? undefined : pdfName('1.4'));
   });
 
   it('writes an image once however often content draws it', () => {

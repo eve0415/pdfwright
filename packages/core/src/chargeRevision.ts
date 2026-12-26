@@ -104,5 +104,6 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns almost on the spot, whose vertices inside the curve connect as a round join connects them, each adding the points of its arc to the outline.
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
+ * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  */
 export const CHARGE_REVISION: number = 95;

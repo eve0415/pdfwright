@@ -5390,6 +5390,29 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // The file declares PDF 1.2, older than the colour space and the gradient, so the save reads the catalog to raise the version, though nothing draws with either.
+    'save.undrawnGradient': () =>
+      chargedOn(() => {
+        const input = paints.slice();
+        input[7] = 0x32;
+        const document = loadDocument(input, { parsedObjectCacheBytes: 0 });
+        const space = document.iccBased({ profile: srgbProfileBytes() });
+        document.shading({
+          kind: 'axial',
+          start: [0, 0],
+          end: [10, 0],
+          stops: [
+            { offset: 0, color: space.color(1, 0, 0) },
+            { offset: 1, color: space.color(0, 0, 1) },
+          ],
+        });
+        return {
+          documents: [document],
+          call: () => {
+            document.save({ mode: 'incremental' }).toBytes();
+          },
+        };
+      }),
     // The original file stays in the source, read again for the read of the result and charged no processed bytes.
     'save.pagedIncremental': () => chargedPaged(document => edited(document).save({ mode: 'incremental' }).toBytes()),
     // The unchanged objects stay in the source, read again for the read of the result and charged no processed bytes; the packed save reads the objects it writes again from the source.

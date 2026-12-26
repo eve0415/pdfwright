@@ -13,6 +13,7 @@
  * - `preservedObjectStreams` rewrites a PDF with an existing object stream.
  * - `incrementalClassic` appends an edit after a classic table and `incrementalXrefStream` appends a produced stream and a freed object after a cross-reference stream.
  * - `progressiveJpegEdit` appends a progressive JPEG and raises the catalog version of a PDF 1.2 file.
+ * - `undrawnGradient` adds an ICCBased colour space and a gradient in it that nothing draws, and raises the catalog version of a PDF 1.2 file.
  * - `cmykPdfX` streams a PDF/X-4 save after CMYK conversion of fills, images, forms, transparency groups, a luminosity mask and axial shading.
  * - `cmykMesh` converts Coons patch shading to CMYK.
  * - `cffFont` embeds a CID-keyed CFF font as CIDFontType0C, with text shown and positioned glyphs that copy a glyph under a second CID.
@@ -21,4 +22,4 @@
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 15;
+export const OUTPUT_REVISION: number = 16;

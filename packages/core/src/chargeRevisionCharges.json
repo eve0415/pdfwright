@@ -180,6 +180,7 @@
     "convertToCmyk.secondCall": 1012625,
     "convertToCmyk.imageBytes": 6,
     "convertToCmyk.invalidScanSteps": 0,
+    "save.undrawnGradient": 2016,
     "save.convertedImage": 7734,
     "save.convertedImageFallback": 7887,
     "save.full": 91124,
