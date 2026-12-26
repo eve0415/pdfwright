@@ -25,12 +25,17 @@ export class MeshBitReader {
       throw new ParseError('truncated mesh record', Math.floor(this.position / 8));
     }
     let value = 0;
-    for (let index = 0; index < bits; index++) {
-      const offset = this.position + index;
-      const byte = this.data[Math.floor(offset / 8)] ?? 0;
-      value = value * 2 + (Math.floor(byte / 2 ** (7 - (offset % 8))) % 2);
+    let left = bits;
+    while (left > 0) {
+      // The bits the field takes from the byte it has reached: those after the ones already read, as many as it still needs.
+      const read = this.position % 8;
+      const taken = Math.min(8 - read, left);
+      const byte = this.data[(this.position - read) / 8] ?? 0;
+      // Multiplied rather than shifted into place, since a field can take all 32 bits.
+      value = value * (1 << taken) + ((byte >> (8 - read - taken)) & ((1 << taken) - 1));
+      this.position += taken;
+      left -= taken;
     }
-    this.position += bits;
     return value;
   }
 

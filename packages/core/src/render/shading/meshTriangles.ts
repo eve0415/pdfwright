@@ -70,8 +70,8 @@ const largest = (bits: number): number => {
 // Reads an edge flag of `bits` bits, of which only the least significant two are used (ISO 32000-1:2008, 8.7.4.5.5, Table 82, and 8.7.4.5.7, Table 84).
 const edgeFlag = (reader: MeshBitReader, bits: number): number => reader.read(bits) % 4;
 
-// Reads one value of `bits` bits and maps it into the Decode range [low, high] (ISO 32000-1:2008, 8.7.4.5.5, Table 82: Decode maps 0 to Dmin and 2^bits − 1 to Dmax).
-const decoded = (reader: MeshBitReader, bits: number, low: number, high: number): number => low + (reader.read(bits) * (high - low)) / largest(bits);
+// Reads one value of `bits` bits, the largest of which is `most`, and maps it into the Decode range [low, high] (ISO 32000-1:2008, 8.7.4.5.5, Table 82: Decode maps 0 to Dmin and 2^bits − 1 to Dmax).
+const decoded = (reader: MeshBitReader, bits: number, most: number, low: number, high: number): number => low + (reader.read(bits) * (high - low)) / most;
 
 /**
  * Reads meshes and draws their triangles into a band's colours, each opaque where a triangle covers a pixel's centre, a later triangle over an earlier one (ISO 32000-1:2008, 8.7.4.5.5), without anti-aliasing so that triangles sharing an edge show no seam between them.
@@ -85,6 +85,9 @@ class MeshDrawer {
   private readonly work: MeshWork;
   private readonly boxTest: BoxTest | undefined;
   private readonly reader: MeshBitReader;
+  // The largest value a coordinate takes, and a component.
+  private readonly mostCoordinate: number;
+  private readonly mostComponent: number;
 
   constructor(plan: MeshPlan, data: Uint8Array, toDevice: Matrix, band: Bounds, colours: Uint8Array, work: MeshWork, boxTest: BoxTest | undefined) {
     this.plan = plan;
@@ -99,6 +102,8 @@ class MeshDrawer {
     if (plan.type === 4 || plan.type >= 6) {
       validateMeshBits(plan.flagBits);
     }
+    this.mostCoordinate = largest(plan.coordinateBits);
+    this.mostComponent = largest(plan.componentBits);
     // Table 82: Decode holds a range for x, for y and for each value a vertex carries.
     if (plan.decode.length < 4 + 2 * plan.values) {
       throw new ParseError('the mesh shading has too few Decode values', 0);
@@ -113,9 +118,10 @@ class MeshDrawer {
 
   // Reads a point and maps it to device space into `out` at `at`.
   private point(out: Float64Array, at: number): void {
+    const { reader, mostCoordinate } = this;
     const { decode, coordinateBits } = this.plan;
-    const x = decoded(this.reader, coordinateBits, decode[0] ?? 0, decode[1] ?? 1);
-    const y = decoded(this.reader, coordinateBits, decode[2] ?? 0, decode[3] ?? 1);
+    const x = decoded(reader, coordinateBits, mostCoordinate, decode[0] ?? 0, decode[1] ?? 1);
+    const y = decoded(reader, coordinateBits, mostCoordinate, decode[2] ?? 0, decode[3] ?? 1);
     const [a, b, c, d, e, f] = this.toDevice;
     out[at] = a * x + c * y + e;
     out[at + 1] = b * x + d * y + f;
@@ -128,7 +134,7 @@ class MeshDrawer {
     const { decode, componentBits, line } = plan;
     const read: Array<number> = [];
     for (let index = 0; index < plan.values; index++) {
-      read.push(decoded(reader, componentBits, decode[4 + index * 2] ?? 0, decode[5 + index * 2] ?? 1));
+      read.push(decoded(reader, componentBits, this.mostComponent, decode[4 + index * 2] ?? 0, decode[5 + index * 2] ?? 1));
     }
     this.work.charge(MESH_COLOUR_BYTES);
     if (line !== undefined) {
