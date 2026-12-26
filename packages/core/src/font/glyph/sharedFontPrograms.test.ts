@@ -210,6 +210,42 @@ describe('font programs shared through one store', () => {
       `not-kept: the font program with its cmap subtable lookups counts ${String(KEPT_BYTES(data) + LOOKUP_BYTES)} bytes, which does not fit the ${String(KEPT_BYTES(data) + LOOKUP_BYTES - 1)} bytes held for font programs`,
     );
   });
+
+  it('counts 72 bytes for each group of a format 12 lookup, and gives the glyph as not kept a byte short of them', () => {
+    // Three codes apart from each other make three groups of the (3, 1) subtable.
+    const data = syntheticTrueType({
+      name: 'Shared',
+      glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }],
+      characters: [],
+      cmapSubtables: [
+        {
+          platform: 3,
+          encoding: 1,
+          format: 12,
+          mappings: [
+            [0x41, 1],
+            [0x43, 1],
+            [0x45, 1],
+          ],
+        },
+      ],
+    });
+    const counted = KEPT_BYTES(data) + 3 * 72;
+    const read = (maxBytes: number) => {
+      const source = fontDocument([...trueTypeFont(10, 100), streamObject(100, data)]);
+      const programs = new FontPrograms<KeptProgram>(maxBytes);
+      const outlines = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, programs);
+      const kind = inOperation(() => kindOf(outlines.outline(glyphA(fontAt(source, 10)))));
+      return { kind, size: programs.size };
+    };
+    expect([read(counted), read(counted - 1)]).toStrictEqual([
+      { kind: 'outline', size: counted },
+      {
+        kind: `not-kept: the font program with its cmap subtable lookups counts ${String(counted)} bytes, which does not fit the ${String(counted - 1)} bytes held for font programs`,
+        size: KEPT_BYTES(data),
+      },
+    ]);
+  });
 });
 
 describe('a compressed program decoding past the store', () => {
