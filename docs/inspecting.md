@@ -80,11 +80,11 @@ The inspection functions bound content interpretation as follows.
 | Glyphs shown per page                               |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
 | `matchText` comparisons and search steps            |  2,000,000 | Fixed             | `ResourceLimitError` |
 | Opaque-rectangle comparisons per page               |  4,000,000 | Fixed             | `ResourceLimitError` |
-| TrueType format 14 variation entries                |     16,384 | Fixed             | `ResourceLimitError` |
 | `listColorants` Colorants entries read per page     |     65,536 | Fixed             | `ResourceLimitError` |
 | Optional content array entries read per call        |  1,000,000 | Fixed             | `ResourceLimitError` |
 | Nested arrays of an optional content `Order` tree   |         32 | Fixed             | `ResourceLimitError` |
 
+A format 14 `cmap` subtable of an embedded TrueType program that is damaged or holds more than 16,384 selector records, ranges and mappings ends no call: `matchText` then has no variation sequence of the font to check a glyph against.
 Identical codespace ranges and opaque fills under the same clip are indexed once.
 Inherited codespace ranges are shared between CMaps instead of copied into each child.
 

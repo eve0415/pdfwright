@@ -22,6 +22,8 @@ import { loadMisplaced } from '../../testing/unreadableContent.ts';
 import { outlineFont } from '../drawFont.ts';
 import { FontCache } from '../fontCache.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
+import { cmapTable, format4 } from '../trueType/cmapTableFixture.ts';
+import { findTable } from '../trueType/sfnt.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
@@ -386,6 +388,58 @@ describe('a FontFile2 TrueType simple font', () => {
     expect(outlinesOf(simpleFont('TrueType'), fontFile2(4, bytes), 'ABC')).toStrictEqual([TRUE_TYPE_OUTLINES[2], TRUE_TYPE_OUTLINES[3], TRUE_TYPE_OUTLINES[0]]);
   });
 
+  it.each([
+    [3, 10, 12],
+    [0, 6, 12],
+    [0, 4, 12],
+    [0, 3, 4],
+    [0, 2, 6],
+    [0, 1, 4],
+    [0, 0, 4],
+  ] as const)(
+    'selects through a (%i, %i) Unicode subtable alone, in a nonsymbolic font by name and in a symbolic one by code',
+    (platform, encoding, format) => {
+      // WinAnsiEncoding names code 0x82 quotesinglbase, U+201A, which the subtable maps; the symbolic font takes 0x82 itself.
+      const bytes = syntheticTrueType({
+        name: 'Test',
+        glyphs: TRUE_TYPE_GLYPHS,
+        characters: [],
+        cmapSubtables: [
+          {
+            platform,
+            encoding,
+            format,
+            mappings:
+              format === 6
+                ? [[0x82, 1]]
+                : [
+                    [0x82, 1],
+                    [0x20_1a, 2],
+                  ],
+          },
+        ],
+      });
+      const nonsymbolic = outlinesOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), fontFile2(32, bytes), Uint8Array.of(0x82));
+      expect(nonsymbolic).toStrictEqual([TRUE_TYPE_OUTLINES[format === 6 ? 1 : 2]]);
+      expect(outlinesOf(simpleFont('TrueType'), fontFile2(4, bytes), Uint8Array.of(0x82))).toStrictEqual([TRUE_TYPE_OUTLINES[1]]);
+    },
+  );
+
+  it('prefers the (3, 1) subtable to the other Unicode subtables, and among those (3, 10), then (0, 4) and (0, 3)', () => {
+    const subtables = [
+      { platform: 0, encoding: 3, format: 4, mappings: [[0x41, 1]] },
+      { platform: 0, encoding: 4, format: 12, mappings: [[0x41, 2]] },
+      { platform: 3, encoding: 10, format: 12, mappings: [[0x41, 3]] },
+      // It maps B alone, so that a font with it gives A nothing.
+      { platform: 3, encoding: 1, format: 4, mappings: [[0x42, 1]] },
+    ] as const;
+    const drawn = [1, 2, 3, 4].map(count => {
+      const bytes = syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [], cmapSubtables: subtables.slice(0, count) });
+      return outlinesOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), fontFile2(32, bytes), 'A')[0];
+    });
+    expect(drawn).toStrictEqual([TRUE_TYPE_OUTLINES[1], TRUE_TYPE_OUTLINES[2], TRUE_TYPE_OUTLINES[3], TRUE_TYPE_OUTLINES[0]]);
+  });
+
   it('selects by the post names when no cmap subtable maps the glyph name', () => {
     const bytes = syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [], cmapSubtables: [], post: { names: [0, 'bar', 'foo', 'baz'] } });
     expect(outlinesOf(simpleFont('TrueType', '/Encoding<</Differences[65/foo/bar/qux]>>'), fontFile2(32, bytes), 'ABC')).toStrictEqual([
@@ -412,6 +466,62 @@ describe('a FontFile2 TrueType simple font', () => {
       ],
     });
     expect(outlinesOf(simpleFont('TrueType', encoding), fontFile2(flags, bytes), 'A')).toStrictEqual([TRUE_TYPE_OUTLINES[glyph]]);
+  });
+
+  describe('for a code that selects no glyph', () => {
+    // Each subtable that can be read maps B, code 0x42, to glyph 2 and nothing else; an odd segCountX2, 6 bytes into a format 4 subtable, cannot be read.
+    const readable = format4([{ start: 0x42, end: 0x42, delta: -0x40 }]);
+    const damaged = readable.with(7, 3);
+    const NOTDEF = TRUE_TYPE_OUTLINES[0];
+    const invalid = cannotDraw('damaged', undefined, undefined, 'font-invalid');
+    const truncated = cannotDraw('damaged', undefined, undefined, 'font-truncated');
+
+    it.each([
+      [
+        'a damaged (3, 1) subtable beside a (1, 0) one',
+        32,
+        cmapTable([
+          [1, 0, readable],
+          [3, 1, damaged],
+        ]),
+        [invalid, TRUE_TYPE_OUTLINES[2]],
+      ],
+      [
+        'a damaged (3, 1) subtable beside another Unicode one',
+        32,
+        cmapTable([
+          [0, 3, readable],
+          [3, 1, damaged],
+        ]),
+        [NOTDEF, TRUE_TYPE_OUTLINES[2]],
+      ],
+      [
+        'a damaged (1, 0) subtable beside a (3, 1) one',
+        32,
+        cmapTable([
+          [1, 0, damaged],
+          [3, 1, readable],
+        ]),
+        [NOTDEF, TRUE_TYPE_OUTLINES[2]],
+      ],
+      [
+        'a damaged (3, 0) subtable beside a (1, 0) one',
+        4,
+        cmapTable([
+          [1, 0, readable],
+          [3, 0, damaged],
+        ]),
+        [invalid, TRUE_TYPE_OUTLINES[2]],
+      ],
+      ['a damaged (1, 0) subtable alone', 32, cmapTable([[1, 0, damaged]]), [invalid, invalid]],
+      ['a cmap table cut inside its header', 32, [0, 0, 0], [truncated, truncated]],
+      ['no subtable that is read', 32, cmapTable([]), [cannotDraw('unsupported-program', undefined), cannotDraw('unsupported-program', undefined)]],
+    ] as const)('gives damage that hides the glyph, no subtable to read or .notdef, under %s', (_, flags, cmap, expected) => {
+      const whole = syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [] });
+      const tables = ['head', 'hhea', 'hmtx', 'maxp', 'loca', 'glyf'].map((tag): readonly [string, Array<number>] => [tag, [...(findTable(whole, tag) ?? [])]]);
+      const bytes = syntheticSfnt([...tables, ['cmap', [...cmap]]], 'truetype');
+      expect(outlinesOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), fontFile2(flags, bytes), 'AB').map(summary)).toStrictEqual(expected);
+    });
   });
 });
 
@@ -440,20 +550,20 @@ describe('a Type 3 font', () => {
   });
 });
 
-describe('cannot-draw', () => {
-  const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+const TYPE1 = latin1Bytes('%!PS-AdobeFont-1.0');
 
+describe('cannot-draw', () => {
   it.each([
     ['no embedded program', descriptor(32, ''), [], 'not-embedded', undefined],
-    ['a FontFile Type 1 program', descriptor(32, '/FontFile 12 0 R'), [program('', latin1Bytes('%!PS-AdobeFont-1.0'))], 'type1', undefined],
+    ['a FontFile Type 1 program', descriptor(32, '/FontFile 12 0 R'), [program('', TYPE1)], 'type1', undefined],
     [
-      'a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType',
+      'a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType over a program that is neither an sfnt nor CFF',
       descriptor(32, '/FontFile3 12 0 R'),
-      [program('/Subtype/Type1', named)],
+      [program('/Subtype/Type1', TYPE1)],
       'unsupported-program',
       undefined,
     ],
-    ['a FontFile3 without a Subtype', descriptor(32, '/FontFile3 12 0 R'), [program('', named)], 'unsupported-program', undefined],
+    ['such a FontFile3 without a Subtype', descriptor(32, '/FontFile3 12 0 R'), [program('', TYPE1)], 'unsupported-program', undefined],
     ['a bare CFF2 program', descriptor(32, '/FontFile3 12 0 R'), [program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2', 'font-cff2'],
     [
       'a synthetic CFF font',
@@ -733,6 +843,33 @@ describe('the program the descriptor embeds', () => {
     ).toStrictEqual([CFF_OUTLINES[1], CFF_OUTLINES[2], CFF_OUTLINES[3], CFF_OUTLINES[0]]);
   });
 
+  describe('is read by the bytes it starts with', () => {
+    const openTypeCff = syntheticCff({ name: 'Test', glyphs: NAMED_GLYPHS, characters: [], keying: { kind: 'name', encoding: ROTATED } });
+    const trueType = syntheticTrueType({
+      name: 'Test',
+      glyphs: TRUE_TYPE_GLYPHS,
+      characters: [
+        [0x41, 2],
+        [0x42, 3],
+      ],
+    });
+    const cffPair = [CFF_OUTLINES[1], CFF_OUTLINES[2]];
+
+    it.each([
+      ['an OpenType font with CFF outlines as Type1C', 'FontFile3', '/Subtype/Type1C', openTypeCff, cffPair],
+      ['an OpenType font with CFF outlines as CIDFontType0C', 'FontFile3', '/Subtype/CIDFontType0C', openTypeCff, cffPair],
+      ['a TrueType font as Type1C', 'FontFile3', '/Subtype/Type1C', trueType, [TRUE_TYPE_OUTLINES[2], TRUE_TYPE_OUTLINES[3]]],
+      ['bare CFF as OpenType', 'FontFile3', '/Subtype/OpenType', named, cffPair],
+      ['bare CFF without a Subtype', 'FontFile3', '', named, cffPair],
+      ['bare CFF under a Subtype that is not read', 'FontFile3', '/Subtype/Type1', named, cffPair],
+      ['bare CFF whose Subtype names an object that does not parse', 'FontFile3', '/Subtype 13 0 R', named, cffPair],
+      ['bare CFF as FontFile2', 'FontFile2', '', named, cffPair],
+    ] as const)('%s', (_, key, dictionary, bytes, expected) => {
+      const objects = [...embedded(32, key, dictionary, bytes), { number: 13, body: ') garbage (' }];
+      expect(outlinesOf(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), objects, 'AB')).toStrictEqual(expected);
+    });
+  });
+
   it('reads FontFile3 and not FontFile2, whose object does not parse, when the descriptor has both', () => {
     const cff: TestObject = { number: 14, body: streamBody('/Subtype/Type1C/Filter/ASCIIHexDecode', hex(named)) };
     const objects = [descriptor(32, '/FontFile2 12 0 R/FontFile3 14 0 R'), { number: 12, body: '<</Length 3>> ]]] ' }, cff];
@@ -928,8 +1065,8 @@ describe('the program status', () => {
     ['a FontFile Type 1 program', [descriptor(32, '/FontFile 12 0 R'), program('', latin1Bytes('%!PS-AdobeFont-1.0'))], 'type1', undefined, undefined],
     ['a bare CFF2 program', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2', undefined, 'font-cff2'],
     [
-      'a FontFile3 Subtype that is not read',
-      [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1', named)],
+      'a FontFile3 Subtype that is not read, over a program that is neither an sfnt nor CFF',
+      [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1', TYPE1)],
       'unsupported-program',
       undefined,
       undefined,
@@ -958,13 +1095,6 @@ describe('the program status', () => {
     ],
     ['a FontFile3 whose object does not parse', [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: ') garbage (' }], 'damaged', undefined, undefined],
     ['a FontFile whose object does not parse', [descriptor(32, '/FontFile 12 0 R'), { number: 12, body: '<</A <</B ' }], 'damaged', undefined, undefined],
-    [
-      'a FontFile3 whose Subtype names an object that does not parse',
-      [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype 13 0 R', named), { number: 13, body: ') garbage (' }],
-      'damaged',
-      undefined,
-      undefined,
-    ],
   ] as const)('reports %s as a program that cannot be drawn, with the reason of the error behind it', (_, objects, reason, offset, errorReason) => {
     // The Name INDEX of a program that cannot be read starts after its 4-byte header.
     expect(readingOf(simpleFont('Type1', WIDTHS), objects, 'A')).toStrictEqual({
@@ -975,7 +1105,7 @@ describe('the program status', () => {
 
   it.each([
     ['FontFile2 object', [descriptor(32, '/FontFile2 12 0 R'), program('', syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [] }))], 12],
-    ['FontFile3 Subtype object', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype 13 0 R', named), { number: 13, body: '/Type1C' }], 13],
+    ['FontFile3 object', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1C', named)], 12],
   ] as const)('reports a program whose %s is not at its cross-reference offset as damaged, with xref-entry-offset', (_, objects, misplaced) => {
     expect(readingOfLoaded(loadMisplacedFont(simpleFont('Type1', WIDTHS), objects, [misplaced]), 'A')).toStrictEqual({
       program: twice(refused('damaged', 'xref-entry-offset')),
@@ -1400,6 +1530,29 @@ describe('the charge for outline work', () => {
     });
     expect(chargesOf(cidFontType2, fontFile2(4, bytes), codes(0), codes(2))).toStrictEqual([
       { charged: 48, points: 0, components: 3, steps: 0, outcome: 'outline' },
+    ]);
+  });
+
+  it('charges the points a damaged glyf entry declares, and those a composite copies before it fails', () => {
+    const box = [0, 0, 0, 0, 0, 0, 0, 0];
+    const bytes = syntheticTrueType({
+      name: 'Test',
+      glyphs: [
+        // A box of four points.
+        TRUE_TYPE_GLYPHS[1],
+        // 600 points whose flags are the same short x coordinate, repeated, with no coordinates after them.
+        { advance: 0, data: [...u16(1), ...box, ...u16(599, 0), 0x3b, 255, 0x3b, 255, 0x3b, 87] },
+        // Three contours whose ends do not increase, the last of them declaring fewer points than there are contours.
+        { advance: 0, data: [...u16(3), ...box, ...u16(5, 4, 1, 0)] },
+        // A composite that places glyph 0 by matching a point, which the glyph has none of yet: ARGS_ARE_XY_VALUES is clear.
+        { advance: 0, data: [...u16(0xff_ff), ...box, ...u16(0, 0), 0, 0] },
+      ],
+      characters: [],
+    });
+    expect(chargesOf(cidFontType2, fontFile2(4, bytes), codes(0), codes(1, 2, 3))).toStrictEqual([
+      { charged: 9600, points: 600, components: 0, steps: 0, outcome: 'cannot-draw' },
+      { charged: 48, points: 3, components: 0, steps: 0, outcome: 'cannot-draw' },
+      { charged: 144, points: 8, components: 1, steps: 0, outcome: 'cannot-draw' },
     ]);
   });
 

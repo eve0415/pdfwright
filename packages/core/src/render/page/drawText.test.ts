@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { findTable } from '../../font/trueType/sfnt.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
@@ -916,6 +917,15 @@ describe('the reason on font-not-drawn for a program that cannot be drawn', () =
     [...syntheticFontTables({ name: 'Test', glyphs: NAMED, characters: [] }, 'truetype', false), ['glyf', [0, 0, 0, 0]]],
     'truetype',
   );
+  // A TrueType program that is whole but for its loca table, which holds the offset of glyph 0 alone.
+  const wholeTrueType = syntheticTrueType({ name: 'Test', glyphs: [{ advance: 0 }, { advance: 500, box: [0, 0, 300, 200] }], characters: [[0x41, 1]] });
+  const shortLoca = syntheticSfnt(
+    ['head', 'hhea', 'hmtx', 'maxp', 'loca', 'glyf', 'cmap'].map((tag): readonly [string, Array<number>] => [
+      tag,
+      tag === 'loca' ? [0, 0, 0, 0] : [...(findTable(wholeTrueType, tag) ?? [])],
+    ]),
+    'truetype',
+  );
 
   interface Case {
     readonly name: string;
@@ -986,6 +996,15 @@ describe('the reason on font-not-drawn for a program that cannot be drawn', () =
       why: 'damaged',
       detail: 'Damaged: damaged: the program has no maxp table',
       reason: 'font-missing-maxp',
+    },
+    {
+      name: 'a FontFile2 whose loca table holds the offset of glyph 0 alone',
+      subtype: 'TrueType',
+      entry: '/FontFile2 102 0 R',
+      program: hexProgram('', shortLoca),
+      why: 'damaged',
+      detail: 'Damaged: damaged: the loca table holds no offset past that of glyph 0',
+      reason: 'font-truncated',
     },
     {
       name: 'a FontFile3 Type1C whose Name INDEX offSize is 114',

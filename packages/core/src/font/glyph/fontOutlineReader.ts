@@ -328,8 +328,8 @@ export class FontOutlineReader {
         throw new FontProviderError(error);
       }
       const given = isUint8Array(returned) ? returned : undefined;
-      // A returned program is charged once for this request, even when a revision change makes it read again.
-      if (given !== undefined) {
+      // A returned program is charged once for this request, even when a revision change makes it read again, and not when the store has it pinned from another font's answer, since it is not read again. One the store does not hold, such as a program that cannot be drawn, is read again for each font.
+      if (given !== undefined && this.programs.bytesOf(given) === undefined) {
         currentMeter().charge(given.length);
       }
       answer = { request: text, given };

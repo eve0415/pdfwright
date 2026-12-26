@@ -1,5 +1,5 @@
 {
-  "revision": 107,
+  "revision": 108,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -368,7 +368,7 @@
     "renderPage.profileGroups": 8287491,
     "renderPage.reparsedColorant": 13336,
     "renderPage.parentFieldEdit": 13801,
-    "renderPage.providerAskedAgain": 14516,
+    "renderPage.providerAskedAgain": 13620,
     "renderPage.providerEmbedsProgram": 7967,
     "renderPage.defaultSpaceNameForms": 23873,
     "renderPage.cachedSpaceDepth": 40078,
@@ -401,7 +401,8 @@
     "renderPage.operatorArrays": 9354,
     "extractText.lineWithoutCurrentPoint": 1755,
     "renderPage.overriddenMove": 627,
-    "extractText.sharedFontValues": 245616,
-    "extractText.editedCharProcs": 13633
+    "extractText.sharedFontValues": 234352,
+    "extractText.editedCharProcs": 13633,
+    "renderPage.damagedGlyphs": 16378
   }
 }

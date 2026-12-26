@@ -138,6 +138,7 @@ const expectedInputs = {
   trueTypeProgram: '9ef62b0d7778ff83fd94f21253107bc9255ebd74a6617bbbffb2edc7f991f110',
   trueTypeTextSource: '7fd9997f2b80e13eb62affeb125ce93cc229b2e5bfae6ba8fd6385f63847361b',
   compositeGlyphSource: '063df079c1e6f3f703d209d94756c4d5de76aa3621f8447d10c31fa5420ff685',
+  damagedGlyphsSource: '36ef961d4e8f8350b9abe4028fa0ecba66250360e89a261baf880d04a473289e',
   textClipSource: '49e15856c938fa8b266ac925c709beb175c5168450dfb08969e220cee123e83b',
   textClipReadAgainSource: 'f9b1c24fe168d8bb8e940f4bff325a987960306693e9ccf512eb7b5453c46b3d',
   longNameTextClipSource: '92a481eacb0c8e14976e95a8b5f3056fca77aa15af13f43ff004a163ce92acb4',
@@ -2194,6 +2195,25 @@ const trueTypeTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 const compositeGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 8 6 Td (C) Tj ET', trueTypeFontObjects(program));
 
+// A, whose glyf entry declares 600 points by repeated flags and holds no coordinates, and B, a composite that reads and copies the 4 points of glyph 3 and then names a component the program lacks: each is drawn as a box, and each is charged the points it declares, reads and copies and the records it walks.
+const damagedGlyphsSource = (): Uint8Array<ArrayBuffer> => {
+  const box = [0, 0, 0, 0, 0, 0, 0, 0];
+  const program = syntheticTrueType({
+    name: 'Damaged',
+    glyphs: [
+      { advance: 500 },
+      { advance: 500, data: [0, 1, ...box, 0x02, 0x57, 0, 0, 0x3b, 255, 0x3b, 255, 0x3b, 87] },
+      { advance: 500, data: [0xff, 0xff, ...box, 0, 0x22, 0, 3, 0, 0, 0, 0x02, 0, 9, 0, 0] },
+      { advance: 500, box: [40, 0, 460, 700] },
+    ],
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+    ],
+  });
+  return renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (AB) Tj ET', trueTypeFontObjects(program));
+};
+
 // A and B in render mode 7, which adds them to the clip: 2 clip glyphs in 1 clip node, each outline's points charged as the union of their boxes is measured and again as it is flattened, the two outlines scanned into the mask together as one nonzero path, the mask's pixels charged as cells, then a fill of the page within them.
 const textClipSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 24 Tf 7 Tr 3 5 Td (AB) Tj ET 0 0 1 rg 0 0 40 30 re f', trueTypeFontObjects(program));
@@ -3667,7 +3687,7 @@ const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
     { number: 15, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange') },
   ]);
 
-// Six fonts, two of each kind, that name in pairs one Widths of 300 items, one CharProcs of 300 entries, and one descendant of 305 entries, a direct W whose first group lists no width among them: each font's read charges the items of the Widths past the 256th and the empty W group, and the first of each pair the entries past the 256th of the CharProcs, and of the descendant twice, as it is counted and as it is copied without its W.
+// Six fonts, two of each kind, that name in pairs one Widths of 300 items, one CharProcs of 300 entries, and one descendant of 305 entries, a direct W whose first group lists no width among them: each font's read charges the empty W group and nothing for the items of the Widths, of which it reads the first 256, and the first of each pair the entries past the 256th of the CharProcs, and of the descendant twice, as it is counted and as it is copied without its W.
 const sharedFontValuesSource = (): Uint8Array<ArrayBuffer> => {
   const entries = Array.from({ length: 300 }, (_, index) => `/n${String(index)} 0`).join('');
   const simple = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths 20 0 R>>';
@@ -4142,6 +4162,7 @@ const inputs = {
   trueTypeProgram: Uint8Array.from(trueTypeProgram()),
   trueTypeTextSource: trueTypeTextSource(trueTypeProgram()),
   compositeGlyphSource: compositeGlyphSource(trueTypeProgram()),
+  damagedGlyphsSource: damagedGlyphsSource(),
   textClipSource: textClipSource(trueTypeProgram()),
   textClipReadAgainSource: textClipReadAgainSource(),
   longNameTextClipSource: textClipReadAgainSource(true),
@@ -5937,6 +5958,7 @@ const chargeMeasurements = () => {
     'renderPage.maskClips': () => rendered(inputs.maskClipsSource),
     'renderPage.trueTypeText': () => rendered(inputs.trueTypeTextSource),
     'renderPage.compositeGlyph': () => rendered(inputs.compositeGlyphSource),
+    'renderPage.damagedGlyphs': () => rendered(inputs.damagedGlyphsSource),
     'renderPage.textClip': () => rendered(inputs.textClipSource),
     'renderPage.cffText': () => rendered(inputs.cffTextSource),
     'renderPage.providedFont': () => rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
@@ -6152,7 +6174,7 @@ const chargeMeasurements = () => {
           },
         };
       }),
-    // The provider sets font 10 to font 12 at its first call, so that font 10 selected again asks it again, for Baz, and its program is charged again.
+    // The provider sets font 10 to font 12 at its first call, so that font 10 selected again asks it again, for Baz; the call keeps the program of the first answer, which is the same Uint8Array, so its length is charged once.
     'renderPage.providerAskedAgain': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.providerAskedAgainSource);

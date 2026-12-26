@@ -10,10 +10,12 @@ import { assert, expect, it } from 'vitest';
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import { largeCidPage } from '../font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from '../font/testing/nonFiniteOutlinePage.ts';
+import { cmapTable, format4 } from '../font/trueType/cmapTableFixture.ts';
+import { findTable } from '../font/trueType/sfnt.ts';
 import { gammaCurveTag, iccProfileBytes, lut16Tag, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';
-import { syntheticCffTable } from '../testing/syntheticCff.ts';
-import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
+import { syntheticCff, syntheticCffTable } from '../testing/syntheticCff.ts';
+import { syntheticSfnt, syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import expected from './renderRevisionHashes.json';
 
@@ -73,6 +75,7 @@ const expectedInputs = {
   nonFiniteOutlines: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
   damagedStreams: '65a5d32fee1ec1667ec072c9c433fb02dac9e15951e3e83925af6bc5c6e102dd',
   irregularFonts: '4e546e427631b58c63b5640b3aa8e7a39d7a7f73ac338adf99fd0b66a0432df9',
+  partlyReadFonts: '0bca2a73f501f9f9bbbb03c21166c16ba2736a9909d85c13b6bd8441a50554cb',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -639,6 +642,16 @@ const expectedWarnings = new Map([
     ],
   ],
   [
+    'partlyReadFonts',
+    [
+      {
+        kind: 'font-not-drawn',
+        detail: 'Test: damaged: the program gives a code no glyph, and its cmap table cannot be read: the format 4 segment count does not fit the subtable',
+        reason: 'font-invalid',
+      },
+    ],
+  ],
+  [
     'shadingPatterns',
     [
       {
@@ -685,6 +698,60 @@ const irregularFonts = (): Uint8Array<ArrayBuffer> => {
       { number: 16, body: streamBody('', latin1Text(named)) },
       { number: 17, body: streamBody('', latin1Text(plain)) },
       { number: 18, body: 'null' },
+    ],
+  );
+};
+
+// The stream of a TrueType program whose glyph for A is a box `width` units wide, with `cmap` as its only cmap subtable, or a loca table without its last offset.
+const partlyReadProgram = (
+  width: number,
+  options: { readonly cmap?: readonly [number, number, ReadonlyArray<number>]; readonly omitLast?: boolean },
+): string => {
+  const base = syntheticTrueType({
+    name: 'Partly',
+    glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, width, 700] }, { advance: 500, box: [0, 0, 200, 300] }],
+    characters: [[0x41, 1]],
+  });
+  const tables = ['head', 'hhea', 'hmtx', 'maxp', 'loca', 'glyf', 'cmap'].map((tag): readonly [string, Array<number>] => {
+    const data = [...(findTable(base, tag) ?? [])];
+    if (tag === 'cmap' && options.cmap !== undefined) {
+      return [tag, cmapTable([options.cmap])];
+    }
+    return [tag, tag === 'loca' && options.omitLast === true ? data.slice(0, -4) : data];
+  });
+  return streamBody('', latin1Text(syntheticSfnt(tables, 'truetype')));
+};
+
+// A page that shows A in seven simple fonts, drawn by what can be read of them. F1's program has a (0, 3) cmap subtable alone; F2's (3, 1) subtable has two segments that share B; F3's loca table lacks the last offset; F4's FontFile3 holds an OpenType font under Subtype Type1C and F5's bare CFF without a Subtype; F6's only subtable is damaged, so its A is drawn as a box; and F7 shows AAB with a Widths whose first item is null and a MissingWidth of 700.
+const partlyReadFonts = (): Uint8Array<ArrayBuffer> => {
+  const overlapping = format4([
+    { start: 0x41, end: 0x42, delta: -0x40 },
+    { start: 0x42, end: 0x43, delta: -0x41 },
+  ]);
+  const glyphs = [{ advance: 500 }, { advance: 500, sid: 34, box: [0, 0, 450, 500] }] as const;
+  const keying = { kind: 'name', encoding: [0x41] } as const;
+  return pagePdf(
+    '/MediaBox[0 0 80 20]',
+    `/Font<<${[1, 2, 3, 4, 5, 6, 7].map(index => `/F${String(index)} ${String(9 + index)} 0 R`).join('')}>>`,
+    '0.1 0.2 0.7 rg BT 4 5 Td /F1 12 Tf (A) Tj 8 0 Td /F2 12 Tf (A) Tj 8 0 Td /F3 12 Tf (A) Tj 8 0 Td /F4 12 Tf (A) Tj 8 0 Td /F5 12 Tf (A) Tj 8 0 Td /F6 12 Tf (A) Tj 8 0 Td /F7 12 Tf (AAB) Tj ET',
+    [
+      { number: 10, body: programFont('TrueType', '/WinAnsiEncoding', 'FontFile2 20 0 R') },
+      { number: 11, body: programFont('TrueType', '/WinAnsiEncoding', 'FontFile2 21 0 R') },
+      { number: 12, body: programFont('TrueType', '/WinAnsiEncoding', 'FontFile2 22 0 R') },
+      { number: 13, body: programFont('Type1', '/WinAnsiEncoding', 'FontFile3 23 0 R') },
+      { number: 14, body: programFont('Type1', '/WinAnsiEncoding', 'FontFile3 24 0 R') },
+      { number: 15, body: programFont('TrueType', '/WinAnsiEncoding', 'FontFile2 25 0 R') },
+      {
+        number: 16,
+        body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[null 500]/FontDescriptor<</Flags 32/MissingWidth 700/FontFile2 21 0 R>>>>',
+      },
+      { number: 20, body: partlyReadProgram(100, { cmap: [0, 3, format4([{ start: 0x41, end: 0x41, delta: -0x40 }])] }) },
+      { number: 21, body: partlyReadProgram(150, { cmap: [3, 1, overlapping] }) },
+      { number: 22, body: partlyReadProgram(250, { omitLast: true }) },
+      { number: 23, body: streamBody('/Subtype/Type1C', latin1Text(syntheticCff({ name: 'Fourth', characters: [], glyphs, keying }))) },
+      { number: 24, body: streamBody('', latin1Text(syntheticCffTable({ name: 'Fifth', characters: [], glyphs, keying }).bytes)) },
+      // An odd segCountX2, 6 bytes into the subtable, cannot be read.
+      { number: 25, body: partlyReadProgram(350, { cmap: [3, 1, overlapping.with(7, 5)] }) },
     ],
   );
 };
@@ -1106,6 +1173,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     nonFiniteOutlines: nonFiniteOutlinePage(),
     damagedStreams: damagedStreams(),
     irregularFonts: irregularFonts(),
+    partlyReadFonts: partlyReadFonts(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

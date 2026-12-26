@@ -170,6 +170,22 @@ describe('programs fontProvider gives', () => {
     expect(drawn.warnings).toStrictEqual([]);
   });
 
+  it('charges the length of one Uint8Array given for several fonts once, and that of a copy or of a program it cannot keep for each font', () => {
+    const fonts = [80, 82, 84];
+    const document = page(fonts, fonts.map(missingFont));
+    // The first call parses the objects the document then keeps.
+    spent(document);
+    // What a program 1,000 bytes longer adds to the charge of the page.
+    const added = (programOf: (padding: number) => Uint8Array, given: (data: Uint8Array) => Uint8Array = data => data): number => {
+      const charge = (padding: number): number => {
+        const data = programOf(padding);
+        return spent(document, { fontProvider: () => given(data) });
+      };
+      return charge(1016) - charge(16);
+    };
+    expect([added(program), added(program, data => data.slice()), added(padding => new Uint8Array(padding))]).toStrictEqual([1000, 3000, 3000]);
+  });
+
   it('does not keep a program that does not fit beside those kept, drawing its font as boxes, and does not ask for it again after the object revision changes', () => {
     const document = page([80, 82, 84, 82], [missingFont(80), missingFont(82), missingFont(84)]);
     const asked: Array<string | undefined> = [];

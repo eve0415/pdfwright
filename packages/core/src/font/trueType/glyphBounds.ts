@@ -32,15 +32,30 @@ const signed = (value: number): number => (value >= 32_768 ? value - 65_536 : va
 export type TrueTypeGlyphHeader = { readonly offset: number; readonly contours: number; readonly box: Rectangle } | 'empty';
 
 /**
+ * Where the `loca` table puts the entry of a glyph in a `glyf` table of `glyfLength` bytes: its start and its end, which is the next glyph's start (OpenType 1.9.1, loca), or the end of the `glyf` table when `loca` ends before it.
+ * A glyph whose own start `loca` does not hold throws ParseError with reason `font-truncated` and the offset in `loca`; whether the entry lies inside `glyf` is left to the caller.
+ */
+export const glyphLocations = (loca: Uint8Array, long: boolean, glyfLength: number): ((glyph: number) => readonly [start: number, end: number]) => {
+  const read = sfntReader(loca);
+  const width = long ? 4 : 2;
+  const offset = (index: number): number => (long ? read.u32(4 * index) : 2 * read.u16(2 * index));
+  return glyph => {
+    if (width * (glyph + 1) > loca.length) {
+      throw new ParseError(`the loca table holds no offset of glyph ${String(glyph)}`, width * glyph, 'font-truncated');
+    }
+    return [offset(glyph), width * (glyph + 2) > loca.length ? glyfLength : offset(glyph + 1)];
+  };
+};
+
+/**
  * Reads the headers of `glyf` entries through the `loca` offsets, for a glyph index the caller has checked against numGlyphs.
- * Throws ParseError with reason `font-invalid` for offsets past the `glyf` table or decreasing, and `font-truncated` for a nonempty entry shorter than its 10-byte header; the offset is in `glyf`, or in `loca` for a `loca` table too short to hold the entry.
+ * Throws ParseError with reason `font-invalid` for offsets past the `glyf` table or decreasing, and `font-truncated` for a nonempty entry shorter than its 10-byte header; the offset is in `glyf`, or in `loca` for a `loca` table too short to hold the entry's start.
  */
 export const glyphHeaders = (loca: Uint8Array, glyf: Uint8Array, long: boolean): ((glyph: number) => TrueTypeGlyphHeader) => {
-  const locations = sfntReader(loca);
+  const locations = glyphLocations(loca, long, glyf.length);
   const outlines = sfntReader(glyf);
-  const offset = (index: number): number => (long ? locations.u32(4 * index) : 2 * locations.u16(2 * index));
   return glyph => {
-    const [start, end] = [offset(glyph), offset(glyph + 1)];
+    const [start, end] = locations(glyph);
     if (start > glyf.length || end > glyf.length) {
       throw new ParseError(`the loca entry of glyph ${String(glyph)} lies past the end of the glyf table`, Math.min(start, end), 'font-invalid');
     }
