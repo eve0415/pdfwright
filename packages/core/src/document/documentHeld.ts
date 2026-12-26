@@ -2,7 +2,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { DocumentInternals } from './documentInternals.ts';
-import type { ObjectChange } from './editedObjects.ts';
+import type { EditedObjects, ObjectChange } from './editedObjects.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import {
@@ -21,31 +21,72 @@ import { LOAD_WARNING_BYTES, XREF_ENTRY_BYTES } from '../xref/loadHeld.ts';
 /** The bytes an edited object's entry is counted at beside its value: its slot in the map of changes and the change object, which holds the generation and the value. */
 export const EDIT_ENTRY_BYTES = 128;
 
-/**
- * The bytes the document's edited objects are counted at: EDIT_ENTRY_BYTES each, a deletion included, and each value as the content interpreter counts an operand (`operandHeldBytes`), a stream as its dictionary and its data, the data's bytes unless it is a view of the source, which the document holds anyway, or the views a segmented one keeps.
- * An array's items or a dictionary's entries that several values share are counted once, so that values sharing their parts cannot make the walk longer than the parts it counts; the walk keeps a stack of its own.
- */
-export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange>, source: ByteSource): number => {
-  let bytes = 0;
-  const seen = new WeakSet<object>();
-  const pending: Array<PdfDirectObject> = [];
-  for (const change of changes.values()) {
-    bytes += EDIT_ENTRY_BYTES;
-    if ('deleted' in change) {
-      continue;
+// What one edited object is counted at beside its value, or its stream's dictionary, and that value: a stream's data is counted here and not kept.
+interface CountedEdit {
+  readonly bytes: number;
+  readonly value: PdfDirectObject | undefined;
+}
+
+const countedEdit = (change: ObjectChange, source: ByteSource): CountedEdit => {
+  if ('deleted' in change) {
+    return { bytes: EDIT_ENTRY_BYTES, value: undefined };
+  }
+  const { value } = change;
+  if (value.kind !== 'stream') {
+    return { bytes: EDIT_ENTRY_BYTES, value };
+  }
+  const { data } = value;
+  const kept = isUint8Array(data)
+    ? source.holds(data)
+      ? 0
+      : data.byteLength
+    : streamDescriptorBytes(isSourceStreamBytes(data) ? data.spanCount : data.spans.length);
+  return { bytes: EDIT_ENTRY_BYTES + kept, value: { kind: 'dictionary', entries: value.dictionary } };
+};
+
+// The figure of one document's edited objects, brought up to date at each question from the objects changed since the last, so that a call costs what was edited since the call before and not every edit.
+class EditedObjectsFigure {
+  private bytes = 0;
+  private revision = 0;
+  private edits = new Map<number, CountedEdit>();
+  // The number of places the counted values hold each array's items and each dictionary's entries at.
+  private places = new WeakMap<object, number>();
+
+  at(objects: EditedObjects): number {
+    const { changes, store } = objects;
+    const changed = new Set<number>();
+    const all = objects.changedSince(this.revision, number => {
+      changed.add(number);
+      return false;
+    });
+    this.revision = objects.latestRevision;
+    if (all) {
+      this.bytes = 0;
+      this.edits = new Map();
+      this.places = new WeakMap();
     }
-    const { value } = change;
-    if (value.kind === 'stream') {
-      const { data } = value;
-      bytes += isUint8Array(data)
-        ? source.holds(data)
-          ? 0
-          : data.byteLength
-        : streamDescriptorBytes(isSourceStreamBytes(data) ? data.spanCount : data.spans.length);
-      pending.push({ kind: 'dictionary', entries: value.dictionary });
-    } else {
-      pending.push(value);
+    for (const number of all ? changes.keys() : changed) {
+      const change = changes.get(number);
+      const earlier = this.edits.get(number);
+      // The new value is counted before the earlier one is taken off, so that what the two share is walked for neither.
+      if (change === undefined) {
+        this.edits.delete(number);
+      } else {
+        const edit = countedEdit(change, store.source);
+        this.edits.set(number, edit);
+        this.count(edit, 1);
+      }
+      if (earlier !== undefined) {
+        this.count(earlier, -1);
+      }
     }
+    return this.bytes;
+  }
+
+  // Counts the edit, or takes it off. Its values are walked with a stack of its own, the parts of an array or a dictionary only when it takes the first place or leaves the last.
+  private count(edit: CountedEdit, places: 1 | -1): void {
+    let bytes = edit.bytes;
+    const pending = edit.value === undefined ? [] : [edit.value];
     for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
       bytes += OPERAND_SLOT_BYTES;
       switch (item.kind) {
@@ -64,8 +105,7 @@ export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange
           bytes += OPERAND_BYTE_ARRAY_BYTES + item.bytes.length;
           break;
         case 'array':
-          if (!seen.has(item.items)) {
-            seen.add(item.items);
+          if (this.moved(item.items, places)) {
             bytes += OPERAND_ARRAY_BYTES + item.items.length * OPERAND_SLOT_BYTES;
             for (const entry of item.items) {
               pending.push(entry);
@@ -73,8 +113,7 @@ export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange
           }
           break;
         case 'dictionary':
-          if (!seen.has(item.entries)) {
-            seen.add(item.entries);
+          if (this.moved(item.entries, places)) {
             bytes += OPERAND_DICTIONARY_BYTES;
             forEachStoredEntry(item.entries, (key, entry) => {
               bytes += OPERAND_ENTRY_BYTES + OPERAND_BYTE_ARRAY_BYTES + 2 * key.length;
@@ -84,8 +123,34 @@ export const editedObjectsHeldBytes = (changes: ReadonlyMap<number, ObjectChange
           break;
       }
     }
+    this.bytes += places * bytes;
   }
-  return bytes;
+
+  // Adds a place that holds the container or takes one away, and whether it is the first or the last.
+  private moved(container: object, places: 1 | -1): boolean {
+    const before = this.places.get(container) ?? 0;
+    if (before + places === 0) {
+      this.places.delete(container);
+      return true;
+    }
+    this.places.set(container, before + places);
+    return before === 0;
+  }
+}
+
+const figures = new WeakMap<EditedObjects, EditedObjectsFigure>();
+
+/**
+ * The bytes the document's edited objects are counted at: EDIT_ENTRY_BYTES each, a deletion included, and each value as the content interpreter counts an operand (`operandHeldBytes`), a stream as its dictionary and its data, the data's bytes unless it is a view of the source, which the document holds anyway, or the views a segmented one keeps.
+ * An array's items or a dictionary's entries that several values share are counted once, so that values sharing their parts cannot make the walk longer than the parts it counts.
+ */
+export const editedObjectsHeldBytes = (objects: EditedObjects): number => {
+  let figure = figures.get(objects);
+  if (figure === undefined) {
+    figure = new EditedObjectsFigure();
+    figures.set(objects, figure);
+  }
+  return figure.at(objects);
 };
 
 // The innermost ledger of a bounded call running on each document, which a call on the document started inside it nests its own ledger in.
@@ -99,7 +164,7 @@ export const documentHolders = (parts: DocumentInternals): ReadonlyArray<readonl
   return [
     ['The cross-reference index', XREF_ENTRY_BYTES * store.index.size],
     ['The document warnings', LOAD_WARNING_BYTES * parts.loadWarnings],
-    ['The edited objects', editedObjectsHeldBytes(parts.objects.changes, store.source)],
+    ['The edited objects', editedObjectsHeldBytes(parts.objects)],
   ];
 };
 

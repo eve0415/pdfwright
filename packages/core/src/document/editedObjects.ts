@@ -253,6 +253,11 @@ export class EditedObjects implements ObjectResolver {
     return this.revision;
   }
 
+  /** The object revision, for `changedSince` alone: unlike a read of `objectRevision`, it starts no window of the edit history. */
+  get latestRevision(): number {
+    return this.revision;
+  }
+
   /** Watches the indirect objects an index reads, replacing the previous watch. The set can grow as the index is extended. */
   watchObjects(numbers: ReadonlySet<number>): ObjectWatch {
     const watch = { numbers, revision: 0 };
