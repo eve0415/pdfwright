@@ -62,6 +62,24 @@ describe('font descriptors', () => {
       extent: { descent: -200, ascent: 700, estimated: false },
     },
     {
+      label: 'an Ascent of 0 and a positive Descent',
+      descriptor: '/Ascent 0/Descent 212/FontBBox[0 -300 1000 900]',
+      fontBBox: undefined,
+      extent: { descent: -300, ascent: 900, estimated: false },
+    },
+    {
+      label: 'a positive Descent above a positive Ascent',
+      descriptor: '/Ascent 212/Descent 905/FontBBox[0 -300 1000 900]',
+      fontBBox: undefined,
+      extent: { descent: -300, ascent: 900, estimated: false },
+    },
+    {
+      label: 'a negative Ascent and a positive Descent of greater magnitude',
+      descriptor: '/Ascent -212/Descent 905/FontBBox[0 -300 1000 900]',
+      fontBBox: undefined,
+      extent: { descent: -300, ascent: 900, estimated: false },
+    },
+    {
       label: 'Ascent below Descent',
       descriptor: '/Ascent -10/Descent 0/FontBBox[0 -300 1000 900]',
       fontBBox: undefined,
