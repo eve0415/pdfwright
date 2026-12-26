@@ -70,6 +70,10 @@ Inside a luminosity mask whose group it converts to gray, which is a `DeviceRGB`
 
 A malformed `Matte` or preblended soft mask throws `ValidationError` with reason `color-space`, and a malformed image or shading is rejected as it would be outside a mask before either refusal.
 
+### Alpha masks
+
+The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, and its images as those of a page are. A form that such a group draws throws `UnsupportedFeatureError` with reason `alpha-mask-form`.
+
 ## Shadings, meshes and tint transforms
 
 `convertToCmyk` turns RGB shading meshes of Types 4–7 into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. Shadings with triangles still above that error are listed in `meshes.approximations`, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
@@ -88,7 +92,9 @@ Content that a carrier paints is converted in the graphics state it starts in ([
 - a coloured tiling pattern in the state that the content in whose resources it is defined started in, which for a pattern a page defines is the default state also where a form or glyph without Resources of its own selects it, and also after the conversion gives that form Resources
 - a `d0` Type 3 glyph in the state of the text operator that shows it, with its names resolved in the font's Resources or, for a font without them, in the page's
 
-`d1` glyphs and uncoloured patterns are left as they are.
+`d1` glyphs and the cells of uncoloured patterns are left as they are.
+
+The colour that `scn` or `SCN` gives an uncoloured pattern in the underlying space of a `Pattern` space is converted as any other colour is. A `Pattern` space over DeviceCMYK is added beside one over an RGB, calibrated gray or promoted DeviceGray space, under a name that starts with `PWPATTERN`, and converted content selects the added one. An underlying Separation, DeviceN or Indexed space, whose operands stay, takes a DeviceCMYK alternate or base in its place ([ISO 32000-1:2008, 8.7.3.3](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
 
 ### What counts as painted
 
@@ -170,7 +176,7 @@ With the `document` intent:
 Content is read once for each start state and set of resource values that convert it differently. Repeated work costs these steps:
 
 - Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode.
-- Reaching it again costs a step and one for each resource name it reads.
+- Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` operators select, since an image mask is converted there as a path is.
 - Resolving such a name again in another resource dictionary costs a step for each colour space it reaches and the bytes of their colorant names and lookup data.
 - Searching there for the free overprint state or image names costs a step for each pair of state names or each XObject entry it examines.
 - Looking up again in another resource dictionary the objects that content without Resources of its own names costs a step for each name it looks up and each tiling pattern without Resources it paints.

@@ -3,6 +3,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
 /**
  * `UnsupportedFeatureError.reason` describes an input feature the requested operation cannot process. JPEG reasons follow ITU-T T.81:1992, Annex B.
  *
+ * - `alpha-mask-form` — Colour conversion cannot process a form that an alpha mask in an RGB blending space draws.
  * - `compressed-rgb-image` — Colour conversion cannot process the image's compression or filter chain.
  * - `crypt-filter` — A Crypt filter other than Identity requires decryption (ISO 32000-1:2008, 7.4.10).
  * - `device-n-components` — A DeviceN space has more than four colourants.
@@ -41,6 +42,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `vertical-text-mark` — Vertical text shows a combining mark attached to a base and not composed with it, which mark placement positions only for horizontal text.
  */
 export type UnsupportedFeatureReason =
+  | 'alpha-mask-form'
   | 'compressed-rgb-image'
   | 'crypt-filter'
   | 'device-n-components'

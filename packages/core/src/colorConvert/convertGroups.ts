@@ -3,31 +3,38 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
+import type { PdfName, PdfReference } from '../object/pdfObject.ts';
+import type { CarrierContent } from './carrierContents.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { SpaceCache } from './sourceSpace.ts';
 
+import { hexText } from '../bytes/hexText.ts';
 import { stateCompositing } from '../content/compositing.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
-import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedBytes } from '../filter/readStream.ts';
-import { nameOf } from '../object/objectValues.ts';
+import { nameEquals } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
-import { CategoryWalk } from './categoryItems.ts';
-import { prepareLuminosityMasks } from './luminosityMasks.ts';
-import { checkConversionRefusals } from './preflight.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { walkCarrierContents } from './carrierContents.ts';
+import { luminosityScan } from './luminosityMasks.ts';
+import { patternSpaceScan } from './patternSpaces.ts';
+import { resolveSourceSpace, spaceCache } from './sourceSpace.ts';
 
 export interface GroupConversionReport {
   readonly groups: number;
   readonly blendingSpaceChanges: Readonly<Record<'blendMode' | 'alpha' | 'softMask', number>>;
   readonly keptLuminosityGroups: number;
   readonly approximateLuminosityGroups: number;
+}
+
+/** What the pass finds for the passes after it. */
+export interface GroupFindings {
+  /** A refusal that is the caller's to raise after its later passes. */
+  refusal: UnsupportedFeatureError | undefined;
+  /** The name under which the pass added a Pattern space over DeviceCMYK to the ColorSpace resources, as `patternSpaceScan` does, for the content that later passes convert; undefined when no Pattern space needs it. */
+  patternSpace: PdfName | undefined;
 }
 
 interface GroupPlan {
@@ -41,216 +48,60 @@ interface Scan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
-  readonly plans: Array<GroupPlan>;
-  readonly categories: CategoryWalk;
-  readonly seenForms: Set<number>;
-  readonly seenCarriers: Set<number>;
-  readonly luminosityGroups: ReadonlySet<number>;
+  /** The RGB groups of the pages and streams visited, by object number. */
+  readonly plans: Map<number, GroupPlan>;
+  readonly spaces: SpaceCache;
 }
 
 const GROUP = pdfName('Group').bytes;
 const COLOR_SPACE = pdfName('CS').bytes;
-const RESOURCES = pdfName('Resources').bytes;
-const XOBJECT = pdfName('XObject').bytes;
-const SUBTYPE = pdfName('Subtype').bytes;
 const GROUP_SUBTYPE = pdfName('S').bytes;
 const EXT_G_STATE = pdfName('ExtGState').bytes;
-const PATTERN = pdfName('Pattern').bytes;
-const PATTERN_TYPE = pdfName('PatternType').bytes;
-const FONT = pdfName('Font').bytes;
-const CHAR_PROCS = pdfName('CharProcs').bytes;
-const ANNOTS = pdfName('Annots').bytes;
-const AP = pdfName('AP').bytes;
 
-const usedState = (scan: Scan, resources: PdfDictionaryEntries, name: Uint8Array): PdfDictionaryEntries | undefined => {
-  const category = scan.internals.objects.deref(resources.get(EXT_G_STATE));
-  if (category?.kind !== 'dictionary') {
-    return undefined;
-  }
-  const state = scan.internals.objects.deref(category.entries.get(name));
-  return state?.kind === 'dictionary' ? state.entries : undefined;
-};
-
-const compositing = (scan: Scan, bytes: StreamBytes | ReadonlyArray<StreamBytes>, resources: PdfDictionaryEntries): Compositing => {
+/** How the graphics states that the content selects composite. */
+const compositing = (scan: Scan, { content, resources }: CarrierContent): Compositing => {
+  const states = scan.internals.objects.deref(resources.entries.get(EXT_G_STATE));
+  const selected = new Set<string>();
   let blendMode = false;
   let alpha = false;
   let softMask = false;
-  for (const operation of readContentByteSpans(bytes, scan.internals.maxNesting)) {
-    if (operation.operator !== 'gs') {
+  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting)) {
+    const [operand] = operands;
+    if (operator !== 'gs' || operand?.kind !== 'name' || states?.kind !== 'dictionary' || selected.has(hexText(operand.bytes))) {
       continue;
     }
-    const [operand] = operation.operands;
-    if (operand?.kind !== 'name') {
-      continue;
+    selected.add(hexText(operand.bytes));
+    const state = scan.internals.objects.deref(states.entries.get(operand.bytes));
+    if (state?.kind === 'dictionary') {
+      const flags = stateCompositing(state.entries, value => scan.internals.objects.deref(value));
+      blendMode ||= flags.blendMode;
+      alpha ||= flags.alpha;
+      softMask ||= flags.softMask;
     }
-    const state = usedState(scan, resources, operand.bytes);
-    if (state === undefined) {
-      continue;
-    }
-    const flags = stateCompositing(state, value => scan.internals.objects.deref(value));
-    blendMode ||= flags.blendMode;
-    alpha ||= flags.alpha;
-    softMask ||= flags.softMask;
   }
   return { blendMode, alpha, softMask };
 };
 
-const planGroup = (scan: Scan, input: { owner: PdfReference; dictionary: PdfDictionaryEntries; resources: PdfDictionaryEntries; flags: Compositing }): void => {
-  const { owner, dictionary, resources, flags } = input;
-  if (scan.seenCarriers.has(owner.objectNumber)) {
-    return;
-  }
-  scan.seenCarriers.add(owner.objectNumber);
-  if (scan.luminosityGroups.has(owner.objectNumber)) {
-    return;
-  }
+/** Plans the transparency group of a page or stream that blends in RGB. */
+const planGroup = (scan: Scan, visited: CarrierContent): void => {
+  const { owner, dictionary, resources } = visited;
   const entry = dictionary.get(GROUP);
   const value = scan.internals.objects.deref(entry);
-  if (value?.kind !== 'dictionary') {
-    return;
-  }
-  const subtypeValue = scan.internals.objects.deref(value.entries.get(GROUP_SUBTYPE));
-  const subtype = nameOf(subtypeValue);
-  if (subtype !== 'Transparency') {
+  if (scan.plans.has(owner.objectNumber) || value?.kind !== 'dictionary') {
     return;
   }
   const color = value.entries.get(COLOR_SPACE);
-  if (color === undefined) {
+  if (color === undefined || !nameEquals(scan.internals.objects.deref(value.entries.get(GROUP_SUBTYPE)), 'Transparency')) {
     return;
   }
-  const source = resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile });
-  if (source.kind !== 'rgb') {
-    return;
-  }
-  if (scan.options.blendingSpace === 'refuse' && (flags.blendMode || flags.alpha || flags.softMask)) {
-    throw new ValidationError('RGB group compositing would change in DeviceCMYK', 'blend-space-change');
-  }
-  scan.plans.push({ owner, groupReference: entry?.kind === 'reference' ? entry : undefined, group: value.entries, flags });
-};
-
-const scanForms = (scan: Scan, resources: PdfDictionaryEntries): void => {
-  for (const [, value] of scan.categories.entries(resources, XOBJECT)) {
-    if (value.kind !== 'reference' || scan.seenForms.has(value.objectNumber)) {
-      continue;
-    }
-    const form = scan.internals.objects.deref(value);
-    if (form?.kind !== 'stream') {
-      continue;
-    }
-    if (nameOf(scan.internals.objects.deref(form.dictionary.get(SUBTYPE))) !== 'Form') {
-      continue;
-    }
-    scan.seenForms.add(value.objectNumber);
-    const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
-    const formResources = own?.kind === 'dictionary' ? own.entries : resources;
-    const bytes = decodedBytes(scan.internals, form);
-    if (typeof bytes === 'string') {
-      throw new ValidationError(`form content cannot be read: ${bytes}`, 'color-operator');
-    }
-    planGroup(scan, { owner: value, dictionary: form.dictionary, resources: formResources, flags: compositing(scan, bytes, formResources) });
-    scanForms(scan, formResources);
-  }
-};
-
-const scanCarrier = (scan: Scan, reference: PdfReference, fallback: PdfDictionaryEntries): void => {
-  if (scan.seenCarriers.has(reference.objectNumber)) {
-    return;
-  }
-  const stream = scan.internals.objects.deref(reference);
-  if (stream?.kind !== 'stream') {
-    return;
-  }
-  const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
-  const resources = own?.kind === 'dictionary' ? own.entries : fallback;
-  const bytes = decodedBytes(scan.internals, stream);
-  if (typeof bytes === 'string') {
-    throw new ValidationError(`carrier content cannot be read: ${bytes}`, 'color-operator');
-  }
-  planGroup(scan, { owner: reference, dictionary: stream.dictionary, resources, flags: compositing(scan, bytes, resources) });
-  scanForms(scan, resources);
-};
-
-const scanPatterns = (scan: Scan, resources: PdfDictionaryEntries): void => {
-  for (const [, value] of scan.categories.entries(resources, PATTERN)) {
-    if (value.kind !== 'reference') {
-      continue;
-    }
-    const pattern = scan.internals.objects.deref(value);
-    if (pattern?.kind !== 'stream') {
-      continue;
-    }
-    const type = pattern.dictionary.get(PATTERN_TYPE);
-    if (type?.kind === 'integer' && type.value === 1) {
-      scanCarrier(scan, value, resources);
-    }
-  }
-};
-
-const scanGlyphs = (scan: Scan, resources: PdfDictionaryEntries): void => {
-  for (const [, value] of scan.categories.entries(resources, FONT)) {
-    const font = scan.internals.objects.deref(value);
-    if (font?.kind !== 'dictionary' || nameOf(scan.internals.objects.deref(font.entries.get(SUBTYPE))) !== 'Type3') {
-      continue;
-    }
-    const own = scan.internals.objects.deref(font.entries.get(RESOURCES));
-    const effective = own?.kind === 'dictionary' ? own.entries : resources;
-    const glyphs = scan.internals.objects.deref(font.entries.get(CHAR_PROCS));
-    if (glyphs?.kind !== 'dictionary') {
-      continue;
-    }
-    for (const [, glyph] of glyphs.entries.entries()) {
-      if (glyph.kind !== 'reference') {
-        continue;
-      }
-      const stream = scan.internals.objects.deref(glyph);
-      if (stream?.kind !== 'stream') {
-        continue;
-      }
-      const bytes = decodedBytes(scan.internals, stream);
-      if (typeof bytes === 'string') {
-        throw new ValidationError(`glyph content cannot be read: ${bytes}`, 'color-operator');
-      }
-      const [first] = readContentByteSpans(bytes, scan.internals.maxNesting);
-      if (first?.operator === 'd0') {
-        scanCarrier(scan, glyph, effective);
-      }
-    }
-  }
-};
-
-const scanAppearances = (scan: Scan, page: PdfReference, resources: PdfDictionaryEntries): void => {
-  const owner = scan.internals.objects.deref(page);
-  if (owner?.kind !== 'dictionary') {
-    return;
-  }
-  const annotations = scan.internals.objects.deref(owner.entries.get(ANNOTS));
-  if (annotations?.kind !== 'array') {
-    return;
-  }
-  for (const annotation of annotations.items) {
-    const item = scan.internals.objects.deref(annotation);
-    if (item?.kind !== 'dictionary') {
-      continue;
-    }
-    const appearances = scan.internals.objects.deref(item.entries.get(AP));
-    if (appearances?.kind !== 'dictionary') {
-      continue;
-    }
-    for (const state of ['N', 'R', 'D']) {
-      const entry = appearances.entries.get(pdfName(state).bytes);
-      if (entry?.kind === 'reference') {
-        scanCarrier(scan, entry, resources);
-      }
-      const variants = scan.internals.objects.deref(entry);
-      if (variants?.kind !== 'dictionary') {
-        continue;
-      }
-      for (const [, value] of variants.entries.entries()) {
-        if (value.kind === 'reference') {
-          scanCarrier(scan, value, resources);
-        }
-      }
-    }
+  const source = resolveSourceSpace(scan.document, color, {
+    resources: resources.entries,
+    sourceRgbProfile: scan.options.sourceRgbProfile,
+    cache: scan.spaces,
+  });
+  if (source.kind === 'rgb') {
+    const groupReference = entry?.kind === 'reference' ? entry : undefined;
+    scan.plans.set(owner.objectNumber, { owner, groupReference, group: value.entries, flags: compositing(scan, visited) });
   }
 };
 
@@ -273,80 +124,53 @@ const applyGroup = (scan: Scan, plan: GroupPlan): void => {
   }
 };
 
-/** Converts explicit RGB transparency group spaces after checking their compositing effects. A refusal that `refusals` receives is the caller's to raise after its later passes; without it, the refusal is thrown here. */
-export const convertTransparencyGroups = (
-  document: LoadedDocument,
-  options: RewriteColorOptions,
-  refusals?: Array<UnsupportedFeatureError>,
-): GroupConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
-  const masks = prepareLuminosityMasks(document, options);
-  if (masks.refusal !== undefined) {
-    if (refusals === undefined) {
-      throw masks.refusal;
-    }
-    refusals.push(masks.refusal);
-  }
+/** Converts explicit RGB transparency group spaces after checking their compositing effects. Without `findings`, a refusal is thrown here and no Pattern space is added. */
+export const convertTransparencyGroups = (document: LoadedDocument, options: RewriteColorOptions, findings?: GroupFindings): GroupConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const scan: Scan = {
-    document,
-    internals,
-    options,
-    plans: [],
-    categories: new CategoryWalk(internals.objects),
-    seenForms: new Set(),
-    seenCarriers: new Set(),
-    luminosityGroups: masks.groupNumbers,
-  };
-  for (let page = 0; page < document.pageCount; page++) {
-    const { reference } = document.page(page);
-    const owner = document.get(reference);
-    if (owner.kind !== 'dictionary') {
-      throw new ValidationError('page is not a dictionary', 'color-space');
-    }
-    const resources = document.page(page).resources();
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing', 'color-space');
-    }
-    const content = pageContent(internals, entry);
-    if (content.problems.length > 0) {
-      throw new ValidationError('page content cannot be read', 'color-operator');
-    }
-    planGroup(scan, { owner: reference, dictionary: owner.entries, resources, flags: compositing(scan, content.streams, resources) });
-    scanForms(scan, resources);
-    scanPatterns(scan, resources);
-    scanGlyphs(scan, resources);
-    scanAppearances(scan, reference, resources);
-    const root: PdfDirectObject = pdfDictionary(resources);
-    const unreadable = walkResources(internals, entry, {
-      resources: root,
-      visit: visit => {
-        scanForms(scan, visit.resources);
-        scanPatterns(scan, visit.resources);
-        scanGlyphs(scan, visit.resources);
+  const scan: Scan = { document, internals, options, plans: new Map(), spaces: spaceCache() };
+  const luminosity = luminosityScan(document, internals, options);
+  const patterns = findings === undefined ? undefined : patternSpaceScan(document, internals, options);
+  // Both read every content the pages reach, so one walk decodes each for both.
+  walkCarrierContents(internals, [
+    luminosity.visitor,
+    {
+      content: visited => {
+        planGroup(scan, visited);
       },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('group carriers cannot be read', 'unreadable-resource');
+    },
+    ...(patterns === undefined ? [] : [patterns.visitor]),
+  ]);
+  const masks = luminosity.prepare();
+  if (masks.refusal !== undefined) {
+    if (findings === undefined) {
+      throw masks.refusal;
     }
+    findings.refusal = masks.refusal;
   }
-  for (const plan of scan.plans) {
+  const plans = [...scan.plans.values()].filter(({ owner }) => !masks.groupNumbers.has(owner.objectNumber));
+  if (options.blendingSpace === 'refuse' && plans.some(({ flags }) => flags.blendMode || flags.alpha || flags.softMask)) {
+    throw new ValidationError('RGB group compositing would change in DeviceCMYK', 'blend-space-change');
+  }
+  // Added first, so that the copies of resources that the masks are given hold it too.
+  if (findings !== undefined) {
+    findings.patternSpace = patterns?.add();
+  }
+  for (const plan of plans) {
     applyGroup(scan, plan);
   }
   masks.apply();
-  if (scan.plans.length > 0) {
+  if (plans.length > 0) {
     internals.objects.requireFullRewrite('color-conversion');
   }
   return {
-    groups: scan.plans.length + masks.changed,
+    groups: plans.length + masks.changed,
     blendingSpaceChanges: {
-      blendMode: scan.plans.filter(plan => plan.flags.blendMode).length,
-      alpha: scan.plans.filter(plan => plan.flags.alpha).length,
-      softMask: scan.plans.filter(plan => plan.flags.softMask).length + masks.changed,
+      blendMode: plans.filter(plan => plan.flags.blendMode).length,
+      alpha: plans.filter(plan => plan.flags.alpha).length,
+      softMask: plans.filter(plan => plan.flags.softMask).length + masks.changed,
     },
     keptLuminosityGroups: masks.kept,
     approximateLuminosityGroups: masks.approximated,

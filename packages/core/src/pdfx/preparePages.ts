@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { EffectiveBoxes, LoadedPage } from '../document/loadedPage.ts';
+import type { EffectiveBoxes } from '../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
@@ -9,6 +9,7 @@ import { isSoftMaskedImage, isTransparentState } from '../content/compositing.ts
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
+import { effectiveResources } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
@@ -586,7 +587,7 @@ interface PageScan {
 }
 
 /** Whether a page without a Group entry uses transparency, in its content or its annotations' appearances. */
-const pageUsesTransparency = ({ internals, opaqueAnnots }: PageScan, page: LoadedPage, entries: PdfDictionaryEntries, pageIndex: number): boolean => {
+const pageUsesTransparency = ({ internals, opaqueAnnots }: PageScan, entries: PdfDictionaryEntries, pageIndex: number): boolean => {
   const entry = internals.pages[pageIndex];
   if (entry === undefined) {
     throw new ValidationError('page entry is missing', 'unreadable-resource');
@@ -595,7 +596,8 @@ const pageUsesTransparency = ({ internals, opaqueAnnots }: PageScan, page: Loade
   if (content.problems.length > 0) {
     throw new ValidationError('page content cannot be read', 'unreadable-resource');
   }
-  const resources = page.resources();
+  // Borrowed rather than copied, as any number of pages can inherit one resource dictionary (ISO 32000-1:2008, 7.7.3.4).
+  const resources = effectiveResources(internals.objects, entry) ?? new Entries();
   const scan = new TransparencyScan(internals, resources);
   if (scan.operations(content.streams, resources)) {
     return true;
@@ -677,7 +679,7 @@ const preparePages = (document: LoadedDocument, internals: DocumentInternals, op
     if (owner.kind !== 'dictionary') {
       throw new ValidationError('page is not a dictionary', 'unreadable-resource');
     }
-    if (!owner.entries.has(key('Group')) && pageUsesTransparency(scan, page, owner.entries, index)) {
+    if (!owner.entries.has(key('Group')) && pageUsesTransparency(scan, owner.entries, index)) {
       groups.push(index);
     }
   }

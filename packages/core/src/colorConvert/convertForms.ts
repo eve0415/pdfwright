@@ -24,7 +24,6 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { scanPaint } from './paintScan.ts';
-import { checkConversionRefusals } from './preflight.ts';
 import { referenceKey } from './resourceCarriers.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
@@ -301,6 +300,7 @@ class FormWriter {
         options: this.options,
         initialState: plan.entry,
         overprintNames: plan.overprintNames,
+        patternSpace: this.plan.patternSpace,
         cache: this.plan.cache,
       });
       data = rewritten.bytes;
@@ -468,7 +468,6 @@ class FormWriter {
  * Throws every refusal of the plan before writing anything.
  */
 export const convertForms = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): FormConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');

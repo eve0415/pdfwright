@@ -62,13 +62,13 @@ const chargedPages = (count: number, resources: string): number => {
 };
 
 describe('the function of a shading that several pages and names reach', () => {
-  // The passes before this one can give each page a copy of the Resources its file shares.
+  // The passes before this one can give each page a copy of the Resources its file shares. The report counts the shadings of each resource dictionary once.
   it.each([
-    { holder: 'one Resources object', resources: '3 0 R' },
-    { holder: 'Resources of each page alike', resources: SHADINGS },
-  ])('is sampled and written once for each Domain, with $holder', ({ resources }) => {
+    { holder: 'one Resources object', resources: '3 0 R', shadings: 3 },
+    { holder: 'Resources of each page alike', resources: SHADINGS, shadings: 6 },
+  ])('is sampled and written once for each Domain, with $holder', ({ resources, shadings }) => {
     const document = pages(2, resources);
-    expect(inOperation(() => convertShadings(document, OPTIONS)).shadings).toBe(6);
+    expect(inOperation(() => convertShadings(document, OPTIONS)).shadings).toBe(shadings);
     const [first, second] = [0, 1].map(page => ['A', 'B', 'C'].map(name => functionOf(document, page, name)));
     expect(second).toStrictEqual(first);
     expect(first?.[1]).toStrictEqual(first?.[0]);

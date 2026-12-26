@@ -5,7 +5,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName, PdfObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
@@ -19,12 +19,14 @@ import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
+import { latin1, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { convertsToCmyk, resolveSourceSpace } from './sourceSpace.ts';
 
 export interface RewriteColorOptions {
   readonly sourceRgbProfile: IccProfile;
@@ -168,6 +170,7 @@ interface RewriteContext {
   readonly textUses: Array<TextUse>;
   readonly newInlineImages: Array<ConvertedInlineImage & { readonly name: string }>;
   readonly overprintNames: OverprintNames | undefined;
+  readonly patternSpace: PdfName | undefined;
   readonly inlineNames: InlineNames | undefined;
   /** The index of the last name an image XObject that this content's inline images move to took, or -1. */
   lastImageName: number;
@@ -190,6 +193,8 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const RENDERING_INTENT = pdfName('RI').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const FONT = pdfName('Font').bytes;
+const SUBTYPE = pdfName('Subtype').bytes;
+const IMAGE_MASK = pdfName('ImageMask').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-operator');
@@ -288,6 +293,9 @@ const deviceCmyk = (context: RewriteContext, source: ColorSource, values: Readon
 const formatted = (values: ReadonlyArray<number>, operator: string): string =>
   `${values.map(value => formatNumber(value, DEFAULT_FRACTION_DIGITS)).join(' ')} ${operator}`;
 
+/** A name as content writes it. */
+const nameToken = (name: PdfName): string => latin1(serializeObject(name, { fractionDigits: DEFAULT_FRACTION_DIGITS }));
+
 const setSpace = (context: RewriteContext, stroke: boolean, space: SourceSpace): void => {
   context.state = stroke ? { ...context.state, stroke: space, strokeConvertedZero: false } : { ...context.state, fill: space, fillConvertedZero: false };
 };
@@ -328,25 +336,43 @@ const setColorSpace = (context: RewriteContext, operation: SpannedContentOperati
     setConvertedZero(context, stroke, [0, 0, 0, 1]);
     return `/DeviceCMYK ${operation.operator}`;
   }
-  return undefined;
+  // ISO 32000-1:2008, 8.7.3.3: the operands of scn and SCN give the colour of an uncoloured tiling pattern in the underlying space, so the space over DeviceCMYK takes the place of one whose colours are converted.
+  return context.patternSpace !== undefined &&
+    space.kind === 'pattern' &&
+    space.underlying !== undefined &&
+    convertsToCmyk(context.options.deviceGray, space.underlying)
+    ? `${nameToken(context.patternSpace)} ${operation.operator}`
+    : undefined;
+};
+
+/** The DeviceCMYK components of the colour that `operands` give in `space`, or undefined for a space whose colours stay as they are. */
+const convertedColor = (context: RewriteContext, space: SourceSpace, operands: ReadonlyArray<ContentOperand>): Array<number> | undefined => {
+  if (space.kind === 'rgb' || space.kind === 'gray') {
+    return deviceCmyk(context, space.source, colorValues(operands, space.kind === 'rgb' ? 3 : 1));
+  }
+  return convertsToCmyk(context.options.deviceGray, space) ? [0, 0, 0, 1 - (colorValues(operands, 1)[0] ?? 0)] : undefined;
 };
 
 const setComponents = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
-  const stroke = operation.operator === operation.operator.toUpperCase();
+  const { operator, operands } = operation;
+  const stroke = operator === operator.toUpperCase();
   const space = selectedSpace(context, stroke);
-  if (space.kind === 'rgb' || space.kind === 'gray') {
-    const values = colorValues(operation.operands, space.kind === 'rgb' ? 3 : 1);
-    const converted = deviceCmyk(context, space.source, values);
-    setConvertedZero(context, stroke, converted);
-    return formatted(converted, operation.operator);
+  const last = operands.at(-1);
+  if (space.kind === 'pattern') {
+    // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern takes its colour, in the underlying colour space of the Pattern space, from the operands before its name; a coloured one has none.
+    const converted =
+      context.patternSpace === undefined || space.underlying === undefined || operands.length < 2 || last?.kind !== 'name'
+        ? undefined
+        : convertedColor(context, space.underlying, operands.slice(0, -1));
+    setConvertedZero(context, stroke, converted ?? []);
+    return converted === undefined || last?.kind !== 'name' ? undefined : formatted(converted, `${nameToken(last)} ${operator}`);
   }
-  if (space.kind === 'deviceGray' && context.options.deviceGray === 'promote-to-cmyk') {
-    const value = colorValues(operation.operands, 1)[0] ?? 0;
-    const converted = [0, 0, 0, 1 - value];
-    setConvertedZero(context, stroke, converted);
-    return formatted(converted, operation.operator);
+  const converted = convertedColor(context, space, operands);
+  if (converted === undefined) {
+    return undefined;
   }
-  return undefined;
+  setConvertedZero(context, stroke, converted);
+  return formatted(converted, operator);
 };
 
 const directRgb = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string => {
@@ -478,6 +504,17 @@ const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boo
   return mask?.kind === 'boolean' && mask.value;
 };
 
+/** Whether the XObject that `name` names in `resources` is an image mask, which paints with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2). */
+export const drawsImageMask = (lookUp: LookUp, resources: PdfDictionaryEntries, name: ContentOperand | undefined): boolean => {
+  const category = lookUp(resources.get(XOBJECT));
+  const image = category?.kind === 'dictionary' && name?.kind === 'name' ? lookUp(category.entries.get(name.bytes)) : undefined;
+  if (image?.kind !== 'stream' || !nameEquals(lookUp(image.dictionary.get(SUBTYPE)), 'Image')) {
+    return false;
+  }
+  const mask = lookUp(image.dictionary.get(IMAGE_MASK));
+  return mask?.kind === 'boolean' && mask.value;
+};
+
 const objectOperation = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const { operator } = operation;
   if (operator === 'Do') {
@@ -548,13 +585,22 @@ const paintWith = (context: RewriteContext, channel: 'fill' | 'stroke'): void =>
   }
 };
 
-// A path paints with the colours it fills and strokes with and an image mask with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2); what an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
-const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
+/** The current colours that a path-painting operator or an inline image mask, which paints with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2), paints with. */
+const paintedColors = (operation: SpannedContentOperation<MemoryStreamBytes>): InheritedPaint => {
   const { operator } = operation;
-  if (FILL_PATH.has(operator) || BOTH_PATH.has(operator) || (operator === 'BI' && isImageMask(operation))) {
+  return {
+    fill: FILL_PATH.has(operator) || BOTH_PATH.has(operator) || (operator === 'BI' && isImageMask(operation)),
+    stroke: STROKE_PATH.has(operator) || BOTH_PATH.has(operator),
+  };
+};
+
+// What an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
+const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
+  const { fill, stroke } = paintedColors(operation);
+  if (fill) {
     paintWith(context, 'fill');
   }
-  if (STROKE_PATH.has(operator) || BOTH_PATH.has(operator)) {
+  if (stroke) {
     paintWith(context, 'stroke');
   }
 };
@@ -632,13 +678,16 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
     context.pathStart = undefined;
     return;
   }
-  const fill = FILL_PATH.has(operator) || BOTH_PATH.has(operator);
-  const stroke = STROKE_PATH.has(operator) || BOTH_PATH.has(operator);
+  const { fill, stroke } = paintedColors(operation);
   if (fill || stroke) {
     if (needsNeutralisation(context, fill, stroke)) {
       neutralise(context, context.pathStart ?? operation.start, operation.end);
     }
     context.pathStart = undefined;
+    return;
+  }
+  if (operator === 'Do' && needsNeutralisation(context, true, false) && drawsImageMask(context.lookUp, context.resources, operation.operands[0])) {
+    neutralise(context, operation.start, operation.end);
     return;
   }
   if (TEXT_SHOW.has(operator) && needsNeutralisation(context, TEXT_FILL.has(context.state.textRenderMode), TEXT_STROKE.has(context.state.textRenderMode))) {
@@ -672,6 +721,8 @@ interface ContextConfig {
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly overprintNames?: OverprintNames | undefined;
+  /** The name of the Pattern space over DeviceCMYK that content selects in place of one whose colours are converted, which `resources` must hold wherever they hold such a space; without it, the colours of uncoloured tiling patterns stay as they are. */
+  readonly patternSpace?: PdfName | undefined;
   /** Skip images that the page rewrite converts separately. */
   readonly skipInlineImages?: boolean;
   /** Finds the names of the image XObjects that inline images move to without searching the XObject category; it searches when absent. */
@@ -696,6 +747,7 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: { 
   textUses: [],
   newInlineImages: [],
   overprintNames: config.overprintNames,
+  patternSpace: config.patternSpace,
   inlineNames: config.inlineNames,
   lastImageName: -1,
   kOnly: 0,

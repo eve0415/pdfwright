@@ -1,9 +1,11 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { ShadingItems } from './categoryItems.ts';
 import type { MeshSampleOptions } from './meshSamples.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -15,19 +17,18 @@ import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { shadingItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { decodedFunctionObject } from './decodedFunctionObject.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
+import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { pageResources, pagesWalk } from './pageResources.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
@@ -43,6 +44,7 @@ export interface MeshConversionReport {
 
 interface MeshScan extends ShadingItems {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
   readonly plans: Map<number, MeshPlan>;
 }
@@ -86,32 +88,27 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const integer = (value: PdfDirectObject | undefined, name: string): number => {
-  if (value?.kind !== 'integer' || !Number.isSafeInteger(value.value)) {
-    return invalid(`mesh ${name} is not an integer`);
-  }
-  return value.value;
-};
+const integer = (internals: DocumentInternals, value: PdfDirectObject | undefined, name: string): number =>
+  integerIn(internals, value) ?? invalid(`mesh ${name} is not an integer`);
 
-const numeric = (value: PdfDirectObject): number => numberOf(value) ?? invalid('mesh Decode has a nonnumeric entry');
-
-const arrayNumbers = (value: PdfDirectObject | undefined, length: number): Array<number> => {
-  if (value?.kind !== 'array' || value.items.length !== length) {
-    return invalid('mesh array has the wrong length');
-  }
-  return value.items.map(item => numeric(item));
-};
+const arrayNumbers = (internals: DocumentInternals, value: PdfDirectObject | undefined, length: number): Array<number> =>
+  numbersIn(internals, value, length) ?? invalid(`mesh array does not hold ${String(length)} numbers`);
 
 const colorTransform = (source: ColorSource, options: RewriteColorOptions): ColorTransform => {
   const intent = options.intent === undefined || options.intent === 'document' ? 'relativeColorimetric' : options.intent;
   return conversionTransform(options, source, intent);
 };
 
-const backgroundFor = (value: PdfDirectObject | undefined, channels: number, transform: ColorTransform): PdfDirectObject | undefined => {
+const backgroundFor = (
+  internals: DocumentInternals,
+  value: PdfDirectObject | undefined,
+  config: { readonly channels: number; readonly transform: ColorTransform },
+): PdfDirectObject | undefined => {
+  const { channels, transform } = config;
   if (value === undefined) {
     return undefined;
   }
-  const input = arrayNumbers(value, channels);
+  const input = arrayNumbers(internals, value, channels);
   const output = new Float64Array(4);
   transform.convert(Float64Array.from(input), output);
   return pdfArray([...output].map(component => pdfReal(component)));
@@ -136,16 +133,17 @@ const meshKind = (value: number): 4 | 5 | 6 | 7 | undefined => {
 const sourceChannels = (kind: 'rgb' | 'gray'): 1 | 3 => (kind === 'rgb' ? 3 : 1);
 
 const meshParameters = (config: {
+  internals: DocumentInternals;
   shading: PdfStream;
   type: 4 | 5 | 6 | 7;
   channels: number;
   transform: ColorTransform;
   maxBytes: number;
 }): MeshSampleOptions => {
-  const { shading, type, channels, transform, maxBytes } = config;
-  const coordinateBits = integer(shading.dictionary.get(BITS_PER_COORDINATE), 'BitsPerCoordinate');
-  const componentBits = integer(shading.dictionary.get(BITS_PER_COMPONENT), 'BitsPerComponent');
-  const flagBits = type === 5 ? 0 : integer(shading.dictionary.get(BITS_PER_FLAG), 'BitsPerFlag');
+  const { internals, shading, type, channels, transform, maxBytes } = config;
+  const coordinateBits = integer(internals, shading.dictionary.get(BITS_PER_COORDINATE), 'BitsPerCoordinate');
+  const componentBits = integer(internals, shading.dictionary.get(BITS_PER_COMPONENT), 'BitsPerComponent');
+  const flagBits = type === 5 ? 0 : integer(internals, shading.dictionary.get(BITS_PER_FLAG), 'BitsPerFlag');
   if (
     ![1, 2, 4, 8, 12, 16, 24, 32].includes(coordinateBits) ||
     ![1, 2, 4, 8, 12, 16].includes(componentBits) ||
@@ -161,14 +159,14 @@ const meshParameters = (config: {
     flagBits,
     channels,
     outputChannels: 4,
-    decode: arrayNumbers(shading.dictionary.get(DECODE), 4 + channels * 2),
+    decode: arrayNumbers(internals, shading.dictionary.get(DECODE), 4 + channels * 2),
     transform,
     maxBytes,
   };
 };
 
-const outputDecode = (shading: PdfStream): PdfDirectObject => {
-  const source = shading.dictionary.get(DECODE);
+const outputDecode = (internals: DocumentInternals, shading: PdfStream): PdfDirectObject => {
+  const source = internals.objects.deref(shading.dictionary.get(DECODE));
   if (source?.kind !== 'array') {
     return invalid('mesh Decode is missing');
   }
@@ -179,19 +177,20 @@ const outputDecode = (shading: PdfStream): PdfDirectObject => {
   return pdfArray(ranges);
 };
 
-const decodedFunction = (scan: MeshScan, value: PdfObject): PdfObject => decodedFunctionObject(internalsOf(scan.document), value, 'mesh Function');
+const decodedFunction = ({ internals }: MeshScan, value: PdfObject): PdfObject => decodedFunctionObject(internals, value, 'mesh Function');
 
 const functionReader = (scan: MeshScan): PdfFunctionReader => pdfFunctionReader(item => decodedFunction(scan, item));
 
 const functionEvaluator = (scan: MeshScan, value: PdfDirectObject, channels: number): ((input: ReadonlyArray<number>) => Array<number>) => {
   const read = functionReader(scan);
-  if (value.kind !== 'array') {
+  const items = functionItems(scan.internals, value);
+  if (items === undefined) {
     return read(value);
   }
-  if (value.items.length !== channels) {
+  if (items.length !== channels) {
     return invalid('mesh Function array disagrees with its colour space');
   }
-  const functions = value.items.map(item => read(item));
+  const functions = items.map(item => read(item));
   return input => functions.map(fn => fn(input)[0] ?? 0);
 };
 
@@ -201,7 +200,7 @@ const convertedMeshFunction = (
 ): ConvertedCmykFunction => {
   const { value, channels, transform, domain } = config;
   const original = decodedFunction(scan, value);
-  if (original.kind === 'dictionary' && isStitchingFunction(internalsOf(scan.document), original)) {
+  if (original.kind === 'dictionary' && isStitchingFunction(scan.internals, original)) {
     const read = functionReader(scan);
     return stitchCmykFunction(scan.document, original, child => {
       const decoded = decodedFunction(scan, child);
@@ -248,15 +247,12 @@ const functionMesh = (
   if (functionValue === undefined) {
     return invalid('function-driven mesh has no Function');
   }
-  const decode = arrayNumbers(shading.dictionary.get(DECODE), 6);
+  const { internals } = scan;
+  const decode = arrayNumbers(internals, shading.dictionary.get(DECODE), 6);
   const sampled = convertedMeshFunction(scan, { value: functionValue, channels, transform, domain: decode.slice(4, 6) });
   const discarded: Array<PdfReference> = [];
   if (color.kind === 'reference') {
     discarded.push(color);
-  }
-  const internals = internalsOf(scan.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
   }
   discarded.push(...discardedFunctionObjects(internals, functionValue));
   const originalDecode = shading.dictionary.get(DECODE);
@@ -290,16 +286,14 @@ const validateLattice = (type: 4 | 5 | 6 | 7, verticesPerRow: number | undefined
 
 const encodedMesh = (config: { scan: MeshScan; shading: PdfStream; type: 4 | 5 | 6 | 7; channels: number; transform: ColorTransform }): EncodedMesh => {
   const { scan, shading, type, channels, transform } = config;
-  const internals = internalsOf(scan.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = scan;
   const data = decodedData(internals, shading);
   if (typeof data === 'string') {
     return invalid(`mesh stream cannot be decoded: ${data}`);
   }
-  const parameters = meshParameters({ shading, type, channels, transform, maxBytes: Math.min(internals.maxDecodedBytes, MAX_MESH_WORKING_BYTES) });
-  const verticesPerRow = type === 5 ? integer(shading.dictionary.get(VERTICES_PER_ROW), 'VerticesPerRow') : undefined;
+  const maxBytes = Math.min(internals.maxDecodedBytes, MAX_MESH_WORKING_BYTES);
+  const parameters = meshParameters({ internals, shading, type, channels, transform, maxBytes });
+  const verticesPerRow = type === 5 ? integer(internals, shading.dictionary.get(VERTICES_PER_ROW), 'VerticesPerRow') : undefined;
   const refined =
     channels === 3
       ? subdivideMesh(data, {
@@ -329,7 +323,8 @@ const encodedMesh = (config: { scan: MeshScan; shading: PdfStream; type: 4 | 5 |
 
 const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: PdfStream }, resources: PdfDictionaryEntries): MeshPlan | undefined => {
   const { reference, shading } = target;
-  const type = meshKind(integer(shading.dictionary.get(SHADING_TYPE), 'ShadingType'));
+  const { internals } = scan;
+  const type = meshKind(integer(internals, shading.dictionary.get(SHADING_TYPE), 'ShadingType'));
   if (type === undefined) {
     return undefined;
   }
@@ -347,7 +342,7 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
   }
   const channels = sourceChannels(space.kind);
   const transform = colorTransform(space.source, scan.options);
-  const background = backgroundFor(shading.dictionary.get(BACKGROUND), channels, transform);
+  const background = backgroundFor(internals, shading.dictionary.get(BACKGROUND), { channels, transform });
   if (shading.dictionary.get(FUNCTION) !== undefined) {
     return functionMesh(scan, { reference, shading, color, channels, transform, background });
   }
@@ -356,7 +351,7 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
     reference,
     shading,
     data: converted.data,
-    decode: outputDecode(shading),
+    decode: outputDecode(internals, shading),
     background,
     discarded: color.kind === 'reference' ? [color] : [],
     function: undefined,
@@ -369,13 +364,9 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
 };
 
 const scanResources = (scan: MeshScan, resources: PdfDictionaryEntries): void => {
-  const internals = internalsOf(scan.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
   for (const items of [scan.shadings, scan.patternShadings]) {
     for (const reference of items.take(resources)) {
-      const shading = scan.plans.has(reference.objectNumber) ? undefined : internals.objects.deref(reference);
+      const shading = scan.plans.has(reference.objectNumber) ? undefined : scan.internals.objects.deref(reference);
       if (shading?.kind !== 'stream') {
         continue;
       }
@@ -389,27 +380,17 @@ const scanResources = (scan: MeshScan, resources: PdfDictionaryEntries): void =>
 
 /** Converts unfunctioned Type 4–7 meshes to adaptively refined CMYK triangles. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections. */
 export const convertMeshShadings = (document: LoadedDocument, options: RewriteColorOptions): MeshConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const scan: MeshScan = { document, options, plans: new Map(), ...shadingItems(internals.objects, 'stream') };
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      return invalid('page entry is missing');
-    }
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(page).resources() };
-    const unreadable = walkResources(internals, entry, {
-      resources,
-      visit: visit => {
-        scanResources(scan, visit.resources);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('mesh shading resources cannot be read', 'unreadable-resource');
-    }
+  const scan: MeshScan = { document, internals, options, plans: new Map(), ...shadingItems(internals.objects, 'stream') };
+  const visit = ({ resources }: ResourceVisit): void => {
+    scanResources(scan, resources);
+  };
+  const walk = pagesWalk(internals, visit, 'mesh shading resources cannot be read');
+  for (const page of pageResources(internals)) {
+    walk(page);
   }
   const discarded: Array<PdfReference> = [];
   for (const plan of scan.plans.values()) {

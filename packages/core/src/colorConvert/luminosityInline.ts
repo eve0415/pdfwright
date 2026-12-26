@@ -14,7 +14,7 @@ import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { currentMeter } from '../operation/operation.ts';
+import { chargeImage, currentMeter } from '../operation/operation.ts';
 
 import { imageByteRows, readImageSample } from './imageRows.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
@@ -109,14 +109,15 @@ const graySamples = (config: {
   return output;
 };
 
-/** ISO 32000-1:2008, 8.9.7 Table 93 gives inline image entries the same meanings as image dictionary entries. */
+/** The gray inline image that replaces an RGB one, or null for one that stays as it is: a gray image, or an image mask, which has no colour space (8.9.6.2). ISO 32000-1:2008, 8.9.7 Table 93 gives inline image entries the same meanings as image dictionary entries. */
 export const grayInlineImage = (
   image: InlineImage<MemoryStreamBytes>,
   gray: (values: ReadonlyArray<number>) => number,
   maxDecodedBytes: number,
 ): Uint8Array | null => {
   const entries = parameters(image);
-  if (!isRgb(entries)) {
+  const mask = entries.get('ImageMask');
+  if ((mask?.kind === 'boolean' && mask.value) || !isRgb(entries)) {
     return null;
   }
   const width = integer(entries.get('Width'), 'Width');
@@ -131,6 +132,8 @@ export const grayInlineImage = (
   if (!Number.isSafeInteger((inputRowBytes + outputRowBytes) * height) || (inputRowBytes + outputRowBytes) * height > maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'luminosity inline image exceeds maxDecodedBytes');
   }
+  // Counted before it is decoded, as convertInlineImage counts it.
+  chargeImage({}, inputRowBytes * height);
   const filter = entries.get('Filter');
   const parms = entries.get('DecodeParms');
   const dictionary = new PdfDictionaryEntries();

@@ -17,6 +17,7 @@ import type { Found, InheritedCache } from '../../document/loadedPage.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
+import type { ResourceVisit, ResourceWalk, UnreadableObject } from '../../resourceGraph/walkResources.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { compareBytes } from '../../bytes/compareBytes.ts';
@@ -41,10 +42,11 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { walkResources } from '../../resourceGraph/walkResources.ts';
+import { walkAnnotationResources, walkPageResources, walkResources } from '../../resourceGraph/walkResources.ts';
 import { invisibleAlpha, isType3Text, paintsInTextColour } from '../paints/paintMark.ts';
+import { sharedResourcesKey } from '../sharedResources.ts';
 
-import { colorSpaceColorants, separationKind } from './colorSpaceColorants.ts';
+import { colorSpaceColorants, MAX_COLORANTS_ENTRIES, separationKind } from './colorSpaceColorants.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -176,6 +178,23 @@ interface Use {
   inResources: boolean;
 }
 
+/** What the resource dictionaries that pages share declare on each of them, whatever else the page reads. */
+interface DeclaredResources {
+  /** In the order they are read, each once by name, kind, alternate definition and whether a Colorants dictionary only lists it. */
+  readonly colorants: ReadonlyArray<SpaceColorant>;
+  readonly warnings: ReadonlyArray<readonly [InspectWarning, boolean]>;
+  /** The Colorants entries read, which count for a page as if it read them itself. */
+  readonly entries: number;
+}
+
+/** What a scan has declared so far, for `DeclaredResources`. */
+interface Recording {
+  readonly colorants: Array<SpaceColorant>;
+  /** The kind, alternate definition and listing that `colorants` holds each colorant with. */
+  readonly known: Map<Use, Set<string>>;
+  readonly warnings: Array<readonly [InspectWarning, boolean]>;
+}
+
 /** Why a paint or selection does not count for the page: inside a soft mask, in an annotation that does not print, or hidden by optional content; none when it counts. */
 type Place = ReadonlyArray<'soft-mask' | 'annotation-not-printed' | 'hidden-optional-content'>;
 
@@ -242,6 +261,8 @@ class PageScan {
   private readonly spaces = new Map<PdfObject, SpaceUses>();
   /** The indirect category dictionaries of resources read, each with the category it was read as. */
   private readonly categories = new Set<string>();
+  /** What is declared while `declaring` runs. */
+  private recording: Recording | undefined;
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap(), names: new LongNameKeys() };
   private readonly readValue: ObjectReader = value => this.read(value);
   private readonly defaults = new DefaultColorSpaces(this.readValue);
@@ -258,6 +279,7 @@ class PageScan {
 
   warn(warning: InspectWarning, incomplete: boolean): void {
     this.warnings.add(warning.code, warning.detail, this.warningPhase, warning.reason);
+    this.recording?.warnings.push([warning, incomplete]);
     if (incomplete) {
       this.complete = false;
     }
@@ -301,6 +323,7 @@ class PageScan {
     const uses: Array<Use> = [];
     for (const colorant of colorants) {
       const use = this.colorant(colorant);
+      this.record(colorant, use);
       if (colorant.component) {
         uses.push(use);
       } else {
@@ -310,6 +333,20 @@ class PageScan {
     const read: SpaceUses = { uses, applied: new Set() };
     this.spaces.set(space, read);
     return read;
+  }
+
+  private record(colorant: SpaceColorant, use: Use): void {
+    if (this.recording === undefined) {
+      return;
+    }
+    const { colorants, known } = this.recording;
+    const key = `${colorant.kind} ${String(colorant.component)} ${colorant.alternate?.definition ?? ''}`;
+    const keys = known.get(use) ?? new Set();
+    known.set(use, keys);
+    if (!keys.has(key)) {
+      keys.add(key);
+      colorants.push(colorant);
+    }
   }
 
   private colorant({ name, kind, alternate }: SpaceColorant): Use {
@@ -514,6 +551,39 @@ class PageScan {
     }
   }
 
+  /** What `read`, which reads only resource dictionaries, declares on this scan, which must have read nothing before. */
+  declaring(read: () => void): DeclaredResources {
+    const recording: Recording = { colorants: [], known: new Map(), warnings: [] };
+    this.recording = recording;
+    read();
+    this.recording = undefined;
+    return { colorants: recording.colorants, warnings: recording.warnings, entries: this.budget.entries };
+  }
+
+  /**
+   * Whether the Colorants entries that `declared` read stay within the page's limit however many of them the page read before.
+   * Past it, the page has to read the resources itself, which counts a dictionary it already read once.
+   */
+  admits({ entries }: DeclaredResources): boolean {
+    return this.budget.entries + entries <= MAX_COLORANTS_ENTRIES;
+  }
+
+  /** Declares what `declaring` found. */
+  declare({ colorants, warnings }: DeclaredResources): void {
+    chargeItems(colorants.length + warnings.length);
+    for (const colorant of colorants) {
+      const use = this.colorant(colorant);
+      if (colorant.component) {
+        use.inResources = true;
+      } else {
+        use.declared.add('nchannel-colorants');
+      }
+    }
+    for (const [warning, incomplete] of warnings) {
+      this.warn(warning, incomplete);
+    }
+  }
+
   // 14.11.4, Table 364: DeviceColorant is "The name of the device colorant to be used in rendering this separation", a name or a string; ColorSpace "An array defining a Separation or DeviceN colour space". The name gives no kind, so the kind guessed from it gives way to that of any colour space naming the colorant.
   separationInfo(page: PdfDictionaryEntries | undefined): void {
     const { objects } = this.document;
@@ -568,6 +638,8 @@ interface Scan {
   readonly document: DocumentInternals;
   readonly fonts: FontCache;
   readonly cache: InheritedCache;
+  /** The resource dictionaries that pages can share, by `sharedResourcesKey`, each with what it declares once a second page has it. */
+  readonly shared: Map<string, DeclaredResources | undefined>;
   /** The interpreter limits applied to each page. */
   readonly limits: InterpreterLimits;
   /** The reader of the document's optional content, shared between the pages, or `ignore`. */
@@ -576,7 +648,7 @@ interface Scan {
   readonly held: Pick<InterpretOptions, 'held' | 'kept'>;
 }
 
-const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan): void => {
+const scanResources = ({ document, cache, shared }: Scan, index: number, scan: PageScan): void => {
   const page = document.pages[index];
   if (page === undefined) {
     return;
@@ -599,22 +671,48 @@ const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan)
     }
     scan.warn(inspectWarning('content-unreadable', `the page cannot be read: ${error.message}`, error.reason), true);
   }
-  const unread = walkResources(document, page, {
-    resources: found?.value,
-    owner: pageResourcesOwner(found, page),
-    visit: ({ resources }) => {
+  // Walks resource dictionaries, which declare what they hold on `on`.
+  const walk = (on: PageScan, reached: (handlers: Omit<ResourceWalk, 'resources'>) => ReadonlyArray<UnreadableObject>): void => {
+    const visit = ({ resources }: ResourceVisit): void => {
       try {
-        scan.resources(resources);
+        on.resources(resources);
       } catch (error: unknown) {
         if (!unreadable(error)) {
           throw error;
         }
-        scan.warn(inspectWarning('content-unreadable', `a resource cannot be read: ${error.message}`, error.reason), true);
+        on.warn(inspectWarning('content-unreadable', `a resource cannot be read: ${error.message}`, error.reason), true);
       }
-    },
-  });
-  for (const object of unread) {
-    scan.warn(inspectWarning('content-unreadable', object.reason, object.errorReason), true);
+    };
+    for (const object of reached({ owner: pageResourcesOwner(found, page), visit })) {
+      on.warn(inspectWarning('content-unreadable', object.reason, object.errorReason), true);
+    }
+  };
+  const walkOwn = (on: PageScan): void => {
+    walk(on, handlers => walkPageResources(document, { ...handlers, resources: found?.value }));
+  };
+  // ISO 32000-1:2008, 7.7.3.4: any number of pages can name or inherit one resource dictionary, which declares the same colorants on each.
+  // The first page reads it as it reads a dictionary of its own; for the second it is read by a scan that has read nothing else, so that what it declares depends on no page.
+  const key = sharedResourcesKey(found);
+  if (key === undefined || !shared.has(key)) {
+    if (key !== undefined) {
+      shared.set(key, undefined);
+    }
+    walk(scan, handlers => walkResources(document, page, { ...handlers, resources: found?.value }));
+    return;
+  }
+  walk(scan, handlers => walkAnnotationResources(document, page, handlers));
+  let declared = shared.get(key);
+  if (declared === undefined) {
+    const reader = new PageScan(document, new PageWarnings('distinct'));
+    declared = reader.declaring(() => {
+      walkOwn(reader);
+    });
+    shared.set(key, declared);
+  }
+  if (scan.admits(declared)) {
+    scan.declare(declared);
+  } else {
+    walkOwn(scan);
   }
 };
 
@@ -745,7 +843,7 @@ const scanPages = (
             fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
           },
         };
-  const context: Scan = { document: parts, fonts, cache: createInheritedCache(), limits, optionalContent, held };
+  const context: Scan = { document: parts, fonts, cache: createInheritedCache(), shared: new Map(), limits, optionalContent, held };
   try {
     let warningsLeft = MAX_INSPECT_WARNINGS;
     return pages.map(index => {

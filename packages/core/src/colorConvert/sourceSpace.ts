@@ -24,6 +24,10 @@ export type SourceSpace =
   | { readonly kind: 'pattern'; readonly underlying?: SourceSpace }
   | { readonly kind: 'untouched' };
 
+/** Whether conversion turns the components of a colour in `space` into those of a DeviceCMYK colour, where `deviceGray` is the option of that name in `RewriteColorOptions`. */
+export const convertsToCmyk = (deviceGray: 'keep' | 'promote-to-cmyk' | undefined, space: SourceSpace): boolean =>
+  space.kind === 'rgb' || space.kind === 'gray' || (space.kind === 'deviceGray' && deviceGray === 'promote-to-cmyk');
+
 export interface SourceSpaceOptions {
   readonly iccGray?: 'convert' | 'keep';
 }

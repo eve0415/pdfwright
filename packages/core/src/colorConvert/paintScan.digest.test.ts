@@ -93,8 +93,9 @@ describe('digests the carrier scan computes', () => {
   // Each page compares the X it names with the X of the pages before it, by form 7's dictionary, walked once for the scan, and its data, digested once for the scan, so a further page costs the same steps however long either is.
   it('digests the content of a form that every page compares once and charges each further page the same steps however long the content and dictionary of the form are', () => {
     expect([formScan(2).digests, formScan(32).digests, formScan(32, { length: 4 * FORM_LENGTH, pad: 4000 }).digests]).toStrictEqual([1, 1, 1]);
-    expect([furtherFormSteps({}), furtherFormSteps({ length: 4 * FORM_LENGTH }), furtherFormSteps({ pad: 4000 })]).toStrictEqual([14, 14, 14]);
-    expect(formScan(32, { pad: 4000 }).steps - formScan(2, { pad: 4000 }).steps).toBe(30 * 14);
+    // Two of the steps are for finding, under overprint mode 1, whether X is an image mask: one for the read and one for its value in the page's resources.
+    expect([furtherFormSteps({}), furtherFormSteps({ length: 4 * FORM_LENGTH }), furtherFormSteps({ pad: 4000 })]).toStrictEqual([16, 16, 16]);
+    expect(formScan(32, { pad: 4000 }).steps - formScan(2, { pad: 4000 }).steps).toBe(30 * 16);
   });
 
   // The document keeps fewer parsed bytes than form 7 holds, so each lookup of it parses it again, with data in a new buffer, while the scan reads it once for all pages; form 8 is another object with the same data, which the scan digests once more and compares by its bytes.

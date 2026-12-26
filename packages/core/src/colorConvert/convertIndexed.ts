@@ -1,7 +1,10 @@
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { CategoryItems } from './categoryItems.ts';
+import type { PageResources } from './pageResources.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
@@ -13,15 +16,15 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { imageItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 
+/** The Indexed spaces converted, those of a resource dictionary counted once however many pages share it. */
 export interface IndexedConversionReport {
   readonly indexed: number;
 }
@@ -32,21 +35,24 @@ interface IndexedContext {
   readonly options: RewriteColorOptions;
 }
 
+/** The new resources of the pages whose resources are one dictionary, or undefined when no space in it is replaced. */
 interface PageUpdate {
-  readonly reference: PdfReference;
-  readonly resources: PdfDictionaryEntries;
-  readonly discarded: ReadonlyArray<PdfReference>;
-}
-
-interface PageResult {
-  readonly update: PageUpdate | undefined;
-  readonly count: number;
+  readonly references: Array<PdfReference>;
+  readonly converted: ResourceResult;
 }
 
 interface ResourceResult {
   readonly resources: PdfDictionaryEntries | undefined;
   readonly discarded: ReadonlyArray<PdfReference>;
   readonly count: number;
+}
+
+/** The new resources that one pass gives pages, carriers and images. */
+interface ResourceUpdates {
+  readonly pages: ReadonlyMap<string, PageUpdate>;
+  readonly images: ReadonlyMap<number, ImageUpdate>;
+  readonly carriers: ReadonlyArray<CarrierUpdate>;
+  readonly seen: CarrierSeen;
 }
 
 interface CarrierUpdate {
@@ -63,7 +69,6 @@ interface ImageUpdate {
 }
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
-const RESOURCES = pdfName('Resources').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -95,18 +100,25 @@ export const convertedIndexedSpace = (options: RewriteColorOptions, space: Index
   return lookup === undefined ? undefined : pdfArray([pdfName('Indexed'), pdfName('DeviceCMYK'), pdfInteger(space.hival), pdfString(lookup, 'hex')]);
 };
 
-const convertIndexedColorSpace = (context: IndexedContext, value: PdfDirectObject): PdfDirectObject | undefined => {
-  const resolved = resolveSourceSpace(context.document, value, {
-    resources: context.resources,
-    sourceRgbProfile: context.options.sourceRgbProfile,
-    options: { iccGray: context.options.iccGray ?? 'convert' },
-  });
-  return resolved.kind === 'indexed' ? convertedIndexedSpace(context.options, resolved) : undefined;
+/** The Indexed space that takes the place of `space`, or a Pattern space over the one that takes the place of its underlying space, whose operands, an index, stay as they are. */
+const convertedIndexedResource = (options: RewriteColorOptions, space: SourceSpace): PdfDirectObject | undefined => {
+  if (space.kind === 'indexed') {
+    return convertedIndexedSpace(options, space);
+  }
+  const converted = space.kind === 'pattern' && space.underlying?.kind === 'indexed' ? convertedIndexedSpace(options, space.underlying) : undefined;
+  return converted === undefined ? undefined : pdfArray([pdfName('Pattern'), converted]);
 };
+
+const sourceSpaceOf = ({ document, resources, options }: IndexedContext, value: PdfDirectObject): SourceSpace =>
+  resolveSourceSpace(document, value, {
+    resources,
+    sourceRgbProfile: options.sourceRgbProfile,
+    options: { iccGray: options.iccGray ?? 'convert' },
+  });
 
 /** `unconverted` keeps the references of the ColorSpace categories found to hold nothing to convert, which holds for every resource dictionary that names them, so that none is read again. */
 const convertedResources = (context: IndexedContext, unconverted: Set<string>): ResourceResult => {
-  const { document, resources, options } = context;
+  const { document, resources } = context;
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -122,7 +134,7 @@ const convertedResources = (context: IndexedContext, unconverted: Set<string>): 
   const discarded: Array<PdfReference> = [];
   let count = 0;
   for (const [name, value] of colors.entries.entries()) {
-    const replacement = convertIndexedColorSpace({ document, resources, options }, value);
+    const replacement = convertedIndexedResource(context.options, sourceSpaceOf(context, value));
     if (replacement === undefined) {
       continue;
     }
@@ -146,13 +158,21 @@ const convertedResources = (context: IndexedContext, unconverted: Set<string>): 
   return { resources: changed, discarded, count };
 };
 
-const pageUpdate = (document: LoadedDocument, index: number, options: RewriteColorOptions, unconverted: Set<string>): PageResult => {
-  const page = document.page(index);
-  const converted = convertedResources({ document, resources: page.resources(), options }, unconverted);
-  return {
-    update: converted.resources === undefined ? undefined : { reference: page.reference, resources: converted.resources, discarded: converted.discarded },
-    count: converted.count,
-  };
+/** Plans the resources of `page`, once for the pages that share them, and gives the number of spaces it replaces in them for the first of those pages. */
+const planPage = (
+  context: Omit<IndexedContext, 'resources'>,
+  page: PageResources,
+  state: { readonly updates: Map<string, PageUpdate>; readonly unconverted: Set<string> },
+): number => {
+  const { updates, unconverted } = state;
+  const known = updates.get(page.key);
+  if (known !== undefined) {
+    known.references.push(page.entry.reference);
+    return 0;
+  }
+  const converted = convertedResources({ ...context, resources: page.entries }, unconverted);
+  updates.set(page.key, { references: [page.entry.reference], converted });
+  return converted.count;
 };
 
 const planImages = (context: IndexedContext, images: CategoryItems<PdfReference>, updates: Map<number, ImageUpdate>): void => {
@@ -170,7 +190,8 @@ const planImages = (context: IndexedContext, images: CategoryItems<PdfReference>
     if (original === undefined) {
       continue;
     }
-    const replacement = convertIndexedColorSpace({ document, resources, options }, original);
+    const space = sourceSpaceOf(context, original);
+    const replacement = space.kind === 'indexed' ? convertedIndexedSpace(options, space) : undefined;
     if (replacement === undefined) {
       continue;
     }
@@ -196,7 +217,7 @@ const planCarriers = (
   }
   let count = 0;
   for (const carrier of resourceCarriers(internals, { ...page, resources: context.resources }, state.seen)) {
-    const converted = convertedResources({ document: context.document, resources: carrier.resources, options: context.options }, state.unconverted);
+    const converted = convertedResources({ ...context, resources: carrier.resources }, state.unconverted);
     if (converted.resources !== undefined) {
       state.updates.push({ carrier, resources: converted.resources, discarded: converted.discarded });
       count += converted.count;
@@ -205,65 +226,18 @@ const planCarriers = (
   return count;
 };
 
-/** Converts Indexed lookup tables in effective page ColorSpace resources and in the own resources of every form, tiling pattern, Type 3 font and appearance stream they reach, without changing painted indices. The ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep their lookups. */
-export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteColorOptions): IndexedConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const updates: Array<PageUpdate> = [];
-  const images = imageItems(internals.objects);
-  const imageUpdates = new Map<number, ImageUpdate>();
-  const carrierUpdates: Array<CarrierUpdate> = [];
-  const unconverted = new Set<string>();
-  const seenCarriers = carrierSeen();
-  let indexed = 0;
-  for (const [index, entry] of internals.pages.entries()) {
-    const planned = pageUpdate(document, index, options, unconverted);
-    if (planned.update !== undefined) {
-      updates.push(planned.update);
-    }
-    indexed += planned.count;
-    indexed += planCarriers(
-      { document, resources: document.page(index).resources(), options },
-      { index, reference: entry.reference },
-      {
-        seen: seenCarriers,
-        updates: carrierUpdates,
-        unconverted,
-      },
-    );
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(index).resources() };
-    const unreadable = walkResources(internals, entry, {
-      resources,
-      visit: visit => {
-        planImages({ document, resources: visit.resources, options }, images, imageUpdates);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('Indexed image resources cannot be read', 'unreadable-resource');
-    }
-  }
-  indexed += imageUpdates.size;
-  if (updates.length === 0 && imageUpdates.size === 0 && carrierUpdates.length === 0) {
-    return { indexed };
+const applyUpdates = (document: LoadedDocument, internals: DocumentInternals, updates: ResourceUpdates): void => {
+  const pages = [...updates.pages.values()];
+  if (pages.every(({ converted }) => converted.resources === undefined) && updates.images.size === 0 && updates.carriers.length === 0) {
+    return;
   }
   const discarded: Array<PdfReference> = [];
-  for (const update of updates) {
-    const page = document.get(update.reference);
-    if (page.kind !== 'dictionary') {
-      return invalid('page is not a dictionary');
+  for (const { references, converted } of pages) {
+    if (converted.resources !== undefined) {
+      discarded.push(...replacePageResources(document, references, converted.resources), ...converted.discarded);
     }
-    const oldResources = page.entries.get(RESOURCES);
-    if (oldResources?.kind === 'reference') {
-      discarded.push(oldResources);
-    }
-    discarded.push(...update.discarded);
-    page.entries.set(RESOURCES, pdfDictionary(update.resources));
-    document.set(update.reference, page);
   }
-  for (const update of imageUpdates.values()) {
+  for (const update of updates.images.values()) {
     const dictionary = new PdfDictionaryEntries(update.image.dictionary.entries());
     dictionary.set(COLOR_SPACE, update.colorSpace);
     document.set(update.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(update.image.data) });
@@ -271,13 +245,43 @@ export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteC
       discarded.push(update.discarded);
     }
   }
-  const replacement = new CarrierReplacement(document, seenCarriers);
-  for (const update of carrierUpdates) {
+  const replacement = new CarrierReplacement(document, updates.seen);
+  for (const update of updates.carriers) {
     replacement.replace(update.carrier, update.resources);
     discarded.push(...update.discarded);
   }
   discarded.push(...replacement.finish());
   deleteDiscarded(document, internals, discarded);
   internals.objects.requireFullRewrite('color-conversion');
-  return { indexed };
+};
+
+/** Converts Indexed lookup tables in effective page ColorSpace resources, also those of the underlying spaces of Pattern spaces, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream they reach, without changing painted indices. The ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep their lookups. */
+export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteColorOptions): IndexedConversionReport => {
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    return invalid('document internals are unavailable');
+  }
+  const pages = new Map<string, PageUpdate>();
+  const images = new Map<number, ImageUpdate>();
+  const carriers: Array<CarrierUpdate> = [];
+  const seen = carrierSeen();
+  const shared = { document, options };
+  const unconverted = new Set<string>();
+  const items = imageItems(internals.objects);
+  const visit = ({ resources }: ResourceVisit): void => {
+    planImages({ document, resources, options }, items, images);
+  };
+  const walk = pagesWalk(internals, visit, 'Indexed image resources cannot be read');
+  let indexed = 0;
+  for (const page of pageResources(internals)) {
+    indexed += planPage(shared, page, { updates: pages, unconverted });
+    indexed += planCarriers(
+      { ...shared, resources: page.entries },
+      { index: page.index, reference: page.entry.reference },
+      { seen, updates: carriers, unconverted },
+    );
+    walk(page);
+  }
+  applyUpdates(document, internals, { pages, images, carriers, seen });
+  return { indexed: indexed + images.size };
 };

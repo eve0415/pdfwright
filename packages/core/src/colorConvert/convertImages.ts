@@ -8,6 +8,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { CategoryItems } from './categoryItems.ts';
 import type { RowMatte } from './imageRows.ts';
 import type { PaintPlan } from './paintScan.ts';
@@ -31,7 +32,6 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { chargeImage, currentMeter } from '../operation/operation.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { imageItems } from './categoryItems.ts';
 import { conversionTransform, noteAmbiguousJpeg } from './conversionTransforms.ts';
@@ -39,8 +39,8 @@ import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
+import { pageResources, pagesWalk } from './pageResources.ts';
 import { scanPaint } from './paintScan.ts';
-import { checkConversionRefusals } from './preflight.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 
 export interface ImageConversionReport {
@@ -50,6 +50,14 @@ export interface ImageConversionReport {
     readonly filter: 'DCTDecode' | 'JPXDecode';
     readonly tagged: 'added' | 'existing' | 'jpx-colr';
   }>;
+}
+
+/** What the resource dictionaries that the image pass goes through hold for the passes after it, so that a document pays for the passes it needs. */
+export interface ResourceSurvey {
+  /** A ColorSpace category, or an image in an Indexed, Separation or DeviceN space, which the passes over those spaces convert. */
+  colorSpaces: boolean;
+  /** A Shading or Pattern category, which the shading passes convert. */
+  shadings: boolean;
 }
 
 interface ImagePlan {
@@ -75,6 +83,7 @@ interface ImageScan {
   readonly seen: Map<number, string>;
   /** The intent in force where content paints each image without an Intent entry, by object number, or `conflict` for one painted under more than one. */
   readonly uses: Map<number, RenderingIntent | 'conflict'>;
+  readonly survey: ResourceSurvey | undefined;
   /** The first resolved space of each colour source, by `spaceKey`, so that the images in one ICC profile hold one parsed copy of it. */
   readonly spaces: Map<string, SourceSpace>;
 }
@@ -108,6 +117,8 @@ interface SoftMaskMatte {
 }
 
 const XOBJECT = pdfName('XObject').bytes;
+const SHADING = pdfName('Shading').bytes;
+const PATTERN = pdfName('Pattern').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
@@ -745,6 +756,9 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     options: { iccGray: scan.options.iccGray ?? 'convert' },
   });
   if (resolved.kind !== 'rgb' && resolved.kind !== 'gray') {
+    if (scan.survey !== undefined && resolved.kind !== 'deviceGray' && resolved.kind !== 'untouched') {
+      scan.survey.colorSpaces = true;
+    }
     return;
   }
   const key = spaceKey(resolved);
@@ -777,6 +791,10 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
 };
 
 const scanResources = (scan: ImageScan, resources: PdfDictionaryEntries): void => {
+  if (scan.survey !== undefined) {
+    scan.survey.colorSpaces ||= resources.has(COLOR_SPACE);
+    scan.survey.shadings ||= resources.has(SHADING) || resources.has(PATTERN);
+  }
   for (const reference of scan.images.take(resources)) {
     const image = deref(scan, reference);
     if (image?.kind === 'stream') {
@@ -903,9 +921,8 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
   return { converted, keptRgbImages };
 };
 
-/** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile; with the `document` intent, an image without Intent takes the intent in force where the content that `plan` follows paints it, and one whose samples it converts that is painted with two intents throws ValidationError `color-space`. */
-export const convertImages = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): ImageConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
+/** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile; with the `document` intent, an image without Intent takes the intent in force where the content that `plan` follows paints it, and one whose samples it converts that is painted with two intents throws ValidationError `color-space`. Notes in `survey` what the resources it goes through hold. */
+export const convertImages = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan, survey?: ResourceSurvey): ImageConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
@@ -918,26 +935,18 @@ export const convertImages = (document: LoadedDocument, options: RewriteColorOpt
     images: imageItems(internals.objects),
     seen: new Map(),
     uses: new Map(),
+    survey,
     spaces: new Map(),
   };
   if (options.intent === undefined || options.intent === 'document') {
     collectImageIntents(scan, plan ?? scanPaint(document, options));
   }
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing', 'color-space');
-    }
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(page).resources() };
-    const unreadable = walkResources(internals, entry, {
-      resources,
-      visit: visit => {
-        scanResources(scan, visit.resources);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('image resources cannot be read', 'unreadable-resource');
-    }
+  const visit = ({ resources }: ResourceVisit): void => {
+    scanResources(scan, resources);
+  };
+  const walk = pagesWalk(internals, visit, 'image resources cannot be read');
+  for (const page of pageResources(internals)) {
+    walk(page);
   }
   const report = applyPlans(scan);
   // The producers hold the scan until the document is saved.

@@ -1,13 +1,12 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { MetadataChange } from '../metadata/setMetadata.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { PdfX4PageChange, PdfX4PageOptions } from '../pdfx/preparePages.ts';
 import type { PdfX4MetadataOptions } from '../pdfx/writeMetadata.ts';
 import type { OutputIntentChange, OutputIntentOptions } from '../pdfx/writeOutputIntent.ts';
 import type { FormConversionReport } from './convertForms.ts';
-import type { GroupConversionReport } from './convertGroups.ts';
-import type { ImageConversionReport } from './convertImages.ts';
+import type { GroupConversionReport, GroupFindings } from './convertGroups.ts';
+import type { ImageConversionReport, ResourceSurvey } from './convertImages.ts';
 import type { IndexedConversionReport } from './convertIndexed.ts';
 import type { MeshConversionReport } from './convertMeshes.ts';
 import type { OtherCarrierReport } from './convertOtherCarriers.ts';
@@ -32,6 +31,7 @@ import { convertMeshShadings } from './convertMeshes.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
 import { convertSpotSpaces } from './convertSpots.ts';
+import { withDeferredDeletes } from './discardedObjects.ts';
 import { carrierScanBudget, scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { rewritePageColors } from './rewritePage.ts';
@@ -77,7 +77,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
       throw new ValidationError('sourceRgbProfile must be an RGB ICC profile', 'color-space');
     }
     const policy = options.outputIntent.existing === undefined ? {} : { existing: options.outputIntent.existing };
-    checkConversionRefusals(document, outputProfile, { outputIntent: policy });
+    const checkProfiles = checkConversionRefusals(document, outputProfile, { outputIntent: policy });
     const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
     const pdfx = options.pdfx !== undefined && options.pdfx !== false;
     const internals = internalsOf(document);
@@ -91,42 +91,35 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
         // The first reason given is the one an incremental save reports, and the output intent would give its own.
         internals.objects.requireFullRewrite('color-conversion');
         const outputIntent = writeGtsPdfxOutputIntent(document, { outputProfile: options.outputProfile, ...options.outputIntent, pdfx });
-        // ISO 32000-1:2008, 11.6.5.2, Table 144: a luminosity mask takes its values from the RGB content of its group, so masks are planned before any other pass converts that content.
-        const refusals: Array<UnsupportedFeatureError> = [];
-        const groups = convertTransparencyGroups(document, conversion, refusals);
-        // ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5: forms, coloured tiling patterns and Type 3 glyphs start in the graphics state of the content that paints them, so they are planned from that content before any of it is rewritten, and every refusal of the plan comes before its first write.
-        const plan = scanPaint(document, conversion, budget);
-        const forms = convertForms(document, conversion, plan);
-        const page = rewritePageColors(document, conversion);
-        const images = convertImages(document, conversion, plan);
-        const indexed = convertIndexedSpaces(document, conversion);
-        const spots = convertSpotSpaces(document, conversion);
-        // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
-        const shadings = convertShadings(document, conversion, budget, plan.inherited);
-        const meshes = convertMeshShadings(document, conversion);
-        const otherCarriers = convertOtherCarriers(document, conversion, plan);
+        const converted = withDeferredDeletes(document, internals, () => {
+          // ISO 32000-1:2008, 11.6.5.2, Table 144: a luminosity mask takes its values from the RGB content of its group, so masks are planned before any other pass converts that content.
+          const findings: GroupFindings = { refusal: undefined, patternSpace: undefined };
+          const groups = convertTransparencyGroups(document, conversion, findings);
+          const { refusal, patternSpace } = findings;
+          // ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5: forms, coloured tiling patterns and Type 3 glyphs start in the graphics state of the content that paints them, so they are planned from that content before any of it is rewritten, and every refusal of the plan comes before its first write.
+          const plan = scanPaint(document, conversion, budget, patternSpace);
+          const forms = convertForms(document, conversion, plan);
+          const page = rewritePageColors(document, conversion, patternSpace);
+          const survey: ResourceSurvey = { colorSpaces: false, shadings: false };
+          const images = convertImages(document, conversion, plan, survey);
+          // The passes after the images read the colour spaces, DefaultCMYK among them, so its profile is checked before they do, and again once every pass has written.
+          checkProfiles();
+          const indexed = survey.colorSpaces ? convertIndexedSpaces(document, conversion) : { indexed: 0 };
+          const spots = survey.colorSpaces ? convertSpotSpaces(document, conversion) : { separations: 0, deviceN: 0, approximations: [] };
+          // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
+          const shadings = survey.shadings ? convertShadings(document, conversion, budget, plan.inherited) : { shadings: 0, approximations: [] };
+          const meshes = survey.shadings ? convertMeshShadings(document, conversion) : { meshes: 0, approximations: [] };
+          const otherCarriers = convertOtherCarriers(document, conversion, plan);
+          checkProfiles();
+          // The mask planning refuses paint that the later passes also check, so its refusal waits for them and malformed paint is rejected as invalid first.
+          if (refusal !== undefined) {
+            throw refusal;
+          }
+          return { page, forms, images, indexed, spots, shadings, meshes, groups, otherCarriers };
+        });
         const pageBoxes = options.pdfx === undefined || options.pdfx === false ? undefined : preparePdfX4Pages(document, options.pdfx);
         const metadata = options.pdfx === undefined || options.pdfx === false ? undefined : writePdfX4Metadata(document, options.pdfx);
-        // The mask planning refuses paint that the later passes also check, so its refusal waits for them and malformed paint is rejected as invalid first.
-        const [refusal] = refusals;
-        if (refusal !== undefined) {
-          throw refusal;
-        }
-        return {
-          page,
-          forms,
-          images,
-          ambiguousJpegs: ambiguousJpegs(conversion),
-          indexed,
-          spots,
-          shadings,
-          meshes,
-          groups,
-          otherCarriers,
-          outputIntent,
-          pageBoxes,
-          metadata,
-        };
+        return { ...converted, ambiguousJpegs: ambiguousJpegs(conversion), outputIntent, pageBoxes, metadata };
       });
     } catch (error: unknown) {
       internals.objects.adopt(previous);

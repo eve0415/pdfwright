@@ -58,6 +58,26 @@ describe('objects reachable from the trailer', () => {
     expect(numbers(document)).toStrictEqual([1, 2, 3, 4, 5, 6, 8]);
   });
 
+  it('gives a visitor each dictionary once, telling those that are objects or belong to streams from those written directly in another', () => {
+    const document = load('/Metadata 6 0 R/A 7 0 R/B 7 0 R', [
+      { number: 6, body: streamBody('/Mark 6', '') },
+      { number: 7, body: '<</Mark 7/Direct<</Mark 70>>/List[<</Mark 71>>]>>' },
+    ]);
+    const seen: Array<readonly [number, boolean]> = [];
+    reachableObjects(internals(document), (dictionary, indirect) => {
+      const mark = dictionary.get(pdfName('Mark').bytes);
+      if (mark?.kind === 'integer') {
+        seen.push([mark.value, indirect]);
+      }
+    });
+    expect(seen.toSorted(([left], [right]) => left - right)).toStrictEqual([
+      [6, true],
+      [7, true],
+      [70, false],
+      [71, false],
+    ]);
+  });
+
   it('counts a reference only when it names the current generation of an in-use object', () => {
     const document = load('/A 6 1 R/B 9 0 R', [{ number: 6, body: '<<>>' }]);
     expect(numbers(document)).toStrictEqual([1, 2, 3, 4, 5]);

@@ -288,6 +288,12 @@ const place = ({ document, prepared, sameGts, removed, profile, options }: Place
     catalog.set(key('Version'), pdfName(PDF_X4_VERSION_NAME));
   }
   document.set(root, pdfDictionary(catalog));
+  // The version lowering writes is one that reads a string stored as UTF-8 as PDFDocEncoding (ISO 32000-1:2008, 7.9.2.2).
+  const lowersText = options.pdfx !== false && version >= PDF_2_0;
+  // Telling what else uses a removed intent's objects, and finding that text, walks the whole document.
+  if (removed.length === 0 && !lowersText) {
+    return catalogLowered;
+  }
   // Intents may list one intent twice or share a profile, and a reference to a free object or another generation names no object (ISO 32000-1:2008, 7.3.10); delete refuses those, and an object stream that holds objects in use (7.5.7), which those objects still need, so each of them is kept.
   const remove = (reference: PdfReference): void => {
     try {
@@ -317,8 +323,7 @@ const place = ({ document, prepared, sameGts, removed, profile, options }: Place
       remove(reference);
     }
   }
-  // The version lowering writes is one that reads a string stored as UTF-8 as PDFDocEncoding (ISO 32000-1:2008, 7.9.2.2).
-  if (options.pdfx !== false && version >= PDF_2_0) {
+  if (lowersText) {
     rewriteUtf8Text(internals, reachable);
   }
   return catalogLowered;
