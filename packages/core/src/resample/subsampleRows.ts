@@ -1,11 +1,8 @@
-import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { shownValue } from '../error/shownValue.ts';
 
+import { readReduction, rowsEnded, sourceRow } from './readReduction.ts';
 import { rowBytes, sampleAt } from './samples.ts';
 
 /** Options for subsampleRows: the layout of the source rows and the size of the target. Other fields are ignored. */
@@ -75,29 +72,7 @@ const pick = (row: Uint8Array, width: number, targetWidth: number, channels: num
  * Throws InvalidArgumentError with reason `resample-rows` for rows that are not iterable or a row that is not a `Uint8Array` of ceil(width × channels × bitsPerComponent / 8) bytes, with `argument` `rows`; with reason `resample-options` for options that are not an object (an array included), an option outside its domain or a target larger than the source on either axis, `argument` naming the option, such as `options.targetWidth`; and ResourceLimitError with reason `resample-weights` when width × targetWidth or height × targetHeight passes 2^53 − 1, past which the selection would no longer be exact. A target row the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
 export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRowsOptions): Generator<Uint8Array<ArrayBuffer>> => {
-  const source: unknown = rows;
-  if (typeof source !== 'object' || source === null || !(Symbol.iterator in source) || typeof source[Symbol.iterator] !== 'function') {
-    throw new InvalidArgumentError(`subsampleRows: rows ${shownValue(source)} is not iterable`, 'resample-rows', 'rows');
-  }
-  const given: unknown = options;
-  if (typeof given !== 'object' || given === null || Array.isArray(given)) {
-    throw reader.refused('options', given, 'an object');
-  }
-  const width = reader.requiredPositive('width', options.width);
-  const height = reader.requiredPositive('height', options.height);
-  const channels = reader.requiredPositive('channels', options.channels);
-  const bits: unknown = options.bitsPerComponent;
-  if (bits !== 1 && bits !== 2 && bits !== 4 && bits !== 8 && bits !== 16) {
-    throw reader.refused('bitsPerComponent', bits, '1, 2, 4, 8 or 16');
-  }
-  const targetWidth = reader.requiredPositive('targetWidth', options.targetWidth);
-  if (targetWidth > width) {
-    throw reader.refused('targetWidth', targetWidth, `at most the width, ${String(width)}`);
-  }
-  const targetHeight = reader.requiredPositive('targetHeight', options.targetHeight);
-  if (targetHeight > height) {
-    throw reader.refused('targetHeight', targetHeight, `at most the height, ${String(height)}`);
-  }
+  const { width, height, count: channels, bits, targetWidth, targetHeight } = readReduction('subsampleRows', rows, options, 'channels');
   // nearestIndex is exact on an axis whose source × target is a safe integer.
   if (!Number.isSafeInteger(width * targetWidth) || !Number.isSafeInteger(height * targetHeight)) {
     throw new ResourceLimitError(
@@ -118,14 +93,7 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
     let received = 0;
     try {
       for (const row of rows) {
-        const value: unknown = row;
-        if (!isUint8Array(value) || value.length !== bytes) {
-          throw new InvalidArgumentError(
-            `subsampleRows: row ${String(received)} ${shownValue(value)} is not a Uint8Array of ${String(bytes)} bytes`,
-            'resample-rows',
-            'rows',
-          );
-        }
+        const value = sourceRow('subsampleRows', row, received, bytes);
         // A target row is never taller than a source row, so each source row is taken by at most one.
         const out = received === wanted ? allocateBytes(targetBytes, 'a subsampled row') : undefined;
         received++;
@@ -154,7 +122,7 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
       yield last;
     }
     if (received < height) {
-      throw new ParseError(`subsampleRows: the rows ended after ${String(received)} of ${String(height)}`, received * bytes, 'image-truncated');
+      throw rowsEnded('subsampleRows', received, height, bytes);
     }
   };
   return read();
