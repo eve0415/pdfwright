@@ -7,10 +7,12 @@ interface RootPlace {
 }
 
 /** An entry or item of the value at another place. */
-interface LinkPlace {
+export interface LinkPlace {
   readonly kind: 'link';
   readonly parent: Place;
   readonly key: string | number;
+  /** What names the direct array or dictionary at the place in each document, once a value within it has needed the name. */
+  sites: [string | undefined, string | undefined] | undefined;
 }
 
 /** A pair of values, at least one of them an indirect object, that is compared once and that many places can lead to. */
@@ -63,7 +65,7 @@ export type Place = RootPlace | LinkPlace | PairPlace | AgainPlace | BelowPlace;
 
 export const rootPlace = (path: ValuePath): RootPlace => ({ kind: 'root', path });
 
-export const linkPlace = (parent: Place, key: string | number): LinkPlace => ({ kind: 'link', parent, key });
+export const linkPlace = (parent: Place, key: string | number): LinkPlace => ({ kind: 'link', parent, key, sites: undefined });
 
 export const belowPlace = (from: Place, to: Place): BelowPlace => ({ kind: 'below', from, to });
 
@@ -79,7 +81,7 @@ export const placeWithin = (parent: Place, path: ValuePath): Place => {
 type Keys = Array<string | number>;
 
 /** The keys from the nearest place above that is no link, last first, and that place. */
-export const keysAbove = (place: Place): { readonly keys: Keys; readonly base: Exclude<Place, LinkPlace> } => {
+const keysAbove = (place: Place): { readonly keys: Keys; readonly base: Exclude<Place, LinkPlace> } => {
   const keys: Keys = [];
   let at = place;
   while (at.kind === 'link') {

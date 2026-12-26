@@ -166,6 +166,21 @@ const manyReferences = (body: string, at: (place: number) => number, maxProcesse
     { maxProcessedBytes, parsedObjectCacheBytes: 100_000_000 },
   );
 
+// A page entry of 60,000 items, each with the given text, within the given number of nested dictionaries whose keys are 60,000 bytes long together, under a limit of processed bytes. Object 20 is an empty array.
+const itemsBelowLongKeys = (depth: number, item: string): LoadedDocument => {
+  const key = 'K'.repeat(60_000 / depth);
+  const items = Array.from({ length: 60_000 }, () => item).join(' ');
+  return loadDocument(
+    pdf([
+      catalog(''),
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]>>' },
+      { number: 3, body: `<</Type/Page/Parent 2 0 R/Foo${`<</${key}`.repeat(depth)}[${items}]${'>>'.repeat(depth)}>>` },
+      { number: 20, body: '[]' },
+    ]),
+    { maxProcessedBytes: 30_000_000 },
+  );
+};
+
 // Forty pages under a node whose Resources repeats 200 keys, under a limit of processed bytes.
 const repeatedKeys = (maxProcessedBytes: number): LoadedDocument => {
   const kids = Array.from({ length: 40 }, (_, page) => 10 + page);
@@ -345,6 +360,13 @@ describe('value graph comparison', () => {
       2,
       { kind: 'page-attribute', page: 0, path: ['Foo', ...Array.from({ length: 81 }, () => 0)], ...change },
     ]);
+  });
+
+  // The paths of the items are 3.6 billion characters long together.
+  it.each([1, 240])('compares items that are references in one document only below keys of 60,000 bytes in %i dictionaries', depth => {
+    const compare = (a: string, b: string) =>
+      compareDocuments(itemsBelowLongKeys(depth, a), itemsBelowLongKeys(depth, b), { include: ['pageAttributes'] }).differences;
+    expect([compare('20 0 R', '[]'), compare('[]', '20 0 R')]).toStrictEqual([[], []]);
   });
 
   it('decodes a stream that differs once, and reports it on every page that shares it', () => {

@@ -4,7 +4,7 @@ import type { StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
-import type { Found, PairPlace, Place } from './valuePlace.ts';
+import type { Found, LinkPlace, PairPlace, Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
@@ -24,7 +24,7 @@ import { readOperations } from './contentTokens.ts';
 import { duplicateKeys } from './duplicateKeys.ts';
 import { decodeToImageData } from './pageContent.ts';
 import { ResolvedTexts, sameText } from './resolvedText.ts';
-import { keysAbove, linkPlace, placeWithin, rootPlace } from './valuePlace.ts';
+import { linkPlace, placeWithin, rootPlace } from './valuePlace.ts';
 
 export interface Mismatch {
   readonly place: Place;
@@ -202,9 +202,9 @@ class SiteNames {
     return name;
   }
 
-  /** The name of a direct value within a named one of the first or second document, by the keys that lead to it, which name the same value also after the document parsed the object that holds it again. */
-  within(document: number, site: string, keys: ReadonlyArray<string | number>): string {
-    const place = JSON.stringify([document, site, ...keys]);
+  /** The name of the direct value under one key of a named value of the first or second document, which names the same value also after the document parsed the object that holds it again. */
+  within(document: 0 | 1, site: string, key: string | number): string {
+    const place = `${String(document)} ${site}/${String(key)}`;
     let name = this.byPlace.get(place);
     if (name === undefined) {
       name = this.next();
@@ -434,9 +434,24 @@ export class ValueGraph {
     if (!isContainer(value)) {
       return undefined;
     }
-    const { keys, base } = keysAbove(place);
-    const site = (base.kind === 'pair' ? base.sites : this.start)[document];
-    return keys.length === 0 ? site : this.context.sites.within(document, site, keys);
+    return place.kind === 'link' ? this.context.sites.within(document, this.holder(document, place.parent), place.key) : this.holder(document, place);
+  }
+
+  // What names the array or dictionary at a place. A direct one is named by the name of what holds it and one key, and its place keeps the name for everything else within it, so no name grows with the length of the path to it and each value on the path is named once (CWE-770).
+  private holder(document: 0 | 1, place: Place): string {
+    const unnamed: Array<LinkPlace> = [];
+    let at = place;
+    while (at.kind === 'link' && at.sites?.[document] === undefined) {
+      unnamed.push(at);
+      at = at.parent;
+    }
+    let site = (at.kind === 'link' || at.kind === 'pair' ? at.sites : this.start)?.[document] ?? '';
+    for (let link = unnamed.pop(); link !== undefined; link = unnamed.pop()) {
+      site = this.context.sites.within(document, site, link.key);
+      link.sites ??= [undefined, undefined];
+      link.sites[document] = site;
+    }
+    return site;
   }
 
   // What names both values of a pair that more than one place can lead to: one with an indirect object, or two direct values a walk starts from, such as Resources that pages inherit. Any other two direct values are compared only with the pair that holds them.
