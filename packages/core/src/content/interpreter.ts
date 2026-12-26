@@ -207,6 +207,12 @@ const RESOURCE_CHAIN_ENTRY_BYTES = 16;
  */
 const EDITED_ANNOTATION_BYTES = 1024;
 
+/** The appearance that an annotation's AS, whose name is `state`, selects from an appearance subdictionary (ISO 32000-1:2008, 12.5.5). The lookup reads the whole name, which any number of annotations may refer to, so its bytes are charged first. */
+export const appearanceOfState = (states: PdfDictionaryEntries, state: Uint8Array): PdfDirectObject | undefined => {
+  currentMeter().charge(state.length);
+  return states.get(state);
+};
+
 // The key of a chain extended by a stream that has no resources, which a weak map cannot take as `undefined`.
 const NO_RESOURCES: Readonly<Record<string, never>> = Object.freeze({});
 
@@ -4265,7 +4271,7 @@ class Interpreter {
       const state = this.deref(annotation.get(APPEARANCE_STATE));
       let value = normal;
       if (resolved?.kind === 'dictionary') {
-        value = state?.kind === 'name' ? resolved.entries.get(state.bytes) : undefined;
+        value = state?.kind === 'name' ? appearanceOfState(resolved.entries, state.bytes) : undefined;
       }
       const stream = this.deref(value);
       const rectangle = this.rectangleOf(annotation.get(RECT));
