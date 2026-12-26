@@ -568,6 +568,94 @@ describe('irregular bare CFF programs, against FreeType', () => {
   });
 });
 
+// Type 2 charstring bytes of small integers, each from −107 to 107, and of operators, each a number past 1,000: 1,000 plus the operator, or 1,200 plus the second byte of an escaped one.
+const typeTwo = (...tokens: ReadonlyArray<number>): Array<number> =>
+  tokens.flatMap(token => (token < 1000 ? [token + 139] : token < 1200 ? [token - 1000] : [12, token - 1200]));
+
+describe('charstring operators with more or fewer arguments than their patterns take, against FreeType', () => {
+  const [HSTEM, VSTEM, HSTEMHM, HINTMASK] = [1001, 1003, 1018, 1019];
+  const [VMOVETO, RMOVETO, HMOVETO] = [1004, 1021, 1022];
+  const [RLINETO, RRCURVETO, RCURVELINE, RLINECURVE, VVCURVETO, HHCURVETO, VHCURVETO, HVCURVETO] = [1005, 1008, 1024, 1025, 1026, 1027, 1030, 1031];
+  const [ENDCHAR, HFLEX, FLEX, HFLEX1, FLEX1] = [1014, 1234, 1235, 1236, 1237];
+  // The width, 60, is read at the hstem, and a glyph goes on to a triangle.
+  const start = [60, 1, 2, HSTEM] as const;
+  const line = [30, 7, RLINETO, 11, 40, RLINETO] as const;
+  const moved = [...start, 10, 20, RMOVETO, 5, 6, RLINETO] as const;
+
+  it.each([
+    ['rmoveto with one more after the width', [...start, 99, 10, 20, RMOVETO, ...line]],
+    ['hmoveto with two more after the width', [...start, 98, 99, 10, HMOVETO, ...line]],
+    ['vmoveto with one more after the width', [...start, 99, 10, VMOVETO, ...line]],
+    ['rmoveto with the width and two more', [60, 98, 99, 10, 20, RMOVETO, ...line]],
+    ['hmoveto with the width and one more', [60, 99, 10, HMOVETO, ...line]],
+    ['hstem with one more after the width', [...start, 9, 1, 2, HSTEM, 10, 20, RMOVETO, ...line]],
+    ['vstem with one more after the width', [...start, 9, 1, 2, 3, 4, VSTEM, 10, 20, RMOVETO, ...line]],
+    ['vstem with one', [...start, 9, VSTEM, 10, 20, RMOVETO, ...line]],
+    // Eight stems, so a mask of one byte, which a ninth would lengthen: its byte, 1,001 or hstem, would otherwise be read as an operator.
+    ['hintmask with one more after the width', [60, ...Array.from({ length: 14 }, () => 1), HSTEMHM, 9, 1, 2, HINTMASK, HSTEM, 10, 20, RMOVETO, ...line]],
+    ['rrcurveto with one more', [...moved, 1, 2, 3, 4, 5, 6, 9, RRCURVETO, ...line]],
+    ['rcurveline with one more', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, 9, RCURVELINE, ...line]],
+    ['hhcurveto with two more', [...moved, 1, 2, 3, 4, 5, 6, HHCURVETO, ...line]],
+    ['hhcurveto with three more', [...moved, 1, 2, 3, 4, 5, 6, 7, HHCURVETO, ...line]],
+    ['vvcurveto with two more', [...moved, 1, 2, 3, 4, 5, 6, VVCURVETO, ...line]],
+    ['hvcurveto with three more', [...moved, 1, 2, 3, 4, 5, 6, 7, HVCURVETO, ...line]],
+    ['vhcurveto with two more', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, VHCURVETO, ...line]],
+    ['vhcurveto with three more', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, VHCURVETO, ...line]],
+    ['hhcurveto with three', [...moved, 1, 2, 3, HHCURVETO, ...line]],
+    ['vvcurveto with two', [...moved, 1, 2, VVCURVETO, ...line]],
+    ['hvcurveto with three', [...moved, 1, 2, 3, HVCURVETO, ...line]],
+    ['vhcurveto with none', [...moved, VHCURVETO, ...line]],
+    ['rrcurveto with five', [...moved, 1, 2, 3, 4, 5, RRCURVETO, ...line]],
+    ['rcurveline with three', [...moved, 1, 2, 3, RCURVELINE, ...line]],
+    ['rlineto with none', [...moved, RLINETO, ...line]],
+    ['hlineto with none', [...moved, 1006, ...line]],
+    ['hflex with one more', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, HFLEX, ...line]],
+    ['flex with one more', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, FLEX, ...line]],
+    ['hflex1 with one more', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, HFLEX1, ...line]],
+    ['flex1 with one more', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, FLEX1, ...line]],
+  ] as const)('reads %s as FreeType does', async (_, tokens) => {
+    const data = typeTwo(...tokens, ENDCHAR);
+    const { read, expected } = await bareProgramReadings(
+      syntheticCffTable({
+        name: 'Test',
+        characters: [],
+        glyphs: [
+          { advance: 0, data: [14] },
+          { advance: 0, data },
+        ],
+      }).bytes,
+    );
+    expect(read).toStrictEqual(expected);
+    expect(read).not.toContain('refused');
+  });
+
+  it.each([
+    ['rlineto with three', [...moved, 1, 2, 3, RLINETO, ...line]],
+    ['rlinecurve with nine', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, 9, RLINECURVE, ...line]],
+    ['rmoveto with one argument', [...start, 10, RMOVETO, ...line]],
+    ['rmoveto with none', [...start, RMOVETO, ...line]],
+    ['hhcurveto with one', [...moved, 1, HHCURVETO, ...line]],
+    ['hvcurveto with one', [...moved, 1, HVCURVETO, ...line]],
+    ['rcurveline with twelve', [...moved, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, RCURVELINE, ...line]],
+    ['hflex with six', [...moved, 1, 2, 3, 4, 5, 6, HFLEX, ...line]],
+  ] as const)('refuses %s as FreeType does', async (_, tokens) => {
+    const { read, expected } = await bareProgramReadings(
+      syntheticCffTable({
+        name: 'Test',
+        characters: [],
+        glyphs: [
+          { advance: 0, data: [14] },
+          { advance: 0, data: typeTwo(...tokens, ENDCHAR) },
+        ],
+      }).bytes,
+    );
+    expect([read, expected]).toStrictEqual([
+      [[[], 0], 'refused'],
+      [[[], 0], 'refused'],
+    ]);
+  });
+});
+
 // The faces whose bare CFF table FreeType reads with every advance 0 and every outline collapsed to the origin: GNU Unifont's, whose FontMatrix is [1/64 0 0 1/64 0 0].
 const FREETYPE_UNSCALED_BARE_CFF = /\/unifont[^/]*\.otf$/u;
 

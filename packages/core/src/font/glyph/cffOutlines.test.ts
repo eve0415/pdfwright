@@ -304,6 +304,45 @@ describe('the lenient charstring walk', () => {
       path([MOVE, LINE, CLOSE], [0, 0, 100, -50]),
       0,
     ],
+    [
+      'a moveto of three arguments before the width is read, by its last two and the width',
+      charstring(250, 99, -5, 7, 'rmoveto', 100, -50, 'rlineto', 'endchar'),
+      ONE_LINE_PATH,
+      250,
+    ],
+    [
+      'movetos with an argument to spare after the width is read, by their last ones',
+      charstring(250, 0, 0, 'rmoveto', 99, -5, 7, 'rmoveto', 100, -50, 'rlineto', 'endchar'),
+      ONE_LINE_PATH,
+      250,
+    ],
+    [
+      // The hstem (1) declares seven stems and the hintmask (19) an eighth beside the spare 9, so its mask is one byte, the 5; a ninth stem would make it two.
+      'stem hints with an argument to spare, by the pairs after it',
+      [
+        ...charstring(250),
+        ...charstring(...Array.from({ length: 14 }, () => 1)),
+        1,
+        ...charstring(9, 1, 1),
+        19,
+        5,
+        ...charstring(-5, 7, 'rmoveto', 100, -50, 'rlineto', 'endchar'),
+      ],
+      ONE_LINE_PATH,
+      250,
+    ],
+    [
+      'an hvcurveto of 4n + 3 arguments, by four after the first two',
+      [...charstring(0, 0, 'rmoveto', 98, 99, 1, 2, 3, 4, 97), 31, 14],
+      path([MOVE, CUBIC, CLOSE], [0, 0, 1, 0, 3, 3, 3, 7]),
+      0,
+    ],
+    [
+      'an rrcurveto of 6n + 1 arguments, by the first six',
+      [...charstring(0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 97, 'rrcurveto', 'endchar')],
+      path([MOVE, CUBIC, CLOSE], [0, 0, 1, 2, 4, 6, 9, 12]),
+      0,
+    ],
   ] as const)('draws %s', (_, data, expected, advance) => {
     const cff = outlinesOf({ glyphs: [NOTDEF, { advance, data }] });
     expect(cff.outline(1)).toStrictEqual({ path: expected, advance, matrix: [0.001, 0, 0, 0.001, 0, 0] });

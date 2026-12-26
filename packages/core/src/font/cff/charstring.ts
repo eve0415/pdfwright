@@ -53,6 +53,7 @@ export class CharstringRefusalError extends Error {
  * How walkGlyph treats irregularities that Adobe Technical Note #5177 forbids but that fonts in use carry and FreeType draws: `strict` refuses them, and `lenient` reads them as FreeType does.
  * - A glyph charstring that ends without endchar ends there, and a subroutine that ends without return or endchar returns there: some subsetting tools cut the final operator of a charstring.
  * - A stem hint declared after the first hint mask, or after the first line or curve, is ignored, so later hint masks keep the length the stems before it give: charstrings converted from Type 1 fonts, whose hint replacement redeclares stems in the middle of a path, carry them. A stem hint declared after a moveto but before any mask, line or curve still counts.
+ * - An operator with more arguments than its pattern takes uses those FreeType uses and ignores the rest: a moveto the last ones, the width read before them; a stem hint or hint mask operator the pairs up to the last argument; hhcurveto and vvcurveto the last 4n or 4n + 1, and hvcurveto and vhcurveto the same without the 1; and rrcurveto, rcurveline and the flex operators the first ones. With too few for one curve, line or stem, those operators but the movetos and the flexes draw or declare nothing, and hlineto, vlineto and rlineto with none draw nothing.
  * - A line or curve drawn before the first moveto starts its contour at the current point, the origin: charstrings written by some converters begin with a line.
  */
 export type CharstringMode = 'strict' | 'lenient';
@@ -430,11 +431,11 @@ const walkCharstring = (
     if (stack.length > 0 && (masked || moved) && !lenient) {
       throw invalid('a charstring declares stem hints after its first hint mask or moveto', at);
     }
-    if (stack.length % 2 !== 0) {
+    if (stack.length % 2 !== 0 && !lenient) {
       throw invalid('a stem hint operator has an odd number of arguments', at);
     }
     let edge = 0;
-    for (let index = 0; index < stack.length; index += 2) {
+    for (let index = stack.length % 2; index < stack.length; index += 2) {
       const from = edge + (stack[index] ?? 0);
       const to = from + (stack[index + 1] ?? 0);
       edge = to;
@@ -546,19 +547,27 @@ const walkCharstring = (
 
   const arg = (index: number): number => stack[index] ?? 0;
 
+  // The argument `index` from the last, 0 being the last.
+  const lastArg = (index: number): number => stack[stack.length - 1 - index] ?? 0;
+
+  // Whether a curve operator that takes 4n or 4n + 1 arguments, n being at least 1, may have `count` of them. A lenient walk leaves the first two of 4n + 2 or 4n + 3 out, and with fewer than 4 left draws nothing, but has no reading of a single one.
+  const curveCount = (count: number): boolean => (lenient ? count !== 1 : count >= 4 && count % 4 <= 1);
+
   // Adobe Technical Note #5177, 4.1: the curve operators that alternate between a horizontal and a vertical tangent, starting with `horizontal`, four arguments to a curve and an optional fifth last.
   const alternatingCurves = (horizontal: boolean, at: number): void => {
     const count = stack.length;
-    if (count < 4 || count % 4 > 1) {
+    if (!curveCount(count)) {
       throw invalid('an hvcurveto or vhcurveto has a count of arguments other than 4n or 4n + 1', at);
     }
     let across = horizontal;
-    for (let index = 0; index + 4 <= count; index += 4) {
+    // Of 4n + 3 arguments FreeType leaves out the last too.
+    const end = count % 4 === 3 ? count - 1 : count;
+    for (let index = count % 4 > 1 ? 2 : 0; index + 4 <= end; index += 4) {
       const a = arg(index);
       const b = arg(index + 1);
       const c = arg(index + 2);
       const d = arg(index + 3);
-      const last = index + 4 === count - 1 ? (stack[count - 1] ?? 0) : 0;
+      const last = index + 4 === end - 1 ? arg(end - 1) : 0;
       if (across) {
         curveTo(a, 0, b, c, last, d, at);
       } else {
@@ -571,11 +580,15 @@ const walkCharstring = (
   // hhcurveto and vvcurveto: four arguments to a curve along one axis, after an optional first argument that offsets the first control point across it.
   const parallelCurves = (horizontal: boolean, at: number): void => {
     const count = stack.length;
-    if (count < 4 || count % 4 > 1) {
+    if (!curveCount(count)) {
       throw invalid('an hhcurveto or vvcurveto has a count of arguments other than 4n or 4n + 1', at);
     }
-    let index = count % 4;
-    let across = index === 1 ? (stack[0] ?? 0) : 0;
+    let index = count % 4 > 1 ? 2 : 0;
+    let across = 0;
+    if (count % 2 === 1) {
+      across = arg(index);
+      index++;
+    }
     for (; index + 4 <= count; index += 4) {
       const a = arg(index);
       const b = arg(index + 1);
@@ -591,7 +604,7 @@ const walkCharstring = (
   };
 
   const lines = (horizontal: boolean, at: number): void => {
-    if (stack.length === 0) {
+    if (stack.length === 0 && !lenient) {
       throw invalid('an hlineto or vlineto has no arguments', at);
     }
     let across = horizontal;
@@ -617,14 +630,14 @@ const walkCharstring = (
       case 1:
       case 18:
         readWidth(stack.length % 2 === 1);
-        expect(count => count >= 2, 'hstem', at);
+        expect(count => lenient || count >= 2, 'hstem', at);
         addStems('horizontal', at);
         clear();
         return next;
       case 3:
       case 23:
         readWidth(stack.length % 2 === 1);
-        expect(count => count >= 2, 'vstem', at);
+        expect(count => lenient || count >= 2, 'vstem', at);
         addStems('vertical', at);
         clear();
         return next;
@@ -644,25 +657,25 @@ const walkCharstring = (
         return next + length;
       }
       case 21:
-        readWidth(stack.length === 3);
-        expect(count => count === 2, 'rmoveto', at);
-        moveTo(arg(0), arg(1), at);
+        readWidth(lenient ? stack.length > 2 : stack.length === 3);
+        expect(count => (lenient ? count >= 2 : count === 2), 'rmoveto', at);
+        moveTo(lastArg(1), lastArg(0), at);
         clear();
         return next;
       case 22:
-        readWidth(stack.length === 2);
-        expect(count => count === 1, 'hmoveto', at);
-        moveTo(arg(0), 0, at);
+        readWidth(lenient ? stack.length > 1 : stack.length === 2);
+        expect(count => (lenient ? count >= 1 : count === 1), 'hmoveto', at);
+        moveTo(lastArg(0), 0, at);
         clear();
         return next;
       case 4:
-        readWidth(stack.length === 2);
-        expect(count => count === 1, 'vmoveto', at);
-        moveTo(0, arg(0), at);
+        readWidth(lenient ? stack.length > 1 : stack.length === 2);
+        expect(count => (lenient ? count >= 1 : count === 1), 'vmoveto', at);
+        moveTo(0, lastArg(0), at);
         clear();
         return next;
       case 5:
-        expect(count => count >= 2 && count % 2 === 0, 'rlineto', at);
+        expect(count => (lenient || count >= 2) && count % 2 === 0, 'rlineto', at);
         for (let index = 0; index < stack.length; index += 2) {
           lineTo(arg(index), arg(index + 1), at);
         }
@@ -674,15 +687,15 @@ const walkCharstring = (
         clear();
         return next;
       case 8:
-        expect(count => count >= 6 && count % 6 === 0, 'rrcurveto', at);
-        for (let index = 0; index < stack.length; index += 6) {
+        expect(count => lenient || (count >= 6 && count % 6 === 0), 'rrcurveto', at);
+        for (let index = 0; index + 6 <= stack.length; index += 6) {
           curveTo(arg(index), arg(index + 1), arg(index + 2), arg(index + 3), arg(index + 4), arg(index + 5), at);
         }
         clear();
         return next;
       case 24: {
-        expect(count => count >= 8 && (count - 2) % 6 === 0, 'rcurveline', at);
-        const curves = stack.length - 2;
+        expect(count => (lenient ? count % 6 > 1 : count >= 8 && count % 6 === 2), 'rcurveline', at);
+        const curves = stack.length - (stack.length % 6);
         for (let index = 0; index < curves; index += 6) {
           curveTo(arg(index), arg(index + 1), arg(index + 2), arg(index + 3), arg(index + 4), arg(index + 5), at);
         }
@@ -874,7 +887,8 @@ const walkCharstring = (
 
   // Adobe Technical Note #5177, 4.1: hflex, flex, hflex1 and flex1, each two curves; the flex depth only says when a renderer may draw them straight.
   const flex = (code: number, at: number): void => {
-    expect(count => count === FLEX_ARGUMENTS.get(code), FLEX_NAMES.get(code) ?? 'flex', at);
+    const taken = FLEX_ARGUMENTS.get(code) ?? 0;
+    expect(count => (lenient ? count >= taken : count === taken), FLEX_NAMES.get(code) ?? 'flex', at);
     const a = arg;
     if (code === 34) {
       curveTo(a(0), 0, a(1), a(2), a(3), 0, at);
