@@ -170,6 +170,20 @@ const meet = (a: Bounds, b: Bounds): Bounds => ({
 
 const overlaps = (a: Bounds, b: Bounds): boolean => a.left <= b.right && b.left <= a.right && a.bottom <= b.top && b.bottom <= a.top;
 
+// Coordinates of at most this magnitude have finite squares, so that onSegment finds how far a point is from an edge.
+const DISTANCE_LIMIT = 2 ** 500;
+
+// Whether every point of `inner` is in `outer`, within DISTANCE_LIMIT.
+const holds = (outer: Bounds, inner: Bounds): boolean =>
+  outer.left >= -DISTANCE_LIMIT &&
+  outer.bottom >= -DISTANCE_LIMIT &&
+  outer.right <= DISTANCE_LIMIT &&
+  outer.top <= DISTANCE_LIMIT &&
+  outer.left <= inner.left &&
+  outer.bottom <= inner.bottom &&
+  outer.right >= inner.right &&
+  outer.top >= inner.top;
+
 // The sign of the turn from a→b to a→p: positive when p lies to the left of the line through a and b.
 const cross = (ax: number, ay: number, bx: number, by: number, px: number, py: number): number => (bx - ax) * (py - ay) - (by - ay) * (px - ax);
 
@@ -339,25 +353,25 @@ const gridPoints = (corners: ReadonlyArray<Point>): Array<Point> => {
  */
 export class Clip {
   /** 8.5.4: "The initial clipping path shall include the entire page." */
-  static readonly NONE: Clip = new Clip(undefined, undefined, 0);
+  static readonly NONE: Clip = new Clip(undefined, undefined, 0, 0);
 
   /** The clip this one was made from by intersecting it, undefined where it keeps none of that clip's paths. */
   readonly parent: Clip | undefined;
   private readonly path: ClipPath | undefined;
   /** The number of vertices of all the clip's paths. */
   readonly vertices: number;
-  // The number of the clip's paths.
+  // The number of paths intersected, those left out because another path of the clip lies inside them included.
   private readonly count: number;
   // The intersection of every path's bounds widened by ON_EDGE: a point outside it is outside some path.
   private readonly widened: Bounds;
   // When every path is a rectangle, the intersection of their bounds narrowed by ON_EDGE: a point inside it is inside every path.
   private readonly narrowed: Bounds | undefined;
 
-  private constructor(parent: Clip | undefined, path: ClipPath | undefined, vertices: number) {
+  private constructor(parent: Clip | undefined, path: ClipPath | undefined, vertices: number, count: number) {
     this.parent = parent;
     this.path = path;
     this.vertices = vertices;
-    this.count = (parent?.count ?? 0) + (path === undefined ? 0 : 1);
+    this.count = count;
     const widened = parent?.widened ?? EVERYWHERE;
     const narrowed = parent === undefined ? EVERYWHERE : parent.narrowed;
     if (path === undefined) {
@@ -373,27 +387,42 @@ export class Clip {
         : meet(narrowed, { left: left + ON_EDGE, bottom: bottom + ON_EDGE, right: right - ON_EDGE, top: top - ON_EDGE });
   }
 
+  // The clip without the rectangles last added to it that hold `bounds`, one step for each.
+  private static withoutHolders(clip: Clip, bounds: Bounds): Clip {
+    let kept = clip;
+    while (kept.path?.rectangle === true && kept.parent !== undefined && holds(kept.path.bounds, bounds)) {
+      charge(1);
+      kept = kept.parent;
+    }
+    return kept;
+  }
+
   /** This clip intersected with a path, as W or W* followed by a painting operator make it. Charges the running operation CLIP_HELD_BYTES, and EDGE_BYTES for each edge kept, before it keeps them. */
   intersect(path: PathBuilder, rule: FillRule): Clip {
-    const vertices = this.vertices + path.vertices;
+    const polygons = path.polygons();
+    const bounds = boundsOf(polygons.flat());
+    const rectangle = isRectangle(polygons);
+    const count = this.count + 1;
+    // A rectangle that holds the other one adjacent to it in the clip changes no answer, since a point within ON_EDGE of the smaller is within ON_EDGE of the larger, up to the rounding of a distance of about ON_EDGE itself, so only the smaller is kept: a page that narrows its clip again and again without q and Q makes no longer clip (8.5.4).
+    if (rectangle && this.path?.rectangle === true && holds(bounds, this.path.bounds)) {
+      currentMeter().charge(CLIP_HELD_BYTES);
+      return new Clip(this.parent, this.path, this.vertices, count);
+    }
+    const parent = rectangle ? Clip.withoutHolders(this, bounds) : this;
+    const vertices = parent.vertices + path.vertices;
     // Past the limit the clip is only ever classified `unknown`, so no path of it is kept.
     if (vertices > MAX_CLIP_VERTICES) {
       currentMeter().charge(CLIP_HELD_BYTES);
-      return new Clip(undefined, undefined, vertices);
+      return new Clip(undefined, undefined, vertices, count);
     }
-    const polygons = path.polygons();
     const edges = polygons.reduce((total, polygon) => total + polygon.length, 0);
     currentMeter().charge(CLIP_HELD_BYTES + EDGE_BYTES * edges);
-    return new Clip(
-      this,
-      { segments: segmentsOf(polygons, edges), edges, rule, bounds: boundsOf(polygons.flat()), rectangle: isRectangle(polygons), index: undefined },
-      vertices,
-    );
+    return new Clip(parent, { segments: segmentsOf(polygons, edges), edges, rule, bounds, rectangle, index: undefined }, vertices, count);
   }
 
   /** This clip intersected with a path whose shape is not known, such as glyph outlines, which makes every later classification `unknown`. */
   intersectUnknown(): Clip {
-    return new Clip(undefined, undefined, Math.max(this.vertices, MAX_CLIP_VERTICES + 1));
+    return new Clip(undefined, undefined, Math.max(this.vertices, MAX_CLIP_VERTICES + 1), this.count + 1);
   }
 
   /** The bytes the clip is counted at beside its parent: CLIP_HELD_BYTES and EDGE_BYTES for each edge, with INDEX_HELD_BYTES and INDEX_EDGE_BYTES for each edge more for a path that is indexed at the first test that walks it. */
@@ -459,6 +488,22 @@ export class Clip {
       [x3, y3],
     ];
     const quadBounds = boundsOf(corners);
+    // As for a point: a quad outside `widened` misses the bounds of some path, and no edge of a path reaches one inside `narrowed`.
+    const { widened, narrowed } = this;
+    if (!overlaps(widened, quadBounds)) {
+      charge(1);
+      return 'outside';
+    }
+    if (
+      narrowed !== undefined &&
+      quadBounds.left > narrowed.left &&
+      quadBounds.right < narrowed.right &&
+      quadBounds.bottom > narrowed.bottom &&
+      quadBounds.top < narrowed.top
+    ) {
+      charge(1);
+      return 'inside';
+    }
     let result: ClipClass = 'inside';
     for (const path of this.paths()) {
       const found = classifyAgainst(path, quad, corners, quadBounds);
