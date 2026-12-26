@@ -250,6 +250,7 @@ const expectedInputs = {
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   useCMapChainSource: '26b30901ac29eed565789c65316c29690ab008cb77c0f01950e08a766c6b271b',
   sharedFontValuesSource: '6dea46ef84fe49a27a6782c212e313d34241656583c77e0e6e82a9831e6123d4',
+  editedCharProcsSource: '13f0eadbf219c67c19ac87dabffb58f5b7eef6ac4220b2a7926d313142726a80',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
   largeCidVerticalMetricsSource: '9a0413da156a29e3bf60f663a9ed7c00defd683c4fee4fdbf31567d4042ad564',
   largeCollectionCidSource: '66ebb6c3d9967b8fc6c38521eab4bf80f42d765e5db3fe0fe4d525e49a95b064',
@@ -3428,6 +3429,24 @@ const sharedFontValuesSource = (): Uint8Array<ArrayBuffer> => {
   );
 };
 
+// Two Type 3 fonts that name one CharProcs, object 21, which editedCharProcs replaces before the call.
+const editedCharProcsSource = (): Uint8Array<ArrayBuffer> => {
+  const font = '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs 21 0 R/FirstChar 65/LastChar 65/Widths[1]>>';
+  return onePage('/Font<</F1 10 0 R/F2 11 0 R>>', 'BT /F1 10 Tf 10 100 Td (A) Tj /F2 10 Tf (A) Tj ET', [
+    { number: 10, body: font },
+    { number: 11, body: font },
+    { number: 21, body: '<<>>' },
+  ]);
+};
+
+// Gives object 21 of `document` 300 keys that the file does not hold: the first font's load charges the 44 entries past the 256th, and each font's load one byte for each of those 44 keys, which only the edit holds.
+const editCharProcs = (document: LoadedDocument): void => {
+  document.set(
+    pdfReference(21, 0),
+    pdfDictionary(new PdfDictionaryEntries(Array.from({ length: 300 }, (_, index) => [latin1Bytes(`n${String(index)}`), pdfInteger(0)]))),
+  );
+};
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated at 257 values of t, and each pixel of the clip charged as it is shaded.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -3893,6 +3912,7 @@ const inputs = {
   cidWidthsSource: cidWidthsSource(),
   useCMapChainSource: useCMapChainSource(),
   sharedFontValuesSource: sharedFontValuesSource(),
+  editedCharProcsSource: editedCharProcsSource(),
   largeCidWidthsSource: largeCidPage(0),
   largeCidVerticalMetricsSource: largeCidPage(1),
   largeCollectionCidSource: largeCollectionCidPage(),
@@ -5290,6 +5310,12 @@ const chargeMeasurements = () => {
       charged(inputs.sharedFontValuesSource, document => {
         const { glyphs } = extractText(document, 0);
         expect(glyphs.map(glyph => glyph.cid)).toStrictEqual([undefined, undefined, 1, 1]);
+      }),
+    'extractText.editedCharProcs': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.editedCharProcsSource);
+        editCharProcs(document);
+        return { documents: [document], call: () => extractText(document, 0) };
       }),
     'extractText.largeCollectionCid': () =>
       charged(inputs.largeCollectionCidSource, document => {

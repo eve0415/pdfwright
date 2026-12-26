@@ -106,5 +106,6 @@
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  * They include `extractText` of a page whose fonts name in pairs one Widths array, one CharProcs dictionary and one descendant CIDFont of more than 256 items each, the descendant's W written directly with a group that lists no width: the items past the 256th are charged at each read of the Widths and once for the call for the dictionaries.
+ * They include `extractText` of a page of two Type 3 fonts that name one CharProcs dictionary an edit gave 300 keys the file does not hold: the keys past the 256th that only the edit holds are charged at the load of each font.
  */
 export const CHARGE_REVISION: number = 96;

@@ -146,6 +146,7 @@
     "extractText.lostTextClip": 489,
     "extractText.useCMapChain": 8389,
     "extractText.sharedFontValues": 245616,
+    "extractText.editedCharProcs": 13633,
     "extractText.largeCollectionCid": 5318,
     "extractText.pagedStringSourceReadBytes": 40022,
     "extractText.predefinedOrdering": 4625,
