@@ -794,18 +794,18 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
     return { handle, record: formRecord(copies.at, entries, contents.chunks, layers, features.expression, createdGroups), layers, handles, at: copies.at };
   };
-  const { handle, record, layers, handles, at } = preparePageCopy(
+  const { handle, record, layers, handles, at } = preparePageCopy({
     target,
     source,
     pageIndex,
     options,
-    readPlacementBoxes(box),
+    readBoxes: readPlacementBoxes(box),
     prepare,
     uncopied,
-    policy === 'none' ? 'omit' : 'copy',
+    pageGroup: policy === 'none' ? 'omit' : 'copy',
     // A document placing itself keeps its own groups, so it copies none.
-    optionalContent === 'merge-all' && target !== source ? listedGroups : undefined,
-  );
+    extraRoots: optionalContent === 'merge-all' && target !== source ? listedGroups : undefined,
+  });
   const known = placementHostFor(target).optionalGroups;
   for (const [id, group] of handles) {
     if (!known.has(id) && !records.optionalContentGroups.has(group)) {

@@ -919,33 +919,36 @@ export interface PageCopy<Boxes = unknown> {
  * Throws InvalidArgumentError for a document this library did not load or create, a page index out of range or an invalid option; UnsupportedFeatureError for a stream generated on save or held in an external file; ResourceLimitError past either cap, or, for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ParseError for an object that does not parse. A call that throws copies nothing.
  */
 export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: CopyPageOptions = {}): CopiedPage =>
-  preparePageCopy(
+  preparePageCopy({
     target,
     source,
     pageIndex,
     options,
-    (resolver, entry) => ownBoxes(effectiveBoxes(resolver, entry)),
-    ({ copy, boxes }) => ({ ...copy, boxes }),
-  );
+    readBoxes: (resolver, entry) => ownBoxes(effectiveBoxes(resolver, entry)),
+    prepare: ({ copy, boxes }) => ({ ...copy, boxes }),
+  });
 
-/**
- * Prepares a caller's placement from the staged copies before committing them to the target.
- * `readBoxes` reads the page's boxes, before any object is copied, so a caller reads only the boxes it uses and a malformed box it does not read cannot fail the call.
- * With `pageGroup` 'omit', the page's Group is not a root, so nothing only it reaches is read or copied and `group` is undefined.
- * `extraRoots`, given the source objects and catalog, names more objects to copy as values after the page's own roots, read as the catalog is.
- * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the bytes around the value of each object it copies, from its cross-reference offset to its end, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source.
- */
-export const preparePageCopy = <Boxes, T>(
-  target: PdfDocument | LoadedDocument,
-  source: LoadedDocument,
-  pageIndex: number,
-  options: CopyPageOptions,
-  readBoxes: (resolver: ObjectResolver, entry: PageEntry) => Boxes,
-  prepare: (page: PageCopy<Boxes>) => T,
-  uncopied?: WorkBudget,
-  pageGroup: 'copy' | 'omit' = 'copy',
-  extraRoots?: (objects: EditedObjects, catalog: PdfDictionaryEntries | undefined) => ReadonlyArray<PdfReference>,
-): T => {
+/** The page `preparePageCopy` copies and what its caller makes of the copy. */
+export interface PageCopyRequest<Boxes, T> {
+  readonly target: PdfDocument | LoadedDocument;
+  readonly source: LoadedDocument;
+  readonly pageIndex: number;
+  readonly options: CopyPageOptions;
+  /** Reads the page's boxes before any object is copied, so a caller reads only the boxes it uses and a malformed box it does not read cannot fail the call. */
+  readonly readBoxes: (resolver: ObjectResolver, entry: PageEntry) => Boxes;
+  /** Makes the caller's result from the staged copies, before they are committed to the target. */
+  readonly prepare: (page: PageCopy<Boxes>) => T;
+  /** Counts every source read the copy makes outside the objects it copies: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the bytes around the value of each object it copies, from its cross-reference offset to its end, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source. */
+  readonly uncopied?: WorkBudget;
+  /** With 'omit', the page's Group is not a root, so nothing only it reaches is read or copied and `group` is undefined. Default 'copy'. */
+  readonly pageGroup?: 'copy' | 'omit';
+  /** Given the source objects and catalog, names more objects to copy as values after the page's own roots, read as the catalog is. */
+  readonly extraRoots?: ((objects: EditedObjects, catalog: PdfDictionaryEntries | undefined) => ReadonlyArray<PdfReference>) | undefined;
+}
+
+/** Prepares a caller's placement from the staged copies before committing them to the target. */
+export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T => {
+  const { target, source, pageIndex, options, readBoxes, prepare, uncopied, pageGroup = 'copy', extraRoots } = request;
   const internals = internalsOf(source);
   if (internals === undefined) {
     throw new InvalidArgumentError('copyPage: the source was not read by loadDocument');
