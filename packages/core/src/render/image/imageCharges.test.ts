@@ -446,14 +446,14 @@ describe('the render memory of an image with a soft mask of its size', () => {
   // What drawImage.ts holds at once while it composites the image, one reservation a line. The grid has min(64, ceil(1 / (1 / 64))) = 64 columns and min(2, ceil(1 / (1 / 2))) = 2 rows of cells, and the window, from the cell before the first pixel centre to the one after the last, clamped, is all 128 cells; it overlaps all 64 samples of a row.
   // The coverage of the unit square holds one byte for each of the 128 pixels of its band: 128.
   // The colour plane holds 4 bytes for each of the 128 window cells: 512.
-  // BoxReducer.bytes(64 cells, 1 channel) is 3 × 64 × (1 + 1) × 8 + 64 × (1 + 1): 3,200.
+  // BoxReducer.bytes(64 cells, 1 channel) is 2 × 64 × (1 + 1) × 8 + 64 × (1 + 1): 2,176.
   // The samples the window reads, as codes, sRGB and alpha, take 64 × (1 + 8): 576.
   // The image's row being cut and the row yielded take 2 × 64: 128.
   // The conversion row takes 64 cells × 4: 256.
   // The mask read row by row beside the image takes the alpha of the 64 samples the window reads, 64, and its row being cut and the row yielded, 2 × 8 bytes of 1-bit samples: 80.
   // The composite row takes 64 pixels × 4: 256.
-  // 128 + 512 + 3,200 + 576 + 128 + 256 + 80 + 256 = 5,136.
-  const PEAK = 5136;
+  // 128 + 512 + 2,176 + 576 + 128 + 256 + 80 + 256 = 4,112.
+  const PEAK = 4112;
 
   it('draws the image with maxRenderBytes at the bytes it holds, the mask rows among them', () => {
     // Each pixel centre falls on its own cell, drawn in its sample's grey where its mask bit is 1 and left undrawn where it is 0 (ISO 32000-1:2008, 11.6.5.3).
@@ -566,13 +566,13 @@ describe('the render memory of an image with a soft mask of another size', () =>
   // What drawImage.ts holds at once while it composites the image, one reservation a line. The image's grid is 64 by 2 cells, its window all 128 of them, and it reads all 64 samples of a row; the mask's grid has min(32, ceil(1 / (1 / 64))) = 32 columns and min(1, ceil(1 / (1 / 2))) = 1 row of cells, its window all 32 of them.
   // The coverage of the unit square, one byte for each of the 128 pixels of its band: 128.
   // The colour plane, 4 bytes for each of the 128 window cells: 512.
-  // The image's reading: BoxReducer.bytes(64 cells, 1 channel), 3 × 64 × 2 × 8 + 64 × 2 = 3,200, its 64 samples as codes, sRGB and alpha, 64 × 9 = 576, and its row being cut and the row yielded, 2 × 64 = 128: 3,904.
+  // The image's reading: BoxReducer.bytes(64 cells, 1 channel), 2 × 64 × 2 × 8 + 64 × 2 = 2,176, its 64 samples as codes, sRGB and alpha, 64 × 9 = 576, and its row being cut and the row yielded, 2 × 64 = 128: 2,880.
   // The conversion row, 64 cells × 4: 256.
   // The mask's plane, one byte for each of its 32 window cells: 32.
-  // The mask's reading: BoxReducer.bytes(32 cells, 1 channel), 3 × 32 × 2 × 8 + 32 × 2 = 1,600, its 32 samples, 32 × 9 = 288, and its row being cut and the row yielded, 2 × 4 bytes of 1-bit samples: 1,896.
+  // The mask's reading: BoxReducer.bytes(32 cells, 1 channel), 2 × 32 × 2 × 8 + 32 × 2 = 1,088, its 32 samples, 32 × 9 = 288, and its row being cut and the row yielded, 2 × 4 bytes of 1-bit samples: 1,384.
   // The composite row, 64 pixels × 4: 256.
-  // 128 + 512 + 3,904 + 256 + 32 + 1,896 + 256 = 6,984.
-  const PEAK = 6984;
+  // 128 + 512 + 2,880 + 256 + 32 + 1,384 + 256 = 5,448.
+  const PEAK = 5448;
 
   it('draws the image with maxRenderBytes at the bytes it holds, the mask grid among them, and holds none after the call', () => {
     // The mask enlarges each of its samples over two columns, by the nearest sample: a pixel is drawn in its sample's grey where the mask bit for its column is 1 and left undrawn where it is 0 (ISO 32000-1:2008, 11.6.5.3).
