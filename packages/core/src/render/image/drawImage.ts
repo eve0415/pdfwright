@@ -23,6 +23,7 @@ import { rowBytes, unpackRow } from '../../resample/samples.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { GeometryError } from '../page/pageRender.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
+import { CONVERSION_BYTES } from '../page/renderCharges.ts';
 import { errorReason } from '../page/renderWarnings.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels } from '../path.ts';
@@ -59,9 +60,6 @@ const IMAGE_LIMITS: ReadonlySet<string> = new Set([
 
 /** The slots of a row converter's cache of two to four components for each processed byte building it is charged, for the cache it allocates and fills: 1,024 bytes for the 65,536 slots of the largest. */
 export const ROW_CACHE_SLOTS_PER_BYTE = 64;
-
-/** The processed bytes each colour an image's row converter converts is charged before it converts it: each of the 2^n codes of one component, each miss of the cache of two to four components, each pixel past four. */
-export const CONVERSION_BYTES = 32;
 
 /** The processed bytes each row read from an image's or a mask's samples is charged before it is read, beside its samples, for the fixed work of a row. */
 export const ROW_BYTES = 8;

@@ -369,7 +369,7 @@ describe('the render memory a tile reserves', () => {
   });
 
   it('folds the copies of an overlapping cell at the least maxHeldBytes that holds the fold beside what the call keeps, and draws the pattern flat one byte under, naming maxHeldBytes', () => {
-    // The cell, 400 by 1 repeated every 399, holds an axial shading clipped to one pixel. Its Function's outputs, kept for the call once evaluated, stay held after the ledger refuses the shading's own paint, which needs more, so that folding its copies, 4 bytes for each of 399 pixels, is granted at 19,112 and refused at 19,111, where the tile was granted. The paint through the tile, and the flat colour in its place, are skipped at both.
+    // The cell, 400 by 1 repeated every 399, holds an axial shading clipped to one pixel. Its Function's outputs and their sRGB, kept for the call once evaluated, stay held after the ledger refuses the shading's own paint, which needs more, so that folding its copies, 4 bytes for each of 399 pixels, is granted at 20,165 and refused at 20,164, where the tile was granted. The paint through the tile, and the flat colour in its place, are skipped at both.
     const shading = '/Shading<</S<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 400 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>>>>>';
     const folded = (maxHeldBytes: number) =>
       drawn(
@@ -382,7 +382,7 @@ describe('the render memory a tile reserves', () => {
           maxHeldBytes,
         },
       ).warnings.map(({ kind, detail, reason }) => ({ kind, reason, tile: detail.endsWith('its tile would pass maxHeldBytes') }));
-    expect([folded(19_112), folded(19_111)]).toStrictEqual([
+    expect([folded(20_165), folded(20_164)]).toStrictEqual([
       [
         { kind: 'paint-not-drawn', reason: 'max-held-bytes', tile: false },
         { kind: 'paint-not-drawn', reason: 'max-held-bytes', tile: false },
