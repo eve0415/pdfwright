@@ -80,7 +80,7 @@ jobs:
       matrix:
         include:
           - runtime: node
-            command: pnpm exec vitest run --project node --project workers
+            command: pnpm exec vitest run --project node --project workers --project workers-floor
           - runtime: browser
             command: pnpm exec vitest run --project browser
           - runtime: bun

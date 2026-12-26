@@ -34,7 +34,7 @@ pnpm exec oxlint
 pnpm exec oxfmt --check
 pnpm run check:type-aware-coverage
 pnpm run check:runtime-types
-pnpm test            # the node, browser (headless Chromium), workers (workerd) and oracle projects
+pnpm test            # the node, browser (headless Chromium), workers, workers-floor (workerd) and oracle projects
 pnpm run test:bun
 pnpm run test:deno
 pnpm run build
@@ -101,7 +101,7 @@ Every new or changed test follows these rules.
 
 - **Library source uses web-standard APIs only**: no Node built-ins, no WebAssembly, no native code. oxlint's `import/no-nodejs-modules` rejects `node:` imports in `packages/*/src` and `tests/` except oracle tests, the root tsconfig sets `types: []` so Node globals such as `process` and `Buffer` do not type-check, and the browser project runs the suite where neither exists.
 - **The workers project cannot prove the absence of Node APIs**, because `@cloudflare/vitest-plugin` enables `nodejs_compat`. The lint rule, the tsconfigs and the browser project are what enforce the rule above.
-- **Cloudflare Workers is supported from compatibility date 2025-05-05.** Library source may rely on globals available from that date, `WeakRef` among them. The workers project runs workerd at a date no earlier than that, which `tests/runtime.test.ts` checks.
+- **Cloudflare Workers is supported from compatibility date 2025-05-05.** Library source may rely on globals available from that date, `WeakRef` among them. The workers project runs the suite at a newer date, and the workers-floor project runs `tests/publicApi.test.ts` and `tests/runtime.test.ts` at 2025-05-05 itself; `tests/runtime.test.ts` checks that neither runs earlier.
 - **Pixels and geometry are identical in every runtime.** Arithmetic that reaches pixels or geometry uses only `+ - * /`, `Math.sqrt`, `Math.fround`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.round`, `Math.min`, `Math.max`, integer operations (`BigInt` included, which `render/guardBand.ts` uses for exact crossings) and typed-array stores, never `**`, `Math.hypot`, `Math.pow` or a transcendental function of the engine; where one is needed, use core's kernels in `number/`, `color/` and `icc/`. Sorts take total comparators. This binds every change to pixel or geometry code.
 - **`scripts/` and `*.config.ts` run on Node** and may import `node:` modules.
 
