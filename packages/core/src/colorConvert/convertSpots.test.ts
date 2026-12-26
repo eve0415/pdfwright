@@ -114,13 +114,16 @@ describe('DeviceN tint transforms', () => {
     expect(run).toThrow(expect.objectContaining({ reason: 'color-space' }));
   });
 
-  it('converts the same stitching function for a Separation', () => {
-    const document = withTint('/Separation/A', '3');
+  it.each(['3', '7 0 R'])('converts the same stitching function of type %s for a Separation', functionType => {
+    const document = withTint('/Separation/A', functionType);
     convertSpotSpaces(document, options);
     const [family, name, alternate, stitching] = pageSpace(document, 'CS2');
     expect([family, name, alternate]).toStrictEqual([pdfName('Separation'), pdfName('A'), pdfName('DeviceCMYK')]);
     const evaluate = functionOf(document, stitching);
     expect([close(evaluate([0]), cmykOf(1, 1, 1)), close(evaluate([1]), cmykOf(1, 0, 0))]).toStrictEqual([true, true]);
+    // ISO 32000-1:2008, 7.10.4: a stitching function stays one, so that a step at one of its bounds stays where it is.
+    const written = stitching?.kind === 'reference' ? document.get(stitching) : undefined;
+    expect(written?.kind === 'dictionary' ? written.entries.get(pdfName('Functions').bytes)?.kind : written?.kind).toBe('array');
   });
 });
 

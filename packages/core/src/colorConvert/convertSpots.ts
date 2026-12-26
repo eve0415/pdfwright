@@ -164,8 +164,7 @@ const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separ
   } else if (tint.kind === 'stream') {
     ({ dictionary: entries } = tint);
   }
-  const typeEntry = entries?.get(pdfName('FunctionType').bytes);
-  const type = space.kind === 'deviceN' ? internalsOf(context.document)?.objects.deref(typeEntry) : typeEntry;
+  const type = internalsOf(context.document)?.objects.deref(entries?.get(pdfName('FunctionType').bytes));
   const read = functionReader(context.document);
   return type?.kind === 'integer' && type.value === 3 ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
 };
