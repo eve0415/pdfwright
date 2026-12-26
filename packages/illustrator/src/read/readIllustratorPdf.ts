@@ -40,7 +40,7 @@ export interface IllustratorPdfContents {
   readonly skipped: ReadonlyArray<SkippedNativeContent>;
   /** Where the native copy puts the first artboard: `'artboard-bottom-left'` or `'artboard-top-left'` when that corner is at the native origin, `undefined` when neither is. */
   readonly nativeOrigin: NativeOrigin | undefined;
-  /** The native header comments through `%%EndComments`, keyed by the text before the first colon, with values as written, so bounding boxes stay in native coordinates. */
+  /** The native header comments through `%%EndComments`, keyed by the text before the first colon, each value the text after it without its leading white space, and `%AI5_FileFormat`, whose line has no colon, keyed by that name. Values are otherwise as written, so bounding boxes stay in native coordinates. */
   readonly header: ReadonlyMap<string, string>;
   /** The decompressed native data, which raster planes of `document` are views of. */
   readonly native: Uint8Array;
