@@ -12,7 +12,7 @@ import { convertImages } from './convertImages.ts';
 const WIDTH = 1024;
 const HEIGHT = 512;
 
-/** A generated RGB image with varied samples, shared by the workerd timer and Node memory measurement. */
+/** A generated RGB image with varied samples, shared by the workerd timer and the Node child process. */
 export const imageConversionFixture = (): Uint8Array => {
   const samples = new Uint8Array(WIDTH * HEIGHT * 3);
   for (let y = 0; y < HEIGHT; y++) {
@@ -47,22 +47,17 @@ export interface ImageConversionMeasurement {
 export interface ImageConversionOptions {
   readonly source: IccProfile;
   readonly output: IccProfile;
-  readonly sample?: () => void;
 }
 
-/** Measures the conversion pass and the save that produces its CMYK image bytes. */
-export const measureImageConversion = async (input: Uint8Array, { source, output, sample }: ImageConversionOptions): Promise<ImageConversionMeasurement> => {
+/** Times the conversion pass and the save that produces its CMYK image bytes. */
+export const measureImageConversion = async (input: Uint8Array, { source, output }: ImageConversionOptions): Promise<ImageConversionMeasurement> => {
   const document = loadDocument(input);
-  sample?.();
   const start = performance.now();
   const report = inOperation(() => convertImages(document, { sourceRgbProfile: source, outputProfile: output }));
-  sample?.();
   const saved = document.save();
   let savedBytes = 0;
   for await (const chunk of saved.toStream()) {
     savedBytes += chunk.length;
-    sample?.();
   }
-  sample?.();
   return { pixels: WIDTH * HEIGHT, converted: report.converted, kind: saved.kind, elapsedMs: performance.now() - start, savedBytes };
 };
