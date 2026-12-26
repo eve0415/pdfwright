@@ -1,4 +1,6 @@
+import type { SpannedContentOperation } from '../content/contentOperations.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 
 import { readTransientContent } from '../content/contentOperations.ts';
@@ -11,7 +13,7 @@ import { pollStop } from '../operation/operation.ts';
 const CONSTRUCTS_PATH: ReadonlySet<string> = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 const ENDS_PATH: ReadonlySet<string> = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);
 
-/** What the operators of content leave open for whatever follows them in the same page: saved graphics states (ISO 32000-1:2008, 8.4.2), marked-content sequences (14.6), a text object (9.4.1) and a path (8.5.2). */
+/** What the operators of content leave open for whatever follows them in the same page: saved graphics states (ISO 32000-1:2008, 8.4.2), marked-content sequences (14.6), a text object (9.4.1), a path (8.5.2) and an inline image (8.9.7). */
 export class ContentScope {
   /** The q operators no Q has matched. */
   openSaves = 0;
@@ -23,9 +25,18 @@ export class ContentScope {
   marksInText = 0;
   textOpen = false;
   pathOpen = false;
+  /** What an inline image still waits for, which every reader takes from the content that follows: the EI that ends its data, or, for a BI with no ID, which not every reader leaves at the next operator, its ID. */
+  imageWaits: 'EI' | 'ID' | undefined = undefined;
 
-  /** Follows one operator, and gives whether it stands where it may: false for a Q, ET or EMC that ends nothing the content opened, and for a BT in a text object (9.4.1). */
-  follow(operator: string): boolean {
+  /** Follows one operation, and gives whether it stands where it may: false for a Q, ET or EMC that ends nothing the content opened, and for a BT in a text object (9.4.1). */
+  follow({ operator, inlineImage, unendedImage }: Pick<SpannedContentOperation<MemoryStreamBytes>, 'operator' | 'inlineImage' | 'unendedImage'>): boolean {
+    if (this.imageWaits !== undefined) {
+      // Data that runs past the end of its stream goes on in the next one up to an EI, so what is read as operators before it is data.
+      if (this.imageWaits === 'EI' && operator === 'EI') {
+        this.imageWaits = undefined;
+      }
+      return true;
+    }
     if (CONSTRUCTS_PATH.has(operator)) {
       this.pathOpen = true;
       return true;
@@ -35,6 +46,9 @@ export class ContentScope {
       return true;
     }
     switch (operator) {
+      case 'BI':
+        this.imageWaits = inlineImage === undefined ? 'ID' : unendedImage === true ? 'EI' : undefined;
+        return true;
       case 'q':
         this.openSaves++;
         return true;
@@ -75,6 +89,9 @@ export class ContentScope {
 
   /** What is still open, by name, or undefined when the content closed everything it opened. */
   get leftOpen(): string | undefined {
+    if (this.imageWaits !== undefined) {
+      return `an inline image with no ${this.imageWaits}`;
+    }
     if (this.pathOpen) {
       return 'a path neither painted nor clipped';
     }
@@ -108,7 +125,7 @@ const unchecked = (detail: string): ValidationError =>
 
 /**
  * The isolation of the content that items of a page's Contents array name (ISO 32000-1:2008, 8.4.2): one q and Q, a q more for each Q the content has no q for, which that Q takes in place of the first, and the operators that end the path, text object, marked-content sequences and saves the content leaves open.
- * Throws ValidationError with reason `page-content-unchecked` when an item cannot be read, or when the content needs more saves before it than Table C.1 allows.
+ * Throws ValidationError with reason `page-content-unchecked` when an item cannot be read, when the content leaves an inline image open, which no operator is sure to end, or when it needs more saves before it than Table C.1 allows.
  */
 export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<PdfDirectObject>): Isolation => {
   const { streams, problems } = decodeContentItems(document, items);
@@ -120,8 +137,8 @@ export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<Pd
   let operations = 0;
   try {
     // The bytes read are charged as they are decoded, and reading them once is work in proportion.
-    for (const { operator } of readTransientContent(streams, document.maxNesting)) {
-      scope.follow(operator);
+    for (const operation of readTransientContent(streams, document.maxNesting)) {
+      scope.follow(operation);
       if (++operations % STOP_POLL_OPERATIONS === 0) {
         pollStop();
       }
@@ -131,6 +148,9 @@ export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<Pd
       throw error;
     }
     throw unchecked(error.message);
+  }
+  if (scope.imageWaits !== undefined) {
+    throw unchecked(`it leaves ${String(scope.leftOpen)} open`);
   }
   const saves = 1 + scope.unmatchedRestores;
   if (saves > MAX_SAVES) {

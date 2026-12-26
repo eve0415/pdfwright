@@ -557,6 +557,10 @@ describe('raw content checks', () => {
     ['one marked-content sequence of two left open', '/A BMC /B <</MCID 0>> BDC EMC', true, unchecked],
     ['an EMC with no sequence', 'EMC', true, unchecked],
     ['nested marked-content sequences', '/A BMC /B <</MCID 0>> BDC EMC EMC', true, 'accepted'],
+    ['an inline image', 'BI /W 1 /H 1 /BPC 8 /CS /G ID a EI', true, 'accepted'],
+    ['an inline image with no EI', 'BI /W 1 /H 1 /BPC 8 /CS /G ID a', true, unchecked],
+    ['an inline image whose only EI follows no white space', 'BI /W 1 /H 1 /BPC 8 /CS /G ID aEI', true, unchecked],
+    ['an inline image with no ID', 'BI /W 1 1 w', true, unchecked],
     ['an unterminated string', '(unterminated', true, unchecked],
     ['arrays nested past the parse limit', '['.repeat(300), true, unchecked],
     ['a line width without isolation', '1 w', false, 'accepted'],
@@ -758,9 +762,9 @@ const pageWith = (...streams: ReadonlyArray<string>): LoadedDocument =>
     ...streams.map((stream, index) => ({ number: 4 + index, body: streamBody('', stream) })),
   ]);
 
-// The reason appending to a page with one stream is refused, or its content after appending `n`.
-const contentAfter = (existing: string): string => {
-  const document = pageWith(existing);
+// The reason an append that draws nothing is refused on a page with these streams, or the page's content after it.
+const contentAfter = (...existing: ReadonlyArray<string>): string => {
+  const document = pageWith(...existing);
   const outcome = builtOutcome(document, () => undefined);
   return outcome === 'accepted' ? pageContent(document, 0) : outcome;
 };
@@ -791,6 +795,22 @@ describe('isolating the page’s own content', () => {
     ['an operator in a string and in a comment', '(q) pop % q', 'q\n', 'Q\n'],
   ])('ends what %s leaves open', (_, existing, before, after) => {
     expect(contentAfter(existing)).toBe(`${before}${existing}\n${after}q\nQ\n`);
+  });
+
+  // ISO 32000-1:2008, 8.9.7: BI and ID bracket an image's parameters, and its data lies between ID and EI, so what follows an image without one of them is read as part of it.
+  it.each([
+    ['an inline image', ['BI /W 1 /H 1 /BPC 8 /CS /G ID a EI q'], 'q\nBI /W 1 /H 1 /BPC 8 /CS /G ID a EI q\nQ\nQ\nq\nQ\n'],
+    ['an inline image with no EI', ['BI /W 1 /H 1 /BPC 8 /CS /G ID a'], 'ValidationError page-content-unchecked'],
+    ['an inline image with no EI before another stream', ['BI /W 1 /H 1 /BPC 8 /CS /G ID a', ' q Q'], 'ValidationError page-content-unchecked'],
+    [
+      'an inline image whose EI is in a later stream',
+      ['BI /W 3 /H 1 /BPC 8 /CS /G ID a', ' q', ' EI q'],
+      'q\nBI /W 3 /H 1 /BPC 8 /CS /G ID a q EI q\nQ\nQ\nq\nQ\n',
+    ],
+    ['an inline image with no ID', ['BI /W 1'], 'ValidationError page-content-unchecked'],
+    ['an inline image with an operator before any ID', ['BI /W 1 1 w EI'], 'ValidationError page-content-unchecked'],
+  ])('isolates content with %s or refuses it', (_, streams, expected) => {
+    expect(contentAfter(...streams)).toBe(expected);
   });
 
   it('follows the content across the streams of the page', () => {

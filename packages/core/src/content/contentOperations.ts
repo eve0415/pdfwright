@@ -75,6 +75,8 @@ export interface SpannedContentOperation<Data extends MemoryStreamBytes = Uint8A
   readonly endStream: number;
   /** First byte after the operator, including EI for an inline image; an offset in `endStream`. */
   readonly end: number;
+  /** Set for an inline image whose data no EI ends, so that it runs to the end of its stream. */
+  readonly unendedImage?: true;
   readonly imagePosition?: { readonly source: ByteView; readonly start: number };
 }
 
@@ -422,6 +424,10 @@ class OperationReader<Data extends MemoryStreamBytes> {
               endStream: stream,
               end: lexer.position,
             };
+            // Data that an EI ends lies before it.
+            if (extent.end === bytes.length) {
+              imageOperation.unendedImage = true;
+            }
             if (buffer !== undefined) {
               imageOperation.imagePosition = { source: bytes, start: extent.start };
             }

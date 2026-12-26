@@ -99,7 +99,7 @@ const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
       if (checkOperands(operator, operands).kind !== 'known' || operator === 'gs' || operator === 'Do' || operator === 'sh') {
         throw new ValidationError(`raw content operator ${operator} cannot be checked for invisible overprint`, 'raw-content-unchecked');
       }
-      if (!scope.follow(operator)) {
+      if (!scope.follow(operation)) {
         throw new ValidationError(`raw content operator ${operator} has nothing of the content's own to act on`, 'raw-content-unchecked');
       }
       if (!isolate && PAINT.has(operator)) {
