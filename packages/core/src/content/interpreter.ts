@@ -35,7 +35,6 @@ import { unreadable } from '../error/unreadable.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
-import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { IDENTITY, isFiniteMatrix, multiply, multiplyAt, transformPoint } from '../number/matrix.ts';
 import { holdsName } from '../object/longNameKeys.ts';
 import { nameIs } from '../object/nameBytes.ts';
@@ -57,6 +56,7 @@ import {
 } from '../parse/contentOperations.ts';
 import { inlineImageKey, inlineImageParameters } from '../parse/inlineImageParameters.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
+import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../resourceGraph/fontKey.ts';
 
 import { BLEND_MODES } from './blendModes.ts';
 import { Clip, rectanglePath } from './clip.ts';

@@ -8,10 +8,11 @@ import type { FontVisit } from '../../resourceGraph/walkResources.ts';
 import { inspectedInternals, withDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { subsetTagOf } from '../../font/embed/fontNames.ts';
 import { dictionaryOf, nameEquals } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { walkAcroFormResources, walkResources } from '../../resourceGraph/walkResources.ts';
+
+import { subsetTagOf } from './fontNames.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;

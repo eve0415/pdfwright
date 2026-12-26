@@ -16,12 +16,7 @@ const ENTRIES = (await workspacePackages(ROOT))
 // The directories of core whose shipped modules import each other at run time, both ways.
 // oxlint's `import/no-cycle` keeps the modules themselves free of runtime cycles; this list keeps whole directories from growing into each other, since a module added to one side of a pair can then pull in the other side's code.
 // A change that adds a pair moves the module it needs below both directories instead, as `object/`, `filter/readStream.ts` and `operation/` hold what every reader shares. A change that ends a pair removes it here.
-const TWO_WAY = [
-  'content <-> document',
-  'document <-> font',
-  'document <-> metadata',
-  'font <-> inspect',
-] as const;
+const TWO_WAY = ['content <-> document', 'document <-> font', 'document <-> metadata'] as const;
 
 /** The relative specifiers of the module's imports and re-exports that stay in the built code, those with at least one name that is not a type. */
 const runtimeSpecifiers = (code: string): Array<string> =>

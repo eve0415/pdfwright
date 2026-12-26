@@ -21,7 +21,7 @@ import { shownValue } from '../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { nextTag, subsetTagOf } from '../font/embed/fontNames.ts';
-import { listSubsetTags } from '../inspect/fonts/listSubsetTags.ts';
+import { listSubsetTags } from '../font/embed/listSubsetTags.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { latin1, referenceLabel } from '../object/objectValues.ts';

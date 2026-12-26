@@ -13,13 +13,13 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { fontKey, pageResourcesOwner } from '../font/loadFont.ts';
 import { PdfDictionaryEntries, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
+import { fontKey, pageResourcesOwner } from './fontKey.ts';
 import { resourceWalk, walkAcroFormResources as walkAcroFormResourcesRaw, walkResources as walkResourcesRaw } from './walkResources.ts';
 
 const interpretPage = inOperationOf(interpretPageRaw);

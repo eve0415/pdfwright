@@ -1,6 +1,4 @@
 import type { EditedObjects } from '../document/editedObjects.ts';
-import type { Found } from '../document/loadedPage.ts';
-import type { PageEntry } from '../document/pageTree.ts';
 import type { HeldCount } from '../error/heldCount.ts';
 import type { Matrix } from '../number/matrix.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
@@ -32,12 +30,11 @@ import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 import type { ProcedureSummary } from './type3Procedures.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
-import { hexText } from '../bytes/hexText.ts';
 import { TakenCount } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedData } from '../filter/readStream.ts';
-import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameOf, numbersOf, presentValue } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, latin1Bytes, nameOf, numbersOf, presentValue } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf, parsedDictionaryEntries, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems, operationMemo } from '../operation/itemWork.ts';
@@ -92,49 +89,6 @@ const codeBytes = (code: CMapCode): Uint8Array => {
 
 const subtypeOf = (name: string | undefined): FontSubtype =>
   name === 'Type0' || name === 'Type1' || name === 'MMType1' || name === 'TrueType' || name === 'Type3' ? name : 'other';
-
-/**
- * The key a font is cached and reported under: `objectNumber.generation` for an indirect font; for a font dictionary written directly in a resource dictionary, `direct:` followed by the caller's name for the resource dictionary's owner and the resource name in hexadecimal.
- */
-export const fontKey = (value: PdfDirectObject, owner: string, name: Uint8Array): string =>
-  value.kind === 'reference' ? dottedReferenceKey(value) : `direct:${owner}:${hexText(name)}`;
-
-/**
- * The owner that names direct fonts in a page's resource dictionary (see `fontKey`): the dictionary's own reference, else the page or page tree node it is written in, as `inherited` in `document/loadedPage.ts` found it.
- */
-export const pageResourcesOwner = (found: Found | undefined, page: PageEntry): string =>
-  found?.value.kind === 'reference' ? dottedReferenceKey(found.value) : dottedReferenceKey(found?.from ?? page.reference);
-
-/** The owner and name that key a direct font (see `fontKey`). */
-export interface FontOwner {
-  readonly owner: string;
-  readonly name: Uint8Array;
-}
-
-const NO_NAME = new Uint8Array();
-
-/**
- * The owner and name of a direct font in a resource dictionary's Font subdictionary: the nearest indirect object holding the font dictionary, the subdictionary itself when it is indirect or else the resource dictionary's owner, and the font's resource name.
- * Keying by the nearest indirect holder gives a font dictionary one key however many resource dictionaries share its holder.
- */
-export const fontResourceOwner = (category: PdfDirectObject | undefined, owner: string, name: Uint8Array): FontOwner => ({
-  owner: category?.kind === 'reference' ? dottedReferenceKey(category) : owner,
-  name,
-});
-
-/**
- * The owner and name of a direct font in a graphics state parameter dictionary's Font entry (ISO 32000-1:2008, 8.4.5, Table 58): the parameter dictionary when it is indirect, which holds one font and so needs no name; else the ExtGState subdictionary when it is indirect, or the resource dictionary's owner, with the parameter dictionary's resource name.
- */
-export const graphicsStateFontOwner = (
-  { category, state }: { category: PdfDirectObject | undefined; state: PdfDirectObject | undefined },
-  owner: string,
-  name: Uint8Array,
-): FontOwner => {
-  if (state?.kind === 'reference') {
-    return { owner: `${dottedReferenceKey(state)}:ExtGState`, name: NO_NAME };
-  }
-  return { owner: `${category?.kind === 'reference' ? dottedReferenceKey(category) : owner}:ExtGState`, name };
-};
 
 // The warnings of a CMap the font uses, read from the CMap's problems whenever the model's warnings are read, so that fonts sharing a CMap share what it keeps of its damage.
 type CMapWarnings = () => Iterable<FontWarning>;
