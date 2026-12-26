@@ -30,8 +30,7 @@ export interface FontFileFace {
 export const listFontFaces = (data: Uint8Array, options: ListFontFacesOptions = {}): ReadonlyArray<FontFileFace> => {
   const limits = fontFileLimits({ ...options, copyInput: false });
   const faces = readFontFaces(data, limits);
-  const fontNames = faceNames(data, faces, limits);
-  const names = fontNames;
+  const names = faceNames(data, faces, limits);
   return Object.freeze(
     faces.map((face, index) =>
       Object.freeze({ index, postScriptName: names[index]?.postScriptName, familyName: names[index]?.familyName, outlines: face.outlines }),
