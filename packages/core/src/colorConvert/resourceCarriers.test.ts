@@ -1816,9 +1816,8 @@ const convertRereads = (pages: number, content: string, steps: number, resources
           trailer: '/Root 1 0 R',
         },
       ]).bytes,
-      { maxCarrierScanSteps: steps },
     ),
-    { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
+    { sourceRgbProfile: source, outputProfile: destination, intent: 'document', maxCarrierScanSteps: steps },
   );
 
 const THREE_INTENTS = '/Fm Do /Perceptual ri /Fm Do /Saturation ri /Fm Do';
@@ -1835,9 +1834,8 @@ const sharedGlyphRereads = (steps: number): ShadingConversionReport =>
         { number: 8, body: `<<${TYPE3}/Resources<<${CMYK_SHADING}>>>>` },
       ],
       'BT /F 1 Tf (A) Tj ET /Perceptual ri BT /G 1 Tf (A) Tj ET /Saturation ri BT /H 1 Tf (A) Tj ET',
-      { maxCarrierScanSteps: steps },
     ),
-    { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
+    { sourceRgbProfile: source, outputProfile: destination, intent: 'document', maxCarrierScanSteps: steps },
   );
 
 const SHARED_GLYPHS = 40;
@@ -1856,9 +1854,8 @@ const formSitesRereads = (steps: number): ShadingConversionReport =>
     pagesPdf(
       Array.from({ length: SITES_PAGES }, () => ({ page: `/Resources<<${CMYK_SHADING}/XObject<</Fm 9 0 R>>>>`, content: '/Fm Do' })),
       [{ number: 9, body: streamBody(FORM, '/Sh1 sh '.repeat(SITES)) }],
-      { maxCarrierScanSteps: steps },
     ),
-    { sourceRgbProfile: source, outputProfile: destination, intent: 'document' },
+    { sourceRgbProfile: source, outputProfile: destination, intent: 'document', maxCarrierScanSteps: steps },
   );
 
 /** Glyph 6 is d1 and listed in CharProcs dictionary 8, which `fonts` fonts share; returns how often converting the page looks glyph 100 up. */
@@ -1943,14 +1940,13 @@ const glyphSpaceScan = (pages: number, steps: number) => {
       { number: 6, body: streamBody('', padded('1000 0 d0 /CS1 cs 1 0 0 sc /CS1 cs 0 1 0 sc', READ_LENGTH)) },
       { number: 300, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
     ],
-    { maxCarrierScanSteps: steps },
   );
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new Error('document internals are missing');
   }
   const resolve = vi.spyOn(internals.objects, 'resolve');
-  const report = convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document' });
+  const report = convertShadings(document, { sourceRgbProfile: source, outputProfile: destination, intent: 'document', maxCarrierScanSteps: steps });
   return { report, reads: resolve.mock.calls.filter(([number]) => number === 300).length };
 };
 
@@ -2068,10 +2064,11 @@ const sharedDifferences = [
 ] as const;
 
 const convertDifferences = (fixture: (typeof sharedDifferences)[number], steps: number): ShadingConversionReport =>
-  convertShadings(carrierPdf(fixture.page, fixture.objects, fixture.content, { maxCarrierScanSteps: steps }), {
+  convertShadings(carrierPdf(fixture.page, fixture.objects, fixture.content), {
     sourceRgbProfile: source,
     outputProfile: destination,
     intent: 'document',
+    maxCarrierScanSteps: steps,
   });
 
 describe('the limit on walking the Encoding of a shown Type 3 font again for shading scans', () => {

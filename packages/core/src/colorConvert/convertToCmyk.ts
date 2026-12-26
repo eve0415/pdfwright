@@ -74,6 +74,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const policy = options.outputIntent.existing === undefined ? {} : { existing: options.outputIntent.existing };
     checkConversionRefusals(document, outputProfile, { outputIntent: policy });
     const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
+    const budget = carrierScanBudget(conversion.maxCarrierScanSteps);
     const pdfx = options.pdfx !== undefined && options.pdfx !== false;
     const internals = internalsOf(document);
     if (internals === undefined) {
@@ -88,7 +89,6 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
         const refusals: Array<UnsupportedFeatureError> = [];
         const groups = convertTransparencyGroups(document, conversion, refusals);
         // ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5: forms, coloured tiling patterns and Type 3 glyphs start in the graphics state of the content that paints them, so they are planned from that content before any of it is rewritten, and every refusal of the plan comes before its first write.
-        const budget = carrierScanBudget(internals.maxCarrierScanSteps);
         const plan = scanPaint(document, conversion, budget);
         const forms = convertForms(document, conversion, plan);
         const page = rewritePageColors(document, conversion);

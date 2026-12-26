@@ -18,7 +18,7 @@ export interface DocumentInternals {
   readonly maxDecodedBytes: number;
   /** The bytes one operation on the document may process: stream bytes decoded and file syntax parsed. */
   readonly maxProcessedBytes: number;
-  /** The decoded image bytes colour conversion may read in one operation on the document. */
+  /** The decoded image bytes colour conversion and `renderPage` may read in one operation on the document. */
   readonly maxImageBytes: number;
   /** The bytes one operation on the document may ask a RandomAccessSource's read for. */
   readonly maxSourceReadBytes: number;
@@ -29,8 +29,6 @@ export interface DocumentInternals {
   readonly maxNesting: number;
   /** The warnings the document kept when loading returned, which later operations add to. */
   readonly loadWarnings: number;
-  /** The most steps of repeated work one colour conversion may spend on content that carriers paint. */
-  readonly maxCarrierScanSteps: number;
   /** Selects a PDF 1.6 header for a full rewrite when the source declares a later version. */
   readonly lowerPdfX4Version: (catalogLowered: boolean) => void;
   readonly pdfX4VersionState: () => readonly [boolean, boolean];

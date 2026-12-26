@@ -3101,12 +3101,12 @@ interface LimitRuns {
 }
 
 /** Runs the form pass on documents from `build` with `maxCarrierScanSteps` set to `limit` and to one less. */
-const limitRuns = (build: (options: LoadOptions) => LoadedDocument, limit: number): LimitRuns => ({
+const limitRuns = (build: () => LoadedDocument, limit: number): LimitRuns => ({
   atLimit: () => {
-    convertForms(build({ maxCarrierScanSteps: limit }), PASS);
+    convertForms(build(), { ...PASS, maxCarrierScanSteps: limit });
   },
   pastLimit: () => {
-    convertForms(build({ maxCarrierScanSteps: limit - 1 }), PASS);
+    convertForms(build(), { ...PASS, maxCarrierScanSteps: limit - 1 });
   },
 });
 
@@ -3114,14 +3114,13 @@ const PADDED_FORM = `${CS1_PAINT} %${'x'.repeat(2000)}`;
 const PAGES = 20;
 
 /** Pages from 20 that each paint form 8, without Resources, and define CS1 as a CalRGB space whose red gamma `gamma` gives. */
-const formPagesPdf = (gamma: (index: number) => string, options: LoadOptions): LoadedDocument =>
+const formPagesPdf = (gamma: (index: number) => string): LoadedDocument =>
   pdf(
     Array.from({ length: PAGES }, (_, index) => ({
       page: `/Resources<</ColorSpace<</CS1[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${gamma(index)} 1.8 1.8]>>]>>/XObject<</Fm 8 0 R>>>>`,
       content: '/Fm Do',
     })),
     [{ number: 8, body: streamBody(FORM, PADDED_FORM) }],
-    options,
   );
 
 const STATES = 6;
@@ -3130,7 +3129,7 @@ const hexEncoded = (spacing: string): string =>
   `${Array.from({ length: HEX_DECODED.length }, (_, index) => HEX_DECODED.charCodeAt(index).toString(16).padStart(2, '0')).join(spacing)}>`;
 
 /** A page that paints form 8, encoded as ASCIIHex digits separated by `spacing`, in STATES fill spaces. */
-const hexFormPdf = (spacing: string, options: LoadOptions): LoadedDocument =>
+const hexFormPdf = (spacing: string): LoadedDocument =>
   pdf(
     [
       {
@@ -3139,7 +3138,6 @@ const hexFormPdf = (spacing: string, options: LoadOptions): LoadedDocument =>
       },
     ],
     [{ number: 8, body: streamBody(`${FORM}/Resources<<>>/Filter/ASCIIHexDecode`, hexEncoded(spacing)) }],
-    options,
   );
 
 const IMAGE_SIDE = 20;
@@ -3147,7 +3145,7 @@ const IMAGE_SIDE = 20;
 const IMAGE_FORM = `0.5 0.5 0.5 sc 0 0 1 1 re f q BI /W ${String(IMAGE_SIDE)} /H ${String(IMAGE_SIDE)} /CS /RGB /BPC 8 /F /AHx ID ${'ff8000'.repeat(IMAGE_SIDE * IMAGE_SIDE)}> EI Q`;
 
 /** A page that paints form 8, unfiltered, which fills in the space it inherits and draws an inline RGB image, in STATES fill spaces. */
-const imageFormPdf = (options: LoadOptions): LoadedDocument =>
+const imageFormPdf = (): LoadedDocument =>
   pdf(
     [
       {
@@ -3156,13 +3154,12 @@ const imageFormPdf = (options: LoadOptions): LoadedDocument =>
       },
     ],
     [{ number: 8, body: streamBody(`${FORM}/Resources<<>>`, IMAGE_FORM) }],
-    options,
   );
 
 const JPEG_FORM = `0.5 0.5 0.5 sc 0 0 1 1 re f q ${INLINE_JPEG} Q`;
 
 /** A page that paints form 8, unfiltered, which fills in the space it inherits and draws an 8 by 8 inline JPEG, in STATES fill spaces. */
-const jpegFormPdf = (options: LoadOptions): LoadedDocument =>
+const jpegFormPdf = (): LoadedDocument =>
   pdf(
     [
       {
@@ -3171,12 +3168,11 @@ const jpegFormPdf = (options: LoadOptions): LoadedDocument =>
       },
     ],
     [{ number: 8, body: streamBody(`${FORM}/Resources<<>>`, JPEG_FORM) }],
-    options,
   );
 
 /** Runs the form pass on `jpegFormPdf` with `steps` as `maxCarrierScanSteps`, transcoding its inline JPEG. */
 const transcode = (steps: number) => (): void => {
-  convertForms(jpegFormPdf({ maxCarrierScanSteps: steps }), { ...PASS, compressedRgbImages: 'transcode' });
+  convertForms(jpegFormPdf(), { ...PASS, compressedRgbImages: 'transcode', maxCarrierScanSteps: steps });
 };
 
 const REVISIT_PAGES = 40;
@@ -3184,7 +3180,7 @@ const REVISIT_USES = 4;
 const LONG_FONT = `F${'f'.repeat(99)}`;
 
 /** Pages with resource dictionaries of their own that paint form 8, whose text shows every code of font 5, a Type 3 font without Resources that form 8 names by a 100-byte name, REVISIT_USES times. */
-const revisitPdf = (options: LoadOptions): LoadedDocument =>
+const revisitPdf = (): LoadedDocument =>
   pdf(
     Array.from({ length: REVISIT_PAGES }, () => ({ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
     [
@@ -3195,11 +3191,10 @@ const revisitPdf = (options: LoadOptions): LoadedDocument =>
         body: streamBody(`${FORM}/Resources<</Font<</${LONG_FONT} 5 0 R>>>>`, `BT ${`/${LONG_FONT} 12 Tf ${ALL_CODES} Tj `.repeat(REVISIT_USES)}ET`),
       },
     ],
-    options,
   );
 
 const CARRIER_PAGES = 40;
-const carrierPagesPdf = (options: LoadOptions): LoadedDocument =>
+const carrierPagesPdf = (): LoadedDocument =>
   pdf(
     Array.from({ length: CARRIER_PAGES }, () => ({ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
     [
@@ -3207,7 +3202,6 @@ const carrierPagesPdf = (options: LoadOptions): LoadedDocument =>
       { number: 6, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
       { number: 8, body: streamBody(`${FORM}/Resources<</Font<</F 5 0 R>>>>`, 'BT /F 12 Tf (A) Tj ET') },
     ],
-    options,
   );
 
 // Code 65, which the fonts show, names A, and the 99 codes after it name glyphs of 21 or 22 bytes.
@@ -3215,7 +3209,7 @@ const SHARED_NAMES = ['A', ...Array.from({ length: 99 }, (_, index) => `${'n'.re
 const SHARED_DIFFERENCES = `65 ${SHARED_NAMES.map(name => `/${name}`).join(' ')}`;
 const sharedEncodingFont = (charProc: number): string =>
   `<<${TYPE3.replace('/Encoding<</Type/Encoding/Differences[65/A/B]>>', '/Encoding<</Type/Encoding/Differences 200 0 R>>')}/CharProcs<</A ${String(charProc)} 0 R>>/Resources<<>>>>`;
-const sharedDifferencesPdf = (options: LoadOptions): LoadedDocument =>
+const sharedDifferencesPdf = (): LoadedDocument =>
   pdf(
     [{ page: '/Resources<</Font<</F 5 0 R/G 7 0 R>>>>', content: BOTH_FONTS }],
     [
@@ -3225,21 +3219,19 @@ const sharedDifferencesPdf = (options: LoadOptions): LoadedDocument =>
       { number: 8, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
       { number: 200, body: `[${SHARED_DIFFERENCES}]` },
     ],
-    options,
   );
 
 const SPOT_PAGES = 8;
 const COLORANT = 2000;
 
 /** Pages with resource dictionaries of their own that each name, as CS1, Separation space 200, whose colorant name has COLORANT bytes and whose alternate is DeviceRGB, and paint form 8, which has no Resources and selects CS1. */
-const spotPagesPdf = (options: LoadOptions): LoadedDocument =>
+const spotPagesPdf = (): LoadedDocument =>
   pdf(
     Array.from({ length: SPOT_PAGES }, () => ({ page: '/Resources<</ColorSpace<</CS1 200 0 R>>/XObject<</Fm 8 0 R>>>>', content: '/Fm Do' })),
     [
       { number: 8, body: streamBody(FORM, '/CS1 cs 0.5 sc 0 0 1 1 re f') },
       { number: 200, body: `[/Separation/${'N'.repeat(COLORANT)}/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]` },
     ],
-    options,
   );
 
 const OVERPRINT_PAGES = 8;
@@ -3250,7 +3242,7 @@ const formWalk = (keys: ReadonlyArray<string>): number => keys.length + keys.joi
 const OVERPRINT_FORM = `/GS1 gs 0 0 0 rg 0 0 1 1 re f %${'x'.repeat(2000)}`;
 
 /** Pages with resource dictionaries of their own that each name, as GS1, an overprint state of their own that differs from the others only in its line width, and paint form 8, which has no Resources and selects GS1. */
-const overprintPagesPdf = (options: LoadOptions): LoadedDocument =>
+const overprintPagesPdf = (): LoadedDocument =>
   pdf(
     Array.from({ length: OVERPRINT_PAGES }, (_, index) => ({
       page: `/Resources<</ExtGState<</GS1 ${String(200 + index)} 0 R>>/XObject<</Fm 8 0 R>>>>`,
@@ -3260,17 +3252,15 @@ const overprintPagesPdf = (options: LoadOptions): LoadedDocument =>
       { number: 8, body: streamBody(FORM, OVERPRINT_FORM) },
       ...Array.from({ length: OVERPRINT_PAGES }, (_, index) => ({ number: 200 + index, body: overprintWidth(index) })),
     ],
-    options,
   );
 
 const INDEXED_FORM = `/CS1 cs 0 sc 0 0 1 1 re f %${'x'.repeat(2000)}`;
 
 /** Two pages that paint form 8, without Resources, and define CS1 as an Indexed space over DeviceRGB with one colour whose lookup holds `first` and `second`. */
-const indexedPagesPdf = (first: string, second: string, options: LoadOptions): LoadedDocument =>
+const indexedPagesPdf = (first: string, second: string): LoadedDocument =>
   pdf(
     [first, second].map(lookup => ({ page: `/Resources<</ColorSpace<</CS1[/Indexed/DeviceRGB 0 <${lookup}>]>>/XObject<</Fm 8 0 R>>>>`, content: '/Fm Do' })),
     [{ number: 8, body: streamBody(FORM, INDEXED_FORM) }],
-    options,
   );
 
 // The form is long enough that the limit leaves room for decoding the output intent profile the conversion writes.
@@ -3278,18 +3268,17 @@ const BUDGET_FORM = `0 0 1 1 re f %${'x'.repeat(60_000)}`;
 const CMYK_SHADING = '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>>>';
 
 /** A page that paints form 8, which holds a shading and converts alike in every state, under three intents. */
-const sharedBudgetPdf = (options: LoadOptions): LoadedDocument =>
+const sharedBudgetPdf = (): LoadedDocument =>
   pdf(
     [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Fm Do /Perceptual ri /Fm Do /Saturation ri /Fm Do' }],
     [{ number: 8, body: streamBody(`${FORM}/Resources<</Shading<</Sh1 ${CMYK_SHADING}>>>>`, BUDGET_FORM) }],
-    options,
   );
 
 const CASCADE_INNER = '/GS1 gs 0 0 0 rg 0 0 1 1 re f';
 const CASCADE_OUTER = '/Fm2 Do';
 
 /** Two pages with resource dictionaries of their own, which name as GS1 overprint states 9 and 10 that differ only in their line width, and paint form 8, without Resources, which paints form 7, also without Resources, whose conversion adds overprint states. */
-const cascadePdf = (options: LoadOptions): LoadedDocument =>
+const cascadePdf = (): LoadedDocument =>
   pdf(
     [9, 10].map(state => ({ page: `/Resources<</ExtGState<</GS1 ${String(state)} 0 R>>/XObject<</Fm1 8 0 R/Fm2 7 0 R>>>>`, content: '/Fm1 Do' })),
     [
@@ -3298,13 +3287,12 @@ const cascadePdf = (options: LoadOptions): LoadedDocument =>
       { number: 9, body: overprintWidth(1) },
       { number: 10, body: overprintWidth(2) },
     ],
-    options,
   );
 
 const CASCADE_IMAGE = `/Fm2 Do q BI /W 40 /H 40 /CS /RGB /BPC 8 /F /AHx ID ${'ff0000'.repeat(1600)}> EI Q`;
 
 /** The two pages of `cascadePdf`, whose form 8 also draws a 40 by 40 inline RGB image that conversion moves to an image XObject. */
-const cascadeImagePdf = (options: LoadOptions): LoadedDocument =>
+const cascadeImagePdf = (): LoadedDocument =>
   pdf(
     [9, 10].map(state => ({ page: `/Resources<</ExtGState<</GS1 ${String(state)} 0 R>>/XObject<</Fm1 8 0 R/Fm2 7 0 R>>>>`, content: '/Fm1 Do' })),
     [
@@ -3313,7 +3301,6 @@ const cascadeImagePdf = (options: LoadOptions): LoadedDocument =>
       { number: 9, body: overprintWidth(1) },
       { number: 10, body: overprintWidth(2) },
     ],
-    options,
   );
 
 /** `inner` inside `levels` nested arrays. */
@@ -3604,38 +3591,51 @@ describe('the limit on repeated work of the carrier scan', () => {
     // The repeated work of these pages takes more steps than the decoded length of any of their streams.
     const steps = 6299;
     expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxDecodedBytes: steps - 1 }, padding), PASS)).not.toThrow();
-    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxCarrierScanSteps: steps - 1 }, padding), PASS)).toThrow(ResourceLimitError);
-    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, { maxCarrierScanSteps: steps - 1 }, padding), PASS)).toThrow(
+    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, {}, padding), { ...PASS, maxCarrierScanSteps: steps - 1 })).toThrow(ResourceLimitError);
+    expect(() => convertForms(hexCopiesPdf(COPY_PAGES, {}, padding), { ...PASS, maxCarrierScanSteps: steps - 1 })).toThrow(
       expect.objectContaining({ reason: 'max-carrier-scan-steps' }),
     );
-    expect(() => pdf([{ content: '' }], [], { maxCarrierScanSteps: -1 })).toThrow(InvalidArgumentError);
+  });
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'refuses %d as maxCarrierScanSteps before it changes the document, whether or not any work repeats',
+    maxCarrierScanSteps => {
+      const document = pdf([{ content: RED }], []);
+      const before = objectText(document, 21);
+      expect(() => convertToCmyk(document, { ...FULL, maxCarrierScanSteps })).toThrow(InvalidArgumentError);
+      expect(objectText(document, 21)).toBe(before);
+    },
+  );
+
+  it('allows 16,777,216 steps when maxCarrierScanSteps is absent', () => {
+    expect(scanPaint(pdf([{ content: '' }], []), PASS).budget.limit).toBe(16_777_216);
   });
 
   it('draws the form plan and the scan for shading intents from one limit', () => {
     // The form plan reads the form again for two further intents, which costs about four times its length, and so does the scan for shading intents, which reads it as the form pass wrote it; a limit of five lengths takes either scan alone but not both.
     const length = BUDGET_FORM.length;
-    expect(convertForms(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
-    expect(convertShadings(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), PASS).shadings).toBe(0);
-    expect(() => convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), FULL)).toThrow(ResourceLimitError);
-    expect(() => convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 5 * length }), FULL)).toThrow(
+    expect(convertForms(sharedBudgetPdf(), { ...PASS, maxCarrierScanSteps: 5 * length })).toStrictEqual({ forms: 1, clones: 0 });
+    expect(convertShadings(sharedBudgetPdf(), { ...PASS, maxCarrierScanSteps: 5 * length }).shadings).toBe(0);
+    expect(() => convertToCmyk(sharedBudgetPdf(), { ...FULL, maxCarrierScanSteps: 5 * length })).toThrow(ResourceLimitError);
+    expect(() => convertToCmyk(sharedBudgetPdf(), { ...FULL, maxCarrierScanSteps: 5 * length })).toThrow(
       expect.objectContaining({ reason: 'max-carrier-scan-steps' }),
     );
-    expect(convertToCmyk(sharedBudgetPdf({ maxCarrierScanSteps: 7 * length }), FULL).forms.forms).toBe(1);
+    expect(convertToCmyk(sharedBudgetPdf(), { ...FULL, maxCarrierScanSteps: 7 * length }).forms.forms).toBe(1);
   });
 
   // ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", so bytes past it do not change a conversion, and a second interpretation would cost more than this limit.
   it('converts a form without Resources once for pages whose Indexed lookups differ only past the colour table, and again for lookups that differ in it', () => {
     const limit = INDEXED_FORM.length + 10;
-    expect(convertForms(indexedPagesPdf('ff0000aaaa', 'ff0000bbbb', { maxCarrierScanSteps: limit }), PASS)).toStrictEqual({ forms: 1, clones: 0 });
-    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa', { maxCarrierScanSteps: limit }), PASS)).toThrow(ResourceLimitError);
-    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa', { maxCarrierScanSteps: limit }), PASS)).toThrow(
+    expect(convertForms(indexedPagesPdf('ff0000aaaa', 'ff0000bbbb'), { ...PASS, maxCarrierScanSteps: limit })).toStrictEqual({ forms: 1, clones: 0 });
+    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa'), { ...PASS, maxCarrierScanSteps: limit })).toThrow(ResourceLimitError);
+    expect(() => convertForms(indexedPagesPdf('ff0000aaaa', '00ff00aaaa'), { ...PASS, maxCarrierScanSteps: limit })).toThrow(
       expect.objectContaining({ reason: 'max-carrier-scan-steps' }),
     );
   });
 
   it('charges each page after the first a form without Resources whose colour space it defines differently its reads and its encoded and decoded length', () => {
     // Reaching the form again costs one step and its two reads, CS1 and the first free overprint state names, resolving each in the page's resources costs one step, as CS1 is a CalRGB space, and its unfiltered content is its encoded and decoded length.
-    const runs = limitRuns(options => formPagesPdf(index => String(1 + index / 10), options), (PAGES - 1) * (1 + 2 + (1 + 1) + 2 * PADDED_FORM.length));
+    const runs = limitRuns(() => formPagesPdf(index => String(1 + index / 10)), (PAGES - 1) * (1 + 2 + (1 + 1) + 2 * PADDED_FORM.length));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
@@ -3645,8 +3645,8 @@ describe('the limit on repeated work of the carrier scan', () => {
     expect(
       convertForms(
         // A second interpretation would cost more than this limit, which leaves room for the converted form.
-        formPagesPdf(() => '1.8', { maxCarrierScanSteps: 2 * PADDED_FORM.length + 1 }),
-        PASS,
+        formPagesPdf(() => '1.8'),
+        { ...PASS, maxCarrierScanSteps: 2 * PADDED_FORM.length + 1 },
       ),
     ).toStrictEqual({ forms: 1, clones: 0 });
   });
@@ -3656,7 +3656,7 @@ describe('the limit on repeated work of the carrier scan', () => {
     { encoding: 'ASCIIHex digits with a space after each', spacing: ' ' },
   ])('charges each further start state of a form encoded as $encoding its reads and its encoded and decoded length', ({ spacing }) => {
     // Each further state costs reaching the form again, one step and the one read of the free overprint state names, and a decode of the form.
-    const runs = limitRuns(options => hexFormPdf(spacing, options), (STATES - 1) * (1 + 1 + hexEncoded(spacing).length + HEX_DECODED.length));
+    const runs = limitRuns(() => hexFormPdf(spacing), (STATES - 1) * (1 + 1 + hexEncoded(spacing).length + HEX_DECODED.length));
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
@@ -3693,7 +3693,7 @@ describe('the limit on repeated work of the carrier scan', () => {
       COPY_PAGES * walk +
       formWalk(['Type', 'Subtype', 'BBox', 'Resources', 'Length']) +
       (COPY_PAGES - 1) * (3 + 2 + 2 + 3 + 3 + 2 + decoded + written);
-    const runs = limitRuns(options => hexCopiesPdf(COPY_PAGES, options, padding), limit);
+    const runs = limitRuns(() => hexCopiesPdf(COPY_PAGES, {}, padding), limit);
     expect(runs.atLimit).not.toThrow();
     expect(runs.pastLimit).toThrow(ResourceLimitError);
     expect(runs.pastLimit).toThrow(expect.objectContaining({ reason: 'max-carrier-scan-steps' }));
