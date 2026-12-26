@@ -4,12 +4,12 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { DecoderStep, Deref, PlannedFilter } from './filterPlan.ts';
 import type { PredictorParameters } from './predictor.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
@@ -31,6 +31,17 @@ import {
 import { ascii85End, decodeAscii85 } from './ascii85.ts';
 import { asciiHexEnd, decodeAsciiHex } from './asciiHex.ts';
 import { BoundedOutput } from './boundedOutput.ts';
+import {
+  DECODER_KEYS,
+  cryptError,
+  flateWarning,
+  integerParameter,
+  misplacedCrypt,
+  planFilters,
+  predictorParameters,
+  readDecoderValues,
+  unsupportedFilter,
+} from './filterPlan.ts';
 import { decodeLzwWithEnd } from './lzw.ts';
 import { predictorInputLimit, undoPredictor, validatePredictor } from './predictor.ts';
 import { decodeRunLength, runLengthEnd } from './runLength.ts';
@@ -91,8 +102,6 @@ export const MAX_FILTER_ENTRIES: number = MAX_FILTER_STAGES + 1;
 
 // The most bytes of a filter's name an error quotes.
 const MAX_QUOTED_NAME_BYTES = 256;
-
-type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 const direct: Deref = item => item;
 
@@ -159,9 +168,9 @@ const filterStep = ({ filter, parameters }: FilterLink, index?: number, spell: S
     return new ParseError('a stream filter is not a name', 0, 'stream-filter');
   }
   const name = knownFilterName(filter.bytes) ?? spell(filter.bytes);
-  // ISO 32000-1:2008, 7.4.10: "The Crypt filter shall be the first filter in the Filter array entry."
-  if (name === 'Crypt' && index !== undefined && index !== 0) {
-    return new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter');
+  const misplaced = index === undefined ? undefined : misplacedCrypt(name, index);
+  if (misplaced !== undefined) {
+    return misplaced;
   }
   // ISO 32000-1:2008, 7.3.8.2, Table 5: DecodeParms is a parameter dictionary, or an array of them with null for a filter that takes the defaults.
   if (parameters !== undefined && parameters.kind !== 'null' && parameters.kind !== 'dictionary') {
@@ -170,22 +179,8 @@ const filterStep = ({ filter, parameters }: FilterLink, index?: number, spell: S
   return { name, parameters: parameters?.kind === 'dictionary' ? parameters.entries : undefined };
 };
 
-// The decode parameters each implemented filter reads, in the order it reads them: ISO 32000-1:2008, 7.4.4.3, Table 8 for FlateDecode and LZWDecode, and 7.4.10, Table 14 for Crypt.
-const PREDICTOR_KEYS = ['Predictor', 'Colors', 'BitsPerComponent', 'Columns'];
-const DECODER_KEYS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
-  ['FlateDecode', PREDICTOR_KEYS],
-  ['LZWDecode', ['EarlyChange', ...PREDICTOR_KEYS]],
-  ['ASCIIHexDecode', []],
-  ['ASCII85Decode', []],
-  ['RunLengthDecode', []],
-  ['Crypt', ['Name']],
-]);
-
 // ISO 32000-1:2008, 7.4.1, Table 6: filters that encode a sampled image.
 const IMAGE_FILTERS: ReadonlySet<string> = new Set(['DCTDecode', 'JPXDecode', 'CCITTFaxDecode', 'JBIG2Decode']);
-
-const unsupportedFilter = (name: string): UnsupportedFeatureError =>
-  new UnsupportedFeatureError(`the ${name} filter is not supported for decoding`, 'stream-filter');
 
 /** The filters with a copy of each parameter dictionary, one copy for the filters that share a dictionary, for a caller of the library to own. */
 export const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<StreamFilter> => {
@@ -229,89 +224,11 @@ export const readStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<W
   return copyFilters(filterChain(stream, deref, spell, meter));
 };
 
-type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
-
-interface DecoderStep extends StreamFilter {
-  /** The decode parameters the filter reads, each followed one step; undefined for one the dictionary omits. */
-  readonly values: DecoderValues;
-}
-
-const readDecoderValues = (step: StreamFilter, keys: ReadonlyArray<string>, deref: Deref): DecoderValues =>
-  new Map(keys.map(key => [key, deref(step.parameters?.get(pdfName(key).bytes))]));
-
-/** A filter of a chain with the decode parameters it reads, or the error a decode throws when it reaches that filter. */
-type PlannedFilter = DecoderStep | ParseError;
-
-// ISO 32000-1:2008, 7.4.10, Table 14: Name defaults to Identity, and 7.6.5, Table 26: Identity passes the data through unchanged.
-// ISO 32000-1:2008, 7.3.9: a null value, or a reference to a nonexistent object, is the same as omitting the entry.
-const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a-name' => {
-  if (name === undefined || name.kind === 'null') {
-    return 'identity';
-  }
-  if (name.kind !== 'name') {
-    return 'not-a-name';
-  }
-  return nameIs(name.bytes, 'Identity') ? 'identity' : 'other';
-};
-
-// ISO 32000-1:2008, 7.3.9: a null value is the same as omitting the entry, and 7.3.10 reads a reference to a nonexistent object as null.
-const integerOrAbsent = (value: PdfObject | undefined): boolean => value === undefined || value.kind === 'null' || value.kind === 'integer';
-
-/**
- * Reads through `deref`, one step each, the decode parameters each filter of `chain` reads, in chain order, before any filter runs.
- * It stops after the first filter a decode refuses: a malformed one, one with a decode parameter of the wrong type, one that is not implemented, or a Crypt filter that needs decryption. The filters after it are never applied, so nothing they would read is read.
- */
-const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> => {
-  const planned: Array<PlannedFilter> = [];
-  for (const [index, link] of chain.entries()) {
-    const step = filterStep(link, index);
-    if (step instanceof ParseError) {
-      planned.push(step);
-      break;
-    }
-    const keys = DECODER_KEYS.get(step.name);
-    const values = readDecoderValues(step, keys ?? [], deref);
-    planned.push({ ...step, values });
-    const refused = step.name === 'Crypt' ? cryptFilter(values.get('Name')) !== 'identity' : [...values.values()].some(value => !integerOrAbsent(value));
-    if (keys === undefined || refused) {
-      break;
-    }
-  }
-  return planned;
-};
-
-const integerParameter = (values: DecoderValues, key: string, fallback: number): number => {
-  const value = values.get(key);
-  if (!integerOrAbsent(value)) {
-    throw new ParseError(`the decode parameter ${key} is not an integer`, 0, 'stream-filter');
-  }
-  return value?.kind === 'integer' ? value.value : fallback;
-};
-
-const validateCrypt = (values: DecoderValues): void => {
-  const filter = cryptFilter(values.get('Name'));
-  if (filter === 'not-a-name') {
-    throw new ParseError('the Crypt filter Name is not a name', 0, 'stream-filter');
-  }
-  if (filter === 'other') {
-    // Every other crypt filter needs the document's security handler.
-    throw new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform', 'crypt-filter');
-  }
-};
-
-// ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, Colors to 1, BitsPerComponent to 8 and Columns to 1.
-const predictorParameters = (values: DecoderValues): PredictorParameters => ({
-  predictor: integerParameter(values, 'Predictor', 1),
-  colors: integerParameter(values, 'Colors', 1),
-  bitsPerComponent: integerParameter(values, 'BitsPerComponent', 8),
-  columns: integerParameter(values, 'Columns', 1),
-});
-
-const FLATE_WARNINGS = {
-  'trailing-data': 'flate-trailing-data',
-  'truncated-trailer': 'flate-truncated-trailer',
-  'checksum-mismatch': 'flate-checksum-mismatch',
-} as const;
+const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> =>
+  planFilters(
+    chain.map((link, index) => filterStep(link, index)),
+    deref,
+  );
 
 /** One filter's output, and the offset in its input after its end-of-data marker, or undefined where the input ends without one. */
 export interface FilterOutput {
@@ -345,7 +262,7 @@ const inflate = (data: StreamBytes, context: DecodeContext, limit: number): Filt
     }
   })();
   for (const warning of inflated.warnings) {
-    context.warn({ code: FLATE_WARNINGS[warning.code], detail: `FlateDecode data: ${warning.code} at byte ${String(warning.offset)}` });
+    context.warn(flateWarning(warning));
   }
   return { data: inflated.data, end: inflated.end };
 };
@@ -431,7 +348,10 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
       throw step;
     }
     if (step.name === 'Crypt') {
-      validateCrypt(step.values);
+      const error = cryptError(step.values);
+      if (error !== undefined) {
+        throw error;
+      }
       checkDecodedLength((decoded ?? input).byteLength, context.maxDecodedBytes);
     } else {
       // CWE-770: the first filter that decodes reads data still in a source read in pages a page at a time as it reaches it, so the whole encoded data is never held, and a decode that fails, or ends at its filter's end of data (ISO 32000-1:2008, 7.4.2 to 7.4.5; RFC 1951, 3.2.3, BFINAL), reads no page past where it stops.
@@ -519,7 +439,10 @@ const imageChain = (stream: PdfStream, deref: Deref, meter: ItemMeter): ImageCha
     }
     const values = readDecoderValues(step, keys, deref);
     if (step.name === 'Crypt') {
-      validateCrypt(values);
+      const error = cryptError(values);
+      if (error !== undefined) {
+        throw error;
+      }
     } else if (step.name === 'FlateDecode' || step.name === 'LZWDecode') {
       if (step.name === 'LZWDecode') {
         integerParameter(values, 'EarlyChange', 1);

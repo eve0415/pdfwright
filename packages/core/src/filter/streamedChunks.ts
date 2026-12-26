@@ -1,9 +1,8 @@
 import type { WorkMeter } from '../error/workBudget.ts';
-import type { FlateWarning } from '../flate/inflate.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { StreamFilter } from './decodeStream.ts';
+import type { DecoderStep, Deref, PlannedFilter } from './filterPlan.ts';
 import type { PredictorParameters } from './predictor.ts';
 
 import { allocateBytes } from '../error/allocation.ts';
@@ -16,15 +15,12 @@ import { ChunkedInflateOutput } from '../flate/chunkedInflateOutput.ts';
 import { huffmanEntry } from '../flate/huffman.ts';
 import { decodeCompressedChunks, dynamicTrees, fixedTrees, inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
-import { nameIs } from '../object/nameBytes.ts';
-import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 import { MAX_FILTER_STAGES } from './decodeStream.ts';
+import { cryptError, flateWarning, integerParameter, planFilters, predictorParameters, unsupportedFilter } from './filterPlan.ts';
 import { predictorRowBytes, undoPngBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
-
-type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 /** Where decoding counts the bytes it holds: `reserve` refuses bytes that do not fit before counting any of them, and `release` gives back bytes a reservation counted. */
 export interface ChunkMemory {
@@ -582,18 +578,6 @@ class SourceBits {
   }
 }
 
-const FLATE_WARNINGS = {
-  'trailing-data': 'flate-trailing-data',
-  'truncated-trailer': 'flate-truncated-trailer',
-  'checksum-mismatch': 'flate-checksum-mismatch',
-} as const;
-
-// The warning decodeStream reports for an inflater's trailer finding.
-const flateWarning = ({ code, offset }: FlateWarning): LoadWarning => ({
-  code: FLATE_WARNINGS[code],
-  detail: `FlateDecode data: ${code} at byte ${String(offset)}`,
-});
-
 // RFC 1950, 2.2: the four-byte Adler-32 of the inflated data, most significant byte first, follows the deflate blocks; decodeStream warns about a missing or wrong one and about bytes after it, in that order.
 const readTrailer = (reader: SourceBits, checksum: number, warnings: Array<LoadWarning>): void => {
   reader.alignByte();
@@ -849,83 +833,6 @@ const predicted = function* (source: ByteSource, writer: ChunkWriter, parameters
   yield* parameters.predictor === 2 ? tiffRows(source, writer, parameters, context.memory) : pngRows(source, writer, parameters, context.memory);
 };
 
-// The decode parameters each filter reads, in the order it reads them: ISO 32000-1:2008, 7.4.4.3, Table 8 for FlateDecode and LZWDecode, and 7.4.10, Table 14 for Crypt; decodeStream reads the same.
-const PREDICTOR_KEYS = ['Predictor', 'Colors', 'BitsPerComponent', 'Columns'];
-const DECODER_KEYS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
-  ['FlateDecode', PREDICTOR_KEYS],
-  ['LZWDecode', ['EarlyChange', ...PREDICTOR_KEYS]],
-  ['ASCIIHexDecode', []],
-  ['ASCII85Decode', []],
-  ['RunLengthDecode', []],
-  ['Crypt', ['Name']],
-]);
-
-type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
-
-interface PlannedFilter {
-  readonly name: string;
-  readonly values: DecoderValues;
-}
-
-// ISO 32000-1:2008, 7.4.10, Table 14: Name defaults to Identity, and 7.6.5, Table 26: Identity passes the data through unchanged; 7.3.9: a null value is the same as omitting the entry.
-const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a-name' => {
-  if (name === undefined || name.kind === 'null') {
-    return 'identity';
-  }
-  if (name.kind !== 'name') {
-    return 'not-a-name';
-  }
-  return nameIs(name.bytes, 'Identity') ? 'identity' : 'other';
-};
-
-const integerOrAbsent = (value: PdfObject | undefined): boolean => value === undefined || value.kind === 'null' || value.kind === 'integer';
-
-/**
- * Reads through `deref`, in chain order and before any filter runs, the decode parameters each filter reads, stopping after the first filter decodeStream refuses: a Crypt filter after the first (ISO 32000-1:2008, 7.4.10), an unknown filter, a decode parameter that is not an integer, or a Crypt filter that needs decryption.
- */
-const planFilters = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PlannedFilter | ParseError> => {
-  const planned: Array<PlannedFilter | ParseError> = [];
-  for (const [index, { name, parameters }] of filters.entries()) {
-    if (name === 'Crypt' && index !== 0) {
-      planned.push(new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter'));
-      break;
-    }
-    const keys = DECODER_KEYS.get(name);
-    const values: DecoderValues = new Map((keys ?? []).map(key => [key, deref(parameters?.get(pdfName(key).bytes))]));
-    planned.push({ name, values });
-    const refused = name === 'Crypt' ? cryptFilter(values.get('Name')) !== 'identity' : [...values.values()].some(value => !integerOrAbsent(value));
-    if (keys === undefined || refused) {
-      break;
-    }
-  }
-  return planned;
-};
-
-const integerParameter = (values: DecoderValues, key: string, fallback: number): number => {
-  const value = values.get(key);
-  if (!integerOrAbsent(value)) {
-    throw new ParseError(`the decode parameter ${key} is not an integer`, 0, 'stream-filter');
-  }
-  return value?.kind === 'integer' ? value.value : fallback;
-};
-
-// ISO 32000-1:2008, 7.4.4.3, Table 8: Predictor defaults to 1, Colors to 1, BitsPerComponent to 8 and Columns to 1.
-const predictorParameters = (values: DecoderValues): PredictorParameters => ({
-  predictor: integerParameter(values, 'Predictor', 1),
-  colors: integerParameter(values, 'Colors', 1),
-  bitsPerComponent: integerParameter(values, 'BitsPerComponent', 8),
-  columns: integerParameter(values, 'Columns', 1),
-});
-
-const cryptError = (values: DecoderValues): Error | undefined => {
-  const filter = cryptFilter(values.get('Name'));
-  if (filter === 'not-a-name') {
-    return new ParseError('the Crypt filter Name is not a name', 0, 'stream-filter');
-  }
-  // Every other crypt filter needs the document's security handler.
-  return filter === 'other' ? new UnsupportedFeatureError('the Crypt filter needs decryption, which pdfwright does not perform', 'crypt-filter') : undefined;
-};
-
 /** The input of the next stage: the stream's encoded data, or the chunks the stage before it yields. */
 type StageInput = { readonly kind: 'raw'; readonly data: StreamBytes } | { readonly kind: 'chunks'; readonly chunks: Generator<Uint8Array> };
 
@@ -964,7 +871,7 @@ interface LzwFlateSettings {
 }
 
 /** A FlateDecode or LZWDecode filter's EarlyChange and predictor, read in decodeStream's order, which checks a PNG predictor's parameters before decoding the filter's data and any other predictor's after. */
-const lzwFlateSettings = (step: PlannedFilter): LzwFlateSettings => {
+const lzwFlateSettings = (step: DecoderStep): LzwFlateSettings => {
   const earlyChange = step.name === 'LZWDecode' ? integerParameter(step.values, 'EarlyChange', 1) : 1;
   const parameters = predictorParameters(step.values);
   if (parameters.predictor >= 10) {
@@ -974,7 +881,7 @@ const lzwFlateSettings = (step: PlannedFilter): LzwFlateSettings => {
 };
 
 // The stream's own data inflated by inflate.ts, which reports the trailer findings once the last chunk is yielded.
-const rawInflate = function* (data: StreamBytes, step: PlannedFilter, warnings: Array<LoadWarning>, stops: Pick<WorkMeter, 'poll'>): Generator<Uint8Array> {
+const rawInflate = function* (data: StreamBytes, step: DecoderStep, warnings: Array<LoadWarning>, stops: Pick<WorkMeter, 'poll'>): Generator<Uint8Array> {
   lzwFlateSettings(step);
   // The stage charges each chunk, so the inflate only runs the meter's stop checks.
   yield* inflateStreamChunksOnce(data, {
@@ -987,7 +894,7 @@ const rawInflate = function* (data: StreamBytes, step: PlannedFilter, warnings: 
   });
 };
 
-const decoderStage = (step: PlannedFilter, input: StageInput, context: StageContext): StageInput => {
+const decoderStage = (step: DecoderStep, input: StageInput, context: StageContext): StageInput => {
   const chunks = (reserved: number, decode: (source: ByteSource, writer: ChunkWriter, warnings: Array<LoadWarning>) => Iterable<Uint8Array>): StageInput => {
     const source = sourceOf(input);
     return { kind: 'chunks', chunks: stage(source, context, reserved, (writer, warnings) => decode(source, writer, warnings)) };
@@ -1028,13 +935,13 @@ const decoderStage = (step: PlannedFilter, input: StageInput, context: StageCont
       };
     }
     default: {
-      return refused(input, new UnsupportedFeatureError(`the ${step.name} filter is not supported for decoding`, 'stream-filter'), context);
+      return refused(input, unsupportedFilter(step.name), context);
     }
   }
 };
 
 // The chain planned as streamedChunks decodes it, refused with ResourceLimitError `render-filter-stages` when more than MAX_FILTER_STAGES of its filters decode.
-const plannedChain = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PlannedFilter | ParseError> => {
+const plannedChain = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PlannedFilter> => {
   const planned = planFilters(filters, deref);
   if (planned.filter(step => step instanceof ParseError || step.name !== 'Crypt').length > MAX_FILTER_STAGES) {
     throw new ResourceLimitError('render-filter-stages', `A stream decoded as chunks passes through more than ${String(MAX_FILTER_STAGES)} filters.`);

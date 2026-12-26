@@ -1,7 +1,8 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { JpegScaleChooser, RowByRowJpeg } from '../jpeg/decodeJpeg.ts';
-import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { Deref } from './filterPlan.ts';
 import type { ChunkMemory } from './streamedChunks.ts';
 
 import { ParseError } from '../error/parseError.ts';
@@ -13,8 +14,6 @@ import { SpanView } from '../object/spanView.ts';
 import { isSourceStreamBytes, memoryStreamBytes } from '../object/streamBytes.ts';
 
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
-
-type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 /** The DecodeParms ColorTransform of a DCTDecode filter, 0 or 1, or undefined when absent or null; any other value throws ParseError `stream-filter`. */
 export const readColorTransform = (parameters: PdfDictionaryEntries | undefined, deref: Deref): 0 | 1 | undefined => {
