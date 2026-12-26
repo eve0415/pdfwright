@@ -964,12 +964,15 @@ describe('a mask under a clip that fails', () => {
     });
   });
 
-  // With no maxRenderBytes the triangle's clip is built as the mask begins. From maxProcessedBytes 3,962 to 4,075 the processed bytes run out while it is built, and the call ends there, having charged 3,968 or 4,076: running out of the call's budget ends the call rather than losing the paints under the clip. At 3,961 they run out before the clip is built, and at 4,076 after it.
+  // With no maxRenderBytes the triangle's clip is built as the mask begins. From maxProcessedBytes 3,962 to 4,118 the processed bytes run out while it is built, and the call ends there, having charged 3,968 to 4,119: running out of the call's budget ends the call rather than losing the paints under the clip. At 3,961 they run out before the clip is built, and at 4,119 after it.
   it.each([
     [3961, 3962],
     [3962, 3968],
     [4075, 4076],
-    [4076, 4136],
+    // The triangle's sides take 43 pieces, 12 rows each and 19 more columns for the slanted one.
+    [4076, 4119],
+    [4118, 4119],
+    [4119, 4179],
   ])('ends the call at maxProcessedBytes %i with max-processed-bytes, having charged %i', (limit, charged) => {
     const result = underBudget(
       {

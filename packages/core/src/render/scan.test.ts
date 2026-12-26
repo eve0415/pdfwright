@@ -348,8 +348,11 @@ interface SortedScan {
 const scanSorting = (subpaths: FlatPath['subpaths'], band: Bounds): SortedScan => {
   const sorts: Array<number> = [];
   const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top));
-  scanCoverage({ fillRule: 'nonzero', subpaths }, band, output, new RenderMemory(), 'overlapping', crossings => {
-    sorts.push(crossings);
+  scanCoverage({ fillRule: 'nonzero', subpaths }, band, output, new RenderMemory(), 'overlapping', {
+    sort: crossings => {
+      sorts.push(crossings);
+    },
+    edges: () => undefined,
   });
   return { sorts, coverage: [...output] };
 };
@@ -378,6 +381,53 @@ describe('ordering the crossings of the overlapping scan', () => {
   it('writes no coverage on the rows between two shapes and the coverage of the next shape from the row where its edges begin', () => {
     const shapes = [rectangle(0.5, 0.25, 1, 0.75), rectangle(0, 2.5, 1, 3.25)];
     expect(scanSorting(shapes, { left: 0, top: 0, right: 1, bottom: 5 })).toStrictEqual({ sorts: [], coverage: [64, 0, 128, 64, 0] });
+  });
+});
+
+describe('the pieces of edges a scan reports before it cuts them', () => {
+  const small = { left: 0, top: 0, right: 4, bottom: 4 };
+  // More than 16,384 cells, which accumulate mode scans one row at a time.
+  const large = { left: 0, top: 0, right: 200, bottom: 100 };
+  const triangle = polygon(point(0.5, 0.5), point(3.5, 2.5), point(0.5, 2.5));
+
+  it.each<{
+    readonly path: string;
+    readonly subpaths: FlatPath['subpaths'];
+    readonly band: Bounds;
+    readonly mode: CoverageMode;
+    readonly edges: Array<number>;
+  }>([
+    // The slanted side reaches 3 rows and 4 columns, the upright one 3 rows and 1 column, and the level one takes no piece.
+    { path: 'a triangle', subpaths: [triangle], band: small, mode: 'accumulate', edges: [3 + 3 + 3] },
+    { path: 'the triangle in overlapping mode', subpaths: [triangle], band: small, mode: 'overlapping', edges: [] },
+    // Within the band the slanted side reaches rows 1 to 3 and columns 2 and 3, of the 6 rows and 6 columns it crosses, and the upright one, left of the band, rows 1 to 3.
+    {
+      path: 'a triangle that leaves the band',
+      subpaths: [polygon(point(-1, 1), point(5, 1), point(-1, 7))],
+      band: { left: 2, top: 0, right: 4, bottom: 4 },
+      mode: 'accumulate',
+      edges: [3 + 1 + 3],
+    },
+    { path: 'a rectangle on whole pixels, filled without its edges', subpaths: [rectangle(1, 1, 3, 4)], band: small, mode: 'accumulate', edges: [] },
+    { path: 'a rectangle with sides inside a pixel', subpaths: [rectangle(1.5, 1, 3, 4)], band: small, mode: 'accumulate', edges: [2 * 3] },
+    // Two slanted sides over 100 rows and 199 or 200 columns: from 0 to 199.5, and back to 1.
+    {
+      path: 'a triangle scanned one row at a time',
+      subpaths: [polygon(point(0, 0), point(199.5, 100), point(1, 0))],
+      band: large,
+      mode: 'accumulate',
+      edges: [100 + 199 + (100 + 198)],
+    },
+  ])('are those of $path', ({ subpaths, band, mode, edges }) => {
+    const reported: Array<number> = [];
+    const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top));
+    scanCoverage({ fillRule: 'nonzero', subpaths }, band, output, new RenderMemory(), mode, {
+      sort: () => undefined,
+      edges: steps => {
+        reported.push(steps);
+      },
+    });
+    expect(reported).toStrictEqual(edges);
   });
 });
 
@@ -593,8 +643,11 @@ it('keeps the order two crossings had before they met, which decides how far a l
   const entering = [rectangle(0.7, 2, 0.8, 3), rectangle(0.6, 2, 0.1, 3), rectangle(0.4, 2, 0.5, 3), rectangle(0.2, 2, 0.3, 3)];
   const sorts: Array<number> = [];
   const band = { left: 0, top: 0, right: 2, bottom: 3 };
-  scanCoverage({ fillRule: 'nonzero', subpaths: [sides, ...entering] }, band, new Uint8Array(6), new RenderMemory(), 'overlapping', crossings => {
-    sorts.push(crossings);
+  scanCoverage({ fillRule: 'nonzero', subpaths: [sides, ...entering] }, band, new Uint8Array(6), new RenderMemory(), 'overlapping', {
+    sort: crossings => {
+      sorts.push(crossings);
+    },
+    edges: () => undefined,
   });
   expect(sorts).toStrictEqual([]);
 });
