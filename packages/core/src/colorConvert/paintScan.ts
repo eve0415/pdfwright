@@ -26,7 +26,6 @@ import { ValidationError } from '../error/validationError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
 import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
-import { md5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
@@ -1470,7 +1469,10 @@ class PaintScan {
   private outputId(bytes: StreamBytes, adjustments: number, images: ReadonlyArray<NamedInlineImage>): number {
     // An image XObject that conversion writes holds the image data, the profile it keeps and, for a transcoded JPEG, samples that the intent and source space produce.
     const imageText = images
-      .map(image => `${image.name}:${hex(streamMd5(image.data))}:${image.keptProfile === undefined ? '' : hex(md5(image.keptProfile))}:${image.produced ?? ''}`)
+      .map(
+        image =>
+          `${image.name}:${hex(streamMd5(image.data))}:${image.keptProfile === undefined ? '' : hex(image.keptProfile.identity)}:${image.produced ?? ''}`,
+      )
       .join(',');
     const key = `${hex(streamMd5(bytes))}|${String(bytes.byteLength)}|${String(adjustments)}|${imageText}`;
     const group = this.outputs.get(key) ?? [];

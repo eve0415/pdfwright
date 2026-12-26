@@ -3,7 +3,6 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { DeclaredImage, StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PredictorParameters } from '../filter/predictor.ts';
-import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
@@ -25,7 +24,7 @@ import { createDeflateStream } from '../flate/deflate.ts';
 import { inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { chargeImage, currentMeter } from '../operation/operation.ts';
 
@@ -36,6 +35,7 @@ import { imageIntents } from './imageIntents.ts';
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
+import { iccBasedRgb } from './profileObjects.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 export interface ImageConversionReport {
@@ -125,7 +125,6 @@ const TYPE = pdfName('Type').bytes;
 const BITS = pdfName('BitsPerComponent').bytes;
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
-const N = pdfName('N').bytes;
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
 const MAX_IMAGE_WORKING_BYTES = 4 * 1024 * 1024;
 
@@ -818,7 +817,6 @@ const unblendedSoftMask = (scan: ImageScan, matte: SoftMaskMatte, copies: Map<nu
 };
 
 const applyPlans = (scan: ImageScan): ImageConversionReport => {
-  const profileReferences = new Map<string, PdfReference>();
   const softMaskCopies = new Map<number, PdfReference>();
   const discarded: Array<PdfReference> = [];
   const keptRgbImages: Array<{ ref: PdfReference; filter: 'DCTDecode' | 'JPXDecode'; tagged: 'added' | 'existing' | 'jpx-colr' }> = [];
@@ -829,14 +827,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
     if (plan.filter !== undefined) {
       let tagged: 'added' | 'existing' | 'jpx-colr' = 'existing';
       if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && deref(scan, dictionary.get(COLOR_SPACE))?.kind === 'name') {
-        const profile: IccProfile = plan.source.source.profile;
-        const key = spaceKey(plan.source);
-        let profileReference = profileReferences.get(key);
-        if (profileReference === undefined) {
-          profileReference = scan.document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries([[N, pdfInteger(3)]]), data: profile.bytes });
-          profileReferences.set(key, profileReference);
-        }
-        dictionary.set(COLOR_SPACE, pdfArray([pdfName('ICCBased'), profileReference]));
+        dictionary.set(COLOR_SPACE, iccBasedRgb(scan.document, scan.internals, plan.source.source.profile));
         scan.document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
         changed = true;
         tagged = 'added';

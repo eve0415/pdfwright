@@ -268,7 +268,7 @@ describe('inline images in a colour space of the resources', () => {
 
   // The names, and the profile kept with each, of the image XObjects that a JPEG in the space moves to; the data is not read.
   const keptJpeg = (space: string): ReadonlyArray<unknown> =>
-    rewrite(inline(2, ' /F /DCT'), `/ColorSpace<</C1${space}>>`).newInlineImages.map(image => [image.name, image.keptProfile]);
+    rewrite(inline(2, ' /F /DCT'), `/ColorSpace<</C1${space}>>`).newInlineImages.map(image => [image.name, image.keptProfile?.bytes]);
 
   it('moves a kept JPEG to an image XObject tagged with the ICC profile of its space, and leaves one that a calibrated space tags', () => {
     expect([keptJpeg('/DeviceRGB'), keptJpeg('[/ICCBased 5 0 R]'), keptJpeg(CAL_RGB), keptJpeg(CAL_GRAY)]).toStrictEqual([
