@@ -11,6 +11,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -718,6 +719,13 @@ describe('operands held', () => {
       release: () => undefined,
     });
     expect(() => reader.next()).toThrow(refused);
+  });
+
+  it('keeps the table counted that finds the EI long after encoded data, and what reading the data holds only while it is read', () => {
+    const image = `BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID ${latin1Text(deflateZlib(Uint8Array.of(65)))}`;
+    const [short, long] = [`${image}\nEI q`, `${image}${' '.repeat(65_536)}EI q`];
+    const [atShort = 0, atLong = 0] = [short, long].map(text => heldAt([text])[0]?.[1]);
+    expect([atLong - atShort, peakOf(short) - atShort]).toStrictEqual([4 * Math.ceil(long.length / 64), 16_384]);
   });
 
   it('gives back what it holds when the caller stops early or reading throws', () => {

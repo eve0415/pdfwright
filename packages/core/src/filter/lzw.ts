@@ -1,7 +1,10 @@
+import type { CountedDataEnd } from '../flate/deflateEnd.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
 import { ParseError } from '../error/parseError.ts';
+import { byteAt } from '../object/spanView.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
 
 const CLEAR = 256;
@@ -103,4 +106,52 @@ export const decodeLzw = (data: StreamBytes, options: { readonly earlyChange: nu
     base += span.length;
   }
   return { data: output.toUint8Array(), end: undefined };
+};
+
+/**
+ * Where LZWDecode data that starts at `start` ends (ISO 32000-1:2008, 7.4.4.2): after the byte that holds the end of the EOD code, or nowhere where a code comes that is not in the table.
+ * Of the table only the length of each entry is kept, so the work follows the encoded bytes read however much they decode to.
+ */
+export const lzwDataEnd = (bytes: ByteView, start: number, earlyChange: number): CountedDataEnd => {
+  const early = earlyChange === 0 ? 0 : 1;
+  const lengths = new Uint16Array(CODES).fill(1);
+  let size = LZW_EOD + 1;
+  let width = 9;
+  let previous = -1;
+  let buffer = 0;
+  let bits = 0;
+  let decoded = 0;
+  for (let position = start; position < bytes.length; position++) {
+    buffer = (buffer << 8) | (byteAt(bytes, position) ?? 0);
+    bits += 8;
+    if (bits < width) {
+      continue;
+    }
+    // Fewer than 9 bits were held before this byte or fewer than the width, so one code at most ends in it.
+    bits -= width;
+    const code = buffer >>> bits;
+    buffer &= (1 << bits) - 1;
+    if (code === LZW_EOD) {
+      return { end: position + 1, reached: position + 1, decoded };
+    }
+    if (code === CLEAR) {
+      size = LZW_EOD + 1;
+      width = 9;
+      previous = -1;
+      continue;
+    }
+    if (code > size || (code === size && previous < 0)) {
+      return { end: undefined, reached: position + 1, decoded };
+    }
+    if (previous >= 0 && size < CODES) {
+      lengths[size] = (lengths[previous] ?? 0) + 1;
+      size++;
+    }
+    decoded += lengths[code] ?? 0;
+    previous = code;
+    if (size + early >= 1 << width && width < 12) {
+      width++;
+    }
+  }
+  return { end: undefined, reached: bytes.length, decoded };
 };

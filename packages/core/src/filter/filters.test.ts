@@ -12,11 +12,11 @@ import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
-import { decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
+import { ascii85DataEnd, decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
 import { decodeAsciiHex as decodeAsciiHexInto } from './asciiHex.ts';
 import { BoundedOutput } from './boundedOutput.ts';
-import { decodeLzw as decodeLzwInto } from './lzw.ts';
-import { decodeRunLength as decodeRunLengthInto } from './runLength.ts';
+import { decodeLzw as decodeLzwInto, lzwDataEnd } from './lzw.ts';
+import { decodeRunLength as decodeRunLengthInto, runLengthDataEnd } from './runLength.ts';
 
 const LIMIT = 1_048_576;
 
@@ -744,6 +744,73 @@ describe('segmented Lzw', () => {
         fc.property(seeded(12_000, 255), fc.constantFrom(0, 1), fc.boolean(), cutPositions, (bytes, earlyChange, clear, cuts) => {
           const data = packCodes(lzwEncode(bytes, earlyChange, clear));
           expect(readLzwSpans(atCuts(data, cuts), earlyChange)).toStrictEqual(readLzwSpans(data, earlyChange));
+        }),
+      );
+    });
+  });
+});
+
+// `data` after three bytes of other content and before more of it.
+const surrounded = (data: Uint8Array): Uint8Array => Uint8Array.of(0x49, 0x44, 0x20, ...data, 0x20, 0x45, 0x49, 0x20);
+
+describe('the end of encoded data in other content', () => {
+  it('ends RunLengthDecode data after the first length byte of 128, counting the bytes of its runs', () => {
+    // 2 literal bytes, one of them 128, and 3 repeats of 128.
+    const data = Uint8Array.of(1, 128, 7, 254, 128, 128);
+    expect([runLengthDataEnd(surrounded(data), 3), runLengthDataEnd(data.subarray(0, 5), 0), runLengthDataEnd(data.subarray(0, 4), 0)]).toStrictEqual([
+      { end: 9, reached: 9, decoded: 5 },
+      { end: undefined, reached: 5, decoded: 5 },
+      { end: undefined, reached: 4, decoded: 5 },
+    ]);
+  });
+
+  it.each([
+    ['its marker', '5l~>', 7],
+    ['a marker whose characters white space separates', '5l~ \n>', 9],
+    ['z and an EI among its digits', 'z EI z~>', 11],
+    ['a character outside the encoding before the marker', '5lv~>', undefined],
+    ['a ~ that no > follows', '5l~x>', undefined],
+  ])('ends ASCII85Decode data at %s', (_, text, end) => {
+    expect(ascii85DataEnd(surrounded(latin1Bytes(text)), 3).end).toBe(end);
+  });
+
+  it('finds no end for ASCII85Decode data that the content ends inside', () => {
+    expect([ascii85DataEnd(latin1Bytes('5l'), 0), ascii85DataEnd(latin1Bytes('5l~ '), 0)]).toStrictEqual([
+      { end: undefined, reached: 2 },
+      { end: undefined, reached: 4 },
+    ]);
+  });
+
+  it('finds no end for LZWDecode data with a code that is not in the table', () => {
+    const corrupt = packCodes([
+      [256, 9],
+      [83, 9],
+      [291, 9],
+      [257, 9],
+    ]);
+    expect(lzwDataEnd(corrupt, 0, 1)).toStrictEqual({ end: undefined, reached: 4, decoded: 1 });
+  });
+
+  describe('properties', () => {
+    it('ends LZWDecode data after its EOD code, counting the bytes it decodes to, across width changes and full tables', async () => {
+      await fc.assert(
+        fc.property(seeded(12_000, 255), fc.constantFrom(0, 1), fc.boolean(), (bytes, earlyChange, clear) => {
+          const data = packCodes(lzwEncode(bytes, earlyChange, clear));
+          expect(lzwDataEnd(surrounded(data), 3, earlyChange)).toStrictEqual({ end: 3 + data.length, reached: 3 + data.length, decoded: bytes.length });
+        }),
+      );
+    });
+
+    it('ends RunLengthDecode data where the decoder does', async () => {
+      await fc.assert(
+        fc.property(fc.uint8Array({ maxLength: 400 }), bytes => {
+          const data = surrounded(bytes);
+          const decoded = outcome(() => decodeRunLengthInto(data.subarray(3), new BoundedOutput(LIMIT, 'RunLengthDecode', undefined)));
+          const { end, decoded: length } = runLengthDataEnd(data, 3);
+          // A run the data ends inside is an error of the decoder.
+          expect('value' in decoded ? { end: end === undefined ? undefined : end - 3, length } : end).toStrictEqual(
+            'value' in decoded ? { end: decoded.value.end, length: decoded.value.data.length } : undefined,
+          );
         }),
       );
     });
