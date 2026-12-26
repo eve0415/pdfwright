@@ -35,7 +35,7 @@ import {
 } from './fontMetrics.ts';
 import { fontFileLimits, readFontTables } from './fontTables.ts';
 import { drawnGlyphs, missingGlyphMode } from './horizontalRun.ts';
-import { isVariationSelector, registerOpenTypeInternals } from './openTypeInternals.ts';
+import { registerOpenTypeInternals } from './openTypeInternals.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, isUnmappedIgnorable, mapCluster, sourceClusters } from './textUnits.ts';
 import { verticalAlternateReader, verticalLayoutLimits } from './verticalAlternates.ts';
@@ -481,24 +481,12 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
         }
         return (units / headValues.unitsPerEm) * fontSize;
       }
-      // The code point before a variation selector and its advance; a base of -1 means there is none.
-      let base = -1;
-      let baseAdvance = 0;
       for (const character of text) {
         const codePoint = character.codePointAt(0) ?? 0;
-        if (isVariationSelector(codePoint)) {
-          // OpenType 1.9.1, cmap, format 14: a non-default UVS entry maps the sequence of a base character and this selector to a glyph of its own.
-          const variant = base === -1 ? undefined : cmap.variant(base, codePoint);
-          if (typeof variant === 'number' && variant > 0 && variant < glyphCount) {
-            units += advance(variant) - baseAdvance;
-          }
-          base = -1;
-          continue;
-        }
         const glyph = baseGlyph(font, codePoint);
-        baseAdvance = isUnmappedIgnorable(glyph, codePoint) ? 0 : advance(glyph);
-        units += baseAdvance;
-        base = codePoint;
+        if (!isUnmappedIgnorable(glyph, codePoint)) {
+          units += advance(glyph);
+        }
       }
       // Scaling to the em first keeps a width that fits a double finite at any size.
       return (units / headValues.unitsPerEm) * fontSize;

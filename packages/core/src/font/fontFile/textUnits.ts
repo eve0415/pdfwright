@@ -4,7 +4,7 @@ import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 import { hasStableNfc, isDefaultIgnorable, markClass, markPattern } from './markProperties.ts';
-import { isVariationSelector, openTypeInternalsOf } from './openTypeInternals.ts';
+import { isVariationSelector } from './openTypeInternals.ts';
 
 // ISO 32000-1:2008, 9.10.3: a ToUnicode destination holds at most 512 bytes of UTF-16BE.
 export const MAX_CLUSTER_CODE_UNITS = 256;
@@ -38,7 +38,7 @@ export const isUnmappedIgnorable = (glyph: number, codePoint: number): boolean =
 
 /**
  * The glyph of a character and the variation selector after it, when the font's format 14 subtable lists the sequence (OpenType 1.9.1, cmap, format 14): the variant of a non-default entry, or the character's own glyph for a default one; undefined when the sequence is not listed or the character is an unpaired surrogate.
- * A variant outside the font is ignored, as `textWidth` ignores it.
+ * A variant outside the font is ignored.
  */
 const sequenceGlyph = (font: OpenTypeFont, internals: OpenTypeInternals, codePoint: number, selector: number): number | undefined => {
   if (isSurrogate(codePoint)) {
@@ -52,30 +52,15 @@ const sequenceGlyph = (font: OpenTypeFont, internals: OpenTypeInternals, codePoi
 };
 
 /**
- * The units of a string, segmented as `textWidth` measures it: a variation selector joins the code point before it, and its glyph is the variant the font's format 14 subtable maps the sequence to, if any, else the code point's own; a selector with no code point before it, or after another selector, is dropped.
- * An unpaired surrogate is never a character, so its glyph is 0 whatever the font maps.
+ * The units of a string for which `hasMarkCodePoints` is false, so one that holds no variation selector either: one for each code point.
  */
 export const textUnits = (text: string, font: OpenTypeFont): Array<TextUnit> => {
-  const internals = openTypeInternalsOf(font);
   const units: Array<TextUnit> = [];
-  // Whether the last unit can still take a selector.
-  let open = false;
   let index = 0;
   for (const character of text) {
     const codePoint = character.codePointAt(0) ?? 0;
-    const at = index;
+    units.push({ text: character, codePoint, glyph: baseGlyph(font, codePoint), index });
     index += character.length;
-    if (isVariationSelector(codePoint)) {
-      const base = units.at(-1);
-      if (open && base !== undefined) {
-        const glyph = (internals === undefined ? undefined : sequenceGlyph(font, internals, base.codePoint, codePoint)) ?? base.glyph;
-        units[units.length - 1] = { ...base, text: base.text + character, glyph };
-      }
-      open = false;
-      continue;
-    }
-    units.push({ text: character, codePoint, glyph: baseGlyph(font, codePoint), index: at });
-    open = true;
   }
   return units;
 };
@@ -96,6 +81,7 @@ interface ClusterGlyph extends TextUnit {
   readonly mark: boolean;
 }
 
+/** Whether the text holds a mark. Every variation selector is one, so a text without a mark holds no selector, and each of its code points is a unit of its own. */
 export const hasMarkCodePoints = (text: string): boolean => markPattern.test(text);
 
 /** Groups a base and the marks that follow it across default-ignorable characters, keeping each variation selector with its own character. */
