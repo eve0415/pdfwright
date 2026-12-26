@@ -4213,6 +4213,26 @@ describe('gradient fills', () => {
     ).toStrictEqual([0, 0.3]);
   });
 
+// The entries of every map and set the read makes, for layers that each hold paths filled with one gradient of spot stops.
+const entriesFor = ({ stops: count, layers, paths }: { readonly stops: number; readonly layers: number; readonly paths: number }): number => {
+  const stops = Array.from({ length: count }, (_, index) => ({
+    offset: index / 100,
+    ...(index === count - 1 ? null : { midpoint: 0.5 }),
+    color: { kind: 'spot', spot: { ...gold, name: `Gold ${String(index)}` } } as const,
+  }));
+  const items = Array.from({ length: paths }, () => shadedPath([1, 2], [9, 7], stops));
+  const model = { ...shadedModel(), layers: Array.from({ length: layers }, (_, index) => ({ name: `Layer ${String(index)}`, items })) };
+  const bytes = writeNative(model).bytes;
+  const set = vi.spyOn(Map.prototype, 'set');
+  const add = vi.spyOn(Set.prototype, 'add');
+  const read = readNative(bytes, date);
+  const entries = set.mock.calls.length + add.mock.calls.length;
+  set.mockRestore();
+  add.mockRestore();
+  expect(read.document).toStrictEqual(normalizeModel(model));
+  return entries;
+};
+
   it.each([
     { case: 'an unknown definition type', from: '(Ramp) 0 3 Bd', to: '(Ramp) 2 3 Bd', at: '(Ramp) 2 3 Bd' },
     { case: 'a count below its stops', from: '(Ramp) 0 3 Bd', to: '(Ramp) 0 2 Bd', at: '1 0 0 0 1 1 6 30 0 %_BS' },
@@ -4442,24 +4462,14 @@ describe('gradient fills', () => {
     expect(read.unknownBlocks).toStrictEqual(['%AI5_BeginGradient:']);
   });
 
-  // 60 paths in 3 layers share a gradient of 60 spot stops, so a read that recorded every stop for each path would make 3600 entries for the stops alone.
-  it('records the spots of a gradient once however many paths and layers it fills', () => {
-    const stops = Array.from({ length: 60 }, (_, index) => ({
-      offset: index / 100,
-      ...(index === 59 ? null : { midpoint: 0.5 }),
-      color: { kind: 'spot', spot: { ...gold, name: `Gold ${String(index)}` } } as const,
-    }));
-    const path = shadedPath([1, 2], [9, 7], stops);
-    const model = { ...shadedModel(), layers: ['A', 'B', 'C'].map(name => ({ name, items: Array.from({ length: 20 }, () => path) })) };
-    const bytes = writeNative(model).bytes;
-    const set = vi.spyOn(Map.prototype, 'set');
-    const add = vi.spyOn(Set.prototype, 'add');
-    const { document } = readNative(bytes, date);
-    const entries = set.mock.calls.length + add.mock.calls.length;
-    set.mockRestore();
-    add.mockRestore();
-    expect(entries).toBeLessThan(1200);
-    expect(document).toStrictEqual(normalizeModel(model));
+  it.each([
+    { more: 'layers', layers: 9, paths: 1 },
+    { more: 'paths', layers: 1, paths: 9 },
+  ])('records the spots of a gradient once, so that $more it fills add as many entries for 60 stops as for 10', ({ layers, paths }) => {
+    const added = [10, 60].map(stops => entriesFor({ stops, layers, paths }) - entriesFor({ stops, layers: 1, paths: 1 }));
+    expect(added[1]).toBe(added[0]);
+    // The stops themselves are recorded, so that a count that missed them could not pass.
+    expect(entriesFor({ stops: 60, layers: 1, paths: 1 }) - entriesFor({ stops: 10, layers: 1, paths: 1 })).toBeGreaterThanOrEqual(50);
   });
 
   // The first layer hides its gradient path, so a read that took the gradient's spots as checked there would pass the conflict in the second.
