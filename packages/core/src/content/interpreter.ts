@@ -1018,9 +1018,34 @@ const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 const CLOSING_PAINTS: ReadonlySet<string> = new Set(['s', 'b', 'b*']);
 const EVEN_ODD_PAINTS: ReadonlySet<string> = new Set(['f*', 'B*', 'b*']);
 
+// The line parameters the operators of 8.4.3 and a graphics state parameter dictionary (Table 58) both set, each undefined where the value is not one the parameter takes, which leaves the parameter as it is.
 // Table 54 and Table 55: a line cap or join style, 0 to 2.
-const style = (value: PdfObject | undefined): number | undefined =>
+const lineStyle = (value: PdfObject | undefined): number | undefined =>
   value?.kind === 'integer' && value.value >= 0 && value.value <= 2 ? value.value : undefined;
+
+// 8.4.3.2: a line width, not negative.
+const lineWidth = (value: PdfObject | undefined): number | undefined => {
+  const width = numberOf(value);
+  return width !== undefined && width >= 0 ? width : undefined;
+};
+
+// 8.4.3.5: a miter limit, positive.
+const miterLimit = (value: PdfObject | undefined): number | undefined => {
+  const limit = numberOf(value);
+  return limit !== undefined && limit > 0 ? limit : undefined;
+};
+
+// 8.4.3.6: whether the items of a dash array, read by `read`, are numbers not negative and not all 0; an empty array gives a solid line. Every item is read, even past one that is not allowed, so that each that cannot be read is reported.
+const allowedDash = (items: ReadonlyArray<PdfDirectObject>, read: (value: PdfDirectObject) => PdfObject | undefined): boolean => {
+  let valid = true;
+  let nonzero = items.length === 0;
+  for (const item of items) {
+    const length = numberOf(read(item));
+    valid &&= length !== undefined && length >= 0;
+    nonzero ||= length !== 0;
+  }
+  return valid && nonzero;
+};
 
 // 8.4.3: the operators that set the line parameters.
 const LINE_OPERATORS: ReadonlySet<string> = new Set(['w', 'J', 'j', 'M', 'd']);
@@ -1096,25 +1121,14 @@ const isFunction = (value: PdfObject | undefined): boolean => {
 };
 const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => value?.kind === 'name' && names.includes(latin1(value.bytes));
 
-// ISO 32000-1:2008, 8.4.3.6, Tables 52 and 58. Read every value before judging the entry, even when an earlier value makes it invalid.
-const validDash = (value: Extract<PdfObject, { kind: 'array' }>, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean => {
-  const [array, offset] = value.items;
-  const lengths = read(array);
-  const phase = read(offset);
-  for (let index = 2; index < value.items.length; index++) {
-    read(value.items[index]);
-  }
-  if (lengths?.kind !== 'array') {
+// ISO 32000-1:2008, 8.4.3.6, Tables 52 and 58: whether a D entry is a dash array and a phase that d would take. Every value is read before the entry is judged, as allowedDash reads its items.
+const validDash = (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean => {
+  if (value?.kind !== 'array') {
     return false;
   }
-  let valid = true;
-  let nonzero = false;
-  for (const item of lengths.items) {
-    const length = numberOf(read(item));
-    valid &&= length !== undefined && length >= 0;
-    nonzero ||= length !== 0;
-  }
-  return value.items.length === 2 && isNumber(phase) && valid && (lengths.items.length === 0 || nonzero);
+  const [lengths, phase] = value.items.map(read);
+  const allowed = lengths?.kind === 'array' && allowedDash(lengths.items, read);
+  return allowed && value.items.length === 2 && numberOf(phase) !== undefined;
 };
 
 const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean> =
@@ -1124,15 +1138,15 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
     ['SM', isNumber],
     ['CA', isNumber],
     ['ca', isNumber],
-    ['ML', value => isNumber(value) && (numberOf(value) ?? 0) > 0],
+    ['ML', value => isNumber(value) && miterLimit(value) !== undefined],
     ['LC', value => value?.kind === 'integer'],
-    ['LJ', value => value?.kind === 'integer' && value.value >= 0 && value.value <= 2],
+    ['LJ', value => lineStyle(value) !== undefined],
     ['OPM', value => value?.kind === 'integer' && (value.value === 0 || value.value === 1)],
     ['OP', value => value?.kind === 'boolean'],
     ['op', value => value?.kind === 'boolean'],
     ['SA', value => value?.kind === 'boolean'],
     ['RI', value => value?.kind === 'name'],
-    ['D', (value, read) => value?.kind === 'array' && validDash(value, read)],
+    ['D', (value, read) => validDash(value, read) && value?.kind === 'array' && isNumber(read(value.items[1]))],
     [
       'Font',
       (value, read) => {
@@ -1214,10 +1228,10 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
   ['k', values => values.every(value => unit(value))],
   ['K', values => values.every(value => unit(value))],
   ['Tr', integerIn(0, 7)],
-  ['J', integerIn(0, 2)],
-  ['j', integerIn(0, 2)],
-  ['w', ([value]) => (numberOf(value) ?? -1) >= 0],
-  ['M', ([value]) => (numberOf(value) ?? 0) > 0],
+  ['J', ([value]) => lineStyle(value) !== undefined],
+  ['j', ([value]) => lineStyle(value) !== undefined],
+  ['w', ([value]) => lineWidth(value) !== undefined],
+  ['M', ([value]) => miterLimit(value) !== undefined],
   [
     'i',
     ([value]) => {
@@ -1225,23 +1239,7 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
       return number !== undefined && number >= 0 && number <= 100;
     },
   ],
-  [
-    'd',
-    ([array]) => {
-      if (array?.kind !== 'array') {
-        return false;
-      }
-      let nonzero = false;
-      for (const item of array.items) {
-        const length = numberOf(item);
-        if (length === undefined || length < 0) {
-          return false;
-        }
-        nonzero ||= length !== 0;
-      }
-      return array.items.length === 0 || nonzero;
-    },
-  ],
+  ['d', ([array]) => array?.kind === 'array' && allowedDash(array.items, item => item)],
 ]);
 
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
@@ -3017,26 +3015,23 @@ class Interpreter {
     }
   }
 
-  // Table 58: LW, LC, LJ, ML and D set the line parameters as w, J, j, M and d do; a value Table 58 or Table 52 does not allow is ignored.
+  // Table 58: LW, LC, LJ, ML and D set the line parameters as w, J, j, M and d do; a value those operators would not take is ignored.
   private lineParameters(parameters: PdfDictionaryEntries, resource: PdfDirectObject | undefined): LineReading {
-    const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
-    const accepted = (key: Uint8Array, check: (value: PdfObject | undefined) => boolean): PdfObject | undefined => {
-      const value = read(parameters.get(key));
-      return value !== undefined && check(value) ? value : undefined;
+    const reading = {
+      width: lineWidth(this.deref(parameters.get(LINE_WIDTH))),
+      cap: lineStyle(this.deref(parameters.get(LINE_CAP))),
+      join: lineStyle(this.deref(parameters.get(LINE_JOIN))),
+      miterLimit: miterLimit(this.deref(parameters.get(MITER_LIMIT))),
+      dash: this.dashParameters(parameters, resource),
     };
-    const width = numberOf(accepted(LINE_WIDTH, value => isNumber(value) && (numberOf(value) ?? -1) >= 0));
-    const cap = style(accepted(LINE_CAP, value => style(value) !== undefined));
-    const join = style(accepted(LINE_JOIN, value => style(value) !== undefined));
-    const miterLimit = numberOf(accepted(MITER_LIMIT, value => PARAMETER_CHECKS.get('ML')?.(value, read) === true));
-    const reading = { width, cap, join, miterLimit, dash: this.dashParameters(parameters, resource) };
     this.applyLine(reading);
     return reading;
   }
 
-  private applyLine({ width, cap, join, miterLimit, dash }: LineReading): void {
+  private applyLine({ width, cap, join, miterLimit: limit, dash }: LineReading): void {
     let { line } = this.state;
-    if (width !== undefined || cap !== undefined || join !== undefined || miterLimit !== undefined) {
-      line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: miterLimit ?? line.miterLimit };
+    if (width !== undefined || cap !== undefined || join !== undefined || limit !== undefined) {
+      line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: limit ?? line.miterLimit };
     }
     if (dash !== undefined) {
       this.stateOperands.release(line.dash);

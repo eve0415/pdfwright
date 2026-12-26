@@ -301,11 +301,11 @@ describe('graphics state', () => {
 describe('text state', () => {
   it('sets the integers 0 to 7 as render modes, a real of such a value too, and reports any other number and keeps the mode in force', () => {
     // 9.3.6, Table 106.
-    const shown = (mode: string): readonly [number | undefined, boolean, ReadonlyArray<string>] => {
+    const shown = ['0', '7', '3.0', '8', '-1', '1.8'].map(mode => {
       const { texts, result } = textRun(`BT /F1 10 Tf 2 Tr ${mode} Tr (A) Tj ET`);
       return [texts[0]?.state.renderMode, result.complete, result.warnings.map(({ code }) => code)];
-    };
-    expect(['0', '7', '3.0', '8', '-1', '1.8'].map(mode => shown(mode))).toStrictEqual([
+    });
+    expect(shown).toStrictEqual([
       [0, true, []],
       [7, true, []],
       [3, true, []],
