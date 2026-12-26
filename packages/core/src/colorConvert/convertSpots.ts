@@ -40,14 +40,14 @@ export interface SpotConversionReport {
   readonly approximations: ReadonlyArray<{ readonly maxDeltaE2000: number }>;
 }
 
-interface SpotContext {
+export interface SpotContext {
   readonly document: LoadedDocument;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly memo: SpotMemo;
 }
 
-/** What planning keeps, so that a colour space costs its sampling once however many names, pages and images reach it. Nothing is written until every space is planned, so what a reference names stays the same. */
+/** What planning keeps, so that a colour space costs its sampling once however many names, pages and images reach it. No pass writes a function or colour space in the place of another, so what a reference names stays the same. */
 interface SpotMemo {
   readonly spaces: SpaceCache;
   /** The converted tint transforms, by the text of the function, the alternate space it gives colours in and the number of its inputs. */
@@ -69,11 +69,22 @@ interface SpotWriter {
   readonly spaces: Map<string, PdfReference>;
 }
 
+/** What the passes of one conversion that reach spot colour spaces share, so that a space that both a resource and a shading name is converted and written once. */
+export interface SpotSpaces {
+  readonly memo: SpotMemo;
+  readonly writer: SpotWriter;
+}
+
+export const spotSpaces = (document: LoadedDocument): SpotSpaces => ({
+  memo: { spaces: spaceCache(), tints: new Map(), children: new Map() },
+  writer: { document, functions: new Map(), spaces: new Map() },
+});
+
 type SampledFunction = SampledCmykFunction;
 
 type ConvertedTint = ConvertedCmykFunction;
 
-interface SpotPlan {
+export interface SpotPlan {
   readonly name: Uint8Array;
   readonly original: Extract<PdfDirectObject, { kind: 'array' }>;
   /** The converted tint transform, or undefined for a DeviceN whose own alternate needs no conversion but whose Colorants do. */
@@ -83,8 +94,13 @@ interface SpotPlan {
   readonly kind: 'separation' | 'deviceN';
   readonly colorants: ReadonlyArray<SpotPlan>;
   readonly discarded: ReadonlyArray<PdfReference>;
-  /** The space is the underlying space of the Pattern space that `name` names (ISO 32000-1:2008, 8.7.3.3). */
-  readonly underlying: boolean;
+  /** The spaces that `name` names around this one, outermost first, and for an indirect one the text that two plans share exactly when they convert it alike. */
+  readonly holders: SpaceHolders;
+}
+
+interface SpaceHolders {
+  readonly spaces: ReadonlyArray<Extract<PdfDirectObject, { kind: 'array' }>>;
+  readonly key: string | undefined;
 }
 
 interface ColorantPlans {
@@ -264,19 +280,53 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   }
   const tint = convertible ? plannedTint(context, resolved, { functionValue, internals }) : undefined;
   discarded.push(...(tint?.discarded ?? []));
-  return { name, original, tint, key: planKey(value, tint, colorants.plans), kind: resolved.kind, colorants: colorants.plans, discarded, underlying: false };
+  return {
+    name,
+    original,
+    tint,
+    key: planKey(value, tint, colorants.plans),
+    kind: resolved.kind,
+    colorants: colorants.plans,
+    discarded,
+    holders: { spaces: [], key: undefined },
+  };
 };
 
-/** Plans a space of the ColorSpace resources, or the underlying space of one that is a Pattern space. */
-const planResource = (context: SpotContext, name: Uint8Array, value: PdfDirectObject): SpotPlan | undefined => {
+// ISO 32000-1:2008, 8.6.6.3 and 8.7.3.3: the second item of a Pattern space is its underlying space, which can be an Indexed one, and that of an Indexed space its base, which can be neither.
+const HOLDERS = ['Pattern', 'Indexed', 'I'];
+const MAXIMUM_HOLDERS = 2;
+
+/** Plans the Separation or DeviceN space that `value` is, or that underlies it as a Pattern space, the base of an Indexed space or both. */
+export const planSpot = (context: SpotContext, name: Uint8Array, value: PdfDirectObject): SpotPlan | undefined => {
   const internals = internalsOf(context.document);
-  const space = internals?.objects.deref(value);
-  const underlying = space?.kind === 'array' && nameEquals(internals?.objects.deref(space.items[0]), 'Pattern') ? space.items[1] : undefined;
-  if (underlying === undefined) {
+  if (internals === undefined) {
+    return invalid('document internals are unavailable');
+  }
+  const spaces: Array<Extract<PdfDirectObject, { kind: 'array' }>> = [];
+  const discarded: Array<PdfReference> = [];
+  let inner = value;
+  while (spaces.length < MAXIMUM_HOLDERS) {
+    const space = internals.objects.deref(inner);
+    const [family, next] = space?.kind === 'array' ? space.items : [];
+    const held = internals.objects.deref(family);
+    if (space?.kind !== 'array' || next === undefined || !HOLDERS.some(holder => nameEquals(held, holder))) {
+      break;
+    }
+    spaces.push(space);
+    if (inner.kind === 'reference') {
+      discarded.push(inner);
+    }
+    inner = next;
+  }
+  if (spaces.length === 0) {
     return planSpace(context, name, value);
   }
-  const plan = planSpace(context, name, underlying);
-  return plan === undefined ? undefined : { ...plan, underlying: true, discarded: value.kind === 'reference' ? [...plan.discarded, value] : plan.discarded };
+  // A name is a device space, or one of the resources that is converted there.
+  const plan = internals.objects.deref(inner)?.kind === 'name' ? undefined : planSpace(context, name, inner);
+  if (plan === undefined) {
+    return undefined;
+  }
+  return { ...plan, holders: { spaces, key: planKey(value, plan.tint, plan.colorants) }, discarded: [...plan.discarded, ...discarded] };
 };
 
 // ISO 32000-1:2008, 8.6.6.5, Table 71: the Colorants entry of a DeviceN attributes dictionary maps colorant names to Separation colour spaces.
@@ -325,7 +375,7 @@ const resourceSpots = (context: SpotContext): ResourceSpotPlan | undefined => {
   }
   const spots: Array<SpotPlan> = [];
   for (const [name, value] of spaces.entries.entries()) {
-    const plan = planResource(context, name, value);
+    const plan = planSpot(context, name, value);
     if (plan !== undefined) {
       spots.push(plan);
     }
@@ -418,7 +468,7 @@ const scanImages = (context: SpotContext, categories: CategoriesSeen, plans: Map
     if (color === undefined) {
       continue;
     }
-    const spot = planSpace(context, new Uint8Array(), color);
+    const spot = planSpot(context, new Uint8Array(), color);
     if (spot === undefined) {
       continue;
     }
@@ -468,24 +518,32 @@ const convertedArray = (writer: SpotWriter, spot: SpotPlan): PdfDirectObject => 
   return pdfArray(items);
 };
 
-/** The converted space: one new object for every name of a space that was an indirect object, or an array. */
-const convertedSpace = (writer: SpotWriter, spot: SpotPlan): PdfDirectObject => {
-  if (spot.key === undefined) {
-    return convertedArray(writer, spot);
+/** The space that `build` gives, or the one object that is written of it for `key`, the text of a space that was an indirect object. */
+const writtenSpace = (writer: SpotWriter, key: string | undefined, build: () => PdfDirectObject): PdfDirectObject => {
+  if (key === undefined) {
+    return build();
   }
-  let reference = writer.spaces.get(spot.key);
+  let reference = writer.spaces.get(key);
   if (reference === undefined) {
-    reference = writer.document.object(convertedArray(writer, spot));
-    writer.spaces.set(spot.key, reference);
+    reference = writer.document.object(build());
+    writer.spaces.set(key, reference);
   }
   return reference;
 };
 
+/** The converted space inside its holders: one new object for every name of a space that was an indirect object, or an array. */
+export const convertedSpace = (writer: SpotWriter, spot: SpotPlan): PdfDirectObject =>
+  writtenSpace(writer, spot.holders.key, () =>
+    spot.holders.spaces.reduceRight<PdfDirectObject>(
+      (space, { items }) => pdfArray([...items.slice(0, 1), space, ...items.slice(2)]),
+      writtenSpace(writer, spot.key, () => convertedArray(writer, spot)),
+    ),
+  );
+
 const convertedResources = (writer: SpotWriter, plan: ResourceSpotPlan): PdfDictionaryEntries => {
   const spaces = new PdfDictionaryEntries(plan.spaces.entries());
   for (const spot of plan.spots) {
-    const space = convertedSpace(writer, spot);
-    spaces.set(spot.name, spot.underlying ? pdfArray([pdfName('Pattern'), space]) : space);
+    spaces.set(spot.name, convertedSpace(writer, spot));
   }
   const resources = new PdfDictionaryEntries(plan.resources.entries());
   resources.set(COLOR_SPACE, pdfDictionary(spaces));
@@ -507,8 +565,12 @@ const applyImage = (writer: SpotWriter, plan: ImagePlan): Array<PdfReference> =>
   return [...plan.spot.discarded];
 };
 
-/** Converts RGB or calibrated-gray alternates while preserving every colorant name object, in page and image colour spaces, also those that underlie Pattern spaces, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches; the ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep theirs. ISO 32000-1:2008, 8.6.6.4–5 defines Separation and DeviceN names, alternates and tint transforms. */
-export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColorOptions): SpotConversionReport => {
+/** Converts RGB or calibrated-gray alternates while preserving every colorant name object, in page and image colour spaces, also those that underlie Pattern spaces and are the base of Indexed ones, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches; the ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep theirs. ISO 32000-1:2008, 8.6.6.4–5 defines Separation and DeviceN names, alternates and tint transforms. */
+export const convertSpotSpaces = (
+  document: LoadedDocument,
+  options: RewriteColorOptions,
+  { memo, writer }: SpotSpaces = spotSpaces(document),
+): SpotConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -517,7 +579,7 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
   const carriers: Array<CarrierPlan> = [];
   const images = new Map<number, ImagePlan>();
   const seenCarriers = carrierSeen();
-  const shared = { document, options, memo: { spaces: spaceCache(), tints: new Map<string, PlannedTint>(), children: new Map() } };
+  const shared = { document, options, memo };
   const categories = new CategoriesSeen(internals);
   const visit = ({ resources }: ResourceVisit): void => {
     scanImages({ ...shared, resources }, categories, images);
@@ -537,7 +599,6 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
     return { separations: 0, deviceN: 0, approximations: [] };
   }
   const discarded: Array<PdfReference> = [];
-  const writer: SpotWriter = { document, functions: new Map(), spaces: new Map() };
   for (const plan of pages.values()) {
     discarded.push(...applyPage(writer, plan));
   }
