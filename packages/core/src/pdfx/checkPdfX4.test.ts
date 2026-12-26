@@ -1121,6 +1121,16 @@ const budgetPdf = (objects: ReadonlyArray<TestObject>, options: LoadOptions): Lo
   );
 
 describe('the processed-bytes budget of the checker', () => {
+  it('reads no object that nothing references', () => {
+    const [short, long] = ['0', `[${'0 '.repeat(1000)}]`].map(unreferenced => {
+      const document = raw({ extra: [{ number: 4, body: unreferenced }] });
+      const budget = createBudget([document]);
+      budget.run(() => checkPdfX4(document));
+      return budget.processedBytes.spent;
+    });
+    expect(long).toBe(short);
+  });
+
   // The form is read only to look for inline images, after every rule before X4-LZW, and the rules after it find every object they read in the parsed-object cache.
   it('refuses the check when decoding a form for the LZW rule exhausts the budget', () => {
     const document = budgetPdf(
@@ -1136,7 +1146,7 @@ describe('the processed-bytes budget of the checker', () => {
     expect(() => checkPdfX4(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 
-  // With the cache off, each reader parses identifier object 6 and its mebibyte-long comment again: the two reachability walks, the component search of the metadata and X4-OI-ENTRIES parse it four times, so a budget between four and five parses runs out at the fifth, inside the profile rule.
+  // With the cache off, each reader parses identifier object 6 and its mebibyte-long comment again: the reachability walk and X4-OI-ENTRIES parse it twice, so a budget between two and three parses runs out at the third, inside the profile rule.
   // Unreadable object 9 makes the rules that walk every reachable object return before the walk, and without pages nothing after the profile rule is charged.
   it('refuses the check when reading the output condition for the profile rule exhausts the budget', () => {
     const document = budgetPdf(
@@ -1147,7 +1157,7 @@ describe('the processed-bytes budget of the checker', () => {
         { number: 7, body: streamBody('/N 4', latin1Text(profile)) },
         { number: 9, body: '<<' },
       ],
-      { maxProcessedBytes: 4.75 * MEBIBYTE, parsedObjectCacheBytes: 0 },
+      { maxProcessedBytes: 2.75 * MEBIBYTE, parsedObjectCacheBytes: 0 },
     );
     expect(() => checkPdfX4(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });

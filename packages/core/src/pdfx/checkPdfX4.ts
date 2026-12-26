@@ -713,7 +713,8 @@ export const checkPdfX4 = (document: LoadedDocument): PdfX4Report =>
       document,
       internals,
       catalog: document.catalog(),
-      metadata: readMetadata(document),
+      // The rules read Info and the catalog's packet only.
+      metadata: readMetadata(document, { scope: 'catalog' }),
       reachable: reachable.objects,
       unreadable: reachable.unreadable.length,
       version: documentVersion(internals),
