@@ -143,9 +143,6 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
         unicodeBytes -= 2 * text.length;
         programBytes -= copies?.bytes(glyph) ?? 0;
       }
-      if (unitCount < texts.length && unitCount <= glyphs.length / 4) {
-        glyphs = glyphs.slice(0, unitCount);
-      }
       texts.length = unitCount;
     },
     build: (numbers, taken, fractionDigits) =>
