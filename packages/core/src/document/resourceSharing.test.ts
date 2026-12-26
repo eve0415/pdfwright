@@ -1,5 +1,4 @@
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
-import type { HeldAccount } from '../operation/heldBytes.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { LoadedDocument } from './loadDocument.ts';
@@ -12,7 +11,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
-import { withOperation } from '../operation/operation.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
@@ -63,8 +62,14 @@ const holding = (edited: EditedObjects, holder: PdfReference): { value: PdfDirec
   }
 };
 
-// Whether a page other than `page` reaches object `number`, by reading every page.
-const readAgain = (edited: EditedObjects, pages: ReadonlyArray<PageEntry>, page: PageEntry, number: number, category?: 'ColorSpace' | 'Font'): boolean =>
+// Whether a page other than `page` reaches the object the reference names, by reading every page.
+const readAgain = (
+  edited: EditedObjects,
+  pages: ReadonlyArray<PageEntry>,
+  page: PageEntry,
+  { objectNumber, generation }: PdfReference,
+  category?: 'ColorSpace' | 'Font',
+): boolean =>
   pages.some(other => {
     if (other === page) {
       return false;
@@ -74,11 +79,23 @@ const readAgain = (edited: EditedObjects, pages: ReadonlyArray<PageEntry>, page:
       found = holding(edited, node.reference);
     }
     if (found === undefined || found === 'damaged') {
-      return found === 'damaged' && category !== undefined && !edited.added(number);
+      return found === 'damaged' && category !== undefined && !edited.added(objectNumber);
     }
     const named = category === undefined ? found.value : dictionaryOf(found.object)?.get(pdfName(category).bytes);
-    return named?.kind === 'reference' && named.objectNumber === number;
+    return named?.kind === 'reference' && named.objectNumber === objectNumber && named.generation === generation;
   });
+
+// A Resources whose Font category is the object `number`.
+const fontResources = (number: number): PdfObject => pdfDictionary(new PdfDictionaryEntries([[pdfName('Font').bytes, pdfReference(number, 0)]]));
+
+// Has a call of `held` hold the table, with nothing to make room for it unless `claim` does.
+const holdTable = (sharing: ResourceSharing, held: HeldBytes, claim: (bytes: number) => boolean = () => false): (() => void) =>
+  sharing.holdIn(
+    held.elastic('The table', () => {
+      sharing.dropHeld();
+    }),
+    claim,
+  );
 
 // Pages 3 to 62, each with an object of its own as its Resources, 103 to 162, whose body is `<<>>` unless `resources` gives another entry for the page or `last` another body for the object 162.
 // With no parsed-object cache every read of a page is a parse.
@@ -105,22 +122,15 @@ const sixtyPages = (change: { readonly resources?: ReadonlyMap<number, number>; 
     }
     return page;
   };
-  // Has a bounded call hold the table, with the room twenty pages take at 24, 48 and 8 for the object each reaches and 56 for it and for the page, beside a byte for each object number up to 192, thirty more than the file's.
-  const hold = (): { readonly press: (bytes: number) => void; readonly release: () => void } => {
-    const maxBytes = Math.ceil(((20 * (24 + 48 + 8 + 2 * 56) + 193) * 4) / 3);
+  // Has a bounded call hold the table, with room for the whole of it unless `maxBytes` says otherwise.
+  const hold = (maxBytes = 8192): { readonly press: () => void; readonly release: () => void } => {
     const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'test' });
-    const release = sharing.holdIn(
-      held.elastic('The table', bytes => {
-        sharing.dropHeld(bytes);
-      }),
-      [],
-    );
+    const release = holdTable(sharing, held);
     return {
-      // Has another holder take so many bytes more than are free, or all of the bound, for a moment.
-      press: bytes => {
-        const taken = Math.min(held.room + bytes, maxBytes);
-        held.reserve(taken, 'another');
-        held.release(taken);
+      // Has another holder take the whole bound for a moment.
+      press: () => {
+        held.reserve(maxBytes, 'another');
+        held.release(maxBytes);
       },
       release,
     };
@@ -182,6 +192,41 @@ describe('which pages share a resource object', () => {
     ).toStrictEqual([true, true, false, false, true, false, true, false]);
   });
 
+  it('tells an object of another generation apart, and reads again the pages that read one an edit changes', () => {
+    const { objects: edited, pages } = partsOf(
+      load([
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 10 10]>>' },
+        ...[3, 4].map(number => ({ number, body: '<</Type/Page/Parent 2 0 R/Resources 20 1 R>>' })),
+        { number: 5, body: '<</Type/Page/Parent 2 0 R/Resources<</Font 21 1 R>>>>' },
+        { number: 20, generation: 1, body: '<</Font 21 1 R>>' },
+        { number: 21, generation: 1, body: '<<>>' },
+      ]),
+    );
+    const sharing = new ResourceSharing(edited, pages);
+    const [first, second, third] = pages;
+    if (first === undefined || second === undefined || third === undefined) {
+      throw new Error('expected three pages');
+    }
+    const ask = (): ReadonlyArray<boolean> => [
+      sharing.resources(first, pdfReference(20, 1)),
+      sharing.resources(first, pdfReference(20, 0)),
+      sharing.category(third, 'Font', pdfReference(21, 1)),
+      sharing.category(third, 'Font', pdfReference(21, 0)),
+    ];
+    const answers = inOperation(() => {
+      const before = ask();
+      edited.set(second.reference, pdfDictionary(new PdfDictionaryEntries([[RESOURCES, pdfDictionary()]])));
+      const between = ask();
+      edited.set(pdfReference(20, 1), pdfDictionary());
+      return [before, between, ask()];
+    });
+    expect(answers).toStrictEqual([
+      [true, false, true, false],
+      [false, false, true, false],
+      [false, false, false, false],
+    ]);
+  });
+
   // With no parsed-object cache every read of a page is a parse.
   it.each([10, 40])('reads each of %i pages once over a question about every page', count => {
     const numbers = Array.from({ length: count }, (_, index) => 100 + index);
@@ -221,12 +266,11 @@ describe('which pages share a resource object', () => {
     expect([inOperation(() => ask(first)), inOperation(() => ask(fourth))]).toStrictEqual([false, false]);
   });
 
-  // 24 for each of four pages, and 48 and 8 a key for what it reaches: pages 10 and 11 the object 20 and its colour space through node 3, page 12 damage and the 21 it was read through, and page 13 the object 22, the same colour space and a font.
-  // Then 56 for each of the four pages and six objects or damage reached, 200 and 40 a page for 20, which two pages reach, and for the colour space, which three do, 160 for node 3, 40 for the object 21, which does not parse, and a byte for each object number up to 31.
-  const LAST_REACH = 24 + 48 + 3 * 8;
-  const WHOLE = 3 * (24 + 48 + 2 * 8) + LAST_REACH + 10 * 56 + (200 + 2 * 40) + (200 + 3 * 40) + 160 + 40 + 32;
+  // 2,048 for the table, and 200 and 4 for each of the four pages for the objects pages reach as their Resources, that a damaged one is read through, that are damage, as ColorSpace and as Font.
+  // Then 56 for each run of 32 object numbers with one that only one page reaches, as Resources, the object read, damage and a font, or with one that a page tree node names or that does not parse, and for the two objects that several pages reach, and 160 for node 3.
+  const WHOLE = 2048 + 5 * (200 + 4 * 4) + (4 + 1 + 1 + 2) * 56 + 160;
 
-  it('counts what it keeps, drops the pages read last where they do not fit in three quarters of the room, and answers the same', () => {
+  it('keeps every page or, one byte short of the room for them, none, and answers the same', () => {
     const { objects: edited, pages } = partsOf(load(objects));
     const [, , third] = pages;
     if (third === undefined) {
@@ -235,12 +279,7 @@ describe('which pages share a resource object', () => {
     const asked = (maxBytes: number): readonly [boolean, number, number, number] => {
       const sharing = new ResourceSharing(edited, pages);
       const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'test' });
-      const release = sharing.holdIn(
-        held.elastic('The table', bytes => {
-          sharing.dropHeld(bytes);
-        }),
-        [],
-      );
+      const release = holdTable(sharing, held);
       const answer = inOperation(() => sharing.resources(third, pdfReference(21, 0)));
       const kept = held.usedBytes;
       // Another holder that needs the whole bound.
@@ -250,39 +289,10 @@ describe('which pages share a resource object', () => {
       release();
       return [answer, kept, left, held.usedBytes];
     };
-    const least = Math.ceil((WHOLE * 4) / 3);
-    expect([asked(least), asked(least - 1)]).toStrictEqual([
+    expect([asked(WHOLE), asked(WHOLE - 1)]).toStrictEqual([
       [false, WHOLE, 0, 0],
-      // Without page 13, its object 22 and its font; the colour space keeps a place for the pages not kept.
-      [false, WHOLE - LAST_REACH - 3 * 56, 0, 0],
+      [false, 0, 0, 0],
     ]);
-  });
-
-  it('has the caches give it room, the first one first, and leaves them a quarter of what they and it share', () => {
-    const { objects: edited, pages } = partsOf(load(objects));
-    const [, , third] = pages;
-    if (third === undefined) {
-      throw new Error('expected four pages');
-    }
-    const held = new HeldBytes({ maxBytes: 2 * 1168, reason: 'max-held-bytes', call: 'test' });
-    const [first, second] = ['first', 'second'].map(holder => {
-      const cache: HeldAccount = held.elastic(holder, bytes => {
-        cache.release(Math.min(bytes, cache.rawBytes));
-      });
-      cache.reserve(1168);
-      return cache;
-    });
-    if (first === undefined || second === undefined) {
-      throw new Error('expected two caches');
-    }
-    const sharing = new ResourceSharing(edited, pages);
-    const release = sharing.holdIn(
-      held.elastic('The table', () => undefined),
-      [first, second],
-    );
-    const answer = inOperation(() => sharing.resources(third, pdfReference(21, 0)));
-    expect([answer, sharing.heldBytes, first.rawBytes, second.rawBytes]).toStrictEqual([false, (2 * 1168 * 3) / 4, 0, (2 * 1168) / 4]);
-    release();
   });
 
   it('remembers the page tree nodes read last, at most 64', () => {
@@ -300,51 +310,80 @@ describe('which pages share a resource object', () => {
       throw new Error('expected a page');
     }
     const answer = inOperation(() => sharing.resources(first, pdfReference(1, 0)));
-    // Each page counts 24 and 56 for itself, and the 6 nodes after the first 64 count 160 each, beside a byte for each object number up to 269.
-    expect([answer, sharing.heldBytes]).toStrictEqual([false, 70 * (24 + 56) + 6 * 160 + 270]);
+    // 2,048 for the table, 160 for each of the 6 nodes after the first 64, and 56 for each of the three runs of 32 object numbers that hold those of all 70.
+    expect([answer, sharing.heldBytes]).toStrictEqual([false, 2048 + 6 * 160 + 3 * 56]);
   });
 
   describe('of sixty pages', () => {
     it.each([
-      // Three runs of twenty, and a page is read again after its edit and where it is the first that does not fit.
-      ['in order', (index: number) => index, 5],
-      // The document's first pages are kept first, and then those from the last page on, which go round to the first ones too.
-      ['from the last back', (index: number) => 59 - index, 7],
-    ])('reads every page once for each run of pages that fits, not once for each question, about pages asked %s', (_, order, most) => {
+      ['in order', (place: number) => place],
+      ['from the last back', (place: number) => 59 - place],
+      ['in booklet order', (place: number) => (place % 2 === 0 ? place / 2 : 59 - (place - 1) / 2)],
+      ['cut into four stacks', (place: number) => 15 * (place % 4) + Math.floor(place / 4)],
+    ])('reads every page once, and again after its edit, about pages asked %s', (_, order) => {
       const { edited, hold, ask, setResources } = sixtyPages();
+      const made = Array.from({ length: 60 }, () => edited.add(pdfDictionary()).objectNumber);
       const reads = countReads();
       const { release } = hold();
       const shared = inOperation(() =>
         Array.from({ length: 60 }, (__, place) => {
           const index = order(place);
           const answer = ask(index);
-          // The edit that follows: of the object, or giving the page a new one.
-          if (index % 2 === 0) {
+          // The edit that follows: of the object, or giving the page one made before the first question or now.
+          if (index % 3 === 0) {
             edited.set(pdfReference(103 + index, 0), pdfDictionary(new PdfDictionaryEntries([[pdfName('Note').bytes, pdfInteger(index)]])));
           } else {
-            setResources(index, edited.add(pdfDictionary(new PdfDictionaryEntries())).objectNumber);
+            setResources(index, index % 3 === 1 ? (made[index] ?? 0) : edited.add(pdfDictionary()).objectNumber);
           }
           return answer;
-        }),
+        }).concat(ask(order(0), 102)),
       );
       release();
-      expect([shared, Math.max(...reads())]).toStrictEqual([shared.map(() => false), most]);
+      expect([shared, reads()]).toStrictEqual([shared.map(() => false), Array.from({ length: 60 }, () => 2)]);
     });
 
-    it('answers for the pages it keeps without reading those a bounded call had it drop', () => {
-      const { hold, ask } = sixtyPages({ resources: new Map([[59, 103]]) });
+    it('reads every page for each question while they do not fit', () => {
+      const { hold, ask } = sixtyPages({ resources: new Map([[59, 105]]) });
+      const reads = countReads();
+      const { release } = hold(2047);
+      const answers = inOperation(() => [ask(0), ask(1), ask(2)]);
+      release();
+      expect([answers, reads()]).toStrictEqual([[false, false, true], Array.from({ length: 60 }, () => 3)]);
+    });
+
+    it('reads again only the pages that read an object edited, wherever they are', () => {
+      // Pages 20 and 40 have the object 123, and page 2 the object 105.
+      const { edited, ask, askFont } = sixtyPages({ resources: new Map([[40, 123]]) });
       const answers = inOperation(() => {
-        const all = ask(5);
+        const before = [ask(0), askFont(0, 150), askFont(0, 151)];
+        edited.set(pdfReference(123, 0), fontResources(150));
+        edited.set(pdfReference(105, 0), fontResources(151));
         const reads = countReads();
-        const { release } = hold();
-        const kept = [ask(0), ask(5)];
-        release();
-        return [all, ...kept, reads()];
+        return [before, [askFont(0, 150), askFont(20, 150), askFont(0, 151), askFont(2, 151)], reads()];
       });
-      expect(answers).toStrictEqual([false, true, false, Array.from({ length: 60 }, () => 0)]);
+      expect(answers).toStrictEqual([
+        [false, false, false],
+        [true, true, true, false],
+        Array.from({ length: 60 }, (_, index) => ([2, 20, 40].includes(index) ? 1 : 0)),
+      ]);
     });
 
-    it('finds the page not kept whose object an edit gives a page kept', () => {
+    it('looks at every page kept for an edit of what neither the page asked about nor the one before it reads', () => {
+      const processed = [15, 16, 40].map(index => {
+        const { edited, ask } = sixtyPages();
+        return inOperation(() => {
+          const { used } = currentMeter();
+          ask(15);
+          edited.set(pdfReference(103 + index, 0), pdfDictionary());
+          ask(16);
+          return currentMeter().used - used;
+        });
+      });
+      const [last, asked, other] = processed;
+      expect([last === asked, (other ?? 0) - (asked ?? 0)]).toStrictEqual([true, 60]);
+    });
+
+    it('finds the page whose object an edit gives another', () => {
       const { hold, ask, setResources } = sixtyPages();
       const { release } = hold();
       const answers = inOperation(() => {
@@ -356,7 +395,7 @@ describe('which pages share a resource object', () => {
       expect(answers).toStrictEqual([false, true]);
     });
 
-    it('reads the pages again that another holder had it drop while it read an edited one again', () => {
+    it('reads every page again once another holder had it dropped while it read an edited one again', () => {
       const { hold, ask, setResources, whenRead } = sixtyPages({
         resources: new Map([
           [10, 104],
@@ -365,55 +404,25 @@ describe('which pages share a resource object', () => {
       });
       const { press, release } = hold();
       const answers = inOperation(() => {
-        // The pages up to 15, which has the same object, are kept, and the reading of page 15 again has those from 10 on dropped.
-        const before = ask(0);
+        const before = [ask(0), ask(5)];
         setResources(15, 118);
-        const after = whenRead(
-          18,
-          () => {
-            press(1500);
-          },
-          () => ask(0),
-        );
-        return [before, after, ask(1)];
+        const after = whenRead(18, press, () => ask(0));
+        return [...before, after, ask(1)];
       });
       release();
-      expect(answers).toStrictEqual([true, false, true]);
+      expect(answers).toStrictEqual([true, false, false, true]);
     });
 
-    it('answers as before once it was dropped whole while it read the pages not kept', () => {
+    it('answers as before once it was dropped while it read the pages for the first time', () => {
       const { hold, ask, askFont, whenRead } = sixtyPages({ last: '<</A [ 1' });
       const { press, release } = hold();
       const answers = inOperation(() => {
-        const answer = whenRead(
-          43,
-          () => {
-            press(Number.MAX_SAFE_INTEGER);
-          },
-          () => ask(0),
-        );
+        const answer = whenRead(43, press, () => ask(0));
         release();
         // No page but the last is damaged, which may name any object of the file.
         return [answer, askFont(59, 103), askFont(59, 103), askFont(0, 103)];
       });
       expect(answers).toStrictEqual([false, false, false, true]);
-    });
-
-    it('answers as before once it was dropped whole while it read the page it keeps first', () => {
-      const { hold, ask, whenRead } = sixtyPages();
-      const { press, release } = hold();
-      const answers = inOperation(() => {
-        const answer = whenRead(
-          43,
-          () => {
-            press(Number.MAX_SAFE_INTEGER);
-          },
-          () => ask(40),
-        );
-        release();
-        return [answer, ask(40), ask(0)];
-      });
-      expect(answers).toStrictEqual([false, false, false]);
     });
 
     it('leaves the pages kept as they are for a question asked while another reads one again', () => {
@@ -452,7 +461,7 @@ describe('which pages share a resource object', () => {
         undefined,
         { kind: 'null' },
         ...[20, 21, 22, 23, 24, 25].map(number => pdfReference(number, 0)),
-        pdfDictionary(new PdfDictionaryEntries([[pdfName('ColorSpace').bytes, pdfReference(30, 0)]])),
+        ...[0, 1].map(generation => pdfDictionary(new PdfDictionaryEntries([[pdfName('ColorSpace').bytes, pdfReference(30, generation)]]))),
         pdfArray([]),
       );
       const holderEdit = fc.record({ holder: fc.constantFrom(2, 3, 10, 11, 12, 13, 14, 15), resources });
@@ -465,12 +474,18 @@ describe('which pages share a resource object', () => {
       const question = fc.record({
         page: fc.nat({ max: 5 }),
         number: fc.constantFrom(20, 21, 22, 23, 24, 30, 31, 32),
+        generation: fc.constantFrom(0, 0, 1),
         category: fc.constantFrom(undefined, 'ColorSpace', 'Font'),
       });
-      // The bytes a bounded call has room for while it asks, from none to more than every page kept takes, and those that another holder takes for a moment as each object is read; undefined for no such call.
-      const room = fc.option(fc.record({ maxBytes: fc.constantFrom(0, 400, 800, 1200, 1600, 2000, 2500, 10_000), pressing: fc.constantFrom(0, 0, 300, 900) }), {
-        nil: undefined,
-      });
+      // The bytes a bounded call has room for while it asks, from none to more than every page takes, those of them that a cache takes, which gives them up for the table, and those that another holder takes for a moment as each object is read; undefined for no such call.
+      const room = fc.option(
+        fc.record({
+          maxBytes: fc.constantFrom(0, 2000, 3000, 4000, 5000, 100_000),
+          cached: fc.constantFrom(0, 2000, 100_000),
+          pressing: fc.constantFrom(0, 0, 1000, 5000),
+        }),
+        { nil: undefined },
+      );
       await fc.assert(
         fc.property(fc.array(fc.tuple(step, question, room), { minLength: 5, maxLength: 60 }), steps => {
           const { objects: edited, pages } = partsOf(load(wide));
@@ -509,12 +524,20 @@ describe('which pages share a resource object', () => {
               if (page === undefined) {
                 throw new Error('expected six pages');
               }
-              const reference = pdfReference(asked.number, 0);
+              const reference = pdfReference(asked.number, asked.generation);
               const held = bound === undefined ? undefined : new HeldBytes({ maxBytes: bound.maxBytes, reason: 'max-held-bytes', call: 'test' });
-              const table = held?.elastic('The table', bytes => {
-                sharing.dropHeld(bytes);
+              const cache = held?.elastic('A cache', bytes => {
+                cache?.release(Math.min(bytes, cache.rawBytes));
               });
-              const release = table === undefined ? undefined : sharing.holdIn(table, []);
+              cache?.reserve(Math.min(bound?.cached ?? 0, bound?.maxBytes ?? 0));
+              const release =
+                held === undefined || cache === undefined
+                  ? undefined
+                  : holdTable(sharing, held, bytes => {
+                      const fits = bytes <= cache.rawBytes;
+                      cache.release(fits ? bytes : 0);
+                      return fits;
+                    });
               const pressing = Math.min(bound?.pressing ?? 0, bound?.maxBytes ?? 0);
               const answer = edited.store.watch(
                 () => {
@@ -523,12 +546,12 @@ describe('which pages share a resource object', () => {
                 },
                 () => (asked.category === undefined ? sharing.resources(page, reference) : sharing.category(page, asked.category, reference)),
               );
-              // What the table keeps is what the call counts, which its bound admits.
-              const kept = [sharing.heldBytes, held?.usedBytes ?? sharing.heldBytes] as const;
+              // What the table keeps is what the call counts beside the cache, which its bound admits.
+              const kept = [sharing.heldBytes, held === undefined || cache === undefined ? sharing.heldBytes : held.usedBytes - cache.countedBytes] as const;
               release?.();
               return [
                 [answer, kept[0]],
-                [readAgain(edited, pages, page, asked.number, asked.category), kept[1]],
+                [readAgain(edited, pages, page, reference, asked.category), kept[1]],
               ];
             }),
           );

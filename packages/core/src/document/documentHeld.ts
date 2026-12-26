@@ -1,3 +1,4 @@
+import type { ElasticCount } from '../error/heldCount.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
@@ -191,7 +192,8 @@ export const nestHeld = (parts: DocumentInternals, held: HeldBytes): (() => void
 
 /**
  * Takes through `held`, the call's ledger, what the document holds while the call runs and, when it is given, the page buffer's `pageBytes`, until the function returned is called, which gives it all back; until then a call on the document started inside this one nests its ledger in `held` (nestHeld).
- * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, its index of `endstream` keywords, and the table of which resource objects its pages share, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first, the index all at once and the table the pages it kept last first, before the ledger refuses another holder.
+ * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, its index of `endstream` keywords, and the table of which resource objects its pages share, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first, the index and the table each all at once, before the ledger refuses another holder.
+ * The table has the caches of objects and source pages make room for it, since a question asked without it reads every page. It gives them its room instead while it does not hold every page, where only it keeps the two object streams or the two source pages used last from fitting, which that reading needs.
  * The holders no earlier call changes, documentHolders, are counted at their size when the call starts. A refusal of any of these ends the call with the ledger's reason, naming the holder.
  * A nested `held` takes only the page buffer, if any: the document's holders stay with the outermost ledger, counted once, and count in `held` too from when it was nested.
  */
@@ -236,18 +238,48 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
       const keywords = held.elastic('The endstream index', () => {
         endstreams.dropHeld();
       });
-      const table = held.elastic('The table of shared resources', bytes => {
-        sharing.dropHeld(bytes);
+      const table = held.elastic('The table of shared resources', () => {
+        sharing.dropHeld();
       });
       for (const [holder, bytes] of documentHolders(parts)) {
         fixed(held.documentAccount(holder), bytes);
       }
-      // The table takes its share before the caches fill the room.
-      releases.push(sharing.holdIn(table, paged === undefined ? [objects] : [objects, paged]), store.holdIn(objects));
+      // What a cache takes through: its account, with the room of the table where that gives way to the cache, `lastUsedBytes` being what the cache keeps of the streams or source pages used last.
+      const beside = (account: HeldAccount, lastUsedBytes: () => number): ElasticCount => {
+        const givesWay = (): boolean => {
+          const least = lastUsedBytes() - account.countedBytes - account.room;
+          return !sharing.whole && least > 0 && least <= table.countedBytes;
+        };
+        return {
+          get room(): number {
+            return account.room + (givesWay() ? table.countedBytes : 0);
+          },
+          reserve: (bytes): void => {
+            if (bytes > account.room) {
+              sharing.dropHeld();
+            }
+            account.reserve(bytes);
+          },
+          release: (bytes): void => {
+            account.release(bytes);
+          },
+        };
+      };
+      // Has the caches of objects, and then that of source pages, drop `bytes` for the table, or nothing where they keep less.
+      const claim = (bytes: number): boolean => {
+        const kept = objects.countedBytes;
+        if (bytes > kept + (paged?.countedBytes ?? 0)) {
+          return false;
+        }
+        store.dropHeld(bytes);
+        pages?.dropHeld(Math.max(0, bytes - kept));
+        return true;
+      };
+      releases.push(store.holdIn(beside(objects, () => store.lastUsedBytes)));
       if (pages !== undefined && paged !== undefined) {
-        releases.push(pages.holdIn(paged));
+        releases.push(pages.holdIn(beside(paged, () => pages.lastUsedBytes)));
       }
-      releases.push(endstreams.holdIn(keywords));
+      releases.push(endstreams.holdIn(keywords), sharing.holdIn(table, claim));
     }
     if (pageBytes !== undefined) {
       fixed(held.account('The page buffer'), pageBytes);

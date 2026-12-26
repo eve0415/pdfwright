@@ -1,5 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { RenderPageOptions } from '../render/renderPage.ts';
+import type { DocumentInternals } from './documentInternals.ts';
 import type { EditedObjects } from './editedObjects.ts';
 
 import * as fc from 'fast-check';
@@ -8,12 +9,14 @@ import { describe, expect, it } from 'vitest';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { renderPage, renderPageInterpreted } from '../render/renderPage.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { createBudget } from './budget.ts';
-import { editedObjectsHeldBytes } from './documentHeld.ts';
+import { editedObjectsHeldBytes, holdDocument } from './documentHeld.ts';
 import { internalsOf } from './documentInternals.ts';
 import { objectText } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -218,49 +221,85 @@ describe('editedObjectsHeldBytes', () => {
   });
 });
 
-// Sixty pages that each draw a square, with a Resources and an ExtGState of their own.
-const sixtyPages = (): Uint8Array => {
-  const pages = Array.from({ length: 60 }, (_, index) => 10 + index);
+type Loaded = ReturnType<typeof loadDocument>;
+
+// Pages from object 10 on that each draw a square, with a Resources and an ExtGState of their own, all but the square in Flate object streams of `perStream` objects when it is given.
+const ownResources = (count: number, perStream?: number): Uint8Array<ArrayBuffer> => {
+  const pages = Array.from({ length: count }, (_, index) => 10 + index);
+  const square = { number: 3, body: streamBody('', '0 0 1 1 re f') };
+  const objects = [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: `<</Type/Pages/Kids[${pages.map(number => `${String(number)} 0 R`).join(' ')}]/Count ${String(count)}/MediaBox[0 0 9 9]>>` },
+    ...pages.map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/Contents 3 0 R/Resources ${String(number + count)} 0 R>>` })),
+    ...pages.map(number => ({ number: number + count, body: `<</ExtGState ${String(number + 2 * count)} 0 R>>` })),
+    ...pages.map(number => ({ number: number + 2 * count, body: '<<>>' })),
+  ];
   return buildPdf([
-    {
-      xref: 'classic',
-      objects: [
-        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-        { number: 2, body: `<</Type/Pages/Kids[${pages.map(number => `${String(number)} 0 R`).join(' ')}]/Count 60/MediaBox[0 0 9 9]>>` },
-        { number: 3, body: streamBody('', '0 0 1 1 re f') },
-        ...pages.map(number => ({ number, body: `<</Type/Page/Parent 2 0 R/Contents 3 0 R/Resources ${String(number + 60)} 0 R>>` })),
-        ...pages.map(number => ({ number: number + 60, body: `<</ExtGState ${String(number + 120)} 0 R>>` })),
-        ...pages.map(number => ({ number: number + 120, body: '<<>>' })),
-      ],
-      trailer: '/Root 1 0 R',
-    },
+    perStream === undefined
+      ? { xref: 'classic', objects: [square, ...objects], trailer: '/Root 1 0 R' }
+      : {
+          xref: 'stream',
+          objects: [square],
+          objectStreams: Array.from({ length: Math.ceil(objects.length / perStream) }, (_, index) => ({
+            number: 10 + 3 * count + index,
+            members: objects.slice(perStream * index, perStream * (index + 1)),
+            encoding: 'flate',
+          })),
+          trailer: '/Root 1 0 R',
+        },
   ]).bytes;
 };
 
-const addState = (document: ReturnType<typeof loadDocument>, index: number): void => {
+const addState = (document: Loaded, index: number): void => {
   document.page(index).addResource('ExtGState', { kind: 'dictionary', entries: parsedDictionaryEntries([]) });
 };
 
-describe('adding a resource to every page of a document under a bound', () => {
-  const file = sixtyPages();
-  const indexes = Array.from({ length: 60 }, (_, index) => index);
+const heldOption = (maxHeldBytes: number | undefined): { readonly maxHeldBytes?: number } => (maxHeldBytes === undefined ? {} : { maxHeldBytes });
 
-  it.each<[string, ReadonlyArray<number>, (document: ReturnType<typeof loadDocument>, maxHeldBytes: number | undefined) => void]>([
-    [
-      'inside one walk',
-      [24_000, 60_000, 200_000],
-      (document, maxHeldBytes): void => {
-        walkPaints(
-          document,
-          0,
-          () => {
-            for (const index of indexes) {
-              addState(document, index);
-            }
-          },
-          maxHeldBytes === undefined ? {} : { maxHeldBytes },
-        );
+// Runs `edit` from the callback of a walk of the first page.
+const insideWalk =
+  (edit: (document: Loaded) => void) =>
+  (document: Loaded, maxHeldBytes: number | undefined): void => {
+    walkPaints(
+      document,
+      0,
+      () => {
+        edit(document);
       },
+      heldOption(maxHeldBytes),
+    );
+  };
+
+describe('adding a resource to every page of a document under a bound', () => {
+  const file = ownResources(60);
+  const indexes = Array.from({ length: 60 }, (_, index) => index);
+  const addInOrder = (order: (place: number) => number) =>
+    insideWalk(document => {
+      for (const place of indexes) {
+        addState(document, order(place));
+      }
+    });
+
+  // What the document saves to after `edit`, whose calls together may process 2,000,000 bytes: reading all sixty pages again for each addition takes more than 13,000,000.
+  const savedAfter = (edit: (document: Loaded, maxHeldBytes: number | undefined) => void, maxHeldBytes?: number): Uint8Array => {
+    const document = loadDocument(file);
+    createBudget([document], { maxProcessedBytes: 2_000_000 }).run(() => {
+      edit(document, maxHeldBytes);
+    });
+    return document.save().toBytes();
+  };
+
+  it.each<[string, ReadonlyArray<number>, (document: Loaded, maxHeldBytes: number | undefined) => void]>([
+    ['inside one walk', [22_000, 24_000, 60_000, 200_000], addInOrder(place => place)],
+    [
+      'inside one walk, first and last pages in turn as a booklet has them',
+      [22_000, 24_000, 60_000, 200_000],
+      addInOrder(place => (place % 2 === 0 ? place / 2 : 59 - (place - 1) / 2)),
+    ],
+    [
+      'inside one walk, the pages of four stacks in turn as cutting has them',
+      [22_000, 24_000, 60_000, 200_000],
+      addInOrder(place => 15 * (place % 4) + Math.floor(place / 4)),
     ],
     [
       'each before a walk of the page',
@@ -268,24 +307,156 @@ describe('adding a resource to every page of a document under a bound', () => {
       (document, maxHeldBytes): void => {
         for (const index of indexes) {
           addState(document, index);
-          walkPaints(document, index, () => undefined, maxHeldBytes === undefined ? {} : { maxHeldBytes });
+          walkPaints(document, index, () => undefined, heldOption(maxHeldBytes));
         }
       },
     ],
   ])('changes each page in place as without a bound, reading the pages a few times over at most, %s', (_, bounds, edit) => {
-    const [unbounded, ...bounded] = [undefined, ...bounds].map(maxHeldBytes => {
-      const document = loadDocument(file);
-      // Reading all sixty pages again for each one takes more than 5,900,000.
-      createBudget([document], { maxProcessedBytes: 2_000_000 }).run(() => {
-        edit(document, maxHeldBytes);
-      });
-      return document.save().toBytes();
-    });
-    expect(bounded).toStrictEqual(bounds.map(() => unbounded));
-    const reloaded = loadDocument(unbounded ?? new Uint8Array());
+    const unbounded = savedAfter(edit);
+    expect(bounds.map(maxHeldBytes => savedAfter(edit, maxHeldBytes))).toStrictEqual(bounds.map(() => unbounded));
+    const reloaded = loadDocument(unbounded);
     expect(indexes.map(index => objectText(reloaded.get({ kind: 'reference', objectNumber: 130 + index, generation: 0 })))).toStrictEqual(
       indexes.map(() => '<</GS1<<>>>>'),
     );
+  });
+
+  it('changes in place a Resources that was made before the first of them and then given to its page', () => {
+    const edit = (document: Loaded, maxHeldBytes: number | undefined): void => {
+      const made = indexes.map(() => document.object({ kind: 'dictionary', entries: parsedDictionaryEntries([]) }));
+      insideWalk(() => {
+        for (const [index, resources] of made.entries()) {
+          document.set(
+            { kind: 'reference', objectNumber: 10 + index, generation: 0 },
+            {
+              kind: 'dictionary',
+              entries: parsedDictionaryEntries([
+                [latin1('Type'), { kind: 'name', bytes: latin1('Page') }],
+                [latin1('Parent'), { kind: 'reference', objectNumber: 2, generation: 0 }],
+                [latin1('Resources'), resources],
+              ]),
+            },
+          );
+          addState(document, index);
+        }
+      })(document, maxHeldBytes);
+    };
+    const bounds = [60_000, 100_000, 200_000];
+    const unbounded = savedAfter(edit);
+    expect(bounds.map(maxHeldBytes => savedAfter(edit, maxHeldBytes))).toStrictEqual(bounds.map(() => unbounded));
+    // Number 190 is the first the document assigns.
+    const reloaded = loadDocument(unbounded);
+    expect(indexes.map(index => objectText(reloaded.get({ kind: 'reference', objectNumber: 190 + index, generation: 0 })))).toStrictEqual(
+      indexes.map(() => '<</ExtGState<</GS1<<>>>>>>'),
+    );
+  });
+});
+
+// Has a call of the bound `maxBytes` hold the document, and gives what `run` does in it, with what the call counts for each holder.
+const inCall = <T>(document: Loaded, maxBytes: number, run: (parts: DocumentInternals, held: HeldBytes, counted: (holder: string) => number) => T): T => {
+  const parts = internalsOf(document);
+  if (parts === undefined) {
+    throw new TypeError('the document was not loaded by this library');
+  }
+  return inOperation(() => {
+    const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'test' });
+    const release = holdDocument(parts, held);
+    try {
+      return run(parts, held, holder => held.accounts.find(account => account.holder === holder)?.countedBytes ?? 0);
+    } finally {
+      release();
+    }
+  });
+};
+// Whether another page has the Resources of the first, object 310, as its own.
+const ask = ({ pages, sharing }: DocumentInternals): boolean => {
+  const [page] = pages;
+  if (page === undefined) {
+    throw new TypeError('expected a page');
+  }
+  return sharing.resources(page, { kind: 'reference', objectNumber: 310, generation: 0 });
+};
+
+// The pages are in one object stream and their Resources in another, which take 72,016 bytes decoded, beside 14,672 of the cross-reference index and, for the table of 300 pages, 6,024.
+const twoStreams = ownResources(300, 300);
+
+// Whether another page has the first one's Resources, what the table then takes, and whether the question processed less than decoding one of the streams again for each object it reads, which takes more than 14,000,000.
+const askedIn = (maxBytes: number): readonly [boolean, number, boolean] =>
+  inCall(loadDocument(twoStreams), maxBytes, (parts, _, counted) => {
+    const before = currentMeter().used;
+    const shared = ask(parts);
+    return [shared, counted('The table of shared resources'), currentMeter().used - before < 1_000_000];
+  });
+
+describe('the table of shared resources beside the caches of a bounded call', () => {
+  it('gives way to the two object streams its pages are read from, where only it keeps them from fitting, until it has read every page', () => {
+    expect([60_000, 88_000, 92_000, 94_000].map(askedIn)).toStrictEqual([
+      [false, 6024, false],
+      [false, 0, true],
+      [false, 0, true],
+      [false, 6024, true],
+    ]);
+  });
+
+  it('keeps its room from the object streams a later call reads once it has read every page', () => {
+    const document = loadDocument(twoStreams);
+    inCall(document, 2 ** 30, ask);
+    const kept = inCall(document, 90_000, ({ objects }, _, counted) => {
+      const values = [10, 310, 11, 311].map(number => objects.resolve(number, 0).kind);
+      return [values, counted('The table of shared resources')];
+    });
+    expect(kept).toStrictEqual([['dictionary', 'dictionary', 'dictionary', 'dictionary'], 6024]);
+  });
+
+  it('takes room from the caches for a question, and keeps it while they can still give another holder theirs', () => {
+    const table = 'The table of shared resources';
+    const caches = 'The parsed-object caches';
+    const kept = inCall(loadDocument(ownResources(300, 40)), 100_000, (parts, held, counted) => {
+      const full = [counted(table), held.room < 6024];
+      ask(parts);
+      const asked = [counted(table), held.room < 6024];
+      // Another holder that needs 1,000 bytes more than are free.
+      const press = (): number => {
+        const before = counted(caches);
+        const bytes = held.room + 1000;
+        held.reserve(bytes, 'another');
+        held.release(bytes);
+        return before - counted(caches);
+      };
+      const pressed = [press() >= 1000, counted(table)];
+      return [full, asked, pressed];
+    });
+    expect(kept).toStrictEqual([
+      [0, true],
+      [6024, true],
+      [true, 6024],
+    ]);
+  });
+
+  it('takes room from the pages a random-access source keeps where no object is kept', () => {
+    const file = ownResources(300);
+    const added = [90_000, 110_000].map(maxHeldBytes => {
+      const document = loadDocument(
+        {
+          byteLength: file.length,
+          read: (offset, target): number => {
+            target.set(file.subarray(offset, offset + target.length));
+            return target.length;
+          },
+        },
+        { sourcePageBytes: 4096, parsedObjectCacheBytes: 0 },
+      );
+      const budget = createBudget([document]);
+      budget.run(() => {
+        insideWalk(() => {
+          for (let index = 0; index < 60; index++) {
+            addState(document, index);
+          }
+        })(document, maxHeldBytes);
+      });
+      // Reading all 300 pages again for each addition takes more than 95,000,000.
+      return budget.processedBytes.spent < 2_000_000;
+    });
+    expect(added).toStrictEqual([true, true]);
   });
 });
 
@@ -348,8 +519,8 @@ describe('what a render counts of the document', () => {
 
   it('counts the table of shared resources an edit filled, and drops it before refusing', () => {
     const filled = namedResource('page');
-    // 24 for the page, 48 and 8 for the one object it reaches, and 56 for the page and for the object.
-    const table = 24 + 48 + 8 + 2 * 56;
+    // 2,048 for the table, 200 and 4 for the object each page has as its Resources, and 56 for the one page of the one there is.
+    const table = 2048 + 200 + 4 + 56;
     expect([internalsOf(filled)?.sharing.heldBytes, peaks(filled, new HeldBytes(LARGE))['The table of shared resources']]).toStrictEqual([table, table]);
     // The least bound at which the page renders whole when the same edit asks nothing of the table.
     const plain = namedResource('object');
