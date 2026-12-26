@@ -171,7 +171,29 @@ describe('soft masks', () => {
     }).toThrow(ValidationError);
   });
 
-  it('refuses a group of another document', () => {
-    expect(() => masked(() => ({ kind: 'alpha', group: half(createDocument(), 0) }))).toThrow(ValidationError);
+  it.each<{ name: string; make: (document: DocumentHost) => object | string | number | null }>([
+    { name: 'null', make: () => null },
+    { name: 'a string', make: () => 'none' },
+    { name: 'a number', make: () => 1 },
+    { name: 'an empty array', make: () => [] },
+    { name: 'a mask without a group', make: () => ({ kind: 'alpha' }) },
+    { name: 'a group of null', make: () => ({ kind: 'alpha', group: null }) },
+    { name: 'a group that is a string', make: () => ({ kind: 'luminosity', group: 'Fm1' }) },
+    { name: 'a group built by hand', make: () => ({ kind: 'alpha', group: { kind: 'PdfGroup' } }) },
+    { name: 'a group of another document', make: () => ({ kind: 'alpha', group: half(createDocument(), 0) }) },
+    { name: 'an unknown kind', make: document => ({ kind: 'shape', group: half(document, 0, 'DeviceGray') }) },
+  ])('refuses $name for a mask, and writes nothing', ({ make }) => {
+    const document = createDocument();
+    const softMask = make(document);
+    const page = document.addPage({ mediaBox });
+    page.draw(content => {
+      const set = (): void => {
+        // @ts-expect-error A caller without type checking can pass any value.
+        content.graphicsState({ softMask });
+      };
+      expect(set).toThrow(ValidationError);
+      expect(set).toThrow(expect.objectContaining({ reason: 'soft-mask' }));
+    });
+    expect(pageContent(reload(document.save()), 0)).toBe('q\nQ\n');
   });
 });

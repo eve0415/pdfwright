@@ -61,7 +61,17 @@ interface Stop {
 
 const DEVICE_COMPONENTS = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 } as const satisfies Record<DeviceColor['kind'], number>;
 
-const readStop = ({ offset, color, tint }: ShadingStop): { readonly space: ShadingSpace; readonly stop: Stop } => {
+type SpaceValue = (space: ShadingSpace) => PdfDirectObject;
+
+// A caller without type checking can pass anything where the types name an object or an array.
+const isObject = (value: unknown): boolean => typeof value === 'object' && value !== null;
+const isArray = (value: unknown): boolean => Array.isArray(value);
+
+const readStop = (given: ShadingStop, spaceValue: SpaceValue): { readonly space: ShadingSpace; readonly stop: Stop } => {
+  if (!isObject(given) || !isObject(given.color)) {
+    return refuse('a gradient stop is an object with an offset and a colour');
+  }
+  const { offset, color, tint } = given;
   if (typeof offset !== 'number' || !(offset >= 0 && offset <= 1)) {
     return refuse('a gradient stop offset must be in [0, 1]');
   }
@@ -75,13 +85,28 @@ const readStop = ({ offset, color, tint }: ShadingStop): { readonly space: Shadi
   if (tint !== undefined) {
     return refuse('only a gradient stop in a separation takes a tint');
   }
-  if (color.kind === 'ICCBased') {
-    // A colour built by hand is checked as its space checks one.
-    return { space: color.space, stop: { at, components: color.space.color(...color.components).components } };
+  if (!isArray(color.components)) {
+    return refuse('the components of a gradient colour are an array');
   }
-  // A caller without type checking can pass any kind, and a colour built by hand any number of components.
-  const kind: string = color.kind;
-  if (!Object.hasOwn(DEVICE_COMPONENTS, kind) || color.components.length !== DEVICE_COMPONENTS[color.kind]) {
+  if (color.kind === 'ICCBased') {
+    const { space } = color;
+    const family: unknown = isObject(space) ? space.kind : undefined;
+    if (family !== 'ICCBased') {
+      return refuse('an ICCBased gradient colour needs the space that made it');
+    }
+    // Refuses a space this document did not create before its method is called.
+    spaceValue(space);
+    // A colour built by hand is checked as its space checks one.
+    return { space, stop: { at, components: space.color(...color.components).components } };
+  }
+  // A caller without type checking can pass any kind, one that only converts to a name included, and a colour built by hand any number of components.
+  const kind: unknown = color.kind;
+  if (
+    typeof kind !== 'string' ||
+    !Object.hasOwn(DEVICE_COMPONENTS, kind) ||
+    color.components.length !== DEVICE_COMPONENTS[color.kind] ||
+    ![...color.components].every(component => typeof component === 'number')
+  ) {
     return refuse('a gradient stop needs a device or ICCBased colour with the components of its space, or a separation');
   }
   return { space: color.kind, stop: { at, components: copyColor(color).components } };
@@ -139,14 +164,30 @@ const colorFunction = (
 
 const negative = (value: ContentNumber | undefined): boolean => (typeof value === 'number' ? value < 0 : value !== undefined && value.numerator < 0n);
 
+const isCoordinate = (value: unknown): boolean =>
+  typeof value === 'number' ||
+  (typeof value === 'object' &&
+    value !== null &&
+    'numerator' in value &&
+    typeof value.numerator === 'bigint' &&
+    'denominator' in value &&
+    typeof value.denominator === 'bigint');
+
+// The spread gives an array's holes as undefined, which iteration with every would skip.
+const isPlace = (value: ReadonlyArray<ContentNumber>, size: number): boolean =>
+  isArray(value) && value.length === size && [...value].every(coordinate => isCoordinate(coordinate));
+
 /** The shading dictionary of a gradient, its colour space given by `spaceValue`, which refuses a space of another document. */
-export const shadingObject = (options: ShadingOptions, fractionDigits: number, spaceValue: (space: ShadingSpace) => PdfDirectObject): PdfDirectObject => {
+export const shadingObject = (options: ShadingOptions, fractionDigits: number, spaceValue: SpaceValue): PdfDirectObject => {
+  if (!isObject(options)) {
+    return refuse('the options of a gradient are an object');
+  }
   const written = (value: ContentNumber): number =>
     Number(typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
   // A caller without type checking can pass any kind, for which the coordinates have no meaning.
   const kind: string = options.kind;
   const size = kind === 'axial' ? 2 : 3;
-  if ((kind !== 'axial' && kind !== 'radial') || options.start.length !== size || options.end.length !== size) {
+  if ((kind !== 'axial' && kind !== 'radial') || !isPlace(options.start, size) || !isPlace(options.end, size)) {
     return refuse('a gradient is axial between two points or radial between two circles');
   }
   const [start, end] = [options.start.map(value => written(value)), options.end.map(value => written(value))];
@@ -157,7 +198,11 @@ export const shadingObject = (options: ShadingOptions, fractionDigits: number, s
   if (kind === 'radial' && (negative(options.start[2]) || negative(options.end[2]) || (start[2] === 0 && end[2] === 0))) {
     return refuse('the radii of a gradient must be non-negative, and one of them positive');
   }
-  const read = options.stops.map(stop => readStop(stop));
+  if (!isArray(options.stops)) {
+    return refuse('the stops of a gradient are an array');
+  }
+  // Reads a hole as undefined, unlike map, and refuses the first one before it reads on, unlike a spread, which would copy every hole of a sparse array first.
+  const read = Array.from(options.stops, stop => readStop(stop, spaceValue));
   const [first, last] = [read[0], read.at(-1)];
   if (first === undefined || last === undefined || read.length < 2) {
     return refuse('a gradient needs at least two stops');

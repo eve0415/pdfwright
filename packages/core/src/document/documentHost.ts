@@ -29,7 +29,7 @@ export interface DocumentHost {
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   /**
    * Writes a gradient for `ContentBuilder.shading` to paint (ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4), even if nothing paints it.
-   * A gradient whose ends coincide or whose radii cannot paint, fewer than two stops, offsets that fall or lie outside 0 to 1, stops in different colour spaces and a tint that is missing or misplaced throw ValidationError with reason `shading-definition`, and a colour space another document created the refusal `fillColor` gives it.
+   * A gradient whose ends coincide or whose radii cannot paint, fewer than two stops, offsets that fall or lie outside 0 to 1, stops in different colour spaces, a tint that is missing or misplaced and a value that is not the object, array or number its type gives throw ValidationError with reason `shading-definition`, and a colour space another document created the refusal `fillColor` gives it.
    */
   shading: (options: ShadingOptions) => PdfShading;
   /** Creates a transparency group from the content `render` draws (ISO 32000-1:2008, 11.6.6). */
