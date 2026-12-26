@@ -2,7 +2,7 @@ import type { EditedObjects } from '../document/editedObjects.ts';
 import type { CMapResolver } from './cmap/cmapResolver.ts';
 import type { FontDiagnostics } from './fontCache.ts';
 import type { FontModel } from './fontModel.ts';
-import type { LoadContext, Residency } from './loadFont.ts';
+import type { LoadContext, Residency } from './loadContext.ts';
 
 // What the two keepings of a FontCache, BoundedFonts and WholeCallFonts, do alike.
 

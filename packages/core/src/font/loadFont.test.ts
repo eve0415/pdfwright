@@ -26,9 +26,9 @@ import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 import { MAX_FONT_CACHE_BYTES } from './boundedFonts.ts';
 import { CMap } from './cmap/cmap.ts';
+import { MAX_CACHED_CODES } from './compositeModel.ts';
 import { FontCache as FontCacheOutsideOperation } from './fontCache.ts';
 import { compareFontValues, fontDictionaryForm, MAX_COMPARED_FONT_STEPS } from './fontValueComparison.ts';
-import { MAX_CACHED_CODES } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 import { writtenForm } from './writtenForm.ts';

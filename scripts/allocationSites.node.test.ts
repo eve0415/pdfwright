@@ -198,7 +198,7 @@ const ALLOWED = {
     sites: 1,
     why: 'D: the place of each string a post index names, at most 65,278, since an index is a uint16 past the 258 standard names',
   },
-  'font/loadFont.ts: new Uint8Array(code.length)': { sites: 1, why: 'D: a CMap code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
+  'font/compositeModel.ts: new Uint8Array(code.length)': { sites: 1, why: 'D: a CMap code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
   'hash/md5.ts: new Uint8Array(pendingLength < 56 ? 64 : 128)': { sites: 1, why: 'A: the 64- or 128-byte tail of the padded message (RFC 1321, 3.1)' },
   'inspect/paints/glyphOutlineReader.ts: new Uint8Array(length)': { sites: 1, why: 'D: a code of at most four bytes (ISO 32000-1:2008, 9.7.6.2)' },
   'inspect/text/alignment.ts: new Int32Array(2 * most)': {

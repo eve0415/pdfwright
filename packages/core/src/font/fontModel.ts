@@ -138,7 +138,7 @@ export type FontString =
  * The content interpreter advances the text matrix with `width` (and the vertical metrics of writing mode 1); text extraction reads the rest.
  */
 export interface FontModel {
-  /** The key the font is cached under: `objectNumber.generation` for an indirect font; for a direct one, `direct:<owner>:<name hex>`, where the owner names the nearest indirect object holding the font dictionary (see `fontResourceOwner` and `graphicsStateFontOwner` in `loadFont.ts`). */
+  /** The key the font is cached under: `objectNumber.generation` for an indirect font; for a direct one, `direct:<owner>:<name hex>`, where the owner names the nearest indirect object holding the font dictionary (see `fontResourceOwner` and `graphicsStateFontOwner` in `resourceGraph/fontKey.ts`). */
   readonly key: string;
   readonly reference: PdfReference | undefined;
   readonly dictionary: PdfDictionaryEntries;
@@ -167,7 +167,7 @@ export interface FontModel {
   readonly identity: object;
   /** The identity serial the font's cache gave the model: 0 for the first identity of its key, and shared by the identities of a key the cache reads again after it forgot the key's record in a call with no edit, which read the same objects, each until its next read after any edit, which reads it again with a new identity; any other new identity takes the next value of one count for the cache, from 1, so that a serial is never given to two identities that may differ, and what a caller keeps by key and serial is never served for another such identity. */
   readonly identitySerial: number;
-  /** A superset of the indirect objects whose reads decided the model (see `Recording` in loadFont.ts), shared by the models of its identity, which its cache checks against the edits made since the model's last check; undefined with `whole-call` retention, which records none. */
+  /** A superset of the indirect objects whose reads decided the model (see `Recording` in loadContext.ts), shared by the models of its identity, which its cache checks against the edits made since the model's last check; undefined with `whole-call` retention, which records none. */
   readonly reads: ReadSet | undefined;
   /** The object revision before the model's load read its first object, from which an edit that changed an object in `reads` changed what the model was read from. */
   readonly loadRevision: number;
