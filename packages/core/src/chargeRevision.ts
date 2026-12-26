@@ -105,5 +105,8 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
+ * They include `walkPaints` of a page that selects a DeviceN space of five colorants, charged for the tints it starts with and once for its names, and fills in an Indexed space over another DeviceN space naming the same colorants.
+ * They include `walkPaints` of a page that fills in a Separation space whose tint transform stitches three functions naming one C0 array, each read of which after the first is charged.
+ * They include `walkPaints` of a page that fills twice in a DeviceN space of nine colorants whose tint transform is a sampled function, charged for the samples each evaluation reads.
  */
-export const CHARGE_REVISION: number = 95;
+export const CHARGE_REVISION: number = 96;
