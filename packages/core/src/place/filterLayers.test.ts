@@ -1037,7 +1037,7 @@ describe('filterLayers', () => {
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', taken));
     });
 
-    it('numbers the names of each resource dictionary apart, though two of them share their XObject resources', () => {
+    it('gives the forms that two resource dictionaries draw through one XObject dictionary names of their own in it', () => {
       // S1 and S2 have Resources of their own sharing one XObject dictionary, and draw FmH under different render modes.
       const fixture = withForms('/S1 88 0 R/S2 89 0 R', [
         { number: 90, body: '<</FmH 40 0 R>>' },
@@ -1052,7 +1052,7 @@ describe('filterLayers', () => {
           [40, 'unlayered', 1, undefined, 'BT /TT 8 Tf 2 40 Td 3 Tr (A) Tj 1 Tr (A) Tj ET'],
           [88, 'unlayered', undefined, undefined, '1 Tr /PWLAYER0 Do'],
           [40, 'unlayered', 2, undefined, 'BT /TT 8 Tf 2 40 Td 3 Tr (A) Tj 2 Tr (A) Tj ET'],
-          [89, 'unlayered', undefined, undefined, '1 0 0 1 20 0 cm 2 Tr /PWLAYER0 Do'],
+          [89, 'unlayered', undefined, undefined, '1 0 0 1 20 0 cm 2 Tr /PWLAYER1 Do'],
         ],
       ]);
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));

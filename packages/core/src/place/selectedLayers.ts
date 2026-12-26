@@ -57,6 +57,13 @@ const overlayLookup =
   id =>
     overlay.get(id) ?? at(id);
 
+// The form variants added to one copy of XObject resources, by name, each with the id it is written under, with how many resource dictionaries hold that copy and, once it is written as an object of its own, its reference.
+interface AddedForms {
+  holders: number;
+  readonly names: Map<string, number>;
+  written: PdfReference | undefined;
+}
+
 /** What a placement under a selection reads: the page copy, its content decoded and joined, the selection, what happens to content outside any optional content, the budget the filter counts against, and how the placement reads objects it does not copy. */
 export interface SelectionInput {
   readonly page: PageCopy;
@@ -181,10 +188,23 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     sharedObjects.set(container, object);
     return object;
   };
-  // What reads each source resource dictionary, a dictionary the page lacks included: how many objects written here hold its copy, and the names its filtered streams add to its XObject resources, each with the id of the variant it draws, unique within the dictionary.
-  const readers = new Map<PdfDictionaryEntries | undefined, { holders: number; readonly names: Map<string, number>; written: PdfReference | undefined }>();
+  // The names filtered streams add to the XObject dictionary that a resource dictionary keeps whole, by its reference, or to the XObject resources of one that prunes them or writes them directly, for which nothing else reads them.
+  const addedForms = new Map<string, AddedForms>();
+  const formsOf = (dictionary: PdfDictionaryEntries | undefined): AddedForms => {
+    // A category that pruning changes is a new dictionary written directly, so one still held by reference is kept whole.
+    const kept = dictionary === undefined ? undefined : (pruned.dictionaries.get(dictionary) ?? dictionary).get(XOBJECT);
+    const key = kept?.kind === 'reference' ? referenceKey(kept) : undefined;
+    const forms = (key === undefined ? undefined : addedForms.get(key)) ?? { holders: 0, names: new Map(), written: undefined };
+    if (key !== undefined) {
+      addedForms.set(key, forms);
+    }
+    forms.holders++;
+    return forms;
+  };
+  // What reads each source resource dictionary, a dictionary the page lacks included: how many objects written here hold its copy, and the names its filtered streams add to its XObject resources, undefined for none.
+  const readers = new Map<PdfDictionaryEntries | undefined, { holders: number; forms: AddedForms | undefined; written: PdfReference | undefined }>();
   const readerOf = (dictionary: PdfDictionaryEntries | undefined) => {
-    const known = readers.get(dictionary) ?? { holders: 0, names: new Map<string, number>(), written: undefined };
+    const known = readers.get(dictionary) ?? { holders: 0, forms: undefined, written: undefined };
     readers.set(dictionary, known);
     return known;
   };
@@ -194,7 +214,8 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     for (const [name, variant] of stream.names) {
       const written = fresh.get(variant);
       if (written !== undefined) {
-        reader.names.set(name, written.id);
+        reader.forms ??= formsOf(dictionary);
+        reader.forms.names.set(name, written.id);
       }
     }
   };
@@ -207,6 +228,24 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   for (const { reference, resources: held } of pruned.holders) {
     readerOf(held).holders += ids.get(referenceKey(reference))?.length ?? 0;
   }
+  // The XObject resources `copy` with the names of `forms` added. An XObject dictionary that several resource dictionaries keep whole is written once, as an object they all name, so that what is held and written grows with its entries and not with those dictionaries.
+  const xObjectsFor = (forms: AddedForms, copy: PdfDirectObject | undefined): PdfDirectObject => {
+    if (forms.written !== undefined) {
+      return forms.written;
+    }
+    const held = dictionaryOf(copyDeref(copy));
+    chargeItems((held?.size ?? 0) + forms.names.size);
+    const entries = new PdfDictionaryEntries(held?.entries());
+    for (const [name, id] of forms.names) {
+      entries.set(pdfName(name).bytes, { kind: 'reference', objectNumber: id, generation: 0 });
+    }
+    const value: PdfDirectObject = { kind: 'dictionary', entries };
+    if (forms.holders < 2) {
+      return value;
+    }
+    forms.written = objectOf(value);
+    return forms.written;
+  };
   // The copy of the source resource dictionary `dictionary`, held as `original` in the source and as `copy` in the copy, pruned as the plan prunes it, with the names its filtered streams add. One that several objects hold, as forms without Resources all hold the page's, is made once and written as an object they all name, so that what is held and written grows with the dictionary and not with its holders.
   const resourcesFor = (
     dictionary: PdfDictionaryEntries | undefined,
@@ -221,14 +260,8 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
     // The Resources of fonts written directly can be an object written already.
     const written = kept === undefined ? undefined : copyDeref(translate({ kind: 'dictionary', entries: kept }, original, copy), placedAt);
     const entries = new PdfDictionaryEntries(dictionaryOf(written)?.entries());
-    if (reader.names.size > 0) {
-      const held = dictionaryOf(copyDeref(entries.get(XOBJECT)));
-      chargeItems((held?.size ?? 0) + reader.names.size);
-      const xObjects = new PdfDictionaryEntries(held?.entries());
-      for (const [name, id] of reader.names) {
-        xObjects.set(pdfName(name).bytes, { kind: 'reference', objectNumber: id, generation: 0 });
-      }
-      entries.set(XOBJECT, { kind: 'dictionary', entries: xObjects });
+    if (reader.forms !== undefined) {
+      entries.set(XOBJECT, xObjectsFor(reader.forms, entries.get(XOBJECT)));
     }
     const value: PdfDirectObject = { kind: 'dictionary', entries };
     if (reader.holders < 2) {

@@ -46,7 +46,7 @@ export type FormScope = 'in-kept-layer' | 'unlayered';
 /** What one content stream draws once filtered. */
 export interface FilteredContent {
   readonly bytes: Uint8Array<ArrayBuffer>;
-  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant it draws; the XObject resources of the resource dictionary the stream reads have no entry of that name, so one is added to them. A name is unique within one resource dictionary only, so it is added to that dictionary's own copy of its XObject resources, which another resource dictionary may share. */
+  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant it draws; the XObject resources of the resource dictionary the stream reads have no entry of that name, so one is added to a copy of them. A name is unique within one XObject dictionary only, whichever resource dictionaries name it. */
   readonly names: ReadonlyMap<string, FormVariant>;
 }
 
@@ -78,7 +78,7 @@ interface FormEntry {
   readonly variants: Map<string, FormVariant>;
 }
 
-// The names made for variants in one resource dictionary, and the number of the next.
+// The names made for variants in one XObject dictionary, and the number of the next.
 interface Names {
   readonly byVariant: Map<FormVariant, string>;
   next: number;
@@ -94,8 +94,8 @@ export class LayerPlan {
   readonly entries: Map<string, FormEntry> = new Map();
   /** The forms being filtered, by reference. */
   readonly active: Set<string> = new Set();
-  /** The names made in each resource dictionary, by its identity, so that the page and the forms without Resources, which read the page's, share them; resource dictionaries that share their XObject resources each number their own. */
-  readonly names: Map<PdfDictionaryEntries | undefined, Names> = new Map();
+  /** The names made in each XObject dictionary, by its reference or, for one written directly, its identity, so that the resource dictionaries that name one share them and one copy of it can hold them all. */
+  readonly names: Map<PdfDictionaryEntries | string | undefined, Names> = new Map();
   /** How many forms deep the pass is. */
   depth = 0;
   /** The resource names the operations each stream keeps look up, by the resource dictionary they are looked up in: the page's for the page and for a form without Resources (7.8.3), and a form's own otherwise. A form variant that keeps nothing adds none, since it is not drawn. */
@@ -696,18 +696,19 @@ class Filter {
     this.charge(text.length + 1);
   }
 
-  // The name the variant is drawn by in this stream's XObject resources, made once for each resource dictionary as one its XObject entries do not use, as colour conversion names its form copies.
+  // The name the variant is drawn by in this stream's XObject resources, made once for each XObject dictionary as one its entries do not use, as colour conversion names its form copies.
   private nameFor(variant: FormVariant): string {
     const { plan } = this.context;
-    let names = plan.names.get(this.resources);
+    const xObjects = this.named('XObject');
+    const value = this.resources?.get(categoryKey('XObject'));
+    const holder = value?.kind === 'reference' ? referenceKey(value) : xObjects;
+    let names = plan.names.get(holder);
     if (names === undefined) {
       names = { byVariant: new Map(), next: 0 };
-      plan.names.set(this.resources, names);
+      plan.names.set(holder, names);
     }
     let name = names.byVariant.get(variant);
     if (name === undefined) {
-      const xObjects = this.named('XObject');
-      // Each resource dictionary numbers its own names, so any number of them can look up the names one XObject dictionary uses.
       do {
         chargeItems(1);
         name = `PWLAYER${String(names.next++)}`;

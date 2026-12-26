@@ -1678,6 +1678,21 @@ const namesOfOneState = (count: number, entries: number): Uint8Array =>
     { number: 8, body: 'null' },
     procedure,
   ]);
+// A page drawing `forms` forms that each draw one of their own through one XObject dictionary of `entries` entries besides those, /D200 on, and name a graphics state they lack, so that their copies keep that dictionary whole.
+const formsOnOneXObjectDictionary = (forms: number, entries: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</XObject${listing(forms)}>>`, [
+    { number: 4, body: using(forms, 'Do') },
+    {
+      number: 7,
+      body: `<<${Array.from({ length: 9 }, (_, index) => `/D${String(200 + index)} ${String(200 + index)} 0 R`).join('')}${names(entries, index => `K${String(100 + index)}`)}>>`,
+    },
+    { number: 8, body: streamBody(`${formBox}/Resources<<>>`, '0 0 1 1 re f') },
+    ...Array.from({ length: forms }, (_, index) => ({
+      number: 100 + index,
+      body: streamBody(`${formBox}/Resources<</XObject 7 0 R>>`, `/Missing gs /D${String(200 + index)} Do`),
+    })),
+    ...Array.from({ length: 9 }, (_, index) => ({ number: 200 + index, body: streamBody(`${formBox}/Resources<<>>`, `0 0 9 ${String(1 + index)} re f`) })),
+  ]);
 
 describe('placePage with an optional content selection', () => {
   // Groups A, B, C and D, the default configuration turning B off. The page fills red, draws an image in a White separation and shows text in A, fills blue and a Gold separation and draws an image whose own OC entry names B in B, fills green and shows text in C, and fills grey outside any optional content; D is listed in Properties but no content names it.
@@ -2074,11 +2089,35 @@ describe('placePage with an optional content selection', () => {
     expect(perEntry(sharedFonts, forms)).toBe(12 + 4 * 128);
   });
 
+  it('charges each procedure of a CharProcs dictionary for each Type 3 font that names it', () => {
+    expect(perEntry(sharedProcedures, 5) - perEntry(sharedProcedures, 1)).toBe(4 * 128);
+  });
+
   it.each([
-    ['name taken in an XObject dictionary for each dictionary that numbers its forms past it', sharedXObjects],
-    ['procedure of a CharProcs dictionary for each Type 3 font that names it', sharedProcedures],
+    ['name taken in an XObject dictionary once however many forms draw through it', sharedXObjects],
+    ['entry of a graphics state copied for the font in it once however many names give it', namesOfOneState],
+    ['entry of an XObject dictionary copied for the forms drawn through it once however many forms name it', formsOnOneXObjectDictionary],
   ])('charges each %s', (_, source) => {
-    expect(perEntry(source, 5) - perEntry(source, 1)).toBe(4 * 128);
+    expect(perEntry(source, 9)).toBe(perEntry(source, 1));
+  });
+
+  it('writes an XObject dictionary that several forms keep whole once, with the forms each of them draws', () => {
+    const placed = drawn(loadDocument(formsOnOneXObjectDictionary(3, 1)), NOTHING);
+    const categories = keysAt(placed, ['XObject']).map(name => at(placed, ['XObject', name, 'Resources', 'XObject']));
+    const [first] = categories;
+    expect([first?.kind, categories]).toStrictEqual(['reference', [first, first, first]]);
+    const drawnBy = (name: string): string => {
+      const form = at(placed, ['XObject', name]);
+      return form?.kind === 'reference' ? latin1Text(placed.decodeStream(form).data) : '';
+    };
+    const [named = ''] = keysAt(placed, ['XObject']);
+    const forms = ['XObject', named, 'Resources', 'XObject'];
+    const added = keysAt(placed, forms).filter(name => name.startsWith('PWLAYER'));
+    expect([keysAt(placed, forms).length, added, keysAt(placed, ['XObject']).map(drawnBy)]).toStrictEqual([
+      13,
+      ['PWLAYER0', 'PWLAYER1', 'PWLAYER2'],
+      ['PWLAYER0', 'PWLAYER1', 'PWLAYER2'].map(name => `/Missing gs /${name} Do`),
+    ]);
   });
 
   it.each([
@@ -2188,10 +2227,6 @@ describe('placePage with an optional content selection', () => {
       [['Font'], ['Kept']],
       [['Font'], ['Kept']],
     ]);
-  });
-
-  it('charges each entry of a graphics state copied for the font in it once however many names give it', () => {
-    expect(perEntry(namesOfOneState, 9)).toBe(perEntry(namesOfOneState, 1));
   });
 
   it('charges linear work for forms without Resources', () => {
