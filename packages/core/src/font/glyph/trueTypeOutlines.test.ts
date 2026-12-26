@@ -1150,6 +1150,12 @@ describe('damaged programs', () => {
     expect(shapeOf(cut(3 * width - 1), 0)).toStrictEqual(shapeOf(whole, 0));
     expect(() => cut(3 * width - 1).outline(2)).toThrow(ParseError);
     expect(() => cut(3 * width - 1).outline(2)).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 2 * width }));
+    // Two offsets give glyph 1 its start; fewer give no glyph but glyph 0, .notdef, and the program is refused whole.
+    expect(shapeOf(cut(2 * width), 0)).toStrictEqual(shapeOf(whole, 0));
+    for (const length of [0, width, 2 * width - 1]) {
+      expect(() => cut(length)).toThrow(ParseError);
+      expect(() => cut(length)).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: length }));
+    }
   });
 
   describe('loca entries', () => {

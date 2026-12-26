@@ -88,7 +88,7 @@ const fail = (message: string, offset: number, reason: ParseReason = 'font-inval
 
 /**
  * Reads the tables a TrueType program's outlines need through `table`, which gives the bytes of a table by its tag: head (unitsPerEm and indexToLocFormat), maxp (numGlyphs), loca, glyf, and hhea with hmtx for advances when both are present.
- * Each glyph is read when asked for, so the work is the bytes of the glyphs read; a missing head, maxp, loca or glyf table throws ParseError with reason `font-missing-head`, `font-missing-maxp`, `font-missing-loca` or `font-missing-glyf`, and a unitsPerEm outside 16 to 16,384 or an indexToLocFormat other than 0 or 1 throws ParseError. A loca table shorter than numGlyphs + 1 offsets costs only the glyphs whose offsets it does not hold, each of which throws ParseError with reason `font-truncated` when asked for (glyphLocations).
+ * Each glyph is read when asked for, so the work is the bytes of the glyphs read; a missing head, maxp, loca or glyf table throws ParseError with reason `font-missing-head`, `font-missing-maxp`, `font-missing-loca` or `font-missing-glyf`, and a unitsPerEm outside 16 to 16,384 or an indexToLocFormat other than 0 or 1 throws ParseError. A loca table of fewer than two offsets, which gives no glyph but .notdef, throws ParseError with reason `font-truncated`; a longer one shorter than numGlyphs + 1 offsets costs only the glyphs whose offsets it does not hold, each of which throws ParseError with reason `font-truncated` when asked for (glyphLocations).
  */
 export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefined): TrueTypeOutlines => {
   const head = table('head');
@@ -114,6 +114,9 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
   const locaFormat = sfntReader(head).u16(50);
   if (locaFormat !== 0 && locaFormat !== 1) {
     throw fail(`indexToLocFormat ${String(locaFormat)} is neither 0 nor 1`, 50);
+  }
+  if (loca.length < 2 * (locaFormat === 1 ? 4 : 2)) {
+    throw fail('the loca table holds no offset past that of glyph 0', loca.length, 'font-truncated');
   }
   const glyphCount = sfntReader(maxp).u16(4);
   const locations = glyphLocations(loca, locaFormat === 1, glyf.length);
