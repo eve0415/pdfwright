@@ -717,9 +717,12 @@ const drawCovered = (
         reason: 'render-image-weights',
       });
     }
-    // A mask of the image's size is read row by row with it, so that its alpha weights the colours averaged and its Matte can be removed; a mask of another size, or one a JPEG's eighth scale gives another size, is reduced onto its own grid afterwards. A mask of the image's size that cannot be opened draws the placeholder before any row of the image is read.
+    // A mask of the image's size is read row by row with it, so that its alpha weights the colours averaged and its Matte can be removed; a mask of another size, or one an image decoded at an eighth of its size parts from, is reduced onto its own grid afterwards. A mask of the image's size that cannot be opened draws the placeholder before any row of the image is read.
     if (mask !== undefined && mask.image.width === description.width && mask.image.height === description.height) {
-      const opened = openMask(page, mask, fromDevice, !matted);
+      // A JPEG mask is decoded at an eighth of its size only beside an image that is too, or its rows would part from the image's and leave the colour of a transparent sample in the average; one whose coefficients pass the limit at full scale keeps fewer at an eighth.
+      const eighth = source.jpeg?.jpeg.scale === 'eighth';
+      const whole = openMask(page, mask, fromDevice, eighth);
+      const opened = whole.kind === 'placeholder' && whole.reason === 'max-coefficient-bytes' && !matted && !eighth ? openMask(page, mask, fromDevice) : whole;
       if (opened.kind === 'placeholder') {
         return refuse(opened);
       }
