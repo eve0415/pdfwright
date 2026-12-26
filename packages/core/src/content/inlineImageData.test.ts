@@ -170,6 +170,25 @@ describe('inline image data', () => {
     expect(read(text, parameters)).toStrictEqual(expected);
   });
 
+  // 8.9.7: the ColorSpace value may be an Indexed space as an array, whose samples are indexes, or name a space of the ColorSpace resources, here of 3 components and of 4.
+  it.each([
+    ['an Indexed space', 6, pdfArray([pdfName('I'), pdfName('RGB'), integer(1), pdfName('X')]), 'A EI B'],
+    ['an Indexed space under its full name', 6, pdfArray([pdfName('Indexed'), pdfName('DeviceCMYK'), integer(1), pdfName('X')]), 'A EI B'],
+    ['a Lab space', 2, pdfArray([pdfName('Lab')]), 'A EI B'],
+    ['a DeviceN space of 6 colorants', 1, pdfArray([pdfName('DeviceN'), pdfArray(Array.from('ABCDEF', name => pdfName(name)))]), 'A EI B'],
+    ['an ICCBased space of 3 components', 2, pdfArray([pdfName('ICCBased'), { kind: 'reference', objectNumber: 9, generation: 0 }]), 'A EI B'],
+    ['a resource of 3 components', 2, pdfName('R0'), 'A EI B'],
+    ['a resource of 4 components', 3, pdfName('R0'), `A EI ${'B'.repeat(7)}`],
+    // The bytes of black samples are white space, and lengths for 1 and 2 components end among them before the same EI.
+    ['a resource of 3 components whose samples end in 0', 2, pdfName('R0'), 'A\u0000\u0000\u0000\u0000\u0000'],
+  ] as const)('measures the data in %s', (_, width, space, samples) => {
+    expect(read(`ID\n${samples}\nEI Q`, [...gray(width, 1, 8).slice(0, 6), pdfName('CS'), space])).toStrictEqual([samples, ' Q']);
+  });
+
+  it('scans for EI where the data in a named space has the length of 5 components', () => {
+    expect(read(`ID\nA EI ${'B'.repeat(10)}\nEI Q`, image(3, 1, 8, 'R0'))).toStrictEqual(['A', ` ${'B'.repeat(10)}\nEI Q`]);
+  });
+
   // The first width given measures the data to the first EI, and the last one past it.
   it.each([
     ['the same spelling', ['W', 'W']],
@@ -187,7 +206,7 @@ describe('inline image data', () => {
   it.each([
     ['an odd number of parameters', 'ID\nA EI B EI Q', [...gray(6, 1, 8), pdfName('D')], ['A', ' B EI Q']],
     ['3 bits per component', 'ID\nA EI B EI Q', gray(16, 1, 3), ['A', ' B EI Q']],
-    ['a colour space resource name', 'ID\nA EI B EI Q', image(6, 1, 8, 'R0'), ['A', ' B EI Q']],
+    ['no colour space', 'ID\nA EI B EI Q', gray(6, 1, 8).slice(0, 6), ['A', ' B EI Q']],
     ['a width of 0', 'ID\n \nEI Q', gray(0, 1, 8), [' ', ' Q']],
     ['a height of 0', 'ID\n \nEI Q', gray(6, 0, 8), [' ', ' Q']],
     ['negative width and height', 'ID\nA EI B EI Q', gray(-6, -1, 8), ['A', ' B EI Q']],

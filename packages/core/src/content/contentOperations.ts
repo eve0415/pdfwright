@@ -47,7 +47,7 @@ export interface InlineImage<Data extends MemoryStreamBytes = Uint8Array> {
   /**
    * The stored bytes between ID and EI. The public reader returns a view for a range held by one span and an owned array for a range crossing spans.
    * It starts after the one white-space character that follows ID, or at the byte after ID when none does.
-   * Unfiltered data whose W, H, BPC and CS (a device colour space or Indexed, by name), or W, H and IM, give its length, each row padded to a whole byte (8.9.3), ends there when white space and EI follow, so that EI bytes among the samples do not end it.
+   * Unfiltered data whose W, H, BPC and CS (a device colour space or Indexed by name, or an array whose family gives its number of components), or W, H and IM, give its length, each row padded to a whole byte (8.9.3), ends there when white space and EI follow, so that EI bytes among the samples do not end it; for a CS that names a resource, whose number of components the parameters do not give, that is its length for 1, 2, 3 or 4.
    * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's end marker, when its markers lead there and white space and EI follow it, so that EI bytes in a COM segment or the scan data do not end it.
    * Other data, and data those rules do not end, ends before the white-space character that precedes the first EI followed by white space or the end of the stream, or runs to the end of the stream when no EI follows.
    */

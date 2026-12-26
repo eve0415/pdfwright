@@ -37,7 +37,7 @@ import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner 
 import { nameIs } from '../object/nameBytes.ts';
 import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
 import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
@@ -4632,7 +4632,9 @@ class Interpreter {
     if (colorSpaceFamily(read, space) === 'Pattern') {
       return { kind: 'pattern' };
     }
-    const count = componentCount(read, space);
+    // 8.9.7, Table 94: in an inline image, I stands for Indexed.
+    const indexed = space.kind === 'array' && colorSpaceFamily(read, space) === 'I';
+    const count = componentCount(read, indexed ? pdfArray(space.items.with(0, pdfName('Indexed'))) : space);
     return count === undefined ? { kind: 'unknown' } : { kind: 'components', count };
   }
 

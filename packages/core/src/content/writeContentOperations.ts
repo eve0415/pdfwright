@@ -13,7 +13,7 @@ import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { nameSpellingLength, realToken, writeDirectWith } from '../serialize/serializeObject.ts';
 
 import { CONTENT_VALUE_LIMIT, MAX_CONTENT_OPERANDS, directValues } from './contentOperations.ts';
-import { InlineImageEnds, inlineImageExtent, unfilteredImageLength } from './inlineImageData.ts';
+import { InlineImageEnds, inlineImageExtent, unfilteredImageLengths } from './inlineImageData.ts';
 
 /** Options for `writeContentOperations`; a value outside its type throws InvalidArgumentError when it is called. */
 export interface WriteContentOptions {
@@ -457,9 +457,13 @@ export const writeContentOperations = (
       const start = at + idEnd + 1;
       // The reader measures the data by the parameters as they read back.
       const readParameters = directValues(parameters.map(parameter => asRead(parameter, mode)));
-      const measured = unfilteredImageLength(readParameters);
-      if (measured !== undefined && measured > data.length) {
-        positions.push(start + measured);
+      const lengths = unfilteredImageLengths(readParameters);
+      if (!lengths.includes(data.length)) {
+        for (const measured of lengths) {
+          if (measured > data.length) {
+            positions.push(start + measured);
+          }
+        }
       }
       images.push({ index, parameters: readParameters, idEnd: at + idEnd, start, end: start + data.length });
     }

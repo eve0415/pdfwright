@@ -486,6 +486,10 @@ describe('writeContentOperations', () => {
       fc
         .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.oneof(fc.integer({ min: -3, max: 12 }), fc.integer({ min: 13, max: 120 })))
         .map(([bytes, extra]) => `BI /W ${String(bytes.length + extra)} /H 1 /BPC 8 /CS /G ID ${bytes}\nEI`),
+      // In a space the resources name, whose number of components the text does not give.
+      fc
+        .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.integer({ min: 1, max: 12 }))
+        .map(([bytes, width]) => `BI /W ${String(width)} /H 1 /BPC 8 /CS /R0 ID ${bytes}\nEI`),
       fc.constant('BI /F /DCT ID ÿØÿþ\u0000\u0006 EI ÿÙ\nEI'),
       characters(['6', '1', ' ', '\n', 'E'], 6).map(bytes => `BI /F /AHx ID ${bytes}>\nEI`),
     );

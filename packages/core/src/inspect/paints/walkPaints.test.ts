@@ -1552,6 +1552,15 @@ describe('numbers outside the regular spelling', () => {
     expect([walked.paints.map(paint => paint.operation), ...reading(walked)]).toStrictEqual([operations, complete, complete ? 0 : 1]);
   });
 
+  // The 8 samples hold an EI between white space, and are the data's length in one component.
+  it.each([
+    ['the name of a resource', '/R0', '/ColorSpace<</R0/DeviceGray>>'],
+    ['an abbreviated Indexed array', '[/I /RGB 0 <000000>]', ''],
+  ])('reads the data of an inline image whose space is %s by its length', (_name, space, resources) => {
+    const walked = walk({ content: `1 g BI /W 8 /H 1 /BPC 8 /CS ${space} ID A EI q 0\nEI 0 g ${FILL}`, resources });
+    expect([walked.paints.map(paint => paint.operation), ...reading(walked)]).toStrictEqual([['image', 'fill'], true, 0]);
+  });
+
   it('reports the decoded-byte limit separately from ambiguous inline image ends', () => {
     const complete = { page: 0, complete: true, stopped: false, operations: 1, paints: 1, warnings: [] };
     const ambiguous = {

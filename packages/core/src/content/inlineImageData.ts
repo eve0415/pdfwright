@@ -2,6 +2,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
+import { latin1, nameOf } from '../object/objectValues.ts';
 import { byteAt, byteRange } from '../object/spanView.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
@@ -19,11 +20,28 @@ const COMPONENTS = new Map([
   ['Indexed', 1],
 ]);
 
-const imageComponents = (mask: PdfDirectObject | undefined, space: PdfDirectObject | undefined): number | undefined => {
+// The components of the other families an inline image can give as an array, as an Indexed space always is.
+const ARRAY_COMPONENTS = new Map([...COMPONENTS, ['CalGray', 1], ['CalRGB', 3], ['Lab', 3], ['Separation', 1]]);
+
+// The components a space can have that the parameters name and do not describe: every number a space other than DeviceN has, and a DeviceN space of more is left to the scan for EI, since each number tried is another place where the data of a damaged image could be taken to run on.
+const LIKELY_COMPONENTS: ReadonlyArray<number> = [1, 2, 3, 4];
+
+// The numbers of components the space can have, ascending: the one its family gives, or, for a space the parameters do not describe, such as a name in the ColorSpace resources (8.9.7), LIKELY_COMPONENTS; none for no space.
+const possibleComponents = (mask: PdfDirectObject | undefined, space: PdfDirectObject | undefined): ReadonlyArray<number> => {
   if (mask?.kind === 'boolean' && mask.value) {
-    return 1;
+    return [1];
   }
-  return space?.kind === 'name' ? COMPONENTS.get(new TextDecoder('latin1').decode(space.bytes)) : undefined;
+  if (space?.kind === 'name') {
+    const count = COMPONENTS.get(latin1(space.bytes));
+    return count === undefined ? LIKELY_COMPONENTS : [count];
+  }
+  if (space?.kind !== 'array') {
+    return [];
+  }
+  const [family, names] = space.items;
+  const name = nameOf(family);
+  const count = name === 'DeviceN' && names?.kind === 'array' ? names.items.length : name === undefined ? undefined : ARRAY_COMPONENTS.get(name);
+  return count === undefined ? LIKELY_COMPONENTS : [count];
 };
 
 const imageBits = (mask: PdfDirectObject | undefined, bits: PdfDirectObject | undefined): number | undefined => {
@@ -34,27 +52,28 @@ const imageBits = (mask: PdfDirectObject | undefined, bits: PdfDirectObject | un
 };
 
 // ISO 32000-1:2008, 8.9.3 pads each sample row to a byte boundary; 8.9.7, Table 93 gives inline image width, height, bits, colour space and filter keys.
-export const unfilteredImageLength = (operands: ReadonlyArray<PdfDirectObject>): number | undefined => {
+/** The lengths that unfiltered data with these parameters can have, ascending: one where they give the number of components, one for each likely number where they do not, and none for filtered data and for parameters that give no length. */
+export const unfilteredImageLengths = (operands: ReadonlyArray<PdfDirectObject>): ReadonlyArray<number> => {
   const parameters = inlineImageParameters(operands);
   if (operands.length % 2 !== 0 || parameters.has('Filter')) {
-    return undefined;
+    return [];
   }
   const width = parameters.get('Width');
   const height = parameters.get('Height');
   const mask = parameters.get('ImageMask');
   const bits = parameters.get('BitsPerComponent');
-  const space = parameters.get('ColorSpace');
-  const components = imageComponents(mask, space);
   const perComponent = imageBits(mask, bits);
-  if (width?.kind !== 'integer' || height?.kind !== 'integer' || components === undefined || perComponent === undefined) {
-    return undefined;
+  if (width?.kind !== 'integer' || height?.kind !== 'integer' || perComponent === undefined) {
+    return [];
   }
   if (width.value <= 0 || height.value <= 0 || ![1, 2, 4, 8, 16].includes(perComponent)) {
-    return undefined;
+    return [];
   }
-  const rowBits = width.value * components * perComponent;
-  const length = Math.ceil(rowBits / 8) * height.value;
-  return Number.isSafeInteger(rowBits) && Number.isSafeInteger(length) ? length : undefined;
+  return possibleComponents(mask, parameters.get('ColorSpace')).flatMap(components => {
+    const rowBits = width.value * components * perComponent;
+    const length = Math.ceil(rowBits / 8) * height.value;
+    return Number.isSafeInteger(rowBits) && Number.isSafeInteger(length) ? [length] : [];
+  });
 };
 
 // ISO 32000-1:2008, 8.9.7, Table 94 abbreviates DCTDecode as DCT; the first filter of a chain is the one the stored bytes are encoded with (7.4.1).
@@ -64,7 +83,7 @@ const firstFilterIsDct = (parameters: ReadonlyArray<PdfDirectObject>): boolean =
   if (first?.kind !== 'name') {
     return false;
   }
-  const name = new TextDecoder('latin1').decode(first.bytes);
+  const name = latin1(first.bytes);
   return name === 'DCT' || name === 'DCTDecode';
 };
 
@@ -163,6 +182,31 @@ export class InlineImageEnds {
   }
 
   /**
+   * Where the data that starts at `start` ends, and the position of the EI after it, when one of `lengths`, ascending, ends it before white space and EI; undefined when none does.
+   * Samples of 0 are white space too, so of the lengths that lead to the same EI the longest is the one that leaves out the fewest of them.
+   */
+  measured(start: number, lengths: ReadonlyArray<number>): { readonly end: number; readonly ei: number } | undefined {
+    const { bytes } = this;
+    let found: { readonly end: number; readonly ei: number } | undefined;
+    // The end of the white space looked at last, which leads to no EI: a length that ends inside it leads to none either.
+    let passed = 0;
+    for (const length of lengths) {
+      const end = start + length;
+      if (end >= (found?.ei ?? bytes.length)) {
+        break;
+      }
+      if (found !== undefined) {
+        found = { end, ei: found.ei };
+      } else if (end >= passed) {
+        const ei = this.eiAfter(end);
+        found = ei === undefined ? undefined : { end, ei };
+        passed = this.whitespace.end(end);
+      }
+    }
+    return found;
+  }
+
+  /**
    * The position of the EI after the JPEG that starts at `start`, or undefined when the bytes are not a JPEG whose markers lead to an EOI that white space and EI follow.
    * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4) and entropy-coded data up to the next marker (B.1.1.5), so that bytes inside a COM segment or the scan data never end it.
    */
@@ -252,7 +296,7 @@ export const endsAtFirstEi = (stream: ByteView, start: number, length: number): 
 // ISO 32000-1:2008, 8.9.7: "Unless the image uses ASCIIHexDecode or ASCII85Decode as one of its filters, the ID operator shall be followed by a single white-space character, and the next character shall be interpreted as the first byte of image data."
 /**
  * Reads the data of an inline image whose parameters the lexer has just read up to and including ID, and leaves the lexer after the EI that ends it.
- * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it, when white space and EI follow the measured length.
+ * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it, when white space and EI follow the measured length. Where the parameters do not give the number of components, as for a space the ColorSpace resources name, that is the length for 1, 2, 3 or 4.
  * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, so that an EI sequence inside a COM segment or the scan data does not end it, when white space and EI follow EOI.
  * Other data, and data that these do not end, ends before the white-space character that precedes the first EI between white-space characters.
  */
@@ -269,11 +313,10 @@ export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirec
 export const inlineImageExtent = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): InlineImageExtent => {
   const { source: bytes } = lexer;
   const start = inlineImageStart(lexer);
-  const length = unfilteredImageLength(parameters);
-  const exact = length === undefined || start + length >= bytes.length ? undefined : ends.eiAfter(start + length);
-  if (exact !== undefined && length !== undefined) {
-    lexer.seek(exact + 2);
-    return { start, end: start + length };
+  const measured = ends.measured(start, unfilteredImageLengths(parameters));
+  if (measured !== undefined) {
+    lexer.seek(measured.ei + 2);
+    return { start, end: measured.end };
   }
   const jpeg = firstFilterIsDct(parameters) ? ends.jpegEi(start) : undefined;
   if (jpeg !== undefined) {
