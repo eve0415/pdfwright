@@ -3,7 +3,7 @@ import type { PdfObject } from '../object/publicObject.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { parseIccProfile } from '../icc/iccProfile.ts';
+import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 
@@ -45,6 +45,8 @@ const ALTERNATES = { 1: 'DeviceGray', 3: 'DeviceRGB', 4: 'DeviceCMYK' } as const
 /** Checks a profile for drawing in an ICCBased space and builds the space's stream with the profile Flate-compressed. */
 export const iccSpaceStream = (options: IccBasedOptions): IccSpaceStream => {
   const profile = parseIccProfile(options.profile);
+  // Another reader may refuse a profile with any malformed tag, so none is written.
+  refuseUnreadableTags(profile);
   const { profileClass, colorSpace } = profile.header;
   // ISO 32000-1:2008, 8.6.5.5, Table 68 lists the input, display, output and colour space classes; Lab data is not taken, since its components do not lie in 0–1 and no device space can be its Alternate.
   if (!['input', 'display', 'output', 'colorSpace'].includes(profileClass)) {
