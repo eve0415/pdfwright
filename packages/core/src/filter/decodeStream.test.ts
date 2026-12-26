@@ -12,6 +12,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { WorkBudget, processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
@@ -703,7 +704,24 @@ describe('stopping at an image filter', () => {
   });
 });
 
+// The LZW codes of `count` bytes of 7 after a clear.
+const sevens = (count: number): ReadonlyArray<readonly [number, number]> => [[256, 9], ...Array.from({ length: count }, () => [7, 9] as const)];
+
 describe('decoded byte limits', () => {
+  it.each([
+    ['FlateDecode', deflateZlib(new Uint8Array(300).fill(7))],
+    // Cleared halfway, so that every code has 9 bits (ISO 32000-1:2008, 7.4.4.2).
+    ['LZWDecode', packCodes([...sevens(150), ...sevens(150), [257, 9]])],
+    ['RunLengthDecode', Uint8Array.of(257 - 128, 7, 257 - 128, 7, 257 - 44, 7, 128)],
+  ])('takes no output buffer longer than the limit for %s', (name, data) => {
+    const input = stream(data, [['Filter', pdfName(name)]]);
+    const held = new HeldBytes();
+    const context = { ...contextOf(unlimited(), deref), maxDecodedBytes: 300, held: held.account('The decode') };
+    expect(decodeStream(input, context)).toStrictEqual(new Uint8Array(300).fill(7));
+    // The 256-byte buffer grows to the limit rather than to 512, and the 300 bytes of the result are copied out of it.
+    expect([held.peakBytes, held.usedBytes]).toStrictEqual([600, 300]);
+  });
+
   it.each([
     { name: 'FlateDecode', data: deflateZlib(upRows) },
     { name: 'LZWDecode', data: lzwLiterals(upRows) },

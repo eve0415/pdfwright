@@ -179,7 +179,7 @@ export class InflateOutput {
     refuseAfter(this.meter, produced);
   }
 
-  // Doubles the buffer until it holds `needed` bytes.
+  // Doubles the buffer until it holds `needed` bytes, at most `limit`, past which no byte is written.
   private grow(needed: number): void {
     if (needed <= this.buffer.length) {
       return;
@@ -188,6 +188,7 @@ export class InflateOutput {
     while (capacity < needed) {
       capacity *= 2;
     }
+    capacity = Math.min(capacity, this.limit);
     this.held?.reserve(capacity);
     const grown = allocateBytes(capacity, 'the inflated data');
     grown.set(this.buffer);
