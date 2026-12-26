@@ -1,5 +1,6 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterBounds, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
+import type { Chain, Container, Surroundings } from './clipChains.ts';
 import type { ConvertedPaint } from './colours.ts';
 import type { ConvertSettings } from './convertOptions.ts';
 import type { ImageRefusal, PageImage } from './pageImages.ts';
@@ -35,6 +36,7 @@ import { PAGE_NESTING } from '../page/drawPage.ts';
 import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
 import { BlendingSpaces } from './blendingSpaces.ts';
+import { ClipChains, containersOf } from './clipChains.ts';
 import { TINT_TOLERANCE, convertColour } from './colours.ts';
 import { convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
@@ -190,27 +192,6 @@ export interface PageItems {
   /** The walk's warnings. */
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
-
-// What a paint is drawn in, outermost first: a clip node, or a transparency group that composites its paints otherwise than drawing them on their own would.
-type Container = PaintClip | PaintTransparencyGroup;
-
-// The clip and the transparency groups that paints share, one object for each pair, whose containers are known once every paint of the groups is read.
-interface Surroundings {
-  readonly clip: PaintClip | undefined;
-  readonly groups: ReadonlyArray<PaintTransparencyGroup>;
-}
-
-// The containers around the paints of one clip and one draw of the transparency groups, with the levels they spend.
-interface Chain {
-  readonly containers: ReadonlyArray<Container>;
-  readonly levels: number;
-}
-
-// A clip chain resolved: its clips enclose no area, a node of it cannot be written, or it holds `count` nodes, counted up to DEEP.
-type ClipOutcome = 'empty' | { readonly construct: RefusedConstruct } | { readonly count: number };
-
-// The fewest clip nodes no placement can write: with the path and the placement's own clipping group, they pass the page's levels.
-const DEEP = PAGE_NESTING.levels - PAGE_NESTING.path - PAGE_NESTING.clipGroup + 1;
 
 // What a fill or stroke paints: a path in page space, or the glyphs of text, each its own object (ISO 32000-1:2008, 9.3.6).
 type Shape = PaintPath | ReadonlyArray<PaintGlyph>;
@@ -391,9 +372,7 @@ class PageReader {
   readonly refusals = new Map<RefusedConstruct, number>();
   // The paint read last, what it gave, and the spot it added to those above.
   private previous: { readonly paint: GeometryPaint; readonly draw: PageDraw; readonly added: AddedSpot | undefined } | undefined;
-  private readonly clips = new WeakMap<PaintClip, ClipOutcome>();
-  private readonly surroundings = new WeakMap<PaintClip, WeakMap<ReadonlyArray<PaintTransparencyGroup>, Surroundings>>();
-  private readonly unclipped = new WeakMap<ReadonlyArray<PaintTransparencyGroup>, Surroundings>();
+  private readonly clipChains = new ClipChains();
   // The isolated groups some paint overprints in, known once the page is read, and the containers of each of the surroundings, from then on.
   private overprinted: ReadonlySet<PaintTransparencyGroup> | undefined;
   private readonly chains = new WeakMap<Surroundings, Chain>();
@@ -522,7 +501,7 @@ class PageReader {
     if (paint.transparencyGroups.some(group => group.knockout)) {
       return KNOCKOUT;
     }
-    const chain = this.chain(paint.clip, paint.transparencyGroups);
+    const chain = this.clipChains.chain(paint.clip, paint.transparencyGroups);
     if (chain === 'empty') {
       return undefined;
     }
@@ -595,7 +574,7 @@ class PageReader {
     if (paint.alphaConstant <= 0) {
       return undefined;
     }
-    const chain = this.chain(paint.clip, paint.transparencyGroups);
+    const chain = this.clipChains.chain(paint.clip, paint.transparencyGroups);
     if (chain === 'empty') {
       return undefined;
     }
@@ -719,53 +698,6 @@ class PageReader {
     return true;
   }
 
-  // The outcome of a clip chain, resolved from the outermost node not yet resolved inwards and kept for every node on the way: a clip enclosing no area hides everything under it wherever it is, and otherwise the outermost node that cannot be written decides the construct.
-  private clip(clip: PaintClip): ClipOutcome {
-    const pending: Array<PaintClip> = [];
-    let outcome: ClipOutcome = { count: 0 };
-    for (let node: PaintClip | undefined = clip; node !== undefined; node = node.parent) {
-      const known = this.clips.get(node);
-      if (known !== undefined) {
-        outcome = known;
-        break;
-      }
-      pending.push(node);
-    }
-    for (const node of pending.toReversed()) {
-      outcome = extend(outcome, node);
-      this.clips.set(node, outcome);
-    }
-    return outcome;
-  }
-
-  // A paint's clip chain and transparency groups, or `deep` for a clip chain of DEEP nodes or more.
-  private chain(
-    clip: PaintClip | undefined,
-    groups: ReadonlyArray<PaintTransparencyGroup>,
-  ): Surroundings | { readonly construct: RefusedConstruct } | 'empty' | 'deep' {
-    const outcome = clip === undefined ? { count: 0 } : this.clip(clip);
-    if (outcome === 'empty' || 'construct' in outcome) {
-      return outcome;
-    }
-    if (outcome.count >= DEEP) {
-      return 'deep';
-    }
-    let byGroups = clip === undefined ? this.unclipped : this.surroundings.get(clip);
-    if (byGroups === undefined) {
-      byGroups = new WeakMap();
-      if (clip !== undefined) {
-        this.surroundings.set(clip, byGroups);
-      }
-    }
-    const known = byGroups.get(groups);
-    if (known !== undefined) {
-      return known;
-    }
-    const surroundings = { clip, groups };
-    byGroups.set(groups, surroundings);
-    return surroundings;
-  }
-
   // The containers of a draw, once the page is read: its clip nodes, and each transparency group drawn at an alpha below 1, or isolated around a paint that overprints, placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6).
   containers(surroundings: Surroundings): Chain {
     let chain = this.chains.get(surroundings);
@@ -792,58 +724,6 @@ const overprintedGroups = (draws: ReadonlyArray<PageDraw>): ReadonlySet<PaintTra
     }
   }
   return overprinted;
-};
-
-const extend = (outcome: ClipOutcome, node: PaintClip): ClipOutcome => {
-  // A text clip whose glyphs cannot all be read has an area that cannot be known, so it is refused before it can be found empty.
-  const glyphs = node.kind === 'glyphs' ? glyphRefusal(node.glyphs) : undefined;
-  if (
-    outcome === 'empty' ||
-    (node.path !== undefined && !hasSegment(node.path)) ||
-    (node.kind === 'glyphs' && glyphs === undefined && node.glyphs !== undefined && !glyphsHaveSegment(node.glyphs))
-  ) {
-    return 'empty';
-  }
-  if ('construct' in outcome) {
-    return outcome;
-  }
-  if (glyphs !== undefined) {
-    return { construct: glyphs };
-  }
-  if (node.kind === 'glyphs') {
-    return { count: Math.min(outcome.count + 1, DEEP) };
-  }
-  if (node.kind === 'pattern-fill' || node.kind === 'pattern-stroke') {
-    return { construct: 'tiling-pattern' };
-  }
-  if (node.path === undefined) {
-    return { construct: 'geometry-not-finite' };
-  }
-  return { count: Math.min(outcome.count + 1, DEEP) };
-};
-
-// The containers of a clip chain fewer than DEEP nodes long and of the transparency groups around a paint, outermost first.
-const containersOf = ({ clip, groups }: Surroundings, overprinted: ReadonlySet<PaintTransparencyGroup>): Chain => {
-  const nodes: Array<PaintClip> = [];
-  for (let node = clip; node !== undefined; node = node.parent) {
-    nodes.push(node);
-  }
-  nodes.reverse();
-  const containers: Array<Container> = [];
-  let taken = 0;
-  let drawn = 0;
-  for (const group of groups) {
-    if (group.alpha < 1 || overprinted.has(group)) {
-      const at = group.clip === undefined ? taken : nodes.indexOf(group.clip, taken) + 1;
-      // A group whose clip is not around the paint, as no walk gives it, goes where the last one went.
-      const end = at === 0 && group.clip !== undefined ? taken : at;
-      containers.push(...nodes.slice(taken, end), group);
-      taken = end;
-      drawn++;
-    }
-  }
-  containers.push(...nodes.slice(taken));
-  return { containers, levels: nodes.length * PAGE_NESTING.clipGroup + drawn * PAGE_NESTING.group };
 };
 
 // The canvas window narrows from below as the artboard grows and from above as it shrinks, so the largest artboard gives the lowest coordinate every artboard admits and the smallest the highest; every size up to 1 point gives the same window as 0.
