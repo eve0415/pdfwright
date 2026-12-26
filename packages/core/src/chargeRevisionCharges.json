@@ -1,5 +1,5 @@
 {
-  "revision": 96,
+  "revision": 97,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -176,9 +176,9 @@
     "placePage.pagedViewRenderRefused": 27536,
     "placePage.selfUtf8GroupName": 4514,
     "placePage.selfPdfDocGroupName": 4360,
-    "convertToCmyk.paints": 462884,
+    "convertToCmyk.paints": 462951,
     "convertToCmyk.secondCall": 1013265,
-    "convertToCmyk.shared": 539059,
+    "convertToCmyk.shared": 624872,
     "convertToCmyk.imageBytes": 6,
     "convertToCmyk.invalidScanSteps": 0,
     "save.undrawnGradient": 2016,
