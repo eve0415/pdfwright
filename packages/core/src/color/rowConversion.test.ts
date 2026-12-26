@@ -1,6 +1,8 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { allocatedLengths } from '../testing/allocatedLengths.ts';
+
 import { createColorTransform } from './createColorTransform.ts';
 import { createRowConverters } from './rowConversion.ts';
 import { iccProfile, lut8 } from './testing/iccProfiles.ts';
@@ -32,6 +34,21 @@ const uncached = (convert: (input: Float64Array, output: Float64Array) => void, 
 };
 
 describe('colour row conversion', () => {
+  it('allocates its cache on the first 8-bit row alone, so a transform converting single colours or 16-bit rows holds none', () => {
+    const before = allocatedLengths(() => {
+      const transform = rgbToCmyk();
+      transform.convert(new Float64Array(3), new Float64Array(4));
+      transform.convertRow16(new Uint16Array(3), new Uint16Array(4), 1);
+      return transform;
+    }, 'Uint32Array');
+    const row = (): void => {
+      before.result.convertRow8(new Uint8Array(3), new Uint8Array(4), 1);
+    };
+    const first = allocatedLengths(row, 'Uint32Array');
+    const second = allocatedLengths(row, 'Uint32Array');
+    expect([before.lengths, first.lengths, second.lengths]).toStrictEqual([[], [65_536, 65_536], []]);
+  });
+
   it('converts each repeated RGB8 pixel once, including a cached zero CMYK value', () => {
     const { convert, inputChannels, outputChannels } = rgbToCmyk();
     let conversions = 0;

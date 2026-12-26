@@ -4,7 +4,7 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { createColorTransform } from '../color/createColorTransform.ts';
 
-/** The most transforms one conversion keeps at a time, dropping the least recently used: an RGB-to-CMYK transform holds a 512 KiB row cache, so a document naming many distinct sources cannot make the cache hold more than 16 MiB of them. */
+/** The most transforms one conversion keeps at a time, dropping the least recently used: an RGB-to-CMYK transform that has converted a row holds a 512 KiB row cache, so a document naming many distinct sources cannot make the cache hold more than 16 MiB of them. */
 const MAX_CONVERSION_TRANSFORMS = 32;
 
 /** The transforms of each conversion in progress, by the options object that conversion created; a call outside one builds its own transform. */

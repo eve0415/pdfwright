@@ -1,12 +1,11 @@
 import { vi } from 'vitest';
 
-/** What `run` returns, with the length of each Uint8Array it constructs from a length, in order, so that a test can see which arrays a read allocates. */
-export const allocatedLengths = <T>(run: () => T): { result: T; lengths: Array<number> } => {
+/** What `run` returns, with the length of each array of type `name` it constructs from a length, in order, so that a test can see which arrays a read allocates. */
+export const allocatedLengths = <T>(run: () => T, name: 'Uint8Array' | 'Uint16Array' | 'Uint32Array' = 'Uint8Array'): { result: T; lengths: Array<number> } => {
   const lengths: Array<number> = [];
-  const NativeUint8Array = Uint8Array;
   vi.stubGlobal(
-    'Uint8Array',
-    new Proxy(NativeUint8Array, {
+    name,
+    new Proxy(globalThis[name], {
       construct(target, args: ReadonlyArray<unknown>, newTarget) {
         const [length] = args;
         if (typeof length === 'number') {
