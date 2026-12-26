@@ -3,6 +3,7 @@ import type { RenderMemory } from './renderMemory.ts';
 
 import { allocate } from '../error/allocation.ts';
 
+import { roundHalfUp as round } from './coverageBytes.ts';
 import { bandPixels, intersectBounds, pathBounds, pixelBounds, rectangle } from './path.ts';
 
 // A signed integer per cell keeps addition exact for the path's segment limit, regardless of edge order.
@@ -27,7 +28,6 @@ const HIGH_WORD = 1 - LOW_WORD;
 
 export type CoverageMode = 'accumulate' | 'overlapping';
 
-const round = (value: number): number => Math.floor(value + 0.5);
 const height = (a: number, b: number): number => Math.abs(round(b * AREA_UNIT) - round(a * AREA_UNIT));
 
 // The cells of one row of a box, marked in blocks of columns, so that a row with few edges is written without reading every cell.

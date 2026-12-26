@@ -1,3 +1,5 @@
+import type { Matrix } from '../content/matrix.ts';
+
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { vectorLength } from '../number/vectorLength.ts';
 
@@ -199,6 +201,9 @@ export const intersectBounds = (a: Bounds, b: Bounds): Bounds => {
   const top = Math.min(a.bottom, Math.max(a.top, b.top));
   return { left, top, right: Math.max(left, Math.min(a.right, b.right)), bottom: Math.max(top, Math.min(a.bottom, b.bottom)) };
 };
+
+/** The point (x, y) mapped by a matrix, as transformPoint maps it (ISO 32000-1:2008, 8.3.4). */
+export const mappedPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
 /** The least box that holds `a` and `b`. */
 export const unionBounds = (a: Bounds, b: Bounds): Bounds => ({

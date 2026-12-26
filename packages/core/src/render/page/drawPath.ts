@@ -12,7 +12,7 @@ import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawP
 import { allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { clipBounds, clipCoverage } from '../clip.ts';
-import { multiplyBytes } from '../coverageBytes.ts';
+import { multiplyBytes, roundHalfUp } from '../coverageBytes.ts';
 import { MODE_TEST_SEGMENTS } from '../coverageMode.ts';
 import { Flattener, flattenPath } from '../flatten.ts';
 import { guardBandFlat } from '../guardBand.ts';
@@ -453,8 +453,6 @@ export interface StrokePart {
   readonly alpha: number;
 }
 
-const roundByte = (value: number): number => Math.floor(value + 0.5);
-
 /**
  * Cuts the unclipped coverages of a fill and a stroke by the clip once, in place, so that the knockout of the two cut coverages is the knockout of the unclipped ones cut by the clip (ISO 32000-1:2008, 8.5.4 and 11.7.4.4).
  * With the clip's coverage k at a pixel, found over the union of the two bands as clipCoverage multiplies in a rectangle's area, as a share of the page box's while a soft mask's group is drawn (CompositeTarget.partialPage), and a mask, the stroke becomes fs' = k × fs and the fill ff' = k × ff × (1 − fs) / (1 − fs'), which leaves k × (1 − fs) × ff of the fill beside k × fs of the stroke, each rounded to a byte; where k is 255 both are unchanged.
@@ -502,7 +500,7 @@ const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stro
         }
         const fs = strokeRow !== undefined && x >= strokeBand.left && x < strokeBand.right ? (stroke.coverage[strokeRow + x] ?? 0) : 0;
         const cut = multiplyBytes(k, fs);
-        fill.coverage[index] = cut === 255 ? ff : Math.min(255, roundByte((k * ff * (255 - fs)) / (255 * (255 - cut))));
+        fill.coverage[index] = cut === 255 ? ff : Math.min(255, roundHalfUp((k * ff * (255 - fs)) / (255 * (255 - cut))));
       }
     }
     for (let y = strokeBand.top; y < strokeBand.bottom; y++) {

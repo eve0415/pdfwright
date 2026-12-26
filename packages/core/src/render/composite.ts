@@ -2,23 +2,23 @@ import type { BlendMode } from '../content/blendModes.ts';
 import type { Bounds } from './path.ts';
 
 import { blendColour } from './blend.ts';
+import { roundHalfUp } from './coverageBytes.ts';
 import { bandPixels, intersectBounds, unionBounds } from './path.ts';
 
 type Srgb = readonly [red: number, green: number, blue: number, alpha: number];
 
 const BYTE = 255;
 const ALPHA_SCALE = BYTE * BYTE;
-const roundByte = (value: number): number => Math.floor(value + 0.5);
 
 // ISO 32000-1:2008, 11.3.6, Normal source-over of a byte-valued colour whose alpha is `source` out of 65,025 into the pixel from byte `at` on, rounded half up to straight RGBA bytes.
 const sourceOver = (rgba: Uint8ClampedArray, at: number, source: number, red: number, green: number, blue: number): void => {
   const sourceWeight = source * BYTE;
   const backdropWeight = (rgba[at + 3] ?? 0) * (ALPHA_SCALE - source);
   const weight = sourceWeight + backdropWeight;
-  const resultAlpha = roundByte(weight / ALPHA_SCALE);
-  rgba[at] = resultAlpha === 0 ? 0 : roundByte((red * sourceWeight + (rgba[at] ?? 0) * backdropWeight) / weight);
-  rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte((green * sourceWeight + (rgba[at + 1] ?? 0) * backdropWeight) / weight);
-  rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte((blue * sourceWeight + (rgba[at + 2] ?? 0) * backdropWeight) / weight);
+  const resultAlpha = roundHalfUp(weight / ALPHA_SCALE);
+  rgba[at] = resultAlpha === 0 ? 0 : roundHalfUp((red * sourceWeight + (rgba[at] ?? 0) * backdropWeight) / weight);
+  rgba[at + 1] = resultAlpha === 0 ? 0 : roundHalfUp((green * sourceWeight + (rgba[at + 1] ?? 0) * backdropWeight) / weight);
+  rgba[at + 2] = resultAlpha === 0 ? 0 : roundHalfUp((blue * sourceWeight + (rgba[at + 2] ?? 0) * backdropWeight) / weight);
   rgba[at + 3] = resultAlpha;
 };
 
@@ -323,13 +323,13 @@ export const compositeKnockout = (target: Raster, fill: KnockoutPart, stroke: Kn
       const strokeWeight = BYTE * masked * strokePart;
       const backdropWeight = backdropAlpha * (scale - masked * (fillPart + strokePart));
       const weight = fillWeight + strokeWeight + backdropWeight;
-      const resultAlpha = roundByte(weight / scale);
+      const resultAlpha = roundHalfUp(weight / scale);
       const red = rgba[at] ?? 0;
       const green = rgba[at + 1] ?? 0;
       const blue = rgba[at + 2] ?? 0;
-      rgba[at] = resultAlpha === 0 ? 0 : roundByte((fillR * fillWeight + strokeR * strokeWeight + red * backdropWeight) / weight);
-      rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte((fillG * fillWeight + strokeG * strokeWeight + green * backdropWeight) / weight);
-      rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte((fillB * fillWeight + strokeB * strokeWeight + blue * backdropWeight) / weight);
+      rgba[at] = resultAlpha === 0 ? 0 : roundHalfUp((fillR * fillWeight + strokeR * strokeWeight + red * backdropWeight) / weight);
+      rgba[at + 1] = resultAlpha === 0 ? 0 : roundHalfUp((fillG * fillWeight + strokeG * strokeWeight + green * backdropWeight) / weight);
+      rgba[at + 2] = resultAlpha === 0 ? 0 : roundHalfUp((fillB * fillWeight + strokeB * strokeWeight + blue * backdropWeight) / weight);
       rgba[at + 3] = resultAlpha;
       if (groupAlpha !== undefined) {
         uniteGroupAlpha(groupAlpha, pixel, (masked * (fillPart + strokePart)) / scale);
@@ -455,9 +455,9 @@ export const compositeNonIsolated = (
         const add = (opacity * (group.rgba[from + 3] ?? 0)) / BYTE;
         const resultAlpha = keep + add;
         for (let channel = 0; channel < 3; channel++) {
-          rgba[at + channel] = resultAlpha === 0 ? 0 : roundByte((keep * (rgba[at + channel] ?? 0) + add * (group.rgba[from + channel] ?? 0)) / resultAlpha);
+          rgba[at + channel] = resultAlpha === 0 ? 0 : roundHalfUp((keep * (rgba[at + channel] ?? 0) + add * (group.rgba[from + channel] ?? 0)) / resultAlpha);
         }
-        rgba[at + 3] = roundByte(resultAlpha * BYTE);
+        rgba[at + 3] = roundHalfUp(resultAlpha * BYTE);
         uniteGroupAlpha(blending.groupAlpha, pixel, opacity * groupShare);
         continue;
       }
@@ -479,9 +479,9 @@ export const compositeOntoPaper = (rgba: Uint8ClampedArray): void => {
       continue;
     }
     const paper = BYTE * (BYTE - alpha);
-    rgba[at] = roundByte(((rgba[at] ?? 0) * alpha + paper) / BYTE);
-    rgba[at + 1] = roundByte(((rgba[at + 1] ?? 0) * alpha + paper) / BYTE);
-    rgba[at + 2] = roundByte(((rgba[at + 2] ?? 0) * alpha + paper) / BYTE);
+    rgba[at] = roundHalfUp(((rgba[at] ?? 0) * alpha + paper) / BYTE);
+    rgba[at + 1] = roundHalfUp(((rgba[at + 1] ?? 0) * alpha + paper) / BYTE);
+    rgba[at + 2] = roundHalfUp(((rgba[at + 2] ?? 0) * alpha + paper) / BYTE);
     rgba[at + 3] = BYTE;
   }
 };

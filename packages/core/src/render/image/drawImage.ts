@@ -26,7 +26,7 @@ import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { CONVERSION_BYTES } from '../page/renderCharges.ts';
 import { errorReason } from '../page/renderWarnings.ts';
 import { namedReference } from '../page/warningSubject.ts';
-import { bandPixels, GeometryError } from '../path.ts';
+import { bandPixels, GeometryError, mappedPoint } from '../path.ts';
 import { pastRenderBytes } from '../renderMemory.ts';
 
 import { gridLine, gridTolerance, imageBand, pastLine, squareMeetsBand, withImageCoverage } from './imageCoverage.ts';
@@ -64,8 +64,6 @@ export const ROW_CACHE_SLOTS_PER_BYTE = 64;
 
 /** The processed bytes each row read from an image's or a mask's samples is charged before it is read, beside its samples, for the fixed work of a row. */
 export const ROW_BYTES = 8;
-
-const corner = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
 // Draws the grey placeholder over the pixels the image covers, at the paint's alpha.
 const placeholder = (page: PageRender, { toDevice, alpha, ready }: ImagePaint): void => {
@@ -209,7 +207,7 @@ const gridOf = (fromDevice: Matrix, band: Bounds, width: number, height: number)
     [band.left, band.bottom],
     [band.right, band.bottom],
   ] as const) {
-    const point = corner(fromDevice, x, y);
+    const point = mappedPoint(fromDevice, x, y);
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
       throw new GeometryError('The image matrix must be finite and invertible.');
     }
@@ -266,8 +264,8 @@ interface Axes {
 
 // The axes of an image drawn through `toDevice`, whose inverse is `fromDevice`: u is the columns' coordinate and 1 − v the rows', row 0 being at the top of the unit square (ISO 32000-1:2008, 8.9.4). Each boundary's ends are computed as withImageCoverage computes the square's corners, so that the boundaries at 0 and 1 are the square's sides.
 const axesOf = (toDevice: Matrix, [ia, ib, ic, id]: Matrix): Axes => ({
-  columns: { gx: ia, gy: ic, ends: u => [corner(toDevice, u, 0), corner(toDevice, u, 1)] },
-  rows: { gx: -ib, gy: -id, ends: r => [corner(toDevice, 0, 1 - r), corner(toDevice, 1, 1 - r)] },
+  columns: { gx: ia, gy: ic, ends: u => [mappedPoint(toDevice, u, 0), mappedPoint(toDevice, u, 1)] },
+  rows: { gx: -ib, gy: -id, ends: r => [mappedPoint(toDevice, 0, 1 - r), mappedPoint(toDevice, 1, 1 - r)] },
 });
 
 // How many times the tolerance (gridTolerance), in device pixels measured along the axis, a pixel centre may lie from a boundary between cells and still be decided against the boundary placed as the square's sides are placed: moving an end of the boundary and its crossing with the centre's row onto pixel centres moves it by at most twice the tolerance.
