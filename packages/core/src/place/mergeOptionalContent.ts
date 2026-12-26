@@ -18,6 +18,7 @@ import { decodeTextString, utf8Marked } from '../metadata/documentInfo.ts';
 import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { groupValue } from './groupValue.ts';
@@ -525,23 +526,31 @@ const sourceOrder = (source: SourceIndex): ReadonlyArray<OrderNode> | undefined 
   return source.tree.nodes;
 };
 
+// The place of a group in an array of groups, and the rules that name that array, in their order.
 interface RuleMember<T> {
-  readonly rule: T;
+  readonly rules: ReadonlyArray<T>;
   readonly position: number;
 }
 
+// The rules by the groups they name. An array that many rules name is walked, and listed under each of its groups, once.
 const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rules: ReadonlyArray<T>): ReadonlyMap<string, ReadonlyArray<RuleMember<T>>> => {
   const index = new Map<string, Array<RuleMember<T>>>();
+  const naming = new Map<ReadonlyArray<PdfReference>, Array<T>>();
   for (const rule of rules) {
+    const known = naming.get(rule.groups) ?? [];
+    known.push(rule);
+    naming.set(rule.groups, known);
+  }
+  for (const [groups, members] of naming) {
     const seen = new Set<string>();
-    for (const [position, reference] of rule.groups.entries()) {
+    for (const [position, reference] of groups.entries()) {
       const key = referenceKey(reference);
       if (seen.has(key)) {
         continue;
       }
       seen.add(key);
       const known = index.get(key) ?? [];
-      known.push({ rule, position });
+      known.push({ rules: members, position });
       index.set(key, known);
     }
   }
@@ -586,21 +595,25 @@ const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): Sour
   return source.rules;
 };
 
+// The rules that name a copied group, in their order, each with the copy ids of those it names, one list for all the rules that name one array.
 const selectRules = <T extends { readonly index: number }>(
   index: ReadonlyMap<string, ReadonlyArray<RuleMember<T>>>,
   copied: ReadonlyMap<string, number>,
 ): Array<readonly [T, ReadonlyArray<number>]> => {
-  const reached = new Map<T, Array<{ readonly id: number; readonly position: number }>>();
+  const reached = new Map<ReadonlyArray<T>, Array<{ readonly id: number; readonly position: number }>>();
   for (const [key, id] of copied) {
-    for (const { rule, position } of index.get(key) ?? []) {
-      const members = reached.get(rule) ?? [];
+    for (const { rules, position } of index.get(key) ?? []) {
+      const members = reached.get(rules) ?? [];
       members.push({ id, position });
-      reached.set(rule, members);
+      reached.set(rules, members);
     }
   }
   return [...reached]
-    .sort(([left], [right]) => left.index - right.index)
-    .map(([rule, members]) => [rule, members.sort((left, right) => left.position - right.position).map(({ id }) => id)]);
+    .flatMap(([rules, members]) => {
+      const ids = members.sort((left, right) => left.position - right.position).map(({ id }) => id);
+      return rules.map(rule => [rule, ids] as const);
+    })
+    .sort(([left], [right]) => left.index - right.index);
 };
 
 /** What the source reads beyond the groups the page reaches: whether to count the source's alternate configurations. */
@@ -718,6 +731,7 @@ export const prepareOptionalContent = (
   if (rules !== undefined) {
     for (const [{ event, categories, signature }, selected] of selectRules(rules.applications, copied)) {
       const app = byRule.get(signature) ?? { event, categories, signature, groups: new Set() };
+      chargeItems(selected.length);
       for (const id of selected) {
         app.groups.add(id);
       }
@@ -757,6 +771,8 @@ const writeStates = (read: Read, entries: PdfDictionaryEntries, on: ReadonlyArra
 const withUsage = (known: ReadonlyArray<Application<PdfReference>>): Map<string, Set<string>> => {
   const rules = new Map<string, Set<string>>();
   for (const app of known) {
+    // Applications of different signatures can name one array, and each adds its signature to every group of it.
+    chargeItems(app.groups.length);
     for (const group of app.groups) {
       const key = referenceKey(group);
       let groupRules = rules.get(key);

@@ -395,15 +395,68 @@ it('writes one radio group for arrays with equal members, and one usage applicat
   });
 });
 
+// `count` usage applications of different signatures, each a set of categories, that name the array of groups in object 24.
+const applicationsOf = (count: number): string =>
+  Array.from({ length: count }, (_, index) => {
+    const categories = ['View', 'Print', 'Zoom', 'User'].filter((_category, bit) => ((index + 1) & (1 << bit)) !== 0);
+    return `<</Event/View/Category[${categories.map(name => `/${name}`).join('')}]/OCGs 24 0 R>>`;
+  }).join('');
+
 it.each([
-  ['RBGroups', '24 0 R'],
-  ['AS', application('Print', '24 0 R')],
-])('charges each group of an array that %s names once however often it is named', (entry, item) => {
+  ['RBGroups', (times: number) => '24 0 R '.repeat(times)],
+  ['AS', (times: number) => application('Print', '24 0 R').repeat(times)],
+  ['AS, under different signatures,', applicationsOf],
+])('charges each group of an array that %s names once however often it is named', (entry, items) => {
   const charged = (times: number, groups: number): number => {
     const array = { number: 24, body: `[${'20 0 R '.repeat(groups)}]` };
-    return placePage(createDocument(), pdf([basicPage], [...layers, array], config(`/${entry}[${`${item} `.repeat(times)}]`)), 0).placement.structureBytes;
+    const source = pdf([basicPage], [...layers, array], config(`/${entry.split(',', 1).join('')}[${items(times)}]`));
+    return placePage(createDocument(), source, 0).placement.structureBytes;
   };
   expect(charged(9, 140) - charged(9, 40)).toBe(charged(1, 140) - charged(1, 40));
+});
+
+// `count` groups from object 30 on, the references to them, and the names a page gives them.
+const manyLayers = (count: number) => {
+  const numbers = Array.from({ length: count }, (_, index) => 30 + index);
+  return {
+    objects: numbers.map(number => group(number, String(number))),
+    references: numbers.map(number => `${String(number)} 0 R `).join(''),
+    names: numbers.map(number => `/L${String(number)} ${String(number)} 0 R`).join(''),
+  };
+};
+
+const manyLayersCharge = (applied: number, reached: number): number => {
+  const { objects, references, names } = manyLayers(reached);
+  const source = pdf(
+    [{ content: '', resources: `/Properties<<${names}>>` }],
+    [...objects, { number: 24, body: `[${references}]` }],
+    config(`/AS[${applicationsOf(applied)}]`, references),
+  );
+  return placePage(createDocument(), source, 0).placement.structureBytes;
+};
+
+it('charges each reached group for each usage application of a signature of its own that names it', () => {
+  // The groups' own reading costs the same whatever applies to them.
+  const [once, nine] = [1, 9].map(applied => manyLayersCharge(applied, 60) - manyLayersCharge(applied, 10));
+  expect((nine ?? 0) - (once ?? 0)).toBe(8 * 50 * 128);
+});
+
+const targetArrayCharge = (applied: number, listed: number): number => {
+  const source = pdf([basicPage], layers, config(''));
+  const target = pdf(
+    [{ content: '', resources: '' }],
+    [group(20, 'Target'), { number: 24, body: `[${'20 0 R '.repeat(listed)}]` }],
+    config(`/AS[${applicationsOf(applied)}]`, '20 0 R'),
+  );
+  return withOperation([source, target], { maxProcessedBytes: defaultMaxProcessedBytes(0), maxImageBytes: defaultMaxImageBytes(0) }, () => {
+    placePage(target, source, 0);
+    return currentMeter().used;
+  });
+};
+
+it('charges each group of a target array for each usage application of a signature of its own that names it', () => {
+  const [once, nine] = [1, 9].map(applied => targetArrayCharge(applied, 140) - targetArrayCharge(applied, 40));
+  expect((nine ?? 0) - (once ?? 0)).toBe(8 * 100 * 128);
 });
 
 it('uses the original layers when a document places itself', () => {
