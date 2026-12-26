@@ -5,7 +5,7 @@ import type { ManagedValues } from './writeXmp.ts';
 import type { XmlSpan } from './xmlTokenizer.ts';
 
 import { ValidationError } from '../../error/validationError.ts';
-import { MAPPED_ROWS, PDFX_ID_NAMESPACE, XMP_MM_NAMESPACE, XMP_NAMESPACE } from '../mapping.ts';
+import { MAPPED_ROWS, PDFX_ID_NAMESPACE, PDFX_NAMESPACE, XMP_MM_NAMESPACE, XMP_NAMESPACE } from '../mapping.ts';
 
 import { parseXmp } from './readXmp.ts';
 import { managedDescription } from './writeXmp.ts';
@@ -109,10 +109,14 @@ const expectedValues = (packet: ReadPacket, values: ManagedValues, kept: Readonl
   ]);
 };
 
-// The legacy properties, as their conventional prefix and name.
-const LEGACY: ByName<string> = byName(
-  MAPPED_ROWS.flatMap(row => row.legacy.map(([namespace, prefix, name]) => [namespace, name, `${prefix}:${name}`] as const)),
-);
+const MAPPED_LEGACY = MAPPED_ROWS.flatMap(row => row.legacy.map(([namespace, prefix, name]) => [namespace, name, `${prefix}:${name}`] as const));
+
+// The legacy properties, as their conventional prefix and name, and with them, where the values name a PDF/X version, those that would name another one beside pdfxid:GTS_PDFXVersion.
+const LEGACY: ByName<string> = byName(MAPPED_LEGACY);
+const LEGACY_WITH_PDFX: ByName<string> = byName([
+  ...MAPPED_LEGACY,
+  ...['GTS_PDFXVersion', 'GTS_PDFXConformance'].map(name => [PDFX_NAMESPACE, name, `pdfx:${name}`] as const),
+]);
 
 // The white space before a property goes with it, so that removing an attribute leaves no gap and removing an element no blank line.
 const withSpaceBefore = (text: string, start: number): number => {
@@ -159,6 +163,12 @@ const emptiedDescriptions = (packet: ReadPacket, text: string, removed: Readonly
   return [...emptied].map(({ textSpan }) => ({ start: textSpan.start, end: withSpaceAfter(text, textSpan.end) }));
 };
 
+/** The properties a splice takes out of the packet: those it writes itself, by their expected values, and the legacy ones. */
+interface Replaced {
+  readonly expected: ByName<Expected>;
+  readonly legacy: ByName<string>;
+}
+
 interface ReadBackOptions {
   /** Most XML tokens in the packet written; the default of `parseXmp` when absent. */
   readonly maxTokens?: number;
@@ -167,7 +177,7 @@ interface ReadBackOptions {
 }
 
 // A splice defect must not ship a packet that disagrees with Info, so the result is read back and each managed property compared with its value.
-const readsBack = (bytes: Uint8Array, expected: ByName<Expected>, { maxTokens, work }: ReadBackOptions): boolean => {
+const readsBack = (bytes: Uint8Array, { expected, legacy }: Replaced, { maxTokens, work }: ReadBackOptions): boolean => {
   const read = parseXmp(bytes, maxTokens, work);
   if (!read.ok) {
     return false;
@@ -178,7 +188,7 @@ const readsBack = (bytes: Uint8Array, expected: ByName<Expected>, { maxTokens, w
     read.packet.properties.every(property => {
       const managed = named(expected, property);
       if (managed === undefined) {
-        return named(LEGACY, property) === undefined;
+        return named(legacy, property) === undefined;
       }
       return missing.delete(managed) && managed.value !== undefined && sameValue(property.value, managed.value);
     }) && missing.size === 0
@@ -201,8 +211,9 @@ export const splicePacket = (
   const kept = options.kept ?? new Set<MappedKey>();
 
   const expected = expectedValues(packet, values, kept);
+  const legacy = values.pdfxVersion === undefined ? LEGACY : LEGACY_WITH_PDFX;
   const removed = packet.properties
-    .filter(property => named(expected, property)?.kept === false || named(LEGACY, property) !== undefined)
+    .filter(property => named(expected, property)?.kept === false || named(legacy, property) !== undefined)
     .toSorted((left, right) => left.textSpan.start - right.textSpan.start);
   // When a second packet header follows the trailer, everything after the trailer is dropped so that the stream holds one packet; otherwise data after the trailer is kept as written.
   const text =
@@ -241,9 +252,9 @@ export const splicePacket = (
     result = result.replace(ENCODING_DECLARATION, '$1$2UTF-8$2');
   }
   const bytes = new TextEncoder().encode(result);
-  if (!readsBack(bytes, expected, options)) {
+  if (!readsBack(bytes, { expected, legacy }, options)) {
     throw new ValidationError('the edited packet does not read back with the values written into it', 'xmp-unreadable');
   }
-  const removedLegacy = removed.flatMap(property => named(LEGACY, property) ?? []);
+  const removedLegacy = removed.flatMap(property => named(legacy, property) ?? []);
   return { bytes, removedLegacy, transcoded };
 };

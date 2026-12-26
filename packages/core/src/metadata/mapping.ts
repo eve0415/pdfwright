@@ -13,6 +13,8 @@ export const XMP_NAMESPACE = 'http://ns.adobe.com/xap/1.0/';
 export const PDF_NAMESPACE = 'http://ns.adobe.com/pdf/1.3/';
 export const XMP_MM_NAMESPACE = 'http://ns.adobe.com/xap/1.0/mm/';
 export const PDFX_ID_NAMESPACE = 'http://www.npes.org/pdfx/ns/id/';
+/** Where Adobe applications mirror the Info keys that XMP Part 3 Table 20 does not map, among them the PDF/X identification that PDF/X-1a and PDF/X-3 files hold in Info. */
+export const PDFX_NAMESPACE = 'http://ns.adobe.com/pdfx/1.3/';
 
 /** The document information keys XMP Part 3 Table 20 maps to XMP properties. */
 export type MappedKey = 'Title' | 'Author' | 'Subject' | 'Keywords' | 'Creator' | 'Producer' | 'CreationDate' | 'ModDate' | 'Trapped';

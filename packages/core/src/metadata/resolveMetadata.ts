@@ -35,7 +35,7 @@ export interface MetadataInput {
   modificationDate: PdfDate;
   /** Info Trapped and pdf:Trapped; Unknown has no XMP form, since pdf:Trapped is Boolean (XMP Part 2 3.1). */
   trapped?: 'True' | 'False' | 'Unknown' | null;
-  /** Adds PDF/X-4 identification in XMP and Info. It does not assert conformance. */
+  /** Adds PDF/X-4 identification in XMP and Info, and removes the Info GTS_PDFXConformance and the XMP pdfx:GTS_PDFXVersion and pdfx:GTS_PDFXConformance that identify an earlier PDF/X version. It does not assert conformance. */
   pdfxVersion?: 'PDF/X-4';
 }
 
@@ -465,6 +465,9 @@ export const managedValues = (resolved: ResolvedInput, input: MetadataInput, ide
   };
 };
 
+/** The Info key that names the conformance level of a PDF/X-1a file, such as PDF/X-1a:2003, which would contradict a GTS_PDFXVersion of PDF/X-4 beside it. */
+export const PDFX_CONFORMANCE: Uint8Array = pdfName('GTS_PDFXConformance').bytes;
+
 // ISO 32000-1:2008, 14.3.3: unmanaged keys stay; each managed key is kept, set or, with no value, removed, since "Any entry whose value is not known should be omitted".
 export const infoDictionary = (existing: PdfDictionaryEntries | undefined, resolved: ResolvedInput, input: MetadataInput): PdfDictionaryEntries => {
   const entries = new PdfDictionaryEntries(existing === undefined ? [] : [...existing.entries()]);
@@ -483,6 +486,7 @@ export const infoDictionary = (existing: PdfDictionaryEntries | undefined, resol
   apply('Trapped', plans.Trapped.info);
   if (input.pdfxVersion !== undefined) {
     entries.set(pdfName('GTS_PDFXVersion').bytes, pdfTextString(input.pdfxVersion));
+    entries.delete(PDFX_CONFORMANCE);
   }
   return entries;
 };

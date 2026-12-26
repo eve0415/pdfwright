@@ -269,6 +269,7 @@ The optional `pdfx.version` accepts only `'PDF/X-4'` and does not change the out
 With `pdfx`, the pass:
 
 - writes Info `/GTS_PDFXVersion` and XMP `pdfxid:GTS_PDFXVersion`
+- removes the identification of an earlier PDF/X version: Info `/GTS_PDFXConformance` and XMP `pdfx:GTS_PDFXVersion` and `pdfx:GTS_PDFXConformance`
 - preserves an existing XMP `DocumentID`, `VersionID` and `RenditionClass`
 - writes `VersionID` `1` and `RenditionClass` `default` when the packet has none
 - derives `InstanceID` deterministically from the edit

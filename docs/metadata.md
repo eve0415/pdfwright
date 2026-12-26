@@ -164,7 +164,7 @@ Info text can hold characters that XML 1.0 cannot carry, such as U+0000. It is c
 
 ### Legacy duplicates and orphans
 
-- Legacy duplicates such as `pdf:Author` are removed (`removedLegacy`).
+- Legacy duplicates such as `pdf:Author` are removed (`removedLegacy`). With `pdfxVersion`, so are `pdfx:GTS_PDFXVersion` and `pdfx:GTS_PDFXConformance`, which would name an earlier PDF/X version.
 - Orphaned metadata streams are deleted (`deletedOrphans`).
 
 ### Document and instance IDs
@@ -204,6 +204,7 @@ Its `findings` say what else a caller may need to know:
 - a direct Info dictionary made indirect (`info-not-indirect`)
 - a packet re-encoded as UTF-8 (`xmp-transcoded`)
 - characters dropped from stored Info text (`info-characters-dropped`)
+- with `pdfxVersion`, an Info `GTS_PDFXConformance` removed (`info-conformance-removed`)
 - values left as they were stored (`info-value-kept`, `xmp-value-kept`, `opaque-property-kept`)
 
 ## Cost of an edit
