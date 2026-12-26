@@ -2025,13 +2025,14 @@ const textClipReadAgainSource = (longName = false): Uint8Array<ArrayBuffer> => {
   );
 };
 
-// A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a keptStateScaleBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
+// A fill in an ICCBased space whose profile has a malformed copyright tag: the profile is used, so the indirect Alternate, object 6, stays unread.
 const malformedCopyrightSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ColorSpace<</T[/ICCBased 5 0 R]>>', '/T cs 0.2 0.4 0.6 sc 0 0 20 30 re f', [
     { number: 5, body: streamBody('/N 3/Alternate 6 0 R', latin1Text(withMalformedCopyright(rgbProfileWithCurve(gammaCurveTag(1.5))))) },
     { number: 6, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' },
   ]);
 
+// A fill in T, an ICCBased space over the Display P3 profile, then one in S, a Separation space over the same profile with a direct type 2 tint transform: at a keptStateScaleBytes of 16,000, S, which counts within the profile's length of the bound, is drawn after T as it is drawn alone, counting and checking the profile T kept as decoding it would.
 const sharedProfileSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ColorSpace<</S 5 0 R/T 7 0 R>>', '/T cs 0.2 0.4 0.6 sc 0 0 20 30 re f /S cs 1 sc 20 0 20 30 re f', [
     { number: 5, body: '[/Separation/Spot[/ICCBased 102 0 R]<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0.5 0]/N 1>>]' },

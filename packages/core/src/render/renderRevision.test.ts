@@ -10,7 +10,7 @@ import { assert, expect, it } from 'vitest';
 import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import { largeCidPage } from '../font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from '../font/testing/nonFiniteOutlinePage.ts';
-import { gammaCurveTag, iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
+import { gammaCurveTag, iccProfileBytes, lut16Tag, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { dcJpeg } from '../testing/jpegFixture.ts';
 import { syntheticCffTable } from '../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -66,7 +66,7 @@ const expectedInputs = {
   shadingPatterns: '70c8a59e9e169877d88f59514a5ea54997486fca85b7dd41ae62a6e5daf56b45',
   tilingPatterns: 'dcb6d11c2b7a89a69e7f8c91bf70bebc00eab6dbce56e7a0cea887bd03b7811c',
   providedSymbol: '7715d9c177eeeb2f043469c13f937c76e2abb92e1d4f3a13d5b2a93d216d6683',
-  profileCurves: 'feda5921550065009eca436451fa880dd01ae2629622eb25fd652e6b0f5a6f06',
+  profileCurves: '670c07f6eee8c95cc1a09647cadec2d06ed7a68b3d8cc44972a70fbd5560af59',
   nonFiniteOutlines: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
 };
 
@@ -544,7 +544,7 @@ const sharedProfile = (): Uint8Array<ArrayBuffer> =>
     P3_PROFILE,
   ]);
 
-// A fill through type 3 curves that give 0.0625, 0.25 and 0 (ICC.1:2022, 10.18, Table 68), one through a gray curve of exponent 1.5 beside RGB curves of exponent 3, and one whose red is 0.25 where the logarithm of 0.01 truncates to -2 and 0.5 where it truncates to -1.
+// A fill through type 3 curves that give 0.0625, 0.25 and 0 (ICC.1:2022, 10.18, Table 68), one through a gray curve of exponent 1.5 beside RGB curves of exponent 3, one whose red is 0.25 where the logarithm of 0.01 truncates to -2 and 0.5 where it truncates to -1, and one of partial ink through a CMY profile whose full ink is about L* 31, which black-point compensation darkens.
 const profileCurves = (): Uint8Array<ArrayBuffer> => {
   const gray = iccProfileBytes({
     profileClass: 'mntr',
@@ -552,14 +552,17 @@ const profileCurves = (): Uint8Array<ArrayBuffer> => {
     pcs: 'XYZ ',
     tags: [['kTRC', gammaCurveTag(1.5)], ...['rTRC', 'gTRC', 'bTRC'].map((name): readonly [string, Uint8Array] => [name, gammaCurveTag(3)])],
   });
+  const corners = Array.from({ length: 8 }, (_, bits) => [0xff_00 - 15_000 * ((bits & 1) + ((bits >> 1) & 1) + (bits >> 2)), 0x80_00, 0x80_00]).flat();
+  const cmy = iccProfileBytes({ profileClass: 'prtr', colorSpace: 'CMY ', pcs: 'Lab ', tags: [['A2B0', lut16Tag(3, 3, corners)]] });
   return pagePdf(
-    '/MediaBox[0 0 30 10]',
-    '/ColorSpace<</N[/ICCBased 5 0 R]/G[/ICCBased 6 0 R]/S[/Separation/Gold/DeviceRGB 7 0 R]>>',
-    '/N cs 0.5 0.75 0.1875 sc 0 0 10 10 re f /G cs 0.5 sc 10 0 10 10 re f /S cs 0.01 scn 20 0 10 10 re f',
+    '/MediaBox[0 0 40 10]',
+    '/ColorSpace<</N[/ICCBased 5 0 R]/G[/ICCBased 6 0 R]/S[/Separation/Gold/DeviceRGB 7 0 R]/C[/ICCBased 8 0 R]>>',
+    '/N cs 0.5 0.75 0.1875 sc 0 0 10 10 re f /G cs 0.5 sc 10 0 10 10 re f /S cs 0.01 scn 20 0 10 10 re f /C cs 0.75 0.5 1 sc 30 0 10 10 re f',
     [
       { number: 5, body: streamBody('/N 3', latin1Text(withMalformedCopyright(rgbProfileWithCurve(parametricCurveTag(3, [2, 1, -0.25, 0.5, 0.125]))))) },
       { number: 6, body: streamBody('/N 1', latin1Text(gray)) },
       { number: 7, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{ log truncate 3 add 4 div 0.5 0.25 }') },
+      { number: 8, body: streamBody('/N 3', latin1Text(cmy)) },
     ],
   );
 };
