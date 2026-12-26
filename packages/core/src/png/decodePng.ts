@@ -9,6 +9,7 @@ import { isTruncatedInput } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { rowBytes, sampleAt } from '../resample/samples.ts';
 
 import { crc32 } from './crc32.ts';
 
@@ -281,26 +282,10 @@ const passes = (header: Header): Array<Pass> => {
     const height = Math.ceil(Math.max(0, header.height - y) / stepY);
     // PNG Third Edition, 9.1: "No filter type bytes are present in an empty pass."
     if (width > 0 && height > 0) {
-      result.push({ x, y, stepX, stepY, width, height, rowBytes: Math.ceil((width * header.info.channels * header.bitDepth) / 8) });
+      result.push({ x, y, stepX, stepY, width, height, rowBytes: rowBytes(width, header.info.channels, header.bitDepth) });
     }
   }
   return result;
-};
-
-// Exact powers of two for shifting and masking packed samples with integer division, since the repository's lint rejects bitwise operators here.
-const POWERS_OF_TWO: ReadonlyArray<number> = [1, 2, 4, 8, 16, 32, 64, 128, 256];
-
-const readSample = (row: Uint8Array, index: number, depth: PngBitDepth): number => {
-  if (depth === 8) {
-    return row[index] ?? 0;
-  }
-  if (depth === 16) {
-    return (row[index * 2] ?? 0) * 256 + (row[index * 2 + 1] ?? 0);
-  }
-  // PNG Third Edition, 7.2: samples narrower than a byte are packed with the leftmost sample in the high-order bits.
-  const bit = index * depth;
-  const shift = POWERS_OF_TWO[8 - depth - (bit % 8)] ?? 1;
-  return Math.floor((row[Math.floor(bit / 8)] ?? 0) / shift) % (POWERS_OF_TWO[depth] ?? 1);
 };
 
 const unfilter = (input: {
@@ -341,7 +326,7 @@ const unfilter = (input: {
       for (let column = 0; column < pass.width; column++) {
         const pixel = (target + pass.x + column * pass.stepX) * channels;
         for (let channel = 0; channel < channels; channel++) {
-          samples[pixel + channel] = readSample(bytes, column * channels + channel, header.bitDepth);
+          samples[pixel + channel] = sampleAt(bytes, column * channels + channel, header.bitDepth);
         }
       }
     }
@@ -357,8 +342,7 @@ const readPalette = (chunk: Chunk, header: Header): Uint8Array<ArrayBuffer> => {
   if (header.info.colorType === 'gray' || header.info.colorType === 'gray-alpha') {
     return fail(chunk.offset, 'PLTE appears in a grey image');
   }
-  const indexable = POWERS_OF_TWO[header.bitDepth] ?? 256;
-  if (header.info.colorType === 'indexed' && entries > indexable) {
+  if (header.info.colorType === 'indexed' && entries > 1 << header.bitDepth) {
     return fail(chunk.offset, 'PLTE has more entries than the bit depth can index');
   }
   return Uint8Array.from(chunk.data);
