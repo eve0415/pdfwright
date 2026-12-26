@@ -34,12 +34,13 @@ const INT16_MIN = -32_768;
 const INT16_MAX = 32_767;
 
 // A reconstructed value outside the stored range is refused rather than wrapped.
-const checked = (value: number): number => (value < INT16_MIN || value > INT16_MAX ? invalid(0, 'coefficient is out of range') : value);
+const checked = (reader: EntropyReader, value: number): number =>
+  value < INT16_MIN || value > INT16_MAX ? reader.refuse('coefficient is out of range') : value;
 
 // ITU-T T.81 (1992), G.1.2.1 and F.2.2.1: a DC first scan codes the DC difference of the point-transformed value, which is stored shifted left by Al; returns the prediction for the next block. Table F.1: the difference categories of an 8-bit frame are 0 to 11, and the scan header refuses a DC table that lists a larger one.
 const dcFirst = (reader: EntropyReader, table: HuffmanTable, previous: number, coefficients: Int16Array, base: number, scale: number): number => {
   const dc = previous + reader.signed(reader.huffman(table));
-  coefficients[base] = checked(dc * scale);
+  coefficients[base] = checked(reader, dc * scale);
   return dc;
 };
 
@@ -59,18 +60,18 @@ const acFirst = (reader: EntropyReader, table: HuffmanTable, coefficients: Int16
       // ZRL: sixteen zeros, which may end at the band's last position.
       position += 15;
       if (position > end) {
-        return invalid(0, 'AC run exceeds band');
+        return reader.refuse('AC run exceeds band');
       }
       continue;
     }
     if (size > 10) {
-      return invalid(0, 'AC magnitude category is invalid');
+      return reader.refuse('AC magnitude category is invalid');
     }
     position += run;
     if (position > end) {
-      return invalid(0, 'AC run exceeds band');
+      return reader.refuse('AC run exceeds band');
     }
-    coefficients[base + (ZIGZAG[position] ?? 0)] = checked(reader.signed(size) * scale);
+    coefficients[base + (ZIGZAG[position] ?? 0)] = checked(reader, reader.signed(size) * scale);
   }
   return 0;
 };
@@ -78,7 +79,7 @@ const acFirst = (reader: EntropyReader, table: HuffmanTable, coefficients: Int16
 // ITU-T T.81 (1992), G.1.2.3: one correction bit for a coefficient with a nonzero history; a 1 adds the bit position Al to its magnitude unless that bit is already set.
 const correct = (reader: EntropyReader, coefficients: Int16Array, offset: number, coefficient: number, bit: number): void => {
   if (reader.bit() === 1 && (coefficient & bit) === 0) {
-    coefficients[offset] = checked(coefficient >= 0 ? coefficient + bit : coefficient - bit);
+    coefficients[offset] = checked(reader, coefficient >= 0 ? coefficient + bit : coefficient - bit);
   }
 };
 
@@ -100,7 +101,7 @@ const acRefine = (reader: EntropyReader, table: HuffmanTable, coefficients: Int1
       if (size !== 0) {
         // A newly nonzero coefficient is ±1 at bit position Al, so SSSS is 1.
         if (size !== 1) {
-          return invalid(0, 'refinement coefficient size is not 1');
+          return reader.refuse('refinement coefficient size is not 1');
         }
         value = reader.bit() === 1 ? bit : -bit;
       } else if (zeros !== 15) {
@@ -109,7 +110,7 @@ const acRefine = (reader: EntropyReader, table: HuffmanTable, coefficients: Int1
       }
       for (;;) {
         if (position > end) {
-          return invalid(0, 'AC run exceeds band');
+          return reader.refuse('AC run exceeds band');
         }
         const offset = base + (ZIGZAG[position] ?? 0);
         const coefficient = coefficients[offset] ?? 0;
@@ -177,7 +178,7 @@ export const decodeProgressiveScan = (scan: ProgressiveScan, frame: Frame, buffe
     for (let mcuColumn = 0; mcuColumn < mcuGrid.columns; mcuColumn++) {
       if (scan.restartInterval > 0 && decodedMcus > 0 && decodedMcus % scan.restartInterval === 0) {
         if (run > 0) {
-          return invalid(0, 'EOB run continues past a restart marker');
+          return reader.refuse('EOB run continues past a restart marker');
         }
         reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
         for (let position = 0; position < predictors.length; position++) {
@@ -211,7 +212,7 @@ export const decodeProgressiveScan = (scan: ProgressiveScan, frame: Frame, buffe
     }
   }
   if (run > 0) {
-    return invalid(0, 'EOB run continues past the end of the scan');
+    return reader.refuse('EOB run continues past the end of the scan');
   }
   reader.finish();
 };

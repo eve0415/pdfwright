@@ -239,10 +239,10 @@ export class EntropyReader {
       code = (code << 1) | this.bit();
       if (code < (table.codes[range] ?? 0)) {
         const symbol = (code + (table.codes[range + 1] ?? 0)) & 0xff_ff;
-        return table.symbols[symbol] ?? fail(this.consumedPosition(), 'Huffman symbol is missing');
+        return table.symbols[symbol] ?? this.refuse('Huffman symbol is missing');
       }
     }
-    return fail(this.consumedPosition(), 'Huffman code is invalid');
+    return this.refuse('Huffman code is invalid');
   }
 
   signed(length: number): number {
@@ -277,6 +277,11 @@ export class EntropyReader {
     if (position !== this.end || !this.hasPadBits()) {
       fail(position, 'trailing entropy data or invalid pad bits');
     }
+  }
+
+  /** Refuses entropy data that decodes to something its scan cannot hold, at the byte after the last one a code has taken bits from. */
+  refuse(detail: string): never {
+    return fail(this.consumedPosition(), detail);
   }
 
   // Every whole unread byte advanced the input cursor by one. A stuffed byte enters the buffer only when a read consumes part of it.

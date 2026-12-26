@@ -85,12 +85,12 @@ export const readSequentialAc = (
     const run = Math.floor(symbol / 16);
     const size = symbol % 16;
     if (size === 0 && run !== 15) {
-      return invalid(0, 'AC run is invalid');
+      return reader.refuse('AC run is invalid');
     }
     index += size === 0 ? 16 : run;
     // ITU-T T.81 (1992), F.2.2.2: a final ZRL may cover coefficients through position 63.
     if (index > 64 || (index === 64 && size !== 0)) {
-      return invalid(0, 'AC run exceeds block');
+      return reader.refuse('AC run exceeds block');
     }
     if (size === 0) {
       continue;
@@ -136,7 +136,7 @@ export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffer
             const dc = readSequentialDc(reader, scanned.dc, predictors[position] ?? 0);
             // A value outside the stored range is refused rather than wrapped; AC sizes of at most 15 bits always fit.
             if (dc < INT16_MIN || dc > INT16_MAX) {
-              return invalid(0, 'DC coefficient is out of range');
+              return reader.refuse('DC coefficient is out of range');
             }
             buffer[base] = dc;
             readSequentialAc(reader, scanned.ac, coefficientsPerBlock === 64 ? buffer : undefined, base);
