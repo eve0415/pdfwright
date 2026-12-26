@@ -32,6 +32,7 @@ import { chargeImage } from '../operation/operation.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { stencilRow } from './convertImages.ts';
+import { convertedPatternResources } from './convertIndexed.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { imageByteRows, readImageSample } from './imageRows.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
@@ -655,13 +656,19 @@ const planAlphaMask = (
   if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted alpha mask exceeds maxDecodedBytes');
   }
+  // The passes that convert ColorSpace resources leave those of a soft-mask group, so the Pattern spaces whose colours the content now gives in DeviceCMYK are converted here.
+  const converted = new Entries(resources.entries());
+  const colorSpaces = convertedPatternResources(scan.document, scan.options, resources);
+  if (colorSpaces !== undefined) {
+    converted.set(COLOR_SPACE_ENTRY, pdfDictionary(colorSpaces));
+  }
   scan.groups.set(reference.objectNumber, {
     reference,
     form,
     group,
     data: deflateStreamBytes(rewritten.bytes),
     outputSpace: 'DeviceCMYK',
-    resources,
+    resources: converted,
     overprintNames: names,
     overprintAdjustments: rewritten.overprintAdjustments,
     newInlineImages: rewritten.newInlineImages,

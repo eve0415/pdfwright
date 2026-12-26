@@ -7,7 +7,7 @@ import type { OutputIntentChange, OutputIntentOptions } from '../pdfx/writeOutpu
 import type { FormConversionReport } from './convertForms.ts';
 import type { GroupConversionReport } from './convertGroups.ts';
 import type { ImageConversionReport } from './convertImages.ts';
-import type { IndexedConversionReport } from './convertIndexed.ts';
+import type { IndexedConversionReport, PatternSpaces } from './convertIndexed.ts';
 import type { MeshConversionReport } from './convertMeshes.ts';
 import type { OtherCarrierReport } from './convertOtherCarriers.ts';
 import type { ShadingConversionReport } from './convertShadings.ts';
@@ -26,7 +26,7 @@ import { withConversionTransforms } from './conversionTransforms.ts';
 import { convertForms } from './convertForms.ts';
 import { convertTransparencyGroups } from './convertGroups.ts';
 import { convertImages } from './convertImages.ts';
-import { convertIndexedSpaces } from './convertIndexed.ts';
+import { convertIndexedSpaces, convertPatternSpaces } from './convertIndexed.ts';
 import { convertMeshShadings } from './convertMeshes.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
@@ -98,12 +98,16 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
           const images = convertImages(document, conversion, plan);
           // The passes after the images read the colour spaces, DefaultCMYK among them, so its profile is checked before they do, and again once every pass has written.
           checkProfiles();
-          const indexed = convertIndexedSpaces(document, conversion);
+          const patterns: PatternSpaces = { found: false };
+          const indexed = convertIndexedSpaces(document, conversion, patterns);
           const spots = convertSpotSpaces(document, conversion);
           // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
           const shadings = convertShadings(document, conversion, budget, plan.inherited);
           const meshes = convertMeshShadings(document, conversion);
           const otherCarriers = convertOtherCarriers(document, conversion, plan);
+          if (patterns.found) {
+            convertPatternSpaces(document, conversion, new Set(plan.forms.map(form => form.reference.objectNumber)));
+          }
           checkProfiles();
           // The mask planning refuses paint that the later passes also check, so its refusal waits for them and malformed paint is rejected as invalid first.
           const [refusal] = refusals;

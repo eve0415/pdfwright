@@ -88,7 +88,9 @@ Content that a carrier paints is converted in the graphics state it starts in ([
 - a coloured tiling pattern in the state that the content in whose resources it is defined started in, which for a pattern a page defines is the default state also where a form or glyph without Resources of its own selects it, and also after the conversion gives that form Resources
 - a `d0` Type 3 glyph in the state of the text operator that shows it, with its names resolved in the font's Resources or, for a font without them, in the page's
 
-`d1` glyphs and uncoloured patterns are left as they are.
+`d1` glyphs and the cells of uncoloured patterns are left as they are.
+
+The colour that `scn` or `SCN` gives an uncoloured pattern in the underlying space of a `Pattern` space is converted as any other colour is, and the underlying space becomes DeviceCMYK, or for a Separation, DeviceN or Indexed one, whose operands stay, takes a DeviceCMYK alternate or base ([ISO 32000-1:2008, 8.7.3.3](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
 
 ### What counts as painted
 

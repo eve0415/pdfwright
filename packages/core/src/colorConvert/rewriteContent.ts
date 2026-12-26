@@ -4,7 +4,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName, PdfObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
@@ -16,13 +16,14 @@ import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
-import { nameEquals } from '../object/objectValues.ts';
+import { latin1, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { convertsToCmyk, resolveSourceSpace } from './sourceSpace.ts';
 
 export interface RewriteColorOptions {
   readonly sourceRgbProfile: IccProfile;
@@ -288,6 +289,9 @@ const deviceCmyk = (context: RewriteContext, source: ColorSource, values: Readon
 const formatted = (values: ReadonlyArray<number>, operator: string): string =>
   `${values.map(value => formatNumber(value, DEFAULT_FRACTION_DIGITS)).join(' ')} ${operator}`;
 
+/** A name as content writes it. */
+const nameToken = (name: PdfName): string => latin1(serializeObject(name, { fractionDigits: DEFAULT_FRACTION_DIGITS }));
+
 const setSpace = (context: RewriteContext, stroke: boolean, space: SourceSpace): void => {
   context.state = stroke ? { ...context.state, stroke: space, strokeConvertedZero: false } : { ...context.state, fill: space, fillConvertedZero: false };
 };
@@ -331,22 +335,34 @@ const setColorSpace = (context: RewriteContext, operation: SpannedContentOperati
   return undefined;
 };
 
-const setComponents = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
-  const stroke = operation.operator === operation.operator.toUpperCase();
-  const space = selectedSpace(context, stroke);
+/** The DeviceCMYK components of the colour that `operands` give in `space`, or undefined for a space whose colours stay as they are. */
+const convertedColor = (context: RewriteContext, space: SourceSpace, operands: ReadonlyArray<ContentOperand>): Array<number> | undefined => {
   if (space.kind === 'rgb' || space.kind === 'gray') {
-    const values = colorValues(operation.operands, space.kind === 'rgb' ? 3 : 1);
-    const converted = deviceCmyk(context, space.source, values);
-    setConvertedZero(context, stroke, converted);
-    return formatted(converted, operation.operator);
+    return deviceCmyk(context, space.source, colorValues(operands, space.kind === 'rgb' ? 3 : 1));
   }
-  if (space.kind === 'deviceGray' && context.options.deviceGray === 'promote-to-cmyk') {
-    const value = colorValues(operation.operands, 1)[0] ?? 0;
-    const converted = [0, 0, 0, 1 - value];
-    setConvertedZero(context, stroke, converted);
-    return formatted(converted, operation.operator);
+  return convertsToCmyk(context.options.deviceGray, space) ? [0, 0, 0, 1 - (colorValues(operands, 1)[0] ?? 0)] : undefined;
+};
+
+const setComponents = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
+  const { operator, operands } = operation;
+  const stroke = operator === operator.toUpperCase();
+  const space = selectedSpace(context, stroke);
+  const last = operands.at(-1);
+  if (space.kind === 'pattern') {
+    // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern takes its colour, in the underlying colour space of the Pattern space, from the operands before its name; a coloured one has none.
+    const converted =
+      space.underlying === undefined || operands.length < 2 || last?.kind !== 'name'
+        ? undefined
+        : convertedColor(context, space.underlying, operands.slice(0, -1));
+    setConvertedZero(context, stroke, converted ?? []);
+    return converted === undefined || last?.kind !== 'name' ? undefined : formatted(converted, `${nameToken(last)} ${operator}`);
   }
-  return undefined;
+  const converted = convertedColor(context, space, operands);
+  if (converted === undefined) {
+    return undefined;
+  }
+  setConvertedZero(context, stroke, converted);
+  return formatted(converted, operator);
 };
 
 const directRgb = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string => {

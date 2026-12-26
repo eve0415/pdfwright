@@ -17,7 +17,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
-import { referenceKey } from '../object/objectValues.ts';
+import { nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -80,6 +80,8 @@ interface SpotPlan {
   readonly kind: 'separation' | 'deviceN';
   readonly colorants: ReadonlyArray<SpotPlan>;
   readonly discarded: ReadonlyArray<PdfReference>;
+  /** The space is the underlying space of the Pattern space that `name` names (ISO 32000-1:2008, 8.7.3.3). */
+  readonly underlying: boolean;
 }
 
 interface ColorantPlans {
@@ -275,7 +277,19 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   }
   const tint = convertible ? plannedTint(context, resolved, { functionValue, internals }) : undefined;
   discarded.push(...(tint?.discarded ?? []));
-  return { name, original, tint, key: planKey(value, tint, colorants.plans), kind: resolved.kind, colorants: colorants.plans, discarded };
+  return { name, original, tint, key: planKey(value, tint, colorants.plans), kind: resolved.kind, colorants: colorants.plans, discarded, underlying: false };
+};
+
+/** Plans a space of the ColorSpace resources, or the underlying space of one that is a Pattern space. */
+const planResource = (context: SpotContext, name: Uint8Array, value: PdfDirectObject): SpotPlan | undefined => {
+  const internals = internalsOf(context.document);
+  const space = internals?.objects.deref(value);
+  const underlying = space?.kind === 'array' && nameEquals(internals?.objects.deref(space.items[0]), 'Pattern') ? space.items[1] : undefined;
+  if (underlying === undefined) {
+    return planSpace(context, name, value);
+  }
+  const plan = planSpace(context, name, underlying);
+  return plan === undefined ? undefined : { ...plan, underlying: true, discarded: value.kind === 'reference' ? [...plan.discarded, value] : plan.discarded };
 };
 
 // ISO 32000-1:2008, 8.6.6.5, Table 71: the Colorants entry of a DeviceN attributes dictionary maps colorant names to Separation colour spaces.
@@ -324,7 +338,7 @@ const resourceSpots = (context: SpotContext): ResourceSpotPlan | undefined => {
   }
   const spots: Array<SpotPlan> = [];
   for (const [name, value] of spaces.entries.entries()) {
-    const plan = planSpace(context, name, value);
+    const plan = planResource(context, name, value);
     if (plan !== undefined) {
       spots.push(plan);
     }
@@ -491,7 +505,8 @@ const convertedSpace = (writer: SpotWriter, spot: SpotPlan): PdfDirectObject => 
 const convertedResources = (writer: SpotWriter, plan: ResourceSpotPlan): PdfDictionaryEntries => {
   const spaces = new PdfDictionaryEntries(plan.spaces.entries());
   for (const spot of plan.spots) {
-    spaces.set(spot.name, convertedSpace(writer, spot));
+    const space = convertedSpace(writer, spot);
+    spaces.set(spot.name, spot.underlying ? pdfArray([pdfName('Pattern'), space]) : space);
   }
   const resources = new PdfDictionaryEntries(plan.resources.entries());
   resources.set(COLOR_SPACE, pdfDictionary(spaces));
@@ -526,7 +541,7 @@ const applyImage = (writer: SpotWriter, plan: ImagePlan): Array<PdfReference> =>
   return [...plan.spot.discarded];
 };
 
-/** Converts RGB or calibrated-gray alternates while preserving every colorant name object, in page and image colour spaces and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches; the ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep theirs. ISO 32000-1:2008, 8.6.6.4–5 defines Separation and DeviceN names, alternates and tint transforms. */
+/** Converts RGB or calibrated-gray alternates while preserving every colorant name object, in page and image colour spaces, also those that underlie Pattern spaces, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches; the ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep theirs. ISO 32000-1:2008, 8.6.6.4–5 defines Separation and DeviceN names, alternates and tint transforms. */
 export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColorOptions): SpotConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
