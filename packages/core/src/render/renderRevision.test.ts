@@ -66,6 +66,7 @@ const expectedInputs = {
   tilingPatterns: 'dcb6d11c2b7a89a69e7f8c91bf70bebc00eab6dbce56e7a0cea887bd03b7811c',
   providedSymbol: '7715d9c177eeeb2f043469c13f937c76e2abb92e1d4f3a13d5b2a93d216d6683',
   nonFiniteOutlines: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
+  irregularFonts: '4e546e427631b58c63b5640b3aa8e7a39d7a7f73ac338adf99fd0b66a0432df9',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -596,6 +597,47 @@ const expectedWarnings = new Map([
     ],
   ],
 ]);
+// A simple font of code A whose descriptor holds `program`.
+const programFont = (subtype: string, encoding: string, program: string): string =>
+  `<</Type/Font/Subtype/${subtype}/BaseFont/Test/Encoding${encoding}/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor<</Flags 32/${program}>>>>`;
+
+// A page that shows A in four fonts whose programs or entries have a fault their glyphs do not depend on. F1's CFF program has a header offSize of 0, a PaintType of two operands, and an A whose moveto has an argument to spare; F2's gives glyph 2 a SID past its last string and has a reserved byte in its Private DICT; F3 finds A by a post name, in a table that names no string for glyph 3; and F4's CIDToGIDMap refers to null (ISO 32000-1:2008, 7.3.9).
+const irregularFonts = (): Uint8Array<ArrayBuffer> => {
+  const boxes = [{ advance: 500 }, { advance: 500, sid: 34, box: [0, 0, 400, 700] }, { advance: 500, box: [0, 0, 100, 100] }] as const;
+  // hstem (1), then a rmoveto (21) of three arguments, a rlineto (5) around a triangle and endchar (14).
+  const triangle = [139, 149, 1, 139, 149, 139, 21, 247, 192, 139, 139, 247, 192, 5, 14];
+  const first = syntheticCffTable({
+    name: 'First',
+    characters: [],
+    glyphs: [boxes[0], { advance: 0, sid: 34, data: triangle }],
+    extraDict: { top: [139, 139, 12, 5] },
+  }).bytes;
+  first[3] = 0;
+  const second = syntheticCffTable({ name: 'Second', characters: [], glyphs: boxes, extraDict: { private: [22] } });
+  second.bytes.set([0xff, 0xff], second.layout.charset + 3);
+  const named = syntheticTrueType({ name: 'Third', glyphs: [boxes[0], ...boxes], characters: [], cmapSubtables: [], post: { names: [0, 0, 'foo', 60_000] } });
+  const plain = syntheticTrueType({ name: 'Fourth', glyphs: [boxes[0], { advance: 500, box: [100, 200, 500, 500] }], characters: [] });
+  return pagePdf(
+    '/MediaBox[0 0 40 20]',
+    '/Font<</F1 10 0 R/F2 11 0 R/F3 12 0 R/F4 13 0 R>>',
+    '0.1 0.2 0.7 rg BT 4 5 Td /F1 12 Tf (A) Tj 8 0 Td /F2 12 Tf (A) Tj /F3 12 Tf (A) Tj /F4 12 Tf <0001> Tj ET',
+    [
+      { number: 10, body: programFont('Type1', '/WinAnsiEncoding', 'FontFile3 14 0 R') },
+      { number: 11, body: programFont('Type1', '/WinAnsiEncoding', 'FontFile3 15 0 R') },
+      { number: 12, body: programFont('TrueType', '<</Differences[65/foo]>>', 'FontFile2 16 0 R') },
+      {
+        number: 13,
+        body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/CIDToGIDMap 18 0 R/FontDescriptor<</Flags 4/FontFile2 17 0 R>>>>]>>',
+      },
+      { number: 14, body: streamBody('/Subtype/Type1C', latin1Text(first)) },
+      { number: 15, body: streamBody('/Subtype/Type1C', latin1Text(second.bytes)) },
+      { number: 16, body: streamBody('', latin1Text(named)) },
+      { number: 17, body: streamBody('', latin1Text(plain)) },
+      { number: 18, body: 'null' },
+    ],
+  );
+};
+
 // A simple TrueType font whose descriptor embeds stream `stream` as FontFile2, whose glyph for A is a box 500 units wide and `height` tall.
 const editedFontObjects = (number: number, stream: number, height: number): ReadonlyArray<TestObject> => [
   {
@@ -952,6 +994,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     tilingPatterns: tilingPatterns(),
     providedSymbol: providedSymbol(),
     nonFiniteOutlines: nonFiniteOutlinePage(),
+    irregularFonts: irregularFonts(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');
