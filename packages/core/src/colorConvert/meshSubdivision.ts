@@ -47,8 +47,8 @@ export interface MeshSubdivisionOptions {
   readonly verticesPerRow?: number | undefined;
   readonly transform: ColorTransform;
   readonly destination: IccProfile;
-  /** How a lut8 tag of `destination` is read when interpolation errors are measured: the conversion's own choice, `icc` by default. */
-  readonly lut8LabEncoding?: Lut8LabEncoding | undefined;
+  /** How a lut8 tag of `destination` is read when interpolation errors are measured: the choice in the conversion's options, where undefined means `icc`. Required, so that no caller leaves the choice out. */
+  readonly lut8LabEncoding: Lut8LabEncoding | undefined;
   readonly maxBytes: number;
 }
 

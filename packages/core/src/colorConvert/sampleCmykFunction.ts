@@ -21,8 +21,8 @@ export interface CmykFunctionConfig {
   readonly domain: ReadonlyArray<number>;
   readonly evaluate: (values: ReadonlyArray<number>) => Float64Array;
   readonly destination: IccProfile;
-  /** How a lut8 tag of `destination` is read when midpoint errors are measured: the conversion's own choice, `icc` by default. */
-  readonly lut8LabEncoding?: Lut8LabEncoding | undefined;
+  /** How a lut8 tag of `destination` is read when midpoint errors are measured: the choice in the conversion's options, where undefined means `icc`. Required, so that no caller leaves the choice out. */
+  readonly lut8LabEncoding: Lut8LabEncoding | undefined;
   readonly grid?: number;
   readonly minimumGrid?: number;
   readonly midpointTolerance?: number;

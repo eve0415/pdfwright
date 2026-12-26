@@ -710,6 +710,7 @@ describe('mesh shading conversion', () => {
         decode: [0, 100, 0, 100, 0, 1, 0, 1, 0, 1],
         transform,
         destination,
+        lut8LabEncoding: undefined,
         maxBytes: 54,
       }),
     ).toThrow(ResourceLimitError);
@@ -722,6 +723,7 @@ describe('mesh shading conversion', () => {
         decode: [0, 100, 0, 100, 0, 1, 0, 1, 0, 1],
         transform,
         destination,
+        lut8LabEncoding: undefined,
         maxBytes: 54,
       }),
     ).toThrow(expect.objectContaining({ reason: 'mesh-working-bytes' }));
@@ -1208,6 +1210,7 @@ describe('properties', () => {
               decode: [0, 255, 0, 255, 0, 1, 0, 1, 0, 1],
               transform: rgbTransform,
               destination,
+              lut8LabEncoding: undefined,
               maxBytes,
             });
             return { bytes: result.data.length, records: meshRecords(result.data, { flagBits: 8, coordinateBits: 16, componentBits: 8 }) };

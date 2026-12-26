@@ -23,7 +23,14 @@ const entries = (sampled: SampledCmykFunction): Record<string, PdfDirectObject> 
   Object.fromEntries([...sampled.dictionary.entries()].map(([key, value]) => [new TextDecoder('latin1').decode(key), value]));
 
 const oneInput = (evaluate: (input: number) => ReadonlyArray<number>, options?: Partial<CmykFunctionConfig>): SampledCmykFunction =>
-  sampleCmykFunction({ dimensions: 1, domain: [0, 1], evaluate: ([input]) => Float64Array.from(evaluate(input ?? Number.NaN)), destination, ...options });
+  sampleCmykFunction({
+    dimensions: 1,
+    domain: [0, 1],
+    evaluate: ([input]) => Float64Array.from(evaluate(input ?? Number.NaN)),
+    destination,
+    lut8LabEncoding: undefined,
+    ...options,
+  });
 
 const cyanRamp = (input: number): ReadonlyArray<number> => [input, 0, 0, 0];
 const cyanWave = (input: number): ReadonlyArray<number> => [0.5 + 0.5 * Math.sin(40 * input), 0, 0, 0];
@@ -53,6 +60,7 @@ describe('sampled CMYK functions', () => {
       domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
       evaluate: () => new Float64Array(4),
       destination,
+      lut8LabEncoding: undefined,
       grid,
     });
     expect(entries(sampled)['Size']).toStrictEqual(pdfArray(Array.from({ length: dimensions }, () => pdfInteger(grid))));
@@ -68,6 +76,7 @@ describe('sampled CMYK functions', () => {
         domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
         evaluate: () => new Float64Array(4),
         destination,
+        lut8LabEncoding: undefined,
         grid,
       }),
     ).toThrow(ResourceLimitError);
@@ -77,6 +86,7 @@ describe('sampled CMYK functions', () => {
         domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
         evaluate: () => new Float64Array(4),
         destination,
+        lut8LabEncoding: undefined,
         grid,
       }),
     ).toThrow(expect.objectContaining({ reason: 'color-function-samples' }));
@@ -147,6 +157,7 @@ describe('sampled CMYK functions', () => {
       domain: [0, 1, 10, 20],
       evaluate: ([first = 0, second = 0]) => Float64Array.of(first, (second - 10) / 10, first < 0.5 ? 0 : 1, 0),
       destination,
+      lut8LabEncoding: undefined,
       grid: 3,
     });
     const levels = [0, 32_768, 65_535];
