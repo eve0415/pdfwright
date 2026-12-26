@@ -3,7 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { DifferenceArea, PdfDifference, PieceOwner, ValuePath, ValueSummary } from './pdfDifference.ts';
 import type { GraphContext } from './valueGraph.ts';
-import type { Place } from './valuePlace.ts';
+import type { GraphFinding, Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
@@ -13,7 +13,7 @@ import { chargeItems } from '../operation/itemWork.ts';
 import { originalValue } from '../save/originalValue.ts';
 
 import { summarizeSource, ValueGraph } from './valueGraph.ts';
-import { belowPlace, rootPlace, withPath, withWhere } from './valuePlace.ts';
+import { findingDifference, rootPlace, withPath } from './valuePlace.ts';
 
 const PIECE_INFO = pdfName('PieceInfo').bytes;
 const LAST_MODIFIED = pdfName('LastModified').bytes;
@@ -30,8 +30,7 @@ export type PieceFinding =
       readonly b: ValueSummary;
     }
   | { readonly kind: 'last-modified'; readonly place: Place; readonly a: Uint8Array | undefined; readonly b: Uint8Array | undefined }
-  | { readonly kind: 'undecodable'; readonly place: Place; readonly document: 'a' | 'b'; readonly reason: string }
-  | { readonly kind: 'ambiguous-duplicate-key'; readonly place: Place; readonly document: 'a' | 'b'; readonly key: Uint8Array };
+  | GraphFinding;
 
 /** Takes each finding as it is made. */
 export type ReportFinding = (found: PieceFinding) => void;
@@ -44,10 +43,7 @@ export const pieceDifference = (found: PieceFinding, { owner, place }: { readonl
   if (found.kind === 'last-modified') {
     return withPath({ kind: 'last-modified', owner, a: found.a, b: found.b }, found.place);
   }
-  const where = belowPlace(place, found.place);
-  return found.kind === 'undecodable'
-    ? withWhere({ kind: 'undecodable', document: found.document, reason: found.reason }, where)
-    : withWhere({ kind: 'ambiguous-duplicate-key', key: found.key, document: found.document }, where);
+  return findingDifference(found, place);
 };
 
 /** An owner of page-piece data in both documents. */
@@ -139,12 +135,7 @@ export class PieceInfos {
         mismatch: found => {
           report({ kind: 'piece-info', place: found.place, aspect, a: found.a, b: found.b });
         },
-        undecodable: (place, document, reason) => {
-          report({ kind: 'undecodable', place, document, reason });
-        },
-        duplicateKey: (place, key, document) => {
-          report({ kind: 'ambiguous-duplicate-key', place, document, key });
-        },
+        found: report,
       },
       aspect === 'stream-bytes' ? 'raw' : 'value',
     );

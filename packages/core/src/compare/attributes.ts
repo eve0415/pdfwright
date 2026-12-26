@@ -13,7 +13,7 @@ import { pdfName } from '../object/pdfObject.ts';
 
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { ValueGraph } from './valueGraph.ts';
-import { belowPlace, rootPlace, withPath, withWhere } from './valuePlace.ts';
+import { findingDifference, rootPlace, withPath } from './valuePlace.ts';
 
 interface Sides {
   readonly a: DocumentInternals;
@@ -70,11 +70,8 @@ const graph = (sides: GraphContext, { differences, within, push }: GraphOutput):
     mismatch: ({ place, a, b }) => {
       push(place, { a, b });
     },
-    undecodable: (place, document, reason) => {
-      differences.push(withWhere({ kind: 'undecodable', document, reason }, belowPlace(within, place)));
-    },
-    duplicateKey: (place, key, document) => {
-      differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, belowPlace(within, place)));
+    found: found => {
+      differences.push(findingDifference(found, within));
     },
   });
 

@@ -5,7 +5,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
-import type { Found, LinkPlace, PairPlace, Place } from './valuePlace.ts';
+import type { Found, GraphFinding, LinkPlace, PairPlace, Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
@@ -35,9 +35,7 @@ export interface Mismatch {
 
 export interface GraphReport {
   readonly mismatch: (mismatch: Mismatch) => void;
-  readonly undecodable: (place: Place, side: 'a' | 'b', reason: string) => void;
-  /** A key that a dictionary holds more than once in one document and not in the other. */
-  readonly duplicateKey: (place: Place, key: Uint8Array, side: 'a' | 'b') => void;
+  readonly found: (found: GraphFinding) => void;
 }
 
 type Value = PdfObject | PdfDirectObject | undefined;
@@ -429,10 +427,8 @@ export class ValueGraph {
   private tell(found: Exclude<Found, { kind: 'pair' }>, place: Place): void {
     if (found.kind === 'mismatch') {
       this.report.mismatch({ place, a: found.a, b: found.b });
-    } else if (found.kind === 'undecodable') {
-      this.report.undecodable(place, found.side, found.reason);
     } else {
-      this.report.duplicateKey(place, found.key, found.side);
+      this.report.found({ ...found, place });
     }
   }
 
@@ -608,7 +604,7 @@ export class ValueGraph {
       }
       // The comparison by value reports it; the comparison by stored bytes walks the same objects.
       if (this.mode !== 'raw') {
-        this.find({ kind: 'undecodable', place, side, reason: error.message });
+        this.find({ kind: 'undecodable', place, document: side, reason: error.message });
       }
       return UNREADABLE;
     }
@@ -688,8 +684,8 @@ export class ValueGraph {
     const held = (document: DocumentInternals, value: Value): DuplicateKeys =>
       value?.kind === 'reference' ? duplicateKeys(document, value.objectNumber) : NO_DUPLICATES;
     const duplicates = [held(this.context.a, left), held(this.context.b, right)] as const;
-    visitUnsharedDuplicates(place, duplicates, (at, key, side) => {
-      this.find({ kind: 'duplicate-key', place: at, key, side });
+    visitUnsharedDuplicates(place, duplicates, (at, key, document) => {
+      this.find({ kind: 'ambiguous-duplicate-key', place: at, key, document });
     });
   }
 
@@ -720,8 +716,8 @@ export class ValueGraph {
         b: { kind: 'stream', text: `${String(lengthB)} ${bytes}` },
       });
     };
-    const undecodable = (side: 'a' | 'b', reason: string): void => {
-      this.find({ kind: 'undecodable', place, side, reason });
+    const undecodable = (document: 'a' | 'b', reason: string): void => {
+      this.find({ kind: 'undecodable', place, document, reason });
     };
     const stored = storedData(this.context, [left, right]);
     // In the `exact` mode the filters are entries of the dictionaries, compared with them: asking `sameEncoding` here would take a call for each stream nested in another's parameters.
@@ -783,7 +779,7 @@ export const sameValues = (context: GraphContext, pairs: ReadonlyArray<readonly 
   const differ = (): void => {
     same = false;
   };
-  const graph = new ValueGraph(context, { mismatch: differ, undecodable: differ, duplicateKey: differ }, 'exact');
+  const graph = new ValueGraph(context, { mismatch: differ, found: differ }, 'exact');
   for (const [left, right] of pairs) {
     graph.compare(left, right, []);
   }

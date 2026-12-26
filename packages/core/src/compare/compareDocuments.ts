@@ -29,7 +29,7 @@ import { FormPieces } from './formPieces.ts';
 import { comparePageContent } from './pageContent.ts';
 import { pieceDifference, PieceInfos } from './pieceInfo.ts';
 import { ValueGraph, graphContext } from './valueGraph.ts';
-import { belowPlace, rootPlace, withPath, withWhere } from './valuePlace.ts';
+import { findingDifference, rootPlace, withPath } from './valuePlace.ts';
 
 const AREAS: ReadonlyArray<DifferenceArea> = [
   'pages',
@@ -222,11 +222,8 @@ class Comparison {
       mismatch: ({ place, a, b }) => {
         differences.push(withPath({ kind: 'page-resources', page, a, b }, place));
       },
-      undecodable: (place, document, reason) => {
-        differences.push(withWhere({ kind: 'undecodable', document, reason }, belowPlace(rootPlace(['page', page]), place)));
-      },
-      duplicateKey: (place, key, document) => {
-        differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, belowPlace(rootPlace(['page', page]), place)));
+      found: found => {
+        differences.push(findingDifference(found, rootPlace(['page', page])));
       },
     }).compare(resourcesA, resourcesB, ['Resources']);
   }
