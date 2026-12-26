@@ -10,7 +10,7 @@ import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } fr
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { pageContent } from '../content/pageContent.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -471,9 +471,6 @@ class FormWriter {
  * Throws every refusal of the plan before writing anything.
  */
 export const convertForms = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): FormConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   return new FormWriter(document, internals, options, plan ?? scanPaint(document, options)).write();
 };

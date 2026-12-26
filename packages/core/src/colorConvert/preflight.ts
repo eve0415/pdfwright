@@ -7,7 +7,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -64,10 +64,7 @@ const checkApplicationData = (document: LoadedDocument, policy: ConversionPrefli
   if (policy.applicationData !== undefined && policy.applicationData !== 'refuse') {
     return true;
   }
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const found = { pieceInfo: false, defaults: false };
   const reachable = reachableObjects(internals, (dictionary, indirect) => {
     found.pieceInfo ||= indirect && dictionary.has(PIECE_INFO);
@@ -83,10 +80,7 @@ const checkApplicationData = (document: LoadedDocument, policy: ConversionPrefli
 };
 
 const profileIdentityIn = (document: LoadedDocument, value: PdfDirectObject | undefined): Uint8Array | undefined => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const stream = internals.objects.deref(value);
   if (stream?.kind !== 'stream') {
     return undefined;
@@ -114,10 +108,7 @@ const profileIdentityIn = (document: LoadedDocument, value: PdfDirectObject | un
 
 /** ISO 32000-1:2008, 14.11.5 Table 365 permits output intents of several subtypes; each existing profile is checked. */
 const checkOutputIntents = (document: LoadedDocument, destination: IccProfile, policy: ConversionPreflightPolicy): void => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const value = internals.objects.deref(document.catalog().get(OUTPUT_INTENTS));
   if (value === undefined) {
     return;
@@ -147,10 +138,7 @@ const checkDefaultCmyk = (document: LoadedDocument, destination: IccProfile, pro
 
 /** ISO 32000-1:2008, 8.6.5.6 remaps device colours through DefaultGray and DefaultCMYK in the current resources. Returns the profile of every DefaultCMYK, each reference once. */
 const checkResources = (document: LoadedDocument, destination: IccProfile, policy: ConversionPreflightPolicy): Array<PdfReference> => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const profiles = new Map<string, PdfReference>();
   const visit = (resource: ResourceVisit): void => {
     const colorSpaces = entriesOf(internals.objects.deref(resource.resources.get(COLOR_SPACE)));

@@ -9,7 +9,7 @@ import type { SpaceCache } from './sourceSpace.ts';
 
 import { hexText } from '../bytes/hexText.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { dictionaryOf, nameEquals, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
@@ -144,10 +144,7 @@ const applyGroup = (scan: Scan, plan: GroupPlan, kept: ReadonlySet<string>): voi
 
 /** Converts explicit RGB transparency group spaces after checking their compositing effects. Without `findings`, a refusal is thrown here and no Pattern space is added. */
 export const convertTransparencyGroups = (document: LoadedDocument, options: RewriteColorOptions, findings?: GroupFindings): GroupConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const scan: Scan = { document, internals, options, plans: new Map(), spaces: spaceCache() };
   const luminosity = luminosityScan(document, internals, options);
   const patterns = findings === undefined ? undefined : patternSpaceScan(document, internals, options);

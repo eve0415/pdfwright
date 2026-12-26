@@ -6,7 +6,7 @@ import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
@@ -322,10 +322,7 @@ const apply = (scan: Scan): OtherCarrierReport => {
  * A carrier without Resources of its own after the form pass is written as the plan converted it; one whose conversion adds overprint states or image XObjects throws ValidationError unless the plan was made by this call, because the form pass of the same plan gives such a carrier Resources of its own.
  */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): OtherCarrierReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const painted = plan ?? scanPaint(document, options);
   const scan: Scan = {
     document,

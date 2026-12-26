@@ -5,7 +5,7 @@ import type { Xyz } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -83,11 +83,7 @@ const deref = (context: ResolveContext, value: PdfDirectObject | undefined): Pdf
   if (context.lookUp !== undefined) {
     return context.lookUp(value);
   }
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  return internals.objects.deref(value);
+  return requireInternals(context.document).objects.deref(value);
 };
 
 const array = (context: ResolveContext, value: PdfDirectObject | undefined): ReadonlyArray<PdfDirectObject> | undefined => {
@@ -173,10 +169,7 @@ const icc = (context: ResolveContext, reference: PdfDirectObject | undefined): S
 
 const iccSpace = (context: ResolveContext, reference: PdfDirectObject | undefined): SourceSpace => {
   // ISO 32000-1:2008, 8.6.5.5, Table 66: N gives the profile's number of colour components.
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const internals = requireInternals(context.document);
   const stream = deref(context, reference);
   if (stream?.kind !== 'stream') {
     return invalid('ICCBased profile is not a stream');
@@ -252,11 +245,7 @@ const readLookup = (context: ResolveContext, value: PdfDirectObject | undefined)
     return copiedBytes(lookup.bytes, 'an Indexed lookup');
   }
   if (lookup?.kind === 'stream') {
-    const internals = internalsOf(context.document);
-    if (internals === undefined) {
-      return invalid('document internals are unavailable');
-    }
-    const decoded = decodedData(internals, lookup);
+    const decoded = decodedData(requireInternals(context.document), lookup);
     if (typeof decoded === 'string') {
       return invalid(`Indexed lookup cannot be read: ${decoded}`);
     }

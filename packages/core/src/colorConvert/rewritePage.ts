@@ -4,7 +4,7 @@ import type { ResourceCopy } from './resourceCopies.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { pageContent } from '../content/pageContent.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
@@ -64,10 +64,7 @@ const oldReferences = (document: LoadedDocument, contents: PdfDirectObject | und
 };
 
 const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<PreparedPage>): void => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const discarded: Array<PdfReference> = [];
   const copies = new ResourceCopies(document, internals);
   for (const { copy } of prepared) {
@@ -104,10 +101,7 @@ const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<Pr
 
 /** Rewrites page colour operators, with `patternSpace` as `rewriteContentColors` takes it, then switches each changed page to one content stream. */
 export const rewritePageColors = (document: LoadedDocument, options: RewriteColorOptions, patternSpace?: PdfName): PageRewriteReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const prepared: Array<PreparedPage> = [];
   let operators = 0;
   let kOnly = 0;

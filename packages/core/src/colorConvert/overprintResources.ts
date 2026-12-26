@@ -1,8 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { OverprintNames } from './rewriteContent.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
-import { ValidationError } from '../error/validationError.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
@@ -10,10 +9,7 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const OPM = pdfName('OPM').bytes;
 
 export const chooseOverprintNames = (document: LoadedDocument, resources: PdfDictionaryEntries): OverprintNames => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const category = internals.objects.deref(resources.get(EXT_G_STATE));
   const entries = category?.kind === 'dictionary' ? category.entries : undefined;
   for (let index = 0; ; index += 2) {
@@ -26,10 +22,7 @@ export const chooseOverprintNames = (document: LoadedDocument, resources: PdfDic
 };
 
 export const addOverprintStates = (document: LoadedDocument, resources: PdfDictionaryEntries, names: OverprintNames): void => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const category = internals.objects.deref(resources.get(EXT_G_STATE));
   const states = category?.kind === 'dictionary' ? new PdfDictionaryEntries(category.entries.entries()) : new PdfDictionaryEntries();
   const off = pdfDictionary(new PdfDictionaryEntries([[OPM, pdfInteger(0)]]));

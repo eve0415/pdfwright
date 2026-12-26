@@ -16,7 +16,7 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { effectiveResources, inherited } from '../document/loadedPage.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -2683,14 +2683,6 @@ class PaintScan {
   }
 }
 
-const internalsFor = (document: LoadedDocument): DocumentInternals => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
-  return internals;
-};
-
 /**
  * The rendering intents with which content paints shadings, found by following, from every page and annotation appearance, the forms that content paints, the coloured tiling patterns it paints with and the d0 glyphs of Type 3 fonts its text shows, each in the graphics state it starts in, and then the patterns and glyphs of carriers that nothing paints from their own start, where only intents their content selects are known and the shading patterns it selects take none.
  * A direct shading or shading pattern is recorded under the page or carrier key of the resource dictionary its name resolves in, as the shading plans key it.
@@ -2702,7 +2694,7 @@ const scanShadingIntents = (
   budget: WorkBudget,
   inherited: ReadonlySet<string> = new Set(),
 ): ShadingIntents => {
-  const internals = internalsFor(document);
+  const internals = requireInternals(document);
   const scan = new PaintScan(document, internals, { options, mode: 'intents', budget, cache: spaceCache(), inherited });
   const seen = carrierSeen();
   const listed: Array<{ readonly page: number; readonly carriers: ReadonlyArray<ResourceCarrier> }> = [];
@@ -3139,7 +3131,7 @@ export const scanPaint = (
   budget: WorkBudget = carrierScanBudget(options.maxCarrierScanSteps),
   patternSpace?: PdfName,
 ): PaintPlan => {
-  const internals = internalsFor(document);
+  const internals = requireInternals(document);
   const cache = spaceCache();
   const scan = new PaintScan(document, internals, { options, mode: 'plan', budget, cache, patternSpace });
   for (let index = 0; index < document.pageCount; index++) {

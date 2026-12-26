@@ -2,7 +2,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RevisedObjects } from '../operation/itemWork.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
@@ -83,10 +83,7 @@ export const addInlineXObjects = (document: LoadedDocument, resources: PdfDictio
   if (images.length === 0) {
     return;
   }
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const category = internals.objects.deref(resources.get(XOBJECT));
   const mapped = category?.kind === 'dictionary' ? new PdfDictionaryEntries(category.entries.entries()) : new PdfDictionaryEntries();
   for (const image of images) {
