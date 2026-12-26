@@ -9,7 +9,8 @@ import { escapeNativeString } from '../native/nativeString.ts';
 import { createNativeWriter } from '../native/nativeWriter.ts';
 import { writeRaster } from '../native/writeRaster.ts';
 
-import { matchLiteralLine, parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
+import { NativeScanner, matchLiteralLine, parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
+import { NativeWork } from './nativeWork.ts';
 
 const lines = (records: ReadonlyArray<NativeRecord>): Array<string> => records.flatMap(record => (record.kind === 'line' ? [record.text] : []));
 const encoder = new TextEncoder();
@@ -231,6 +232,32 @@ describe('native tokenizer', () => {
     { name: 'no closing parenthesis', text: String.raw`(a\) *`, literal: undefined },
   ])('splits off a literal string with $name only where it ends the string', ({ text, literal }) => {
     expect(matchLiteralLine(text, /^/u, /^ \*$/u)).toStrictEqual(literal === undefined ? undefined : [text, literal]);
+  });
+});
+
+const literalOf = (length: number): string => `(${'a'.repeat(length - 2)})`;
+const lineUnder = (line: string, maxHeldBytes: number) => (): string => {
+  const work = new NativeWork({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxHeldBytes, stop: undefined });
+  const scanner = new NativeScanner(encoder.encode(`${line}\r`), work);
+  scanner.advance();
+  return scanner.text;
+};
+
+describe('room for a long line', () => {
+  // A line without a backslash is decoded as it is, one with a backslash is rewritten, and the length of one that runs on past its first CR is known only at its end.
+  it.each([
+    { name: 'without a backslash', line: literalOf(65_537), text: literalOf(65_537) },
+    { name: 'with a backslash', line: String.raw`(\(` + literalOf(65_535).slice(1), text: String.raw`(\(` + literalOf(65_535).slice(1) },
+    { name: 'continued past a CR', line: `(\\\r${literalOf(65_535).slice(1)}`, text: literalOf(65_535) },
+  ])('takes 18 bytes for each byte of a line $name longer than 65,536', ({ line, text }) => {
+    expect(encoder.encode(line)).toHaveLength(65_537);
+    expect(lineUnder(line, 18 * 65_537)()).toBe(text);
+    expect(lineUnder(line, 18 * 65_537 - 1)).toThrow(ResourceLimitError);
+    expect(lineUnder(line, 18 * 65_537 - 1)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+  });
+
+  it('takes none for a line of 65,536 bytes', () => {
+    expect(lineUnder(literalOf(65_536), 0)()).toBe(literalOf(65_536));
   });
 });
 

@@ -32,9 +32,9 @@ export const NATIVE_LINE_LIMIT = 33_554_432;
 
 // The charge of finding one line, beside its bytes.
 const LINE_WEIGHT = 16;
-// A line longer than this is checked against what the read may hold before it is decoded, at the bytes its rewritten copies and its text can take for each byte it spans.
+// A line longer than this is checked against what the read may hold before it is decoded, at the most bytes its copies can take at once for each byte it spans: 2 for the text decoded first, 4 for the runs continuedLine compares, and 12 for the line it writes, with four bytes for one and the buffer copied into one of twice its size.
 const LONG_LINE = 65_536;
-const LONG_LINE_WEIGHT = 12;
+const LONG_LINE_WEIGHT = 18;
 const BACKSLASH_WINDOW = 4096;
 
 const decoder = new TextDecoder();
@@ -93,6 +93,12 @@ const checkLineLength = (length: number, start: number): void => {
   }
 };
 
+const checkLineRoom = (length: number, work: NativeWork): void => {
+  if (length > LONG_LINE) {
+    work.checkRoom(length * LONG_LINE_WEIGHT);
+  }
+};
+
 const unclosedLine = (start: number): ParseError => new ParseError('native line is missing its closing CR', start);
 
 interface Line {
@@ -103,7 +109,12 @@ interface Line {
 
 // PostScript Language Reference, 3.2.2: inside a literal string, a backslash before an end-of-line marker (CR, LF or CR LF) is dropped with it, so a string may run on past the CR that would end a native line.
 // Inside a string, keep UTF-8 runs and octal runs as written. Express mixed runs and invalid raw UTF-8 as octal so the literal parser can recover their bytes.
-const continuedLine = (bytes: Uint8Array, start: number): Line => {
+const continuedLine = (bytes: Uint8Array, start: number, work: NativeWork): Line => {
+  // Where a continued line ends is known only once it is read, so its length is checked as it grows.
+  const checkLength = (length: number): void => {
+    checkLineLength(length, start);
+    checkLineRoom(length, work);
+  };
   const kept = new ByteSink();
   const run = new ByteSink();
   const written = new ByteSink();
@@ -132,7 +143,7 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
   let position = start;
   let byte = bytes[position];
   while (byte !== undefined && byte !== 13) {
-    checkLineLength(position - start, start);
+    checkLength(position - start);
     if (depth > 0 && byte === 92) {
       const next = bytes[position + 1];
       let code = 0;
@@ -176,7 +187,7 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
       if (cr === -1) {
         throw unclosedLine(start);
       }
-      checkLineLength(cr - start, start);
+      checkLength(cr - start);
       kept.append(bytes.subarray(position, cr));
       position = cr;
     } else {
@@ -194,7 +205,7 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
   if (byte === undefined) {
     throw unclosedLine(start);
   }
-  checkLineLength(position - start, start);
+  checkLength(position - start);
   flush();
   return { text: decoder.decode(kept.view()), end: position };
 };
@@ -266,11 +277,9 @@ export class NativeScanner {
 
   // Text whose bytes are not UTF-8 is read again as continuedLine writes it.
   private textOf(start: number, end: number): string {
-    if (end - start > LONG_LINE) {
-      this.work.checkRoom((end - start) * LONG_LINE_WEIGHT);
-    }
+    checkLineRoom(end - start, this.work);
     const text = decoder.decode(this.bytes.subarray(start, end));
-    return text.includes('\\') || text.includes('\uFFFD') ? continuedLine(this.bytes, start).text : text;
+    return text.includes('\\') || text.includes('\uFFFD') ? continuedLine(this.bytes, start, this.work).text : text;
   }
 
   // Whether the line from `start` to `cr` holds a backslash. The search runs a short way past the line, for the lines after it, and no further, so that a scanner of a few lines does not search the rest of the data.
@@ -311,10 +320,7 @@ export class NativeScanner {
     let end = cr;
     this.decoded = undefined;
     if (this.holdsBackslash(start, cr)) {
-      if (cr - start > LONG_LINE) {
-        this.work.checkRoom((cr - start) * LONG_LINE_WEIGHT);
-      }
-      const line = continuedLine(bytes, start);
+      const line = continuedLine(bytes, start, this.work);
       end = line.end;
       this.decoded = line.text;
     }
