@@ -601,6 +601,7 @@ const decide = (subpaths: ReadonlyArray<PathSubpath>, budget: Budget): CoverageM
         return 'overlapping';
       }
       const winding = windingAround(outer.pieces, start);
+      // A simple closed curve winds at most once around a point, so a winding past one is a shape the separation above has not proven, and is decided overlapping rather than counted as one level of nesting.
       if (winding === undefined || winding < -1 || winding > 1) {
         return 'overlapping';
       }
