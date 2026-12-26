@@ -6,24 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../error/parseError.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { dht, dqt, dri, entropyBytes, segment } from '../testing/jpegFixture.ts';
 
 import { decodeJpeg, inverseDct } from './decodeJpeg.ts';
-
-// ITU-T T.81 (1992), B.1.1.4: a marker, then a two-byte length that counts itself, then the parameters.
-const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
-  0xff,
-  marker,
-  Math.floor((payload.length + 2) / 256),
-  (payload.length + 2) % 256,
-  ...payload,
-];
-
-// ITU-T T.81 (1992), B.2.4.1: Pq and Tq in one byte, then 64 elements in zigzag order.
-const dqt = (selector: number, values: ReadonlyArray<number>): Array<number> => segment(0xdb, [selector, ...values]);
-
-// ITU-T T.81 (1992), B.2.4.2: Tc and Th in one byte, 16 code-length counts, then the values.
-const dht = (selector: number, counts: ReadonlyArray<number>, symbols: ReadonlyArray<number>): Array<number> =>
-  segment(0xc4, [selector, ...counts, ...Array.from({ length: 16 - counts.length }, () => 0), ...symbols]);
 
 // ITU-T T.81 (1992), B.2.2: P, Y, X, Nf, then Ci, Hi and Vi, Tqi for each component; SOF2 by default.
 const sof = (height: number, width: number, components: ReadonlyArray<ReadonlyArray<number>>, marker = 0xc2): Array<number> =>
@@ -33,18 +18,7 @@ const sof = (height: number, width: number, components: ReadonlyArray<ReadonlyAr
 const sos = (ids: ReadonlyArray<number>, start: number, end: number, high: number, low: number, selector = 0): Array<number> =>
   segment(0xda, [ids.length, ...ids.flatMap(id => [id, selector]), start, end, high * 16 + low]);
 
-// ITU-T T.81 (1992), B.2.4.4: the restart interval in MCUs.
-const dri = (interval: number): Array<number> => segment(0xdd, [Math.floor(interval / 256), interval % 256]);
-
 const jpeg = (parts: ReadonlyArray<ReadonlyArray<number>>): Uint8Array => Uint8Array.from([0xff, 0xd8, ...parts.flat(), 0xff, 0xd9]);
-
-// ITU-T T.81 (1992), B.1.1.5 and F.1.2.3: the bits are padded with ones to a byte boundary, and a 0xFF byte is followed by a stuffed 0x00.
-const entropyBytes = (bits: string): Array<number> => {
-  const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '1');
-  return Array.from({ length: padded.length / 8 }, (_, index) => Number.parseInt(padded.slice(index * 8, index * 8 + 8), 2)).flatMap(value =>
-    value === 0xff ? [0xff, 0] : [value],
-  );
-};
 
 const Q_EIGHT = dqt(
   0,
@@ -931,24 +905,26 @@ describe('jpeg progression rules', () => {
 
   it('reports refinement data that ends early as truncated while iterating rows', () => {
     // Both blocks end their AC first scan at once, and the refinement after it holds no data.
-    const bytes = (refinement: ReadonlyArray<number>): Uint8Array =>
-      jpeg([
-        Q_EIGHT,
-        DC_ZERO.segment,
-        AC_EOB.segment,
-        sof(8, 16, [[1, 0x11, 0]]),
-        DC_SCAN,
-        entropyBytes('00'),
-        sos([1], 1, 63, 0, 1),
-        entropyBytes('00'),
-        sos([1], 1, 63, 1, 0),
-        refinement,
-      ]);
-    expect(decodedRows(bytes(entropyBytes('00')))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(16).fill(128)));
-    const empty = decodeJpeg(bytes([]));
+    expect(decodedRows(refined(entropyBytes('00')))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(16).fill(128)));
+    const empty = decodeJpeg(refined([]));
     expect(failure(() => [...empty.rows()])).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
   });
 });
+
+// Two grey blocks with a DC scan, an AC first scan and then `refinement` as the data of the AC refinement.
+const refined = (refinement: ReadonlyArray<number>): Uint8Array =>
+  jpeg([
+    Q_EIGHT,
+    DC_ZERO.segment,
+    AC_EOB.segment,
+    sof(8, 16, [[1, 0x11, 0]]),
+    DC_SCAN,
+    entropyBytes('00'),
+    sos([1], 1, 63, 0, 1),
+    entropyBytes('00'),
+    sos([1], 1, 63, 1, 0),
+    refinement,
+  ]);
 
 // A grey block whose DC first scan at Al 13 codes `value`.
 const coarseDc = (value: number): Uint8Array =>

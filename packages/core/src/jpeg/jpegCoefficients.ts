@@ -31,14 +31,23 @@ export interface ScanProgress {
 /** Bytes of one stored coefficient. */
 const COEFFICIENT_BYTES = 2;
 
+/** The values a stored coefficient can hold. */
+export const INT16_MIN = -32_768;
+export const INT16_MAX = 32_767;
+
+/** The MCUs of an interleaved frame: ⌈X / (8 × Hmax)⌉ by ⌈Y / (8 × Vmax)⌉ (ITU-T T.81 (1992), A.2.3 and A.2.4). */
+export const mcuGrid = (frame: Frame): BlockGrid => ({
+  columns: Math.ceil(frame.width / (8 * frame.maxHorizontal)),
+  rows: Math.ceil(frame.height / (8 * frame.maxVertical)),
+});
+
 /**
  * Each frame component's blocks in whole MCUs: (⌈X / (8 × Hmax)⌉ × Hi) by (⌈Y / (8 × Vmax)⌉ × Vi).
  * ITU-T T.81 (1992), A.2.3 and A.2.4: an interleaved scan codes every block of these grids, so a buffer of this size holds each component under any scan.
  */
 export const paddedGrids = (frame: Frame): Array<BlockGrid> => {
-  const mcuColumns = Math.ceil(frame.width / (8 * frame.maxHorizontal));
-  const mcuRows = Math.ceil(frame.height / (8 * frame.maxVertical));
-  return frame.components.map(component => ({ columns: mcuColumns * component.horizontal, rows: mcuRows * component.vertical }));
+  const mcus = mcuGrid(frame);
+  return frame.components.map(component => ({ columns: mcus.columns * component.horizontal, rows: mcus.rows * component.vertical }));
 };
 
 /**
@@ -52,27 +61,31 @@ export const nonInterleavedGrid = (frame: Frame, index: number): BlockGrid => {
   return { columns: Math.ceil(samplesWide / 8), rows: Math.ceil(samplesHigh / 8) };
 };
 
+/** The MCUs one scan codes: the frame's when it interleaves components (ITU-T T.81 (1992), A.2.3), its component's own blocks when it does not (A.2.2). */
+export const scanGrid = (frame: Frame, components: ReadonlyArray<{ readonly index: number }>): BlockGrid => {
+  const [only] = components;
+  return components.length === 1 && only !== undefined ? nonInterleavedGrid(frame, only.index) : mcuGrid(frame);
+};
+
+/** The number of the RSTm marker due before the MCU that follows `decodedMcus` of them, undefined where none is: one follows every `restartInterval` MCUs, numbered modulo 8 from 0, and an interval of 0 has none (ITU-T T.81 (1992), B.2.1 and B.2.4.4). */
+export const restartDue = (restartInterval: number, decodedMcus: number): number | undefined =>
+  restartInterval > 0 && decodedMcus > 0 && decodedMcus % restartInterval === 0 ? (decodedMcus / restartInterval - 1) % 8 : undefined;
+
 /** The bytes of the quantized coefficient buffers for the padded component grids. */
 export const coefficientBytes = (frame: Frame, coefficientsPerBlock: 1 | 64 = 64): number =>
   paddedGrids(frame).reduce((sum, grid) => sum + grid.columns * grid.rows * coefficientsPerBlock * COEFFICIENT_BYTES, 0);
 
 /** The blocks one scan codes: every block of its MCUs when it interleaves components (A.2.3), its component's own grid when it does not (A.2.2). */
 export const scanBlocks = (frame: Frame, components: ReadonlyArray<{ readonly index: number; readonly component: Component }>): number => {
-  const [only] = components;
-  if (components.length === 1 && only !== undefined) {
-    const grid = nonInterleavedGrid(frame, only.index);
-    return grid.columns * grid.rows;
-  }
-  const mcus = Math.ceil(frame.width / (8 * frame.maxHorizontal)) * Math.ceil(frame.height / (8 * frame.maxVertical));
-  return mcus * components.reduce((sum, scanned) => sum + scanned.component.horizontal * scanned.component.vertical, 0);
+  const grid = scanGrid(frame, components);
+  // A non-interleaved MCU is one block.
+  const blocks = components.length === 1 ? 1 : components.reduce((sum, scanned) => sum + scanned.component.horizontal * scanned.component.vertical, 0);
+  return grid.columns * grid.rows * blocks;
 };
 
 /** Allocates one zeroed buffer per component, storing either DC alone or all 64 coefficients per block of its padded grid in natural order; a buffer the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`. */
 export const allocateCoefficients = (frame: Frame, coefficientsPerBlock: 1 | 64 = 64): Array<Int16Array> =>
   paddedGrids(frame).map(grid => allocate(Int16Array, grid.columns * grid.rows * coefficientsPerBlock, "a JPEG component's coefficients"));
-
-const INT16_MIN = -32_768;
-const INT16_MAX = 32_767;
 
 /** Reads a sequential block's DC difference and adds it to the previous DC of its component (ITU-T T.81 (1992), F.1.1.5.1, F.2.1.3.1 and F.2.2.1). The scan header refuses a DC table that lists a category above 11, so the category read here is at most 11. */
 export const readSequentialDc = (reader: EntropyReader, table: HuffmanTable, previous: number): number => previous + reader.signed(reader.huffman(table));
@@ -128,16 +141,14 @@ export const decodeSequentialScan = (
   const grids = paddedGrids(frame);
   const reader = entropyReader(scan.data, scan.start, scan.end, tolerant);
   const predictors = scan.components.map(() => 0);
-  const [only] = scan.components;
-  const interleaved = scan.components.length > 1 || only === undefined;
-  const mcuGrid = interleaved
-    ? { columns: Math.ceil(frame.width / (8 * frame.maxHorizontal)), rows: Math.ceil(frame.height / (8 * frame.maxVertical)) }
-    : nonInterleavedGrid(frame, only.index);
+  const interleaved = scan.components.length !== 1;
+  const mcus = scanGrid(frame, scan.components);
   let decodedMcus = 0;
-  for (let mcuRow = 0; mcuRow < mcuGrid.rows; mcuRow++) {
-    for (let mcuColumn = 0; mcuColumn < mcuGrid.columns; mcuColumn++) {
-      if (scan.restartInterval > 0 && decodedMcus > 0 && decodedMcus % scan.restartInterval === 0) {
-        reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
+  for (let mcuRow = 0; mcuRow < mcus.rows; mcuRow++) {
+    for (let mcuColumn = 0; mcuColumn < mcus.columns; mcuColumn++) {
+      const restart = restartDue(scan.restartInterval, decodedMcus);
+      if (restart !== undefined) {
+        reader.restart(restart);
         predictors.fill(0);
       }
       for (const [position, scanned] of scan.components.entries()) {

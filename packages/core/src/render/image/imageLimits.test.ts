@@ -318,13 +318,13 @@ describe('the render byte gauge', () => {
   // What drawImage.ts holds at once while it draws the image is listed below, one reservation a line.
   // The coverage of the unit square holds one byte for each of the 4 pixels of its band: 4.
   // The colour plane holds 4 bytes for each of the 4 window cells: 16.
-  // BoxReducer.bytes(4 cells, 1 channel) is 3 × 4 × (1 + 1) × 8 + 4 × (1 + 1): 200.
+  // BoxReducer.bytes(4 cells, 1 channel) is 2 × 4 × (1 + 1) × 8 + 4 × (1 + 1): 136.
   // The samples the window reads, as codes, sRGB and alpha, take 256 × (1 + 8): 2,304.
   // The row being cut and the row yielded take 2 × 256: 512.
   // One component has no row cache: 0.
   // The conversion row takes 4 cells × 4: 16.
   // The composite row, held while compositing, takes 4 pixels × 4: 16.
-  // 4 + 16 + 200 + 2,304 + 512 + 16 + 16 = 3,068. Scanning the unit square's coverage, and the fill, hold less.
+  // 4 + 16 + 136 + 2,304 + 512 + 16 + 16 = 3,004. Scanning the unit square's coverage, and the fill, hold less.
   const SAMPLES = Uint8Array.from({ length: 256 }, (_, index) => (index * 37) % 256);
   const draw = (maxRenderBytes: number) =>
     renderImagePage({
@@ -336,15 +336,15 @@ describe('the render byte gauge', () => {
     });
   const RED: Rgba = [255, 0, 0, 255];
 
-  it('draws the image at its peak of 3,068 bytes', () => {
+  it('draws the image at its peak of 3,004 bytes', () => {
     // Each pixel centre falls on one cell, the mean of its 64 samples: 7,776, 8,032, 8,288 and 8,544 / 64 are 121.5, 125.5, 129.5 and 133.5, rounded half up.
-    const page = draw(3068);
+    const page = draw(3004);
     expect([...page.rgba]).toStrictEqual(rgbaRows([grey(122), grey(126), grey(130), grey(134), CLEAR, RED]));
     expect(page.warnings).toStrictEqual([]);
   });
 
   it('draws the placeholder through the coverage one byte under it, then the rest of the page', () => {
-    const page = draw(3067);
+    const page = draw(3003);
     expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, CLEAR, RED]));
     expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
   });
@@ -364,9 +364,48 @@ describe('the render byte gauge', () => {
 
   it('charges the pixels it composites into before reserving its composite row, as much where the row is refused as where it is drawn', () => {
     // One byte under the peak, the composite row is the reservation refused, after the 4 pixels of the band are charged as cells; the placeholder composited over the same pixels charges nothing.
-    const drawn = processed(3068);
-    expect(processed(3067)).toStrictEqual({ processed: drawn.processed, warnings: 1 });
+    const drawn = processed(3004);
+    expect(processed(3003)).toStrictEqual({ processed: drawn.processed, warnings: 1 });
     expect(drawn.warnings).toBe(0);
+  });
+});
+
+describe('the render byte gauge for an enlarged image', () => {
+  // 32 grey samples in one row, (i × 37) mod 256, drawn into 512 by 40 pixels, each sample over 16 columns by nearest selection, on a page of that size.
+  // What is held at once while compositing, one reservation a line:
+  // The coverage of the unit square, one byte for each of the 20,480 pixels of its band: 20,480.
+  // The colour plane, 4 bytes for each of the 32 window cells: 128.
+  // BoxReducer.bytes(32 cells, 1 channel): 2 × 32 × (1 + 1) × 8 + 32 × (1 + 1): 1,088.
+  // The samples the window reads, as codes, sRGB and alpha, 32 × (1 + 8): 288.
+  // The row being cut and the row yielded, 2 × 32: 64.
+  // The conversion row, 32 cells × 4: 128.
+  // The composite row and its column indices, 512 pixels × 8: 4,096.
+  // 20,480 + 128 + 1,088 + 288 + 64 + 128 + 4,096 = 26,272. Scanning the unit square's coverage holds less.
+  const SAMPLES = Uint8Array.from({ length: 32 }, (_, index) => (index * 37) % 256);
+  const PEAK = 26_272;
+  const draw = (maxRenderBytes: number) => {
+    const memories: Array<RenderMemory> = [];
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '512 0 0 40 0 0 cm /Im1 Do', resources: '/XObject<</Im1 100 0 R>>', entries: '/CropBox[0 0 512 40]' }],
+        objects: [imageObject(100, '/Width 32/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', SAMPLES)],
+      }),
+    );
+    const page = renderPageObserved(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent', maxRenderBytes }, memory => {
+      memories.push(memory);
+    });
+    return { page, peak: memories[0]?.peakBytes };
+  };
+
+  it('counts the column indices of nearest sampling and draws the image at its peak', () => {
+    const { page, peak } = draw(PEAK);
+    const row = Array.from({ length: 512 }, (_, x) => grey(SAMPLES[Math.floor(x / 16)] ?? 0));
+    expect([...page.rgba]).toStrictEqual(rgbaRows(...Array.from({ length: 40 }, () => row)));
+    expect([page.warnings, peak]).toStrictEqual([[], PEAK]);
+  });
+
+  it('draws the placeholder one byte under it', () => {
+    expect(draw(PEAK - 1).page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
   });
 });
 
@@ -375,14 +414,14 @@ describe('the render byte gauge for a streamed filter', () => {
   // What is held at once while the rows are read, one reservation a line:
   // The coverage of the unit square: 4.
   // The colour plane, 4 bytes for each of the 4 window cells: 16.
-  // BoxReducer.bytes(4 cells, 1 channel): 200.
+  // BoxReducer.bytes(4 cells, 1 channel): 136.
   // The samples the window reads, as codes, sRGB and alpha, 128 × (1 + 8): 1,152.
   // The row being cut and the row yielded, 2 × 128: 256.
   // The conversion row, 4 cells × 4: 16.
   // The LZWDecode stage: its 64 KiB output chunk and the full one being read, 2 × 65,536, its table of 4,096 prefix codes and lengths of two bytes and appended and first bytes of one, 4,096 × 6, and an entry of 4,096 bytes: 159,744.
-  // 4 + 16 + 200 + 1,152 + 256 + 16 + 159,744 = 161,388. The stage is released when the rows are returned, before the composite row of 16 bytes is reserved, so compositing holds 1,660.
+  // 4 + 16 + 136 + 1,152 + 256 + 16 + 159,744 = 161,324. The stage is released when the rows are returned, before the composite row of 16 bytes is reserved, so compositing holds 1,596.
   const SAMPLES = Array.from({ length: 128 }, (_, index) => (index * 13) % 256);
-  const PEAK = 161_388;
+  const PEAK = 161_324;
   const draw = (options: RenderPageOptions = {}) => {
     const memories: Array<RenderMemory> = [];
     const document = loadDocument(

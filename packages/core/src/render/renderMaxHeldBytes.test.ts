@@ -104,8 +104,8 @@ describe('renderPage maxHeldBytes', () => {
       ],
     });
     expect([
-      rendered({ maxHeldBytes: 131_764 }, image).warnings,
-      rendered({ maxHeldBytes: 131_763 }, image).warnings,
+      rendered({ maxHeldBytes: 131_732 }, image).warnings,
+      rendered({ maxHeldBytes: 131_731 }, image).warnings,
       rendered({ maxRenderBytes: 1000 }, image).warnings,
     ]).toStrictEqual([[], [['image-over-limit', 'max-held-bytes']], [['image-over-limit', 'max-render-bytes']]]);
   });

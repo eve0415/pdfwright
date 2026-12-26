@@ -249,7 +249,7 @@ const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: Work
 
 /**
  * Reverses the predictor an LZWDecode or FlateDecode stream was encoded with (ISO 32000-1:2008, 7.4.4.4, Table 10).
- * With a meter, the output length is charged to it before the output is allocated; standalone image decoding passes none, since its own limits bound it.
+ * With a meter, the output length is charged to it before the output is allocated; image colour conversion passes none, since it charges an image before it undoes the rows one at a time.
  * With `held`, a new output is taken through it before it is allocated, beside `data`, which the caller gives back once it drops it; Predictor 1 returns `data` itself and takes nothing.
  */
 export const undoPredictor = <Backing extends ArrayBufferLike>(

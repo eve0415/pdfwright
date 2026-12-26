@@ -375,7 +375,8 @@ const composite = (
   const pixels = width * (band.bottom - band.top);
   page.charges.cells(pixels);
   page.charges.planeSamples(mask === undefined ? pixels : 2 * pixels);
-  page.memory.withBytes(width * 4, () => {
+  // Four bytes a pixel of a row of the band for its sampled colours, and four more for the column indices of nearest sampling.
+  page.memory.withBytes(width * (colour.nearest ? 8 : 4), () => {
     const colours = allocate(Uint8Array, width * 4, "a row of an image's sampled colours");
     const [a, b, c, d, e, f] = fromDevice;
     const axes = axesOf(toDevice, fromDevice);
@@ -786,7 +787,6 @@ const drawCovered = (
       const { band } = part;
       // For axis-aligned nearest sampling, each column is the same on every covered row and each row is the same across all columns.
       // An interior row keeps the centre between the two ends of each vertical boundary even after snapping them to pixel centres (pastLine).
-      // The column indices fit in the reservation of the finished reducer, even at its smallest channel count.
       const nearest =
         fromDevice[1] === 0 &&
         fromDevice[2] === 0 &&
@@ -796,8 +796,7 @@ const drawCovered = (
         !smooth.rows &&
         maskGrid === undefined &&
         space !== undefined &&
-        band.bottom - band.top >= 3 &&
-        (band.right - band.left) * 4 <= BoxReducer.bytes(cells, 1);
+        band.bottom - band.top >= 3;
       // One component converts every possible code when the converter is built. Only its table lookup can wait until sampling.
       const compact = nearest && channels === 1 && !indices;
       const data = allocate(Uint8Array, windowCells(grid) * (compact ? 2 : 4), "an image's cells");

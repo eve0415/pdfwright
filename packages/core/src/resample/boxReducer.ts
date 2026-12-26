@@ -21,7 +21,7 @@ export type CellRowSink = (row: number, codes: Uint8Array, alpha: Uint8Array) =>
  * The weights are integers, in units of 1 / (width × columns) across and 1 / (height × rows) down, so a cell lying over whole samples takes their exact mean.
  * Each sample has `channels` 8-bit codes and an alpha from 0 to 255: a cell's alpha is its samples' alpha weighted by area, over the whole cell, so that a cell some rows never reached is that much transparent, and its codes are its samples' codes weighted by area and alpha, so that a transparent sample adds nothing to the colour.
  * Means are rounded half up to whole codes. Only the cells of the grid's window are kept: rows of samples it does not reach are skipped, and only the columns of samples it reaches are read.
- * It holds the horizontal sums of a sample row and the accumulated sums of one cell row, each cell channels + 1 doubles, and one row of codes and alpha bytes. The reservation (`bytes`) still allows for three rows of sums.
+ * It holds the horizontal sums of a sample row and the accumulated sums of one cell row, each cell channels + 1 doubles, and one row of codes and alpha bytes.
  */
 export class BoxReducer {
   readonly #width: number;
@@ -42,9 +42,9 @@ export class BoxReducer {
   /** The rows of samples the window reaches. */
   readonly rows: Span;
 
-  /** The bytes reserved for a reducer of a window `cells` cells wide with `channels` channels, unchanged for callers that set a memory limit. */
+  /** The bytes a reducer of a window `cells` cells wide with `channels` channels holds: its two rows of sums, and its codes and alpha bytes. */
   static bytes(cells: number, channels: number): number {
-    return 3 * cells * (channels + 1) * 8 + cells * (channels + 1);
+    return 2 * cells * (channels + 1) * 8 + cells * (channels + 1);
   }
 
   constructor(width: number, height: number, grid: CellGrid, channels: number, sink: CellRowSink) {

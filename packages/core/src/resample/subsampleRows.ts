@@ -24,48 +24,22 @@ export interface SubsampleRowsOptions {
   readonly targetHeight: number;
 }
 
-/** The source index each target index takes along one axis of `source` samples reduced onto `target`, in order: floor((2i + 1) × source / (2 × target)), the source sample under the centre of target sample i. Internal. */
-export interface NearestSteps {
-  /** The source index of the next target index. */
-  next(): number;
-}
-
 /**
- * Steps through floor((2i + 1) × source / (2 × target)) for i = 0, 1, … with integers only: the quotient and remainder of (2i + 1) × source by 2 × target, which grow by floor(source / target) and 2 × (source mod target) each step, carrying once when the remainder reaches 2 × target.
- * For i below target, each index it returns is below source and each remainder below 4 × target, so those are exact while 4 × target and source are at most 2^53. Internal.
+ * The source index that target index `index` takes along one axis of `source` samples reduced onto `target`: floor((2 × index + 1) × source / (2 × target)), the source sample under the centre of target sample `index`. Internal.
+ * Dropping a half unit from the numerator leaves that floor unchanged, so it is floor((index × source + floor(source / 2)) / target).
+ * For `index` below `target` and source × target a safe integer, the numerator stays below that product, so it is exact and the division cannot round a non-integer up to the next integer, the gap being at least 1 / target.
  */
-export const nearestSteps = (source: number, target: number): NearestSteps => {
-  const twice = target * 2;
-  let remainder = source % twice;
-  let quotient = (source - remainder) / twice;
-  const stepRemainder = (source % target) * 2;
-  const stepQuotient = (source - (source % target)) / target;
-  return {
-    next: () => {
-      const index = quotient;
-      quotient += stepQuotient;
-      remainder += stepRemainder;
-      if (remainder >= twice) {
-        remainder -= twice;
-        quotient += 1;
-      }
-      return index;
-    },
-  };
-};
+export const nearestIndex = (index: number, source: number, target: number): number => Math.floor((index * source + Math.floor(source / 2)) / target);
 
 const reader = optionReader('subsampleRows', 'resample-options');
 
 // Writes into `out` the samples of `row` the target columns take, packed as the source packs them, leaving the pad bits of a fresh row zero (ISO 32000-1:2008, 8.9.3).
 const pick = (row: Uint8Array, width: number, targetWidth: number, channels: number, bits: number, out: Uint8Array): void => {
-  // floor((i + 1/2) × width / targetWidth) is unchanged by dropping a half unit from the numerator.
-  // The numerator stays below width × targetWidth, a safe integer, so division cannot round a non-integer up to the next integer (the gap is at least 1 / targetWidth).
-  const centre = Math.floor(width / 2);
   if (bits >= 8) {
     const sampleBytes = (channels * bits) / 8;
     let at = 0;
     for (let target = 0; target < targetWidth; target++) {
-      const from = Math.floor((target * width + centre) / targetWidth) * sampleBytes;
+      const from = nearestIndex(target, width, targetWidth) * sampleBytes;
       for (let byte = 0; byte < sampleBytes; byte++) {
         out[at++] = row[from + byte] ?? 0;
       }
@@ -76,7 +50,7 @@ const pick = (row: Uint8Array, width: number, targetWidth: number, channels: num
   let at = 0;
   let shift = 8 - bits;
   for (let target = 0; target < targetWidth; target++) {
-    const first = Math.floor((target * width + centre) / targetWidth) * channels;
+    const first = nearestIndex(target, width, targetWidth) * channels;
     for (let channel = 0; channel < channels; channel++) {
       out[at] = (out[at] ?? 0) | (sampleAt(row, first + channel, bits) << shift);
       if (shift === 0) {
@@ -124,7 +98,7 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
   if (targetHeight > height) {
     throw reader.refused('targetHeight', targetHeight, `at most the height, ${String(height)}`);
   }
-  // The numerators pick divides stay below width × targetWidth, and with the target at most the source, these also bound the 4 × target that nearestSteps reaches: 4T ≤ T × T ≤ source × T for T ≥ 4, and 4T < 16 below.
+  // nearestIndex is exact on an axis whose source × target is a safe integer.
   if (!Number.isSafeInteger(width * targetWidth) || !Number.isSafeInteger(height * targetHeight)) {
     throw new ResourceLimitError(
       'resample-weights',
@@ -137,9 +111,8 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
   const bytes = rowBytes(width, channels, bits);
   const targetBytes = rowBytes(targetWidth, channels, bits);
   const read = function* (): Generator<Uint8Array<ArrayBuffer>> {
-    const lines = nearestSteps(height, targetHeight);
-    let wanted = lines.next();
     let picked = 0;
+    let wanted = nearestIndex(picked, height, targetHeight);
     // The last target row, held until the source is closed.
     let last: Uint8Array<ArrayBuffer> | undefined;
     let received = 0;
@@ -159,7 +132,7 @@ export const subsampleRows = (rows: Iterable<Uint8Array>, options: SubsampleRows
         if (out !== undefined) {
           pick(value, width, targetWidth, channels, bits, out);
           picked++;
-          wanted = lines.next();
+          wanted = nearestIndex(picked, height, targetHeight);
           if (picked === targetHeight) {
             last = out;
           } else {

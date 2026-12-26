@@ -121,7 +121,10 @@ export const filteredImageData = (image: TestPng): Uint8Array => {
     }
     const first = written;
     // Unless the image lists its filter types, each row uses the next of the five in turn, so every filter is exercised.
-    output.push(...filterRows(rows, bytesPerPixel, rowIndex => image.filters?.[first + rowIndex] ?? (passIndex + rowIndex) % 5));
+    // A byte at a time, since a pass of a large image holds more bytes than a call can take as arguments.
+    for (const byte of filterRows(rows, bytesPerPixel, rowIndex => image.filters?.[first + rowIndex] ?? (passIndex + rowIndex) % 5)) {
+      output.push(byte);
+    }
     written += rows.length;
   }
   return Uint8Array.from(output);

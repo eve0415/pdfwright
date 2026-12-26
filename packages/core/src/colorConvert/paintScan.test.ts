@@ -24,6 +24,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
+import { AC_EOB, dht, dqt, segment } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
@@ -1922,25 +1923,19 @@ const appearanceCopyPdf = (): LoadedDocument =>
     ],
   );
 
-const jpegSegment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
-  0xff,
-  marker,
-  (payload.length + 2) >> 8,
-  (payload.length + 2) & 0xff,
-  ...payload,
-];
-// One Huffman code, of length 1, for symbol 0, so each block of the scan is a zero DC difference followed by an end of block.
-const oneCodeTable = (selector: number): Array<number> => jpegSegment(0xc4, [selector, 1, ...Array.from({ length: 15 }, () => 0), 0]);
-/** A baseline JPEG of 8 × 8 mid-grey RGB pixels in one MCU whose six blocks hold only zero coefficients, padded with one bits to a byte boundary. */
+/** A baseline JPEG of 8 × 8 mid-grey RGB pixels in one MCU whose six blocks each hold a zero DC difference and an end of block, in one-bit codes, padded with one bits to a byte boundary. */
 const GREY_JPEG = latin1Text(
   Uint8Array.from([
     0xff,
     0xd8,
-    ...jpegSegment(0xdb, [0, ...Array.from({ length: 64 }, () => 1)]),
-    ...oneCodeTable(0),
-    ...oneCodeTable(0x10),
-    ...jpegSegment(0xc0, [8, 0, 8, 0, 8, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]),
-    ...jpegSegment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
+    ...dqt(
+      0,
+      Array.from({ length: 64 }, () => 1),
+    ),
+    ...dht(0, [1], [0]),
+    ...AC_EOB,
+    ...segment(0xc0, [8, 0, 8, 0, 8, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]),
+    ...segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
     0x00,
     0x0f,
     0xff,
