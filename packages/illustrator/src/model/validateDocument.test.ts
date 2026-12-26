@@ -326,6 +326,41 @@ describe('illustrator document validation', () => {
     expect(() => writeIllustratorPdf(document, options)).toThrow(ValidationError);
   });
 
+  // Values TypeScript's types refuse, which a caller without type checking or one reading JSON can pass.
+  const untypedPath = (changes: object): IllustratorDocument => withUntypedItems([{ ...path, ...changes }]);
+  const untypedSubpath = (changes: object): IllustratorDocument => untypedPath({ geometry: { subpaths: [{ ...square, ...changes }] } });
+  const untypedDate = (changes: object): IllustratorDocument => corrupt(document, 'lastModified', { ...date, ...changes });
+  it.each([
+    { case: 'three process components', candidate: untypedPath({ fill: { paint: { kind: 'process', cmyk: [0, 0, 1] } } }) },
+    { case: 'five process components', candidate: untypedPath({ stroke: { paint: { kind: 'process', cmyk: [0, 0, 1, 0, 0.5] }, width: 1 } }) },
+    { case: 'no process components', candidate: untypedPath({ fill: { paint: { kind: 'process' } } }) },
+    { case: 'a fill without a paint', candidate: untypedPath({ fill: {} }) },
+    { case: 'a stroke without a paint', candidate: untypedPath({ stroke: { width: 1 } }) },
+    { case: 'two layer colour channels', candidate: corrupt(document, 'layers', [{ ...layer, color: [1, 2] }]) },
+    { case: 'four layer colour channels', candidate: corrupt(document, 'layers', [{ ...layer, color: [1, 2, 3, 4] }]) },
+    { case: 'a layer colour that is not an array', candidate: corrupt(document, 'layers', [{ ...layer, color: 255 }]) },
+    { case: 'a point of three numbers', candidate: untypedSubpath({ start: [0, 0, 0] }) },
+    { case: 'a point of one number', candidate: untypedSubpath({ segments: [{ kind: 'line', to: [5] }] }) },
+    { case: 'no point', candidate: untypedSubpath({ segments: [{ kind: 'line' }] }) },
+    { case: 'an unknown segment anchor', candidate: untypedSubpath({ segments: [{ kind: 'line', to: [5, 5], anchor: 'smoth' }] }) },
+    { case: 'a subpath without segments', candidate: untypedSubpath({ segments: undefined }) },
+    { case: 'a segment that is not an object', candidate: untypedSubpath({ segments: ['line'] }) },
+    { case: 'a group without items', candidate: withUntypedItems([{ kind: 'group' }]) },
+    { case: 'a raster without a colour', candidate: withUntypedItems([{ ...raster, color: undefined }]) },
+    { case: 'a date without fields', candidate: corrupt(document, 'lastModified', {}) },
+    { case: 'month 13', candidate: untypedDate({ month: 13 }) },
+    { case: 'a day its month does not have', candidate: untypedDate({ month: 2, day: 30 }) },
+    { case: 'a date without a UTC offset', candidate: untypedDate({ offset: undefined }) },
+    { case: 'a UTC offset of 24 hours', candidate: untypedDate({ offset: { sign: '+', hours: 24, minutes: 0 } }) },
+  ])('refuses $case as a model error before anything is written', ({ candidate }) => {
+    expect(outcomeOf(candidate)).toBe('model');
+  });
+
+  it('accepts a curve with a smooth anchor and a date at a UTC offset', () => {
+    const curved = untypedSubpath({ segments: [{ kind: 'curve', control1: [1, 1], control2: [4, 1], to: [5, 5], anchor: 'smooth' }] });
+    expect([outcomeOf(curved), outcomeOf(untypedDate({ offset: { sign: '+', hours: 9, minutes: 30 } }))]).toStrictEqual(['accepted', 'accepted']);
+  });
+
   it('rejects conflicting spot definitions using the same colorant bytes', () => {
     const different: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.5] } };
     const second: PathItem = { ...path, fill: { paint: { kind: 'spot', spot: different } } };
