@@ -105,8 +105,8 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
- * They include `listColorants` of two pages that share a ColorSpace dictionary, whose entries each page charges, with two Separation spaces of one tint transform, whose definition is read and charged once, one of a sampled tint transform, and an NChannel DeviceN space whose names, process components and Colorants entries are charged as they are read and whose components are charged for each way the page paints in it.
+ * They include `listColorants` of two pages that share a ColorSpace dictionary, whose entries each page charges, with two Separation spaces of one tint transform, whose definition is read and charged once, one of a sampled tint transform, and an NChannel DeviceN space whose names, process components and Colorants entries are charged as they are read and whose components are charged for each way the page paints in it, with the bytes of each name read, that of the colorant a SeparationInfo names included.
  * They include `walkPaints` of a page that selects twice a DeviceN space of 33 components that refer to one name, whose bytes are charged for each, compares the fill and stroke colours of a `d1` glyph once for its two paints, and fills with a tiling pattern in a Pattern space whose family name is indirect, whose cell it walks.
  * They include `walkPaints` under a `maxHeldBytes` that holds one of two object streams, which the check of how objects are written decodes again for each object it reads from them in turn.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;

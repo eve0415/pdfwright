@@ -1792,10 +1792,10 @@ const walked = (document: LoadedDocument): void => {
 };
 
 describe('the work of the inspections that do not walk paints', () => {
-  // The charges and warnings of these inspections before the walk read objects again, with the entries of each ColorSpace dictionary and the definitions listColorants now charges: nothing of the walk's checks runs for them, whatever the cache holds.
+  // The charges and warnings of these inspections before the walk read objects again, with the entries of each ColorSpace dictionary, the names and the definitions listColorants now charges: nothing of the walk's checks runs for them, whatever the cache holds.
   it.each([
-    [0, [39_456, 3], [24_361, 4], [39_321, 4]],
-    [4096, [26_056, 1], [9516, 1], [24_618, 1]],
+    [0, [39_484, 3], [24_361, 4], [39_321, 4]],
+    [4096, [26_084, 1], [9516, 1], [24_618, 1]],
   ])('charges and warns as before with a cache of %d bytes', (cache, colorants, text, fonts) => {
     expect([
       charged(cache, document => {

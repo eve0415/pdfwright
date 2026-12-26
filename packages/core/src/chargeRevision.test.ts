@@ -87,7 +87,7 @@ const expectedInputs = {
   correctedAcrossBlanksSource: 'ca3a330e58659123a6ccd9ec65c53b83ddd1fc3b8453d1b6b75f4c830f9e8472',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
-  sharedColorantsSource: '38e5a8beadf3dde17d4f9dac57c03f16bdfbf9055f1ccb47f6527426ecd98f2f',
+  sharedColorantsSource: 'bc5559975c912ee32a15de1f962925397bc04c9b9c2a680b69642985fefb645f',
   colorantNamesSource: '5cea6e98efd2ebbc2ac103e71a6bcb643398b9e23aef480050e62ecc1b6944aa',
   interleavedObjectStreamsSource: '01bd42562eebaf25063cb33ac242fc40956e54b604466eac23920cf99060f64b',
   longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
@@ -1790,7 +1790,7 @@ const tintsSource = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
-// Two pages that share a ColorSpace dictionary: A and B, Separation spaces of one stitching tint transform that names one Type 2 function twice, which holds a string; C, a Separation space of a sampled tint transform; and D, an NChannel DeviceN space whose names, process components and Colorants are indirect. The first page fills twice and strokes once in D.
+// Two pages that share a ColorSpace dictionary: A and B, Separation spaces of one stitching tint transform that names one Type 2 function twice, which holds a string; C, a Separation space of a sampled tint transform; and D, an NChannel DeviceN space whose names, process components and Colorants are indirect. The first page fills twice and strokes once in D, and the SeparationInfo of the second names a colorant.
 const sharedColorantsSource = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
@@ -1801,7 +1801,7 @@ const sharedColorantsSource = (): Uint8Array<ArrayBuffer> =>
         { number: 2, body: '<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2/MediaBox[0 0 100 100]/Resources<</ColorSpace 10 0 R>>>>' },
         { number: 3, body: '<</Type/Page/Parent 2 0 R/Contents 4 0 R>>' },
         { number: 4, body: streamBody('', `/D cs ${FILL} ${FILL} /D CS 0 0 m 9 9 l S`) },
-        { number: 5, body: '<</Type/Page/Parent 2 0 R>>' },
+        { number: 5, body: '<</Type/Page/Parent 2 0 R/SeparationInfo<</DeviceColorant/Proof>>>>' },
         {
           number: 10,
           body: '<</A[/Separation/Gold/DeviceCMYK 20 0 R]/B[/Separation/Silver/DeviceCMYK 20 0 R]/C[/Separation/Bronze/DeviceGray 22 0 R]/D[/DeviceN 30 0 R/DeviceGray 22 0 R<</Subtype/NChannel/Process<</Components 31 0 R>>/Colorants 32 0 R>>]>>',
