@@ -10,7 +10,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { STOP_POLL_BYTES, refuseAfter } from '../error/workBudget.ts';
+import { STOP_POLL_BYTES, WorkBudget, refuseAfter } from '../error/workBudget.ts';
 import { SpanCursor } from '../object/spanCursor.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
@@ -40,6 +40,15 @@ export interface FlateWarning {
 export interface InflateOptions {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. Defaults to 256 MiB. */
   maxOutputBytes?: number;
+}
+
+/** The options of `inflateZlib`. */
+export interface InflateZlibOptions extends InflateOptions {
+  /**
+   * Told how many bytes are inflated so far, just before the output reaches each further multiple of 65,536 bytes and after every 256 deflate blocks, so that a caller can count the work or stop it.
+   * An error it throws ends the inflate and reaches the caller unchanged.
+   */
+  onOutput?: (inflatedBytes: number) => void;
 }
 
 export interface ChunkedInflateOptions extends InflateOptions {
@@ -569,8 +578,19 @@ export const inflateStreamInto = (data: StreamBytes, output: InflateOutput): Inf
   isUint8Array(data) ? inflateZlibInto(data, output) : inflateZlibSpans(data, output);
 
 /** Decodes a zlib stream and reports recoverable wrapper warnings. */
-export const inflateZlib = (data: Uint8Array, options?: InflateOptions): InflatedZlib => {
-  const { data: inflated, warnings } = inflateZlibInto(data, new InflateOutput(maxOutputBytes(options), undefined));
+export const inflateZlib = (data: Uint8Array, options?: InflateZlibOptions): InflatedZlib => {
+  const onOutput = options?.onOutput;
+  // A budget without a limit, whose stop check is the caller's.
+  const meter =
+    onOutput === undefined
+      ? undefined
+      : new WorkBudget(Number.POSITIVE_INFINITY, 'max-output-bytes', 'inflated data', [
+          () => {
+            onOutput(output.length);
+          },
+        ]);
+  const output = new InflateOutput(maxOutputBytes(options), meter);
+  const { data: inflated, warnings } = inflateZlibInto(data, output);
   return { data: inflated, warnings };
 };
 
