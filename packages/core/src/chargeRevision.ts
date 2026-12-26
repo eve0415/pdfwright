@@ -125,5 +125,7 @@
  * They include `extractText` of a page that shows text three times in a DeviceN space of process colorants alone and once in one that names a spot colorant, whose names are each read once for the text in it.
  * They include `extractText` of a page that begins a clipping path with a line that has no current point, which only moves there.
  * They include `renderPage` of a page whose re overrides an m before it, which records the point they share once.
+ * They include `extractText` of a page whose fonts name in pairs one Widths array, one CharProcs dictionary and one descendant CIDFont of more than 256 items each, the descendant's W written directly with a group that lists no width: the items past the 256th are charged at each read of the Widths and once for the call for the dictionaries.
+ * They include `extractText` of a page of two Type 3 fonts that name one CharProcs dictionary an edit gave 300 keys the file does not hold: the keys past the 256th that only the edit holds are charged at the load of each font.
  */
-export const CHARGE_REVISION: number = 106;
+export const CHARGE_REVISION: number = 107;

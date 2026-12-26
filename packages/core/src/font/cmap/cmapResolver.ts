@@ -7,7 +7,7 @@ import type { ParsedCMap } from './parseCMap.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { decodedData } from '../../filter/readStream.ts';
-import { latin1 } from '../../object/objectValues.ts';
+import { latin1, presentValue } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 
@@ -107,7 +107,7 @@ export class CMapResolver {
     }
     const parsed = parseCMap(bytes, this.document.maxNesting);
     const entry = stream.dictionary.get(USE_CMAP);
-    if (entry !== undefined) {
+    if (presentValue(this.document.objects.deref(entry)) !== undefined) {
       return build(parsed, this.encoding(entry));
     }
     return build(parsed, parsed.useCMap === undefined ? undefined : this.named(parsed.useCMap));

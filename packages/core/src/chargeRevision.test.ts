@@ -254,7 +254,7 @@ const expectedInputs = {
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
   editLogSource: '4d25ff0abbf9ef25af00d1e584cb5d8556e5f6511089ca94daa698eed4473eeb',
   directFontValuesSource: '6880a35988849ec11f8a6b93fc69061fcfec7d376788c89db775ce3d1dc12972',
-  readRangeGapSource: 'c2adcb34ef03d06ca440337f27549a375aedfd4d22beb1cea288ed0a66cba357',
+  readRangeGapSource: '173d7faec45e5a0fbcc73e0c71470354356cc63fb3bf0e1e4747b04350545fda',
   pastBoundPadSource: '33c2f1e2e80365f0a7bc630d96c7a5976acc4e94b19dc817a427d9351c4dfb31',
   pastBoundFormSource: '2a9fc84b97393046ea1597c9d4ac3e03bc4596c5d6d87dd46830112f029b667a',
   addedPastListedSource: '8a89b2f968becffe3859bde32862caa9a259ee87fb0acf991e7383ca91bf8a14',
@@ -271,6 +271,8 @@ const expectedInputs = {
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   useCMapChainSource: '26b30901ac29eed565789c65316c29690ab008cb77c0f01950e08a766c6b271b',
+  sharedFontValuesSource: '6dea46ef84fe49a27a6782c212e313d34241656583c77e0e6e82a9831e6123d4',
+  editedCharProcsSource: '13f0eadbf219c67c19ac87dabffb58f5b7eef6ac4220b2a7926d313142726a80',
   largeCidWidthsSource: '8b60daca41be0b15c385bec450dee388454954cd679a14734d6fa484593cb746',
   largeCidVerticalMetricsSource: '9a0413da156a29e3bf60f663a9ed7c00defd683c4fee4fdbf31567d4042ad564',
   largeCollectionCidSource: '66ebb6c3d9967b8fc6c38521eab4bf80f42d765e5db3fe0fe4d525e49a95b064',
@@ -779,7 +781,7 @@ const readRangeGapSource = (): Uint8Array<ArrayBuffer> =>
       number: 10,
       body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/X/W 40 0 R>>]>>',
     },
-    { number: 40, body: `[/X ${Array.from({ length: 17 }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]` },
+    { number: 40, body: `[0[${Array.from({ length: 17 }, (_, index) => `${String(100 + 2 * index)} 0 R`).join(' ')}]]` },
     ...Array.from({ length: 34 }, (_, index) => ({ number: 100 + index, body: '0' })),
   ]);
 
@@ -3665,6 +3667,45 @@ const useCMapChainSource = (): Uint8Array<ArrayBuffer> =>
     { number: 15, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange') },
   ]);
 
+// Six fonts, two of each kind, that name in pairs one Widths of 300 items, one CharProcs of 300 entries, and one descendant of 305 entries, a direct W whose first group lists no width among them: each font's read charges the items of the Widths past the 256th and the empty W group, and the first of each pair the entries past the 256th of the CharProcs, and of the descendant twice, as it is counted and as it is copied without its W.
+const sharedFontValuesSource = (): Uint8Array<ArrayBuffer> => {
+  const entries = Array.from({ length: 300 }, (_, index) => `/n${String(index)} 0`).join('');
+  const simple = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths 20 0 R>>';
+  const type3 = '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs 21 0 R/FirstChar 65/LastChar 65/Widths[1]>>';
+  const composite = '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[22 0 R]>>';
+  return onePage(
+    '/Font<</F1 10 0 R/F2 11 0 R/F3 12 0 R/F4 13 0 R/F5 14 0 R/F6 15 0 R>>',
+    'BT /F1 10 Tf 10 100 Td (A) Tj /F2 10 Tf (A) Tj /F3 10 Tf /F4 10 Tf /F5 10 Tf <0001> Tj /F6 10 Tf <0001> Tj ET',
+    [
+      ...[simple, simple, type3, type3, composite, composite].map((body, index) => ({ number: 10 + index, body })),
+      { number: 20, body: `[${'600 '.repeat(300)}]` },
+      { number: 21, body: `<<${entries}>>` },
+      {
+        number: 22,
+        body: `<</Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/W[0[]1[700]]${entries}>>`,
+      },
+    ],
+  );
+};
+
+// Two Type 3 fonts that name one CharProcs, object 21, which editedCharProcs replaces before the call.
+const editedCharProcsSource = (): Uint8Array<ArrayBuffer> => {
+  const font = '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs 21 0 R/FirstChar 65/LastChar 65/Widths[1]>>';
+  return onePage('/Font<</F1 10 0 R/F2 11 0 R>>', 'BT /F1 10 Tf 10 100 Td (A) Tj /F2 10 Tf (A) Tj ET', [
+    { number: 10, body: font },
+    { number: 11, body: font },
+    { number: 21, body: '<<>>' },
+  ]);
+};
+
+// Gives object 21 of `document` 300 keys that the file does not hold: the first font's load charges the 44 entries past the 256th, and each font's load one byte for each of those 44 keys, which only the edit holds.
+const editCharProcs = (document: LoadedDocument): void => {
+  document.set(
+    pdfReference(21, 0),
+    pdfDictionary(new PdfDictionaryEntries(Array.from({ length: 300 }, (_, index) => [latin1Bytes(`n${String(index)}`), pdfInteger(0)]))),
+  );
+};
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated at 257 values of t, and each pixel of the clip charged as it is shaded.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -4148,6 +4189,8 @@ const inputs = {
   keptFontEntriesSource: keptFontEntriesSource(),
   cidWidthsSource: cidWidthsSource(),
   useCMapChainSource: useCMapChainSource(),
+  sharedFontValuesSource: sharedFontValuesSource(),
+  editedCharProcsSource: editedCharProcsSource(),
   largeCidWidthsSource: largeCidPage(0),
   largeCidVerticalMetricsSource: largeCidPage(1),
   largeCollectionCidSource: largeCollectionCidPage(),
@@ -5577,6 +5620,17 @@ const chargeMeasurements = () => {
           [3, null],
           [0, null],
         ]);
+      }),
+    'extractText.sharedFontValues': () =>
+      charged(inputs.sharedFontValuesSource, document => {
+        const { glyphs } = extractText(document, 0);
+        expect(glyphs.map(glyph => glyph.cid)).toStrictEqual([undefined, undefined, 1, 1]);
+      }),
+    'extractText.editedCharProcs': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.editedCharProcsSource);
+        editCharProcs(document);
+        return { documents: [document], call: () => extractText(document, 0) };
       }),
     'extractText.largeCollectionCid': () =>
       charged(inputs.largeCollectionCidSource, document => {

@@ -116,6 +116,9 @@ export class CMap {
   private readonly cids: CidMappings;
   private readonly notdefs: CidMappings;
   private readonly unicodes: UnicodeMappings;
+  /** The lengths of the codes that match the codespace ranges of this CMap and of its usecmap chain (ISO 32000-1:2008, 9.7.6.2), and of the codes their bfchar and bfrange entries map, each with bit n − 1 set for codes of n bytes. */
+  readonly codeLengths: number;
+  readonly unicodeLengths: number;
   /** How many destinations this CMap and the CMaps its usecmap chain names cut to MAX_TO_UNICODE_UNITS. */
   readonly truncated: number;
 
@@ -133,6 +136,10 @@ export class CMap {
     this.cids = parsed.cids;
     this.notdefs = parsed.notdefs;
     this.unicodes = parsed.unicode;
+    this.codeLengths =
+      (this.codespaces?.groups ?? []).reduce((lengths, group, index) => (group.length === 0 ? lengths : lengths | (1 << index)), 0) |
+      (parent?.codeLengths ?? 0);
+    this.unicodeLengths = parsed.unicode.codeLengths | (parent?.unicodeLengths ?? 0);
     this.truncated = parsed.truncated + (parent?.truncated ?? 0);
   }
 
