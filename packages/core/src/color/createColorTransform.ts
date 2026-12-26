@@ -5,6 +5,7 @@ import type { CompiledSource, PcsValue } from './profilePipeline.ts';
 import type { RowConverters } from './rowConversion.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 
 import { blackPointScaling } from './blackPoint.ts';
@@ -67,7 +68,7 @@ const maximumIsWhite = (source: ColorSource, { colorants }: IccProfile): boolean
   return (['x', 'y', 'z'] as const).every(axis => Math.abs(red[axis] + green[axis] + blue[axis] - D50[axis]) <= WHITE_TOLERANCE);
 };
 
-/** Creates a colour transform from a supported source space to an ICC destination profile. */
+/** Creates a colour transform from a supported source space to an ICC destination profile; the absolute intent to a destination whose media white point has a coordinate that is not positive throws InvalidProfileError with reason `bad-tag-data`. */
 export const createColorTransform = (source: ColorSource, destination: IccProfile, options: ColorTransformOptions): ColorTransform => {
   const encoding = options.lut8LabEncoding ?? 'icc';
   const sourceProfile = source.kind === 'icc' ? source.profile : calibratedProfile(source);
@@ -77,6 +78,14 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
   const toDevice = compileDestination(destination, options.intent, encoding);
   const sourceWhite = mediaWhite(sourceProfile);
   const destinationWhite = mediaWhite(destination);
+  const absoluteIntent = options.intent === 'absoluteColorimetric';
+  if (absoluteIntent && (destinationWhite.x <= 0 || destinationWhite.y <= 0 || destinationWhite.z <= 0)) {
+    // ICC.1:2022, 6.3.2.2 divides by the destination's media white.
+    throw new InvalidProfileError('ICC absolute colorimetry needs a destination media white point with positive coordinates', 'bad-tag-data', {
+      offset: 0,
+      tag: 'wtpt',
+    });
+  }
   const scaling = blackPointScaling(sourceProfile, destination, {
     intent: options.intent,
     requested: options.blackPointCompensation,
@@ -87,7 +96,6 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
   // The PCS value and the device colour of the colour being converted: 3 and at most 15 entries, constant-size scratch that is not counted against any limit.
   const pcsValues = new Float64Array(3);
   const device = new Float64Array(outputChannels);
-  const absoluteIntent = options.intent === 'absoluteColorimetric';
   // ICC.1:2022, 6.2.2 maps media white to PCS white; keep the no-ink endpoint exact across non-absolute intents.
   const whiteToNoInk =
     sourceProfile.header.colorSpace === 'RGB' && destination.header.colorSpace === 'CMYK' && !absoluteIntent && maximumIsWhite(source, sourceProfile);

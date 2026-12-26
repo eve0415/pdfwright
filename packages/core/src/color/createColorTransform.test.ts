@@ -377,6 +377,20 @@ describe('converted values', () => {
       expect(largestDifference(output, scaled(input, sourceWhite, destinationWhite))).toBeLessThan(1e-12);
     });
 
+    // 2^-16 is the smallest positive s15Fixed16 number.
+    it.each(['x', 'y', 'z'] as const)('refuses a destination media white whose %s is not positive', axis => {
+      const create = (value: number, intent: 'absoluteColorimetric' | 'relativeColorimetric') => (): void => {
+        const profile = iccProfile({ mediaWhitePoint: { ...destinationWhite, [axis]: value } });
+        createColorTransform({ kind: 'icc', profile: iccProfile() }, profile, { intent, blackPointCompensation: false });
+      };
+      for (const value of [0, -(2 ** -16)]) {
+        expect(create(value, 'absoluteColorimetric')).toThrow(InvalidProfileError);
+        expect(create(value, 'absoluteColorimetric')).toThrow(expect.objectContaining({ reason: 'bad-tag-data', tag: 'wtpt' }));
+        expect(create(value, 'relativeColorimetric')).not.toThrow();
+      }
+      expect(create(2 ** -16, 'absoluteColorimetric')).not.toThrow();
+    });
+
     it('ignores the media whites under the relative intent', () => {
       const output = converted(
         { kind: 'icc', profile: iccProfile({ mediaWhitePoint: sourceWhite }) },
