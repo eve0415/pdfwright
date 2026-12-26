@@ -36,11 +36,87 @@ type Colour = readonly [red: number, green: number, blue: number];
 /** The bytes the subpaths mapRawPath makes of a recorded path hold, counted from its verbs and points before any is made: SUBPATH_POINT_BYTES a point and SUBPATH_RECORD_BYTES a verb. */
 export const rawPathBytes = ({ verbs, points }: RawPath): number => (points.length / 2) * SUBPATH_POINT_BYTES + verbs.length * SUBPATH_RECORD_BYTES;
 
+// What the walk of a recorded path gives each subpath and then its segments to, in order, as Flattener takes them.
+interface SubpathSink {
+  subpath(start: Point, closed: boolean, segments: number): void;
+  line(end: Point): void;
+  cubic(first: Point, second: Point, end: Point): void;
+}
+
+// The point recorded from the coordinate `at`, mapped by the matrix [a b c d e f].
+const mappedAt = (points: Float64Array, at: number, a: number, b: number, c: number, d: number, e: number, f: number): Point => {
+  const x = points[at] ?? 0;
+  const y = points[at + 1] ?? 0;
+  return { x: a * x + c * y + e, y: b * x + d * y + f };
+};
+
+// Gives `sink` each subpath of a recorded path, with whether it is closed and how many lines and curves it has, then those, every point and control point mapped by `matrix` (ISO 32000-1:2008, 8.3.4) as it is read from the path's typed arrays. A recorded path begins with a move (RawPath), so every verb lies in a subpath.
+const walkRawPath = ({ verbs, points }: RawPath, [a, b, c, d, e, f]: Matrix, sink: SubpathSink): void => {
+  const verbLen = verbs.length;
+  let point = 0;
+  let index = 0;
+  while (index < verbLen) {
+    let end = index + 1;
+    let segments = 0;
+    let closed = false;
+    for (; end < verbLen && verbs[end] !== PATH_MOVE; end++) {
+      const verb = verbs[end];
+      if (verb === PATH_LINE || verb === PATH_CURVE) {
+        segments++;
+      } else if (verb === PATH_CLOSE) {
+        closed = true;
+      }
+    }
+    sink.subpath(mappedAt(points, point, a, b, c, d, e, f), closed, segments);
+    point += 2;
+    for (let s = index + 1; s < end; s++) {
+      const verb = verbs[s];
+      if (verb === PATH_LINE) {
+        sink.line(mappedAt(points, point, a, b, c, d, e, f));
+        point += 2;
+      } else if (verb === PATH_CURVE) {
+        const first = mappedAt(points, point, a, b, c, d, e, f);
+        const second = mappedAt(points, point + 2, a, b, c, d, e, f);
+        sink.cubic(first, second, mappedAt(points, point + 4, a, b, c, d, e, f));
+        point += 6;
+      }
+    }
+    index = end;
+  }
+};
+
+// The subpaths of a walk as records, each array made at its final length: `moves` subpaths, and each subpath's segments.
+class SubpathRecords implements SubpathSink {
+  readonly subpaths: Array<PathSubpath>;
+  private segments: Array<PathSegment> = [];
+  private subpathCount = 0;
+  private segmentCount = 0;
+
+  constructor(moves: number) {
+    this.subpaths = Array.from<PathSubpath>({ length: moves });
+  }
+
+  subpath(start: Point, closed: boolean, segments: number): void {
+    this.segments = Array.from<PathSegment>({ length: segments });
+    this.segmentCount = 0;
+    this.subpaths[this.subpathCount++] = { start, segments: this.segments, closed };
+  }
+
+  line(end: Point): void {
+    this.segments[this.segmentCount++] = { kind: 'line', end };
+  }
+
+  cubic(first: Point, second: Point, end: Point): void {
+    this.segments[this.segmentCount++] = { kind: 'cubic', first, second, end };
+  }
+}
+
 /**
  * The subpaths of a recorded path, lines and cubics as the content built them, each closed where h, s, b or b* closed it, with every point and control point mapped by `matrix` (ISO 32000-1:2008, 8.3.4) as it is read from the path's typed arrays.
  * The array of subpaths and each subpath's array of segments are made at their final length, one per move and one per line or curve, so that none holds the spare slots an array grown one element at a time keeps.
  */
-export const mapRawPath = ({ verbs, points }: RawPath, [a, b, c, d, e, f]: Matrix): ReadonlyArray<PathSubpath> => {
+export const mapRawPath = (path: RawPath, matrix: Matrix): ReadonlyArray<PathSubpath> => {
+  const { verbs } = path;
   const verbLen = verbs.length;
   let moves = 0;
   for (let i = 0; i < verbLen; i++) {
@@ -48,60 +124,9 @@ export const mapRawPath = ({ verbs, points }: RawPath, [a, b, c, d, e, f]: Matri
       moves++;
     }
   }
-  const subpaths = Array.from<PathSubpath>({ length: moves });
-  let subpath = 0;
-  let point = 0;
-  let index = 0;
-  while (index < verbLen) {
-    const firstVerb = verbs[index];
-    if (firstVerb !== PATH_MOVE) {
-      point += firstVerb === PATH_LINE ? 2 : firstVerb === PATH_CURVE ? 6 : 0;
-      index++;
-      continue;
-    }
-    let end = index + 1;
-    let segmentCount = 0;
-    let closed = false;
-    for (; end < verbLen && verbs[end] !== PATH_MOVE; end++) {
-      const verb = verbs[end];
-      if (verb === PATH_LINE || verb === PATH_CURVE) {
-        segmentCount++;
-      } else if (verb === PATH_CLOSE) {
-        closed = true;
-      }
-    }
-    const sx = points[point] ?? 0;
-    const sy = points[point + 1] ?? 0;
-    point += 2;
-    const segments = Array.from<PathSegment>({ length: segmentCount });
-    let segIdx = 0;
-    for (let s = index + 1; s < end; s++) {
-      const verb = verbs[s];
-      if (verb === PATH_LINE) {
-        const x = points[point] ?? 0;
-        const y = points[point + 1] ?? 0;
-        point += 2;
-        segments[segIdx++] = { kind: 'line', end: { x: a * x + c * y + e, y: b * x + d * y + f } };
-      } else if (verb === PATH_CURVE) {
-        const x1 = points[point] ?? 0;
-        const y1 = points[point + 1] ?? 0;
-        const x2 = points[point + 2] ?? 0;
-        const y2 = points[point + 3] ?? 0;
-        const x3 = points[point + 4] ?? 0;
-        const y3 = points[point + 5] ?? 0;
-        point += 6;
-        segments[segIdx++] = {
-          kind: 'cubic',
-          first: { x: a * x1 + c * y1 + e, y: b * x1 + d * y1 + f },
-          second: { x: a * x2 + c * y2 + e, y: b * x2 + d * y2 + f },
-          end: { x: a * x3 + c * y3 + e, y: b * x3 + d * y3 + f },
-        };
-      }
-    }
-    subpaths[subpath++] = { start: { x: a * sx + c * sy + e, y: b * sx + d * sy + f }, segments, closed };
-    index = end;
-  }
-  return subpaths;
+  const records = new SubpathRecords(moves);
+  walkRawPath(path, matrix, records);
+  return records.subpaths;
 };
 
 /**
@@ -217,102 +242,25 @@ const subpathSource = (subpaths: ReadonlyArray<PathSubpath>): StrokeSource => ({
 });
 
 /** Flattens a recorded path's points mapped by `matrix` as flattenPath flattens the subpaths mapRawPath makes of it, marking the vertices inside each curve when `curveVertices` is set, reading each point from the path's typed arrays as it is needed, so that only the flattened points are made; they are taken through `work.held` as they are emitted. */
-export const flattenRawPath = ({ verbs, points }: RawPath, [a, b, c, d, e, f]: Matrix, rule: FillRule, work: GeometryWork, curveVertices = false): FlatPath => {
+export const flattenRawPath = (path: RawPath, matrix: Matrix, rule: FillRule, work: GeometryWork, curveVertices = false): FlatPath => {
   const flattener = new Flattener({ curveVertices }, work);
-  const verbLen = verbs.length;
-  let point = 0;
-  let index = 0;
-  while (index < verbLen) {
-    const firstVerb = verbs[index];
-    if (firstVerb !== PATH_MOVE) {
-      point += firstVerb === PATH_LINE ? 2 : firstVerb === PATH_CURVE ? 6 : 0;
-      index++;
-      continue;
-    }
-    let end = index + 1;
-    let segments = 0;
-    let closed = false;
-    for (; end < verbLen && verbs[end] !== PATH_MOVE; end++) {
-      const verb = verbs[end];
-      if (verb === PATH_LINE || verb === PATH_CURVE) {
-        segments++;
-      } else if (verb === PATH_CLOSE) {
-        closed = true;
-      }
-    }
-    const sx = points[point] ?? 0;
-    const sy = points[point + 1] ?? 0;
-    point += 2;
-    flattener.subpath({ x: a * sx + c * sy + e, y: b * sx + d * sy + f }, closed, segments);
-    for (let s = index + 1; s < end; s++) {
-      const verb = verbs[s];
-      if (verb === PATH_LINE) {
-        const x = points[point] ?? 0;
-        const y = points[point + 1] ?? 0;
-        point += 2;
-        flattener.line({ x: a * x + c * y + e, y: b * x + d * y + f });
-      } else if (verb === PATH_CURVE) {
-        const x1 = points[point] ?? 0;
-        const y1 = points[point + 1] ?? 0;
-        const x2 = points[point + 2] ?? 0;
-        const y2 = points[point + 3] ?? 0;
-        const x3 = points[point + 4] ?? 0;
-        const y3 = points[point + 5] ?? 0;
-        point += 6;
-        flattener.cubic(
-          { x: a * x1 + c * y1 + e, y: b * x1 + d * y1 + f },
-          { x: a * x2 + c * y2 + e, y: b * x2 + d * y2 + f },
-          { x: a * x3 + c * y3 + e, y: b * x3 + d * y3 + f },
-        );
-      }
-    }
-    index = end;
-  }
+  walkRawPath(path, matrix, flattener);
   return flattener.path(rule);
 };
 
 // A recorded path, read from its typed arrays: the interpreter keeps it, so it brings no records of the paint's own.
 const rawSource = (path: RawPath): StrokeSource => ({
   bytes: 0,
+  // Every point the path records is one of a subpath, a control point or an end.
   box: ([a, b, c, d, e, f]) => {
-    const { verbs, points } = path;
-    const verbLen = verbs.length;
-    let point = 0;
-    let index = 0;
-    while (index < verbLen && verbs[index] !== PATH_MOVE) {
-      const verb = verbs[index];
-      point += verb === PATH_LINE ? 2 : verb === PATH_CURVE ? 6 : 0;
-      index++;
+    const { points } = path;
+    const box = new PointBox();
+    for (let at = 0; at < points.length; at += 2) {
+      const x = points[at] ?? 0;
+      const y = points[at + 1] ?? 0;
+      box.include(a * x + c * y + e, b * x + d * y + f);
     }
-    if (index >= verbLen) {
-      return undefined;
-    }
-    let left = Infinity;
-    let top = Infinity;
-    let right = -Infinity;
-    let bottom = -Infinity;
-    for (; index < verbLen; index++) {
-      const verb = verbs[index];
-      const count = verb === PATH_MOVE || verb === PATH_LINE ? 1 : verb === PATH_CURVE ? 3 : 0;
-      for (let k = 0; k < count; k++) {
-        const x = points[point] ?? 0;
-        const y = points[point + 1] ?? 0;
-        point += 2;
-        const px = a * x + c * y + e;
-        const py = b * x + d * y + f;
-        left = Math.min(left, px);
-        top = Math.min(top, py);
-        right = Math.max(right, px);
-        bottom = Math.max(bottom, py);
-      }
-    }
-    if (left <= right) {
-      if (!(Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(right) && Number.isFinite(bottom))) {
-        throw new RangeError('Device coordinates must be finite.');
-      }
-      return { left, top, right, bottom };
-    }
-    return undefined;
+    return box.finiteBounds();
   },
   flatten: (matrix, work, curveVertices) => flattenRawPath(path, matrix, 'nonzero', work, curveVertices),
 });
@@ -713,61 +661,32 @@ const flatWithoutRecords = (path: RawPath, [a, b, c, d, e, f]: Matrix, guard: Bo
   let startY = 0;
   let endX = 0;
   let endY = 0;
-  let open = false;
   let pt = 0;
-  let index = 0;
-  while (index < verbs.length) {
-    if (verbs[index] !== PATH_MOVE) {
-      const verb = verbs[index];
-      pt += verb === PATH_LINE ? 2 : verb === PATH_CURVE ? 6 : 0;
-      index++;
+  for (const verb of verbs) {
+    if (verb === PATH_CLOSE) {
       continue;
     }
-    if (open && (endX !== startX || endY !== startY)) {
+    // A line or curve is one segment. A move ends the subpath before it, whose implicit closing line, closed or not, is one where its ends differ; before the first move both are the origin.
+    const move = verb === PATH_MOVE;
+    if (!move || endX !== startX || endY !== startY) {
       segments++;
     }
-    const mx = points[pt] ?? 0;
-    const my = points[pt + 1] ?? 0;
-    pt += 2;
-    const dx0 = a * mx + c * my + e;
-    const dy0 = b * mx + d * my + f;
-    if (!(dx0 >= left && dx0 <= right && dy0 >= top && dy0 <= bottom)) {
-      return false;
-    }
-    startX = dx0;
-    startY = dy0;
-    endX = dx0;
-    endY = dy0;
-    open = true;
-    index++;
-    for (; index < verbs.length && verbs[index] !== PATH_MOVE; index++) {
-      const verb = verbs[index];
-      if (verb === PATH_LINE) {
-        segments++;
-        const x = points[pt] ?? 0;
-        const y = points[pt + 1] ?? 0;
-        pt += 2;
-        endX = a * x + c * y + e;
-        endY = b * x + d * y + f;
-        if (!(endX >= left && endX <= right && endY >= top && endY <= bottom)) {
-          return false;
-        }
-      } else if (verb === PATH_CURVE) {
-        segments++;
-        for (let k = 0; k < 3; k++) {
-          const x = points[pt] ?? 0;
-          const y = points[pt + 1] ?? 0;
-          pt += 2;
-          endX = a * x + c * y + e;
-          endY = b * x + d * y + f;
-          if (!(endX >= left && endX <= right && endY >= top && endY <= bottom)) {
-            return false;
-          }
-        }
+    for (let count = verb === PATH_CURVE ? 3 : 1; count > 0; count--) {
+      const x = points[pt] ?? 0;
+      const y = points[pt + 1] ?? 0;
+      pt += 2;
+      endX = a * x + c * y + e;
+      endY = b * x + d * y + f;
+      if (!(endX >= left && endX <= right && endY >= top && endY <= bottom)) {
+        return false;
       }
     }
+    if (move) {
+      startX = endX;
+      startY = endY;
+    }
   }
-  if (open && (endX !== startX || endY !== startY)) {
+  if (endX !== startX || endY !== startY) {
     segments++;
   }
   return segments > MODE_TEST_SEGMENTS;

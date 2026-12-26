@@ -25,7 +25,7 @@ export const PATH_POINT_BYTES = 16;
 export interface RawPath {
   /** The CTM when the path's first segment was added, which maps its points to page space; cm may not appear inside a path object (8.2). */
   readonly matrix: Matrix;
-  /** One code for each segment: PATH_MOVE, PATH_LINE, PATH_CURVE or PATH_CLOSE. */
+  /** One code for each segment: PATH_MOVE, PATH_LINE, PATH_CURVE or PATH_CLOSE; the first is PATH_MOVE, since a path begins a subpath before it adds to one. */
   readonly verbs: Uint8Array;
   /** The points of the segments in order, x then y: one for a move or a line, three for a curve, none for a close. */
   readonly points: Float64Array;
