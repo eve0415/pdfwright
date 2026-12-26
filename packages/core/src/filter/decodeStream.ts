@@ -187,7 +187,8 @@ const IMAGE_FILTERS: ReadonlySet<string> = new Set(['DCTDecode', 'JPXDecode', 'C
 const unsupportedFilter = (name: string): UnsupportedFeatureError =>
   new UnsupportedFeatureError(`the ${name} filter is not supported for decoding`, 'stream-filter');
 
-const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<StreamFilter> => {
+/** The filters with a copy of each parameter dictionary, one copy for the filters that share a dictionary, for a caller of the library to own. */
+export const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<StreamFilter> => {
   const copies = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
   return filters.map(step => {
     const { name, parameters } = step;
@@ -489,6 +490,7 @@ export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Ar
 
 interface FilteredData {
   readonly data: Uint8Array<ArrayBuffer>;
+  /** The filters from the first image filter on, each parameter dictionary the stream's own: any number of images can share one, so only what gives them to a caller of the library copies them. */
   readonly remainingFilters: ReadonlyArray<StreamFilter>;
 }
 
@@ -530,7 +532,7 @@ const imageChain = (stream: PdfStream, deref: Deref, meter: ItemMeter): ImageCha
       remaining.push(step);
     }
   }
-  return { prefix, remainingFilters: copyFilters(remaining) };
+  return { prefix, remainingFilters: remaining };
 };
 
 const decodeImagePrefix = (stream: PdfStream, input: StreamBytes, context: DecodeContext) => {

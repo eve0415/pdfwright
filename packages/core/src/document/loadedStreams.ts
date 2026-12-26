@@ -13,7 +13,7 @@ import type { EditedObjects } from './editedObjects.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
+import { copyFilters, decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -319,5 +319,5 @@ const decodeResolved = (
     held,
   };
   const { data, remainingFilters } = decodeOwnedStream(stream, context, imageFilters === 'stop', generated);
-  return { data, filterOutputBytes: outputMeter.used, remainingFilters, warnings };
+  return { data, filterOutputBytes: outputMeter.used, remainingFilters: copyFilters(remainingFilters), warnings };
 };

@@ -636,6 +636,16 @@ describe('the items of Filter and DecodeParms', () => {
 });
 
 describe('stopping at an image filter', () => {
+  it("gives the filters from it on with the stream's own parameter dictionaries, not copies", () => {
+    const parameters = new PdfDictionaryEntries([[pdfName('ColorTransform').bytes, pdfInteger(0)]]);
+    const input = stream(latin1Bytes('41>'), [
+      ['Filter', pdfArray([pdfName('AHx'), pdfName('DCT')])],
+      ['DecodeParms', pdfArray([NULL, pdfDictionary(parameters)])],
+    ]);
+    const { remainingFilters } = decodeOwnedStream(input, contextOf(unlimited(), deref), true, undefined);
+    expect(remainingFilters.map(filter => [filter.name, filter.parameters === parameters])).toStrictEqual([['DCTDecode', true]]);
+  });
+
   it.each([
     { name: 'an unknown filter', tail: pdfName('Other'), parameters: NULL, error: UnsupportedFeatureError, reason: 'stream-filter' },
     {
