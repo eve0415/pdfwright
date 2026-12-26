@@ -1,22 +1,22 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
-import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfStream } from '../object/objectValues.ts';
+import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { PageResources } from './pageResources.ts';
 import type { Place, PlacedResources } from './resourcePlace.ts';
 
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
-import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
-import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { integerIn } from './indirectNumbers.ts';
+import { pageResources } from './pageResources.ts';
 import { placeKey, placeOf } from './resourcePlace.ts';
 
 /** The content of a page, form XObject, coloured or uncoloured tiling pattern, d0 Type 3 glyph or annotation appearance. */
@@ -66,7 +66,6 @@ const APPEARANCE_STATES = ['N', 'R', 'D'].map(state => pdfName(state).bytes);
 class CarrierWalk {
   private readonly internals: DocumentInternals;
   private readonly visitors: ReadonlyArray<CarrierVisitor>;
-  private readonly inheritance = createInheritedCache();
   /** What the walk has gone through, by what it was gone through as and its place or reference. */
   private readonly gone = new Set<string>();
   /** The resource dictionaries still to go through. */
@@ -126,7 +125,7 @@ class CarrierWalk {
     return { place, entries: found?.kind === 'dictionary' && this.first(latin1(key), placeKey(place)) ? [...found.entries.entries()] : [] };
   }
 
-  page(entry: PageEntry): void {
+  page({ entry, entries, place }: PageResources): void {
     const content = pageContent(this.internals, entry);
     if (content.problems.length > 0) {
       throw new ValidationError('page content cannot be read', 'color-operator');
@@ -135,16 +134,7 @@ class CarrierWalk {
     if (page?.kind !== 'dictionary') {
       throw new ValidationError('page is not a dictionary', 'color-space');
     }
-    const found = inherited(this.internals.objects, entry, { key: RESOURCES, cache: this.inheritance });
-    const holder: Place = { kind: 'object', reference: found?.from ?? entry.reference };
-    const named = this.read(found?.value);
-    if (found !== undefined && named?.kind !== 'dictionary') {
-      throw new ValidationError('the Resources of a page is not a dictionary', 'unreadable-resource');
-    }
-    const resources: PlacedResources = {
-      entries: named?.kind === 'dictionary' ? named.entries : new PdfDictionaryEntries(),
-      place: placeOf(holder, RESOURCES, found?.value),
-    };
+    const resources: PlacedResources = { entries, place };
     this.visit({ kind: 'page', owner: entry.reference, dictionary: page.entries, resources, content: content.streams });
     this.resources(resources);
     this.appearances(page.entries, resources);
@@ -297,7 +287,7 @@ class CarrierWalk {
 /** Calls `visitors` for the contents and graphics states that the pages of the document reach, each once, in the order of the pages, a stream before what its resources name. */
 export const walkCarrierContents = (internals: DocumentInternals, visitors: ReadonlyArray<CarrierVisitor>): void => {
   const walk = new CarrierWalk(internals, visitors);
-  for (const entry of internals.pages) {
-    walk.page(entry);
+  for (const page of pageResources(internals)) {
+    walk.page(page);
   }
 };

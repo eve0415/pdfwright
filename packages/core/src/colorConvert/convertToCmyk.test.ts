@@ -627,6 +627,39 @@ describe('output profiles read before each pass', () => {
   });
 });
 
+const formHolding = (resources: string): TestObject => ({
+  number: 6,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${resources}>>`, ''),
+});
+const imageIn = (space: string): TestObject => ({
+  number: 5,
+  body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace${space}`, '\0'),
+});
+
+// The passes over colour spaces and shadings run only for a document whose resources hold any, wherever that is.
+describe('resources that only an image or a nested carrier holds', () => {
+  const tint = exponential('1 1 1', '1 0 0');
+  it.each([
+    ['an Indexed image', '/XObject<</Im 5 0 R>>', [imageIn('[/Indexed/DeviceRGB 0<ff8040>]')], { indexed: 1, separations: 0, shadings: 0 }],
+    ['a Separation image', '/XObject<</Im 5 0 R>>', [imageIn(`[/Separation/Ink/DeviceRGB${tint}]`)], { indexed: 0, separations: 1, shadings: 0 }],
+    [
+      'a Separation space of a form',
+      '/XObject<</Fm 6 0 R>>',
+      [formHolding(`/ColorSpace<</S[/Separation/Ink/DeviceRGB${tint}]>>`)],
+      { indexed: 0, separations: 1, shadings: 0 },
+    ],
+    [
+      'a shading of a form',
+      '/XObject<</Fm 6 0 R>>',
+      [formHolding(`/Shading<</Sh<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function${tint}>>>>`)],
+      { indexed: 0, separations: 0, shadings: 1 },
+    ],
+  ])('converts %s', (_, resources, objects, expected) => {
+    const { indexed, spots, shadings } = convertToCmyk(loadDocument(documentBytes([{ resources, content: '' }], objects)), cmykOptions);
+    expect({ indexed: indexed.indexed, separations: spots.separations, shadings: shadings.shadings }).toStrictEqual(expected);
+  });
+});
+
 describe('refused shading functions', () => {
   it('refuses a shading function nested one level past 16 and leaves the document unchanged', () => {
     const shading = { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function[23 0 R 23 0 R 23 0 R]>>' };

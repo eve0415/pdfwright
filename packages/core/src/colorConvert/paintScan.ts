@@ -17,7 +17,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { inherited } from '../document/loadedPage.ts';
+import { effectiveResources, inherited } from '../document/loadedPage.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -37,6 +37,7 @@ import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
+import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
@@ -2302,7 +2303,7 @@ class PaintScan {
 
   /** The scope of page `index`'s resources, with the identity that the carrier listing and the shading plans give the page. */
   pageRoot(index: number, entry: PageEntry): PageRoot {
-    const resources = this.document.page(index).resources();
+    const resources = effectiveResources(this.internals.objects, entry) ?? new PdfDictionaryEntries();
     // Pages that name or inherit one indirect Resources dictionary, or inherit one direct dictionary from a node of the page tree (ISO 32000-1:2008, 7.7.3.4), convert content in it alike, but the shading plans give each page its own copy of a direct shading, so shading intents are kept per page.
     const found = inherited(this.internals.objects, entry, { key: RESOURCES });
     const named = found?.value;
@@ -2683,15 +2684,10 @@ export const scanShadingIntents = (
       integerIs(scan.lookUp(entriesOf(scan.lookUp(value))?.get(PATTERN_TYPE)), 2),
     );
   };
-  for (let index = 0; index < document.pageCount; index++) {
-    const entry = internals.pages[index];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing', 'color-space');
-    }
-    const resources = document.page(index).resources();
+  for (const { index, entry, entries: resources, first } of pageResources(internals)) {
     const carriers = resourceCarriers(internals, { index, reference: entry.reference, resources }, seen);
     listed.push({ page: index, carriers });
-    shaded ||= names(resources) || carriers.some(carrier => names(carrier.resources));
+    shaded ||= (first && names(resources)) || carriers.some(carrier => names(carrier.resources));
   }
   // Content can paint a shading only when some page or carrier names one, so documents without one do not pay for reading every carrier.
   if (!shaded) {

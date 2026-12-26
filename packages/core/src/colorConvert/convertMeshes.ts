@@ -18,13 +18,13 @@ import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
+import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
@@ -43,6 +43,7 @@ interface MeshScan {
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
   readonly plans: Map<number, MeshPlan>;
+  readonly categories: CategoriesSeen;
 }
 
 interface MeshPlan {
@@ -389,17 +390,10 @@ const scanResources = (scan: MeshScan, visit: ResourceVisit): void => {
       scan.plans.set(value.objectNumber, plan);
     }
   };
-  const category = internals.objects.deref(visit.resources.get(SHADING));
-  if (category?.kind === 'dictionary') {
-    for (const [, value] of category.entries.entries()) {
-      planReference(value);
-    }
+  for (const [, value] of scan.categories.entries(visit.resources, SHADING, COLOR_SPACE)) {
+    planReference(value);
   }
-  const patterns = internals.objects.deref(visit.resources.get(PATTERN));
-  if (patterns?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of patterns.entries.entries()) {
+  for (const [, value] of scan.categories.entries(visit.resources, PATTERN, COLOR_SPACE)) {
     const pattern = internals.objects.deref(value);
     if (pattern?.kind !== 'dictionary') {
       continue;
@@ -420,22 +414,13 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const scan: MeshScan = { document, internals, options, plans: new Map() };
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      return invalid('page entry is missing');
-    }
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(page).resources() };
-    const unreadable = walkResources(internals, entry, {
-      resources,
-      visit: visit => {
-        scanResources(scan, visit);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('mesh shading resources cannot be read', 'unreadable-resource');
-    }
+  const scan: MeshScan = { document, internals, options, plans: new Map(), categories: new CategoriesSeen(internals) };
+  const visit = (resource: ResourceVisit): void => {
+    scanResources(scan, resource);
+  };
+  const walk = pagesWalk(internals, visit, 'mesh shading resources cannot be read');
+  for (const page of pageResources(internals)) {
+    walk(page);
   }
   const discarded: Array<PdfReference> = [];
   for (const plan of scan.plans.values()) {

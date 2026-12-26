@@ -204,15 +204,21 @@ const replaceColor = (scan: Scan, dictionary: PdfDictionaryEntries, key: Uint8Ar
   return true;
 };
 
-const planAnnotations = (scan: Scan, page: PdfReference): void => {
-  const owner = scan.internals.objects.deref(page);
-  const pageDictionary = dictionaryOf(owner);
-  const annotations = scan.internals.objects.deref(pageDictionary?.get(ANNOTS));
+/** Plans the annotations of `page`, each once however many pages or items name it; `seen` holds the Annots arrays and annotations planned, by `referenceKey`. */
+const planAnnotations = (scan: Scan, page: PdfReference, seen: Set<string>): void => {
+  const first = (reference: PdfReference): boolean => {
+    const key = referenceKey(reference);
+    const known = seen.has(key);
+    seen.add(key);
+    return !known;
+  };
+  const list = dictionaryOf(scan.internals.objects.deref(page))?.get(ANNOTS);
+  const annotations = list?.kind === 'reference' && !first(list) ? undefined : scan.internals.objects.deref(list);
   if (annotations?.kind !== 'array') {
     return;
   }
   for (const entry of annotations.items) {
-    if (entry.kind !== 'reference') {
+    if (entry.kind !== 'reference' || !first(entry)) {
       continue;
     }
     const annotation = scan.internals.objects.deref(entry);
@@ -300,12 +306,9 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
       planCurrent(scan, carrier, { cache: painted.cache, current: plan === undefined });
     }
   }
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing', 'color-space');
-    }
-    planAnnotations(scan, entry.reference);
+  const annotated = new Set<string>();
+  for (const entry of internals.pages) {
+    planAnnotations(scan, entry.reference, annotated);
   }
   return apply(scan);
 };

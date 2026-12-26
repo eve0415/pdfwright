@@ -6,6 +6,8 @@ import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { PageResources } from './pageResources.ts';
 import type { ShadingIntents } from './paintScan.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -17,18 +19,20 @@ import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionText } from './functionText.ts';
 import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
+import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
+/** The shadings converted, those written directly in a resource dictionary counted once however many pages share it and paint them with the same intents. */
 export interface ShadingConversionReport {
   readonly shadings: number;
   readonly approximations: ReadonlyArray<{ readonly maxDeltaE2000: number }>;
@@ -57,11 +61,16 @@ interface ShadingPlan {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
-interface DirectShadingPlan {
-  readonly page: PdfReference;
-  readonly resources: PdfDictionaryEntries;
+interface NamedShadingPlan {
   readonly name: Uint8Array;
   readonly shading: ShadingPlan;
+}
+
+/** The pages whose resources are one dictionary and whose content paints each direct shading in it with one intent, and those shadings. */
+interface PageShadingPlans {
+  readonly references: Array<PdfReference>;
+  readonly resources: PdfDictionaryEntries;
+  readonly plans: ReadonlyArray<NamedShadingPlan>;
 }
 
 interface CarrierShadingPlan {
@@ -84,7 +93,6 @@ const SHADING_TYPE = pdfName('ShadingType').bytes;
 const FUNCTION = pdfName('Function').bytes;
 const DOMAIN = pdfName('Domain').bytes;
 const BACKGROUND = pdfName('Background').bytes;
-const RESOURCES = pdfName('Resources').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -244,7 +252,14 @@ const planShading = (
   };
 };
 
-const scanResources = (context: ShadingContext, plans: Map<number, ShadingPlan>, usage: ShadingIntents): void => {
+/** What the pass plans outside the resources of pages and carriers: indirect shadings, and shading patterns that hold their shading, by object number. */
+interface SharedPlans {
+  readonly plans: Map<number, ShadingPlan>;
+  readonly patternPlans: Map<number, PatternShadingPlan>;
+  readonly categories: CategoriesSeen;
+}
+
+const scanResources = (context: ShadingContext, { plans, patternPlans, categories }: SharedPlans, usage: ShadingIntents): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -262,17 +277,10 @@ const scanResources = (context: ShadingContext, plans: Map<number, ShadingPlan>,
       plans.set(value.objectNumber, planned);
     }
   };
-  const category = internals.objects.deref(context.resources.get(SHADING));
-  if (category?.kind === 'dictionary') {
-    for (const [, value] of category.entries.entries()) {
-      planReference(value);
-    }
+  for (const [, value] of categories.entries(context.resources, SHADING, COLOR_SPACE)) {
+    planReference(value);
   }
-  const patterns = internals.objects.deref(context.resources.get(PATTERN));
-  if (patterns?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of patterns.entries.entries()) {
+  for (const [, value] of categories.entries(context.resources, PATTERN, COLOR_SPACE)) {
     const pattern = internals.objects.deref(value);
     if (pattern?.kind !== 'dictionary') {
       continue;
@@ -281,63 +289,53 @@ const scanResources = (context: ShadingContext, plans: Map<number, ShadingPlan>,
       continue;
     }
     const shading = pattern.entries.get(SHADING);
-    if (shading !== undefined) {
+    if (shading?.kind === 'dictionary' && value.kind === 'reference' && !patternPlans.has(value.objectNumber)) {
+      const planned = planShading({ ...context, intent: usage.patterns.get(value.objectNumber) }, undefined, shading);
+      if (planned !== undefined) {
+        patternPlans.set(value.objectNumber, { pattern: value, shading: planned });
+      }
+    } else if (shading !== undefined) {
       planReference(shading);
     }
   }
 };
 
-const directPatternPlans = (context: ShadingContext, plans: Map<number, PatternShadingPlan>, usage: ShadingIntents): void => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
+/** What planning the direct shadings of pages keeps: the plans, by the dictionary and the intents its shadings are painted with, and the names of the direct shadings of each dictionary. */
+interface PageShadings {
+  readonly plans: Map<string, PageShadingPlans>;
+  readonly names: Map<string, ReadonlyArray<Uint8Array>>;
+}
+
+/** Plans the direct shadings of the resources of `page`, once for the pages that share the dictionary and paint each of them with the same intent. */
+const planPageShadings = (context: ShadingContext, page: PageResources, state: PageShadings & { readonly usage: ShadingIntents }): void => {
+  const { plans, names: known, usage } = state;
+  const category = documentInternals(context.document).objects.deref(page.entries.get(SHADING));
+  const shadings = category?.kind === 'dictionary' ? category.entries : undefined;
+  let names = known.get(page.key);
+  if (names === undefined) {
+    names = [...(shadings?.entries() ?? [])].flatMap(([name, value]) => (value.kind === 'dictionary' ? [name] : []));
+    known.set(page.key, names);
+  } else {
+    // Every page that shares the dictionary looks the intent of each up again.
+    chargeItems(names.length);
   }
-  const category = internals.objects.deref(context.resources.get(PATTERN));
-  if (category?.kind !== 'dictionary') {
+  if (names.length === 0) {
     return;
   }
-  for (const [, value] of category.entries.entries()) {
-    if (value.kind !== 'reference' || plans.has(value.objectNumber)) {
-      continue;
-    }
-    const pattern = internals.objects.deref(value);
-    if (pattern?.kind !== 'dictionary') {
-      continue;
-    }
-    if (integerIn(internals, pattern.entries.get(PATTERN_TYPE)) !== 2) {
-      continue;
-    }
-    const direct = pattern.entries.get(SHADING);
-    if (direct?.kind !== 'dictionary') {
-      continue;
-    }
-    const shading = planShading({ ...context, intent: usage.patterns.get(value.objectNumber) }, undefined, direct);
-    if (shading !== undefined) {
-      plans.set(value.objectNumber, { pattern: value, shading });
-    }
+  const { reference } = page.entry;
+  const intents = names.map(name => usage.direct.get(useKey(referenceKey(reference), name)));
+  const key = `${page.key}|${intents.join(',')}`;
+  const alike = plans.get(key);
+  if (alike !== undefined) {
+    alike.references.push(reference);
+    return;
   }
-};
-
-const directPagePlans = (context: ShadingContext, page: PdfReference, usage: ShadingIntents): Array<DirectShadingPlan> => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const category = internals.objects.deref(context.resources.get(SHADING));
-  if (category?.kind !== 'dictionary') {
-    return [];
-  }
-  const plans: Array<DirectShadingPlan> = [];
-  for (const [name, value] of category.entries.entries()) {
-    if (value.kind !== 'dictionary') {
-      continue;
-    }
-    const shading = planShading({ ...context, intent: usage.direct.get(useKey(referenceKey(page), name)) }, undefined, value);
-    if (shading !== undefined) {
-      plans.push({ page, resources: context.resources, name, shading });
-    }
-  }
-  return plans;
+  const planned = names.flatMap((name, index): Array<NamedShadingPlan> => {
+    const value = shadings?.get(name);
+    const shading = value?.kind === 'dictionary' ? planShading({ ...context, intent: intents[index] }, undefined, value) : undefined;
+    return shading === undefined ? [] : [{ name, shading }];
+  });
+  plans.set(key, { references: [reference], resources: page.entries, plans: planned });
 };
 
 const carrierShadingPlans = (
@@ -380,49 +378,27 @@ const convertedDictionary = ({ document, functions }: ShadingWriter, plan: Shadi
   return dictionary;
 };
 
-const applyDirectPages = (writer: ShadingWriter, plans: ReadonlyArray<DirectShadingPlan>): Array<PdfReference> => {
+const applyDirectPages = (writer: ShadingWriter, groups: Iterable<PageShadingPlans>): Array<PdfReference> => {
   const { document } = writer;
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const grouped = new Map<number, Array<DirectShadingPlan>>();
-  for (const plan of plans) {
-    const list = grouped.get(plan.page.objectNumber) ?? [];
-    list.push(plan);
-    grouped.set(plan.page.objectNumber, list);
-  }
+  const internals = documentInternals(document);
   const discarded: Array<PdfReference> = [];
-  for (const group of grouped.values()) {
-    const [first] = group;
-    if (first === undefined) {
+  for (const { references, resources: original, plans } of groups) {
+    const category = internals.objects.deref(original.get(SHADING));
+    if (plans.length === 0 || category?.kind !== 'dictionary') {
       continue;
     }
-    const page = document.get(first.page);
-    if (page.kind !== 'dictionary') {
-      return invalid('page is not a dictionary');
-    }
-    const category = internals.objects.deref(first.resources.get(SHADING));
-    if (category?.kind !== 'dictionary') {
-      return invalid('Shading resources are missing');
-    }
     const mapped = new PdfDictionaryEntries(category.entries.entries());
-    for (const plan of group) {
-      mapped.set(plan.name, { kind: 'dictionary', entries: convertedDictionary(writer, plan.shading) });
-      discarded.push(...plan.shading.discarded);
+    for (const { name, shading } of plans) {
+      mapped.set(name, { kind: 'dictionary', entries: convertedDictionary(writer, shading) });
+      discarded.push(...shading.discarded);
     }
-    const resources = new PdfDictionaryEntries(first.resources.entries());
+    const resources = new PdfDictionaryEntries(original.entries());
     const oldShadings = resources.get(SHADING);
     if (oldShadings?.kind === 'reference') {
       discarded.push(oldShadings);
     }
     resources.set(SHADING, pdfDictionary(mapped));
-    const oldResources = page.entries.get(RESOURCES);
-    if (oldResources?.kind === 'reference') {
-      discarded.push(oldResources);
-    }
-    page.entries.set(RESOURCES, pdfDictionary(resources));
-    document.set(first.page, page);
+    discarded.push(...replacePageResources(document, references, resources));
   }
   return discarded;
 };
@@ -492,34 +468,23 @@ export const convertShadings = (
       : { indirect: new Map(), direct: new Map(), patterns: new Map() };
   const plans = new Map<number, ShadingPlan>();
   const patternPlans = new Map<number, PatternShadingPlan>();
-  const direct: Array<DirectShadingPlan> = [];
+  const pageShadings: PageShadings = { plans: new Map(), names: new Map() };
   const carrierDirect: Array<CarrierShadingPlan> = [];
   const seenCarriers = carrierSeen();
   const shared = { document, options, functions: new Map<string, ConvertedCmykFunction>() };
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      return invalid('page entry is missing');
-    }
-    const effective = document.page(page).resources();
+  const sharedPlans: SharedPlans = { plans, patternPlans, categories: new CategoriesSeen(internals) };
+  const visit = ({ resources }: ResourceVisit): void => {
+    scanResources({ ...shared, resources }, sharedPlans, usage);
+  };
+  const walk = pagesWalk(internals, visit, 'shading resources cannot be read');
+  for (const page of pageResources(internals)) {
+    const context = { ...shared, resources: page.entries };
+    planPageShadings(context, page, { ...pageShadings, usage });
     // Plans are appended one at a time, because a page can hold more of them than one call takes arguments.
-    for (const plan of directPagePlans({ ...shared, resources: effective }, entry.reference, usage)) {
-      direct.push(plan);
-    }
-    for (const plan of carrierShadingPlans({ ...shared, resources: effective }, { index: page, reference: entry.reference }, { seen: seenCarriers, usage })) {
+    for (const plan of carrierShadingPlans(context, { index: page.index, reference: page.entry.reference }, { seen: seenCarriers, usage })) {
       carrierDirect.push(plan);
     }
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: effective };
-    const unreadable = walkResources(internals, entry, {
-      resources,
-      visit: visit => {
-        scanResources({ ...shared, resources: visit.resources }, plans, usage);
-        directPatternPlans({ ...shared, resources: visit.resources }, patternPlans, usage);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('shading resources cannot be read', 'unreadable-resource');
-    }
+    walk(page);
   }
   const discarded: Array<PdfReference> = [];
   const writer: ShadingWriter = { document, functions: new Map() };
@@ -540,9 +505,10 @@ export const convertShadings = (
     document.set(plan.pattern, pdfDictionary(dictionary));
     discarded.push(...plan.shading.discarded);
   }
-  for (const reference of [...applyDirectPages(writer, direct), ...applyDirectCarriers(writer, carrierDirect, seenCarriers)]) {
+  for (const reference of [...applyDirectPages(writer, pageShadings.plans.values()), ...applyDirectCarriers(writer, carrierDirect, seenCarriers)]) {
     discarded.push(reference);
   }
+  const direct = [...pageShadings.plans.values()].flatMap(page => page.plans);
   if (plans.size > 0 || patternPlans.size > 0 || direct.length > 0 || carrierDirect.length > 0) {
     deleteDiscarded(document, internals, discarded);
     internals.objects.requireFullRewrite('color-conversion');

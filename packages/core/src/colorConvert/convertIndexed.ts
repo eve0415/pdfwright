@@ -2,6 +2,8 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { PageResources } from './pageResources.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
@@ -12,13 +14,14 @@ import { nameEquals } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
+import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { convertsToCmyk, resolveSourceSpace } from './sourceSpace.ts';
 
+/** The Indexed spaces converted, those of a resource dictionary counted once however many pages share it. */
 export interface IndexedConversionReport {
   readonly indexed: number;
 }
@@ -31,15 +34,10 @@ interface IndexedContext {
   readonly replace: (space: SourceSpace) => PdfDirectObject | undefined;
 }
 
+/** The new resources of the pages whose resources are one dictionary, or undefined when no space in it is replaced. */
 interface PageUpdate {
-  readonly reference: PdfReference;
-  readonly resources: PdfDictionaryEntries;
-  readonly discarded: ReadonlyArray<PdfReference>;
-}
-
-interface PageResult {
-  readonly update: PageUpdate | undefined;
-  readonly count: number;
+  readonly references: Array<PdfReference>;
+  readonly converted: ResourceResult;
 }
 
 interface ResourceResult {
@@ -50,7 +48,7 @@ interface ResourceResult {
 
 /** The new resources that one pass gives pages, carriers and images. */
 interface ResourceUpdates {
-  readonly pages: ReadonlyArray<PageUpdate>;
+  readonly pages: ReadonlyMap<string, PageUpdate>;
   readonly images: ReadonlyMap<number, ImageUpdate>;
   readonly carriers: ReadonlyArray<CarrierUpdate>;
   readonly seen: CarrierSeen;
@@ -75,7 +73,6 @@ interface ImageUpdate {
 }
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
-const RESOURCES = pdfName('Resources').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 
@@ -194,26 +191,25 @@ const convertedResources = (context: IndexedContext): ResourceResult => {
   return { resources: changed, discarded, count };
 };
 
-const pageUpdate = (context: Omit<IndexedContext, 'resources'>, index: number): PageResult => {
-  const page = context.document.page(index);
-  const converted = convertedResources({ ...context, resources: page.resources() });
-  return {
-    update: converted.resources === undefined ? undefined : { reference: page.reference, resources: converted.resources, discarded: converted.discarded },
-    count: converted.count,
-  };
+/** Plans the resources of `page`, once for the pages that share them, and gives the number of spaces it replaces in them for the first of those pages. */
+const planPage = (context: Omit<IndexedContext, 'resources'>, page: PageResources, updates: Map<string, PageUpdate>): number => {
+  const known = updates.get(page.key);
+  if (known !== undefined) {
+    known.references.push(page.entry.reference);
+    return 0;
+  }
+  const converted = convertedResources({ ...context, resources: page.entries });
+  updates.set(page.key, { references: [page.entry.reference], converted });
+  return converted.count;
 };
 
-const planImages = (context: Omit<IndexedContext, 'replace'>, updates: Map<number, ImageUpdate>): void => {
+const planImages = (context: Omit<IndexedContext, 'replace'>, categories: CategoriesSeen, updates: Map<number, ImageUpdate>): void => {
   const { document, resources, options } = context;
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const category = internals.objects.deref(resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
+  for (const [, value] of categories.entries(resources, XOBJECT, COLOR_SPACE)) {
     if (value.kind !== 'reference') {
       continue;
     }
@@ -269,22 +265,15 @@ const planCarriers = (
 };
 
 const applyUpdates = (document: LoadedDocument, internals: DocumentInternals, updates: ResourceUpdates): void => {
-  if (updates.pages.length === 0 && updates.images.size === 0 && updates.carriers.length === 0) {
+  const pages = [...updates.pages.values()];
+  if (pages.every(({ converted }) => converted.resources === undefined) && updates.images.size === 0 && updates.carriers.length === 0) {
     return;
   }
   const discarded: Array<PdfReference> = [];
-  for (const update of updates.pages) {
-    const page = document.get(update.reference);
-    if (page.kind !== 'dictionary') {
-      return invalid('page is not a dictionary');
+  for (const { references, converted } of pages) {
+    if (converted.resources !== undefined) {
+      discarded.push(...replacePageResources(document, references, converted.resources), ...converted.discarded);
     }
-    const oldResources = page.entries.get(RESOURCES);
-    if (oldResources?.kind === 'reference') {
-      discarded.push(oldResources);
-    }
-    discarded.push(...update.discarded);
-    page.entries.set(RESOURCES, pdfDictionary(update.resources));
-    document.set(update.reference, page);
   }
   for (const update of updates.images.values()) {
     const dictionary = new PdfDictionaryEntries(update.image.dictionary.entries());
@@ -310,7 +299,7 @@ export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteC
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const pages: Array<PageUpdate> = [];
+  const pages = new Map<string, PageUpdate>();
   const images = new Map<number, ImageUpdate>();
   const carriers: Array<CarrierUpdate> = [];
   const seen = carrierSeen();
@@ -324,25 +313,16 @@ export const convertIndexedSpaces = (document: LoadedDocument, options: RewriteC
       return convertedIndexedResource(options, space);
     },
   };
+  const categories = new CategoriesSeen(internals);
+  const visit = ({ resources }: ResourceVisit): void => {
+    planImages({ document, resources, options }, categories, images);
+  };
+  const walk = pagesWalk(internals, visit, 'Indexed image resources cannot be read');
   let indexed = 0;
-  for (const [index, entry] of internals.pages.entries()) {
-    const planned = pageUpdate(shared, index);
-    if (planned.update !== undefined) {
-      pages.push(planned.update);
-    }
-    indexed += planned.count;
-    const context = { ...shared, resources: document.page(index).resources() };
-    indexed += planCarriers(context, { index, reference: entry.reference }, { seen, updates: carriers });
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(index).resources() };
-    const unreadable = walkResources(internals, entry, {
-      resources,
-      visit: visit => {
-        planImages({ document, resources: visit.resources, options }, images);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('Indexed image resources cannot be read', 'unreadable-resource');
-    }
+  for (const page of pageResources(internals)) {
+    indexed += planPage(shared, page, pages);
+    indexed += planCarriers({ ...shared, resources: page.entries }, { index: page.index, reference: page.entry.reference }, { seen, updates: carriers });
+    walk(page);
   }
   applyUpdates(document, internals, { pages, images, carriers, seen });
   return { indexed: indexed + images.size };
@@ -357,20 +337,16 @@ export const convertPatternSpaces = (document: LoadedDocument, options: RewriteC
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const pages: Array<PageUpdate> = [];
+  const pages = new Map<string, PageUpdate>();
   const carriers: Array<CarrierUpdate> = [];
   const seen = carrierSeen();
   const shared = { document, options, replace: (space: SourceSpace): PdfDirectObject | undefined => convertedPatternSpace(options, space) };
   // The form pass adds the copies it makes of drawn forms as new objects.
   const converted = ({ role, owner }: ResourceCarrier): boolean =>
     role !== 'form' || owner.kind !== 'object' || drawn.has(owner.reference.objectNumber) || internals.objects.added(owner.reference.objectNumber);
-  for (const [index, entry] of internals.pages.entries()) {
-    const planned = pageUpdate(shared, index);
-    if (planned.update !== undefined) {
-      pages.push(planned.update);
-    }
-    const context = { ...shared, resources: document.page(index).resources() };
-    planCarriers(context, { index, reference: entry.reference }, { seen, updates: carriers, converted });
+  for (const page of pageResources(internals)) {
+    planPage(shared, page, pages);
+    planCarriers({ ...shared, resources: page.entries }, { index: page.index, reference: page.entry.reference }, { seen, updates: carriers, converted });
   }
   applyUpdates(document, internals, { pages, images: new Map(), carriers, seen });
 };

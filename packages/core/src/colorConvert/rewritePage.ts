@@ -1,7 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { NamedInlineImage } from './inlineResources.ts';
-import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
+import type { ResourceCopy } from './resourceCopies.ts';
+import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -9,23 +9,23 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
-import { addInlineXObjects } from './inlineResources.ts';
-import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
+import { chooseOverprintNames } from './overprintResources.ts';
+import { pageResources } from './pageResources.ts';
+import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
+import { spaceCache } from './sourceSpace.ts';
 
 interface PreparedPage {
   readonly reference: PdfReference;
   readonly encoded: Uint8Array;
   readonly oldContent: PdfDirectObject | undefined;
-  readonly resources: PdfDictionaryEntries;
-  readonly overprintNames: OverprintNames;
-  readonly overprintAdjustments: number;
-  readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
+  /** The Resources it is given, when its conversion adds overprint states or image XObjects. */
+  readonly copy: ResourceCopy | undefined;
 }
 
 export interface PageRewriteReport {
@@ -69,6 +69,12 @@ const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<Pr
     throw new ValidationError('document internals are unavailable');
   }
   const discarded: Array<PdfReference> = [];
+  const copies = new ResourceCopies(document, internals);
+  for (const { copy } of prepared) {
+    if (copy !== undefined) {
+      copies.plan(copy);
+    }
+  }
   for (const item of prepared) {
     const page = document.get(item.reference);
     if (page.kind !== 'dictionary') {
@@ -83,16 +89,12 @@ const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<Pr
     dictionary.delete(LENGTH);
     const reference = document.object({ kind: 'stream', dictionary, data: item.encoded });
     page.entries.set(CONTENTS, reference);
-    if (item.overprintAdjustments > 0 || item.newInlineImages.length > 0) {
+    if (item.copy !== undefined) {
       const oldResources = page.entries.get(RESOURCES);
       if (oldResources?.kind === 'reference') {
         discarded.push(oldResources);
       }
-      if (item.overprintAdjustments > 0) {
-        addOverprintStates(document, item.resources, item.overprintNames);
-      }
-      addInlineXObjects(document, item.resources, item.newInlineImages);
-      page.entries.set(RESOURCES, pdfDictionary(item.resources));
+      page.entries.set(RESOURCES, copies.write(item.copy));
     }
     document.set(item.reference, page);
   }
@@ -111,19 +113,15 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
   let kOnly = 0;
   let overprintAdjustments = 0;
   let inlineImages = 0;
-  for (let index = 0; index < document.pageCount; index++) {
-    const entry = internals.pages[index];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing');
-    }
+  const cache = spaceCache();
+  for (const { entry, entries: resources, key } of pageResources(internals)) {
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
       throw new ValidationError(`page content cannot be converted: ${content.problems.map(problem => problem.detail).join('; ')}`, 'color-operator');
     }
     const decoded = combineContentStreams(content.streams);
-    const resources = document.page(index).resources();
     const names = chooseOverprintNames(document, resources);
-    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names });
+    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names, cache });
     if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
       continue;
     }
@@ -134,14 +132,13 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
     if (page.kind !== 'dictionary') {
       throw new ValidationError('page is not a dictionary');
     }
+    const overprint = rewritten.overprintAdjustments > 0 ? names : undefined;
+    const images = rewritten.newInlineImages;
     prepared.push({
       reference: entry.reference,
       encoded: deflateStreamBytes(rewritten.bytes),
       oldContent: page.entries.get(CONTENTS),
-      resources,
-      overprintNames: names,
-      overprintAdjustments: rewritten.overprintAdjustments,
-      newInlineImages: rewritten.newInlineImages,
+      copy: overprint === undefined && images.length === 0 ? undefined : { resources, identity: key, forms: [], overprint, images },
     });
     operators += rewritten.operators;
     kOnly += rewritten.kOnly;

@@ -14,12 +14,12 @@ import { inherited } from '../document/loadedPage.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { fontKey, pageResourcesOwner } from '../font/loadFont.ts';
-import { pdfName, pdfReference } from '../object/pdfObject.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { PdfDictionaryEntries, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
-import { walkAcroFormResources as walkAcroFormResourcesRaw, walkResources as walkResourcesRaw } from './walkResources.ts';
+import { resourceWalk, walkAcroFormResources as walkAcroFormResourcesRaw, walkResources as walkResourcesRaw } from './walkResources.ts';
 
 const interpretPage = inOperationOf(interpretPageRaw);
 
@@ -88,6 +88,54 @@ const reference = (objectNumber: number): PdfDirectObject => ({ kind: 'reference
 const annotation = (number: number, flags: string): TestObject => ({
   number,
   body: `<</Type/Annot/Subtype/Square/Rect[0 0 1 1]${flags}/AP<</N 10 0 R/D 12 0 R>>>>`,
+});
+
+describe('a walk over several pages', () => {
+  it('visits each dictionary and font once, for the first page that reaches it, and reports each unreadable object once', () => {
+    // Every page reaches form 10 through the XObject category 7, and font 8 and the broken font 9 through the Font category 6; the third page has a dictionary of its own.
+    const document = internals('/Resources<</XObject 7 0 R/Font 6 0 R>>', [
+      { number: 6, body: '<</F 8 0 R/Broken 9 0 R>>' },
+      { number: 7, body: '<</Fm 10 0 R>>' },
+      { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      { number: 9, body: '<</Broken (unterminated' },
+      { number: 10, body: streamBody('/Subtype/Form/BBox[0 0 1 1]/Resources 11 0 R', '') },
+      { number: 11, body: '<</Font 6 0 R>>' },
+      { number: 12, body: streamBody('/Subtype/Form/BBox[0 0 1 1]/Resources<</Mark 12>>', '') },
+    ]);
+    const [page] = document.pages;
+    if (page === undefined) {
+      throw new Error('the document has no page');
+    }
+    const shared = inherited(document.objects, page, { key: pdfName('Resources').bytes })?.value;
+    const own: PdfDirectObject = {
+      kind: 'dictionary',
+      entries: new PdfDictionaryEntries([
+        [pdfName('XObject').bytes, pdfDictionary(new PdfDictionaryEntries([[pdfName('Own').bytes, pdfReference(12, 0)]]))],
+        [pdfName('Font').bytes, pdfReference(6, 0)],
+      ]),
+    };
+    const visits: Array<ReadonlyArray<ResourceOrigin>> = [];
+    const fonts: Array<PdfDirectObject> = [];
+    const next = resourceWalk(document, {
+      visit: ({ origins }) => {
+        visits.push(origins);
+      },
+      font: ({ value }) => {
+        fonts.push(value);
+      },
+    });
+    const visited = (resources: PdfDirectObject | undefined, key: string) => {
+      visits.length = 0;
+      fonts.length = 0;
+      const { length } = inOperation(() => next(page, { resources, key }));
+      return { origins: visits.flat().map(origin => origin.kind), fonts: [...fonts], unreadable: length };
+    };
+    expect([visited(shared, 'shared'), visited(shared, 'shared'), visited(own, 'own')]).toStrictEqual([
+      { origins: ['page', 'form'], fonts: [reference(8)], unreadable: 1 },
+      { origins: [], fonts: [], unreadable: 0 },
+      { origins: ['page', 'form'], fonts: [], unreadable: 0 },
+    ]);
+  });
 });
 
 // A key that does not depend on the order an object's properties were written in, so that unordered lists can be compared item by item.

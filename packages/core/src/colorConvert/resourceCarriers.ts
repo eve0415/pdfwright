@@ -59,8 +59,8 @@ export interface CarrierSeen {
   readonly appearances: Set<number>;
   /** The indirect dictionaries and arrays whose entries a walk has queued, by object number and how they were read: as Resources, as an XObject or Pattern category, as an ExtGState category, or as a page's Annots array. */
   readonly expanded: Set<string>;
-  /** The directly stored fonts in the direct Font category of each indirect Resources a walk has queued, by its object number, which later holders of it queue again without examining the rest of the category. */
-  readonly directFonts: Map<number, ReadonlyArray<readonly [Uint8Array, PdfObject]>>;
+  /** The directly stored fonts in the direct Font category of each shared Resources a walk has queued, by `sharedKey`, which later holders of it queue again without examining the rest of the category. */
+  readonly directFonts: Map<string, ReadonlyArray<readonly [Uint8Array, PdfObject]>>;
   /** Whether each reference a walk checked reads as null, by `referenceKey`, so that a later walk does not read the object again. */
   readonly nulls: Map<string, boolean>;
   /** The most steps the walks may take together, where a step is one resource entry, annotation or appearance a walk examines; every carrier costs one. */
@@ -140,6 +140,14 @@ const carrierRole = (internals: DocumentInternals, object: PdfObject): 'form' | 
   }
   return object.kind === 'dictionary' && nameIs(internals.objects.deref(object.entries.get(SUBTYPE)), 'Type3') ? 'type3' : undefined;
 };
+
+/** How several holders share one resource dictionary: as the indirect object `reference`, or as the direct dictionary that the page tree node `reference` gives the pages below it (ISO 32000-1:2008, 7.7.3.4). */
+interface SharedResources {
+  readonly kind: 'resources' | 'inherited';
+  readonly reference: PdfReference;
+}
+
+const sharedKey = ({ kind, reference }: SharedResources): string => `${kind} ${referenceKey(reference)}`;
 
 // `depth` is how many carriers deep the entry sits below the page, counting itself.
 type PendingCarrier =
@@ -261,11 +269,11 @@ class CarrierWalk {
     }
     const listed = { ...carrier, resources: own.entries };
     this.carriers.push(listed);
-    this.enqueue(own.entries, listed, value, depth + 1);
+    this.enqueue(own.entries, listed, value?.kind === 'reference' ? { kind: 'resources', reference: value } : undefined, depth + 1);
   }
 
   // The entries of an indirect dictionary reach the same carriers whichever holder names it, so they are queued once per pass; a dictionary shared by many holders then costs its size once rather than once per holder.
-  private expand(value: PdfDirectObject | undefined, reading: 'resources' | 'category' | 'states' | 'annotations'): boolean {
+  private expand(value: PdfDirectObject | undefined, reading: 'resources' | 'inherited' | 'category' | 'states' | 'annotations'): boolean {
     if (value?.kind !== 'reference') {
       return true;
     }
@@ -298,9 +306,9 @@ class CarrierWalk {
     return { kind: 'category', reference: value };
   }
 
-  // `reference` is how the holder names `resources`. When an earlier walk queued that dictionary, only the directly stored fonts of its direct Font category are queued again, because they are replaced through the holder; they are recorded when it is first queued, so a later holder does not examine the other entries.
-  private enqueue(resources: PdfDictionaryEntries, holder: CarrierHolder, reference: PdfDirectObject | undefined, depth: number): void {
-    const fresh = this.expand(reference, 'resources');
+  // `shared` is how holders share `resources`, if they can. When an earlier walk queued that dictionary, only the directly stored fonts of its direct Font category are queued again, because they are replaced through the holder; they are recorded when it is first queued, so a later holder does not examine the other entries.
+  private enqueue(resources: PdfDictionaryEntries, holder: CarrierHolder, shared: SharedResources | undefined, depth: number): void {
+    const fresh = shared === undefined || this.expand(shared.reference, shared.kind);
     const found: Array<PendingCarrier> = [];
     for (const key of fresh ? [XOBJECT, PATTERN] : []) {
       const category = this.expand(resources.get(key), 'category') ? this.internals.objects.deref(resources.get(key)) : undefined;
@@ -310,9 +318,9 @@ class CarrierWalk {
     }
     const slot = this.fontSlot(resources.get(FONT), holder);
     if (slot !== undefined && fresh) {
-      this.fonts(resources, reference, { slot, found, depth });
-    } else if (slot !== undefined && reference?.kind === 'reference') {
-      for (const [name, font] of this.seen.directFonts.get(reference.objectNumber) ?? []) {
+      this.fonts(resources, shared, { slot, found, depth });
+    } else if (slot !== undefined && shared !== undefined) {
+      for (const [name, font] of this.seen.directFonts.get(sharedKey(shared)) ?? []) {
         this.found(found, { kind: 'font', slot, name, font, depth });
       }
     }
@@ -331,10 +339,10 @@ class CarrierWalk {
     }
   }
 
-  // Adds every entry of the Font category in `resources` to `found`, and records its directly stored fonts for an indirect `reference`.
+  // Adds every entry of the Font category in `resources` to `found`, and records its directly stored fonts for the holders that share it.
   private fonts(
     resources: PdfDictionaryEntries,
-    reference: PdfDirectObject | undefined,
+    shared: SharedResources | undefined,
     into: { slot: FontSlot; found: Array<PendingCarrier>; depth: number },
   ): void {
     const { slot, found, depth } = into;
@@ -348,8 +356,8 @@ class CarrierWalk {
         this.found(found, { kind: 'owner', value, appearance: false, depth });
       }
     }
-    if (reference?.kind === 'reference') {
-      this.seen.directFonts.set(reference.objectNumber, direct);
+    if (shared !== undefined) {
+      this.seen.directFonts.set(sharedKey(shared), direct);
     }
   }
 
@@ -385,8 +393,8 @@ class CarrierWalk {
     }
   }
 
-  resources(resources: PdfDictionaryEntries, holder: CarrierHolder, reference: PdfDirectObject | undefined): void {
-    this.enqueue(resources, holder, reference, 1);
+  resources(resources: PdfDictionaryEntries, holder: CarrierHolder, shared: SharedResources | undefined): void {
+    this.enqueue(resources, holder, shared, 1);
     this.drain();
   }
 
@@ -433,10 +441,16 @@ export const resourceCarriers = (
   seen: CarrierSeen,
 ): ReadonlyArray<ResourceCarrier> => {
   const walk = new CarrierWalk(internals, seen);
-  // Pages that name or inherit one indirect Resources dictionary share its entries, which the first such page queues.
+  // Pages that name or inherit one indirect Resources dictionary, or inherit one direct dictionary, share its entries, which the first such page queues.
   const entry = internals.pages[page.index];
-  const named = entry === undefined ? undefined : inherited(internals.objects, entry, { key: RESOURCES })?.value;
-  walk.resources(page.resources, { kind: 'page', index: page.index, reference: page.reference }, named?.kind === 'reference' ? named : undefined);
+  const found = entry === undefined ? undefined : inherited(internals.objects, entry, { key: RESOURCES });
+  let shared: SharedResources | undefined;
+  if (found?.value.kind === 'reference') {
+    shared = { kind: 'resources', reference: found.value };
+  } else if (found?.from !== undefined) {
+    shared = { kind: 'inherited', reference: found.from };
+  }
+  walk.resources(page.resources, { kind: 'page', index: page.index, reference: page.reference }, shared);
   walk.appearances(page.reference);
   return walk.carriers;
 };

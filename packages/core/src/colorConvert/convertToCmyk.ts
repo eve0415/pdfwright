@@ -6,7 +6,7 @@ import type { PdfX4MetadataOptions } from '../pdfx/writeMetadata.ts';
 import type { OutputIntentChange, OutputIntentOptions } from '../pdfx/writeOutputIntent.ts';
 import type { FormConversionReport } from './convertForms.ts';
 import type { GroupConversionReport } from './convertGroups.ts';
-import type { ImageConversionReport } from './convertImages.ts';
+import type { ImageConversionReport, ResourceSurvey } from './convertImages.ts';
 import type { IndexedConversionReport, PatternSpaces } from './convertIndexed.ts';
 import type { MeshConversionReport } from './convertMeshes.ts';
 import type { OtherCarrierReport } from './convertOtherCarriers.ts';
@@ -95,15 +95,16 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
           const plan = scanPaint(document, conversion, budget);
           const forms = convertForms(document, conversion, plan);
           const page = rewritePageColors(document, conversion);
-          const images = convertImages(document, conversion, plan);
+          const survey: ResourceSurvey = { colorSpaces: false, shadings: false };
+          const images = convertImages(document, conversion, plan, survey);
           // The passes after the images read the colour spaces, DefaultCMYK among them, so its profile is checked before they do, and again once every pass has written.
           checkProfiles();
           const patterns: PatternSpaces = { found: false };
-          const indexed = convertIndexedSpaces(document, conversion, patterns);
-          const spots = convertSpotSpaces(document, conversion);
+          const indexed = survey.colorSpaces ? convertIndexedSpaces(document, conversion, patterns) : { indexed: 0 };
+          const spots = survey.colorSpaces ? convertSpotSpaces(document, conversion) : { separations: 0, deviceN: 0, approximations: [] };
           // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
-          const shadings = convertShadings(document, conversion, budget, plan.inherited);
-          const meshes = convertMeshShadings(document, conversion);
+          const shadings = survey.shadings ? convertShadings(document, conversion, budget, plan.inherited) : { shadings: 0, approximations: [] };
+          const meshes = survey.shadings ? convertMeshShadings(document, conversion) : { meshes: 0, approximations: [] };
           const otherCarriers = convertOtherCarriers(document, conversion, plan);
           if (patterns.found) {
             convertPatternSpaces(document, conversion, new Set(plan.forms.map(form => form.reference.objectNumber)));

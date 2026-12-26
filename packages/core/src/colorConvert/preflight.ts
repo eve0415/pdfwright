@@ -14,7 +14,8 @@ import { parseIccProfile } from '../icc/iccProfile.ts';
 import { nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
+
+import { pageResources, pagesWalk } from './pageResources.ts';
 
 export interface ConversionPreflightPolicy {
   readonly applicationData?: 'refuse' | 'remove' | { readonly invalidate: PdfDate };
@@ -58,18 +59,19 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 
 const sameIdentity = (identity: Uint8Array, profile: IccProfile): boolean => identity.every((byte, index) => byte === profile.identity[index]);
 
-/** Checks every reachable owner because ISO 32000-1:2008, 14.5 permits private PieceInfo on the catalog, pages and form XObjects. */
-const checkApplicationData = (document: LoadedDocument, policy: ConversionPreflightPolicy): void => {
+/** Checks every reachable owner because ISO 32000-1:2008, 14.5 permits private PieceInfo on the catalog, pages and form XObjects. Returns whether any reachable dictionary can be a ColorSpace category that remaps DeviceGray or DeviceCMYK, true when none was read. */
+const checkApplicationData = (document: LoadedDocument, policy: ConversionPreflightPolicy): boolean => {
   if (policy.applicationData !== undefined && policy.applicationData !== 'refuse') {
-    return;
+    return true;
   }
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const found = { pieceInfo: false };
-  const reachable = reachableObjects(internals, object => {
-    found.pieceInfo ||= entriesOf(object)?.has(PIECE_INFO) === true;
+  const found = { pieceInfo: false, defaults: false };
+  const reachable = reachableObjects(internals, (dictionary, indirect) => {
+    found.pieceInfo ||= indirect && dictionary.has(PIECE_INFO);
+    found.defaults ||= dictionary.has(DEFAULT_GRAY) || dictionary.has(DEFAULT_CMYK);
   });
   if (reachable.unreadable.length > 0) {
     throw new ValidationError('reachable objects could not be checked for PieceInfo', 'unreadable-resource');
@@ -77,6 +79,7 @@ const checkApplicationData = (document: LoadedDocument, policy: ConversionPrefli
   if (found.pieceInfo) {
     throw new ValidationError('PieceInfo would be invalidated by colour conversion', 'application-data');
   }
+  return found.defaults;
 };
 
 const profileIdentityIn = (document: LoadedDocument, value: PdfDirectObject | undefined): Uint8Array | undefined => {
@@ -168,16 +171,9 @@ const checkResources = (document: LoadedDocument, destination: IccProfile, polic
       profiles.set(referenceKey(profileReference), profileReference);
     }
   };
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing', 'unreadable-resource');
-    }
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(page).resources() };
-    const unreadable = walkResources(internals, entry, { resources, visit });
-    if (unreadable.length > 0) {
-      throw new ValidationError('page resources could not be checked for default colour spaces', 'unreadable-resource');
-    }
+  const walk = pagesWalk(internals, visit, 'page resources could not be checked for default colour spaces');
+  for (const page of pageResources(internals)) {
+    walk(page);
   }
   return [...profiles.values()];
 };
@@ -191,9 +187,9 @@ export const checkConversionRefusals = (document: LoadedDocument, destination: I
   if (destination.header.profileClass !== 'output' || destination.header.colorSpace !== 'CMYK') {
     throw new ValidationError('colour conversion requires an output-class CMYK profile', 'color-space');
   }
-  checkApplicationData(document, policy);
+  const remapped = checkApplicationData(document, policy);
   checkOutputIntents(document, destination, policy);
-  const profiles = checkResources(document, destination, policy);
+  const profiles = remapped ? checkResources(document, destination, policy) : [];
   return () => {
     checkOutputIntents(document, destination, {});
     for (const profile of profiles) {
