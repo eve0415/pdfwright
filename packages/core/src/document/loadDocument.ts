@@ -496,13 +496,10 @@ interface LoadedParts {
   readonly read: ReadStructure;
   readonly log: LoadLog;
   readonly pages: ReadonlyArray<PageEntry>;
-  readonly maxNesting: number;
-  readonly maxDecodedBytes: number;
   readonly limits: OperationLimits & { readonly maxSourceReadBytes: number };
   readonly asciiOnlyColorants: boolean;
   readonly documentLimits: DocumentLimits;
   readonly loadSpent: LoadedDocument['loadSpent'];
-  readonly maxHeldBytes: number;
 }
 
 const VERSION = pdfName('Version').bytes;
@@ -530,7 +527,6 @@ class LoadedPdf implements LoadedDocument {
   /** The handles of `layers.groups`, in the same order. */
   private readonly layerHandles: Array<PdfOptionalContentGroup> = [];
   private readonly base: SaveBase | undefined;
-  private readonly maxDecodedBytes: number;
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
   private readonly documentLimits: DocumentLimits;
   private readonly spent: LoadedDocument['loadSpent'];
@@ -545,7 +541,6 @@ class LoadedPdf implements LoadedDocument {
       object: value => this.object(value),
     });
     this.base = parts.read.base;
-    this.maxDecodedBytes = parts.maxDecodedBytes;
     this.operationLimits = parts.limits;
     this.documentLimits = parts.documentLimits;
     this.spent = parts.loadSpent;
@@ -572,10 +567,10 @@ class LoadedPdf implements LoadedDocument {
       pages: this.pages,
       structure: this.sourceStructure,
       base: this.base,
-      maxDecodedBytes: parts.maxDecodedBytes,
+      maxDecodedBytes: parts.documentLimits.maxDecodedBytes,
       ...parts.limits,
-      maxNesting: parts.maxNesting,
-      maxHeldBytes: parts.maxHeldBytes,
+      maxNesting: parts.documentLimits.maxNesting,
+      maxHeldBytes: parts.documentLimits.maxHeldBytes,
       loadWarnings: parts.log.warnings.length,
       lowerPdfX4Version: catalogLowered => {
         this.pdfx4Version = true;
@@ -874,7 +869,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   decodeStream(reference: PdfReference, options?: DecodeStreamOptions): DecodedStream {
-    return this.operation(() => readDecodedStream(this.objects, reference, this.maxDecodedBytes, options, this.shown, internalsOf(this)));
+    return this.operation(() => readDecodedStream(this.objects, reference, this.documentLimits.maxDecodedBytes, options, this.shown, internalsOf(this)));
   }
 
   encodedStream(reference: PdfReference): EncodedStream {
@@ -886,7 +881,7 @@ class LoadedPdf implements LoadedDocument {
       const processed = imageRowsMaxProcessedBytes(this.operationLimits.maxProcessedBytes, options);
       return {
         maxProcessedBytes: processed,
-        rows: openImageRows(this.objects, reference, this.maxDecodedBytes, options, this.shown, imageRowsHeld(this.internals, options)),
+        rows: openImageRows(this.objects, reference, this.documentLimits.maxDecodedBytes, options, this.shown, imageRowsHeld(this.internals, options)),
       };
     });
     return Object.assign(readInSteps(rows, [this], { ...this.operationLimits, maxProcessedBytes }), rows.layout);
@@ -912,8 +907,9 @@ class LoadedPdf implements LoadedDocument {
     if (stream.dictionary.has(EXTERNAL_FILE)) {
       throw new InvalidArgumentError('an external-file stream cannot have its local data replaced');
     }
-    if (data.length > this.maxDecodedBytes) {
-      throw new ResourceLimitError('max-decoded-bytes', `replacement stream exceeds maxDecodedBytes (${String(this.maxDecodedBytes)} bytes)`);
+    const { maxDecodedBytes } = this.documentLimits;
+    if (data.length > maxDecodedBytes) {
+      throw new ResourceLimitError('max-decoded-bytes', `replacement stream exceeds maxDecodedBytes (${String(maxDecodedBytes)} bytes)`);
     }
     const compressed = deflateZlib(data);
     const dictionary = cloneDictionaryShallow(stream.dictionary);
@@ -1144,35 +1140,13 @@ export const loadDocumentHeld = (
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
   return withOperation([source], { ...limits, maxProcessedBytes: maxLoadProcessedBytes, processedBytesOption }, () => {
-    const document = load(source, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes, held: loadHeld });
+    // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
+    const endstreams = new EndstreamIndex(source);
+    const load = (): LoadedDocument => loadParts(source, endstreams, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes });
+    const document = loadHeld === undefined ? load() : holdLoad(loadHeld, source, endstreams, load);
     registerSourceOwner(document, allowance);
     return document;
   });
-};
-
-const load = (
-  source: ByteSource,
-  {
-    options,
-    limits,
-    maxLoadProcessedBytes,
-    maxHeldBytes,
-    maxLoadHeldBytes,
-    held,
-  }: {
-    options: LoadOptions;
-    limits: LoadedParts['limits'];
-    maxLoadProcessedBytes: number;
-    maxHeldBytes: number;
-    maxLoadHeldBytes: number;
-    held: HeldBytes | undefined;
-  },
-): LoadedDocument => {
-  // One index of the source's endstream keywords and runs of white space serves the cross-reference streams and the document's reads.
-  const endstreams = new EndstreamIndex(source);
-  return held === undefined
-    ? loadParts(source, endstreams, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes })
-    : holdLoad(held, source, endstreams, () => loadParts(source, endstreams, { options, limits, maxLoadProcessedBytes, maxHeldBytes, maxLoadHeldBytes }));
 };
 
 const loadParts = (
@@ -1277,8 +1251,6 @@ const loadParts = (
     read: { ...read, structure: { ...read.structure, status } },
     log,
     pages,
-    maxNesting: session.options.maxNesting,
-    maxDecodedBytes: session.options.maxDecodedBytes,
     limits,
     asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
     documentLimits: Object.freeze({
@@ -1299,6 +1271,5 @@ const loadParts = (
       maxLoadHeldBytes,
     }),
     loadSpent,
-    maxHeldBytes,
   });
 };
