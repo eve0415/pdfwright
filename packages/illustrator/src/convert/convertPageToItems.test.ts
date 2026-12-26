@@ -1436,6 +1436,20 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    it.each([
+      { case: 'a stroke at CA 0.5', content: '/G gs /A cs 1 sc 0 0 10 10 re B', alpha: '0.5', outcome: [['knockout'], 1] },
+      { case: 'a stroke at CA 0', content: '/G gs /A cs 1 sc 0 0 10 10 re B', alpha: '0', outcome: [['knockout'], 1] },
+      {
+        case: 'a stroke at CA 0.5, after a fill that keeps the colorant',
+        content: `/G gs /A cs 1 sc ${SQUARE} 0 0 10 10 re B`,
+        alpha: '0.5',
+        outcome: [['knockout', 'spot-identity'], 1],
+      },
+    ])('takes no colorant from a fill refused as knockout for $case', ({ content, alpha, outcome }) => {
+      const page = twice('0 0.25 0.75 0.5', `${content} /B cs 1 sc 20 0 10 10 re f`);
+      expect(outcomes({ ...page, resources: `${page.resources ?? ''}/ExtGState<</G<</ca 1/CA ${alpha}>>>>` }, AT_ORIGIN)).toStrictEqual([outcome]);
+    });
+
     // The first stroke is refused by the writer's rule for miter limits, then by the placement for its uneven pen, and then by one placement of two.
     it('takes a colorant from a stroke only where some placement writes it', () => {
       const uneven: PagePlacement = { matrix: [2, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 400, 100) };

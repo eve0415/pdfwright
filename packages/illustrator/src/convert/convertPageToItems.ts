@@ -431,6 +431,8 @@ class PageReader {
   // The spot of each colorant converted so far, by its bytes, and the bytes of each spot name, which the writer holds to one each.
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
+  // The spot the last converted colour added to them, undefined where it added none.
+  private added: { readonly key: string; readonly name: string } | undefined;
 
   constructor(document: LoadedDocument, pageIndex: number, reads: ImageReads, matrices: ReadonlyArray<AffineMatrix>) {
     this.matrices = matrices;
@@ -460,9 +462,14 @@ class PageReader {
       : undefined;
   }
 
-  // Refuses the fill read last, the last draw kept, for the stroke its operator paints.
+  // Refuses the fill read last, the last draw kept, for the stroke its operator paints. It is written nowhere, so a colorant it alone gave is not held against later ones.
   private retractFill(): void {
     this.draws.pop();
+    if (this.added !== undefined) {
+      this.spots.delete(this.added.key);
+      this.spotNames.delete(this.added.name);
+      this.added = undefined;
+    }
     this.keep(KNOCKOUT);
   }
 
@@ -723,6 +730,7 @@ class PageReader {
 
   // Whether the writer can hold the paint's spot beside those converted so far, which it then holds too: one alternate for each colorant's bytes, and one set of bytes for each name.
   private identified(paint: ConvertedPaint): boolean {
+    this.added = undefined;
     if (paint.kind === 'process') {
       return true;
     }
@@ -733,8 +741,11 @@ class PageReader {
     if ((earlierKey !== undefined && earlierKey !== key) || (earlier !== undefined && !sameAlternate(earlier.alternate, spot.alternate))) {
       return false;
     }
-    this.spots.set(key, spot);
-    this.spotNames.set(spot.name, key);
+    if (earlier === undefined) {
+      this.spots.set(key, spot);
+      this.spotNames.set(spot.name, key);
+      this.added = { key, name: spot.name };
+    }
     return true;
   }
 
