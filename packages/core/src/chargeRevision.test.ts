@@ -110,6 +110,8 @@ const expectedInputs = {
   heldLoadSource: 'd70a38d0ec9ebb569c54be675b10b83578cdcc9e9ae5b4525ccbc04ec09dfaa9',
   pollStringSource: '20730eb9b3ca0a5969929ecdb1e32b11747e58ed77f707c538b55f33083b9e45',
   targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
+  toleratedFormSource: '01fa70c064ec82123b73ed4348909bc631fde274c1880e25a097baf175652679',
+  damagedBoxSource: 'f866b5bad999ec131dc94762ce9972efe712db5b18cbbc2e7ffc9123a9361950',
   ownResourcesSource: '85ca5487808e6e57ea44d3b4a178c2a9f2f6c824d3753699d3350bed8cdcb3de',
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
   rectangleFillSource: '0e56c7aaab62a1229afa84ec182be0ed707f5a0c58f123b085ad5ead0f866cec',
@@ -1775,6 +1777,48 @@ const ownResourcesSource = (): Uint8Array<ArrayBuffer> => {
       ],
     },
   ]).bytes;
+};
+
+// A page with indirect ExtGState resources that inherits its MediaBox from a node and has a TrimBox inside it, in a file with a form whose one field is no signature, and bytes after its end, which make it tolerated.
+const toleratedFormSource = (): Uint8Array<ArrayBuffer> =>
+  latin1Bytes(
+    `${
+      buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/AcroForm 6 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/TrimBox[10 10 130 90]/Resources<</ExtGState 5 0 R>>/Contents 4 0 R>>' },
+            { number: 4, body: streamBody('', FILL) },
+            { number: 5, body: '<</Half<</ca 0.5>>>>' },
+            { number: 6, body: '<</Fields[7 0 R]>>' },
+            { number: 7, body: '<</FT/Tx/T(name)/V(value)>>' },
+          ],
+        },
+      ]).text
+    }junk\n`,
+  );
+
+// A page whose TrimBox is a member of a Flate object stream with a wrong checksum and names object 8.
+const damagedBoxSource = (): Uint8Array<ArrayBuffer> => {
+  const { bytes, text } = buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<<>>/TrimBox 7 0 R>>' },
+        { number: 8, body: '90' },
+      ],
+      objectStreams: [{ number: 20, members: [{ number: 7, body: '[10 10 130 8 0 R]' }], encoding: 'flate' }],
+    },
+  ]);
+  const checksumEnd = text.indexOf('\nendstream', text.indexOf('20 0 obj')) - 1;
+  bytes[checksumEnd] = (bytes[checksumEnd] ?? 0) ^ 1;
+  return bytes;
 };
 
 // Two pages: the first draws content from two streams that the files divide at different line feeds, which joined with a line feed between them are the same (ISO 32000-1:2008, 7.7.3.3, Table 30), and the second and the catalog's Lang differ between them.
@@ -3832,6 +3876,8 @@ const inputs = {
   placeSource: placeSource(),
   indirectContentsSource: indirectContentsSource(),
   targetSource: targetSource(),
+  toleratedFormSource: toleratedFormSource(),
+  damagedBoxSource: damagedBoxSource(),
   ownResourcesSource: ownResourcesSource(),
   compareSourceA: compareSource('en', '0.5 g', ['0 0 1 rg\n10 10 30 30 re f', '1 0 0 rg 50 50 20 20 re f']),
   compareSourceB: compareSource('de', '0.25 g', ['0 0 1 rg', '10 10 30 30 re f\n1 0 0 rg 50 50 20 20 re f']),
@@ -5429,6 +5475,54 @@ const chargeMeasurements = () => {
         for (let index = 0; index < 4; index++) {
           document.page(index).addResource('ExtGState', pdfDictionary());
         }
+      }),
+    // The second append names the state the first added, which it reads in the page's ExtGState.
+    'appendContent.repeatedState': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.toleratedFormSource, { parsedObjectCacheBytes: 0 });
+        return {
+          documents: [document],
+          call: () => {
+            for (let index = 0; index < 2; index++) {
+              document.page(0).appendContent(content => {
+                content.graphicsState({ fillAlpha: 0.25 });
+              });
+            }
+          },
+        };
+      }),
+    // A read of object 8 refused once ends the first call, whose report of the damaged object stream the second makes again by decoding it again.
+    'box.afterRefusal': () =>
+      chargedOn(() => {
+        let refusing = false;
+        const document = loadDocument(inputs.damagedBoxSource, {
+          beforeRead: ({ objectNumber }) => {
+            if (refusing && objectNumber === 8) {
+              refusing = false;
+              throw new RangeError('not yet');
+            }
+          },
+        });
+        refusing = true;
+        expect(() => document.page(0).box('TrimBox'), 'The first read must be refused.').toThrow(expect.objectContaining({ reason: 'read-refused' }));
+        return {
+          documents: [document],
+          call: () => {
+            document.page(0).box('TrimBox');
+          },
+        };
+      }),
+    // The save rewrites the tolerated file, so it reads the form for signatures, and the source's boxes to tell that the TrimBox lay inside the MediaBox the page inherited.
+    'save.toleratedForm': () =>
+      chargedOn(() => {
+        const document = loadDocument(inputs.toleratedFormSource, { parsedObjectCacheBytes: 0 });
+        document.page(0).setBox('MediaBox', rect(pt(0), pt(0), pt(100), pt(100)));
+        return {
+          documents: [document],
+          call: () => {
+            document.save().toBytes();
+          },
+        };
       }),
     // The file declares PDF 1.2, older than the colour space and the gradient, so the save reads the catalog to raise the version, though nothing draws with either.
     'save.undrawnGradient': () =>

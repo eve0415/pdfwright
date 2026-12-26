@@ -1,5 +1,5 @@
 {
-  "revision": 96,
+  "revision": 97,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -182,6 +182,9 @@
     "convertToCmyk.invalidScanSteps": 0,
     "appendContent.isolated": 453,
     "addResource.everyPage": 4691,
+    "appendContent.repeatedState": 12977,
+    "box.afterRefusal": 855,
+    "save.toleratedForm": 26031,
     "save.undrawnGradient": 2016,
     "save.convertedImage": 7734,
     "save.convertedImageFallback": 7887,
