@@ -138,6 +138,7 @@ const expectedInputs = {
   latticeMeshSource: '4f00fa7a9339ee191d4b4c13294692a596a4a8bb2e5fdc93b63fde8663409bc2',
   patchMeshSource: 'c171bb00da11514da5735a4f5e3d292bfad01ee8276e78b9a4f93ae9a717be0e',
   unequalPatchMeshSource: '678cee94b8b6b040a07a6ae789f68b222943b1d9159519f47601353b1237b336',
+  repeatedMeshSource: 'f7c5a9bac0b0eeada8bb85de260b32e5e768698fc2917fff9abc20dc4187f88a',
   mismatchedShadingSource: 'dcfe6d6eec9fc6036875bce1c13fbf633d03634405d675f99a489f3bc0243272',
   shadingPatternSource: '07eacad0d1d72d5ea9295beea1a8ba9d841688f45e15f04f8657fc8b9106ce73',
   tilingPatternSource: '94364f10f42467f7ef7b22e6c1ca714f080de86edfaa9b3b331d60ffd06a2c31',
@@ -268,6 +269,7 @@ const expectedInputs = {
   blendGroupSource: '79c778201b9608865edb716563c524747a624d229f07cdd77096e19677e02ecd',
   isolatedGroupSource: '0583909563288df099fdcdcdcb8b9a15c6e48c6a27c8d9e4550f362d21e20b10',
   nonIsolatedBackdropSource: '5638b6c5d400b4a63805f1f441c840f9a26c6b89f7f6047c71fd4b61a3d1a341',
+  blendedBackdropGroupSource: 'c587257996451f6358953fbfb2f9ab88e6b1da8d8453636e16f7579ce5722514',
   maskedGroupSource: '5e5b431d245fb9d7fbd8910d8daf15185bdac894249373f85ea5bc40490d2a39',
   alphaMaskSource: '3925c949e6fa0595778861605f86e1ac8f3116a54efe48b05d1917672abd4453',
   printUsageApplicationSource: '8b38bb89831ea357dd44e2cadf8671d23dcabc3aae3909f57b8b4ac2477f4dee',
@@ -291,6 +293,7 @@ const expectedInputs = {
   d1MaskUnionSource: 'f5bf0d2d890e83e446dea9badeb477d360e35b38b38079a91c7ab15720be3d50',
   maskPageSideSource: '6c1b582c311f570948d5978d5dc553584a214e0584d72841271b4fd3408969cd',
   maskImageOffPageSource: '76ffcdf4f3b1b395d2944b874a5b9251a77859a5c9ebfd25252ed62b692f1c66',
+  maskImageInBufferSource: '7058fbcfa6b494265fdf3c54141955e313d1d181f76c708a5880680d8ab401fa',
   maskThinRowSource: '893c2dd2c568a11fb24cfa9f7e36f8cae586bcb31e4a60ec3899483bc9a82ebf',
   maskKnockoutSideSource: 'f56469fd5a9c01739f7c50c015df3834ab6de8dfdae775b2d768635d5eb76976',
   profileGroupsSource: 'e412202c5ae91507e0d3ca60c9673ea62ed0016593f07a6ffc8061aa22d29f6d',
@@ -2811,6 +2814,18 @@ const nonIsolatedBackdropSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// The non-isolated group of `nonIsolatedBackdropSource` drawn under Hue: its dirty box charged 2 bytes a pixel more for its blend as it is composited back.
+const blendedBackdropGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Half<</ca 0.5/BM/Hue>>>>/XObject<</Fm 10 0 R>>', '1 0 0 rg 0 0 40 30 re f /Half gs /Fm Do', [
+    {
+      number: 10,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[2 3 32 23]/Group<</S/Transparency>>/Resources<</ExtGState<</Mul<</BM/Multiply>>>>>>',
+        '/Mul gs 0 0 1 rg 5 6 10 7 re f',
+      ),
+    },
+  ]);
+
 // The group drawn at alpha 1 under the alpha mask, which buffers it: the charges of `groupBufferSource` and of the mask in `alphaMaskSource`, and the dirty box charged a second time as it is composited back, for its multiplication by the mask.
 const maskedGroupSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<<${ALPHA_MASK}>>/XObject<</Fm 10 0 R>>`, '/Sm gs /Fm Do', [GROUP_FORM, ALPHA_MASK_FORM]);
@@ -2936,6 +2951,19 @@ const maskImageOffPageSource = (): Uint8Array<ArrayBuffer> =>
     ],
     '0 0 10.8 5',
   );
+
+// A luminosity mask set under a clip of 10 by 10, whose group draws a grey image of 40 by 30 samples over the whole page: the image is read, covered and composited over the 100 pixels of the mask's buffer alone.
+const maskImageInBufferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Pm<</SMask<</S/Luminosity/G 30 0 R>>>>>>', '3 15 10 10 re W n /Pm gs 1 0 0 rg 0 0 40 30 re f', [
+    {
+      number: 30,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[0 0 40 30]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</XObject<</Im 31 0 R>>>>',
+        '40 0 0 30 0 0 cm /Im Do',
+      ),
+    },
+    { number: 31, body: streamBody('/Type/XObject/Subtype/Image/Width 40/Height 30/ColorSpace/DeviceGray/BitsPerComponent 8', '\u00b0'.repeat(1200)) },
+  ]);
 
 const maskThinRowSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -3552,6 +3580,29 @@ const tilingPatternSource = (): Uint8Array<ArrayBuffer> =>
     { number: 6, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 3 3]/XStep 5/YStep 3/Resources<<>>', '0 0 3 1 re f 1 0 1 3 re f') },
   ]);
 
+// Twelve fills of 3 by 3 in a shading pattern whose lattice-form mesh of 20 by 20 vertices covers the page: the first two read the mesh, after which it is drawn over the whole page once and the others take their colours from there.
+const repeatedMeshSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Pattern<</P 10 0 R>>',
+    `/Pattern cs /P scn ${Array.from({ length: 12 }, (_, index) => `${String((index % 6) * 6 + 1)} ${String(Math.floor(index / 6) * 9 + 4)} 3 3 re f`).join(' ')}`,
+    [
+      { number: 10, body: '<</PatternType 2/Shading 11 0 R>>' },
+      {
+        number: 11,
+        body: streamBody(
+          `/ShadingType 5/VerticesPerRow 20${MESH_FIELDS.replace('/BitsPerFlag 8', '')}`,
+          latin1Of(
+            Array.from({ length: 400 }, (_, index) => {
+              const column = index % 20;
+              const row = Math.floor(index / 20);
+              return [Math.round((column * 255) / 19), Math.round((row * 255) / 19), column * 13, row * 13, (column * 31 + row * 17) % 256];
+            }).flat(),
+          ),
+        ),
+      },
+    ],
+  );
+
 // A path filled through a cell of 3000 by 3000 placed so that the page shows one copy's u 1000 to 1038, whose tile holds only the pixels the fill reaches; then a fill at ca 0 and one beyond the page through a cell of 600 by 600 repeated every 10, whose copies overlap, neither of which makes a tile.
 const tilingPatternReachSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -3892,6 +3943,7 @@ const inputs = {
   latticeMeshSource: latticeMeshSource(),
   patchMeshSource: patchMeshSource(),
   unequalPatchMeshSource: unequalPatchMeshSource(),
+  repeatedMeshSource: repeatedMeshSource(),
   mismatchedShadingSource: mismatchedShadingSource(),
   shadingPatternSource: shadingPatternSource(),
   tilingPatternSource: tilingPatternSource(),
@@ -3923,6 +3975,7 @@ const inputs = {
   blendGroupSource: blendGroupSource(),
   isolatedGroupSource: isolatedGroupSource(),
   nonIsolatedBackdropSource: nonIsolatedBackdropSource(),
+  blendedBackdropGroupSource: blendedBackdropGroupSource(),
   maskedGroupSource: maskedGroupSource(),
   alphaMaskSource: alphaMaskSource(),
   printUsageApplicationSource: printUsageApplicationSource(),
@@ -3946,6 +3999,7 @@ const inputs = {
   d1MaskUnionSource: d1MaskUnionSource(),
   maskPageSideSource: maskPageSideSource(),
   maskImageOffPageSource: maskImageOffPageSource(),
+  maskImageInBufferSource: maskImageInBufferSource(),
   maskThinRowSource: maskThinRowSource(),
   maskKnockoutSideSource: maskKnockoutSideSource(),
   clipPathsGlyphsSource: clipPathsSource(28_765),
@@ -5628,6 +5682,7 @@ const chargeMeasurements = () => {
     'renderPage.latticeMesh': () => drawn(inputs.latticeMeshSource),
     'renderPage.patchMesh': () => drawn(inputs.patchMeshSource),
     'renderPage.unequalPatchMesh': () => drawn(inputs.unequalPatchMeshSource),
+    'renderPage.repeatedMesh': () => drawn(inputs.repeatedMeshSource),
     'renderPage.mismatchedShading': () => rendered(inputs.mismatchedShadingSource),
     'renderPage.shadingPattern': () => drawn(inputs.shadingPatternSource),
     'renderPage.tilingPattern': () => drawn(inputs.tilingPatternSource),
@@ -5749,6 +5804,7 @@ const chargeMeasurements = () => {
     'renderPage.blendGroup': () => drawn(inputs.blendGroupSource),
     'renderPage.isolatedGroup': () => drawn(inputs.isolatedGroupSource),
     'renderPage.nonIsolatedBackdrop': () => drawn(inputs.nonIsolatedBackdropSource),
+    'renderPage.blendedBackdropGroup': () => drawn(inputs.blendedBackdropGroupSource),
     'renderPage.maskedGroup': () => drawn(inputs.maskedGroupSource),
     'renderPage.alphaMask': () => drawn(inputs.alphaMaskSource),
     'renderPage.printUsageApplication': () => drawn(inputs.printUsageApplicationSource, { optionalContent: 'print' }),
@@ -5773,6 +5829,7 @@ const chargeMeasurements = () => {
     'renderPage.d1MaskUnion': () => drawn(inputs.d1MaskUnionSource),
     'renderPage.maskPageSide': () => drawn(inputs.maskPageSideSource),
     'renderPage.maskImageOffPage': () => drawn(inputs.maskImageOffPageSource),
+    'renderPage.maskImageInBuffer': () => drawn(inputs.maskImageInBufferSource),
     'renderPage.maskThinRow': () => drawn(inputs.maskThinRowSource),
     'renderPage.maskKnockoutSide': () => drawn(inputs.maskKnockoutSideSource),
     'renderPage.textClipReadAgain': () => drawn(inputs.textClipReadAgainSource, { keptStateScaleBytes: 262_144, maxRenderBytes: 211_396 }),

@@ -108,5 +108,6 @@
  * They include `renderPage` of two combs of 20 thin teeth, one whose long sides cross many pixel rows in few columns and one whose long sides cross many columns in few rows, each scanned in the accumulate mode and charged each piece its sides are cut into.
  * They include `renderPage` of a page whose image `convertToCmyk` converted and no save has written, which converts the image again as it is drawn.
  * They include `renderPage`, in a document that sets NeedAppearances, of an annotation and a widget whose AS names are one name of 500 bytes, charged its bytes each time it is looked up in their appearance subdictionary.
+ * They include `renderPage` of twelve small fills in one lattice-form mesh, which is read for the first two and drawn over the whole page once for the others; of a soft mask set under a small clip whose group draws an image over the whole page, charged over the mask's buffer alone; and of a non-isolated group under Hue whose buffer took in its backdrop, charged for blending it.
  */
-export const CHARGE_REVISION: number = 97;
+export const CHARGE_REVISION: number = 98;

@@ -1,5 +1,5 @@
 {
-  "revision": 97,
+  "revision": 98,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -236,6 +236,7 @@
     "renderPage.latticeMesh": 5738,
     "renderPage.patchMesh": 12653,
     "renderPage.unequalPatchMesh": 73013,
+    "renderPage.repeatedMesh": 105549,
     "renderPage.mismatchedShading": 1226,
     "renderPage.shadingPattern": 133771,
     "renderPage.tilingPattern": 10560,
@@ -338,6 +339,7 @@
     "renderPage.blendGroup": 4079,
     "renderPage.isolatedGroup": 4193,
     "renderPage.nonIsolatedBackdrop": 6089,
+    "renderPage.blendedBackdropGroup": 6229,
     "renderPage.maskedGroup": 8211,
     "renderPage.alphaMask": 4955,
     "renderPage.printUsageApplication": 5561,
@@ -352,6 +354,7 @@
     "renderPage.d1MaskUnion": 12464,
     "renderPage.maskPageSide": 6850,
     "renderPage.maskImageOffPage": 7306,
+    "renderPage.maskImageInBuffer": 17692,
     "renderPage.maskThinRow": 4837,
     "renderPage.maskKnockoutSide": 9558,
     "renderPage.transferFunction": 84944,
