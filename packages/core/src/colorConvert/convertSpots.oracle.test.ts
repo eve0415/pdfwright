@@ -754,7 +754,7 @@ describe('properties', () => {
           Float64Array.from(channels, ({ offset, slopes }) =>
             Math.min(1, Math.max(0, offset + inputs.reduce((sum, input, axis) => sum + (slopes[axis] ?? 0) * ((input - low) / width), 0))),
           );
-        const written = inOperation(() => sampleCmykFunction({ dimensions, domain, evaluate, destination, grid: 5 }));
+        const written = inOperation(() => sampleCmykFunction({ dimensions, domain, evaluate, evaluationBytes: 0, destination, grid: 5 }));
         const size = written.dictionary.get(pdfName('Size').bytes);
         const grid = size?.kind === 'array' && size.items[0]?.kind === 'integer' ? size.items[0].value : 0;
         const read = createPdfFunction({ kind: 'stream', dictionary: written.dictionary, data: inflateZlib(written.data).data });

@@ -1,27 +1,28 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { PdfStream } from '../object/objectValues.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { FunctionSource } from './functionSource.ts';
 import type { MeshSampleOptions } from './meshSamples.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { SampledCmykFunction } from './sampleCmykFunction.ts';
 import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
-import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
+import { functionSources } from './functionSource.ts';
+import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
@@ -179,69 +180,38 @@ const outputDecode = (internals: DocumentInternals, shading: PdfStream): PdfDire
   return pdfArray(ranges);
 };
 
-const decodedFunction = ({ internals }: MeshScan, value: PdfObject): PdfObject => {
-  const object = value.kind === 'stream' ? value : internals.objects.deref(value);
-  if (object === undefined) {
-    return invalid('mesh Function is missing');
-  }
-  if (object.kind !== 'stream') {
-    return object;
-  }
-  const data = decodedData(internals, object);
-  if (typeof data === 'string') {
-    return invalid(`mesh Function cannot be decoded: ${data}`);
-  }
-  return { kind: 'stream', dictionary: object.dictionary, data };
-};
-
-const functionReader = (scan: MeshScan): PdfFunctionReader => pdfFunctionReader(item => decodedFunction(scan, item));
-
-const functionEvaluator = (scan: MeshScan, value: PdfDirectObject, channels: number): ((input: ReadonlyArray<number>) => Array<number>) => {
-  const read = functionReader(scan);
-  const items = functionItems(scan.internals, value);
-  if (items === undefined) {
-    return read(value);
-  }
-  if (items.length !== channels) {
-    return invalid('mesh Function array disagrees with its colour space');
-  }
-  const functions = items.map(item => read(item));
-  return input => functions.map(fn => fn(input)[0] ?? 0);
-};
-
 const convertedMeshFunction = (
   scan: MeshScan,
   config: { value: PdfDirectObject; channels: number; transform: ColorTransform; domain: ReadonlyArray<number> },
 ): ConvertedCmykFunction => {
   const { value, channels, transform, domain } = config;
-  const original = decodedFunction(scan, value);
-  if (original.kind === 'dictionary' && isStitchingFunction(scan.internals, original)) {
-    const read = functionReader(scan);
+  const read = functionSources(scan.internals, 'mesh Function');
+  const sampled = (fn: FunctionSource, over: ReadonlyArray<number>): SampledCmykFunction =>
+    sampleCmykFunction({
+      dimensions: 1,
+      domain: over,
+      evaluate: input => {
+        const output = new Float64Array(4);
+        transform.convert(Float64Array.from(fn.evaluate(input)), output);
+        return output;
+      },
+      evaluationBytes: fn.evaluationBytes,
+      destination: scan.options.outputProfile,
+    });
+  const original = scan.internals.objects.deref(value);
+  if (original?.kind === 'dictionary' && isStitchingFunction(scan.internals, original)) {
     return stitchCmykFunction(scan.document, original, child => {
-      const decoded = decodedFunction(scan, child);
-      if (decoded.kind !== 'dictionary' && decoded.kind !== 'stream') {
+      if (child.kind !== 'dictionary' && child.kind !== 'stream') {
         return invalid('mesh stitching subfunction is invalid');
       }
-      const fn = read(decoded);
-      const childDomain = fn.domain;
-      if (childDomain.length !== 2) {
+      const fn = read(child);
+      if (fn.domain.length !== 2) {
         return invalid('mesh stitching subfunction must take one input');
       }
-      const evaluate = (input: ReadonlyArray<number>): Float64Array => {
-        const output = new Float64Array(4);
-        transform.convert(Float64Array.from(fn(input)), output);
-        return output;
-      };
-      return sampleCmykFunction({ dimensions: 1, domain: childDomain, evaluate, destination: scan.options.outputProfile });
+      return sampled(fn, fn.domain);
     });
   }
-  const fn = functionEvaluator(scan, value, channels);
-  const evaluate = (values: ReadonlyArray<number>): Float64Array => {
-    const output = new Float64Array(4);
-    transform.convert(Float64Array.from(fn(values)), output);
-    return output;
-  };
-  return sampleCmykFunction({ dimensions: 1, domain, evaluate, destination: scan.options.outputProfile });
+  return sampled(read(value, channels), domain);
 };
 
 const functionMesh = (

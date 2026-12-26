@@ -1,10 +1,10 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfFunction, PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { PdfStream } from '../object/objectValues.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { FunctionSource, FunctionSources } from './functionSource.ts';
 import type { PageResources } from './pageResources.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -17,8 +17,6 @@ import { hexText } from '../bytes/hexText.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../filter/readStream.ts';
-import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
@@ -27,6 +25,7 @@ import { chargeItems } from '../operation/itemWork.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
+import { functionSources } from './functionSource.ts';
 import { functionText } from './functionText.ts';
 import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
@@ -124,42 +123,12 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const checkedDimensions = (evaluate: PdfFunction, dimensions: number): PdfFunction =>
-  evaluate.domain.length === dimensions * 2 ? evaluate : invalid('tint function Domain has the wrong dimensions');
-
-const decodedTint = (document: LoadedDocument, object: PdfObject): PdfObject => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  if (object.kind !== 'stream') {
-    return object;
-  }
-  const data = decodedData(internals, object);
-  if (typeof data === 'string') {
-    return invalid(`tint function cannot be decoded: ${data}`);
-  }
-  const decoded: PdfStream = { kind: 'stream', dictionary: object.dictionary, data };
-  return decoded;
-};
-
-const functionReader = (document: LoadedDocument): PdfFunctionReader => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  return pdfFunctionReader(value => {
-    const child = internals.objects.deref(value);
-    if (child === undefined) {
-      return invalid('tint function is missing');
-    }
-    return decodedTint(document, child);
-  });
-};
+const checkedDimensions = (source: FunctionSource, dimensions: number): FunctionSource =>
+  source.domain.length === dimensions * 2 ? source : invalid('tint function Domain has the wrong dimensions');
 
 const alternateSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
 
-const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: PdfFunctionReader): SampledFunction => {
+const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: FunctionSources): SampledFunction => {
   const dimensions = space.kind === 'separation' ? 1 : space.names.length;
   if (dimensions > 4) {
     throw new UnsupportedFeatureError('DeviceN has more than four colourants', 'device-n-components');
@@ -168,18 +137,25 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
   if (source === undefined) {
     return invalid('spot alternate is not a convertible RGB or gray space');
   }
-  const original = checkedDimensions(read(decodedTint(context.document, space.tint)), dimensions);
+  const original = checkedDimensions(read(space.tint), dimensions);
   const intent = context.options.intent === undefined || context.options.intent === 'document' ? 'relativeColorimetric' : context.options.intent;
   const transform = conversionTransform(context.options, source, intent);
   const evaluate = (tints: ReadonlyArray<number>): Float64Array => {
     const output = new Float64Array(4);
-    transform.convert(Float64Array.from(original(tints)), output);
+    transform.convert(Float64Array.from(original.evaluate(tints)), output);
     return output;
   };
-  return sampleCmykFunction({ dimensions, domain: original.domain, evaluate, destination: context.options.outputProfile, grid: 17 });
+  return sampleCmykFunction({
+    dimensions,
+    domain: original.domain,
+    evaluate,
+    evaluationBytes: original.evaluationBytes,
+    destination: context.options.outputProfile,
+    grid: 17,
+  });
 };
 
-const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: PdfFunctionReader): StitchedCmykFunction => {
+const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: FunctionSources): StitchedCmykFunction => {
   if (space.kind === 'deviceN') {
     // ISO 32000-1:2008, 7.10.4 and 8.6.6.5: a stitching function takes one input and a DeviceN tint transform takes one input per colorant.
     if (space.names.length !== 1) {
@@ -191,8 +167,12 @@ const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'se
 };
 
 const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }): ConvertedTint => {
-  const read = functionReader(context.document);
-  return isStitchingFunction(internalsOf(context.document), space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
+  const internals = internalsOf(context.document);
+  if (internals === undefined) {
+    return invalid('document internals are unavailable');
+  }
+  const read = functionSources(internals, 'tint function');
+  return isStitchingFunction(internals, space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
 };
 
 const plannedTint = (

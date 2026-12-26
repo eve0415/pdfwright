@@ -7,13 +7,15 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 
-import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
+import { functionSources } from './functionSource.ts';
+import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { isStitchingFunction } from './stitchCmykFunction.ts';
 
@@ -82,19 +84,6 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
   return undefined;
 };
 
-const evaluator = (internals: DocumentInternals, value: PdfDirectObject): ((input: ReadonlyArray<number>) => Array<number>) => {
-  const read = pdfFunctionReader(item => resolvedFunction(internals, item));
-  const items = functionItems(internals, value);
-  if (items === undefined) {
-    return read(value);
-  }
-  if (items.length !== 3) {
-    return invalid('luminosity shading Function array must have three entries');
-  }
-  const children = items.map(item => read(item));
-  return input => children.map(child => child(input)[0] ?? 0);
-};
-
 const sampleGray = (config: {
   internals: DocumentInternals;
   functionValue: PdfDirectObject;
@@ -105,7 +94,7 @@ const sampleGray = (config: {
   const { internals, functionValue, dimensions, gray } = config;
   const grid = dimensions === 1 ? 256 : 65;
   const count = grid ** dimensions;
-  const evaluate = evaluator(internals, functionValue);
+  const { evaluate, evaluationBytes } = functionSources(internals, 'luminosity shading function')(functionValue, 3);
   const writer = new ByteWriter();
   for (let index = 0; index < count; index++) {
     const input = Array.from({ length: dimensions }, (_, axis) => {
@@ -113,6 +102,8 @@ const sampleGray = (config: {
       const high = config.domain[axis * 2 + 1] ?? 1;
       return low + ((Math.floor(index / grid ** axis) % grid) / (grid - 1)) * (high - low);
     });
+    // CWE-770: each sample evaluates the function and converts a colour, however few bytes describe the function.
+    currentMeter().charge(VALUE_WEIGHT + evaluationBytes);
     const rgb = evaluate(input);
     const luminance = Math.min(1, Math.max(0, gray(rgb)));
     const sample = Math.round(luminance * 65_535);

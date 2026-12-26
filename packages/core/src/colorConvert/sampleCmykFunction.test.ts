@@ -10,7 +10,7 @@ import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
-import { currentMeter } from '../operation/operation.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
@@ -26,7 +26,14 @@ const entries = (sampled: SampledCmykFunction): Record<string, PdfDirectObject> 
   Object.fromEntries([...sampled.dictionary.entries()].map(([key, value]) => [new TextDecoder('latin1').decode(key), value]));
 
 const oneInput = (evaluate: (input: number) => ReadonlyArray<number>, options?: Partial<CmykFunctionConfig>): SampledCmykFunction =>
-  sampleCmykFunction({ dimensions: 1, domain: [0, 1], evaluate: ([input]) => Float64Array.from(evaluate(input ?? Number.NaN)), destination, ...options });
+  sampleCmykFunction({
+    dimensions: 1,
+    domain: [0, 1],
+    evaluate: ([input]) => Float64Array.from(evaluate(input ?? Number.NaN)),
+    evaluationBytes: 0,
+    destination,
+    ...options,
+  });
 
 const cyanRamp = (input: number): ReadonlyArray<number> => [input, 0, 0, 0];
 const cyanWave = (input: number): ReadonlyArray<number> => [0.5 + 0.5 * Math.sin(40 * input), 0, 0, 0];
@@ -55,6 +62,7 @@ describe('sampled CMYK functions', () => {
       dimensions,
       domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
       evaluate: () => new Float64Array(4),
+      evaluationBytes: 0,
       destination,
       grid,
     });
@@ -70,6 +78,7 @@ describe('sampled CMYK functions', () => {
         dimensions,
         domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
         evaluate: () => new Float64Array(4),
+        evaluationBytes: 0,
         destination,
         grid,
       }),
@@ -79,6 +88,7 @@ describe('sampled CMYK functions', () => {
         dimensions,
         domain: Array.from({ length: dimensions }, () => [0, 1]).flat(),
         evaluate: () => new Float64Array(4),
+        evaluationBytes: 0,
         destination,
         grid,
       }),
@@ -89,17 +99,38 @@ describe('sampled CMYK functions', () => {
   it.each([
     ['two inputs on a grid of 3', { dimensions: 2, domain: [0, 1, 0, 1], grid: 3 }, 9],
     ['one input on a grid of 256', { dimensions: 1, domain: [0, 1] }, 256 + 255],
-  ])('charges each evaluation for %s as one value', (_, config, evaluations) => {
+  ])('charges each evaluation for %s as one value and what the function takes', (_, config, evaluations) => {
     let evaluated = 0;
     const evaluate = (): Float64Array => {
       evaluated++;
       return new Float64Array(4);
     };
     const used = inOperation(() => {
-      sampleCmykFunctionRaw({ ...config, evaluate, destination });
+      sampleCmykFunctionRaw({ ...config, evaluate, evaluationBytes: 40, destination });
       return currentMeter().used;
     });
-    expect([evaluated, used]).toStrictEqual([evaluations, evaluations * VALUE_WEIGHT]);
+    expect([evaluated, used]).toStrictEqual([evaluations, evaluations * (VALUE_WEIGHT + 40)]);
+  });
+
+  it('charges a sample before it evaluates the function, so that a stop check ends the sampling between two of them', () => {
+    const stop = new Error('stop');
+    let evaluated = 0;
+    const evaluate = (): Float64Array => {
+      evaluated++;
+      return new Float64Array(4);
+    };
+    const check = (): void => {
+      if (evaluated > 0) {
+        throw stop;
+      }
+    };
+    const limits = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: 0, stops: [check] };
+    const run = (): SampledCmykFunction =>
+      withOperation([], limits, () =>
+        sampleCmykFunctionRaw({ dimensions: 4, domain: [0, 1, 0, 1, 0, 1, 0, 1], evaluate, evaluationBytes: 65_536, destination }),
+      );
+    expect(run).toThrow(stop);
+    expect(evaluated).toBe(1);
   });
 
   // The ramp interpolates exactly, and the wave's midpoint error is about 0.12 at 256 samples and 0.03 at 512.
@@ -151,6 +182,7 @@ describe('sampled CMYK functions', () => {
       dimensions: 2,
       domain: [0, 1, 10, 20],
       evaluate: ([first = 0, second = 0]) => Float64Array.of(first, (second - 10) / 10, first < 0.5 ? 0 : 1, 0),
+      evaluationBytes: 0,
       destination,
       grid: 3,
     });

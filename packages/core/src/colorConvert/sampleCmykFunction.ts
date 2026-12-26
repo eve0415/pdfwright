@@ -5,10 +5,11 @@ import { deltaE2000 } from '../color/deltaE2000.ts';
 import { xyzToLab } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
-import { chargeItems } from '../operation/itemWork.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 export interface SampledCmykFunction {
   readonly kind: 'sampled';
@@ -21,6 +22,8 @@ export interface CmykFunctionConfig {
   readonly dimensions: number;
   readonly domain: ReadonlyArray<number>;
   readonly evaluate: (values: ReadonlyArray<number>) => Float64Array;
+  /** The processed bytes that `evaluate` takes for the function, besides converting its colour. */
+  readonly evaluationBytes: number;
   readonly destination: IccProfile;
   readonly grid?: number;
   readonly minimumGrid?: number;
@@ -33,14 +36,18 @@ interface TintSamples {
   readonly maxDeltaE2000: number;
 }
 
+// CWE-770: each sample evaluates the function and converts a colour, however few bytes describe the function, so each is charged before it is evaluated, which also asks `shouldStop` between them.
+const evaluated = (config: CmykFunctionConfig, input: ReadonlyArray<number>): Float64Array => {
+  currentMeter().charge(VALUE_WEIGHT + config.evaluationBytes);
+  return config.evaluate(input);
+};
+
 const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
-  const { dimensions, domain, evaluate } = config;
+  const { dimensions, domain } = config;
   const count = grid ** dimensions;
   if (!Number.isSafeInteger(count) || count > 100_000) {
     throw new ResourceLimitError('color-function-samples', 'colour function table exceeds the sampling limit');
   }
-  // CWE-770: each sample evaluates the function and converts a colour, however few bytes describe the function.
-  chargeItems(count);
   const values = new Float64Array(count * 4);
   for (let index = 0; index < count; index++) {
     const inputs: Array<number> = [];
@@ -48,23 +55,22 @@ const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
       const fraction = (Math.floor(index / grid ** axis) % grid) / (grid - 1);
       inputs.push((domain[axis * 2] ?? 0) + fraction * ((domain[axis * 2 + 1] ?? 1) - (domain[axis * 2] ?? 0)));
     }
-    values.set(evaluate(inputs), index * 4);
+    values.set(evaluated(config, inputs), index * 4);
   }
   return values;
 };
 
 const midpointError = (config: CmykFunctionConfig, values: Float64Array, grid: number): number => {
-  const { domain, evaluate, destination } = config;
+  const { domain, destination } = config;
   const toPcs = sourceEvaluator(destination, 'relativeColorimetric', 'icc');
   const lab = (cmyk: Float64Array): ReadonlyArray<number> => {
     const pcs = toPcs(cmyk);
     return pcs.space === 'Lab' ? pcs.values : xyzToLab(pcs.values);
   };
-  chargeItems(grid - 1);
   let maximum = 0;
   for (let index = 0; index < grid - 1; index++) {
     const input = (domain[0] ?? 0) + ((index + 0.5) / (grid - 1)) * ((domain[1] ?? 1) - (domain[0] ?? 0));
-    const exact = evaluate([input]);
+    const exact = evaluated(config, [input]);
     const interpolated = Float64Array.from({ length: 4 }, (_, channel) => ((values[index * 4 + channel] ?? 0) + (values[(index + 1) * 4 + channel] ?? 0)) / 2);
     maximum = Math.max(maximum, deltaE2000(lab(exact), lab(interpolated)));
   }

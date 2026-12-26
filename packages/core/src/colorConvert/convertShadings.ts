@@ -2,11 +2,10 @@ import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
-import type { PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
-import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { FunctionSource, FunctionSources } from './functionSource.ts';
 import type { PageResources } from './pageResources.ts';
 import type { ShadingIntents } from './paintScan.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
@@ -15,16 +14,15 @@ import type { ConvertedCmykFunction } from './stitchCmykFunction.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedData } from '../filter/readStream.ts';
-import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
+import { functionSources } from './functionSource.ts';
 import { functionText } from './functionText.ts';
-import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
+import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
@@ -103,41 +101,6 @@ const documentInternals = (document: LoadedDocument): DocumentInternals => inter
 const arrayNumbers = (document: LoadedDocument, value: PdfDirectObject | undefined, expected: number): Array<number> =>
   numbersIn(documentInternals(document), value, expected) ?? invalid(`shading numeric array does not hold ${String(expected)} numbers`);
 
-const decodedFunction = (document: LoadedDocument, value: PdfObject): PdfObject => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
-  const object = value.kind === 'stream' ? value : internals.objects.deref(value);
-  if (object === undefined) {
-    return invalid('shading function is missing');
-  }
-  if (object.kind !== 'stream') {
-    return object;
-  }
-  const data = decodedData(internals, object);
-  if (typeof data === 'string') {
-    return invalid(`shading function cannot be decoded: ${data}`);
-  }
-  const decoded: PdfStream = { kind: 'stream', dictionary: object.dictionary, data };
-  return decoded;
-};
-
-const functionReader = (document: LoadedDocument): PdfFunctionReader => pdfFunctionReader(item => decodedFunction(document, item));
-
-const evaluator = (document: LoadedDocument, value: PdfDirectObject, channels: number): ((input: ReadonlyArray<number>) => Array<number>) => {
-  const read = functionReader(document);
-  const items = functionItems(documentInternals(document), value);
-  if (items === undefined) {
-    return read(value);
-  }
-  if (items.length !== channels) {
-    return invalid('shading Function array disagrees with its colour space');
-  }
-  const functions = items.map(item => read(item));
-  return input => functions.map(fn => fn(input)[0] ?? 0);
-};
-
 const intentOf = ({ options, intent }: ShadingContext): RenderingIntent =>
   options.intent === undefined || options.intent === 'document' ? (intent ?? 'relativeColorimetric') : options.intent;
 
@@ -156,26 +119,35 @@ const backgroundFor = (
   return pdfArray([...output].map(component => pdfReal(component)));
 };
 
-const stitchedShading = (context: ShadingContext, source: PdfObject, transform: ColorTransform): ConvertedCmykFunction => {
-  const read = functionReader(context.document);
-  return stitchCmykFunction(context.document, source, child => {
-    const decoded = decodedFunction(context.document, child);
-    if (decoded.kind !== 'dictionary' && decoded.kind !== 'stream') {
+const composed =
+  ({ evaluate }: FunctionSource, transform: ColorTransform) =>
+  (input: ReadonlyArray<number>): Float64Array => {
+    const output = new Float64Array(4);
+    transform.convert(Float64Array.from(evaluate(input)), output);
+    return output;
+  };
+
+const stitchedShading = (context: ShadingContext, source: PdfObject, config: { read: FunctionSources; transform: ColorTransform }): ConvertedCmykFunction =>
+  stitchCmykFunction(context.document, source, child => {
+    if (child.kind !== 'dictionary' && child.kind !== 'stream') {
       return invalid('stitching subfunction is invalid');
     }
-    const fn = read(decoded);
-    const { domain } = fn;
+    const { read, transform } = config;
+    const fn = read(child);
+    const { domain, evaluationBytes } = fn;
     if (domain.length !== 2) {
       return invalid('stitching subfunction must take one input');
     }
-    const evaluate = (input: ReadonlyArray<number>): Float64Array => {
-      const output = new Float64Array(4);
-      transform.convert(Float64Array.from(fn(input)), output);
-      return output;
-    };
-    return sampleCmykFunction({ dimensions: 1, domain, evaluate, destination: context.options.outputProfile, minimumGrid: 2, midpointTolerance: 0.5 });
+    return sampleCmykFunction({
+      dimensions: 1,
+      domain,
+      evaluate: composed(fn, transform),
+      evaluationBytes,
+      destination: context.options.outputProfile,
+      minimumGrid: 2,
+      midpointTolerance: 0.5,
+    });
   });
-};
 
 const sampledShading = (config: {
   context: ShadingContext;
@@ -186,17 +158,23 @@ const sampledShading = (config: {
   domain: ReadonlyArray<number>;
 }): ConvertedCmykFunction => {
   const { context, value, transform, channels, dimensions, domain } = config;
-  const sourceFunction = decodedFunction(context.document, value);
-  if (dimensions === 1 && isStitchingFunction(internalsOf(context.document), sourceFunction)) {
-    return stitchedShading(context, sourceFunction, transform);
+  const internals = documentInternals(context.document);
+  const read = functionSources(internals, 'shading function');
+  const sourceFunction = internals.objects.deref(value);
+  if (dimensions === 1 && sourceFunction !== undefined && isStitchingFunction(internals, sourceFunction)) {
+    return stitchedShading(context, sourceFunction, { read, transform });
   }
-  const fn = evaluator(context.document, value, channels);
-  const evaluate = (values: ReadonlyArray<number>): Float64Array => {
-    const output = new Float64Array(4);
-    transform.convert(Float64Array.from(fn(values)), output);
-    return output;
-  };
-  return sampleCmykFunction({ dimensions, domain, evaluate, destination: context.options.outputProfile, grid: 65, minimumGrid: 2, midpointTolerance: 0.5 });
+  const fn = read(value, channels);
+  return sampleCmykFunction({
+    dimensions,
+    domain,
+    evaluate: composed(fn, transform),
+    evaluationBytes: fn.evaluationBytes,
+    destination: context.options.outputProfile,
+    grid: 65,
+    minimumGrid: 2,
+    midpointTolerance: 0.5,
+  });
 };
 
 const discardedFunctions = (document: LoadedDocument, functionValue: PdfDirectObject): Array<PdfReference> => {
