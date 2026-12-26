@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
+import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
@@ -222,6 +223,58 @@ describe('pdfx structural checker', () => {
           finding.rule === 'X4-OI-PROFILE' ? { ...finding, status: 'not-checked', detail: 'DestOutputProfile could not be read' } : finding,
         ),
       });
+    });
+  });
+
+  // Object 7 has generation 0, so a reference naming generation 1 cannot be read, and object 8 does not parse.
+  describe('entries that cannot be read', () => {
+    const extra = [
+      { number: 7, body: '<<>>' },
+      { number: 8, body: '(unterminated' },
+    ];
+    const intentRules: ReadonlyArray<PdfX4RuleId> = ['X4-OI-PRESENT', 'X4-OI-ENTRIES', 'X4-OI-PROFILE'];
+
+    it.each<[string, SourceParts, string, ReadonlyArray<PdfX4RuleId>]>([
+      ['AcroForm names another generation', { catalog: '/AcroForm 7 1 R' }, '/AcroForm<<>>', ['X4-FORMS']],
+      ['Names names another generation', { catalog: '/Names 7 1 R' }, '/Names<<>>', ['X4-JS']],
+      ['OutputIntents names another generation', { catalog: '/OutputIntents 7 1 R' }, '/OutputIntents[]', intentRules],
+      ['an output intent names another generation', { catalog: '/OutputIntents[7 1 R]' }, '/OutputIntents[]', intentRules],
+    ])('leaves only the rules that need them not checked when %s', (_, parts, readable, rules) => {
+      const report = checkPdfX4(raw({ ...parts, extra }));
+      const baseline = checkPdfX4(raw({ catalog: readable, extra }));
+      expect(report.findings.filter(item => !rules.includes(item.rule))).toStrictEqual(baseline.findings.filter(item => !rules.includes(item.rule)));
+      expect(report.findings.filter(item => rules.includes(item.rule)).map(item => [item.rule, item.status, item.detail])).toStrictEqual(
+        rules.map(rule => [
+          rule,
+          'not-checked',
+          'an object this rule needs could not be read: reference 7 1 R names generation 1, but the in-use entry has generation 0',
+        ]),
+      );
+    });
+
+    it('leaves the output intent rules not checked when an intent does not parse', () => {
+      const document = raw({ catalog: '/OutputIntents[8 0 R]', extra });
+      expect(intentRules.map(rule => statusOf(document, rule))).toStrictEqual(['not-checked', 'not-checked', 'not-checked']);
+    });
+
+    it('checks a GTS_PDFX intent after one that cannot be read', () => {
+      const document = raw({ catalog: '/OutputIntents[7 1 R<</S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)>>]', extra });
+      expect(intentRules.map(rule => statusOf(document, rule))).toStrictEqual(['passed', 'passed', 'violation']);
+    });
+
+    it('finds a JavaScript action when Names cannot be read', () => {
+      expect(finding(raw({ catalog: '/Names 7 1 R/OpenAction<</S/JavaScript/JS(x)>>', extra }), 'X4-JS')).toMatchObject({
+        status: 'violation',
+        detail: 'JavaScript action was found',
+      });
+    });
+
+    it('ends the check when the budget runs out inside a rule', () => {
+      const document = raw({ catalog: '/AcroForm 9 0 R', extra: [{ number: 9, body: `<<>>%${'x'.repeat(100_000)}` }] }, { parsedObjectCacheBytes: 0 });
+      const spent = createBudget([document]);
+      spent.run(() => checkPdfX4(document));
+      const limited = createBudget([document], { maxProcessedBytes: spent.processedBytes.spent - 1 });
+      expect(() => limited.run(() => checkPdfX4(document))).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
     });
   });
 
@@ -542,6 +595,52 @@ describe('pdfx structural checker', () => {
       const entry = finding(raw({ page: `${boxes}/Resources<<>>` }), 'X4-BOXES');
       expect(entry?.status).toBe(status);
       expect(entry?.detail).toMatch(detail);
+    });
+
+    // Object 7 has generation 0 and is no number, and object 8 does not parse.
+    it.each<[string, string, 'violation' | 'passed' | 'not-checked', RegExp]>([
+      ['holds a string', '/TrimBox[0 0 (a) 3]', 'violation', /malformed: the TrimBox of page 3 0 R\[2\] must be a number/],
+      ['has three numbers', '/TrimBox[0 0 3]', 'violation', /malformed: the TrimBox of page 3 0 R is not an array of four numbers/],
+      ['holds a reference to a dictionary', '/TrimBox[0 0 7 0 R 3]', 'violation', /malformed: the TrimBox of page 3 0 R\[2\] must be a number/],
+      ['names another generation', '/TrimBox 7 1 R', 'not-checked', /could not be read: reference 7 1 R/],
+      ['holds a number that names another generation', '/TrimBox[0 0 7 1 R 3]', 'not-checked', /could not be read: reference 7 1 R/],
+      ['names an object that does not parse', '/TrimBox 8 0 R', 'not-checked', /could not be read: unterminated/],
+      ['is right beside a UserUnit that names another generation', '/TrimBox[0 0 3 3]/UserUnit 7 1 R', 'passed', /inside/],
+    ])('checks a box that %s', (_, page, status, detail) => {
+      const document = raw({
+        page: `${page}/Resources<<>>`,
+        extra: [
+          { number: 7, body: '<<>>' },
+          { number: 8, body: '(unterminated' },
+        ],
+      });
+      const entry = finding(document, 'X4-BOXES');
+      expect([entry?.status, entry?.location]).toStrictEqual([status, status === 'passed' ? undefined : 'page 0']);
+      expect(entry?.detail).toMatch(detail);
+    });
+
+    it('names the first page with a wrong box after one whose box cannot be read', () => {
+      const results = ['[0 0 100 101]', '[0 0 100 100]'].map(third => {
+        const { bytes } = buildPdf([
+          {
+            xref: 'classic',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 100 100]/Resources<<>>>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/TrimBox 2 1 R>>' },
+              { number: 4, body: '<</Type/Page/Parent 2 0 R/TrimBox 2 2 R>>' },
+              { number: 5, body: `<</Type/Page/Parent 2 0 R/TrimBox${third}>>` },
+            ],
+            trailer: '/Root 1 0 R',
+          },
+        ]);
+        const entry = finding(loadDocument(bytes), 'X4-BOXES');
+        return [entry?.status, entry?.location];
+      });
+      expect(results).toStrictEqual([
+        ['violation', 'page 2'],
+        ['not-checked', 'page 0'],
+      ]);
     });
 
     it('names the first page whose box is wrong', () => {

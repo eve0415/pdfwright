@@ -1,5 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { BoxName, EffectiveBox, ObjectResolver } from '../document/loadedPage.ts';
+import type { PageEntry } from '../document/pageTree.ts';
 import type { DocumentMetadata } from '../metadata/readMetadata.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
@@ -10,6 +12,7 @@ import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
+import { effectiveBoxes, effectivePageBox, inherited } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -93,17 +96,41 @@ const resolvedText = (context: Context, entries: PdfDictionaryEntries, name: str
   return textOf(context.internals.objects.deref(stored), context.version);
 };
 
+// What `run` decides, or not-checked when an object it needs cannot be read, such as one a reference names by another generation; a budget running out ends the check.
+const unlessUnreadable = (run: () => Outcome): Outcome => {
+  try {
+    return run();
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
+    }
+    return unchecked(`an object this rule needs could not be read: ${error.message}`);
+  }
+};
+
+// The first GTS_PDFX intent. An intent before it that cannot be read is passed over, and throws only when no other is found.
 const outputIntent = (context: Context): PdfDictionaryEntries | undefined => {
   const value = context.internals.objects.deref(context.catalog.get(key('OutputIntents')));
   if (value?.kind !== 'array') {
     return undefined;
   }
+  let refused: Error | undefined;
   for (const item of value.items) {
-    const entries = entriesOf(context, item);
-    const subtype = context.internals.objects.deref(entries?.get(key('S')));
-    if (nameOf(subtype) === 'GTS_PDFX') {
-      return entries;
+    try {
+      const entries = entriesOf(context, item);
+      const subtype = context.internals.objects.deref(entries?.get(key('S')));
+      if (nameOf(subtype) === 'GTS_PDFX') {
+        return entries;
+      }
+    } catch (error: unknown) {
+      if (!isUnreadableObject(error)) {
+        throw error;
+      }
+      refused ??= error;
     }
+  }
+  if (refused !== undefined) {
+    throw refused;
   }
   return undefined;
 };
@@ -191,24 +218,76 @@ const checkProfile: Check = context => {
 const within = (inner: ReadonlyArray<number>, outer: ReadonlyArray<number>): boolean =>
   (inner[0] ?? 0) >= (outer[0] ?? 0) && (inner[1] ?? 0) >= (outer[1] ?? 0) && (inner[2] ?? 0) <= (outer[2] ?? 0) && (inner[3] ?? 0) <= (outer[3] ?? 0);
 
-const checkBoxes: Check = context => {
-  for (let index = 0; index < context.document.pageCount; index++) {
-    const boxes = context.document.page(index).boxes();
-    const print = boxes.TrimBox.explicit ? boxes.TrimBox : boxes.ArtBox;
-    if (boxes.TrimBox.explicit === boxes.ArtBox.explicit) {
-      return violation('page needs either TrimBox or ArtBox, but not both', `page ${String(index)}`);
-    }
-    if (!within(print.rect, boxes.MediaBox.rect)) {
-      return violation('print-area box extends beyond MediaBox', `page ${String(index)}`);
-    }
-    if (boxes.BleedBox.explicit && !within(print.rect, boxes.BleedBox.rect)) {
-      return violation('print-area box extends beyond BleedBox', `page ${String(index)}`);
-    }
-    if (boxes.CropBox.explicit && !within(print.rect, boxes.CropBox.rect)) {
-      return violation('print-area box extends beyond CropBox', `page ${String(index)}`);
+const boxesPassed = passed('each page has one print-area box inside its media, bleed and crop boxes');
+
+// The boxes of a page, read by themselves when a Rotate or UserUnit that cannot be read would hide them.
+const boxesOf = (objects: ObjectResolver, page: PageEntry): Readonly<Record<BoxName, EffectiveBox>> => {
+  try {
+    return effectiveBoxes(objects, page);
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
     }
   }
-  return passed('each page has one print-area box inside its media, bleed and crop boxes');
+  const media = effectivePageBox(objects, page, 'MediaBox');
+  const box = (name: BoxName): EffectiveBox => effectivePageBox(objects, page, name, media);
+  return { MediaBox: media, CropBox: box('CropBox'), BleedBox: box('BleedBox'), TrimBox: box('TrimBox'), ArtBox: box('ArtBox') };
+};
+
+// Throws what reading an object that a box of the page names throws, so that a box whose value is wrong is told from one whose value is unknown.
+const readBoxObjects = (objects: ObjectResolver, page: PageEntry): void => {
+  for (const name of ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']) {
+    const box = objects.deref(inherited(objects, page, { key: key(name) })?.value);
+    // ISO 32000-1:2008, 7.9.5: a rectangle is an array of four numbers, so no item of a longer array is read.
+    if (box?.kind === 'array' && box.items.length === 4) {
+      for (const item of box.items) {
+        objects.deref(item);
+      }
+    }
+  }
+};
+
+const pageBoxes = (objects: ObjectResolver, page: PageEntry, location: string): Outcome => {
+  let boxes: Readonly<Record<BoxName, EffectiveBox>>;
+  try {
+    boxes = boxesOf(objects, page);
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
+    }
+    readBoxObjects(objects, page);
+    return violation(`a page box is missing or malformed: ${error.message}`, location);
+  }
+  const print = boxes.TrimBox.explicit ? boxes.TrimBox : boxes.ArtBox;
+  if (boxes.TrimBox.explicit === boxes.ArtBox.explicit) {
+    return violation('page needs either TrimBox or ArtBox, but not both', location);
+  }
+  if (!within(print.rect, boxes.MediaBox.rect)) {
+    return violation('print-area box extends beyond MediaBox', location);
+  }
+  if (boxes.BleedBox.explicit && !within(print.rect, boxes.BleedBox.rect)) {
+    return violation('print-area box extends beyond BleedBox', location);
+  }
+  if (boxes.CropBox.explicit && !within(print.rect, boxes.CropBox.rect)) {
+    return violation('print-area box extends beyond CropBox', location);
+  }
+  return boxesPassed;
+};
+
+// The first page that violates the rule decides it, else the first whose boxes cannot be read.
+const checkBoxes: Check = context => {
+  let result = boxesPassed;
+  for (const [index, page] of context.internals.pages.entries()) {
+    const location = `page ${String(index)}`;
+    const outcome = unlessUnreadable(() => pageBoxes(context.internals.objects, page, location));
+    if (outcome.status === 'violation') {
+      return outcome;
+    }
+    if (outcome.status === 'not-checked' && result.status === 'passed') {
+      result = { ...outcome, location };
+    }
+  }
+  return result;
 };
 
 // Reads a name that may be an indirect reference; a reference the loader refuses reads as undefined, and the caller learns it was unresolved.
@@ -489,13 +568,21 @@ const lzw: Check = context => {
 };
 
 const javascript: Check = context => {
-  const names = entriesOf(context, context.catalog.get(key('Names')));
-  if (names?.has(key('JavaScript')) === true) {
-    return violation('the JavaScript name tree is present');
+  const names = unlessUnreadable(() =>
+    entriesOf(context, context.catalog.get(key('Names')))?.has(key('JavaScript')) === true
+      ? violation('the JavaScript name tree is present')
+      : passed('no JavaScript name tree is present'),
+  );
+  if (names.status === 'violation') {
+    return names;
   }
+  // An action found elsewhere is reported whether or not Names can be read.
   const script = globalCheck(context, walk => walk.javascript(), 'JavaScript action');
   if (script.status !== 'passed') {
     return script;
+  }
+  if (names.status !== 'passed') {
+    return names;
   }
   return context.walk().additionalActions
     ? unchecked('ISO 15930-7:2010, 6.18 sets restrictions on non-JavaScript additional actions, and this rule does not check them')
@@ -603,7 +690,7 @@ export const checkPdfX4 = (document: LoadedDocument): PdfX4Report =>
       walk: () => (walk ??= walkReachable(context)),
     };
     const findings: Array<PdfX4Finding> = pdfX4Rules.map(rule => {
-      const outcome = checks[rule.id](context);
+      const outcome = unlessUnreadable(() => checks[rule.id](context));
       return { rule: rule.id, source: rule.source, authority: rule.authority, status: outcome.status, detail: outcome.detail, location: outcome.location };
     });
     return { findings, summary: findings.some(finding => finding.status === 'violation') ? 'violations-found' : 'no-violation-found-by-these-rules' };
