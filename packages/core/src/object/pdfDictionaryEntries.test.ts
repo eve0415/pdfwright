@@ -6,7 +6,16 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { PdfDictionaryEntries, entryNamed, forEachEntry, nullEntriesOf, parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
+import {
+  PdfDictionaryEntries,
+  cloneDictionaryShallow,
+  entryNamed,
+  forEachEntry,
+  nullEntriesOf,
+  parsedDictionaryEntries,
+  repeatsKey,
+  repeatsKeys,
+} from './pdfDictionaryEntries.ts';
 import { pdfInteger } from './pdfObject.ts';
 
 const bytes = (name: string): Uint8Array => new TextEncoder().encode(name);
@@ -78,6 +87,17 @@ describe('dictionary entries', () => {
       [bytes('C'), pdfInteger(4)],
     ]);
     expect([entries.size, nullEntriesOf(entries), keysOf(entries)]).toStrictEqual([2, 1, [[0x42], [0x43]]]);
+  });
+
+  it('keeps in a shallow clone which keys a parser read twice', () => {
+    const copy = cloneDictionaryShallow(
+      parsedDictionaryEntries([
+        [bytes('A'), pdfInteger(1)],
+        [bytes('B'), pdfInteger(2)],
+        [bytes('A'), pdfInteger(3)],
+      ]),
+    );
+    expect([repeatsKeys(copy), repeatsKey(copy, 'A'), repeatsKey(copy, 'B')]).toStrictEqual([true, true, false]);
   });
 
   it('validates keys from callers again once parsed entries are built', () => {
