@@ -14,7 +14,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, SpanView } from '../object/spanView.ts';
-import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 import { lexerForView } from '../parse/lexer.ts';
@@ -22,7 +22,7 @@ import { lexerForView } from '../parse/lexer.ts';
 import { OperationWalk, sameOperation } from './contentTokens.ts';
 import { decodeForComparison } from './decodedStream.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
-import { sameEncoding, sameValues } from './valueGraph.ts';
+import { sameEncoding, sameStoredData, sameValues, StoredBytes } from './valueGraph.ts';
 import { rootPlace } from './valuePlace.ts';
 
 const CONTENTS = pdfName('Contents').bytes;
@@ -46,6 +46,8 @@ const contentReferences = (document: DocumentInternals, page: PageEntry): Array<
 interface ContentSequence {
   readonly streams: ReadonlyArray<StreamBytes>;
   readonly length: number;
+  /** The bytes of its distinct streams. */
+  readonly decoded: number;
 }
 
 type DecodedContent = { readonly ok: true; readonly content: ContentSequence } | Extract<Decoded, { ok: false }>;
@@ -56,6 +58,7 @@ const decodedContent = (document: DocumentInternals, references: ReadonlyArray<P
   const streams: Array<StreamBytes> = [];
   const decodedStreams = new Map<string, StreamBytes>();
   let length = 0;
+  let distinct = 0;
   for (const reference of references) {
     const key = keyOf(reference);
     let bytes = key === undefined ? undefined : decodedStreams.get(key);
@@ -65,6 +68,7 @@ const decodedContent = (document: DocumentInternals, references: ReadonlyArray<P
         return result;
       }
       ({ bytes } = result);
+      distinct += bytes.byteLength;
       if (key !== undefined) {
         decodedStreams.set(key, bytes);
       }
@@ -78,10 +82,10 @@ const decodedContent = (document: DocumentInternals, references: ReadonlyArray<P
     }
     streams.push(bytes);
   }
-  return { ok: true, content: { streams, length } };
+  return { ok: true, content: { streams, length, decoded: distinct } };
 };
 
-const sameStreams = (a: ContentSequence, b: ContentSequence): boolean => {
+const sameStreams = (a: ContentSequence, b: ContentSequence, compared: StoredBytes): boolean => {
   const matches = new Map<StreamBytes, Set<StreamBytes>>();
   return (
     a.length === b.length &&
@@ -95,7 +99,7 @@ const sameStreams = (a: ContentSequence, b: ContentSequence): boolean => {
       if (known?.has(right) === true) {
         return true;
       }
-      if (!sameStreamBytes(left, right)) {
+      if (!sameStoredData(compared, left, right)) {
         return false;
       }
       if (known === undefined) {
@@ -127,7 +131,7 @@ const pieces = function* ({ streams }: ContentSequence, breaks: boolean): Genera
   }
 };
 
-const samePieces = (a: ContentSequence, b: ContentSequence, breaks: boolean): boolean => {
+const samePieces = (a: ContentSequence, b: ContentSequence, { breaks, compared }: { readonly breaks: boolean; readonly compared: StoredBytes }): boolean => {
   const left = pieces(a, breaks);
   const right = pieces(b, breaks);
   let l = left.next();
@@ -136,6 +140,7 @@ const samePieces = (a: ContentSequence, b: ContentSequence, breaks: boolean): bo
   let y = 0;
   while (!l.done && !r.done) {
     const size = Math.min(l.value.length - x, r.value.length - y);
+    compared.read(size);
     for (let index = 0; index < size; index++) {
       if (l.value[x + index] !== r.value[y + index]) {
         return false;
@@ -271,7 +276,12 @@ const sameStored = (sides: PageSides, [left, right]: readonly [PdfDirectObject, 
   if (streamA?.kind !== 'stream' && streamB?.kind !== 'stream') {
     return sameValues(sides, [[streamA, streamB]]);
   }
-  return streamA?.kind === 'stream' && streamB?.kind === 'stream' && sameStreamBytes(streamA.data, streamB.data) && sameEncoding(sides, [streamA, streamB]);
+  return (
+    streamA?.kind === 'stream' &&
+    streamB?.kind === 'stream' &&
+    sameStoredData(sides.storedBytes, streamA.data, streamB.data) &&
+    sameEncoding(sides, [streamA, streamB])
+  );
 };
 
 // The content stream references of a page, or undefined with a difference when an object on the way cannot be parsed.
@@ -390,7 +400,7 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
   for (let index = 0; index < Math.max(left.length, right.length); index++) {
     reportDuplicates(rootPlace(['page', page, 'Contents', index]), [duplicatesOf(sides.a, left[index]), duplicatesOf(sides.b, right[index])], differences);
   }
-  const matchingReferences = new Set<string>();
+  const { storedContent } = sides;
   if (
     left.length === right.length &&
     left.every((reference, index) => {
@@ -398,14 +408,16 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
       const a = keyOf(reference);
       const b = keyOf(other);
       const pair = a === undefined || b === undefined ? undefined : `${a}:${b}`;
-      if (pair !== undefined && matchingReferences.has(pair)) {
+      // Taken before the streams are read, so that an edit made while they were drops what they gave.
+      const same = storedContent();
+      if (pair !== undefined && same.has(pair)) {
         return true;
       }
       if (!sameStored(sides, [reference, other])) {
         return false;
       }
       if (pair !== undefined) {
-        matchingReferences.add(pair);
+        same.add(pair);
       }
       return true;
     })
@@ -424,10 +436,12 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
   }
   const a = decoded.a.content;
   const b = decoded.b.content;
+  // The comparisons below read the content three times at most, which is free where it repeats no stream: it costs less than decoding did.
+  const compared = new StoredBytes(2 * (a.decoded + b.decoded));
   if (
-    sameStreams(a, b) ||
-    (withBreakLength(a) === withBreakLength(b) && samePieces(a, b, true) && matchingBreaks(a, true) && matchingBreaks(b, true)) ||
-    (a.length === b.length && samePieces(a, b, false) && matchingBreaks(a, false) && matchingBreaks(b, false))
+    sameStreams(a, b, compared) ||
+    (withBreakLength(a) === withBreakLength(b) && samePieces(a, b, { breaks: true, compared }) && matchingBreaks(a, true) && matchingBreaks(b, true)) ||
+    (a.length === b.length && samePieces(a, b, { breaks: false, compared }) && matchingBreaks(a, false) && matchingBreaks(b, false))
   ) {
     return;
   }

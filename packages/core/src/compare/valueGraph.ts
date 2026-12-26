@@ -85,6 +85,14 @@ const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined, 
   return { length, digest: hash.digest() };
 };
 
+/** Whether the data of two streams is stored the same. Data compared is counted before it is read, unless the lengths tell it apart. */
+export const sameStoredData = (storedBytes: StoredBytes, left: StreamBytes, right: StreamBytes): boolean => {
+  if (left !== right && left.byteLength === right.byteLength) {
+    storedBytes.read(left.byteLength);
+  }
+  return sameStreamBytes(left, right);
+};
+
 // The stored data of two streams, or what a document will write for one that it produces on save.
 const storedData = (
   { a, b, storedBytes }: Pick<GraphContext, 'a' | 'b' | 'storedBytes'>,
@@ -93,10 +101,7 @@ const storedData = (
   const producedA = a.objects.producerFor(left);
   const producedB = b.objects.producerFor(right);
   if (producedA === undefined && producedB === undefined) {
-    if (left.data !== right.data && left.data.byteLength === right.data.byteLength) {
-      storedBytes.read(left.data.byteLength);
-    }
-    return { produced: false, a: left.data.byteLength, b: right.data.byteLength, same: sameStreamBytes(left.data, right.data) };
+    return { produced: false, a: left.data.byteLength, b: right.data.byteLength, same: sameStoredData(storedBytes, left.data, right.data) };
   }
   const digestA = encodedDigest(left.data, producedA, storedBytes);
   const digestB = encodedDigest(right.data, producedB, storedBytes);
@@ -243,7 +248,7 @@ class SiteNames {
 }
 
 /**
- * Charges the bytes of strings, names, dictionary keys and stream data compared or hashed as stored, past an allowance of `free` bytes that the length of both files gives: comparing every one of them once costs less than reading the files did, but any number of pairs can hold the same one (CWE-770).
+ * Charges bytes compared or hashed past an allowance of `free` bytes that reading or decoding them has paid for: comparing every one of them once costs less than that did, but any number of pairs can hold the same one (CWE-770).
  */
 export class StoredBytes {
   private free: number;
@@ -269,7 +274,10 @@ export interface GraphContext {
   readonly pagesB: ReadonlyMap<string, number>;
   /** The pairs compared in each mode since either document was last edited, so that an object many pages share is compared once. */
   readonly pairs: () => Readonly<Record<GraphMode, Pairs>>;
+  /** The pairs of content streams found stored the same since either document was last edited, by the references to them, so that a stream many pages share is compared once. */
+  readonly storedContent: () => Set<string>;
   readonly sites: SiteNames;
+  /** Counts the strings, names, dictionary keys and stream data compared or hashed as stored, free up to the length of both files. */
   readonly storedBytes: StoredBytes;
 }
 
@@ -279,6 +287,7 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   pagesA: pageNumbers(a),
   pagesB: pageNumbers(b),
   pairs: untilEdited([a.objects, b.objects], () => ({ value: new Map(), raw: new Map(), exact: new Map() })),
+  storedContent: untilEdited([a.objects, b.objects], () => new Set<string>()),
   sites: new SiteNames(),
   storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
 });
