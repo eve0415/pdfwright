@@ -701,8 +701,10 @@ export class ValueGraph {
       return;
     }
     chargeItems(left.length);
-    const tasks = left.map((item, index): Task => ({ kind: 'compare', left: item, right: right[index], place: linkPlace(place, index) }));
-    this.tasks.push(...tasks.toReversed());
+    // Pushed one at a time, in reverse, since a call takes only so many arguments.
+    for (let index = left.length - 1; index >= 0; index--) {
+      this.tasks.push({ kind: 'compare', left: left[index], right: right[index], place: linkPlace(place, index) });
+    }
   }
 
   // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes, or operation by operation where both are content streams.

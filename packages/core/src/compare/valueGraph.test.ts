@@ -1,4 +1,4 @@
-import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { LoadedDocument, LoadOptions } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ValueSummary } from './pdfDifference.ts';
 
@@ -48,7 +48,7 @@ const sharedResources = (font: string): Uint8Array =>
     { number: 8, body: font },
   ]);
 
-const withPage = (entries: string, objects: ReadonlyArray<TestObject> = []): LoadedDocument =>
+const withPage = (entries: string, objects: ReadonlyArray<TestObject> = [], options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
     pdf([
       catalog(''),
@@ -56,7 +56,12 @@ const withPage = (entries: string, objects: ReadonlyArray<TestObject> = []): Loa
       { number: 3, body: `<</Type/Page/Parent 2 0 R${entries}>>` },
       ...objects,
     ]),
+    options,
   );
+
+// A page entry of 200,000 numbers, the first and the last as given.
+const wideArray = (first: number, last: number): LoadedDocument =>
+  withPage(`/Foo[${String(first)}${' 1'.repeat(199_998)} ${String(last)}]`, [], { maxObjectValues: 400_000 });
 
 const chained = (target: string): Uint8Array =>
   pdf([
@@ -319,6 +324,14 @@ describe('value graph comparison', () => {
   it('reports arrays of different lengths once, without comparing their items', () => {
     expect(compareDocuments(withPage('/Foo[9 2]'), withPage('/Foo[1 2 3]')).differences).toStrictEqual([
       { kind: 'page-attribute', page: 0, path: ['Foo'], a: { kind: 'array', text: '2 items' }, b: { kind: 'array', text: '3 items' } },
+    ]);
+  });
+
+  // More items than a call takes arguments on Node.
+  it('compares the items of an array of 200,000 in order', () => {
+    expect(compareDocuments(wideArray(1, 1), wideArray(2, 3)).differences.map(each => (each.kind === 'page-attribute' ? each.path : each.kind))).toStrictEqual([
+      ['Foo', 0],
+      ['Foo', 199_999],
     ]);
   });
 
