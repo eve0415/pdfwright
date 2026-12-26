@@ -373,6 +373,37 @@ describe('colour spaces', () => {
   });
 });
 
+describe('entries of a function that are null', () => {
+  // Object 77 is not in the file and object 78 is null; C0 is 1 and C1 is 0, where a function without them would give the tint.
+  it.each(['', '/Range null', '/Range 77 0 R', '/Range 78 0 R'])('paints through a tint transform with "%s" as through one without the entry', entry => {
+    const { paints, warnings } = paintsOf({
+      pages: [
+        {
+          content: '/A cs 1 sc 0 0 1 1 re f',
+          resources: `/ColorSpace<</A[/Separation/Magenta/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1${entry}>>]>>`,
+        },
+      ],
+      objects: [{ number: 78, body: 'null' }],
+    });
+    expect([paints.map(shown), warnings]).toStrictEqual([[[0, 0, 0]], []]);
+  });
+
+  it.each([77, 78])('gives a transfer function the default of an entry that names object %i', number => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 78, body: 'null' },
+      { number: 79, body: `<</FunctionType 2/Domain[0 1]/C0[1]/C1 ${String(number)} 0 R/N 1>>` },
+    ];
+    const output = inOperation(() => {
+      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      return chargedFunction(internals, pdfReference(79, 0), 4_194_304).fn([0.25]);
+    });
+    expect(output).toStrictEqual([1]);
+  });
+});
+
 describe('precedence', () => {
   const fogra = iccStream(100, 4, fograBytes);
   const synthetic = iccStream(101, 4, syntheticBytes);
