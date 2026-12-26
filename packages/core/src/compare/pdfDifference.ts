@@ -22,7 +22,7 @@ export type PieceOwner =
   | { readonly kind: 'catalog' }
   | { readonly kind: 'form'; readonly page: number; readonly path: ValuePath };
 
-/** Identity of a font: its subtype, base font, encoding and a digest of its embedded program. */
+/** Identity of a font: its subtype, base font, encoding and a digest of its embedded program. The encoding is a name, or a digest of the BaseEncoding and Differences of an encoding dictionary, other entries of which do not count, or of the decoded bytes of an embedded CMap. */
 export interface FontIdentity {
   readonly subtype: string;
   readonly baseFont: string;

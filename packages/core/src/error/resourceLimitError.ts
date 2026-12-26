@@ -98,8 +98,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `stopped` — A `shouldStop` callback of a loaded document or of a budget from `createBudget` returned true, or anything but false, or threw; a thrown value is the error's `cause`.
  * - `source-read-failed` — The `read` of a loaded document's RandomAccessSource threw; the thrown value is the error's `cause`, and `offset` and `length` say what was asked for.
  * - `source-read-allocation-failed` — The array for a read of a loaded document's RandomAccessSource could not be allocated, so the source was not asked; the engine's RangeError is the error's `cause`, and `offset` and `length` say what was asked for.
- * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
- * - `reference-depth` — References followed when describing a compared value.
  * - `render-dash-steps` — Entries in a dash array or dash steps across a stroke, at most 65,536.
  * - `render-filter-stages` — Filters one stream's data passes through when it is decoded as a sequence of chunks, at most 32, or items in an image's Filter or DecodeParms array as renderPage reads it, at most 33.
  * - `render-image-weights` — Weights the box filter of one image or mask drawn by renderPage counts along its axes, each a count of samples times cells times 255, at most 2^53 − 1 so that it stays exact.
@@ -210,8 +208,6 @@ export type ResourceLimitReason =
   | 'stopped'
   | 'source-read-failed'
   | 'source-read-allocation-failed'
-  | 'reference-cycle-steps'
-  | 'reference-depth'
   | 'render-dash-steps'
   | 'render-filter-stages'
   | 'render-image-weights'

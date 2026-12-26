@@ -1,19 +1,17 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
-import type { DecodeContext, StreamFilter } from '../filter/decodeStream.ts';
-import type { PdfStream } from '../object/objectValues.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView, LocatedSpan } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ContentTokenReader } from './contentTokens.ts';
+import type { Decoded } from './decodedStream.ts';
 import type { Differences } from './differenceList.ts';
-import type { ResolvedTexts } from './resolvedText.ts';
+import type { GraphContext } from './valueGraph.ts';
 
 import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStreamBytes, decodeToImageFilter } from '../filter/decodeStream.ts';
+import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, SpanView } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
@@ -22,16 +20,13 @@ import { isWhitespace } from '../parse/characterClass.ts';
 import { lexerForView } from '../parse/lexer.ts';
 
 import { OperationWalk, sameOperation } from './contentTokens.ts';
+import { decodeForComparison } from './decodedStream.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
-import { sameText } from './resolvedText.ts';
+import { sameEncoding, sameValues } from './valueGraph.ts';
 import { rootPlace } from './valuePlace.ts';
 
 const CONTENTS = pdfName('Contents').bytes;
 const STREAM_BREAK = Uint8Array.of(0x0a);
-
-const ignore = (): void => {
-  // Decoding for comparison reports nothing; the documents' own warnings were given when they were loaded.
-};
 
 type Side = 'a' | 'b';
 
@@ -48,38 +43,6 @@ const contentReferences = (document: DocumentInternals, page: PageEntry): Array<
   return references.filter(reference => document.objects.deref(reference)?.kind !== 'null');
 };
 
-type Decoded = { readonly ok: true; readonly bytes: StreamBytes } | { readonly ok: false; readonly reason: string };
-
-const decodeContext = (document: DocumentInternals): DecodeContext => ({
-  maxDecodedBytes: document.maxDecodedBytes,
-  meter: currentMeter(),
-  warn: ignore,
-  deref: value => document.objects.deref(value),
-});
-
-// What `decode` gives, or why the data cannot be decoded; resource limits other than stream resolution depth propagate.
-const decoded = <Result>(decode: () => Result): (Result & { readonly ok: true }) | Extract<Decoded, { ok: false }> => {
-  try {
-    return { ok: true, ...decode() };
-  } catch (error: unknown) {
-    if (isUnreadableObject(error) || error instanceof UnsupportedFeatureError) {
-      return { ok: false, reason: error.message };
-    }
-    throw error;
-  }
-};
-
-/** Decodes a stream for comparison; data that cannot be decoded is reported rather than skipped, and resource limits other than stream resolution depth propagate. */
-export const decodeForComparison = (document: DocumentInternals, stream: PdfObject | undefined): Decoded =>
-  stream?.kind === 'stream' ? decoded(() => ({ bytes: decodeStreamBytes(stream, decodeContext(document)) })) : { ok: false, reason: 'not a stream' };
-
-/** Decodes a stream as `decodeForComparison`, up to its first image filter such as DCTDecode, which this library does not decode for comparison, with the filters from that one on. */
-export const decodeToImageData = (
-  document: DocumentInternals,
-  stream: PdfStream,
-): { readonly ok: true; readonly data: StreamBytes; readonly remainingFilters: ReadonlyArray<StreamFilter> } | Extract<Decoded, { ok: false }> =>
-  decoded(() => decodeToImageFilter(stream, decodeContext(document)));
-
 interface ContentSequence {
   readonly streams: ReadonlyArray<StreamBytes>;
   readonly length: number;
@@ -87,15 +50,14 @@ interface ContentSequence {
 
 type DecodedContent = { readonly ok: true; readonly content: ContentSequence } | Extract<Decoded, { ok: false }>;
 
-const referenceKey = (reference: PdfDirectObject | undefined): string | undefined =>
-  reference?.kind === 'reference' ? `${String(reference.objectNumber)}.${String(reference.generation)}` : undefined;
+const keyOf = (reference: PdfDirectObject | undefined): string | undefined => (reference?.kind === 'reference' ? referenceKey(reference) : undefined);
 
 const decodedContent = (document: DocumentInternals, references: ReadonlyArray<PdfDirectObject>): DecodedContent => {
   const streams: Array<StreamBytes> = [];
   const decodedStreams = new Map<string, StreamBytes>();
   let length = 0;
   for (const reference of references) {
-    const key = referenceKey(reference);
+    const key = keyOf(reference);
     let bytes = key === undefined ? undefined : decodedStreams.get(key);
     if (bytes === undefined) {
       const result = decodeForComparison(document, document.objects.deref(reference));
@@ -302,19 +264,14 @@ const contentView = (sequence: ContentSequence): ContentTokenReader => {
 };
 
 // Streams with the same stored bytes under the same resolved filters hold the same content, without decoding.
-const sameStored = (sides: Pick<PageSides, 'a' | 'b' | 'texts'>, [left, right]: readonly [PdfDirectObject, PdfDirectObject | undefined]): boolean => {
+const sameStored = (sides: PageSides, [left, right]: readonly [PdfDirectObject, PdfDirectObject | undefined]): boolean => {
   const streamA = sides.a.objects.deref(left);
   const streamB = sides.b.objects.deref(right);
   // Table 30 allows only streams; two identical values of another kind contribute the same, whatever a reader makes of them.
   if (streamA?.kind !== 'stream' && streamB?.kind !== 'stream') {
-    return sameText(sides.texts.a.value(streamA), sides.texts.b.value(streamB));
+    return sameValues(sides, [[streamA, streamB]]);
   }
-  return (
-    streamA?.kind === 'stream' &&
-    streamB?.kind === 'stream' &&
-    sameStreamBytes(streamA.data, streamB.data) &&
-    sameText(sides.texts.a.encoding(streamA), sides.texts.b.encoding(streamB))
-  );
+  return streamA?.kind === 'stream' && streamB?.kind === 'stream' && sameStreamBytes(streamA.data, streamB.data) && sameEncoding(sides, [streamA, streamB]);
 };
 
 // The content stream references of a page, or undefined with a difference when an object on the way cannot be parsed.
@@ -334,12 +291,9 @@ const readReferences = (
   }
 };
 
-interface PageSides {
-  readonly a: DocumentInternals;
-  readonly b: DocumentInternals;
+interface PageSides extends GraphContext {
   readonly pageA: PageEntry;
   readonly pageB: PageEntry;
-  readonly texts: { readonly a: ResolvedTexts; readonly b: ResolvedTexts };
 }
 
 // Count a trailing run of equal operations once the readers have been aligned by their end.
@@ -441,8 +395,8 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
     left.length === right.length &&
     left.every((reference, index) => {
       const other = right[index];
-      const a = referenceKey(reference);
-      const b = referenceKey(other);
+      const a = keyOf(reference);
+      const b = keyOf(other);
       const pair = a === undefined || b === undefined ? undefined : `${a}:${b}`;
       if (pair !== undefined && matchingReferences.has(pair)) {
         return true;

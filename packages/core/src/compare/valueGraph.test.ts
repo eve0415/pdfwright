@@ -10,9 +10,11 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
+import { graphContext, sameValues } from './valueGraph.ts';
 
 const catalog = (extra: string): TestObject => ({ number: 1, body: `<</Type/Catalog/Pages 2 0 R${extra}>>` });
 
@@ -670,5 +672,123 @@ describe('properties', () => {
         ).toStrictEqual(reported.map(found => found.map(difference => (difference.kind === 'page-attribute' ? difference.a.text : ''))));
       }),
     );
+  });
+});
+
+type Item = number | { readonly to: number };
+
+type Body = { readonly kind: 'array' | 'dictionary'; readonly items: ReadonlyArray<Item> } | { readonly kind: 'reference'; readonly to: number };
+
+// Objects that are arrays, dictionaries or a bare reference, whose references may lead anywhere among them, so that cycles of any length arise.
+const anyBodies = fc.integer({ min: 1, max: 4 }).chain(count => {
+  const to = fc.integer({ min: 0, max: count - 1 });
+  const item = fc.oneof(
+    fc.integer({ min: 0, max: 2 }),
+    to.map((index): Item => ({ to: index })),
+  );
+  return fc.array(
+    fc.oneof(
+      fc.record({ kind: fc.constantFrom('array' as const, 'dictionary' as const), items: fc.array(item, { maxLength: 3 }) }),
+      to.map((index): Body => ({ kind: 'reference', to: index })),
+    ),
+    { minLength: count, maxLength: count },
+  );
+});
+
+const FIRST = 20;
+
+const referenceTo = (index: number): string => `${String(FIRST + index)} 0 R`;
+
+const written = (body: Body): string => {
+  if (body.kind === 'reference') {
+    return referenceTo(body.to);
+  }
+  const items = body.items.map(item => (typeof item === 'number' ? String(item) : referenceTo(item.to)));
+  return body.kind === 'array' ? `[${items.join(' ')}]` : `<<${items.map((value, position) => `/K${String(position)} ${value}`).join('')}>>`;
+};
+
+// The value an object unfolds to, cut off at `depth` arrays and dictionaries; a chain of bare references that comes back to where it started is a loop, and a dictionary entry whose value is null is left out.
+const unfolded = (bodies: ReadonlyArray<Body>, index: number, depth: number): string => {
+  const passed = new Set<number>();
+  let body = bodies[index];
+  for (let at = index; body?.kind === 'reference'; body = bodies[at]) {
+    if (passed.has(at)) {
+      return 'loop';
+    }
+    passed.add(at);
+    at = body.to;
+  }
+  if (body === undefined || depth === 0) {
+    return '*';
+  }
+  const items = body.items.map(item => (typeof item === 'number' ? String(item) : unfolded(bodies, item.to, depth - 1)));
+  return body.kind === 'array' ? `[${items.join(' ')}]` : `<<${items.map((value, position) => `K${String(position)} ${value}`).join(' ')}>>`;
+};
+
+// A document that holds the given bodies as the objects from FIRST.
+const holdingObjects = (bodies: ReadonlyArray<string>) => {
+  const internals = internalsOf(
+    loadDocument(
+      pdf([catalog(''), { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' }, ...bodies.map((body, index): TestObject => ({ number: FIRST + index, body }))]),
+    ),
+  );
+  if (internals === undefined) {
+    throw new Error('the document has no internals');
+  }
+  return internals;
+};
+
+// Whether object FIRST of one document and object FIRST of the other are the same in every value they lead to.
+const sameFirst = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean => {
+  const context = graphContext(holdingObjects(a), holdingObjects(b));
+  return inOperation(() => sameValues(context, [[pdfReference(FIRST, 0), pdfReference(FIRST, 0)]]));
+};
+
+// Objects that each name the next, the last holding the given body, one thousand references from the first.
+const chain = (last: string): Array<string> => [...Array.from({ length: 1000 }, (_, index) => `[${referenceTo(index + 1)}]`), last];
+
+describe('values that must be the same in all they lead to', () => {
+  it.each([
+    { name: 'dictionaries in another order, with a null entry', a: ['<</A 1/B 2.0>>'], b: ['<</B 2/A 1/C null>>'], same: true },
+    { name: 'a null entry and an entry that names no object', a: ['<<>>'], b: ['<</A 9 0 R>>'], same: true },
+    { name: 'a chain of references that returns to itself and null', a: ['[21 0 R]', '21 0 R'], b: ['[null]'], same: false },
+    { name: 'two such chains', a: ['[21 0 R]', '21 0 R'], b: ['[22 0 R]', 'null', '22 0 R'], same: true },
+    { name: 'cycles that unfold alike', a: ['[20 0 R 1]'], b: ['[21 0 R 1]', '[20 0 R 1]'], same: true },
+    { name: 'cycles that differ in one value', a: ['[20 0 R 1]'], b: ['[21 0 R 1]', '[20 0 R 2]'], same: false },
+    { name: 'streams stored alike', a: [streamBody('/K 1', 'data')], b: [streamBody('/K 1', 'data')], same: true },
+    { name: 'streams with other data', a: [streamBody('', 'data')], b: [streamBody('', 'date')], same: false },
+    { name: 'streams with another filter', a: [streamBody('/Filter/ASCIIHexDecode', '41>')], b: [streamBody('', '41>')], same: false },
+    { name: 'a stream and its dictionary', a: [streamBody('', '')], b: ['<</Length 0>>'], same: false },
+    { name: 'a value that cannot be read and itself', a: ['[21 0 R]', '<</A [ 1 2'], b: ['[21 0 R]', '<</A [ 1 2'], same: false },
+  ])('takes $name as the same: $same', ({ a, b, same }) => {
+    expect([sameFirst(a, b), sameFirst(b, a)]).toStrictEqual([same, same]);
+  });
+
+  it('follows a chain of references to its end however long it is', () => {
+    expect([sameFirst(chain('1'), chain('1')), sameFirst(chain('1'), chain('2'))]).toStrictEqual([true, false]);
+  });
+
+  describe('properties', () => {
+    // Values in a graph of n objects that differ, differ within n arrays and dictionaries of their start, so unfolding one more than that tells them apart. Every pair is asked of one context, so each answer may rest on what the earlier ones found.
+    it('takes two objects as the same exactly when they unfold to the same value, in any order and whether asked for directly or by reference', async () => {
+      const graphs = anyBodies.chain(bodies => {
+        const pairs = bodies.flatMap((_, left) => bodies.map((__, right) => [left, right] as const));
+        return fc.record({
+          bodies: fc.constant(bodies),
+          order: fc.shuffledSubarray(pairs, { minLength: pairs.length, maxLength: pairs.length }),
+          direct: fc.array(fc.boolean(), { minLength: bodies.length, maxLength: bodies.length }),
+        });
+      });
+      await fc.assert(
+        fc.property(graphs, ({ bodies, order, direct }) => {
+          const internals = holdingObjects(bodies.map(written));
+          const context = graphContext(internals, internals);
+          const asked = (index: number) =>
+            direct[index] === true ? inOperation(() => internals.objects.deref(pdfReference(FIRST + index, 0))) : pdfReference(FIRST + index, 0);
+          const found = inOperation(() => order.map(([left, right]) => sameValues(context, [[asked(left), asked(right)]])));
+          expect(found).toStrictEqual(order.map(([left, right]) => unfolded(bodies, left, bodies.length + 1) === unfolded(bodies, right, bodies.length + 1)));
+        }),
+      );
+    });
   });
 });

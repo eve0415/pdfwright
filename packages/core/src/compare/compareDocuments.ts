@@ -137,7 +137,8 @@ class Comparison {
   constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
     this.differences = new DifferenceList(maxDifferences);
     this.sides = graphContext(sides.a, sides.b);
-    this.documentFonts = { a: new DocumentFonts(sides.a, this.sides.texts.a), b: new DocumentFonts(sides.b, this.sides.texts.b) };
+    const { storedBytes } = this.sides;
+    this.documentFonts = { a: new DocumentFonts(sides.a, storedBytes), b: new DocumentFonts(sides.b, storedBytes) };
     this.include = include;
     this.pieces = new PieceInfos(this.sides, include);
     this.formPieces = new FormPieces(this.sides, this.pieces, difference => {

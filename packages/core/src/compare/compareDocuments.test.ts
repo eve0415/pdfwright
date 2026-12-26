@@ -533,13 +533,14 @@ describe('document comparison: results and areas', () => {
     expect(() => compare(100)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
-  it('identifies a font by what its encoding unfolds to, however the objects of a cycle in it are shared', () => {
+  // An encoding dictionary selects glyphs by its BaseEncoding and Differences (ISO 32000-1:2008, 9.6.6.1, Table 114), so another entry tells no fonts apart, while the resources that hold it still differ.
+  it('compares another entry of an encoding dictionary as a resource, by what it unfolds to, and not as part of the font', () => {
     const shared = withEncoding(['[21 0 R 21 0 R]', '<</Y 20 0 R>>']);
     expect([
       compareDocuments(shared, withEncoding(['[<</Y 20 0 R>> <</Y 20 0 R>>]'])).differences,
       compareDocuments(shared, withEncoding(['[21 0 R 22 0 R]', '<</Y 20 0 R>>', '<</Y 20 0 R>>'])).differences,
       compareDocuments(shared, withEncoding(['[21 0 R 21 0 R]', '<</Y 21 0 R>>'])).differences.map(difference => difference.kind),
-    ]).toStrictEqual([[], [], ['page-resources', 'font-set', 'font-set']]);
+    ]).toStrictEqual([[], [], ['page-resources']]);
   });
 });
 

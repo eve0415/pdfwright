@@ -43,6 +43,13 @@ const image = (data: string, filter = '/DCTDecode'): ReturnType<typeof load> =>
 const jpegPastLimit = (data: string): LoadedDocument =>
   loadDocument(pdfBytes('<</XObject<</I1 10 0 R>>>>', [{ number: 10, body: streamBody('/Subtype/Image/Filter/DCTDecode', data) }]), { maxDecodedBytes: 3 });
 
+// A JBIG2 image whose DecodeParms names a globals stream with the given data.
+const withGlobals = (data: string): LoadedDocument =>
+  load('<</XObject<</I1 10 0 R>>>>', [
+    { number: 10, body: streamBody('/Subtype/Image/Filter/JBIG2Decode/DecodeParms<</JBIG2Globals 11 0 R>>', 'aa') },
+    { number: 11, body: streamBody('', data) },
+  ]);
+
 const filtered = (filter: string): ReturnType<typeof load> =>
   load('<</XObject<</X1 10 0 R>>>>', [form('302030206D>', '/Filter 6 0 R'), { number: 6, body: filter }]);
 
@@ -243,6 +250,14 @@ describe('resource and font comparison', () => {
 
   it('compares encoded image data longer than maxDecodedBytes', () => {
     expect(kinds(compareDocuments(jpegPastLimit('aaaa'), jpegPastLimit('aaab'), { include: ['resources'] }).differences)).toStrictEqual(['page-resources']);
+  });
+
+  // ISO 32000-1:2008, 7.4.7, Table 12: JBIG2Globals is a stream that the filter reads with the image data.
+  it('compares a stream among the parameters of a filter by its stored data', () => {
+    expect([
+      compareDocuments(withGlobals('x'), withGlobals('x')).differences,
+      kinds(compareDocuments(withGlobals('x'), withGlobals('y'), { include: ['resources'] }).differences),
+    ]).toStrictEqual([[], ['undecodable', 'undecodable']]);
   });
 
   it.each([

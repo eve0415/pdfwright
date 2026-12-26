@@ -146,7 +146,7 @@ export class PieceInfos {
           report({ kind: 'ambiguous-duplicate-key', place, document, key });
         },
       },
-      aspect === 'stream-bytes',
+      aspect === 'stream-bytes' ? 'raw' : 'value',
     );
     graph.compare(a, b, [PIECE_INFO_NAME], 'pieceInfo');
   }
