@@ -169,14 +169,37 @@ The ten-page peak measured 110.9 MB against a 120 MB ceiling, and a smaller file
 
 `document.read(reference)` returns a `ReadonlyPdfObject` from the loaded document or its edits. Free, absent and deleted references return a PDF null object, and generation mismatches follow the same policy as `get`.
 
-`document.read(reference, { streamData: 'omit' })` returns a stream's dictionary without its data, reading from a `RandomAccessSource` no page that holds only the data of a stream whose Length holds when the object lies in one page up to its data, though an object that runs past that page is parsed from copies that can reach into its data, and generating none for a converted image; every other object reads as it does without the option.
-
 The borrowed value stays valid while the document is in use. Keep the value and its contents unchanged, including dictionary keys and byte arrays, and keep their buffers attached. A repeat read reuses the same parsed object while it is cached. After eviction another read parses it again.
 
 Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
-The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` or `ownedCopy(value)` for a copy you can change. `set`, `object` and a loaded page's `addResource` take a borrowed value as it is, since they copy what they are given. They also take a dictionary of borrowed values in any object that implements `ReadonlyPdfDictionary`, such as a small class over a `Map` that holds values from `read`, and read it once and copy it, checking each name it yields as `PdfDictionaryEntries.set` checks one (ISO 32000-1:2008, 7.3.5 and Annex C, Table C.1): a name that `entries()` of a dictionary read from a file yielded is kept as read, and any other name longer than 127 bytes or holding a zero byte throws `InvalidArgumentError`. `PdfDictionaryEntries` holds owned values only, because its `get` gives back what it stores as a value you can change, so a borrowed value stored in it could be changed through it and change what later reads return. The copy is made at the call, not at save, so a change the caller makes afterwards to the dictionary it passed does not reach the save. `ownedCopy` reads no document and charges no budget; it shares a stream's data, which stays borrowed. To put one value in several places, write it once with `object` and insert the reference it returns in each place: that holds the value once and writes it once (ISO 32000-1:2008, 7.3.10). Reusing one owned copy in several dictionaries saves only the `get` or `ownedCopy` each place would otherwise need, since `set`, `object` and `addResource` each copy the value again and the save writes it in each place.
+The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` or `ownedCopy(value)` for a copy you can change. `set`, `object` and a loaded page's `addResource` take a borrowed value as it is, since they copy what they are given. They also take a dictionary of borrowed values in any object that implements `ReadonlyPdfDictionary`, such as a small class over a `Map` that holds values from `read`, and read it once and copy it, checking each name it yields as `PdfDictionaryEntries.set` checks one (ISO 32000-1:2008, 7.3.5 and Annex C, Table C.1): a name that `entries()` of a dictionary read from a file yielded is kept as read, and any other name longer than 127 bytes or holding a zero byte throws `InvalidArgumentError`. `PdfDictionaryEntries` holds owned values only, because its `get` gives back what it stores as a value you can change, so a borrowed value stored in it could be changed through it and change what later reads return. The copy is made at the call, not at save, so a change the caller makes afterwards to the dictionary it passed does not reach the save.
+
+`ownedCopy(value)` copies a borrowed value into a `PdfObject` the caller owns, and a value typed as direct into a `PdfDirectObject`, for placing in a dictionary or array of its own, without reading the document or charging a budget. It copies arrays, dictionaries, names and strings, and shares a stream's data, which stays borrowed; a copy of a name or string that the engine refuses to allocate throws `ResourceLimitError` with reason `allocation-failed`. The direct type applies where `ownedCopy` is called on the value: a function passed by name, as in `items.map(ownedCopy)`, takes the general signature, so `items.map(item => ownedCopy(item))` is the form that keeps `PdfDirectObject`.
+
+To put one value in several places, write it once with `object` and insert the reference it returns in each place: that holds the value once and writes it once (ISO 32000-1:2008, 7.3.10). Reusing one owned copy in several dictionaries saves only the `get` or `ownedCopy` each place would otherwise need, since `set`, `object` and `addResource` each copy the value again and the save writes it in each place.
 
 A borrowed stream holds its bytes as stored, including ordered spans when the data crosses input segments. A converted image generates fresh bytes on each read. The read leaves `/F`, `/Filter` and `/DecodeParms` as written and returns streams even when those entries make `encodedStream` reject them. Parsing still resolves an indirect `/Length`, which can require decoding an object stream.
+
+### Reading a stream's dictionary alone
+
+`document.read(reference, { streamData: 'omit' })` returns a stream as its dictionary alone, a `ReadonlyPdfObjectWithoutData` with no `data`, so that a caller can learn a stream's `/Subtype` or `/Length` without reading its data (ISO 32000-1:2008, 7.3.8.1). A converted image's bytes are not generated. Other objects, and free, absent, deleted and mismatched references, read as they do without the option.
+
+From a `RandomAccessSource`, no page that holds only the data of a stream whose Length holds is read when the object lies in one page from its object number through the `stream` keyword, though parsing reads the page where the data ends to find `endstream`. An object that runs past that page before its data is parsed from copies of the source from its start that double in length until one holds the dictionary, so the last copy can reach into pages that hold only data, though no further from the object's start than twice the length from there to the data. A stream whose Length does not hold is searched for its end as any read searches it.
+
+`streamData: 'memory'` is the default. Options that are not an object, or another `streamData`, throw `InvalidArgumentError` with reason `stream-options`.
+
+### Values given to the document
+
+`object`, `set` and `addResource` take a snapshot of a stream's span list and create a fixed-length view of each span over the same buffer, including shared or resizable buffers. Growing a buffer does not extend a retained span. A stream supplied as a single array in shared or resizable memory is copied. Segmented data without at least two nonempty `Uint8Array` spans, or whose lengths do not add up to `byteLength`, throws `InvalidArgumentError` with reason `invalid-stream-data`. `serializeObject` checks the same rules and returns contiguous PDF syntax and stream bytes. It also throws `InvalidArgumentError` with reason `invalid-stream-data` for a name, a dictionary key, a string or an invalid token whose bytes are not a `Uint8Array`, such as an `Int8Array` or an array of numbers.
+
+An array or dictionary that contains itself, directly or through other values, throws `InvalidArgumentError` with reason `cyclic-object` when it is copied or written, and an array with a hole or an `undefined` item throws `InvalidArgumentError` with reason `sparse-array`. When the save of a created document refuses an object, the message names its object number.
+
+A value shared by several places is copied or written at each of them, whatever the number of places. These limits stop a few shared containers from expanding into unbounded work:
+
+- A write of one value that has met more than 4,194,304 items and keys starts recording the arrays and dictionaries it meets. From then on, each one met again counts its items, or its keys including those with null values, and more than 16,777,216 such values throw `ResourceLimitError` with reason `repeated-values`.
+- A copy, which keeps every value it makes, starts recording past 1,000,000 items and keys and allows 65,536 values met again, so an expansion is refused within about 64 MB.
+
+Copies and writes keep open arrays and dictionaries more than 256 levels deep on a stack of their own rather than the call stack, so a caller's value may nest to any depth.
 
 ### Reads of the source
 
@@ -186,15 +209,21 @@ The `beforeRead` load option is called before every parse of an object and every
 
 `document.encodedStream(reference)` returns `{ dictionary, data, filters }` for a stream in a loaded document, including edits. The dictionary is a copy of the entries as written, including edits, so `Length` may differ from `data.byteLength`.
 
-The filter list pairs full filter names with copies of their parameter dictionaries. The stored bytes use `StreamBytes`: a `Uint8Array` for contiguous data or `{ byteLength, spans }` for segmented data. The array or spans can share memory with the input or an edit, so treat them like a save's chunks and leave their bytes and buffers intact.
+The filter list pairs full filter names with copies of their parameter dictionaries. The read follows references to the names and dictionaries one step for each entry. A converted image generates new bytes on each read, and for an appended image made from a prepared source, `data` shares the encoded bytes with later saves and with other documents that attach that source.
 
-`contiguousStreamBytes(data)` returns a contiguous array unchanged or joins segmented spans into a new array. A converted image generates new bytes on each read.
+### Stream bytes
+
+`EncodedStream.data` and the stream data of `PdfObject` and `ReadonlyPdfObject` use `StreamBytes`: a `Uint8Array` for data held by one span, or a `SegmentedStreamBytes` with a `byteLength` and at least two nonempty `spans` in stream order, which may share a backing buffer.
+
+The array or spans can share memory with the input or an edit, so treat them like a save's chunks and leave their bytes and buffers intact. Each read checks the retained spans before returning them, also when the stream is cached, and one that reaches a [detached buffer](#detached-buffers) throws `InvalidArgumentError` with reason `detached-input`. `get(reference)` returns a fresh copy of the object, including a fresh array for each span.
+
+`contiguousStreamBytes(data)` gives one array: it returns a contiguous array unchanged, with its backing type, or joins segmented spans into a new `ArrayBuffer`.
 
 ### Decoded read
 
-`document.decodeStream(reference, options)` returns `{ data, filterOutputBytes, remainingFilters, warnings }`. `filterOutputBytes` counts the bytes produced by the filters and predictors that ran. It applies Flate and LZW with their predictors, ASCIIHex, ASCII85, RunLength and Identity Crypt in filter order.
+`document.decodeStream(reference, options)` returns `{ data, filterOutputBytes, remainingFilters, warnings }`. It applies Flate and LZW with their predictors, ASCIIHex, ASCII85, RunLength and Identity Crypt in filter order. The first byte filter reads segmented input directly, and each later filter reads the previous filter's output.
 
-Decoder warnings, such as a repaired Flate checksum, belong to the result. The caller owns `data` and can change it, including when the stream has no filters or the read stops before the first filter.
+Decoder warnings, such as a repaired Flate checksum, belong to the result. The caller owns `data`, a contiguous `Uint8Array<ArrayBuffer>`, and can change it, including when the stream has no filters or the read stops before the first filter.
 
 `onIndirectRead(reference, read)` is called before the read follows each indirect reference after the stream itself: `F`, then `Filter` and its items, then `DecodeParms` and its items, then the decoder values of the filters the read reaches (`Predictor`, `Colors`, `BitsPerComponent`, `Columns` and `EarlyChange`, ISO 32000-1:2008, 7.4.4.3, Table 8, and the Crypt filter's `Name`, 7.4.10, Table 14). Each follow is reported, cache hits and repeats of one reference included, so a caller can cap the objects a decode reaches. `reference` is a fresh copy, and `read()` returns the object the decode resolves, resolving it at most once. When the callback throws or returns a thenable, an iterator or an async iterable before calling `read()`, a later call resolves nothing and throws the error the decode throws. The object is borrowed from the document: leave it, its contents and its byte arrays unchanged, since a change can reach this decode and later reads of the document. An edit of the document from the callback is not refused, and one made while the decode runs can leave it inconsistent. A throw refuses the decode before any filter runs and propagates unchanged.
 
@@ -206,7 +235,7 @@ DCTDecode, JPXDecode, CCITTFaxDecode and JBIG2Decode throw `UnsupportedFeatureEr
 
 In `'stop'` mode the whole chain is checked before any filter is applied. The same checks apply to the filters before and after the image filter.
 
-In either mode a chain can name any number of filters. Each item of a `Filter` or `DecodeParms` array is charged 128 processed bytes before it is read, as is each value of a parameter dictionary copied into `remainingFilters`.
+In either mode a chain can name any number of filters. Each item of a `Filter` or `DecodeParms` array is charged 128 processed bytes before it is read, as is each value of a parameter dictionary that `encodedStream` copies into `filters` or `decodeStream` into `remainingFilters`. Only image data read as rows, in `imageRows`, `renderPage` and a conversion, is limited to 32 filters that decode, past which it throws `ResourceLimitError` with reason `render-filter-stages`.
 
 ### Errors
 
@@ -217,6 +246,8 @@ Both reads refuse external-file streams and require a stream reference.
 | An external-file stream                                                        | `UnsupportedFeatureError` | `external-stream`        |
 | A free, absent, deleted or non-stream object                                   | `InvalidArgumentError`    | `not-a-stream`           |
 | Malformed filter names and parameter dictionary entries                        | `ParseError`              | `stream-filter`          |
+| Options that are not an object, or an invalid `imageFilters`                   | `InvalidArgumentError`    | `stream-options`         |
+| An invalid `maxDecodedBytes`, `maxFilterOutputBytes` or `maxHeldBytes`         | `InvalidArgumentError`    | `invalid-limit`          |
 | An `onIndirectRead` that is not a function                                     | `InvalidArgumentError`    | `stream-options`         |
 | An `onIndirectRead` that returned a thenable, an iterator or an async iterable | `InvalidArgumentError`    | `read-observer-callback` |
 
@@ -237,7 +268,7 @@ A mismatched reference into the source file throws a `ParseError` with reason `g
 The two reads treat filter parameters differently.
 
 - The encoded read lists filter names and parameters without interpreting the parameters.
-- The decoded read follows references to the values its decoders use.
+- The decoded read follows references to the values its decoders use, and checks a predictor's parameters before its filter decodes any data, so a value that ISO 32000-1:2008, 7.4.4.3, Table 8 does not allow, or a predictor 7.4.4.4, Table 10 does not define, is reported rather than damage in that data.
 
 ### Limits
 
@@ -245,7 +276,11 @@ The two reads treat filter parameters differently.
 
 PNG predictors count the sample bytes after stripping row tags. Flate or LZW output before prediction is separately capped at the sample limit plus the possible row tags. Both stages count against `maxProcessedBytes`.
 
-A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work, unless `maxHeldBytes` bounds what it holds at once, a bound that a raised `maxDecodedBytes` does not raise: see [What `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
+A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work, unless `maxHeldBytes` bounds what it holds at once.
+
+The option `maxHeldBytes`, capped by `LoadOptions.maxHeldBytes`, bounds what the read holds at once as it counts it: each buffer a filter writes into, the old and the new buffer together while it grows, each filter's and predictor's output, the output of the filter before held until the next has written its own, the returned data and what the document holds. A reservation past it throws `ResourceLimitError` with reason `max-held-bytes` before the allocation it was for, so the bound holds whatever `maxDecodedBytes` the call passes (CWE-770). See [What `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
+
+`filterOutputBytes` counts all bytes produced by the filters and predictors that ran, including the output before and after prediction and any row tags. Raw input and bytes passed through unchanged by Identity Crypt do not count. Set `maxFilterOutputBytes` to a non-negative safe integer to cap this sum, which has no cap of its own by default. The decoder checks each stage against what remains before it produces output, and past the cap it throws `ResourceLimitError` with reason `max-filter-output-bytes`. When both have the same number of bytes left, the operation budget takes precedence over the filter allowance.
 
 Each method is one [document operation](../packages/core/README.md#work-per-operation), and a budget from [`createBudget`](../packages/core/README.md#one-budget-across-several-calls) charges several to one allowance. The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.
 

@@ -378,7 +378,7 @@ const serializeWith = (object: PdfObject, mode: WriteMode, subject: string): Uin
  * A name or a dictionary key over 127 bytes or with a null byte, which a loaded file can hold and which saving a document writes as read, raises InvalidArgumentError without a reason.
  * Other integer values raise InvalidArgumentError. Invalid segmented stream data raises InvalidArgumentError with reason `invalid-stream-data`.
  * A name, a dictionary key, a string or an invalid token whose bytes are not a Uint8Array, such as an Int8Array or an array of numbers from a caller without type checking, raises InvalidArgumentError `invalid-stream-data`.
- * An array or dictionary that contains itself raises InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item raises InvalidArgumentError `sparse-array`, and shared arrays and dictionaries that expand past the limits the README gives raise ResourceLimitError `repeated-values`.
+ * An array or dictionary that contains itself raises InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item raises InvalidArgumentError `sparse-array`, and shared arrays and dictionaries that expand past the limits docs/editing.md gives raise ResourceLimitError `repeated-values`.
  */
 export const serializeObject = (object: PublicPdfObject, options: SerializeOptions): Uint8Array<ArrayBuffer> =>
   serializeWith(object, { kind: 'checked', options }, 'the value');
