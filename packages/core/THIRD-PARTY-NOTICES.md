@@ -1,10 +1,10 @@
 # Third-party notices
 
-`@pdfwright/core` includes the following third-party data, each under the licence shown with it.
+`@pdfwright/core` includes the following third-party code and data, each under the licence shown with it.
 
 ## fdlibm mathematics
 
-`src/number/ieeeMath.ts` adapts `s_cbrt.c` and `e_pow.c` from <https://www.netlib.org/fdlibm/>. Their notices follow verbatim.
+`src/number/ieeeMath.ts` adapts `s_cbrt.c` and `e_pow.c`, and `src/number/deterministicMath.ts` adapts `e_log.c`, `k_sin.c`, `k_cos.c` and `s_atan.c`, all from <https://www.netlib.org/fdlibm/>. Their notices follow, the first from every file but `e_pow.c` and the second from `e_pow.c`.
 
 ```text
  * ====================================================
@@ -67,7 +67,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 - Source: `Core14_AFMs.zip` from <https://web.archive.org/web/2005id_/http://partners.adobe.com/public/developer/en/pdf/Core14_AFMs.zip> (sha256 `8c892c3c49553cfd2d2a27c4495b4bb12e2875115be7fd127ed3876df19d8654`), holding the 14 AFM files of the standard 14 fonts and `MustRead.html`.
 - Use: the widths of standard 14 fonts that a PDF file gives without a Widths array, and their FontBBox, generated into `src/font/core14Metrics.ts` by `scripts/generateCore14Metrics.ts`.
-- Modification: the generated file is a modification of the AFM files; each font's character widths (the WX and N values of its character metrics) and its FontBBox were extracted and reformatted, and nothing else of the AFM files is kept. The generated file states this at its top.
+- Modification: the generated file is a modification of the AFM files; each font's character widths (the WX and N values of its character metrics) and its FontBBox were extracted and reformatted, and nothing else of the AFM files is kept. The generated file and the module built from it state this at their top.
 - Copyright notices: the Comment Copyright and Notice lines of each AFM file, as they stand in the files:
 
 ```text

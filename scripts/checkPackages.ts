@@ -1,6 +1,6 @@
 // Checks what a consumer installs: packs every published package from a fresh build, installs the tarballs together into a project outside the repository, and imports every entry of each package there under Node, Bun and Deno.
 // The entries are the subpaths the manifests' exports maps name, which must be the same in `exports` and `publishConfig.exports`; each runtime must see the same export names as each entry's source module, and must run one call into each package.
-// Every name each source module exports must also type-check through the published declarations, each value in a value position, under Deno and under TypeScript's node16 and bundler resolutions, and a tarball may hold only the files its exports maps, the modules they load and its files list name.
+// Every name each source module exports must also type-check through the published declarations, each value in a value position, under Deno and under TypeScript's node16 and bundler resolutions, a tarball may hold only the files its exports maps, the modules they load and its files list name, and a built module must keep the copyright and modification notices of its source.
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { missingNotices } from './packagedNotices.ts';
 import { reExports, workspacePackages } from './packageEntries.ts';
 import { typeCheckFailures, typeConsumer } from './typeConsumer.ts';
 
@@ -56,6 +57,18 @@ const unnamedFiles = async (installed: string, targets: ReadonlyArray<string>): 
     }
   }
   return (await filesUnder(installed)).filter(file => !named.has(file)).toSorted();
+};
+
+// The notices that the source modules of a package hold and the modules built from them lack, each with its built file; the build writes `src/x.ts` to `dist/x.js`.
+const droppedNotices = async (directory: string, installed: string): Promise<Array<string>> => {
+  const dropped: Array<string> = [];
+  for (const file of (await filesUnder(installed)).filter(name => name.startsWith('dist/') && name.endsWith('.js')).toSorted()) {
+    const source = path.join(directory, file.replace(/^dist\/(.*)\.js$/u, 'src/$1.ts'));
+    // Without its source a module's notices are unknown, so a build that merges or renames modules fails here instead of passing unchecked.
+    const notices = missingNotices(await readFile(source, 'utf8'), await readFile(path.join(installed, file), 'utf8'));
+    dropped.push(...notices.map(notice => `${file}: ${notice}`));
+  }
+  return dropped;
 };
 
 // The targets of an installed manifest's exports map, in whatever form npm left it.
@@ -181,6 +194,9 @@ const main = async (): Promise<void> => {
     }
     for (const file of await unnamedFiles(installed, targets)) {
       failures.push(`${name}: the tarball holds ${file}, which neither the exports map, the modules it loads, nor the files list names`);
+    }
+    for (const notice of await droppedNotices(directory, installed)) {
+      failures.push(`${name}: the tarball lacks a notice of its source in ${notice}`);
     }
     for (const { specifier, source } of entries) {
       const module: unknown = await import(path.join(directory, source));
