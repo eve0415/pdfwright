@@ -191,7 +191,7 @@ export const nestHeld = (parts: DocumentInternals, held: HeldBytes): (() => void
 
 /**
  * Takes through `held`, the call's ledger, what the document holds while the call runs and, when it is given, the page buffer's `pageBytes`, until the function returned is called, which gives it all back; until then a call on the document started inside this one nests its ledger in `held` (nestHeld).
- * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, and its index of `endstream` keywords, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first and the index all at once, before the ledger refuses another holder.
+ * The document's caches, its parsed objects with its spare and pinned object streams, for a document read from a RandomAccessSource the pages its cache keeps, its index of `endstream` keywords, and the table of which resource objects its pages share, are elastic: they are counted at their live fill as they grow and shrink, keep only what fits, and drop what they keep, least recently used first and the index and the table all at once, before the ledger refuses another holder.
  * The holders no earlier call changes, documentHolders, are counted at their size when the call starts. A refusal of any of these ends the call with the ledger's reason, naming the holder.
  * A nested `held` takes only the page buffer, if any: the document's holders stay with the outermost ledger, counted once, and count in `held` too from when it was nested.
  */
@@ -245,6 +245,14 @@ export const holdDocument = (parts: DocumentInternals, held: HeldBytes, pageByte
         endstreams.holdIn(
           held.elastic('The endstream index', () => {
             endstreams.dropHeld();
+          }),
+        ),
+      );
+      const { sharing } = parts;
+      releases.push(
+        sharing.holdIn(
+          held.elastic('The table of shared resources', () => {
+            sharing.dropHeld();
           }),
         ),
       );

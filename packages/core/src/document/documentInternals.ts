@@ -3,6 +3,7 @@ import type { EditedObjects } from './editedObjects.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, SaveBase } from './readStructure.ts';
+import type { ResourceSharing } from './resourceSharing.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -28,6 +29,8 @@ export interface DocumentInternals {
   /** The check of the document's `shouldStop`, which every operation on the document runs; none without one. */
   readonly stops?: ReadonlyArray<StopCheck> | undefined;
   readonly maxNesting: number;
+  /** Which resource objects several pages of the document reach. */
+  readonly sharing: ResourceSharing;
   /** The warnings the document kept when loading returned, which later operations add to. */
   readonly loadWarnings: number;
   /** Selects a PDF 1.6 header for a full rewrite when the source declares a later version. */
