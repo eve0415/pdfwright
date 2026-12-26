@@ -1,4 +1,4 @@
-import type { ContentOperand, ContentOperation } from '../../content/contentOperations.ts';
+import type { ContentOperation } from '../../content/contentOperations.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { Type3Parts } from '../../font/fontModel.ts';
@@ -7,6 +7,7 @@ import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { readMeteredContent } from '../../content/contentOperations.ts';
+import { forEachNameUse } from '../../content/nameUses.ts';
 import { TakenCount } from '../../error/heldCount.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { decodedBytes } from '../../filter/readStream.ts';
@@ -35,33 +36,6 @@ export interface Type3Reading extends Type3Summary {
   /** Whether the font has no resource dictionary, so that its names are looked up in the page's. */
   readonly inheritsPageResources: boolean;
 }
-
-// 8.6.5.1, 8.6.6.1 and 8.9.7, Table 94: colour space operands that are not resource names.
-const SPACE_FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern', 'G', 'RGB', 'CMYK', 'I', 'Indexed']);
-
-// 7.8.3: the operators whose name operands are looked up in a resource dictionary: Tf (Font), Do (XObject), gs (ExtGState), sh (Shading), CS and cs (ColorSpace), SCN and scn (Pattern), BDC and DP (Properties), and an inline image's ColorSpace.
-const isName = (operand: ContentOperand | undefined): boolean => operand?.kind === 'name';
-
-const namesResource = ({ operator, operands, inlineImage }: ContentOperation<MemoryStreamBytes>): boolean => {
-  const [first, second] = operands;
-  if (operator === 'Tf' || operator === 'Do' || operator === 'gs' || operator === 'sh') {
-    return true;
-  }
-  if (operator === 'CS' || operator === 'cs') {
-    return first?.kind === 'name' && !SPACE_FAMILIES.has(latin1(first.bytes));
-  }
-  if (operator === 'SCN' || operator === 'scn') {
-    return isName(operands.at(-1));
-  }
-  if (operator === 'BDC' || operator === 'DP') {
-    return isName(second);
-  }
-  const parameters = inlineImage?.parameters ?? [];
-  return parameters.some((key, index) => {
-    const value = parameters[index + 1];
-    return key.kind === 'name' && ['CS', 'ColorSpace'].includes(latin1(key.bytes)) && value?.kind === 'name' && !SPACE_FAMILIES.has(latin1(value.bytes));
-  });
-};
 
 interface Procedure {
   readonly kind: 'vector' | 'image' | 'unreadable';
@@ -102,7 +76,10 @@ const readProcedure = (
   }
   let image = false;
   let coloured = false;
-  let names = false;
+  let names = 0;
+  const countName = (): void => {
+    names++;
+  };
   let first = true;
   for (const operation of readMeteredContent(data, document.maxNesting, currentMeter())) {
     // 9.6.5: a glyph description begins with d0, which sets its own colours, or d1.
@@ -111,9 +88,9 @@ const readProcedure = (
     }
     first = false;
     image ||= paintsImage(document, operation, resources);
-    names ||= namesResource(operation);
+    forEachNameUse(operation.operator, operation.operands, operation.inlineImage, countName);
   }
-  return { kind: image ? 'image' : 'vector', coloured, namesResources: names };
+  return { kind: image ? 'image' : 'vector', coloured, namesResources: names > 0 };
 };
 
 /**

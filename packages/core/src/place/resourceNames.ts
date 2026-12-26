@@ -1,13 +1,9 @@
-import type { InlineImage } from '../content/contentOperations.ts';
+import type { ResourceCategory } from '../content/nameUses.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 
 import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
-
-/** A category of a resource dictionary that content operators name entries of (ISO 32000-1:2008, 7.8.3, Table 33). */
-export type ResourceCategory = 'XObject' | 'Font' | 'ExtGState' | 'ColorSpace' | 'Pattern' | 'Shading' | 'Properties';
 
 /** Resource names by category, each name as the Latin-1 text of its bytes. */
 export type UsedNames = Map<ResourceCategory, Set<string>>;
@@ -22,64 +18,8 @@ const CATEGORY_KEYS: ReadonlyMap<ResourceCategory, Uint8Array> = new Map(CATEGOR
 /** The key of a category in a resource dictionary. */
 export const categoryKey = (category: ResourceCategory): Uint8Array => CATEGORY_KEYS.get(category) ?? pdfName(category).bytes;
 
-// The operators whose first operand names a resource, with its category.
-const FIRST_OPERAND: ReadonlyMap<string, ResourceCategory> = new Map([
-  ['Do', 'XObject'],
-  ['Tf', 'Font'],
-  ['gs', 'ExtGState'],
-  ['sh', 'Shading'],
-]);
-
-// 8.6.8, Table 74: cs and CS take these names as the colour space family itself, not as a ColorSpace resource.
-const FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
-
-// 8.9.7, Table 93: an inline image's ColorSpace entry names a colour space in the ColorSpace resources unless it names one of these families, written in full or as an abbreviation of Table 94, which "always identify the corresponding colour spaces directly".
-const INLINE_FAMILIES: ReadonlySet<string> = new Set(['G', 'RGB', 'CMYK', 'I', 'DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Indexed']);
-const INLINE_SPACE_KEYS: ReadonlySet<string> = new Set(['CS', 'ColorSpace']);
-
 // 8.6.5.6: the default colour spaces replace device spaces without being named, so a copy keeps them.
 const DEFAULT_SPACES: ReadonlySet<string> = new Set(['DefaultGray', 'DefaultRGB', 'DefaultCMYK']);
-
-/**
- * Calls `use` with the category and name of each resource an operation looks up, given its operator and its checked operands (ISO 32000-1:2008, 7.8.3): Do an XObject, Tf a font, gs a graphics state parameter dictionary, sh a shading, cs and CS a colour space unless the name is a family (8.6.8, Table 74), scn and SCN a pattern by their last operand, BDC and DP a property list by name (14.6, Table 320), and an inline image a colour space by its ColorSpace entry, abbreviated or not, unless the name is a family or its abbreviation (8.9.7, Tables 93 and 94).
- */
-export const forEachNameUse = (
-  operator: string,
-  values: ReadonlyArray<PdfDirectObject>,
-  image: InlineImage<MemoryStreamBytes> | undefined,
-  use: (category: ResourceCategory, name: Uint8Array) => void,
-): void => {
-  const first = FIRST_OPERAND.get(operator);
-  const head = values[0];
-  if (first !== undefined) {
-    if (head?.kind === 'name') {
-      use(first, head.bytes);
-    }
-  } else if (operator === 'cs' || operator === 'CS') {
-    if (head?.kind === 'name' && !FAMILIES.has(latin1(head.bytes))) {
-      use('ColorSpace', head.bytes);
-    }
-  } else if (operator === 'scn' || operator === 'SCN') {
-    const last = values.at(-1);
-    if (last?.kind === 'name') {
-      use('Pattern', last.bytes);
-    }
-  } else if (operator === 'BDC' || operator === 'DP') {
-    const second = values[1];
-    if (second?.kind === 'name') {
-      use('Properties', second.bytes);
-    }
-  } else if (image !== undefined) {
-    const { parameters } = image;
-    for (let index = 0; index + 1 < parameters.length; index += 2) {
-      const key = parameters[index];
-      const value = parameters[index + 1];
-      if (key?.kind === 'name' && INLINE_SPACE_KEYS.has(latin1(key.bytes)) && value?.kind === 'name' && !INLINE_FAMILIES.has(latin1(value.bytes))) {
-        use('ColorSpace', value.bytes);
-      }
-    }
-  }
-};
 
 /** Adds `name` to the names of `category` in `names`, and tells whether it was not there before. */
 export const addName = (names: UsedNames, category: ResourceCategory, name: string): boolean => {
