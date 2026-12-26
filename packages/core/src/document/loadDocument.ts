@@ -518,7 +518,7 @@ class LoadedPdf implements LoadedDocument {
     copiedNumbers: new Map(),
     registeredOptionalContent: new Set(),
   };
-  private readonly features: ContentFeatures = { transparency: false, iccBased: false, shading: false, optionalContentVersion: 0 };
+  private readonly features: ContentFeatures = { transparency: false, optionalContentVersion: 0 };
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly layers: LoadedLayers = { groups: [], written: undefined };
   /** The handles of `layers.groups`, in the same order. */
@@ -700,7 +700,7 @@ class LoadedPdf implements LoadedDocument {
     const copies = new Map(this.placed.copiedNumbers);
     const registered = new Set(this.placed.registeredOptionalContent);
     const fontBuilds = new Map(this.fontBuilds);
-    const { transparency, iccBased, shading, optionalContentVersion } = this.features;
+    const { transparency, optionalContentVersion } = this.features;
     const forgetHandles = this.handles.checkpoint();
     const layers = { ...this.layers, groups: this.layers.groups.length };
     try {
@@ -724,8 +724,6 @@ class LoadedPdf implements LoadedDocument {
         this.fontBuilds.set(font, build);
       }
       this.features.transparency = transparency;
-      this.features.iccBased = iccBased;
-      this.features.shading = shading;
       this.features.optionalContentVersion = optionalContentVersion;
       this.layers.groups.length = layers.groups;
       const { createdGroups, optionalContentGroups, undone } = this.handles.records;
@@ -950,9 +948,14 @@ class LoadedPdf implements LoadedDocument {
     const needsEmbeddedFonts = this.placed.fontNumbers.size > 0;
     // ISO 32000-1:2008, 7.4.8: DCTDecode supports progressive JPEG beginning with PDF 1.3.
     const needsProgressiveJpeg = [...this.placed.imageNumbers.keys()].some(image => image.progressive === true);
+    // The document holds the objects of its colour spaces and shadings from the calls that create them, whether or not content draws with them.
+    // ISO 32000-1:2008, 8.6.5.5: ICCBased colour spaces are PDF 1.3.
+    const needsIccBased = this.handles.iccSpaces.length > 0;
+    // ISO 32000-1:2008, 8.6.3 and Table 74: shadings and the sh operator are PDF 1.3.
+    const needsShading = this.handles.shadings.length > 0;
     const needed =
       this.features.optionalContentVersion ||
-      (needsTransparency || needsActualText ? 14 : needsEmbeddedFonts || needsProgressiveJpeg || this.features.iccBased || this.features.shading ? 13 : 0);
+      (needsTransparency || needsActualText ? 14 : needsEmbeddedFonts || needsProgressiveJpeg || needsIccBased || needsShading ? 13 : 0);
     const root = this.sourceStructure.trailer.get(ROOT);
     if (needed === 0 || root?.kind !== 'reference') {
       return;
@@ -980,12 +983,10 @@ class LoadedPdf implements LoadedDocument {
     if (needsProgressiveJpeg) {
       version13Reasons.push('progressive JPEG images');
     }
-    // ISO 32000-1:2008, 8.6.5.5: ICCBased colour spaces are PDF 1.3.
-    if (this.features.iccBased) {
+    if (needsIccBased) {
       version13Reasons.push('ICC-based colours');
     }
-    // ISO 32000-1:2008, 8.6.3 and Table 74: shadings and the sh operator are PDF 1.3.
-    if (this.features.shading) {
+    if (needsShading) {
       version13Reasons.push('gradients');
     }
     warnings.push({
@@ -995,7 +996,7 @@ class LoadedPdf implements LoadedDocument {
           ? `the catalog Version is set to ${raised} for the optional content the new content uses`
           : needed === 14
             ? `the catalog Version is set to 1.4 for the ${needsActualText ? 'replacement text' : 'transparency'} the new content uses`
-            : `the catalog Version is set to 1.4, the first version that reads it, for the ${version13Reasons.join(' and ')} the new content uses, which need PDF 1.3`,
+            : `the catalog Version is set to 1.4, the first version that reads it, for the ${version13Reasons.join(' and ')} added, which need PDF 1.3`,
     });
   }
 

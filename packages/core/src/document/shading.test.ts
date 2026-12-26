@@ -302,6 +302,100 @@ describe('shading', () => {
     { name: 'an extend of true', given: { extend: true } },
     { name: 'an extend of null', given: { extend: null } },
     { name: 'an unknown kind', given: { kind: 'conic' } },
+    { name: 'a start of null', given: { start: null } },
+    { name: 'an end that is only like an array', given: { end: { length: 2, 0: 30, 1: 0 } } },
+    { name: 'a start of two characters', given: { start: '10' } },
+    { name: 'a coordinate of null', given: { start: [null, 0] } },
+    { name: 'a coordinate that is a string', given: { end: [30, '0'] } },
+    { name: 'a coordinate that is a length of numbers', given: { end: [{ numerator: 30, denominator: 1 }, 0] } },
+    { name: 'a coordinate that is a length without a denominator', given: { end: [{ numerator: 30n }, 0] } },
+    { name: 'a coordinate left out', given: { start: Array.from({ length: 2 }) } },
+    { name: 'stops of null', given: { stops: null } },
+    { name: 'stops that are only like an array', given: { stops: { length: 2, 0: { offset: 0, color: red }, 1: { offset: 1, color: blue } } } },
+    { name: 'a stop of null', given: { stops: [{ offset: 0, color: red }, null, { offset: 1, color: blue }] } },
+    { name: 'a stop that is a number', given: { stops: [{ offset: 0, color: red }, 1] } },
+    {
+      name: 'a hole between stops',
+      // An array given items by index keeps its holes.
+      given: { stops: Object.assign([], { 0: { offset: 0, color: red }, 2: { offset: 1, color: blue } }) },
+    },
+    {
+      name: 'a colour of null',
+      given: {
+        stops: [
+          { offset: 0, color: red },
+          { offset: 1, color: null },
+        ],
+      },
+    },
+    {
+      name: 'a colour that is a string',
+      given: {
+        stops: [
+          { offset: 0, color: 'DeviceRGB' },
+          { offset: 1, color: red },
+        ],
+      },
+    },
+    {
+      name: 'a kind that only converts to one',
+      given: {
+        stops: [
+          { offset: 0, color: { kind: ['DeviceGray'], components: [0] } },
+          { offset: 1, color: { kind: ['DeviceGray'], components: [1] } },
+        ],
+      },
+    },
+    {
+      name: 'device components of null',
+      given: {
+        stops: [
+          { offset: 0, color: { kind: 'DeviceRGB', components: null } },
+          { offset: 1, color: red },
+        ],
+      },
+    },
+    {
+      name: 'a device component of null',
+      given: {
+        stops: [
+          { offset: 0, color: { kind: 'DeviceRGB', components: [0, null, 1] } },
+          { offset: 1, color: red },
+        ],
+      },
+    },
+    {
+      // Copying the array would fail for want of memory before the hole is found.
+      name: 'a stop at the last index of an array',
+      given: { stops: Object.assign([], { 0: { offset: 0, color: red }, 4_294_967_294: { offset: 1, color: blue } }) },
+    },
+    {
+      name: 'device components that are only like an array',
+      given: {
+        stops: [
+          { offset: 0, color: { kind: 'DeviceRGB', components: { length: 3, 0: 1, 1: 0, 2: 0 } } },
+          { offset: 1, color: red },
+        ],
+      },
+    },
+    {
+      name: 'an ICCBased colour with a space of null',
+      given: {
+        stops: [
+          { offset: 0, color: { kind: 'ICCBased', space: null, components: [0] } },
+          { offset: 1, color: { kind: 'ICCBased', space: null, components: [1] } },
+        ],
+      },
+    },
+    {
+      name: 'an ICCBased colour with the name of a space',
+      given: {
+        stops: [
+          { offset: 0, color: { kind: 'ICCBased', space: 'DeviceGray', components: [0] } },
+          { offset: 1, color: { kind: 'ICCBased', space: 'DeviceGray', components: [1] } },
+        ],
+      },
+    },
   ])('refuses $name', ({ given }) => {
     const create = (): void => {
       createDocument().shading(
@@ -316,6 +410,44 @@ describe('shading', () => {
     };
     expect(create).toThrow(ValidationError);
     expect(create).toThrow(expect.objectContaining({ reason: 'shading-definition' }));
+  });
+
+  it.each([null, undefined, 'axial', 1])('refuses options of %j a caller without type checking passes', options => {
+    const document = createDocument();
+    // @ts-expect-error A caller without type checking can pass any value.
+    const create = () => document.shading(options);
+    expect(create).toThrow(ValidationError);
+    expect(create).toThrow(expect.objectContaining({ reason: 'shading-definition' }));
+  });
+
+  it('refuses an ICCBased colour built by hand by its components or by its space', () => {
+    const document = createDocument();
+    const space = document.iccBased({ profile: srgbProfileBytes() });
+    const refusal = (color: object): ValidationError['reason'] => {
+      const stops = [
+        { offset: 0, color },
+        { offset: 1, color },
+      ];
+      try {
+        document.shading(Object.assign(axial([]), { stops }));
+      } catch (error: unknown) {
+        if (error instanceof ValidationError) {
+          return error.reason;
+        }
+        throw error;
+      }
+      return undefined;
+    };
+    expect([
+      refusal({ kind: 'ICCBased', space, components: [0, 0] }),
+      refusal({ kind: 'ICCBased', space, components: null }),
+      refusal({ kind: 'ICCBased', space, components: { length: 3, 0: 0, 1: 0, 2: 0 } }),
+      // A copy of the handle is not the handle, and one that lacks its method is refused before the method is called.
+      refusal({ kind: 'ICCBased', space: { ...space }, components: [0, 0, 0] }),
+      refusal({ kind: 'ICCBased', space: { kind: 'ICCBased', components: 3 }, components: [0, 0, 0] }),
+    ]).toStrictEqual(['color-components', 'shading-definition', 'shading-definition', 'foreign-color-space', 'foreign-color-space']);
+    const spot = document.separation({ name: 'Gold', alternate: cmyk(0, 0.2, 0.6, 0.1) });
+    expect(refusal({ kind: 'ICCBased', space: spot, components: [0] })).toBe('shading-definition');
   });
 
   it('refuses a separation without its tint, and paint inside a path or of another document', () => {

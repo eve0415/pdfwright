@@ -123,7 +123,7 @@ A full rewrite gives every object number from 0 to the highest an entry. With `'
 
 A rewrite that writes a cross-reference stream raises a header below 1.5 to 1.5. New content that uses transparency sets the catalog `Version` to 1.4 when the file declares less. `save()` reports either as a `version-raised` warning. Placing optional content requires PDF 1.5, or PDF 1.6 when it writes visibility expressions or locked groups.
 
-Drawing a progressive JPEG requires PDF 1.3. When a loaded file declares less, a full or incremental save sets the catalog `/Version` to `/1.4`, the first PDF version that supports the entry, and reports a `version-raised` warning.
+Embedding a font, drawing a progressive JPEG and creating an ICCBased colour space or a gradient, even one nothing draws with, require PDF 1.3. When a loaded file declares less, a full or incremental save sets the catalog `/Version` to `/1.4`, the first PDF version that supports the entry, and reports a `version-raised` warning.
 
 ## Comparing documents
 

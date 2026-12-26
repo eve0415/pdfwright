@@ -64,8 +64,10 @@ export interface ConversionReport {
 }
 
 /** Writes the output intent for the caller's CMYK profile, converts reachable RGB and calibrated colours to that profile, and with `pdfx` set adds missing TrimBoxes, page groups and PDF/X-4 identification. */
-export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOptions): ConversionReport =>
-  withDocumentOperation(document, () => {
+export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOptions): ConversionReport => {
+  // Made before the operation starts, so that an invalid limit is refused before anything is charged to a budget the call runs under.
+  const budget = carrierScanBudget(options.maxCarrierScanSteps);
+  return withDocumentOperation(document, () => {
     const sourceRgbProfile = parseIccProfile(options.sourceRgbProfile);
     const outputProfile = parseIccProfile(options.outputProfile);
     if (sourceRgbProfile.header.colorSpace !== 'RGB') {
@@ -74,7 +76,6 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const policy = options.outputIntent.existing === undefined ? {} : { existing: options.outputIntent.existing };
     checkConversionRefusals(document, outputProfile, { outputIntent: policy });
     const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
-    const budget = carrierScanBudget(conversion.maxCarrierScanSteps);
     const pdfx = options.pdfx !== undefined && options.pdfx !== false;
     const internals = internalsOf(document);
     if (internals === undefined) {
@@ -114,3 +115,4 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
       throw error;
     }
   });
+};

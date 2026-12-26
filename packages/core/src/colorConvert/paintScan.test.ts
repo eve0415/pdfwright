@@ -9,6 +9,7 @@ import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { pageContent as pageContentRaw } from '../content/pageContent.ts';
+import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -3598,11 +3599,17 @@ describe('the limit on repeated work of the carrier scan', () => {
   });
 
   it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
-    'refuses %d as maxCarrierScanSteps before it changes the document, whether or not any work repeats',
+    'refuses %d as maxCarrierScanSteps before it reads the profiles or the document, whether or not any work repeats',
     maxCarrierScanSteps => {
       const document = pdf([{ content: RED }], []);
       const before = objectText(document, 21);
-      expect(() => convertToCmyk(document, { ...FULL, maxCarrierScanSteps })).toThrow(InvalidArgumentError);
+      const budget = createBudget([document]);
+      budget.run(() => {
+        expect(() => convertToCmyk(document, { ...FULL, maxCarrierScanSteps })).toThrow(InvalidArgumentError);
+        // A profile that cannot be parsed is refused with another class, once something reads it.
+        expect(() => convertToCmyk(document, { ...FULL, sourceRgbProfile: new Uint8Array(), maxCarrierScanSteps })).toThrow(InvalidArgumentError);
+      });
+      expect(budget.processedBytes.spent).toBe(0);
       expect(objectText(document, 21)).toBe(before);
     },
   );

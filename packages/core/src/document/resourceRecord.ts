@@ -209,9 +209,13 @@ export const groupRecord = (records: DocumentRecords, group: PdfGroup): GroupRec
 const COMPONENTS = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 } as const satisfies Record<NonNullable<GroupAttributes['colorSpace']>, number>;
 
 const checkedSoftMask = (records: DocumentRecords, mask: SoftMask): SoftMask => {
+  // A caller without type checking can pass any value as the mask, its group or its kind.
+  const given: unknown = mask;
+  if (typeof given !== 'object' || given === null || !records.groups.has(mask.group)) {
+    throw new ValidationError('a soft mask needs a group this document created, whose render callback has returned', 'soft-mask');
+  }
   const { group } = mask;
   const { colorSpace } = groupRecord(records, group).attributes;
-  // A caller without type checking can pass any kind.
   const kind: string = mask.kind;
   if (kind === 'alpha') {
     return { kind: 'alpha', group };

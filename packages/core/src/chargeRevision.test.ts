@@ -4,6 +4,7 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import {
   CHARGE_REVISION,
+  InvalidArgumentError,
   ParseError,
   PdfDictionaryEntries,
   ResourceLimitError,
@@ -5351,6 +5352,15 @@ const chargeMeasurements = () => {
       budget.run(() => convertToCmyk(document, conversionOptions));
       return budget.imageBytes.spent;
     },
+    // An option the call refuses by itself is refused before the call reads the document or its profiles.
+    'convertToCmyk.invalidScanSteps': () => {
+      const document = loadDocument(paints);
+      const budget = createBudget([document]);
+      budget.run(() => {
+        expect(() => convertToCmyk(document, { ...conversionOptions, maxCarrierScanSteps: -1 })).toThrow(InvalidArgumentError);
+      });
+      return budget.processedBytes.spent;
+    },
     // A save of a converted image generates it to write the file, which also derives the identifier, and again for each read of the result.
     'save.convertedImage': () => convertedSave(inputs.convertedImageSource, {}, []),
     // A save that discards its packed layout writes the unpacked one with the image length the packed layout measured, so it generates the image once to write the file and once more for the read.
@@ -5373,6 +5383,29 @@ const chargeMeasurements = () => {
       chargedOn(() => {
         const document = loadDocument(paints, { parsedObjectCacheBytes: 0 });
         document.object(pdfInteger(1));
+        return {
+          documents: [document],
+          call: () => {
+            document.save({ mode: 'incremental' }).toBytes();
+          },
+        };
+      }),
+    // The file declares PDF 1.2, older than the colour space and the gradient, so the save reads the catalog to raise the version, though nothing draws with either.
+    'save.undrawnGradient': () =>
+      chargedOn(() => {
+        const input = paints.slice();
+        input[7] = 0x32;
+        const document = loadDocument(input, { parsedObjectCacheBytes: 0 });
+        const space = document.iccBased({ profile: srgbProfileBytes() });
+        document.shading({
+          kind: 'axial',
+          start: [0, 0],
+          end: [10, 0],
+          stops: [
+            { offset: 0, color: space.color(1, 0, 0) },
+            { offset: 1, color: space.color(0, 0, 1) },
+          ],
+        });
         return {
           documents: [document],
           call: () => {

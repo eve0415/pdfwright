@@ -511,6 +511,21 @@ const progressiveJpegEdit = (source: Uint8Array, data: Uint8Array): Uint8Array<A
   return document.save({ mode: 'incremental' }).toBytes();
 };
 
+const undrawnGradient = (source: Uint8Array, profile: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const document = loadDocument(source);
+  const space = document.iccBased({ profile });
+  document.shading({
+    kind: 'axial',
+    start: [10, 0],
+    end: [30, 5],
+    stops: [
+      { offset: 0, color: space.color(1, 0.5, 0) },
+      { offset: 0.25, color: space.color(0, 0.25, 1) },
+    ],
+  });
+  return document.save({ mode: 'incremental' }).toBytes();
+};
+
 const incrementalXrefStream = (source: Uint8Array) => {
   const document = editedDocument(source, 'keep');
   document.delete(pdfReference(5, 2));
@@ -811,6 +826,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     incrementalClassic: await streamBytes(editedDocument(inputs.classicSource, 'keep').save({ mode: 'incremental' }).toStream()),
     incrementalXrefStream: await streamBytes(incrementalXrefStream(inputs.streamSource).toStream()),
     progressiveJpegEdit: progressiveJpegEdit(inputs.progressiveJpegSource, inputs.progressiveJpeg),
+    undrawnGradient: undrawnGradient(inputs.progressiveJpegSource, inputs.sourceRgbProfile),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),
