@@ -577,14 +577,10 @@ const paintPage = (
   });
   const missing = new MissingAppearances(parts, pageIndex, keptStateScaleBytes);
   const pending = new PendingWarnings();
-  const fonts = new FontCache(
-    parts,
-    options.cmapProvider,
-    'least-recently-used',
-    'rendering',
-    holding?.account('The font metrics lookups'),
-    holding?.account('The font cache', FONT_CACHE_HELD),
-  );
+  const fonts = new FontCache(parts, options.cmapProvider, 'least-recently-used', 'rendering', {
+    metrics: holding?.account('The font metrics lookups'),
+    kept: holding?.account('The font cache', FONT_CACHE_HELD),
+  });
   const optionalContent =
     settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, settings.optionalContent, holding?.account('The optional content'));
   try {

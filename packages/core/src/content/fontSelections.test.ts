@@ -334,7 +334,7 @@ describe('FontSelections and its font cache on one held count', () => {
     const taken = new HeldBytes().account('The fonts');
     const selections = new FontSelections(taken);
     const steps = inOperation(() => {
-      const cache = new FontCache(fontDocument(FONT_OBJECTS), undefined, 'least-recently-used', 'all', undefined, taken);
+      const cache = new FontCache(fontDocument(FONT_OBJECTS), undefined, 'least-recently-used', 'all', { kept: taken });
       const stop = cache.onDrop((model, bytes) => {
         selections.dropped(model, bytes);
       });

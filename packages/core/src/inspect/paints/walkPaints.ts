@@ -1392,15 +1392,11 @@ const walk = <G extends object, E extends object>(
   holding: HeldBytes | undefined,
 ): PaintWalk => {
   const { limits, mode, forms } = settings;
-  const fonts = new FontCache(
-    parts,
-    options.cmapProvider,
-    'least-recently-used',
-    'all',
-    holding?.account('The font metrics lookups'),
-    holding?.account('The font cache', FONT_CACHE_HELD),
-    holding?.account('The font programs'),
-  );
+  const fonts = new FontCache(parts, options.cmapProvider, 'least-recently-used', 'all', {
+    metrics: holding?.account('The font metrics lookups'),
+    kept: holding?.account('The font cache', FONT_CACHE_HELD),
+    programs: holding?.account('The font programs'),
+  });
   const reader = mode === 'ignore' ? 'ignore' : new OptionalContent(parts, mode, holding?.account('The optional content'));
   const walker = new PaintWalker(parts, visit, extension, reader === 'ignore' ? undefined : reader, holding);
   const { draw } = walker.extension;

@@ -97,12 +97,14 @@ const heldByFonts = (page: { readonly content: string; readonly resources: strin
   let current = 0;
   let peak = 0;
   const fonts = new FontCache(parts, undefined, 'least-recently-used', 'all', {
-    reserve: bytes => {
-      current += bytes;
-      peak = Math.max(peak, current);
-    },
-    release: bytes => {
-      current -= bytes;
+    metrics: {
+      reserve: bytes => {
+        current += bytes;
+        peak = Math.max(peak, current);
+      },
+      release: bytes => {
+        current -= bytes;
+      },
     },
   });
   withOperation([document], parts, () => interpretPage(parts, 0, { fonts, paint: () => undefined, draw: () => undefined }));

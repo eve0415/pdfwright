@@ -926,15 +926,11 @@ const collectText = (
   holding: HeldBytes | undefined,
 ): PageText => {
   const { maxGlyphs, limits, optionalContent, changedBetween } = settings;
-  const fonts = new FontCache(
-    parts,
-    options.cmapProvider,
-    'least-recently-used',
-    'all',
-    holding?.account('The font metrics lookups'),
-    holding?.account('The font cache', FONT_CACHE_HELD),
-    holding?.account('The font programs'),
-  );
+  const fonts = new FontCache(parts, options.cmapProvider, 'least-recently-used', 'all', {
+    metrics: holding?.account('The font metrics lookups'),
+    kept: holding?.account('The font cache', FONT_CACHE_HELD),
+    programs: holding?.account('The font programs'),
+  });
   const reader = optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts, optionalContent, holding?.account('The optional content'));
   const warnings = new PageWarnings('with-repeats');
   const collector = new TextCollector(

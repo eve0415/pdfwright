@@ -4782,7 +4782,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph, optionalContentNamed or draw handler');
   }
   // A cache made here is the call's own, so it takes through `held` as the interpretation does and gives back when it ends.
-  const fonts = options.fonts ?? new FontCache(document, undefined, 'least-recently-used', 'all', options.held);
+  const fonts = options.fonts ?? new FontCache(document, undefined, 'least-recently-used', 'all', { metrics: options.held });
   const interpreter = new Interpreter(document, options, fonts);
   const stopKeeping = interpreter.keepSelectedFonts();
   try {
