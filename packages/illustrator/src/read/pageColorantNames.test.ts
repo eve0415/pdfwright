@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item, SpotColor } from '../model/illustratorDocument.ts';
+import type { GradientStop, IllustratorDocument, Item, SpotColor } from '../model/illustratorDocument.ts';
 
 import { pdfDate } from '@pdfwright/core';
 import { describe, expect, it, vi } from 'vitest';
@@ -171,6 +171,35 @@ describe('withPageColorantBytes', () => {
       document(spot('Ｂｌｕｅ'), spot('�A', lossy[0]), spot('�B', lossy[1]), spot('�C', lossy[2])),
     );
     expect(shiftJis.attempts).toBe(1);
+  });
+
+  // The first stop is reached through a getter that counts the read, so stops walked again for each path would be read more than twice.
+  it('walks the stops that paths of several layers share once to find their spots and once to name them', () => {
+    const blueStop = { offset: 0, midpoint: 0.5, color: { kind: 'spot', spot: spot('Ｂｌｕｅ') } } as const;
+    const last = { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
+    let reads = 0;
+    const stops: Array<GradientStop> = [blueStop, last];
+    Object.defineProperty(stops, 0, {
+      enumerable: true,
+      get: () => {
+        reads++;
+        return blueStop;
+      },
+    });
+    const shaded: Item<Uint8Array> = {
+      kind: 'path',
+      geometry,
+      fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start: [0, 0], end: [1, 0] }, stops } } },
+    };
+    const input = { ...document(), layers: [shaded, shaded].map(item => ({ name: 'Art', items: [item, { kind: 'group' as const, items: [item] }] })) };
+    const named = withPageColorantBytes(input, page(blueShiftJis).names);
+    expect(reads).toBe(2);
+    const read = named.layers.flatMap(({ items }) =>
+      items.flatMap(item => (item.kind === 'group' ? item.items : [item])).map(item => (item.kind === 'path' ? item.fill?.paint : undefined)),
+    );
+    expect(read.map(paint => (paint?.kind === 'gradient' ? paint.gradient.stops : undefined))).toStrictEqual(
+      Array.from({ length: 4 }, () => [{ ...blueStop, color: { kind: 'spot', spot: spot('Ｂｌｕｅ', blueShiftJis) } }, last]),
+    );
   });
 
   it('reads the page only for a spot without bytes whose name is not printable ASCII', () => {

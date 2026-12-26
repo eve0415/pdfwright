@@ -4,7 +4,7 @@ import type { SkippedNativeKind } from './skippedNativeContent.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { writeNative } from '../native/writeNative.ts';
@@ -4472,6 +4472,45 @@ describe('gradient fills', () => {
     const read = readNative(encoder.encode(replaced(shadedText, '%AI5_BeginGradient: (Ramp)', `${spare}%AI5_BeginGradient: (Ramp)`)), date);
     expect(read.document).toStrictEqual(normalizeModel(shadedModel(shadedPath([1, 2], [9, 7]), yellowPath)));
     expect(read.unknownBlocks).toStrictEqual(['%AI5_BeginGradient:']);
+  });
+
+  // 60 paths in 3 layers share a gradient of 60 spot stops, so a read that recorded every stop for each path would make 3600 entries for the stops alone.
+  it('records the spots of a gradient once however many paths and layers it fills', () => {
+    const stops = Array.from({ length: 60 }, (_, index) => ({
+      offset: index / 100,
+      ...(index === 59 ? null : { midpoint: 0.5 }),
+      color: { kind: 'spot', spot: { ...gold, name: `Gold ${String(index)}` } } as const,
+    }));
+    const path = shadedPath([1, 2], [9, 7], stops);
+    const model = { ...shadedModel(), layers: ['A', 'B', 'C'].map(name => ({ name, items: Array.from({ length: 20 }, () => path) })) };
+    const bytes = writeNative(model).bytes;
+    const set = vi.spyOn(Map.prototype, 'set');
+    const add = vi.spyOn(Set.prototype, 'add');
+    const { document } = readNative(bytes, date);
+    const entries = set.mock.calls.length + add.mock.calls.length;
+    set.mockRestore();
+    add.mockRestore();
+    expect(entries).toBeLessThan(1200);
+    expect(document).toStrictEqual(normalizeModel(model));
+  });
+
+  // The first layer hides its gradient path, so a read that took the gradient's spots as checked there would pass the conflict in the second.
+  it('checks the spots of a gradient in the first layer that keeps a path of it', () => {
+    const shaded = shadedPath([1, 2], [9, 7]);
+    const goldFill: PathItem = { kind: 'path', geometry, fill: { paint: { kind: 'spot', spot: { ...gold, name: 'Gild' }, tint: 0.5 } } };
+    const model = {
+      ...shadedModel(),
+      layers: [
+        { name: 'A', items: [shaded] },
+        { name: 'B', items: [shaded, goldFill] },
+      ],
+    };
+    const written = replaced(new TextDecoder().decode(writeNative(model).bytes), '0 Xw\r4 As\r', '0 Xw\r1 Xw\r4 As\r');
+    const fill = '0.5 0.3 0.9 0.1 (Gold) 0.5 x';
+    const bytes = encoder.encode(replaced(written, '0 0.3 0.9 0.1 (Gild) 0.5 x', fill));
+    const error = thrown(() => readNative(bytes, date));
+    expect(error).toBeInstanceOf(ParseError);
+    expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, fill) });
   });
 
   it('refuses a stop spot that conflicts with a kept fill spot of its name, under either mode', () => {

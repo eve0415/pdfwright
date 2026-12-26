@@ -365,6 +365,8 @@ interface RegistrationNames {
   painted: boolean;
   readonly keptSpots: Map<SpotColor, number>;
   readonly keptSwatches: Map<ProcessSwatch, number>;
+  /** The gradient definitions retained art fills with, whose spots are checked and kept once, however many paths and layers use them. */
+  readonly keptGradients: Set<GradientRead>;
 }
 
 // Registration: the CMYK components 1 1 1 1, the name of the registration swatch and a tint counted down from full ink, as the spot operators count it, in the colorant All on the page (ISO 32000-1:2008, 8.6.6.4). Illustrator has one registration swatch, so every registration paint names it alike.
@@ -736,8 +738,8 @@ interface LayerState {
   readonly ambiguous: Set<GraphicKey>;
   /** The identity given to each paint and transparency line text. */
   readonly identities: Map<string, number>;
-  /** Source offsets of spot paint definitions, in native line order. */
-  readonly spotOffsets: Map<SpotColor, number>;
+  /** Source offsets of spot paint definitions, in native line order, with each gradient a path uses standing for the spots of its stops. */
+  readonly spotOffsets: Map<SpotColor | GradientRead, number>;
   /** Source offsets of the raster declarations of the process swatches rasters tint. */
   readonly swatchOffsets: Map<ProcessSwatch, number>;
   /** The registration name and the names it shares, for the whole native copy. */
@@ -1143,9 +1145,7 @@ const parsePathObject = (cursor: Cursor, state: LayerState): PathObject => {
     return { subpath: { ...subpath, closed }, ending, operator };
   }
   const read = readGradientFill(cursor, subpath, gradient, state.gradients);
-  for (const [spot, offset] of read.gradient.spotOffsets) {
-    state.spotOffsets.set(spot, offset);
-  }
+  state.spotOffsets.set(read.gradient, operator.offset);
   return { subpath: { ...subpath, closed }, ending, operator, gradient: read.paint };
 };
 
@@ -2018,7 +2018,8 @@ const checkModelDepth = (items: ReadonlyArray<Item<Uint8Array>>, offsets: WeakMa
   }
 };
 
-const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<SpotColor>): void => {
+// Collects the spots retained items paint with and, for a gradient, the stops that every path it fills shares, which are not walked for each path.
+const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<SpotColor | GradientRead['stops']>): void => {
   for (const item of items) {
     if (item.kind === 'path') {
       const fill = item.fill?.paint;
@@ -2026,11 +2027,7 @@ const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<Spot
       if (fill?.kind === 'spot') {
         kept.add(fill.spot);
       } else if (fill?.kind === 'gradient') {
-        for (const { color } of fill.gradient.stops) {
-          if (color.kind === 'spot') {
-            kept.add(color.spot);
-          }
-        }
+        kept.add(fill.gradient.stops);
       }
       if (stroke?.kind === 'spot') {
         kept.add(stroke.spot);
@@ -2048,55 +2045,50 @@ const collectKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, kept: Set<Spot
 // Each retained spot name with the bytes of its native literal, which give the page colorant for a name that is not UTF-8, and its alternate.
 type SpotAlternates = Map<string, { readonly bytes: string; readonly alternate: SpotColor['alternate'] }>;
 
-const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, offsets: ReadonlyMap<SpotColor, number>, spots: SpotAlternates): void => {
-  if (offsets.size === 0) {
+// Checks each spot of the retained items against those of its name retained before it, and records it with its definition's offset.
+const checkKeptSpots = (items: ReadonlyArray<Item<Uint8Array>>, { spotOffsets, registration }: LayerState, spots: SpotAlternates): void => {
+  if (spotOffsets.size === 0) {
     return;
   }
+  const check = (spot: SpotColor, offset: number): void => {
+    // Before the page is read, a spot's page colorant bytes are the bytes of its native literal, and the writer holds one name to one set of them.
+    const bytes = spotNameKey(pageColorantBytes(spot));
+    const earlier = spots.get(spot.name);
+    if (earlier === undefined) {
+      spots.set(spot.name, { bytes, alternate: spot.alternate });
+    } else if (earlier.bytes !== bytes) {
+      throw new IllustratorParseError('native spot names have conflicting colorant bytes', offset, 'native-spot-identity');
+    } else if (!sameAlternate(earlier.alternate, spot.alternate)) {
+      throw new IllustratorParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
+    }
+    registration.keptSpots.set(spot, offset);
+  };
   // An entire group can be discarded after its paints are read. Check only retained paints, in the order their definitions appear.
-  const kept = new Set<SpotColor>();
+  const kept = new Set<SpotColor | GradientRead['stops']>();
   collectKeptSpots(items, kept);
-  for (const [spot, offset] of offsets) {
-    if (kept.has(spot)) {
-      // Before the page is read, a spot's page colorant bytes are the bytes of its native literal, and the writer holds one name to one set of them.
-      const bytes = spotNameKey(pageColorantBytes(spot));
-      const earlier = spots.get(spot.name);
-      if (earlier === undefined) {
-        spots.set(spot.name, { bytes, alternate: spot.alternate });
-        continue;
+  for (const [definition, offset] of spotOffsets) {
+    if (!('stops' in definition)) {
+      if (kept.has(definition)) {
+        check(definition, offset);
       }
-      if (earlier.bytes !== bytes) {
-        throw new IllustratorParseError('native spot names have conflicting colorant bytes', offset, 'native-spot-identity');
-      }
-      if (!sameAlternate(earlier.alternate, spot.alternate)) {
-        throw new IllustratorParseError('native spot colorant bytes have conflicting definitions', offset, 'native-spot-identity');
+    } else if (kept.has(definition.stops) && !registration.keptGradients.has(definition)) {
+      // Spots found consistent once stay so, since the definitions kept for their names never change.
+      registration.keptGradients.add(definition);
+      for (const [spot, at] of definition.spotOffsets) {
+        check(spot, at);
       }
     }
   }
 };
 
-// Records whether the retained items paint registration, and each retained spot and process swatch with its definition's offset.
+// Records whether the retained items paint registration, and each retained process swatch with its definition's offset.
 const noteKeptNames = (items: ReadonlyArray<Item<Uint8Array>>, state: LayerState): void => {
   const { registration } = state;
-  const spot = (color: SpotColor): void => {
-    if (!registration.keptSpots.has(color)) {
-      registration.keptSpots.set(color, state.spotOffsets.get(color) ?? 0);
-    }
-  };
   for (const item of items) {
     if (item.kind === 'path') {
-      const fill = item.fill?.paint;
-      const stops = fill?.kind === 'gradient' ? fill.gradient.stops.map(stop => stop.color) : [];
-      for (const paint of [fill, item.stroke?.paint, ...stops]) {
-        if (paint?.kind === 'registration') {
-          registration.painted = true;
-        } else if (paint?.kind === 'spot') {
-          spot(paint.spot);
-        }
-      }
+      registration.painted ||= item.fill?.paint.kind === 'registration' || item.stroke?.paint.kind === 'registration';
     } else if (item.kind === 'raster') {
-      if (item.color.space === 'spot') {
-        spot(item.color.spot);
-      } else if (item.color.space === 'process') {
+      if (item.color.space === 'process') {
         const { swatch } = item.color;
         if (!registration.keptSwatches.has(swatch)) {
           registration.keptSwatches.set(swatch, state.swatchOffsets.get(swatch) ?? 0);
@@ -2204,7 +2196,7 @@ const parseLayer = (
   expectLine(cursor, 'LB');
   expectLine(cursor, '%AI5_EndLayer--');
   const color: readonly [number, number, number] = [real(lb[8], lbLine.offset), real(lb[9], lbLine.offset), real(lb[10], lbLine.offset)];
-  checkKeptSpots(items, state.spotOffsets, spots);
+  checkKeptSpots(items, state, spots);
   noteKeptNames(items, state);
   return { name, visible: lb[0] === '1', printable: lb[3] === '1', locked: lb[2] === '0', opacity, color, items };
 };
@@ -2601,7 +2593,7 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const spans = layerSpans(records);
   refuseOutsideLayers(records, spans);
   const spots: SpotAlternates = new Map();
-  const registration: RegistrationNames = { first: undefined, painted: false, keptSpots: new Map(), keptSwatches: new Map() };
+  const registration: RegistrationNames = { first: undefined, painted: false, keptSpots: new Map(), keptSwatches: new Map(), keptGradients: new Set() };
   const gradients = gradientLibrary(records);
   const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots, registration, gradients));
   const title = header.get('%%Title');
