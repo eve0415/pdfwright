@@ -13,7 +13,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
-import { copyDictionaryWith } from '../object/cloneObject.ts';
+import { cloneDictionaryCharged } from '../object/cloneObject.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -27,7 +27,6 @@ import {
   isSourceStreamBytes,
   streamSpans,
 } from '../object/streamBytes.ts';
-import { DEFAULT_COPY_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 
 import { decodeAscii85 } from './ascii85.ts';
 import { decodeAsciiHex } from './asciiHex.ts';
@@ -172,17 +171,7 @@ const filterStep = ({ filter, parameters }: FilterLink, index?: number, spell: S
 // ISO 32000-1:2008, 7.4.1, Table 6: filters that encode a sampled image.
 const IMAGE_FILTERS: ReadonlySet<string> = new Set(['DCTDecode', 'JPXDecode', 'CCITTFaxDecode', 'JBIG2Decode']);
 
-// CWE-770: any number of streams can name one parameter dictionary, and each copy of it reads every value in it again, so each is charged as an item read again is: those of the dictionary itself before they are copied, and those nested in them, which only the copy finds, after it.
-const copyParameters = (parameters: PdfDictionaryEntries, meter: ItemMeter): PdfDictionaryEntries => {
-  const { size } = parameters;
-  meter.charge(size * VALUE_WEIGHT);
-  const walk = new ValueWalk('the decode parameters', DEFAULT_COPY_LIMITS);
-  const copy = copyDictionaryWith(parameters, walk);
-  meter.charge(Math.max(0, walk.values - size) * VALUE_WEIGHT);
-  return copy;
-};
-
-/** The filters with a copy of each parameter dictionary, one copy for the filters that share a dictionary, for a caller of the library to own. Each value copied is charged VALUE_WEIGHT to `meter`. */
+/** The filters with a copy of each parameter dictionary, one copy for the filters that share a dictionary, for a caller of the library to own. Any number of streams can name one parameter dictionary, so each copy is charged to `meter` as `cloneDictionaryCharged` charges it. */
 export const copyFilters = (filters: ReadonlyArray<StreamFilter>, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> => {
   const copies = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
   return filters.map(step => {
@@ -192,7 +181,7 @@ export const copyFilters = (filters: ReadonlyArray<StreamFilter>, meter: Pick<Wo
     }
     let copy = copies.get(parameters);
     if (copy === undefined) {
-      copy = copyParameters(parameters, meter);
+      copy = cloneDictionaryCharged(parameters, 'the decode parameters', meter);
       copies.set(parameters, copy);
     }
     return { name, parameters: copy };

@@ -178,6 +178,21 @@ export const storesNull = (entries: PdfDictionaryEntries, nameBytes: Uint8Array)
 /** The number of entries stored with a null value, which read as absent and which `entries()` walks past without yielding; a dictionary that is not an instance of the class stores none that its `entries()` does not yield. Internal: not exported from the package. */
 export const nullEntriesOf = (entries: ReadonlyPdfDictionary): number => (isEntries(entries) ? nullCount(entries) : 0);
 
+/** The bytes of the names `entries()` yields, together, read without a copy from an instance of the class. Internal: not exported from the package. */
+export const nameBytesOf = (entries: ReadonlyPdfDictionary): number => {
+  let bytes = 0;
+  if (isEntries(entries)) {
+    visitEntries(entries, name => {
+      bytes += name.length;
+    });
+    return bytes;
+  }
+  for (const [name] of entries.entries()) {
+    bytes += name.length;
+  }
+  return bytes;
+};
+
 /** Calls `visit` with each name and value an instance of the class stores, null values included, in the order `entries()` yields the others; the names are its stored bytes rather than copies, which `visit` must not change. Internal: not exported from the package. */
 export const forEachStoredEntry = (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void): void => {
   visitStored(entries, visit);

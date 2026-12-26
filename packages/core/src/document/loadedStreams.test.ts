@@ -286,22 +286,27 @@ describe('loaded stream decoding', () => {
   });
 
   // Every stream of a file can name one parameter dictionary, which each result that holds it copies.
-  it('charges a copy of an indirect parameter dictionary for each of its values each time a result holds one, and a read of rows nothing', () => {
-    const image = '/Type/XObject/Subtype/Image/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/RunLengthDecode/DecodeParms 6 0 R';
-    const spent = (entries: number, read: (document: ReturnType<typeof load>) => object): number => {
-      const parameters = Array.from({ length: entries }, (_, index) => `/K${String(index)} 0`).join('');
-      const document = loadDocument(fixture(streamBody(image, latin1Text(runLength)), [{ number: 6, body: `<<${parameters}>>` }]).bytes);
+  it('charges a copy of an indirect parameter dictionary for its values and their bytes each time a result holds one, and a read of rows nothing', () => {
+    const image = '/Type/XObject/Subtype/Image/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/DecodeParms 6 0 R';
+    const spent = (filter: string, parameters: string, read: (document: ReturnType<typeof load>) => object): number => {
+      const document = loadDocument(fixture(streamBody(`${image}/Filter/${filter}`, latin1Text(runLength)), [{ number: 6, body: `<<${parameters}>>` }]).bytes);
       const budget = createBudget([document]);
       budget.run(() => read(document));
       const first = budget.processedBytes.spent;
       budget.run(() => read(document));
       return budget.processedBytes.spent - first;
     };
-    const reads = [
-      (document: ReturnType<typeof load>) => document.encodedStream(reference),
-      (document: ReturnType<typeof load>) => [...document.imageRows(reference)],
+    const reads: ReadonlyArray<readonly [string, (document: ReturnType<typeof load>) => object]> = [
+      ['RunLengthDecode', document => document.encodedStream(reference)],
+      ['DCTDecode', document => document.decodeStream(reference, { imageFilters: 'stop' })],
+      ['RunLengthDecode', document => [...document.imageRows(reference)]],
     ];
-    expect(reads.map(read => spent(512, read) - spent(0, read))).toStrictEqual([512 * 128, 0]);
+    // 512 entries whose names take three bytes each, and one entry whose string takes 20,000.
+    const integers = Array.from({ length: 512 }, (_, index) => `/${String(index).padStart(3, 'K')} 0`).join('');
+    const text = `/Private(${'x'.repeat(20_000)})`;
+    const charges = reads.map(([filter, read]) => [integers, text].map(parameters => spent(filter, parameters, read) - spent(filter, '', read)));
+    const copied = [512 * (128 + 3), 128 + 7 + 20_000];
+    expect(charges).toStrictEqual([copied, copied, [0, 0]]);
   });
 
   it('reports the operation limit when its remaining bytes tie the filter allowance', () => {
