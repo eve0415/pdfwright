@@ -69,6 +69,16 @@ describe('inline image conversion', () => {
     expect(readInlineImage(result.bytes)).toStrictEqual({ operators: ['BI'], warnings: [], samples: rgbRow(pixels) });
   });
 
+  // 8.9.7 asks for no white space before EI, and the second image has some before its own.
+  it.each([
+    ['RunLengthDecode', 'RL', '\u0002\u0012\u0080\u00C0\u0080'],
+    ['FlateDecode', 'Fl', latin1Text(deflateZlib(Uint8Array.of(18, 128, 192)))],
+  ])('converts the operators between an inline %s image that EI follows directly and a later image', (_, filter, data) => {
+    const result = rewrite(`BI /W 1 /H 1 /BPC 8 /CS /RGB /F /${filter} ID ${data}EI 1 0 0 rg 0 0 9 9 re f BI /W 1 /H 1 /BPC 8 /CS /G ID A\nEI`);
+    expect([...readContent(result.bytes, 32)].map(({ operator }) => operator)).toStrictEqual(['BI', 'k', 're', 'f', 'BI']);
+    expect(readInlineImage(result.bytes).samples).toStrictEqual(rgbRow(Uint8Array.of(18, 128, 192)));
+  });
+
   it('keeps a converted inline image inline when it writes 4,096 bytes between ID and EI', () => {
     const pixels = noisyImage(15);
     const result = rewrite(`BI /W 32 /H 32 /BPC 8 /CS /RGB ID\n${latin1Text(pixels)}\nEI`);

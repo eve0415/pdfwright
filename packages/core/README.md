@@ -469,7 +469,7 @@ for (const { operator, operands } of readContentOperations(content)) {
 }
 ```
 
-Operators are yielded as written, BX, EX and unknown operators included. An inline image comes as one BI operation whose `inlineImage` holds its parameters and its data as stored, not decoded; unfiltered data is measured from its parameters, data whose first filter is DCTDecode ends after the JPEG's end marker when `EI` follows it, and other data ends at the first `EI` between white-space characters, or right after the end marker of ASCIIHexDecode or ASCII85Decode text, or at the first other `EI` in a stream that holds none of these (8.9.7). Operands left after the last operator are the generator's return value.
+Operators are yielded as written, BX, EX and unknown operators included. An inline image comes as one BI operation whose `inlineImage` holds its parameters and its data as stored, not decoded; unfiltered data is measured from its parameters, data whose first filter is DCTDecode ends after the JPEG's end marker when `EI` follows it, and other data ends at the first `EI` between white-space characters, or right after the end marker of ASCIIHexDecode or ASCII85Decode text, or, except in ASCII85Decode text, at one that content follows, 16 bytes of white space and printable ASCII, or at the first other `EI` in a stream that holds none of these (8.9.7). Operands left after the last operator are the generator's return value.
 
 | `ReadContentOptions` option |    Default | Past it                                                                 |
 | --------------------------- | ---------: | ----------------------------------------------------------------------- |

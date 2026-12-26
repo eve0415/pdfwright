@@ -75,9 +75,9 @@ const segment = (marker: number, payload: string): string => `ÿ${String.fromCod
 const jpeg = (comment: string, scan: string): string => `ÿØ${segment(0xfe, comment)}${segment(0xda, '\u0001\u0001\u0000\u0000?\u0000')}${scan}ÿ\u0000xÿÐyÿÙ`;
 const dct = (filter: PdfDirectObject): Array<PdfDirectObject> => [pdfName('F'), filter, ...gray(1, 1, 8)];
 
-// The bytes read to find the ends of a number of images whose data only an EI right after it ends; -1 where one is found elsewhere.
+// The bytes read to find the ends of a number of images whose data only an EI right after it ends, with no content after the EI; -1 where one is found elsewhere.
 const readsOfBareEnds = (images: number): number => {
-  const { view, reads } = counted(latin1Bytes('ID abEI Q '.repeat(images)));
+  const { view, reads } = counted(latin1Bytes('ID abEI \u0001 '.repeat(images)));
   const ends = new InlineImageEnds(view);
   const found = Array.from({ length: images }, (_, index) => ends.first(index * 10 + 3, undefined)?.ei === index * 10 + 5);
   return found.includes(false) ? -1 : reads();
@@ -249,15 +249,32 @@ describe('inline image data', () => {
     expect(read(`ID ${data}EI Q BI ID x EI`, parameters)).toStrictEqual([data, ' Q BI ID x EI']);
   });
 
-  it('ends other data at the first EI right after it only in a stream where no EI follows white space', () => {
-    const flate = [pdfName('F'), pdfName('Fl')];
-    expect([read('ID xEIyEI Q zEI', flate), read('ID xyEI Q z EI', flate)]).toStrictEqual([
-      ['xEIy', ' Q zEI'],
-      ['xyEI Q z', ''],
-    ]);
+  // An EI among 16 or more bytes of content ends the data before it, and one that other bytes follow is taken for data.
+  it.each([
+    ['content follows, past which another image has an EI after white space', '\u0000A\u0080', ' Q 1 0 0 rg 0 0 9 9 re f BI /W 1 /H 1 ID A\nEI Q'],
+    ['content follows, past which others follow white space or none', 'xEIy', ' Q zEI Q z EI'],
+    ['an operator and a string of any bytes follow', 'xy', '\nQ(\u00E9\u0001)Tj z EI'],
+    ['an operator and a name of any bytes follow', 'xy', '\nQ/\u00E9 gs z EI'],
+    ['the stream ends', 'xy', ''],
+    ['15 bytes of content and another byte follow, and no EI after white space', 'xy', ` ${'Q'.repeat(14)}\u0001 Q`],
+    ['16 bytes of content and another byte follow', 'xy', ` ${'Q'.repeat(15)}\u0001 z EI`],
+  ])('ends other data at an EI right after it where %s', (_, data, after) => {
+    expect(read(`ID ${data}EI${after}`, [pdfName('F'), pdfName('Fl')])).toStrictEqual([data, after]);
+  });
+
+  it.each([
+    ['15 bytes of content and another byte', `xyEI ${'Q'.repeat(14)}\u0001`],
+    ['a string of any bytes before any operator', 'xyEI (\u0001'],
+    ['white space and the EI that ends the data', 'xyEI'],
+  ])('does not end other data at an EI in it that %s follow, where a later EI follows white space', (_, data) => {
+    expect(read(`ID ${data}\nEI Q`, [pdfName('F'), pdfName('Fl')])).toStrictEqual([data, ' Q']);
   });
 
   // 7.4.3: the digits of ASCII base-85 are the characters ! to u, E and I among them.
+  it('ends ASCII base-85 text after its end marker, not at an EI among its digits before a line feed', () => {
+    expect(read('ID 5lEI\n5lEI5l~>EI Q', [pdfName('F'), pdfName('A85')])).toStrictEqual(['5lEI\n5lEI5l~>', ' Q']);
+  });
+
   it('takes ASCII base-85 text that holds EI and no end marker to the end of the content', () => {
     expect(read('ID 5lEI Q', [pdfName('F'), pdfName('A85')])).toStrictEqual(['5lEI Q', '']);
   });

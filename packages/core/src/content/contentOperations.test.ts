@@ -1697,12 +1697,12 @@ it.each([
   expect(read).toThrow(expect.objectContaining({ reason: undefined }));
 });
 
-it('keeps an EI preceded by a non-space byte inside inline image data across cuts', () => {
-  const bytes = latin1Bytes('q BI /F /Fl ID abEI cd EI Q');
+it('keeps an EI that neither white space precedes nor content follows inside inline image data across cuts', () => {
+  const bytes = latin1Bytes('q BI /F /Fl ID abEI \u0001d EI Q');
   for (const input of [bytes, ...atEveryCut(bytes)]) {
     expect([...readContentOperations(input)]).toStrictEqual([
       { operator: 'q', operands: [], stream: 0, offset: 0 },
-      { operator: 'BI', operands: [], stream: 0, offset: 2, inlineImage: { parameters: [pdfName('F'), pdfName('Fl')], data: latin1Bytes('abEI cd') } },
+      { operator: 'BI', operands: [], stream: 0, offset: 2, inlineImage: { parameters: [pdfName('F'), pdfName('Fl')], data: latin1Bytes('abEI \u0001d') } },
       { operator: 'Q', operands: [], stream: 0, offset: 26 },
     ]);
   }

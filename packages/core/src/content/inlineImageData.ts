@@ -158,6 +158,9 @@ const whitespaceContinues = (bytes: ByteView, position: number): boolean => isWh
 export const scanContinues = (bytes: ByteView, position: number): boolean =>
   position + 1 < bytes.length && !(byteAt(bytes, position) === MARKER && byteAt(bytes, position + 1) !== 0 && !isRestart(byteAt(bytes, position + 1) ?? 0));
 
+// How many bytes after an EI tell whether content follows it: compressed data almost never has so many printable or white-space bytes in a row.
+const CONTENT_BYTES = 16;
+
 /** The bytes from the start of an inline image's data up to `end`, and the position of the EI after them. */
 interface FoundEnd {
   readonly end: number;
@@ -174,7 +177,7 @@ export class InlineImageEnds {
   private readonly whitespace: RunEnds;
   private readonly scans: RunEnds;
   private failed: Uint8Array | undefined = undefined;
-  // A position from which on no EI follows white space, once a search has read to the end of the stream and found none.
+  // A position from which on no EI follows white space or has content after it, once a search has read to the end of the stream and found none.
   private unspacedFrom = Number.POSITIVE_INFINITY;
 
   constructor(bytes: ByteView) {
@@ -200,8 +203,8 @@ export class InlineImageEnds {
   }
 
   /**
-   * Where the data that starts at `start` ends by the first EI that ends it, followed by white space or the end of the stream: one that follows white space, or directly the end-of-data marker of `text`, `>` for hexadecimal data and `~>` for ASCII base-85 (7.4.2 and 7.4.3).
-   * Where the stream holds none, any other such EI ends it, except in ASCII base-85 data, whose digits spell EI; undefined where that finds none either.
+   * Where the data that starts at `start` ends by the first EI that ends it, followed by white space or the end of the stream: one that follows white space, or directly the end-of-data marker of `text`, `>` for hexadecimal data and `~>` for ASCII base-85 (7.4.2 and 7.4.3), or one that content follows.
+   * Where the stream holds none, any other such EI ends it. In ASCII base-85 data, whose digits spell EI, neither that nor content after an EI ends it; undefined where that finds none.
    */
   first(start: number, text: 'hex' | 'ascii85' | undefined): FoundEnd | undefined {
     const { bytes } = this;
@@ -213,7 +216,7 @@ export class InlineImageEnds {
       if (isWhitespace(byteAt(bytes, ei - 1) ?? 0x20)) {
         return { end: Math.max(start, ei - 1), ei };
       }
-      if (text !== undefined && this.closesText(start, ei, text)) {
+      if ((text !== undefined && this.closesText(start, ei, text)) || (text !== 'ascii85' && this.contentFollows(ei + 2))) {
         return { end: ei, ei };
       }
       bare ??= ei;
@@ -221,8 +224,34 @@ export class InlineImageEnds {
         break;
       }
     }
+    if (text === 'ascii85') {
+      return undefined;
+    }
     this.unspacedFrom = Math.min(this.unspacedFrom, start);
-    return bare === undefined || text === 'ascii85' ? undefined : { end: bare, ei: bare };
+    return bare === undefined ? undefined : { end: bare, ei: bare };
+  }
+
+  /**
+   * Whether the bytes from `from`, after an EI that no white space precedes, read as content rather than as more image data: CONTENT_BYTES of them, or those left, are white space and printable ASCII, up to a string or name after an operator, which can hold any byte.
+   * Where white space alone leads to another EI, that one ends the data, whose last bytes are the first.
+   */
+  private contentFollows(from: number): boolean {
+    const { bytes } = this;
+    if (this.eiAfter(from) !== undefined) {
+      return false;
+    }
+    let letters = false;
+    for (let position = from; position < Math.min(bytes.length, from + CONTENT_BYTES); position++) {
+      const byte = byteAt(bytes, position) ?? 0;
+      if (letters && (byte === 0x28 || byte === 0x2f)) {
+        return true;
+      }
+      if (!isWhitespace(byte) && (byte < 0x21 || byte > 0x7e)) {
+        return false;
+      }
+      letters ||= (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a);
+    }
+    return true;
   }
 
   // Whether the end-of-data marker of the text from `start` ends right before `end`; white space may separate the two characters of `~>`.
@@ -371,7 +400,7 @@ export const endsAtFirstEi = (stream: ByteView, start: number, length: number): 
  * Reads the data of an inline image whose parameters the lexer has just read up to and including ID, and leaves the lexer after the EI that ends it.
  * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it, when EI follows the measured length, with or without white space between them. Where the parameters do not give the number of components, as for a space the ColorSpace resources name, that is the length for 1, 2, 3 or 4.
  * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, or at EOI when none does, so that an EI sequence inside a COM segment or the scan data does not end it, when EI follows EOI.
- * Other data, and data that these do not end, ends by the first EI that follows white space or the text's end-of-data marker, or where there is none by the first other EI (`InlineImageEnds.first`).
+ * Other data, and data that these do not end, ends by the first EI that follows white space or the text's end-of-data marker, or that content follows, or where there is none by the first other EI (`InlineImageEnds.first`).
  */
 interface InlineImageExtent {
   readonly start: number;
