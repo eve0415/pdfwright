@@ -1,17 +1,16 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
-import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { Lookup, Read } from './contentReads.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
-import type { Interpretation, Invocation, Mode, PageRoot, Reach, Scope, ShownFont, Start, StreamKind } from './paintGraph.ts';
+import type { Interpretation, Invocation, Mode, PageRoot, Reach, Scope, Start, StreamKind } from './paintGraph.ts';
 import type { PaintPlan, PlannedCarrier } from './paintPlan.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
-import type { ColorEntryState, ContentUses, ConvertedColor, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
+import type { ColorEntryState, ContentUses, ConvertedColor, FormUse, OverprintNames, RewriteColorOptions, SiteColor } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import type { Paints, Shape } from './type3Glyphs.ts';
 
@@ -26,11 +25,10 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
-import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, sameStreamBytes } from '../object/streamBytes.ts';
 import { readContentByteSpans } from '../parse/contentOperations.ts';
 import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
@@ -47,13 +45,14 @@ import { namedIntent } from './namedIntent.ts';
 import { pageResources } from './pageResources.ts';
 import { BOTH_PAINT, looksUpInPage, NO_PAINT, OTHER_FONT, PAGE_START } from './paintGraph.ts';
 import { Planner } from './paintPlanner.ts';
-import { carrierSeen, directFontKey, pageHolderKey, resourceCarriers } from './resourceCarriers.ts';
+import { carrierSeen, pageHolderKey, resourceCarriers } from './resourceCarriers.ts';
 import { contentUses, DEFAULT_STATE, rewriteContentColors, withoutColors } from './rewriteContent.ts';
 import { decoded, invalid, pageDiscoveryContent } from './scanContent.ts';
 import { integerIs, ScanScopes } from './scanScopes.ts';
 import { ScopeValues } from './scopeValues.ts';
+import { ShownFonts } from './shownFonts.ts';
 import { spaceCache, spaceKey } from './sourceSpace.ts';
-import { glyphProcedure, NO_DESCRIPTOR, shapeOf } from './type3Glyphs.ts';
+import { shapeOf } from './type3Glyphs.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
 export const carrierScanBudget = (maxCarrierScanSteps?: number): WorkBudget => {
@@ -80,9 +79,6 @@ const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 const CHAR_PROCS = pdfName('CharProcs').bytes;
-const ENCODING = pdfName('Encoding').bytes;
-const DIFFERENCES = pdfName('Differences').bytes;
-const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const RENDERING_INTENT = pdfName('RI').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const AP = pdfName('AP').bytes;
@@ -227,6 +223,7 @@ class PaintScan {
   readonly scopes: ScanScopes;
   private readonly scopeValues: ScopeValues;
   private readonly stencils: GlyphStencils;
+  private readonly fonts: ShownFonts;
   readonly intents: ShadingIntents = { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
   readonly reaches: Array<Reach> = [];
   readonly pageReaches: Array<Reach> = [];
@@ -242,13 +239,7 @@ class PaintScan {
   /** For each interpretation, the intents in force at the Do operators of each name, in hexadecimal. */
   private readonly doIntents = new WeakMap<Interpretation, ReadonlyMap<string, string>>();
   private readonly spaceIds = new WeakMap<SourceSpace, number>();
-  private readonly fonts = new Map<string, ShownFont>();
-  private readonly glyphNames = new Map<number, EncodingTable>();
   private readonly shadingKeys = new Map<string, string>();
-  /** The glyph procedure each code of a font names, by font, or null for a code that names none. */
-  private readonly glyphs = new Map<number, Array<PdfReference | null>>();
-  private readonly shownGlyphs = new Map<string, ReadonlyArray<PdfReference>>();
-  private readonly walked = new Set<PdfObject>();
   /** The Type 3 fonts whose glyphs have been given fallback roots: indirect ones by `referenceKey`, direct ones by their dictionary. */
   private readonly walkedFonts = new Set<string>();
   private readonly walkedDirectFonts = new WeakSet<PdfDictionaryEntries>();
@@ -283,6 +274,7 @@ class PaintScan {
     this.scopes = new ScanScopes(internals);
     this.scopeValues = new ScopeValues(document, this.scopes, run);
     this.stencils = new GlyphStencils(this.scopes, internals, run.budget);
+    this.fonts = new ShownFonts(this.scopes, internals, run.budget);
     this.inherited = run.inherited ?? new Set();
     this.patternSpace = run.patternSpace;
   }
@@ -561,100 +553,6 @@ class PaintScan {
     return { id: this.interpretations.size, uses, startFont: font, output, needsFont, entered: false };
   }
 
-  /** The font that `font`, held by a use of `interpretation`, names for `invocation`: the font the invocation starts with, or one its content selects in its own scope. */
-  private bind(invocation: Invocation, interpretation: Interpretation, font: TextFont | undefined): ShownFont {
-    if (font === interpretation.startFont) {
-      return invocation.start.font;
-    }
-    if (font === undefined) {
-      return OTHER_FONT;
-    }
-    if (font.kind === 'state') {
-      return this.fontFor(font.font, { category: undefined, name: undefined, scope: invocation.scope });
-    }
-    // Invocations that convert alike share one interpretation, so a font that Tf selects is looked up in the invocation's own scope.
-    const category = invocation.scope.entries.get(FONT);
-    return this.fontFor(this.scopes.dictionary(category)?.get(font.name), { category, name: font.name, scope: invocation.scope });
-  }
-
-  // ISO 32000-1:2008, Table 112: a Type 3 font's glyphs name the resources of its Resources; a font whose Resources is missing takes the page's.
-  private fontFor(value: PdfDirectObject | undefined, place: { category: PdfDirectObject | undefined; name: Uint8Array | undefined; scope: Scope }): ShownFont {
-    const { category, name, scope } = place;
-    let id: string | undefined;
-    if (value?.kind === 'reference') {
-      id = referenceKey(value);
-    } else if (name !== undefined) {
-      // A font stored directly has no reference, so the carrier listing keys it by the Font category it sits in, or for a direct category by its holder.
-      id = directFontKey(category?.kind === 'reference' ? referenceKey(category) : scope.holder, name);
-    }
-    if (id === undefined) {
-      return OTHER_FONT;
-    }
-    const known = this.fonts.get(id);
-    if (known !== undefined) {
-      return known;
-    }
-    const entries = dictionaryOf(this.scopes.lookUp(value));
-    if (entries === undefined || !nameEquals(this.scopes.lookUp(entries.get(SUBTYPE)), 'Type3')) {
-      this.fonts.set(id, OTHER_FONT);
-      return OTHER_FONT;
-    }
-    const uid = this.scopes.intern(`font ${id}`);
-    const resourcesValue = entries.get(RESOURCES);
-    const key = value?.kind !== 'reference' && resourcesValue?.kind === 'reference' ? referenceKey(resourcesValue) : id;
-    const font: ShownFont = {
-      id,
-      uid,
-      type3: { entries, scope: this.scopes.resourcesScope(resourcesValue, key), charProcs: this.scopes.dictionary(entries.get(CHAR_PROCS)) },
-    };
-    this.fonts.set(id, font);
-    return font;
-  }
-
-  /**
-   * The glyph names of a Type 3 font by character code, read once per font.
-   * ISO 32000-1:2008, 9.6.6.1: they come from the Differences array of the font's encoding dictionary, which fonts can share, so walking an array that another font walked costs a step for each item and for each byte of the names it holds.
-   */
-  private namesOf(font: ShownFont, entries: PdfDictionaryEntries): EncodingTable {
-    const known = this.glyphNames.get(font.uid);
-    if (known !== undefined) {
-      return known;
-    }
-    const encoding = this.scopes.lookUp(entries.get(ENCODING));
-    const differences = encoding?.kind === 'dictionary' ? this.scopes.lookUp(encoding.entries.get(DIFFERENCES)) : undefined;
-    const items = (differences?.kind === 'array' ? differences.items : []).map(item => {
-      const found = this.scopes.lookUp(item);
-      return found?.kind === 'integer' || found?.kind === 'name' ? found : NULL;
-    });
-    if (differences?.kind === 'array') {
-      if (this.walked.has(differences)) {
-        this.budget.charge(items.reduce((steps, item) => steps + 1 + (item.kind === 'name' ? item.bytes.length : 0), 0));
-      }
-      this.walked.add(differences);
-    }
-    // The Encoding is handed over with the parts the scan looked up in place of their references, so that reading it looks nothing up again.
-    let read: PdfDirectObject | undefined = encoding?.kind === 'name' ? encoding : undefined;
-    if (encoding?.kind === 'dictionary') {
-      const shown = new PdfDictionaryEntries();
-      const base = this.scopes.lookUp(encoding.entries.get(BASE_ENCODING));
-      if (base?.kind === 'name') {
-        shown.set(BASE_ENCODING, base);
-      }
-      if (differences?.kind === 'array') {
-        shown.set(DIFFERENCES, pdfArray(items));
-      }
-      read = pdfDictionary(shown);
-    }
-    const { names } = simpleGlyphNames({
-      source: this.internals,
-      font: new PdfDictionaryEntries(read === undefined ? [] : [[ENCODING, read]]),
-      subtype: 'Type3',
-      descriptor: NO_DESCRIPTOR,
-    });
-    this.glyphNames.set(font.uid, names);
-    return names;
-  }
-
   private rememberIntent<Key>(values: Map<Key, RenderingIntent>, key: Key, intent: RenderingIntent): void {
     const previous = values.get(key);
     if (previous !== undefined && previous !== intent) {
@@ -674,11 +572,6 @@ class PaintScan {
       fallback: invocation.fallback,
       follow: invocation.follow,
     };
-  }
-
-  /** The steps of binding `font`, held by a use of `interpretation`: a font that Tf selects is looked up by its name. */
-  private bindCost(interpretation: Interpretation, font: TextFont | undefined): number {
-    return font === undefined || font === interpretation.startFont || font.kind === 'state' ? 0 : font.name.length;
   }
 
   /**
@@ -722,11 +615,11 @@ class PaintScan {
       const ownScope = this.scopes.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(value));
       // A form whose Resources the form pass made from the scope it was planned in looks its names up there, as it did before.
       const inherits = ownScope === undefined || this.inherited.has(referenceKey(value));
-      charge(this.bindCost(interpretation, use.entry.font));
+      charge(this.fonts.bindCost(interpretation, use.entry.font));
       // ISO 32000-1:2008, 8.10.1: a form inherits the graphics state in effect at Do.
       const childStart: Start = {
         state: { ...use.entry, fillColor: carriedColor(use.entry.fillColor), strokeColor: carriedColor(use.entry.strokeColor) },
-        font: this.bind(invocation, interpretation, use.entry.font),
+        font: this.fonts.bind(invocation, interpretation, use.entry.font),
         intentKnown: start.intentKnown || !use.inherited,
       };
       children.push({
@@ -856,8 +749,8 @@ class PaintScan {
       if (use.entry.textRenderMode === 3 || use.codes.every(byte => byte === 0)) {
         continue;
       }
-      charge(this.bindCost(interpretation, use.font));
-      const font = this.bind(invocation, interpretation, use.font);
+      charge(this.fonts.bindCost(interpretation, use.font));
+      const font = this.fonts.bind(invocation, interpretation, use.font);
       const type3 = font.type3;
       if (type3 === undefined) {
         // Other text fills and strokes as its rendering mode selects.
@@ -873,7 +766,7 @@ class PaintScan {
         intentKnown: invocation.start.intentKnown || !use.inherited,
       };
       const scope = type3.scope ?? invocation.page.scope;
-      for (const value of this.glyphsShown(font, type3.entries, type3.charProcs, use.codes)) {
+      for (const value of this.fonts.glyphsShown(font, type3.entries, type3.charProcs, use.codes)) {
         // A procedure already found to start with d1 is not looked up again.
         const id = referenceKey(value);
         const shape = this.shapes.get(id);
@@ -903,38 +796,6 @@ class PaintScan {
         });
       }
     }
-  }
-
-  /** The distinct glyph procedures that the codes `codes` of `font` name, each code looked up in the font's Encoding and CharProcs once for the scan and each set of codes resolved once. */
-  private glyphsShown(font: ShownFont, entries: PdfDictionaryEntries, charProcs: PdfDictionaryEntries, codes: Uint8Array): ReadonlyArray<PdfReference> {
-    const key = `${String(font.uid)} ${hexText(codes)}`;
-    const known = this.shownGlyphs.get(key);
-    if (known !== undefined) {
-      return known;
-    }
-    let procedures = this.glyphs.get(font.uid);
-    if (procedures === undefined) {
-      procedures = [];
-      this.glyphs.set(font.uid, procedures);
-    }
-    const names = this.namesOf(font, entries);
-    const shown = new Map<string, PdfReference>();
-    for (let code = 0; code < 256; code++) {
-      if (((codes[code >> 3] ?? 0) & (1 << (code % 8))) === 0) {
-        continue;
-      }
-      let procedure = procedures[code];
-      if (procedure === undefined) {
-        procedure = glyphProcedure(charProcs, names[code]);
-        procedures[code] = procedure;
-      }
-      if (procedure !== null) {
-        shown.set(referenceKey(procedure), procedure);
-      }
-    }
-    const glyphs = [...shown.values()];
-    this.shownGlyphs.set(key, glyphs);
-    return glyphs;
   }
 
   /** The reach of `invocation`, interpreting its stream when no earlier invocation converts alike, or undefined for a glyph the scan does not follow. */
