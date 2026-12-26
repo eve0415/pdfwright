@@ -1,36 +1,47 @@
+import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { validateMeshBits } from './meshBits.ts';
 
 export class MeshBitWriter {
-  private readonly bytes: Array<number> = [];
-  private position = 0;
+  private readonly bytes = new ByteWriter();
+  /** The bits of the byte begun, `used` of them, from its high-order bit down. */
+  private begun = 0;
+  private used = 0;
 
   write(bits: number, value: number): void {
     validateMeshBits(bits);
     if (!Number.isSafeInteger(value) || value < 0 || value >= 2 ** bits) {
       throw new ParseError('mesh field value exceeds its bit width', 0);
     }
-    for (let index = bits - 1; index >= 0; index--) {
-      const byte = Math.floor(this.position / 8);
-      if (this.bytes[byte] === undefined) {
-        this.bytes.push(0);
+    for (let left = bits; left > 0;) {
+      const taken = Math.min(left, 8 - this.used);
+      left -= taken;
+      // A field of 32 bits does not fit the operands of the shift operators.
+      const part = Math.floor(value / 2 ** left) % (1 << taken);
+      this.begun |= part << (8 - this.used - taken);
+      this.used += taken;
+      if (this.used === 8) {
+        this.alignByte();
       }
-      const bit = Math.floor(value / 2 ** index) % 2;
-      this.bytes[byte] = (this.bytes[byte] ?? 0) + bit * 2 ** (7 - (this.position % 8));
-      this.position++;
     }
   }
 
   alignByte(): void {
-    this.position = Math.ceil(this.position / 8) * 8;
+    if (this.used > 0) {
+      this.bytes.writeByte(this.begun);
+      this.begun = 0;
+      this.used = 0;
+    }
   }
 
+  /** The bytes written, the last one padded with zero bits. */
   finish(maxBytes: number): Uint8Array {
+    this.alignByte();
     if (this.bytes.length > maxBytes) {
       throw new ResourceLimitError('mesh-working-bytes', `converted mesh exceeds the in-memory ceiling (${String(maxBytes)} bytes)`);
     }
-    return Uint8Array.from(this.bytes);
+    return this.bytes.toUint8Array();
   }
 }
