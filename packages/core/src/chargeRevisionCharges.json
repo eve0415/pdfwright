@@ -1,5 +1,5 @@
 {
-  "revision": 98,
+  "revision": 99,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -149,7 +149,7 @@
     "extractText.pagedStringSourceReadBytes": 40022,
     "extractText.predefinedOrdering": 4625,
     "listColorants.paints": 19469,
-    "listColorants.sharedCategories": 39813,
+    "listColorants.sharedCategories": 40197,
     "listColorants.keptFonts": 128721028,
     "listColorants.sharedCMapProblems": 655582,
     "listColorants.heldCidToGidRefusal": 125275,
