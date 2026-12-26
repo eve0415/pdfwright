@@ -16,6 +16,7 @@ import type { FrameEntry, MaskBuild } from '../transparency/frames.ts';
 import type { MaskState } from '../transparency/softMasks.ts';
 import type { TransferReading, TransferTables } from '../transparency/transfer.ts';
 import type { TextDrawer } from './drawText.ts';
+import type { MeshColours } from './meshColours.ts';
 import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
 import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
@@ -281,6 +282,8 @@ export interface PageDrawerParts {
   readonly transfers: TransferTables;
   /** The page's resources, which a soft mask's group with no Resources of its own is drawn against (ISO 32000-1:2008, 7.8.3). */
   readonly pageResources: () => PdfDictionaryEntries | undefined;
+  /** The meshes the call has painted, which every mesh is drawn through. */
+  readonly meshes: MeshColours;
   /** The colorants the call leaves out, undefined when it leaves out none. */
   readonly omitColorants: OmittedColorants | undefined;
   /** The coloured tiling pattern whose cell this drawer draws into a tile, undefined for the page and for an uncoloured cell, whose tile keeps shapes alone. */
@@ -1225,13 +1228,15 @@ export class PageDrawer {
   }
 
   /**
-   * The surface a paint in `shading` is drawn into, `surface` itself where there is none: each coverage the paint composites is composited with the shading's colour at each of its pixels (shadeBand), placed by the shading pattern's matrix or, for a shading `sh` paints, by `ctm`, rather than in one colour.
+   * The surface a paint in `shading` is drawn into, `surface` itself where there is none: each coverage the paint composites is composited with the shading's colour at each of its pixels (shadeBand, and MeshColours for a mesh), placed by the shading pattern's matrix or, for a shading `sh` paints, by `ctm`, rather than in one colour.
    * The colours of a shading of type 1 to 3 are made for a strip of the band at a time (compositeStrips), and those of a mesh, which is read whole to draw any part of it, for the whole band, four bytes a pixel reserved with the render memory before they are made and released once composited.
    */
   private shaded(surface: FillSurface, shading: ShadingPaint | undefined, ctm: Matrix): FillSurface {
     if (shading === undefined) {
       return surface;
     }
+    const { plan, options } = shading;
+    const { meshes } = this.parts;
     const toDevice = multiply(shading.toPage ?? ctm, this.parts.device);
     const { target, memory, charges } = surface;
     const work = {
@@ -1257,16 +1262,16 @@ export class PageDrawer {
         return target.partialPage;
       },
       composite: (band, coverage, colour) => {
-        if (shading.plan.kind !== 'mesh') {
+        if (plan.kind !== 'mesh') {
           compositeStrips(surface, band, coverage, colour[3], (strip, colours) => {
-            shadeBand(shading.plan, toDevice, strip, colours, shading.options, work);
+            shadeBand(plan, toDevice, strip, colours, options, work);
           });
           return;
         }
         const pixels = bandPixels(band);
         memory.withBytes(pixels * 4, () => {
           const colours = allocate(Uint8Array, pixels * 4, 'the colours of a shaded band');
-          shadeBand(shading.plan, toDevice, band, colours, shading.options, work);
+          meshes.shade(plan, toDevice, band, target.box, colours, options, work);
           target.compositeColours(band, coverage, colours, colour[3]);
         });
       },

@@ -111,7 +111,7 @@ type BuiltFunctions =
     }
   | { readonly kind: 'failed'; readonly error: Error };
 
-// What a shading's Functions gave at each of its samples, `width` numbers a sample, with the processed bytes each function's evaluation charges, the sRGB the samples were last converted to and the number of the space that converted them (`numberOfSpace`), and the bytes the entry is counted as holding.
+// What a shading's Functions gave at each of its samples, `width` numbers a sample, with the processed bytes each function's evaluation charges, the sRGB the samples were last converted to and the number of the space that converted them (`ordinalOf`), and the bytes the entry is counted as holding.
 interface EvaluatedColour {
   readonly kind: 'evaluated';
   readonly outputs: Float64Array;
@@ -166,8 +166,8 @@ class BuildBytes {
   }
 }
 
-// The error kept for a shading, its stack read once so that the error holds it as a string: until then an engine may hold the functions and receivers of the frames it was thrown through, a built function and its decoded samples among them.
-const settled = (error: Error): Error => {
+/** The error kept for a shading, its stack read once so that the error holds it as a string: until then an engine may hold the functions and receivers of the frames it was thrown through, a built function and its decoded samples among them. */
+export const settled = (error: Error): Error => {
   const { stack } = error;
   return stack === undefined ? error : Object.assign(error, { stack });
 };
@@ -327,9 +327,9 @@ export class PaintColours {
   private revision: number;
   // What each object a shading's functions read is counted as holding (`countedObject`), walked once for each parsed object, a stream known by its dictionary, since each build decodes it into a new object; an edit stores new objects and changes none in place, so a count kept for an object stays true.
   private readonly counted = new WeakMap<object, number>();
-  // The number of each space that has converted a shading's samples (`numberOfSpace`).
-  private readonly spaceNumbers = new WeakMap<ColourConverter, number>();
-  private spacesNumbered = 0;
+  // The number of each space that has converted a shading's samples, and of the dictionary of each mesh painted that is not an indirect object (`ordinalOf`).
+  private readonly objectNumbers = new WeakMap<object, number>();
+  private numbered = 0;
   // How many of the resolver's warnings have been forwarded.
   private forwarded = 0;
   // KEPT_SHADING_BYTES and KEPT_SHADINGS scaled by `keptStateScaleBytes`.
@@ -571,6 +571,7 @@ export class PaintColours {
       const plan: ShadingPlan = {
         kind: 'mesh',
         type,
+        identity: `${String(this.document.objects.objectRevision)} ${reference === undefined ? `direct ${String(this.ordinalOf(dictionary))}` : referenceSubject(reference)} ${String(this.ordinalOf(space))}`,
         data: () => shadingStream(this.document, object),
         coordinateBits: bits(BITS_PER_COORDINATE),
         componentBits: bits(BITS_PER_COMPONENT),
@@ -653,7 +654,7 @@ export class PaintColours {
       );
     }
     const colour = this.evaluate(key, entry, inputs, space.components);
-    const spaceNumber = this.numberOfSpace(space);
+    const spaceNumber = this.ordinalOf(space);
     if (colour.converted?.space === spaceNumber) {
       return colour.converted.table;
     }
@@ -667,12 +668,12 @@ export class PaintColours {
     return table;
   }
 
-  // A number that no other space converting a shading's samples has had, by which a kept entry knows the space without holding it, since the colour resolver bounds the spaces it keeps and may have dropped it; a WeakRef would hold it until the call returns.
-  private numberOfSpace(space: ColourConverter): number {
-    let number = this.spaceNumbers.get(space);
+  // A number that no other space or dictionary has had, by which what is kept for a shading knows it without holding it, since the colour resolver bounds the spaces it keeps and may have dropped it; a WeakRef would hold it until the call returns.
+  private ordinalOf(object: object): number {
+    let number = this.objectNumbers.get(object);
     if (number === undefined) {
-      number = this.spacesNumbered++;
-      this.spaceNumbers.set(space, number);
+      number = this.numbered++;
+      this.objectNumbers.set(object, number);
     }
     return number;
   }
