@@ -989,16 +989,19 @@ describe('budgets and streamed saves', () => {
 
   it('charges a synchronous read in a later entry, after an await, to the same budget', async () => {
     const { document, saved } = converted();
-    const cost = spending(document, () => {
-      saved.toBytes();
-    });
+    // The second read finds the colours that the first one evaluated under the same budget, so it costs less than the first.
+    const whole = createBudget([document]);
+    for (const read of [1, 2]) {
+      expect(whole.run(() => saved.toBytes()).length, `read ${String(read)}`).toBe(saved.byteLength);
+    }
+    const cost = whole.processedBytes.spent;
     const later = async (maxProcessedBytes: number): Promise<Array<string>> => {
       const budget = createBudget([document], { maxProcessedBytes });
       const first = outcomeOf(() => budget.run(() => saved.toBytes()));
       await Promise.resolve();
       return [first, outcomeOf(() => budget.run(() => saved.toBytes()))];
     };
-    expect([await later(2 * cost), await later(2 * cost - 1)]).toStrictEqual([
+    expect([await later(cost), await later(cost - 1)]).toStrictEqual([
       ['done', 'done'],
       ['done', 'max-processed-bytes'],
     ]);

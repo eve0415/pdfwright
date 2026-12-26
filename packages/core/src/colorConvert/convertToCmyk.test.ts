@@ -1397,6 +1397,20 @@ describe('inline images that write a key more than once', () => {
   });
 });
 
+// What converting an image of 64 pixels that take `colors` in turn is charged, in a luminosity mask whose group is in an ICCBased RGB space and becomes gray.
+const chargedMaskImage = (colors: ReadonlyArray<string>): number => {
+  const row = Array.from({ length: 64 }, (_, pixel) => colors[pixel % colors.length] ?? '').join('');
+  const objects = [
+    { number: 6, body: maskGroup('/XObject<</Im 9 0 R>>', '/Im Do').body.replace('/CS/DeviceRGB', '/CS[/ICCBased 5 0 R]') },
+    { number: 5, body: streamBody('/N 3', latin1Text(srgbBytes)) },
+    { number: 9, body: streamBody('/Type/XObject/Subtype/Image/Width 64/Height 1/BitsPerComponent 8/ColorSpace[/ICCBased 5 0 R]', row) },
+  ];
+  const document = loadDocument(documentBytes([maskPage], objects));
+  const budget = createBudget([document]);
+  budget.run(() => convertToCmyk(document, { ...cmykOptions, luminosityGroups: 'gray' }));
+  return budget.processedBytes.spent;
+};
+
 describe('luminosity soft masks', () => {
   // ISO 32000-1:2008, 11.6.5.2, Table 144: a Luminosity soft mask derives its values from its group, which becomes DeviceGray, so red, green and blue paint becomes 0.3, 0.59 and 0.11 gray.
   it('converts an RGB image the mask draws into a gray image', () => {
@@ -2125,6 +2139,11 @@ describe('luminosity soft masks', () => {
       '/DeviceGray cs /DeviceGray CS /F Do /DeviceGray cs .5 sc 0 0 9 9 re f',
       '0.59 g 0.3 G 0 0 9 9 re B .25 g .5 sc 1 G .75 SC',
     ]);
+  });
+
+  it('charges an image that an ICCBased RGB luminosity mask draws 32 bytes for each pixel of another colour than the one before', () => {
+    // Both images are 192 bytes in the file and one row of 64 in the gray one.
+    expect(chargedMaskImage(['abc', 'def']) - chargedMaskImage(['abc'])).toBe(63 * 32);
   });
 
   const alphaPage = { resources: '/ExtGState<</GS<</SMask<</S/Alpha/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };

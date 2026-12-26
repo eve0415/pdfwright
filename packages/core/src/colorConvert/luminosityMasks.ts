@@ -17,6 +17,7 @@ import { hexText } from '../bytes/hexText.ts';
 import { calibratedProfile } from '../color/calibratedSource.ts';
 import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
+import { chargeEvaluations } from '../color/rowConversion.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { NAMED_FAMILIES } from '../content/nameUses.ts';
@@ -454,6 +455,7 @@ const cieLuminosity = (source: ColorSource, lut8LabEncoding: Lut8LabEncoding): T
   const profile = source.kind === 'icc' ? source.profile : calibratedProfile(source);
   const toPcs = sourceEvaluator(profile, 'relativeColorimetric', lut8LabEncoding);
   return values => {
+    chargeEvaluations(1);
     const pcs = toPcs(values);
     return pcs.space === 'XYZ' ? (pcs.values[1] ?? 0) : (labToXyz(pcs.values)[1] ?? 0);
   };
