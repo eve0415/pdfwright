@@ -58,6 +58,11 @@ export const versionNumber = (text: string): number => {
   return match === null ? 0 : Number(match[1]) * 10 + Number(match[2]);
 };
 
+/** The version PDF/X-4 version lowering writes, as a header and a catalog Version spell it (ISO 15930-7:2010 is based on PDF 1.6). */
+export const PDF_X4_VERSION_NAME = '1.6';
+/** That version as `versionNumber` writes it: a later one is lowered to it, and text strings are read as it holds them. */
+export const PDF_X4_VERSION: number = versionNumber(PDF_X4_VERSION_NAME);
+
 /** Where the newest cross-reference section's trailer is, for copying it into an update; absent when reconstructed. */
 export interface SaveBase {
   readonly trailerStart: number;
