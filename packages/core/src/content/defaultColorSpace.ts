@@ -5,6 +5,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { dictionaryOf, latin1, numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 
 /** Reads a value, following a reference; undefined for a value that is absent or cannot be read, which the caller reports. */
 export type ObjectReader = (value: PdfObject | undefined) => PdfObject | undefined;
@@ -29,6 +30,9 @@ const UNIT_COMPONENTS: ReadonlyMap<string, number> = new Map([
   ['Separation', 1],
 ]);
 
+// The most components a space of any family but DeviceN has.
+const MAX_FIXED_COMPONENTS = 4;
+
 // 8.6.5.4, Table 65: a Lab space's Range for a* and b* defaults to [-100 100 -100 100].
 const LAB_RANGE: ReadonlyArray<number> = [-100, 100, -100, 100];
 
@@ -41,9 +45,10 @@ export const colorSpaceFamily = (read: ObjectReader, space: PdfObject | undefine
 const parameter = (read: ObjectReader, space: PdfObject | undefined, index: number): PdfObject | undefined =>
   space?.kind === 'array' ? read(space.items[index]) : undefined;
 
-const numbers = (read: ObjectReader, value: PdfObject | undefined): Array<number> | undefined => {
+// The numbers of an array of `length` items; undefined, none of its items read, for one of another length, which can be as long as a file makes it.
+const numbers = (read: ObjectReader, value: PdfObject | undefined, length: number): Array<number> | undefined => {
   const array = read(value);
-  if (array?.kind !== 'array') {
+  if (array?.kind !== 'array' || array.items.length !== length) {
     return undefined;
   }
   const values = array.items.map(item => numberOf(read(item)));
@@ -53,6 +58,7 @@ const numbers = (read: ObjectReader, value: PdfObject | undefined): Array<number
 /**
  * The minimum and maximum of each component of a colour space, flattened: 0 and 1 for device, CalGray, CalRGB, Separation and DeviceN components (ISO 32000-1:2008, 8.6.4); 0 to 100 for L* and the Range of a* and b* in a Lab space (Table 65); an ICCBased space's Range, 0 to 1 by default (Table 66); 0 to hival for an Indexed space (8.6.6.3).
  * Undefined for a Pattern space, which has no components of its own, and for a space that cannot be read.
+ * A DeviceN space has as many components as it has names, so a caller asks `componentCount` first and reads the ranges only for a colour of that many components.
  */
 export const componentRanges = (read: ObjectReader, space: PdfObject | undefined): ReadonlyArray<number> | undefined => {
   const family = colorSpaceFamily(read, space);
@@ -68,8 +74,8 @@ export const componentRanges = (read: ObjectReader, space: PdfObject | undefined
     return names?.kind === 'array' && names.items.length > 0 ? names.items.flatMap(() => [0, 1]) : undefined;
   }
   if (family === 'Lab') {
-    const range = numbers(read, dictionaryOf(parameter(read, space, 1))?.get(RANGE));
-    return [0, 100, ...(range?.length === 4 ? range : LAB_RANGE)];
+    const range = numbers(read, dictionaryOf(parameter(read, space, 1))?.get(RANGE), LAB_RANGE.length);
+    return [0, 100, ...(range ?? LAB_RANGE)];
   }
   if (family === 'ICCBased') {
     const stream = parameter(read, space, 1);
@@ -78,8 +84,7 @@ export const componentRanges = (read: ObjectReader, space: PdfObject | undefined
     if (components !== 1 && components !== 3 && components !== 4) {
       return undefined;
     }
-    const range = numbers(read, dictionary?.get(RANGE));
-    return range?.length === components * 2 ? range : Array.from({ length: components * 2 }, (_, index) => index % 2);
+    return numbers(read, dictionary?.get(RANGE), components * 2) ?? Array.from({ length: components * 2 }, (_, index) => index % 2);
   }
   if (family === 'Indexed') {
     const hival = numberOf(parameter(read, space, 2));
@@ -218,17 +223,22 @@ export class IndexedPalettes {
     const [, hival] = componentRanges(this.read, space) ?? [];
     // 8.6.6.3: hival "shall be an integer"; Poppler 25.03 refuses a real one.
     const written = this.read(space.items[2]);
-    const ranges = componentRanges(this.read, this.read(space.items[1]));
+    const base = this.read(space.items[1]);
+    const width = componentCount(this.read, base);
     const index = Math.max(0, Math.floor(value + 0.5));
-    if (hival === undefined || written?.kind !== 'integer' || hival > 255 || ranges === undefined || !Number.isFinite(value) || index > hival || value < -1) {
+    if (hival === undefined || written?.kind !== 'integer' || hival > 255 || width === undefined || !Number.isFinite(value) || index > hival || value < -1) {
       return undefined;
     }
     const table = this.table(space);
-    const width = ranges.length / 2;
     // 8.6.6.3: the lookup holds "m × (hival + 1)" bytes; Poppler 25.03 refuses a shorter one and paints black.
     if (table === undefined || table.length < (hival + 1) * width) {
       return undefined;
     }
+    // Only a DeviceN base has more components than this, one for each colorant it names, which the operator that gives the index is not charged for.
+    if (width > MAX_FIXED_COMPONENTS) {
+      currentMeter().charge(width);
+    }
+    const ranges = componentRanges(this.read, base) ?? [];
     return Array.from({ length: width }, (_, component) => {
       const minimum = ranges[component * 2] ?? 0;
       const maximum = ranges[component * 2 + 1] ?? 1;

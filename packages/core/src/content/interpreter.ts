@@ -44,7 +44,7 @@ import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
-import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
@@ -2100,11 +2100,10 @@ class Interpreter {
     } else if (named || numbers.some(value => value.kind === 'name')) {
       return 'a name operand outside a Pattern space';
     }
-    const ranges = componentRanges(read, space);
+    const ranges = componentCount(read, space) === numbers.length ? componentRanges(read, space) : undefined;
     const indexed = colorSpaceFamily(read, space) === 'Indexed';
     const accepted =
       ranges !== undefined &&
-      ranges.length === numbers.length * 2 &&
       numbers.every((value, index) => {
         const number = numberOf(value);
         return number !== undefined && number >= (ranges[index * 2] ?? 0) && number <= (ranges[index * 2 + 1] ?? 0) && (!indexed || value.kind === 'integer');
@@ -2573,9 +2572,11 @@ class Interpreter {
     }
   }
 
-  private numbers(value: PdfDirectObject | undefined): Array<number> | undefined {
+  // The numbers of an array of `length` items; undefined, none of its items read, for one of another length, which can be as long as a file makes it.
+  private numbers(value: PdfDirectObject | undefined, length: number): Array<number> | undefined {
     try {
-      return numbersOf(this.document, value);
+      const array = this.document.objects.deref(value);
+      return array?.kind === 'array' && array.items.length === length ? numbersOf(this.document, array) : undefined;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
@@ -2595,17 +2596,16 @@ class Interpreter {
   }
 
   private matrixOf(value: PdfDirectObject | undefined): Matrix | undefined {
-    const numbers = this.numbers(value);
-    const [a, b, c, d, e, f, ...rest] = numbers ?? [];
-    if (a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined || rest.length > 0) {
+    const [a, b, c, d, e, f] = this.numbers(value, 6) ?? [];
+    if (a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined) {
       return undefined;
     }
     return [a, b, c, d, e, f];
   }
 
   private rectangleOf(value: PdfDirectObject | undefined): readonly [number, number, number, number] | undefined {
-    const [x1, y1, x2, y2, ...rest] = this.numbers(value) ?? [];
-    if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined || rest.length > 0) {
+    const [x1, y1, x2, y2] = this.numbers(value, 4) ?? [];
+    if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) {
       return undefined;
     }
     // 7.9.5: a rectangle gives "a pair of diagonally opposite corners", which readers normalise.
@@ -3967,15 +3967,16 @@ class Interpreter {
     const parameter = space?.kind === 'array' ? this.deref(space.items[1]) : undefined;
     if (name === 'DeviceN') {
       if (parameter?.kind === 'array') {
+        // The operator is charged for its bytes, which do not grow with the colorants it gives a tint.
+        currentMeter().charge(parameter.items.length);
         return this.stateOperands.replace(previous, parameter.items.length, () => parameter.items.map(() => 1));
       }
       this.stateOperands.release(previous);
       return [];
     }
     const dictionary = dictionaryOf(parameter);
-    const range = this.numbers(dictionary?.get(RANGE));
     if (name === 'Lab') {
-      const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = range?.length === 4 ? range : LAB_RANGE;
+      const [aMinimum = 0, aMaximum = 0, bMinimum = 0, bMaximum = 0] = this.numbers(dictionary?.get(RANGE), LAB_RANGE.length) ?? LAB_RANGE;
       return this.stateOperands.replace(previous, 3, () => [0, clampedZero(aMinimum, aMaximum), clampedZero(bMinimum, bMaximum)]);
     }
     const count = numberOf(this.deref(dictionary?.get(COMPONENT_COUNT)));
@@ -3983,7 +3984,7 @@ class Interpreter {
       this.stateOperands.release(previous);
       return [];
     }
-    const bounds = range?.length === count * 2 ? range : undefined;
+    const bounds = this.numbers(dictionary?.get(RANGE), count * 2);
     return this.stateOperands.replace(previous, count, () =>
       Array.from({ length: count }, (_, index) => clampedZero(bounds?.[index * 2] ?? 0, bounds?.[index * 2 + 1] ?? 1)),
     );
@@ -4646,8 +4647,8 @@ class Interpreter {
     if (colorSpaceFamily(read, space) === 'Pattern') {
       return { kind: 'pattern' };
     }
-    const ranges = componentRanges(read, space);
-    return ranges === undefined ? { kind: 'unknown' } : { kind: 'components', count: ranges.length / 2 };
+    const count = componentCount(read, space);
+    return count === undefined ? { kind: 'unknown' } : { kind: 'components', count };
   }
 
   private inlineImage(step: Step, image: InlineImage<MemoryStreamBytes>): void {

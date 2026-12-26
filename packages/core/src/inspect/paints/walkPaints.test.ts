@@ -3778,6 +3778,19 @@ describe('paint colorant names', () => {
   });
 });
 
+describe('arrays of a length their entry does not allow', () => {
+  // The last item of each array names an object that cannot be read, so reading the item gives a warning.
+  it.each([
+    ['the Range of an ICCBased space', '/S cs 0 0 5 5 re f', { number: 100, body: streamBody('/N 1/Range[0 1 101 0 R]', 'x') }, ['fill ICCBased 0']],
+    ['the Range of a Lab space', '/L cs 0 0 5 5 re f', { number: 100, body: 'null' }, ['fill Lab 0 0 0']],
+    ['the Matrix of a form', '/F Do', form(100, '0 0 5 5 re f', '/Matrix[1 0 0 1 0 0 101 0 R]'), ['fill DeviceGray 0']],
+  ] as const)('reads no item of %s one item too long', (_, content, object, paints) => {
+    const resources = '/ColorSpace<</S[/ICCBased 100 0 R]/L[/Lab<</WhitePoint[1 1 1]/Range[0 1 0 1 101 0 R]>>]>>/XObject<</F 100 0 R>>';
+    const result = walk({ content, resources }, [object, { number: 101, body: '[' }]);
+    expect([result.paints.map(paint => describePaint(paint)), result.walk.warnings]).toStrictEqual([paints, []]);
+  });
+});
+
 describe('names past the 128 a content stream shares arrays for', () => {
   // `before` distinct names, then a 100-byte ColorSpace name and a 100-byte Font name each used twice: at 127 the names are the 128th and 129th distinct names of the stream, at 128 both are past the 128.
   const COLOUR = `S${'c'.repeat(99)}`;

@@ -186,6 +186,25 @@ describe('component count', () => {
     expect(counts).toStrictEqual(spaces.map(space => componentRanges(read, space)?.length).map(length => (length === undefined ? undefined : length / 2)));
   });
 
+  // A Range one number short or one over is as unusable as one of 100,000, and gives the default its table states.
+  it.each([
+    ['ICCBased', 3, [0, 1, 0, 1, 0, 1], 5],
+    ['ICCBased', 3, [0, 1, 0, 1, 0, 1], 7],
+    ['Lab', 1, [0, 100, -100, 100, -100, 100], 3],
+    ['Lab', 1, [0, 100, -100, 100, -100, 100], 5],
+  ] as const)('gives the default ranges of an %s space, N %i, without reading an item of a Range of another length', (family, count, ranges, length) => {
+    const range = numbers(Array.from({ length }, (_, index) => index + 7));
+    const entries = dictionary({ N: pdfInteger(count), Range: range });
+    const parameter: PdfObject = family === 'Lab' ? { kind: 'dictionary', entries } : { kind: 'stream', dictionary: entries, data: new Uint8Array() };
+    const items = new Set<PdfObject | undefined>(range.items);
+    let itemsRead = 0;
+    const counting = (value: PdfObject | undefined): PdfObject | undefined => {
+      itemsRead += items.has(value) ? 1 : 0;
+      return value?.kind === 'reference' ? parameter : value;
+    };
+    expect([componentRanges(counting, pdfArray([pdfName(family), pdfReference(9, 0)])), itemsRead]).toStrictEqual([ranges, 0]);
+  });
+
   it(
     'reads neither the Range of an ICCBased space nor the dictionary of a Lab space',
     inside(() => {

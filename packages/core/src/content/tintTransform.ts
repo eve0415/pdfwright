@@ -18,7 +18,7 @@ import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
 
 /** The colour a tint transform gives: the alternate space, as read, and its components. */
 export interface AlternateColour {
@@ -439,9 +439,9 @@ export class TintTransforms {
     const colorants = this.read(space.items[1]);
     const inputs = family === 'Separation' ? 1 : colorants?.kind === 'array' ? colorants.items.length : 0;
     const alternate = this.read(space.items[2]);
-    const ranges = componentRanges(this.read, alternate);
+    const count = componentCount(this.read, alternate);
     const transform = this.transform(space, reference);
-    if (tints.length !== inputs || ranges === undefined || transform === undefined) {
+    if (tints.length !== inputs || count === undefined || transform === undefined) {
       return undefined;
     }
     const evaluation = this.evaluation(transform, tints);
@@ -449,7 +449,8 @@ export class TintTransforms {
       return undefined;
     }
     const { outputs, bounded } = evaluation;
-    if (outputs.length * 2 !== ranges.length || bounded?.length !== outputs.length) {
+    const ranges = outputs.length === count ? componentRanges(this.read, alternate) : undefined;
+    if (ranges === undefined || bounded?.length !== outputs.length) {
       return undefined;
     }
     const components = [...outputs];
