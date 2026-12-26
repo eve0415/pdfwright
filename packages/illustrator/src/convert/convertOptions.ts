@@ -1,13 +1,11 @@
-import type { AffineMatrix } from '../geometry/transform.ts';
 import type { Anchor, Coordinate, PathGeometry, Point, Segment, Subpath } from '../model/illustratorDocument.ts';
 import type { ConvertPageToItemsOptions, PagePlacement } from './convertPageToItems.ts';
 import type { BoxName, ImageRowsOptions } from '@pdfwright/core';
 import type { WalkGeometryOptions } from '@pdfwright/core/inspect';
 
-import { InvalidArgumentError } from '@pdfwright/core';
-
-import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
+import { limit, matrixOf, refuseIn } from '../error/optionChecks.ts';
 import { coordinateNumber } from '../geometry/coordinateNumber.ts';
+import { DEFAULT_MAX_ITEM_POINTS } from '../geometry/itemPoints.ts';
 
 /** The options of a conversion, checked and copied before the document is read. */
 export interface ConvertSettings {
@@ -21,29 +19,14 @@ export interface ConvertSettings {
   readonly maxTintEvaluationBytes: number;
 }
 
-/** The default of `maxItemPoints`, 2,097,152. */
-export const DEFAULT_MAX_ITEM_POINTS: number = 2 ** 21;
 const DEFAULT_MAX_RASTER_BYTES = 2 ** 28;
 const DEFAULT_MAX_TINT_EVALUATION_BYTES = 2 ** 28;
 
-const refuseIn = (caller: string, argument: string, message: string): never => {
-  throw new InvalidArgumentError(`${caller}: ${argument} ${message}`, undefined, argument);
-};
+const CALLER = 'convertPageToItems';
 
-const refuse = (argument: string, message: string): never => refuseIn('convertPageToItems', argument, message);
+const refuse = (argument: string, message: string): never => refuseIn(CALLER, argument, message);
 
 const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null;
-
-/** A limit given, or undefined; anything but a positive safe integer is refused with InvalidArgumentError naming `caller` and `options.<name>`. */
-export const limit = (value: unknown, name: string, caller = 'convertPageToItems'): number | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
-    return refuseIn(caller, `options.${name}`, 'must be a positive safe integer');
-  }
-  return value;
-};
 
 // A finite number or an exact length with a positive denominator and a finite value, copied.
 const coordinate = (value: unknown, argument: string): Coordinate => {
@@ -137,31 +120,6 @@ const clipOf = (value: unknown, argument: string): PathGeometry => {
   return rule === undefined ? { subpaths: read } : { subpaths: read, fillRule: rule };
 };
 
-/** A matrix copied, with six finite entries and a finite determinant other than 0, so that one whose determinant overflows is refused as well; otherwise InvalidArgumentError naming `caller` and `argument`. */
-export const matrixOf = (value: unknown, argument: string, caller = 'convertPageToItems'): AffineMatrix => {
-  if (!Array.isArray(value) || value.length !== 6) {
-    return refuseIn(caller, argument, 'must be an array of six numbers');
-  }
-  const entries: ReadonlyArray<unknown> = value;
-  const [a, b, c, d, e, f] = entries.map(entry => (typeof entry === 'number' && Number.isFinite(entry) ? entry : Number.NaN));
-  if (
-    a === undefined ||
-    b === undefined ||
-    c === undefined ||
-    d === undefined ||
-    e === undefined ||
-    f === undefined ||
-    ![a, b, c, d, e, f].every(entry => Number.isFinite(entry))
-  ) {
-    return refuseIn(caller, argument, 'must be six finite numbers');
-  }
-  const determinant = a * d - b * c;
-  if (!Number.isFinite(determinant) || determinant === 0) {
-    return refuseIn(caller, argument, 'must have a finite determinant other than 0');
-  }
-  return [a, b, c, d, e, f];
-};
-
 // Each placement read once, in order, with its matrix and clip read once and copied, so that nothing the caller changes or a getter gives later reaches the conversion.
 const placementsOf = (value: unknown): ReadonlyArray<PagePlacement> => {
   if (!Array.isArray(value)) {
@@ -176,7 +134,7 @@ const placementsOf = (value: unknown): ReadonlyArray<PagePlacement> => {
     if (!isObject(placement) || !('matrix' in placement) || !('clip' in placement)) {
       return refuse(argument, 'must be an object with a matrix and a clip');
     }
-    const matrix = matrixOf(placement.matrix, `${argument}.matrix`);
+    const matrix = matrixOf(placement.matrix, `${argument}.matrix`, CALLER);
     placements.push({ matrix, clip: clipOf(placement.clip, `${argument}.clip`) });
   }
   return placements;
@@ -189,7 +147,7 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
     return refuse('options', 'must be an object');
   }
   const placements = placementsOf(options.placements);
-  const read = (name: keyof ConvertPageToItemsOptions): number | undefined => limit(options[name], name);
+  const read = (name: keyof ConvertPageToItemsOptions): number | undefined => limit(options[name], name, CALLER);
   const maxItemPoints = read('maxItemPoints') ?? DEFAULT_MAX_ITEM_POINTS;
   const maxRasterBytes = read('maxRasterBytes') ?? DEFAULT_MAX_RASTER_BYTES;
   const maxTintEvaluationBytes = read('maxTintEvaluationBytes') ?? DEFAULT_MAX_TINT_EVALUATION_BYTES;
@@ -259,53 +217,3 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
     maxTintEvaluationBytes,
   };
 };
-
-/** The points of the items of a call, counted against `maxItemPoints` before each item is built or added (CWE-770): across the placements of `convertPageToItems`, or over the glyphs of an `outlineText` label. */
-export class ItemPoints {
-  private readonly maxItemPoints: number;
-  private readonly caller: string;
-  private counted = 0;
-  private held = 0;
-
-  /** `caller` names the function whose refusal the IllustratorResourceLimitError reports. */
-  constructor(maxItemPoints: number, caller: string) {
-    this.maxItemPoints = maxItemPoints;
-    this.caller = caller;
-  }
-
-  /** Counts `points` more, or throws IllustratorResourceLimitError `max-item-points` where they would take the call past `maxItemPoints`. */
-  count(points: number): void {
-    this.ensure(points);
-    this.counted += points;
-  }
-
-  /** Throws IllustratorResourceLimitError `max-item-points` where `points` more would take the call past `maxItemPoints` with the points held, counting none of them, so that items can be checked before they are built. */
-  ensure(points: number): void {
-    if (points > this.maxItemPoints - this.counted - this.held) {
-      throw new IllustratorResourceLimitError('max-item-points', `${this.caller}: the items' points exceed maxItemPoints (${String(this.maxItemPoints)})`);
-    }
-  }
-
-  /** Holds `points` more against `maxItemPoints` for geometry kept before the result holds it, or throws IllustratorResourceLimitError `max-item-points` where they would take the call past it. */
-  hold(points: number): void {
-    this.ensure(points);
-    this.held += points;
-  }
-
-  /** Stops holding `points` that `hold` held, once the result counts their geometry or nothing keeps it. */
-  release(points: number): void {
-    this.held -= points;
-  }
-
-  /** Counts the control points of a geometry: a subpath's start, and the end point and control points of each of its segments. */
-  countGeometry(geometry: PathGeometry): void {
-    let points = 0;
-    for (const { segments } of geometry.subpaths) {
-      points++;
-      for (const { kind } of segments) {
-        points += kind === 'curve' ? 3 : kind === 'quadratic' ? 2 : 1;
-      }
-    }
-    this.count(points);
-  }
-}

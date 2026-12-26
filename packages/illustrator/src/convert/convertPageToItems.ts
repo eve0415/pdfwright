@@ -23,6 +23,7 @@ import { createBudget } from '@pdfwright/core';
 import { walkGeometry } from '@pdfwright/core/inspect';
 
 import { coordinateNumber } from '../geometry/coordinateNumber.ts';
+import { ItemPoints } from '../geometry/itemPoints.ts';
 import { areaOf, hasSegment, strokeGeometryOf } from '../geometry/pathGeometry.ts';
 import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from '../geometry/transform.ts';
 import { ARTBOARD_SIZE_LIMIT } from '../model/documentLimits.ts';
@@ -34,7 +35,7 @@ import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
 import { BlendingSpaces } from './blendingSpaces.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
-import { ItemPoints, convertSettings } from './convertOptions.ts';
+import { convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
 import { ImageReads, orientation, readPageImage, referenceKey } from './pageImages.ts';
 

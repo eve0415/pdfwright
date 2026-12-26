@@ -4,9 +4,10 @@ import type { GlyphOutline, OpenTypeFont, TextGlyph } from '@pdfwright/core';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 
-import { DEFAULT_MAX_ITEM_POINTS, ItemPoints, limit, matrixOf } from '../convert/convertOptions.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
+import { limit, matrixOf } from '../error/optionChecks.ts';
 import { coordinateNumber } from '../geometry/coordinateNumber.ts';
+import { DEFAULT_MAX_ITEM_POINTS, ItemPoints } from '../geometry/itemPoints.ts';
 import { outlineSubpaths } from '../geometry/pathGeometry.ts';
 import { keepsStroke, penWidth, scaledDash } from '../geometry/transform.ts';
 
