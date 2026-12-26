@@ -4,12 +4,12 @@ import type { CoefficientScan, ScanProgress } from './jpegCoefficients.ts';
 import type { JpegFrame } from './jpegHeaders.ts';
 import type { ExifOrientation, IccChunks } from './jpegMetadata.ts';
 import type { ProgressiveScan } from './jpegProgressive.ts';
+import type { BlockSize, Conversion, Plane } from './jpegRowOutput.ts';
 import type { EntropyReader, Frame, ScanComponent, SegmentBounds } from './jpegSyntax.ts';
 import type { HuffmanDefinition } from './jpegTables.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -30,7 +30,7 @@ import {
   scanBlocks,
 } from './jpegCoefficients.ts';
 import { checkFrameMarker, frameHeader, progressiveHeader, scanHeader, unsupported } from './jpegHeaders.ts';
-import { clamp, createInverseDctScratch, dcSample, inverseDctInto } from './jpegInverseDct.ts';
+import { createInverseDctScratch, dcSample, inverseDctInto } from './jpegInverseDct.ts';
 import { markerAt, scanEnd } from './jpegMarkers.ts';
 import {
   assembleIccProfile,
@@ -42,6 +42,7 @@ import {
   readJfifMajorVersion,
 } from './jpegMetadata.ts';
 import { decodeProgressiveScan } from './jpegProgressive.ts';
+import { checkRowBytes, outputDimensions, renderRow, rowBytes, rowPlanes } from './jpegRowOutput.ts';
 import { BASE_DECODE_STEPS, chargeSegments, decodeSteps, defaultDecodeSteps, STEPS_MESSAGE } from './jpegSteps.ts';
 import { byte, entropyReader, invalid, segment, word } from './jpegSyntax.ts';
 import { huffmanTables, quantizationTables } from './jpegTables.ts';
@@ -128,20 +129,12 @@ export interface DecodeJpegOptions {
   readonly colorTransform?: 0 | 1;
 }
 
-type Conversion = 'none' | 'ycbcr' | 'ycck';
 /** The scale a JPEG is decoded at: every sample, or one sample for each 8 by 8 block. */
 export type JpegScale = 'full' | 'eighth';
 
 /** Picks the scale of a JPEG from its frame components' sampling factors, once its frame header is read. */
 export type JpegScaleChooser = (components: ReadonlyArray<{ readonly horizontal: number; readonly vertical: number }>) => JpegScale;
-type BlockSize = 1 | 8;
-
 const coefficientsPerBlock = (blockSize: BlockSize): 1 | 64 => (blockSize === 1 ? 1 : 64);
-
-const outputDimensions = (frame: Frame, blockSize: BlockSize) => ({
-  width: Math.ceil((frame.width * blockSize) / 8),
-  height: Math.ceil((frame.height * blockSize) / 8),
-});
 
 interface Scan {
   readonly data: ByteView;
@@ -218,24 +211,6 @@ interface Limits {
   readonly tolerant: boolean;
 }
 
-interface Plane {
-  readonly width: number;
-  readonly samples: Uint8Array;
-}
-
-// The working storage `rows` holds for one MCU row: every component's data units across the frame, then one output row of interleaved samples.
-const rowBytes = (frame: Frame, blockSize: BlockSize): number => {
-  const { columns } = mcuGrid(frame);
-  const units = frame.components.reduce((sum, component) => sum + component.horizontal * component.vertical, 0);
-  return columns * blockSize * blockSize * units + outputDimensions(frame, blockSize).width * frame.components.length;
-};
-
-const rowPlanes = (frame: Frame, mcuColumns: number, blockSize: BlockSize): Array<Plane> =>
-  frame.components.map(component => {
-    const width = mcuColumns * component.horizontal * blockSize;
-    return { width, samples: allocateBytes(width * component.vertical * blockSize, "an MCU row of a JPEG component's samples") };
-  });
-
 const createBlockTransform = () => ({
   coefficients: new Int32Array(64),
   scratch: createInverseDctScratch(),
@@ -277,79 +252,12 @@ const decodeMcu = (state: DecodeState, mcuColumn: number): void => {
   }
 };
 
-// Upsampling replicates: output pixel (x, y) of an MCU row takes component sample (⌊x × Hi / Hmax⌋, ⌊y × Vi / Vmax⌋), the nearest-neighbour rule libjpeg applies with fancy upsampling off.
-const upsample = (frame: Frame, planes: ReadonlyArray<Plane>, localY: number, output: Uint8Array): void => {
-  const count = frame.components.length;
-  const width = output.length / count;
-  const { maxHorizontal, maxVertical } = frame;
-  for (const [index, component] of frame.components.entries()) {
-    const plane = planes[index] ?? invalid(0, 'component plane is missing');
-    const { samples } = plane;
-    const start = Math.floor((localY * component.vertical) / maxVertical) * plane.width;
-    if (component.horizontal === maxHorizontal) {
-      for (let x = 0, target = index; x < width; x++, target += count) {
-        output[target] = samples[start + x] ?? 0;
-      }
-    } else {
-      const { horizontal } = component;
-      for (let x = 0, target = index; x < width; x++, target += count) {
-        output[target] = samples[start + Math.floor((x * horizontal) / maxHorizontal)] ?? 0;
-      }
-    }
-  }
-};
-
-// ITU-T T.871 (2011), 7: R = Y + 1.402 (Cr − 128), G = Y − 0.344136 (Cb − 128) − 0.714136 (Cr − 128), B = Y + 1.772 (Cb − 128).
-const convertYcbcr = (output: Uint8Array, stride: number): void => {
-  for (let offset = 0; offset < output.length; offset += stride) {
-    const y = output[offset] ?? 0;
-    const cb = (output[offset + 1] ?? 128) - 128;
-    const cr = (output[offset + 2] ?? 128) - 128;
-    output[offset] = clamp(y + 1.402 * cr);
-    output[offset + 1] = clamp(y - 0.344136 * cb - 0.714136 * cr);
-    output[offset + 2] = clamp(y + 1.772 * cb);
-  }
-};
-
-// Adobe Technical Note #5116 and ISO 32000-1:2008, 7.4.8, Table 13: YCCK holds the YCbCr form of the complements of C, M and Y, so each is 255 minus the converted value; K is stored untransformed.
-const convertYcck = (output: Uint8Array): void => {
-  convertYcbcr(output, 4);
-  for (let offset = 0; offset < output.length; offset += 4) {
-    output[offset] = 255 - (output[offset] ?? 0);
-    output[offset + 1] = 255 - (output[offset + 1] ?? 0);
-    output[offset + 2] = 255 - (output[offset + 2] ?? 0);
-  }
-};
-
-const renderRow = (
-  scan: { readonly frame: Frame; readonly conversion: Conversion },
-  planes: ReadonlyArray<Plane>,
-  localY: number,
-  width: number,
-): Uint8Array<ArrayBuffer> => {
-  const { frame } = scan;
-  const output = allocateBytes(width * frame.components.length, 'a row of JPEG samples');
-  upsample(frame, planes, localY, output);
-  if (scan.conversion === 'ycbcr') {
-    convertYcbcr(output, 3);
-  } else if (scan.conversion === 'ycck') {
-    convertYcck(output);
-  }
-  return output;
-};
-
 // DQT, DHT, DRI, COM and SOS; APPn is checked by range.
 const BETWEEN_SCANS: ReadonlySet<number> = new Set([0xdb, 0xc4, 0xdd, 0xfe, 0xda]);
 
 // What an iteration of `rows` charges before it decodes a scan: the coefficient positions of its band in each block it codes, 64 for a sequential scan, the entropy-coded bytes and the restart markers.
 const scanSteps = (frame: Frame, scan: ScanEntry): number =>
   scanBlocks(frame, scan.components) * (scan.kind === 'sequential' ? 64 : scan.spectralEnd - scan.spectralStart + 1) + (scan.end - scan.start) + scan.restarts;
-
-const checkRowBytes = (frame: Frame, blockSize: BlockSize, maxRowBytes: number): void => {
-  if (rowBytes(frame, blockSize) > maxRowBytes) {
-    throw new ResourceLimitError('max-row-bytes', 'JPEG MCU row exceeds maxRowBytes');
-  }
-};
 
 interface RowLimits {
   readonly blockSize: BlockSize;
