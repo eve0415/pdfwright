@@ -1,3 +1,4 @@
+import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -5,17 +6,21 @@ import { describe, expect, it } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import { createBudget } from '../document/budget.ts';
+import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
+import { pdfArray, pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
+import { functionSources } from './functionSource.ts';
 
 const OPTIONS = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } } as const;
 
-/** What converting a page with `resources` charges. */
-const charged = (resources: string, objects: ReadonlyArray<TestObject>): number => {
-  const document = loadDocument(
+/** A page with `resources` that paints Sh in graphics state GS. */
+const shadedPage = (resources: string, objects: ReadonlyArray<TestObject>): LoadedDocument =>
+  loadDocument(
     buildPdf([
       {
         xref: 'classic',
@@ -30,6 +35,10 @@ const charged = (resources: string, objects: ReadonlyArray<TestObject>): number 
       },
     ]).bytes,
   );
+
+/** What converting a page with `resources` charges. */
+const charged = (resources: string, objects: ReadonlyArray<TestObject>): number => {
+  const document = shadedPage(resources, objects);
   const budget = createBudget([document]);
   budget.run(() => convertToCmyk(document, OPTIONS));
   return budget.processedBytes.spent;
@@ -47,6 +56,52 @@ const MESH = '/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerCom
 const TRIANGLE = '\u0000\u0000\u0000\u0000\u0000\u0001\u0000\u0040\u0000\u0000\u0001\u0080';
 const mesh = (number: number): TestObject => ({ number, body: streamBody(MESH, TRIANGLE) });
 const MASK = '/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</Shading<</Sh 7 0 R>>>>';
+
+/** A sampled function of five colours. */
+const sampled = (domain: string, encode = ''): string =>
+  streamBody(`/FunctionType 0/Size[5]/BitsPerSample 8/Range[0 1 0 1 0 1]/Domain[${domain}]${encode}`, 'abcdefghijklmno');
+
+// ISO 32000-1:2008, 7.10.2: samples lie one step of Encode apart, and an input is clipped to the Domain, however wide the interval that a shading or mesh is sampled over.
+describe('the samples that conversion starts with', () => {
+  const exponential = '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>';
+  const program = streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{ dup dup }');
+
+  it.each<{ name: string; body: string; over: readonly [number, number]; expected: number }>([
+    { name: 'a sampled function over its Domain', body: sampled('0 1'), over: [0, 1], expected: 5 },
+    { name: 'a sampled function over four times its Domain', body: sampled('0 1'), over: [0, 4], expected: 17 },
+    { name: 'a sampled function over half of its Domain', body: sampled('0 1'), over: [0.5, 1], expected: 3 },
+    { name: 'a sampled function whose steps the interval does not divide into', body: sampled('0 1'), over: [0, 0.6], expected: 4 },
+    { name: 'a sampled function over an interval that rounds past a whole number of Domains', body: sampled('0 .1'), over: [0, 0.3], expected: 13 },
+    { name: 'a sampled function whose Encode runs past its samples', body: sampled('0 1', '/Encode[0 16]'), over: [0, 1], expected: 17 },
+    { name: 'a sampled function whose Encode is reversed', body: sampled('0 1', '/Encode[4 0]'), over: [0, 1], expected: 5 },
+    { name: 'a sampled function whose Encode takes one sample', body: sampled('0 1', '/Encode[2 2]'), over: [0, 1], expected: 2 },
+    { name: 'a sampled function whose Domain is one value', body: sampled('1 1'), over: [0, 1], expected: 2 },
+    { name: 'an exponential function over its Domain', body: exponential, over: [0, 1], expected: 2 },
+    { name: 'an exponential function over three times its Domain', body: exponential, over: [-1, 2], expected: 4 },
+    { name: 'a calculator function over its Domain', body: program, over: [0, 1], expected: 256 },
+    { name: 'a calculator function over twice its Domain', body: program, over: [0, 2], expected: 511 },
+    { name: 'a calculator function over half of its Domain', body: program, over: [0, 0.5], expected: 256 },
+  ])('are $expected for $name', ({ body, over, expected }) => {
+    const document = shadedPage('', [{ number: 5, body }]);
+    const internals = internalsOf(document);
+    expect(internals).toBeDefined();
+    expect(internals === undefined ? undefined : inOperation(() => functionSources(internals, 'function')(pdfReference(5, 0)).minimumGrid(over))).toBe(
+      expected,
+    );
+  });
+
+  it('are the most that any function of an array asks for', () => {
+    const internals = internalsOf(
+      shadedPage('', [
+        { number: 5, body: exponential },
+        { number: 6, body: sampled('0 1') },
+      ]),
+    );
+    const functions = pdfArray([5, 6, 5].map(number => pdfReference(number, 0)));
+    expect(internals).toBeDefined();
+    expect(internals === undefined ? undefined : inOperation(() => functionSources(internals, 'function')(functions, 3).minimumGrid([0, 4]))).toBe(17);
+  });
+});
 
 // ISO 32000-1:2008, 7.10.5: a function can run thousands of operators for each of its samples, which its file spells once.
 describe('the functions that conversion samples', () => {

@@ -159,7 +159,7 @@ const stitchedShading = (
       evaluate: composed(fn, transform),
       evaluationBytes,
       destination: context.options.outputProfile,
-      minimumGrid: fn.minimumGrid,
+      minimumGrid: fn.minimumGrid(domain),
       midpointTolerance: 0.5,
     });
   });
@@ -189,7 +189,7 @@ const sampledShading = (config: {
     evaluationBytes: fn.evaluationBytes,
     destination: context.options.outputProfile,
     grid: 65,
-    minimumGrid: fn.minimumGrid,
+    minimumGrid: fn.minimumGrid(domain),
     midpointTolerance: 0.5,
   });
 };

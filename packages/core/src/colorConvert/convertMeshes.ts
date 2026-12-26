@@ -213,7 +213,7 @@ const convertedMeshFunction = (
         return output;
       },
       evaluationBytes: fn.evaluationBytes,
-      minimumGrid: Math.max(DEFAULT_GRID, fn.minimumGrid),
+      minimumGrid: Math.max(DEFAULT_GRID, fn.minimumGrid(over)),
       destination: scan.options.outputProfile,
     });
   const original = scan.internals.objects.deref(value);

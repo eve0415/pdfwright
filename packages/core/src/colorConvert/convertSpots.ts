@@ -177,7 +177,7 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
     evaluationBytes: original.evaluationBytes,
     destination: context.options.outputProfile,
     grid: 17,
-    minimumGrid: Math.max(DEFAULT_GRID, original.minimumGrid),
+    minimumGrid: Math.max(DEFAULT_GRID, original.minimumGrid(original.domain)),
   });
 };
 

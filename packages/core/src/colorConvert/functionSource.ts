@@ -1,11 +1,11 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries, PdfObject } from '../object/pdfObject.ts';
 
 import { evaluationCost } from '../content/tintTransform.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
-import { dictionaryOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, numbersOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { functionItems, integerIn } from './indirectNumbers.ts';
@@ -16,8 +16,8 @@ export interface FunctionSource {
   readonly domain: ReadonlyArray<number>;
   /** The processed bytes that one evaluation is charged. */
   readonly evaluationBytes: number;
-  /** For a function of one input, the fewest samples over its Domain between which it can hold nothing that a midpoint does not show: one for each sample of a sampled function, 2 for an exponential one, which only rises or falls, and 256 for any other. */
-  readonly minimumGrid: number;
+  /** For a function of one input, the samples to start with over the interval `over`: as close together as the samples of a sampled function, as the ends of the Domain of an exponential one, which only rises or falls between them, and as 256 over the Domain of any other, of which there are never fewer than 256. */
+  readonly minimumGrid: (over: ReadonlyArray<number>) => number;
 }
 
 /** Reads a function, given as a reference or as the object itself, or with `channels` also an array of that many functions. */
@@ -28,20 +28,33 @@ const EVALUATION_SHARE = 4;
 const UNKNOWN_SHAPE_GRID = 256;
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const SIZE = pdfName('Size').bytes;
+const ENCODE = pdfName('Encode').bytes;
+// What the rounding of an interval that is a whole number of steps can add to their count.
+const STEP_ROUNDING = 1e-9;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-// ISO 32000-1:2008, 7.10.2 to 7.10.5: a sampled function is linear between its samples and an exponential one monotonic, while a stitching or calculator function can take any shape.
-const minimumGrid = (internals: DocumentInternals, object: PdfObject): number => {
-  const entries = dictionaryOf(object);
-  const type = integerIn(internals, entries?.get(FUNCTION_TYPE));
-  if (type === 2) {
+/** The steps between samples that the first input of a sampled function takes over its Domain, which Encode maps to them and by default to all of them (ISO 32000-1:2008, 7.10.2, Table 39). */
+const sampleSteps = (internals: DocumentInternals, entries: PdfDictionaryEntries | undefined): number => {
+  const [low = 0, high] = numbersOf(internals, entries?.get(ENCODE)) ?? [];
+  const [size = 1] = high === undefined ? (numbersOf(internals, entries?.get(SIZE)) ?? []) : [];
+  return Math.abs((high ?? size - 1) - low);
+};
+
+// ISO 32000-1:2008, 7.10.2 to 7.10.5: a sampled function is linear between its samples and an exponential one monotonic, while a stitching or calculator function can take any shape. An input outside the Domain is clipped to it (7.10.1), so over a wider interval all that the function does takes up only a part of it.
+const minimumGrid = (internals: DocumentInternals, object: PdfObject, domain: ReadonlyArray<number>, over: ReadonlyArray<number>): number => {
+  const [low = 0, high = 1] = domain;
+  if (low === high) {
     return 2;
   }
-  const size = type === 0 ? internals.objects.deref(entries?.get(SIZE)) : undefined;
-  return Math.max(2, (size?.kind === 'array' ? integerIn(internals, size.items[0]) : undefined) ?? UNKNOWN_SHAPE_GRID);
+  const entries = dictionaryOf(object);
+  const type = integerIn(internals, entries?.get(FUNCTION_TYPE));
+  const known = type === 0 || type === 2;
+  const steps = known ? (type === 0 ? sampleSteps(internals, entries) : 1) : UNKNOWN_SHAPE_GRID - 1;
+  const [from = 0, to = 1] = over;
+  return Math.max(known ? 2 : UNKNOWN_SHAPE_GRID, Math.ceil((Math.abs(to - from) / (high - low)) * steps - STEP_ROUNDING) + 1);
 };
 
 /** Reads functions through one function reader, which decodes and builds each object once; `what` names them in the ValidationError `color-space` that one that is missing or cannot be decoded throws. */
@@ -78,7 +91,7 @@ export const functionSources = (internals: DocumentInternals, what: string): Fun
     const object = resolve(value);
     const evaluate = read(object);
     const evaluationBytes = Math.ceil(evaluationCost(object, resolve, streams, costs, { bytes: 0 }) / EVALUATION_SHARE);
-    return { evaluate, domain: evaluate.domain, evaluationBytes, minimumGrid: minimumGrid(internals, object) };
+    return { evaluate, domain: evaluate.domain, evaluationBytes, minimumGrid: over => minimumGrid(internals, object, evaluate.domain, over) };
   };
   return (value, channels) => {
     const items = channels === undefined || value.kind === 'stream' ? undefined : functionItems(internals, value);
@@ -93,7 +106,7 @@ export const functionSources = (internals: DocumentInternals, what: string): Fun
       evaluate: input => functions.map(({ evaluate }) => evaluate(input)[0] ?? 0),
       domain: functions[0]?.domain ?? [],
       evaluationBytes: functions.reduce((sum, { evaluationBytes }) => sum + evaluationBytes, 0),
-      minimumGrid: functions.reduce((most, fn) => Math.max(most, fn.minimumGrid), 2),
+      minimumGrid: over => functions.reduce((most, fn) => Math.max(most, fn.minimumGrid(over)), 2),
     };
   };
 };

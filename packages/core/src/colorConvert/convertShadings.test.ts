@@ -67,9 +67,13 @@ const chargedPages = (count: number, resources: string): number => {
   });
 };
 
-// The CMYK that the function written for a shading in DeviceRGB gives, at five evenly spaced inputs, with the samples it holds and the reported approximations.
-const convertedStops = (functionValue: string, objects: ReadonlyArray<TestObject>) => {
-  const document = pages(1, `<</Shading<</A<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function ${functionValue}>>>>>>`, '/A sh', objects);
+// The CMYK that the function written for a shading in DeviceRGB with the further `entries` gives at `inputs`, with the reported approximations.
+const convertedStops = (
+  functionValue: string,
+  objects: ReadonlyArray<TestObject>,
+  { inputs, entries }: { readonly inputs: ReadonlyArray<number>; readonly entries: string },
+) => {
+  const document = pages(1, `<</Shading<</A<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function ${functionValue}${entries}>>>>>>`, '/A sh', objects);
   const { approximations } = inOperation(() => convertShadings(document, OPTIONS));
   const written = functionOf(document, 0, 'A');
   const internals = internalsOf(document);
@@ -78,7 +82,7 @@ const convertedStops = (functionValue: string, objects: ReadonlyArray<TestObject
     const data = object.kind === 'stream' && internals !== undefined ? inOperation(() => decodedData(internals, object)) : undefined;
     return object.kind === 'stream' && data !== undefined && typeof data !== 'string' ? { kind: 'stream', dictionary: object.dictionary, data } : object;
   });
-  return { stops: [0, 0.25, 0.5, 0.75, 1].map(input => evaluate([input])), approximations };
+  return { stops: inputs.map(input => evaluate([input])), approximations };
 };
 
 const samples = (stops: ReadonlyArray<number>): string => String.fromCodePoint(...stops.map(value => value * 255));
@@ -95,9 +99,9 @@ describe('the stops of a gradient', () => {
     [0, 0, 1],
     [1, 1, 1],
   ];
-  const sampledStops = (channels: ReadonlyArray<number>): string =>
+  const sampledStops = (channels: ReadonlyArray<number>, encode = ''): string =>
     streamBody(
-      `/FunctionType 0/Domain[0 1]/Range[${'0 1 '.repeat(channels.length)}]/Size[5]/BitsPerSample 8`,
+      `/FunctionType 0${encode}/Domain[0 1]/Range[${'0 1 '.repeat(channels.length)}]/Size[5]/BitsPerSample 8`,
       samples(colors.flatMap(color => channels.map(channel => color[channel] ?? 0))),
     );
   // At x from 0 to 1 this gives the same stops: 4x - 1 up to one half, and 4x - 3 past it, is the distance from the coloured stop.
@@ -105,8 +109,16 @@ describe('the stops of a gradient', () => {
   const program = `{ dup .5 lt { ${distance} 1 exch dup } { ${distance} dup 1 } ifelse }`;
 
   // White, red, white, blue and white: the middle is the mean of the ends, so one midpoint shows nothing of what lies between.
-  it.each([
+  it.each<{ name: string; value: string; objects: ReadonlyArray<TestObject>; inputs?: ReadonlyArray<number>; entries?: string }>([
     { name: 'a sampled function', value: '6 0 R', objects: [{ number: 6, body: sampledStops([0, 1, 2]) }] },
+    // ISO 32000-1:2008, 7.10.2: an input past the Domain is clipped to it, and one that Encode takes past the last sample is clipped to that one, so the stops can take up any part of what is sampled.
+    { name: 'a sampled function over part of the Domain', value: '6 0 R', objects: [{ number: 6, body: sampledStops([0, 1, 2]) }], entries: '/Domain[0 8]' },
+    {
+      name: 'a sampled function over part of its Encode',
+      value: '6 0 R',
+      objects: [{ number: 6, body: sampledStops([0, 1, 2], '/Encode[0 16]') }],
+      inputs: [0, 1 / 16, 2 / 16, 3 / 16, 4 / 16],
+    },
     {
       name: 'an array of sampled functions',
       value: '[6 0 R 7 0 R 8 0 R]',
@@ -118,8 +130,8 @@ describe('the stops of a gradient', () => {
       value: '<</FunctionType 3/Domain[0 1]/Functions[6 0 R]/Bounds[]/Encode[0 1]>>',
       objects: [{ number: 6, body: sampledStops([0, 1, 2]) }],
     },
-  ])('are kept when $name gives them', ({ value, objects }) => {
-    const { stops, approximations } = convertedStops(value, objects);
+  ])('are kept when $name gives them', ({ value, objects, inputs = [0, 0.25, 0.5, 0.75, 1], entries = '' }) => {
+    const { stops, approximations } = convertedStops(value, objects, { inputs, entries });
     const expected = colors.map(color => {
       const output = new Float64Array(4);
       transform.convert(Float64Array.from(color), output);
@@ -127,6 +139,14 @@ describe('the stops of a gradient', () => {
     });
     const errors = stops.map((stop, index) => Math.max(...stop.map((component, channel) => Math.abs(component - (expected[index]?.[channel] ?? Number.NaN)))));
     expect([Math.max(...errors) < 0.01, approximations]).toStrictEqual([true, []]);
+  });
+
+  // The function rises over the middle third of the shading, whose midpoint has the colour halfway between those of its ends.
+  it('are kept when an exponential function reaches them inside the Domain of the shading', () => {
+    const value = '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 .95 .95]/N 1>>';
+    const [low, start, end, high] = convertedStops(value, [], { inputs: [-1, 0, 1, 2], entries: '/Domain[-1 2]' }).stops;
+    expect(low).not.toStrictEqual(high);
+    expect([start, end]).toStrictEqual([low, high]);
   });
 });
 
