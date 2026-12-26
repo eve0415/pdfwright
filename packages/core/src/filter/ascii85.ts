@@ -7,11 +7,44 @@ import { byteAt, byteView } from '../object/spanView.ts';
 import { eachStreamSpan, isSourceStreamBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-const writeGroup = (output: BoundedOutput, value: number, count: number): void => {
-  const bytes = [Math.floor(value / 16_777_216) % 256, Math.floor(value / 65_536) % 256, Math.floor(value / 256) % 256, value % 256];
+const GROUP_PLACES = [16_777_216, 65_536, 256, 1];
+
+/** Writes the first `count` of the four bytes of a group's value, most significant first (ISO 32000-1:2008, 7.4.3). */
+export const writeAscii85Group = (output: Pick<BoundedOutput, 'push'>, value: number, count: number): void => {
   for (let index = 0; index < count; index++) {
-    output.push(bytes[index] ?? 0);
+    output.push(Math.floor(value / (GROUP_PLACES[index] ?? 1)) % 256);
   }
+};
+
+/**
+ * The value of a final group of `digits` characters, 1 to 4, whose digits make `value`, padded to the value whose first `digits - 1` bytes it stands for (ISO 32000-1:2008, 7.4.3); `closed` says whether `~` ended it, and `offset` is where its error is reported.
+ * A final group with no ~ after it is a group the data ends inside; one that ~ closes is the encoder's.
+ */
+export const finalAscii85Group = (value: number, digits: number, closed: boolean, offset: number): number => {
+  const groupError = (message: string): ParseError => (closed ? new ParseError(message, offset, 'stream-data') : truncatedInputError(message, offset));
+  if (!closed) {
+    // An open group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it.
+    let lowest = value;
+    for (let index = digits; index < 5; index++) {
+      lowest *= 85;
+    }
+    if (lowest > 0xff_ff_ff_ff) {
+      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', offset, 'stream-data');
+    }
+  }
+  if (digits === 1) {
+    throw groupError('the final ASCII85Decode group holds only one character');
+  }
+  // A final group of n + 1 characters stands for n bytes; the encoder padded it with zero bytes, so the decoder pads with u, the highest digit.
+  let padded = value;
+  for (let index = digits; index < 5; index++) {
+    padded = padded * 85 + 84;
+  }
+  // The padded group is a group of 5 characters too, so its value cannot exceed 2^32 - 1 either.
+  if (padded > 0xff_ff_ff_ff) {
+    throw groupError('the final ASCII85Decode group exceeds 2^32 - 1');
+  }
+  return padded;
 };
 
 // The byte that follows the one at `offset` of `span`, which starts at byte `base` of `data`. Data still in a source read in pages is not read past the span, since a decode reads no page past where it stops.
@@ -49,7 +82,7 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): FilterO
         if (digits !== 0) {
           throw new ParseError('ASCII85Decode data holds z inside a group', base + offset, 'stream-data');
         }
-        writeGroup(output, 0, 4);
+        writeAscii85Group(output, 0, 4);
         continue;
       }
       if (byte < 0x21 || byte > 0x75) {
@@ -62,39 +95,15 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): FilterO
         if (value > 0xff_ff_ff_ff) {
           throw new ParseError('an ASCII85Decode group exceeds 2^32 - 1', base + offset, 'stream-data');
         }
-        writeGroup(output, value, 4);
+        writeAscii85Group(output, value, 4);
         value = 0;
         digits = 0;
       }
     }
     base += span.length;
   }
-  // A final group with no ~ after it is a group the data ends inside; one that ~ closes is the encoder's.
-  const groupError = (message: string): ParseError =>
-    closed ? new ParseError(message, data.byteLength, 'stream-data') : truncatedInputError(message, data.byteLength);
-  if (!closed && digits > 0) {
-    // An open group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it.
-    let lowest = value;
-    for (let index = digits; index < 5; index++) {
-      lowest *= 85;
-    }
-    if (lowest > 0xff_ff_ff_ff) {
-      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', data.byteLength, 'stream-data');
-    }
-  }
-  if (digits === 1) {
-    throw groupError('the final ASCII85Decode group holds only one character');
-  }
-  if (digits > 1) {
-    // A final group of n + 1 characters stands for n bytes; the encoder padded it with zero bytes, so the decoder pads with u, the highest digit.
-    for (let index = digits; index < 5; index++) {
-      value = value * 85 + 84;
-    }
-    // The padded group is a group of 5 characters too, so its value cannot exceed 2^32 - 1 either.
-    if (value > 0xff_ff_ff_ff) {
-      throw groupError('the final ASCII85Decode group exceeds 2^32 - 1');
-    }
-    writeGroup(output, value, digits - 1);
+  if (digits > 0) {
+    writeAscii85Group(output, finalAscii85Group(value, digits, closed, data.byteLength), digits - 1);
   }
   return { data: output.toUint8Array(), end };
 };

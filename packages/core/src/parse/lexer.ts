@@ -10,7 +10,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { STOP_POLL_BYTES, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { byteAt, SpanView } from '../object/spanView.ts';
 
-import { isRegular, isWhitespace } from './characterClass.ts';
+import { hexValue, isRegular, isWhitespace } from './characterClass.ts';
 import { REGULAR_NUMBER_LENGTH } from './numberSpelling.ts';
 import { WindowEndError } from './windowEndError.ts';
 
@@ -143,22 +143,6 @@ const latin1 = (bytes: Uint8Array, start: number, end: number): string => {
     text += String.fromCodePoint(bytes[index] ?? 0);
   }
   return text;
-};
-
-const hexValue = (byte: number | undefined): number => {
-  if (byte === undefined) {
-    return -1;
-  }
-  if (byte >= 0x30 && byte <= 0x39) {
-    return byte - 0x30;
-  }
-  if (byte >= 0x41 && byte <= 0x46) {
-    return byte - 0x37;
-  }
-  if (byte >= 0x61 && byte <= 0x66) {
-    return byte - 0x57;
-  }
-  return -1;
 };
 
 // Whether the bytes of a name hold a NUMBER SIGN that two hexadecimal digits do not follow (7.3.5).

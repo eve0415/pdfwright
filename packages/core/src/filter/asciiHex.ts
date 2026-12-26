@@ -3,20 +3,7 @@ import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
-
-const hexValue = (byte: number): number => {
-  if (byte >= 0x30 && byte <= 0x39) {
-    return byte - 0x30;
-  }
-  if (byte >= 0x41 && byte <= 0x46) {
-    return byte - 0x37;
-  }
-  if (byte >= 0x61 && byte <= 0x66) {
-    return byte - 0x57;
-  }
-  return -1;
-};
+import { hexValue, isWhitespace } from '../parse/characterClass.ts';
 
 /**
  * Decodes ASCIIHexDecode data into `output`, which refuses output past its limit; ParseError for a character that is not a hexadecimal digit. `end` is the offset after the EOD marker `>`.

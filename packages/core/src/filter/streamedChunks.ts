@@ -17,10 +17,12 @@ import { huffmanEntry } from '../flate/huffman.ts';
 import { decodeCompressedChunks, dynamicTrees, fixedTrees, inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
+import { hexValue, isWhitespace } from '../parse/characterClass.ts';
 
+import { finalAscii85Group, writeAscii85Group } from './ascii85.ts';
 import { MAX_FILTER_STAGES } from './decodeStream.ts';
 import { cryptError, flateWarning, integerParameter, planFilters, predictorParameters, unsupportedFilter } from './filterPlan.ts';
+import { LZW_EOD, LzwTable } from './lzw.ts';
 import { predictorRowBytes, undoPngBytes, undoTiffComponents, wholeTiffComponents } from './predictor.ts';
 
 /** What decoding a chain as a stream charges and reserves, and how its decode parameters are read. */
@@ -284,19 +286,6 @@ const stage = (
 };
 
 // ISO 32000-1:2008, 7.4.2: white space is ignored, > is EOD, any other character that is not a hexadecimal digit is an error, and an odd final digit is followed by a 0.
-const hexValue = (byte: number): number => {
-  if (byte >= 0x30 && byte <= 0x39) {
-    return byte - 0x30;
-  }
-  if (byte >= 0x41 && byte <= 0x46) {
-    return byte - 0x37;
-  }
-  if (byte >= 0x61 && byte <= 0x66) {
-    return byte - 0x57;
-  }
-  return -1;
-};
-
 const asciiHex = function* (source: ByteSource, writer: ChunkWriter): Generator<Uint8Array> {
   let high = -1;
   for (let byte = source.byte(); byte !== undefined && byte !== 0x3e; byte = source.byte()) {
@@ -322,14 +311,6 @@ const asciiHex = function* (source: ByteSource, writer: ChunkWriter): Generator<
   }
 };
 
-// The first `count` bytes of a group's value, most significant first.
-const GROUP_PLACES = [16_777_216, 65_536, 256, 1];
-const writeGroup = (writer: ChunkWriter, value: number, count: number): void => {
-  for (let index = 0; index < count; index++) {
-    writer.push(Math.floor(value / (GROUP_PLACES[index] ?? 1)) % 256);
-  }
-};
-
 // ISO 32000-1:2008, 7.4.3: ! through u carry base-85 digits, z stands for four zero bytes outside a group, ~ ends the data, white space is ignored, and no group, the padded final group included, exceeds 2^32 - 1.
 const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<Uint8Array> {
   let value = 0;
@@ -343,7 +324,7 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
       if (digits !== 0) {
         throw new ParseError('ASCII85Decode data holds z inside a group', source.consumed - 1, 'stream-data');
       }
-      writeGroup(writer, 0, 4);
+      writeAscii85Group(writer, 0, 4);
     } else {
       if (byte < 0x21 || byte > 0x75) {
         throw new ParseError('ASCII85Decode data holds a character outside ! to u', source.consumed - 1, 'stream-data');
@@ -354,7 +335,7 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
         if (value > 0xff_ff_ff_ff) {
           throw new ParseError('an ASCII85Decode group exceeds 2^32 - 1', source.consumed - 1, 'stream-data');
         }
-        writeGroup(writer, value, 4);
+        writeAscii85Group(writer, value, 4);
         value = 0;
         digits = 0;
       }
@@ -366,34 +347,11 @@ const ascii85 = function* (source: ByteSource, writer: ChunkWriter): Generator<U
   if (digits === 0) {
     return;
   }
-  // A final group with no ~ after it is a group the data ends inside; one that ~ closes is the encoder's.
-  const groupError = (message: string, offset: number): ParseError =>
-    byte === undefined ? truncatedInputError(message, offset) : new ParseError(message, offset, 'stream-data');
   // decodeStream gives the length of the whole input as the offset of an error in the final group, which the stream's own data is read on for; after another filter, the offset is the length read up to the end of data.
   if (source.ownData) {
     source.drain();
   }
-  if (byte === undefined) {
-    // An open group above 2^32 - 1 even when completed with !, the lowest digit, is corrupt whatever follows it.
-    let lowest = value;
-    for (let index = digits; index < 5; index++) {
-      lowest *= 85;
-    }
-    if (lowest > 0xff_ff_ff_ff) {
-      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed, 'stream-data');
-    }
-  }
-  if (digits === 1) {
-    throw groupError('the final ASCII85Decode group holds only one character', source.consumed);
-  }
-  // A final group of n + 1 characters stands for n bytes, padded with u, the highest digit.
-  for (let index = digits; index < 5; index++) {
-    value = value * 85 + 84;
-  }
-  if (value > 0xff_ff_ff_ff) {
-    throw groupError('the final ASCII85Decode group exceeds 2^32 - 1', source.consumed);
-  }
-  writeGroup(writer, value, digits - 1);
+  writeAscii85Group(writer, finalAscii85Group(value, digits, byte !== undefined, source.consumed), digits - 1);
 };
 
 // ISO 32000-1:2008, 7.4.5: a length byte of 0 to 127 copies the next length + 1 bytes, 129 to 255 repeats the next byte 257 - length times, and 128 is EOD; a literal run is written only once all of its bytes are present.
@@ -430,70 +388,24 @@ const runLength = function* (source: ByteSource, writer: ChunkWriter): Generator
   }
 };
 
-const CLEAR = 256;
-const EOD = 257;
-const LZW_CODES = 4096;
-
-/**
- * ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, most significant bit first, 256 clears the table and 257 is EOD; with EarlyChange 1 (Table 8) the code length grows one code early.
- * Each table entry is the entry before it and one byte, so the table holds a prefix code, the appended byte, the first byte and the length of each of its 4,096 entries, and an entry is written backwards from them.
- */
+// ISO 32000-1:2008, 7.4.4.2: codes of 9 to 12 bits, most significant bit first, and 257 is EOD.
 const lzw = function* (source: ByteSource, writer: ChunkWriter, earlyChange: number): Generator<Uint8Array> {
-  const early = earlyChange === 0 ? 0 : 1;
-  const prefix = new Uint16Array(LZW_CODES);
-  const suffix = new Uint8Array(LZW_CODES);
-  const first = new Uint8Array(LZW_CODES);
-  const lengths = new Uint16Array(LZW_CODES);
-  for (let code = 0; code < 256; code++) {
-    suffix[code] = code;
-    first[code] = code;
-    lengths[code] = 1;
-  }
-  const entry = new Uint8Array(LZW_CODES);
-  let size = 258;
-  let width = 9;
+  const table = new LzwTable(earlyChange);
   let buffer = 0;
   let bits = 0;
-  let previous = -1;
   for (let byte = source.byte(); byte !== undefined; byte = source.byte()) {
     buffer = buffer * 256 + byte;
     bits += 8;
     // The buffer holds fewer than 12 + 8 bits, so integer shifts read it exactly.
-    while (bits >= width) {
-      const code = buffer >>> (bits - width);
-      bits -= width;
+    while (bits >= table.width) {
+      bits -= table.width;
+      const code = buffer >>> bits;
       buffer &= (1 << bits) - 1;
-      if (code === EOD) {
+      if (code === LZW_EOD) {
         return;
       }
-      if (code === CLEAR) {
-        size = 258;
-        width = 9;
-        previous = -1;
-        continue;
-      }
-      // A code one past the table is the one this step defines: the previous entry followed by its own first byte.
-      if (code > size || (code === size && previous < 0)) {
-        throw new ParseError('LZWDecode data holds a code that is not in the table', source.consumed - 1, 'stream-data');
-      }
-      if (previous >= 0 && size < LZW_CODES) {
-        prefix[size] = previous;
-        suffix[size] = first[code < size ? code : previous] ?? 0;
-        first[size] = first[previous] ?? 0;
-        lengths[size] = (lengths[previous] ?? 0) + 1;
-        size++;
-      }
-      const length = lengths[code] ?? 0;
-      let link = code;
-      for (let at = length - 1; at >= 0; at--) {
-        entry[at] = suffix[link] ?? 0;
-        link = prefix[link] ?? 0;
-      }
-      writer.write(entry, 0, length);
-      previous = code;
-      if (size + early >= 1 << width && width < 12) {
-        width++;
-      }
+      const length = table.read(code, source.consumed - 1);
+      writer.write(table.entry, 0, length);
       if (writer.pending) {
         yield* writer.ready();
       }

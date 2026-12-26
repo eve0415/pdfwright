@@ -22,3 +22,20 @@ export const isDelimiter = (byte: number): boolean => CLASSES[byte] === DELIMITE
 
 // "All characters except the white-space characters and delimiters are referred to as regular characters."
 export const isRegular = (byte: number): boolean => CLASSES[byte] === REGULAR;
+
+/** The value of the byte of a hexadecimal digit, either case, or -1 for any other byte and for none. */
+export const hexValue = (byte: number | undefined): number => {
+  if (byte === undefined) {
+    return -1;
+  }
+  if (byte >= 0x30 && byte <= 0x39) {
+    return byte - 0x30;
+  }
+  if (byte >= 0x41 && byte <= 0x46) {
+    return byte - 0x37;
+  }
+  if (byte >= 0x61 && byte <= 0x66) {
+    return byte - 0x57;
+  }
+  return -1;
+};
