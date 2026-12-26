@@ -741,6 +741,19 @@ describe('render memory', () => {
     expect(scene.memory.usedBytes).toBe(0);
   });
 
+  it('gives back the reservation of the group alpha alone when charging the pixels of taking in the backdrop throws', () => {
+    // The group is charged one byte as it begins, and a blended paint then has it take in its backdrop, whose 4 pixels pass the budget of one byte after its group alpha is reserved.
+    const scene = sceneOf({ maxProcessedBytes: 1 });
+    scene.begin(BOX, 128);
+    scene.frames.paintBlend = 'Multiply';
+    expect(() => {
+      scene.paint(BOX, RED);
+    }).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    const afterPaint = scene.memory.usedBytes;
+    scene.frames.release();
+    expect([afterPaint, scene.memory.usedBytes]).toStrictEqual([RESERVED, 0]);
+  });
+
   it('gives back the reservation when charging the pixels of compositing the group back throws', () => {
     // The group's box is 4 pixels, one byte at a quarter byte a pixel, charged once when it is begun and once when it is composited back.
     const scene = sceneOf({ maxProcessedBytes: 1 });
