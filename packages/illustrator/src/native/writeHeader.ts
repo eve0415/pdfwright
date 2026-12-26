@@ -8,6 +8,7 @@ import { InvalidArgumentError, add, formatInteger, multiply, pt, subtract } from
 import { isUint8Array } from '@pdfwright/core/codec';
 
 import { integerBounds } from '../geometry/bounds.ts';
+import { CANVAS_CENTRE, CANVAS_SIZE, rulerOrigin } from '../model/canvas.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { PROCESS_PLATES, swatchNameKey, swatchPlate } from '../model/processSwatch.ts';
@@ -230,8 +231,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
     throw new InvalidArgumentError('creator requires printable ASCII');
   }
   const topLeft = options.nativeOrigin === 'artboard-top-left';
-  const rulerX = topLeft ? 8191.5 - width / 2 : Math.floor(8191.5 - width / 2);
-  const rulerY = topLeft ? 8191.5 + height / 2 : Math.floor(8191.5 - height / 2);
+  const [rulerX, rulerY] = rulerOrigin(width, height, topLeft);
   // The bounding boxes are taken from the numbers the artwork lines store, so a document read back from those lines writes the same boxes.
   // Without art the boxes are the artboard as the cropmarks store it, which a document read back has.
   const storedWidth = Number(formatNativeNumber(width));
@@ -260,7 +260,7 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writer.line();
   const { year, month, day, hour, minute } = document.lastModified;
   writer.line(`%%CreationDate: ${pad(year, 4)}/${pad(month, 2)}/${pad(day, 2)} ${pad(hour, 2)}:${pad(minute, 2)}`);
-  writer.line('%%Canvassize: 16383');
+  writer.line(`%%Canvassize: ${String(CANVAS_SIZE)}`);
   writer.line(`%%BoundingBox: ${String(minX)} ${String(minY)} ${String(maxX)} ${String(maxY)}`);
   writer.line(`%%HiResBoundingBox: ${hiRes.minX} ${hiRes.minY} ${hiRes.maxX} ${hiRes.maxY}`);
   const { spots, swatches, process, registration } = colors;
@@ -274,8 +274,8 @@ export const writeHeader = (writer: NativeWriter, document: IllustratorDocument,
   writeSpotComments(writer, spots);
   writeSwatchComments(writer, swatches, registration ? (document.registrationName ?? DEFAULT_REGISTRATION_NAME) : undefined);
   writer.line(`%AI3_Cropmarks: 0 ${topLeft ? formatNativeNumber(-height) : '0'} ${formatNativeNumber(width)} ${topLeft ? '0' : formatNativeNumber(height)}`);
-  const templateX = 8191.5 - rulerX;
-  const templateY = topLeft ? rulerY - 8191.5 : rulerY + height - 8191.5;
+  const templateX = CANVAS_CENTRE - rulerX;
+  const templateY = topLeft ? rulerY - CANVAS_CENTRE : rulerY + height - CANVAS_CENTRE;
   writer.line(
     `%AI3_TemplateBox: ${formatNativeNumber(templateX)} ${formatNativeNumber(templateY)} ${formatNativeNumber(templateX)} ${formatNativeNumber(templateY)}`,
   );

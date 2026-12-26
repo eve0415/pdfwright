@@ -1,5 +1,6 @@
 import type { Item, Layer, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
 
+import { UnsupportedFeatureError } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { nameBasedUuid } from './nameBasedUuid.ts';
@@ -32,6 +33,14 @@ const render = (layer: Layer, index = 0, xmlIdentifier = escapeXmlIdentifier(lay
 };
 
 describe('native layers', () => {
+  it('refuses an item of a kind the model does not have rather than leaving it out', () => {
+    // @ts-expect-error a caller without type checking can give a kind the model does not have
+    const item: Item = { kind: 'mesh' };
+    const write = () => render({ name: 'Layer', items: [item] });
+    expect(write).toThrow(UnsupportedFeatureError);
+    expect(write).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: undefined }));
+  });
+
   it('sets transparency once per compound path or raster and resets it before clipping', () => {
     const transparency = { blendMode: 'Screen', opacity: 0.27, alphaIsShape: true } as const;
     const compound = { ...path, geometry: { subpaths: [square, square] }, transparency };

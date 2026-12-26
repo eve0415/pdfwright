@@ -15,22 +15,14 @@ import type {
 } from '@pdfwright/core';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunctionReader, ownedCopy, pdfName } from '@pdfwright/core';
-import { allocateBytes } from '@pdfwright/core/codec';
+import { allocateBytes, sampleAt } from '@pdfwright/core/codec';
 
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 
-/**
- * Why an image is refused, whatever placement draws it.
- *
- * - `image-data`: data the image reader does not decode, JPXDecode, JBIG2Decode or CCITTFaxDecode (ISO 32000-1:2008, 7.4), or data that is damaged or ends before its last row, of the image or its soft mask.
- * - `image-samples`: samples the model's 8-bit planes cannot hold exactly: 16 bits per component, or a Decode array that maps a code off the 256 levels from 0 to 1, or an Indexed code off the lookup table (8.9.5.2, 8.6.6.3).
- * - `image-alpha`: a Mask entry (8.9.6.3, 8.9.6.4), or a soft mask with a Matte, of another size than the image's or in another space than DeviceGray (11.6.5.3).
- * - `colour-space`: a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation whose alternate is DeviceCMYK or DeviceGray and whose tint transform can be evaluated.
- * - `spot-name`: a Separation whose colorant name the writer cannot hold.
- */
+/** Why an image is refused, whatever placement draws it: each is the `RefusedConstruct` of the same name, which describes it. */
 export type ImageRefusal = 'image-data' | 'image-samples' | 'image-alpha' | 'colour-space' | 'spot-name';
 
 /**
@@ -416,15 +408,6 @@ const decodePairs = (
   return defaults.map((_, at) => [values[at * 2] ?? Number.NaN, values[at * 2 + 1] ?? Number.NaN] as const);
 };
 
-// The code of sample `index` in a row of `bits`-bit samples (ISO 32000-1:2008, 8.9.3).
-const codeAt = (row: Uint8Array, index: number, bits: number): number => {
-  if (bits === 8) {
-    return row[index] ?? 0;
-  }
-  const bit = index * bits;
-  return ((row[bit >> 3] ?? 0) >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
-};
-
 // Writes the bytes of one row's pixels to `output` from `at` on, or gives false at a code that has no byte.
 type RowExpander = (row: Uint8Array, output: Uint8Array, at: number) => boolean;
 
@@ -437,7 +420,7 @@ const levelExpander = (table: Int16Array, samples: number, components: number, b
   return (row, output, at) => {
     for (let index = 0; index < samples; index++) {
       // An image has one component or four here, so the mask gives the component a sample is of.
-      const level = table[((index & mask) << bits) + codeAt(row, index, bits)] ?? -1;
+      const level = table[((index & mask) << bits) + sampleAt(row, index, bits)] ?? -1;
       if (level < 0) {
         return false;
       }
@@ -452,7 +435,7 @@ const indexExpander =
   (table: Int16Array, lookup: Uint8Array, width: number, bits: number): RowExpander =>
   (row, output, at) => {
     for (let x = 0; x < width; x++) {
-      const index = table[codeAt(row, x, bits)] ?? -1;
+      const index = table[sampleAt(row, x, bits)] ?? -1;
       if (index < 0) {
         return false;
       }

@@ -4,10 +4,9 @@ import type { ImagePlane, PreparedImage } from '@pdfwright/core';
 import type { DeflateOptions, FlateRun } from '@pdfwright/core/codec';
 
 import { contiguousStreamBytes, createImagePlaneEncoder, isImagePlane, prepareImagePlanes, uniformImagePlane } from '@pdfwright/core';
-import { createFlateRunEncoder, inflateChunks, inflateZlib, joinFlateRuns, md5, isUint8Array } from '@pdfwright/core/codec';
+import { allocateBytes, createFlateRunEncoder, inflateChunks, joinFlateRuns, md5, isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
-import { createImageRegistry } from '../page/imageRegistry.ts';
 
 import { invertedSamples } from './invertedSamples.ts';
 
@@ -20,9 +19,26 @@ export interface PlaneLayout {
 
 const zlibBytes = (plane: ImagePlane): Uint8Array => contiguousStreamBytes(joinFlateRuns([plane.run]));
 
-/** The samples in one array, decompressed when they are a plane. */
-export const sampleBytes = (samples: RasterSamples): Uint8Array =>
-  isUint8Array(samples) ? samples : inflateZlib(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength }).data;
+// The size of the chunks inflateChunks yields.
+const PIECE_BYTES = 65_536;
+
+/** The samples in order in pieces of at most 64 KiB: views of an array, or arrays a plane is decompressed into as they are read, so that no array holds the whole plane. */
+export const samplePieces = function* (samples: RasterSamples): Generator<Uint8Array> {
+  if (!isUint8Array(samples)) {
+    yield* inflateChunks(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength, copyInput: false });
+    return;
+  }
+  for (let offset = 0; offset < samples.length; offset += PIECE_BYTES) {
+    yield samples.subarray(offset, offset + PIECE_BYTES);
+  }
+};
+
+/** 255 less each of the samples, in pieces as `samplePieces` gives them, each a new array. */
+export const invertedPieces = function* (samples: RasterSamples): Generator<Uint8Array> {
+  for (const piece of samplePieces(samples)) {
+    yield invertedSamples(piece);
+  }
+};
 
 /** The MD5 digest a raster's identifiers are made from, and whether it is the digest of a checksum rather than of the samples. */
 export interface SampleIdentity {
@@ -57,28 +73,34 @@ export const complementHasInk = (samples: RasterSamples): boolean => {
   if (samples.nonzero[0] === false) {
     return true;
   }
-  for (const chunk of inflateChunks(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength, copyInput: false })) {
-    if (chunk.some(sample => sample < 255)) {
+  for (const piece of samplePieces(samples)) {
+    if (piece.some(sample => sample < 255)) {
       return true;
     }
   }
   return false;
 };
 
-/** Throws IllustratorValidationError with reason `illustrator-model` unless the samples fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder`, `uniformImagePlane` or `imagePlaneFromFlate` made with its width, height and components. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
-export const checkPlaneLayout = (samples: RasterSamples, { width, height, components }: PlaneLayout): void => {
-  const fits = isUint8Array(samples)
-    ? samples.length === width * height * components
-    : isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
-  if (!fits) {
+/** Whether a value is samples that fill the layout: an array of as many samples, or a plane `createImagePlaneEncoder`, `uniformImagePlane` or `imagePlaneFromFlate` made with its width, height and components. */
+export const fillsLayout = (samples: unknown, { width, height, components }: PlaneLayout): boolean => {
+  if (isUint8Array(samples)) {
+    return samples.length === width * height * components;
+  }
+  // A copy of a plane is no ImagePlane, so a plane's size is the size of the samples its run holds.
+  return isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
+};
+
+/** Throws IllustratorValidationError with reason `illustrator-model` unless the samples fill the layout, as `fillsLayout` judges it. The plane or array is framed by the layout, so another size would make a declared byte count disagree with the bytes written. */
+export const checkPlaneLayout = (samples: RasterSamples, layout: PlaneLayout): void => {
+  if (!fillsLayout(samples, layout)) {
     throw new IllustratorValidationError('raster samples do not match the raster dimensions', 'illustrator-model');
   }
 };
 
 const invertedRun = (plane: ImagePlane, options: DeflateOptions): FlateRun => {
   const encoder = createFlateRunEncoder(options);
-  for (const chunk of inflateChunks(zlibBytes(plane), { maxOutputBytes: plane.run.byteLength, copyInput: false })) {
-    encoder.push(invertedSamples(chunk));
+  for (const piece of invertedPieces(plane)) {
+    encoder.push(piece);
   }
   return encoder.finish();
 };
@@ -108,14 +130,16 @@ export const createRasterPlaneStore = (options: DeflateOptions = {}): RasterPlan
     inverted: new WeakMap<ImagePlane, WeakMap<ImagePlane, PreparedImage>>(),
   };
   const unmasked = { default: new WeakMap<ImagePlane, PreparedImage>(), inverted: new WeakMap<ImagePlane, PreparedImage>() };
-  const { fullTint } = createImageRegistry();
+  const fullTintArrays = new Map<string, Uint8Array>();
   const fullTints = new Map<string, ImagePlane>();
   return {
     fullTint: (width, height, compatibility): RasterSamples => {
-      if (compatibility === 'pdf') {
-        return fullTint(width, height);
-      }
       const key = `${String(width)} ${String(height)}`;
+      if (compatibility === 'pdf') {
+        const tint = fullTintArrays.get(key) ?? allocateBytes(width * height, 'full-tint spot raster samples').fill(255);
+        fullTintArrays.set(key, tint);
+        return tint;
+      }
       const plane = fullTints.get(key) ?? uniformImagePlane({ width, height, components: 1 }, [255], options);
       fullTints.set(key, plane);
       return plane;

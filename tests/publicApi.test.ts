@@ -242,6 +242,7 @@ describe('public API', () => {
         'joinFlateRuns',
         'md5',
         'pngToRgba8',
+        'sampleAt',
       ],
       '@pdfwright/core/inspect': [
         'CORE_BOX_TOLERANCE',
