@@ -651,7 +651,8 @@ const carriedColor = (color: ConvertedColor | undefined): ConvertedColor | undef
 /** One step for each colour space that `space` holds and one for each byte of its colorant names and lookup data, which is what resolving it and keying it read. */
 const spaceSteps = (space: SourceSpace): number => {
   if (space.kind === 'separation' || space.kind === 'deviceN') {
-    return 1 + space.names.reduce((bytes, name) => bytes + name.length, 0) + spaceSteps(space.alternate);
+    const colorants = (space.colorants ?? []).reduce((steps, colorant) => steps + colorant.name.length + spaceSteps(colorant.space), 0);
+    return 1 + space.names.reduce((bytes, name) => bytes + name.length, 0) + spaceSteps(space.alternate) + colorants;
   }
   if (space.kind === 'indexed') {
     return 1 + space.lookup.length + spaceSteps(space.base);
@@ -966,6 +967,19 @@ class PaintScan {
     return value;
   }
 
+  /** The space that `value` is in `scope`, with everything that the later passes convert of its definition there, which includes the Colorants of a DeviceN space (ISO 32000-1:2008, 8.6.6.5). */
+  private definitionIn(scope: Scope, value: PdfDirectObject, operand = false): SourceSpace {
+    return resolveSourceSpace(this.document, value, {
+      resources: scope.entries,
+      sourceRgbProfile: this.options.sourceRgbProfile,
+      options: { iccGray: this.options.iccGray ?? 'convert' },
+      operand,
+      colorants: true,
+      cache: this.cache,
+      lookUp: object => this.lookUp(object),
+    });
+  }
+
   /**
    * For a shading that `entry` names, or a shading pattern that names one, the text of the colour space its ColorSpace entry takes in `scope` with the steps of resolving it, as `spaceSteps` counts them, which reads the DefaultRGB of `scope` only where it reaches DeviceRGB (ISO 32000-1:2008, 8.6.5.6); undefined for anything else.
    * ISO 32000-1:2008, Table 76: a shading pattern (PatternType 2) names its shading in its Shading entry; Table 78: a shading dictionary has a ShadingType and a ColorSpace.
@@ -981,13 +995,7 @@ class PaintScan {
       return { space: '', steps: 0 };
     }
     try {
-      const space = resolveSourceSpace(this.document, color, {
-        resources: scope.entries,
-        sourceRgbProfile: this.options.sourceRgbProfile,
-        options: { iccGray: this.options.iccGray ?? 'convert' },
-        cache: this.cache,
-        lookUp: value => this.lookUp(value),
-      });
+      const space = this.definitionIn(scope, color);
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space) };
     } catch (error) {
       // The shading pass raises the same error for the shading in this dictionary.
@@ -1014,13 +1022,7 @@ class PaintScan {
     }
     const intent = image.dictionary.get(INTENT) === undefined;
     try {
-      const space = resolveSourceSpace(this.document, color, {
-        resources: scope.entries,
-        sourceRgbProfile: this.options.sourceRgbProfile,
-        options: { iccGray: this.options.iccGray ?? 'convert' },
-        cache: this.cache,
-        lookUp: value => this.lookUp(value),
-      });
+      const space = this.definitionIn(scope, color);
       // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, while the Indexed and spot passes convert the lookup or tint transform of an image over either.
       const compressed = this.filterNames(image.dictionary.get(FILTER)).some(name => name === 'DCTDecode' || name === 'JPXDecode');
       const converted = convertsDefinition(space) || (isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode'));
@@ -1384,19 +1386,8 @@ class PaintScan {
     if (read.kind === 'space' || read.kind === 'default-rgb') {
       const name = read.kind === 'space' ? read.name : pdfName('DeviceRGB').bytes;
       try {
-        const space = resolveSourceSpace(
-          this.document,
-          { kind: 'name', bytes: name },
-          {
-            resources: scope.entries,
-            sourceRgbProfile: this.options.sourceRgbProfile,
-            options: { iccGray: this.options.iccGray ?? 'convert' },
-            // An inline image gives a read only a name that abbreviates nothing, which resolves alike in either.
-            operand: true,
-            cache: this.cache,
-            lookUp: value => this.lookUp(value),
-          },
-        );
+        // An inline image gives a read only a name that abbreviates nothing, which resolves alike in either.
+        const space = this.definitionIn(scope, { kind: 'name', bytes: name }, true);
         return { text: spaceKey(space, this.cache), steps: spaceSteps(space) };
       } catch (error) {
         // Converting the content raises the same error when it reaches this name, so the error tells the scopes that raise it apart.

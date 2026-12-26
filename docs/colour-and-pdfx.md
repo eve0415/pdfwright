@@ -103,7 +103,7 @@ Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples p
 
 A shading or mesh in a Separation or DeviceN space, or in an Indexed one, keeps its function, vertices and Background, which are tints or indices, and is given the space with a DeviceCMYK alternate or base.
 
-DeviceRGB in a shading or mesh is the DefaultRGB space of the resource dictionary that names it ([ISO 32000-1:2008, 8.6.5.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so one that several dictionaries name under different spaces becomes an object for each space.
+DeviceRGB in a shading or mesh is the DefaultRGB space of the resource dictionary that names it ([ISO 32000-1:2008, 8.6.5.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so one that several dictionaries name under different spaces becomes an object for each space, also where only the alternates in the `Colorants` of its DeviceN space differ.
 
 When converting a one-colorant DeviceN space's alternate, a Type 3 stitching tint transform throws `UnsupportedFeatureError` with reason `device-n-stitching`. A stitching function takes one tint input, so using it for several DeviceN colorants throws `ValidationError` with reason `color-space`.
 

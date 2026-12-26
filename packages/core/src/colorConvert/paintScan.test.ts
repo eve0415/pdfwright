@@ -2413,7 +2413,14 @@ describe('content without Resources of its own that pages with resource dictiona
   // ISO 32000-1:2008, 8.6.5.6: an image or shading in DeviceRGB is painted in the DefaultRGB of the resource dictionary its name resolves in, so a page whose DefaultRGB differs paints the equal image or shading differently, although the pattern's own colours read no DefaultRGB.
   it.each([
     { entry: 'images', category: 'XObject', body: RGB_IMAGE, paint: '/E Do' },
+    { entry: 'Colorants of images', category: 'XObject', body: spotImage(CMYK_DEVICE_N), paint: '/E Do' },
     { entry: 'shadings', category: 'Shading', body: SHADING, paint: '/E sh' },
+    {
+      entry: 'Colorants of shadings',
+      category: 'Shading',
+      body: `<</ShadingType 2/ColorSpace ${CMYK_DEVICE_N}/Coords[0 0 9 0]/Function<</FunctionType 2/Domain[0 1]/N 1>>>>`,
+      paint: '/E sh',
+    },
   ])(
     'refuses a pattern without Resources whose conversion adds overprint states on pages that name equal DeviceRGB $entry in objects of their own and hold different DefaultRGB spaces',
     ({ category, body, paint }) => {
@@ -2630,11 +2637,14 @@ describe('content without Resources of its own that pages with resource dictiona
     expect(equalImagesSteps(2000)).toBe(equalImagesSteps(1000));
   });
 
-  // The second page's DefaultRGB is the base of its Indexed space, so the lookup that the Indexed pass converts in each page's resources differs although the two spaces are equal arrays and the form's bytes convert alike.
-  it('gives a form without Resources whose Do operator names a copy a copy for a page whose DefaultRGB changes the Indexed space it selects', () => {
+  // The second page's DefaultRGB is the base of its Indexed space, or the alternate of a colorant of its DeviceN space, so the definition that a later pass converts in each page's resources differs although the two spaces are equal arrays and the form's bytes convert alike.
+  it.each([
+    { reads: 'the Indexed space it selects', space: '[/Indexed/DeviceRGB 0 <ff0000>]' },
+    { reads: 'the Colorants of the DeviceN space it selects', space: CMYK_DEVICE_N },
+  ])('gives a form without Resources whose Do operator names a copy a copy for a page whose DefaultRGB changes $reads', ({ space }) => {
     const document = pdf(
       [0, 1].map(index => ({
-        page: `/Resources<</XObject<</G 8 0 R/Fm 9 0 R>>/ColorSpace<</CS1[/Indexed/DeviceRGB 0 <ff0000>]${index === 0 ? '' : '/DefaultRGB[/ICCBased 201 0 R]'}>>>>`,
+        page: `/Resources<</XObject<</G 8 0 R/Fm 9 0 R>>/ColorSpace<</CS1 ${space}${index === 0 ? '' : '/DefaultRGB[/ICCBased 201 0 R]'}>>>>`,
         content: '/Perceptual ri /G Do /RelativeColorimetric ri /Fm Do',
       })),
       [

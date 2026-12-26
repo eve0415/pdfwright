@@ -79,6 +79,7 @@ class ShadingSplit {
         resources,
         sourceRgbProfile: this.options.sourceRgbProfile,
         options: { iccGray: this.options.iccGray ?? 'convert' },
+        colorants: true,
         cache: this.cache,
       });
       return spaceKey(space, this.cache);
