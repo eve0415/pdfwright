@@ -13,6 +13,9 @@ const table = (values: Uint8Array | Uint16Array, scale: number, input: number): 
   return (values[low] ?? 0) / scale + fraction * ((values[low + 1] ?? 0) / scale - (values[low] ?? 0) / scale);
 };
 
+// LittleCMS 2.16 cmsgamma.c, DefaultEvalParametricFn: a power whose base a × x + b is not positive is 0, since ICC.1:2022, 10.18 leaves the power of a negative base undefined.
+const segmentPower = (base: number, exponent: number): number => (base > 0 ? deterministicPow(base, exponent) : 0);
+
 const parametric = (curve: Extract<Curve, { kind: 'parametric' }>, input: number): number => {
   // ICC.1:2022, 10.18 Table 68 defines five piecewise power functions and clips outputs to [0,1].
   const [g = 1, a = 1, b = 0, c = 0, d = 0, e = 0, f = 0] = curve.params;
@@ -20,15 +23,15 @@ const parametric = (curve: Extract<Curve, { kind: 'parametric' }>, input: number
     return deterministicPow(input, g);
   }
   if (curve.functionType === 1) {
-    return input >= -b / a ? deterministicPow(a * input + b, g) : 0;
+    return input >= -b / a ? segmentPower(a * input + b, g) : 0;
   }
   if (curve.functionType === 2) {
-    return input >= -b / a ? deterministicPow(a * input + b, g) + c : c;
+    return input >= -b / a ? segmentPower(a * input + b, g) + c : c;
   }
   if (curve.functionType === 3) {
-    return input >= d ? deterministicPow(a * input + b, g) : c * input;
+    return input >= d ? segmentPower(a * input + b, g) : c * input;
   }
-  return input >= d ? deterministicPow(a * input + b, g) + e : c * input + f;
+  return input >= d ? segmentPower(a * input + b, g) + e : c * input + f;
 };
 
 export const evaluateCurve = (curve: Curve, input: number): number => {
