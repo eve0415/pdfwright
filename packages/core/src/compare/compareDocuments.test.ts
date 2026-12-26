@@ -499,6 +499,28 @@ describe('document comparison: results and areas', () => {
     ]);
   });
 
+  it('charges the fonts of each page, also when pages share them', () => {
+    const fonts = Array.from({ length: 100 }, (_, index) => 10 + index);
+    // Pages that inherit 100 fonts.
+    const holding = (count: number) => {
+      const pages = Array.from({ length: count }, (_, page) => 200 + page);
+      return loadDocument(
+        pdf([
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${pages.map(page => `${String(page)} 0 R`).join(' ')}]/Count ${String(count)}/MediaBox[0 0 9 9]/Resources<</Font<<${fonts.map(number => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>>>`,
+          },
+          ...fonts.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Font${String(number)}>>` })),
+          ...pages.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R>>' })),
+        ]),
+        { maxProcessedBytes: 2_000_000 },
+      );
+    };
+    const compare = (count: number) => compareDocuments(holding(count), holding(count), { include: ['fonts'] }).differences;
+    expect(compare(10)).toStrictEqual([]);
+    expect(() => compare(100)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('identifies a font by what its encoding unfolds to, however the objects of a cycle in it are shared', () => {
     const shared = withEncoding(['[21 0 R 21 0 R]', '<</Y 20 0 R>>']);
     expect([

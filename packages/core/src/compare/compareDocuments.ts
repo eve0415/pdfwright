@@ -17,6 +17,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
 import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { withOperation } from '../operation/operation.ts';
 
 import { catalogDictionary, catalogReference, compareDocumentAttributes, compareDuplicateKeys, comparePageAttributes, pageDictionary } from './attributes.ts';
@@ -219,6 +220,8 @@ class Comparison {
       reported.add(`${from}|${reason}`);
       this.differences.push({ kind: 'undecodable', where: ['page', page, from], document: side, reason });
     }
+    // Any number of pages can share the same fonts, and a difference lists the fonts of its page.
+    chargeItems(found.fonts.size);
     for (const [key, font] of found.fonts) {
       this.fonts[side].set(key, font);
     }
