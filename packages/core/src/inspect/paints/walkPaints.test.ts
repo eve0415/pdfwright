@@ -1987,6 +1987,26 @@ describe('colours selected again', () => {
     expect(resolved(textPdfBytes({ pages: [page] })).paints).toStrictEqual(['fill unknown colour-unresolved', 'fill DeviceRGB 0.5 0.5 0.5']);
   });
 
+  // CWE-770: a page of a few bytes can select a colour again, and any number of components can refer to one name.
+  it.each([
+    ['32 components', 32, 0],
+    ['33 components, charging each of them', 33, 128 * 33],
+  ])('selects a colour again in a DeviceN space of %s without reading the names again', (_, count, charge) => {
+    // What a page that selects and paints in the space `selections` times charges, each component named by object 101, a name of `length` bytes. The padding gives every content one length.
+    const spent = (selections: number, length: number): number => {
+      const objects = [
+        { number: 100, body: `[/DeviceN[${'101 0 R '.repeat(count)}]/DeviceGray 102 0 R]` },
+        { number: 101, body: `/${'n'.repeat(length)}` },
+        { number: 102, body: '<</FunctionType 4>>' },
+      ];
+      const content = '/N cs 0 0 1 1 re f '.repeat(selections).padEnd(100);
+      return resolved(textPdfBytes({ pages: [{ content, resources: '/ColorSpace<</N 100 0 R>>' }], objects })).spent;
+    };
+    expect([spent(2, 100) - spent(1, 100), spent(3, 100) - spent(2, 100)]).toStrictEqual([charge, charge]);
+    // 200 more bytes in the name, charged as object 101 is parsed, for each component that names it, and as its spelling is read when the walk ends.
+    expect(spent(1, 300) - spent(1, 100)).toBe(200 * (count + 2));
+  });
+
   it('resolves a colour again after a callback repairs its tint transform', () => {
     const page = {
       content: `/S cs 0.5 scn ${FILL} 0.5 scn ${FILL} 0.5 scn ${FILL} /S cs 0.5 scn ${FILL} 0.5 scn ${FILL}`,

@@ -49,6 +49,7 @@ import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
+import { chargeItems } from '../../operation/itemWork.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
 import { colorantText } from '../colorantName.ts';
@@ -344,6 +345,12 @@ const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke
 
 type ResourceChain = PaintEvent['resourceChain'];
 
+// A colour space as paints carry it, and the ranges of its components, flattened as `componentRanges` gives them.
+interface ReadSpace {
+  readonly described: PaintColorSpace;
+  readonly ranges: ReadonlyArray<number>;
+}
+
 const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
   left === right ||
   (left !== undefined &&
@@ -467,6 +474,9 @@ class PaintWalker<G extends object, E extends object> {
   private readonly kept = new KeptResolutions<PdfObject, ResourceChain, Outcome>(MAX_KEPT_RESOLUTIONS);
   // The object revision the kept resolutions were made at; an edit can change what a kept resolution read without a counted read, such as a tint transform's function, so an edit drops them.
   private keptRevision = 0;
+  // What was read of each Separation and DeviceN space, and the object revision it was read at.
+  private spaces = new WeakMap<PdfObject, ReadSpace>();
+  private spacesRevision = 0;
   // The indirect objects the walk has read, each of which the parsed-object cache may have dropped and a later read parses again.
   private indirectReads = 0;
   private readonly blended = new WeakMap<Outcome, Outcome>();
@@ -715,6 +725,37 @@ class PaintWalker<G extends object, E extends object> {
     return this.unplaced(sources) ? 'that of the paint drawing its tiling pattern' : 'the current transformation matrix';
   }
 
+  // The colour space a colour is given in and the ranges of its components. What is read of a Separation or DeviceN space is kept for the space object until an edit, so that selecting a colour in it again reads none of its names again.
+  private readSpace(space: PdfObject | undefined): ReadSpace | undefined {
+    if (this.spacesRevision !== this.objects.objectRevision) {
+      this.spacesRevision = this.objects.objectRevision;
+      this.spaces = new WeakMap();
+    }
+    const known = space === undefined ? undefined : this.spaces.get(space);
+    if (known !== undefined) {
+      return known;
+    }
+    const described = this.describe(space);
+    const ranges = componentRanges(this.read, space);
+    if (described === undefined || ranges === undefined) {
+      return undefined;
+    }
+    const read: ReadSpace = { described, ranges };
+    if (space !== undefined && (described.family === 'Separation' || described.family === 'DeviceN')) {
+      this.spaces.set(space, read);
+    }
+    return read;
+  }
+
+  // A colorant name of a colour space. A direct one was charged as its space was parsed, but any number of spaces and items can refer to an indirect one (CWE-770), whose bytes are charged as they are decoded.
+  private colorantName(value: PdfDirectObject | undefined): PdfObject | undefined {
+    const name = this.read(value);
+    if (value?.kind === 'reference' && name?.kind === 'name') {
+      currentMeter().charge(name.bytes.length);
+    }
+    return name;
+  }
+
   // The colour space a colour is given in, or undefined for one the walk does not describe.
   private describe(space: PdfObject | undefined): PaintColorSpace | undefined {
     const family = colorSpaceFamily(this.read, space);
@@ -725,16 +766,17 @@ class PaintWalker<G extends object, E extends object> {
     if (device !== undefined) {
       return Object.freeze({ family: device });
     }
-    const parameter = space?.kind === 'array' ? this.read(space.items[1]) : undefined;
+    const second = space?.kind === 'array' ? space.items[1] : undefined;
     if (family === 'ICCBased') {
       const ranges = componentRanges(this.read, space);
       return ranges === undefined ? undefined : Object.freeze({ family, components: ranges.length / 2 });
     }
     if (family === 'Separation') {
-      if (parameter?.kind !== 'name') {
+      const name = this.colorantName(second);
+      if (name?.kind !== 'name') {
         return undefined;
       }
-      const { bytes } = parameter;
+      const { bytes } = name;
       return Object.freeze({
         family,
         colorant: colorantText(bytes),
@@ -743,8 +785,14 @@ class PaintWalker<G extends object, E extends object> {
         },
       });
     }
-    if (family === 'DeviceN' && parameter?.kind === 'array') {
-      const names = parameter.items.map(item => this.read(item));
+    if (family === 'DeviceN') {
+      const array = this.read(second);
+      if (array?.kind !== 'array') {
+        return undefined;
+      }
+      // Any number of spaces can refer to one array of names (CWE-770).
+      chargeItems(array.items.length);
+      const names = array.items.map(item => this.colorantName(item));
       if (names.length === 0 || !names.every(name => name?.kind === 'name')) {
         return undefined;
       }
@@ -779,11 +827,11 @@ class PaintWalker<G extends object, E extends object> {
           const category = dictionaryOf(this.read(resources?.get(COLOR_SPACE)));
           return category !== undefined && repeatsKeys(category);
         }));
-    const described = this.describe(space);
-    const ranges = componentRanges(this.read, space);
-    if (described === undefined || ranges === undefined || ranges.length !== components.length * 2) {
+    const read = this.readSpace(space);
+    if (read === undefined || read.ranges.length !== components.length * 2) {
       return UNRESOLVED;
     }
+    const { described, ranges } = read;
     const clamp = (values: ReadonlyArray<number>): ReadonlyArray<number> =>
       Object.freeze(values.map((value, index) => Math.min(Math.max(value, ranges[index * 2] ?? 0), ranges[index * 2 + 1] ?? 1)));
     const clamped = clamp(components);
@@ -859,10 +907,13 @@ class PaintWalker<G extends object, E extends object> {
   }
 
   // The outcome of a use, kept by its value for the walk, so that a colour operator that selects a colour again in the same space and resources resolves nothing again.
-  // Only a resolution that read no indirect object and charged nothing is kept, so that it gives what resolving again would: a read of an indirect object can parse it again, charging and warning, once the parsed-object cache has dropped it, and a tint lookup charges each time. A use in a Pattern space with a pattern, in an Indexed space whose lookup is a stream, or of more than MAX_KEYED_COMPONENTS components, is not kept, nor any past the first MAX_KEPT_RESOLUTIONS.
+  // Only a resolution that read no indirect object and charged nothing is kept, so that it gives what resolving again would: a read of an indirect object can parse it again, charging and warning, once the parsed-object cache has dropped it, and a tint lookup charges each time. A use in a Pattern space with a pattern, in an Indexed space whose lookup is a stream, or of more than MAX_KEYED_COMPONENTS components, whose components are charged at each selection instead, is not kept, nor any past the first MAX_KEPT_RESOLUTIONS.
   private resolveByValue(use: ColorSpaceUse, chain: ResourceChain): Outcome | typeof CELLS {
     // An Indexed lookup held in a stream can be an array that an edit set and the caller changes during the walk without another edit, which the palette reads at each selection without a counted read (see `WalkPaintsOptions.forms`).
     const streamLookup = use.space?.kind === 'array' && use.space.items[3]?.kind === 'reference' && colorSpaceFamily(this.read, use.space) === 'Indexed';
+    if (use.components.length > MAX_KEYED_COMPONENTS) {
+      chargeItems(use.components.length);
+    }
     if (use.pattern !== undefined || use.components.length > MAX_KEYED_COMPONENTS || streamLookup) {
       return this.resolveUse(use, chain);
     }

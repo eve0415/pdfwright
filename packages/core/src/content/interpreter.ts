@@ -44,7 +44,7 @@ import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
-import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
@@ -2095,11 +2095,11 @@ class Interpreter {
     } else if (named || numbers.some(value => value.kind === 'name')) {
       return 'a name operand outside a Pattern space';
     }
-    const ranges = componentRanges(read, space);
+    // Counted first, so that a few operands in a DeviceN space of many components read no range of each.
+    const ranges = componentCount(read, space) === numbers.length ? componentRanges(read, space) : undefined;
     const indexed = colorSpaceFamily(read, space) === 'Indexed';
     const accepted =
       ranges !== undefined &&
-      ranges.length === numbers.length * 2 &&
       numbers.every((value, index) => {
         const number = numberOf(value);
         return number !== undefined && number >= (ranges[index * 2] ?? 0) && number <= (ranges[index * 2 + 1] ?? 0) && (!indexed || value.kind === 'integer');
