@@ -98,13 +98,34 @@ export interface ImageRowsOptions {
 }
 
 // ISO 32000-1:2008, 8.6.3, Table 62: the colour space families an image XObject may use, every family but Pattern (8.9.5.1, Table 89).
-const IMAGE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab', 'ICCBased', 'Indexed', 'Separation', 'DeviceN'] as const;
+const IMAGE_FAMILIES = [
+  'DeviceGray',
+  'DeviceRGB',
+  'DeviceCMYK',
+  'CalGray',
+  'CalRGB',
+  'Lab',
+  'ICCBased',
+  'Indexed',
+  'Separation',
+  'DeviceN',
+] as const satisfies Array<ImageColorSpaceFamily>;
 
 // ISO 32000-1:2008, 8.6.3, Table 62: every colour space family name, Pattern included, none of which names a resource.
 const FAMILY_NAMES: ReadonlySet<string> = new Set<string>([...IMAGE_FAMILIES, 'Pattern']);
 
 /** The family of an image's colour space: its name, or the first element of its array (ISO 32000-1:2008, 8.6.3). */
-export type ImageColorSpaceFamily = (typeof IMAGE_FAMILIES)[number];
+export type ImageColorSpaceFamily =
+  | 'DeviceGray'
+  | 'DeviceRGB'
+  | 'DeviceCMYK'
+  | 'CalGray'
+  | 'CalRGB'
+  | 'Lab'
+  | 'ICCBased'
+  | 'Indexed'
+  | 'Separation'
+  | 'DeviceN';
 
 /**
  * How the rows of an image are laid out, as the call resolves it before it returns.

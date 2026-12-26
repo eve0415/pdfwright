@@ -32,9 +32,8 @@ import { convertInlineImage } from './convertInlineImage.ts';
 import { inlineNamesOf } from './inlineResources.ts';
 import { convertsToCmyk, resolveSourceSpace } from './sourceSpace.ts';
 
-export interface RewriteColorOptions {
-  readonly sourceRgbProfile: IccProfile;
-  readonly outputProfile: IccProfile;
+/** How `convertToCmyk` converts colours: the rendering intent, what black, gray, spots, images and transparency groups become, and what it refuses. */
+export interface ColorConversionOptions {
   /** 'document' by default: uses the intent in content, initially relativeColorimetric, and an image's Intent when present; a colour that a form, pattern or glyph starts with keeps the intent in force where it was set; standalone colour-space definitions use relativeColorimetric. An explicit ICC intent overrides those choices. */
   readonly intent?: 'document' | RenderingIntent;
   /** Whether to request black-point compensation; true by default. The colour transform applies it only for intents and profiles that support it. */
@@ -57,6 +56,12 @@ export interface RewriteColorOptions {
   readonly luminosityGroups?: 'keep' | 'gray';
   /** Most steps of repeated work one conversion may spend on content that forms, patterns, annotation appearances and Type 3 glyphs paint; default 16,777,216. Past it, ResourceLimitError with reason `max-carrier-scan-steps`; a value other than a non-negative safe integer throws InvalidArgumentError. */
   readonly maxCarrierScanSteps?: number;
+}
+
+/** ColorConversionOptions with the profiles parsed, as the passes of a conversion take them. */
+export interface RewriteColorOptions extends ColorConversionOptions {
+  readonly sourceRgbProfile: IccProfile;
+  readonly outputProfile: IccProfile;
 }
 
 export interface RewrittenContent<Data extends MemoryStreamBytes = Uint8Array> {

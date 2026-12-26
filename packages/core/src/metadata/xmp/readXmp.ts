@@ -112,7 +112,16 @@ export type ReadXmp = { readonly ok: true; readonly packet: ReadPacket } | { rea
  * - `multiple-rdf` — The packet has more than one rdf:RDF element.
  * - `not-xmp` — The RDF does not follow the XMP subset.
  */
-export type XmpRefusalReason = Exclude<XmpUnreadableReason, 'too-deep' | 'too-many-attributes' | 'too-many-tokens'>;
+export type XmpRefusalReason =
+  | 'doctype'
+  | 'undefined-entity'
+  | 'invalid-character'
+  | 'not-well-formed'
+  | 'undecodable'
+  | 'unbound-prefix'
+  | 'no-rdf'
+  | 'multiple-rdf'
+  | 'not-xmp';
 
 /** The packet `readXmp` read, or why it is not an XMP packet. */
 export type XmpReadResult = { readonly ok: true; readonly packet: XmpPacket } | { readonly ok: false; readonly reason: XmpRefusalReason };

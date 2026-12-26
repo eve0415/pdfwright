@@ -4,10 +4,10 @@ import { EQUIVALENT_UNIFIED_IDEOGRAPHS } from './equivalentIdeographs.ts';
  * A fold matchText applies to the text a page shows, never to the intended text, for characters a font can draw in place of the intended ones.
  * `radicals` reads CJK radicals and strokes as their equivalent unified ideographs, `vertical-forms` reads vertical presentation forms as the characters they stand for, `ligatures` reads Latin ligatures as their letters, and `shared-glyphs` reads U+2027 HYPHENATION POINT as U+30FB KATAKANA MIDDLE DOT.
  */
-export type TextFold = (typeof TEXT_FOLDS)[number];
+export type TextFold = 'radicals' | 'vertical-forms' | 'ligatures' | 'shared-glyphs';
 
 /** Every fold, in the order they are tried. */
-export const TEXT_FOLDS = ['radicals', 'vertical-forms', 'ligatures', 'shared-glyphs'] as const;
+export const TEXT_FOLDS: ReadonlyArray<TextFold> = ['radicals', 'vertical-forms', 'ligatures', 'shared-glyphs'];
 
 // Noto Sans JP draws U+2F2C and U+2F3E, and Noto Serif JP U+2F2A, with the glyph of a different ideograph than the one the table gives, so a glyph mapped to them may show another character.
 const RADICAL_EXCEPTIONS = new Set([0x2f_2a, 0x2f_2c, 0x2f_3e]);

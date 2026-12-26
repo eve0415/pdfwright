@@ -25,6 +25,7 @@ import { scanPaint } from './paintScan.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
+/** The carriers of colour outside page content that were converted. */
 export interface OtherCarrierReport {
   readonly annotations: number;
   readonly appearances: number;

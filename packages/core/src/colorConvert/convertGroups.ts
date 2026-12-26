@@ -22,6 +22,7 @@ import { luminosityScan } from './luminosityMasks.ts';
 import { patternSpaceScan } from './patternSpaces.ts';
 import { resolveSourceSpace, spaceCache } from './sourceSpace.ts';
 
+/** The transparency groups converted, the blending spaces changed under each kind of compositing, and the luminosity groups kept. */
 export interface GroupConversionReport {
   readonly groups: number;
   readonly blendingSpaceChanges: Readonly<Record<'blendMode' | 'alpha' | 'softMask', number>>;

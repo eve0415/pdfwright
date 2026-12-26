@@ -79,6 +79,7 @@ export interface StreamedSavedPdf extends SaveDetails {
 /** Either buffered chunks or a repeatable streamed save, with mode and warnings; `toStream` reads the result and `toBytes` joins it under ISO 32000-1:2008, 7.5. */
 export type SavedPdf = BufferedSavedPdf | StreamedSavedPdf;
 
+/** How a file was saved, and what the save reports. */
 export interface SaveDetails {
   readonly mode: 'incremental' | 'full';
   readonly warnings: ReadonlyArray<SaveWarning>;

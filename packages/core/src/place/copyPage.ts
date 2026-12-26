@@ -35,7 +35,7 @@ import { currentMeter, withinBudget } from '../operation/operation.ts';
 import { copyLookup, placementHostFor, placementHostOf } from './placementHost.ts';
 import { categoryNamed } from './resourceNames.ts';
 
-/** How `copyPage` copies a page's objects. */
+/** How `placePage` copies a page's objects into the target, and how much it may copy. */
 export interface CopyPageOptions {
   /**
    * 'view' (default) keeps unchanged stream data as views of the source's bytes, so changing the input bytes can change what the target saves. From a document loaded from a RandomAccessSource, such data stays in the source and is read whenever the target reads it, such as at each save of the target and each read of a streamed save, so the source must stay readable and return the same bytes for as long as the target or its saves are read. Those reads count against the operation that makes them and against the source document's `maxSourceReadBytes`, an allowance of its own for each such operation.

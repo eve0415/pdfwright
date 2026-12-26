@@ -775,7 +775,7 @@ const unitsOf = (page: PageText, selected: ReadonlyArray<PageGlyph>, actualText:
 };
 
 // An option value outside its type, as a caller without type checking can pass, is refused rather than read as some other value.
-const member = <T extends string>(name: string, value: T, allowed: readonly [T, ...Array<T>]): T => {
+const member = <T extends string>(name: string, value: T, allowed: ReadonlyArray<T>): T => {
   if (!allowed.includes(value)) {
     throw optionReader('matchText', 'inspect-options').refused(name, value, `one of ${allowed.join(', ')}`);
   }

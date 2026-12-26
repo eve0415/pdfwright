@@ -12,7 +12,7 @@ import type { MeshConversionReport } from './convertMeshes.ts';
 import type { OtherCarrierReport } from './convertOtherCarriers.ts';
 import type { ShadingConversionReport } from './convertShadings.ts';
 import type { SpotConversionReport } from './convertSpots.ts';
-import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { ColorConversionOptions, RewriteColorOptions } from './rewriteContent.ts';
 import type { PageRewriteReport } from './rewritePage.ts';
 
 import { requireInternals, withDocumentOperation } from '../document/documentInternals.ts';
@@ -38,7 +38,7 @@ import { checkConversionRefusals } from './preflight.ts';
 import { rewritePageColors } from './rewritePage.ts';
 
 /** Requires source RGB and output CMYK ICC bytes plus an output condition; compressed RGB images default to ICC-tagged keep, `pdfx` is off unless supplied, profiles default to a 24 MiB cap, and conversion refusals use typed ValidationError or UnsupportedFeatureError reasons under ICC.1:2022 and ISO 32000-1:2008, 8.6. */
-export interface ConvertToCmykOptions extends Omit<RewriteColorOptions, 'sourceRgbProfile' | 'outputProfile'> {
+export interface ConvertToCmykOptions extends ColorConversionOptions {
   /** ICC profile for untagged DeviceRGB colours. */
   readonly sourceRgbProfile: Uint8Array;
   /** Output-class CMYK profile for conversion and the output intent. */

@@ -45,7 +45,7 @@ export { lineBreaks } from './font/lineBreak/lineBreaks.ts';
 export type { LineBreak, LineBreakKind, LineBreakOptions, LineBreakStrictness } from './font/lineBreak/lineBreaks.ts';
 export { wrapText } from './font/lineBreak/wrapText.ts';
 export type { OverflowWrap, TextMeasure, WrapTextOptions, WrappedLine } from './font/lineBreak/wrapText.ts';
-export type { PdfFont } from './document/fontRecord.ts';
+export type { PdfFont, WritingMode } from './document/fontRecord.ts';
 export { parseIccProfile } from './icc/iccProfile.ts';
 export type { IccProfile, LutTag, ParseIccProfileOptions } from './icc/iccProfile.ts';
 export type { Curve, Matrix3 } from './icc/iccTags.ts';
@@ -147,7 +147,7 @@ export { cmyk, gray, rgb } from './document/color.ts';
 export type { DeviceColor } from './document/color.ts';
 export type { GraphicsStateOptions, PaintOptions, SoftMask } from './document/contentBuilder.ts';
 export type { Separation, SeparationOptions } from './document/separation.ts';
-export type { PdfShading, ShadingOptions, ShadingStop } from './document/shading.ts';
+export type { PdfShading, ShadingCommon, ShadingOptions, ShadingStop } from './document/shading.ts';
 export type { IccBased, IccBasedOptions, IccColor } from './document/iccBased.ts';
 export type { ImageInput, ImageDecodeParms, PrepareFlateImageOptions, PrepareImageLimits, PrepareJpegImageOptions } from './document/encodedImage.ts';
 export { prepareFlateImage, prepareJpegImage } from './document/encodedImage.ts';
@@ -159,6 +159,7 @@ export type {
   ImageColorSpace,
   ImageLayout,
   ImageOptions,
+  ImageSamples,
   ImageSourceOptions,
   PdfImage,
   PreparedImage,
@@ -166,9 +167,14 @@ export type {
 } from './document/image.ts';
 export type { GroupOptions, PdfGroup } from './document/group.ts';
 export type { DocumentPieceInfoInput, PieceData, PieceDataEntries, PieceInfoInput } from './document/pieceInfo.ts';
-export type { BufferedSavedPdf, SavedPdf, SavedPdfStream, StreamedSavedPdf } from './write/savedPdf.ts';
+export type { BufferedSavedPdf, SaveDetails, SavedPdf, SavedPdfStream, StreamedSavedPdf } from './write/savedPdf.ts';
 export type { PdfVersion } from './write/writeDocument.ts';
 export { rect } from './document/rect.ts';
 export type { PdfRect } from './document/rect.ts';
 export { parsePdfDate, pdfDate, pdfDateFromDate, pdfDateString } from './date/pdfDate.ts';
 export type { ParsedPdfDate, PdfDate, PdfDateComponents, PdfDatePrecision } from './date/pdfDate.ts';
+export type { BlendMode } from './content/blendModes.ts';
+export type { CalGraySource, CalRgbSource } from './color/calibratedSource.ts';
+export type { RowConverters } from './color/rowConversion.ts';
+export type { SerializeOptions } from './serialize/serializeObject.ts';
+export type { CopyPageOptions } from './place/copyPage.ts';
