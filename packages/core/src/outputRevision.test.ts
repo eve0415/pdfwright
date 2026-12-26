@@ -51,6 +51,7 @@ const expectedInputs = {
   progressiveJpeg: 'e806106aafd5b4ec9ae4d83fb6b56b09184f6461c67115701a95c02d439708a0',
   progressiveJpegSource: 'c572ed969c98d830584e60158e61fb8be7e4b740a640274c6e40d48c3a7f23e0',
   damagedStreamsSource: 'ad9bb0c3f37d1ea0cb4f7d76be5cd81ff6632b3cd130993fa959c6c4283db2e0',
+  unbalancedSource: '7cf9d93f03b818828da8796659281ea16a4c9d23242785d21d63409a8842bf65',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
   cmykProfilesSource: '408854ba9a0cdea2b15bc112ed2ad9e3d27647b8f667861097d1517e1f3f3be7',
@@ -526,6 +527,21 @@ const damagedStreamsSource = (): Uint8Array<ArrayBuffer> => {
   return latin1Bytes(latin1Text(file).replace('endobj\n12 0 obj', 'endobj12 0 obj\n'));
 };
 
+const repeatedAppend = (source: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const document = loadDocument(source);
+  const page = document.page(0);
+  page.appendContent(content => {
+    content.path(path => path.rect(10, 12, 15, 17));
+    content.fill('nonzero');
+  });
+  page.appendContent(new TextEncoder().encode('0.5 g 3 4 5 6 re f'));
+  page.appendContent(content => {
+    content.path(path => path.rect(30, 12, 15, 17));
+    content.stroke();
+  });
+  return document.save({ mode: 'incremental' }).toBytes();
+};
+
 const undrawnGradient = (source: Uint8Array, profile: Uint8Array): Uint8Array<ArrayBuffer> => {
   const document = loadDocument(source);
   const space = document.iccBased({ profile });
@@ -819,6 +835,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     progressiveJpeg: Uint8Array.from(imageJpeg(1, true)),
     progressiveJpegSource: sourcePage('', '', [], { header: '%PDF-1.2', trailer: fileId }),
     damagedStreamsSource: damagedStreamsSource(),
+    unbalancedSource: sourcePage('', 'Q 0 g q /A BMC BT 0.5 0 0 0.5 0 0 Tm 0 0 5 7 re', [], { trailer: fileId }),
     cmykPdfXSource: cmykPdfXSource(),
     cmykMeshSource: cmykMeshSource(),
     cmykProfilesSource: cmykProfilesSource(),
@@ -858,6 +875,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     progressiveJpegEdit: progressiveJpegEdit(inputs.progressiveJpegSource, inputs.progressiveJpeg),
     undrawnGradient: undrawnGradient(inputs.progressiveJpegSource, inputs.sourceRgbProfile),
     damagedStreams: loadDocument(inputs.damagedStreamsSource).save({ mode: 'full' }).toBytes(),
+    repeatedAppend: repeatedAppend(inputs.unbalancedSource),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cmykProfiles: profiles.save({ mode: 'full' }).toBytes(),

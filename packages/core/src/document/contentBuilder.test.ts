@@ -13,7 +13,7 @@ import { heldContiguousBytes } from '../object/streamBytes.ts';
 
 import { cmyk, gray, rgb } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
-import { entry, objectText, pageResource, reload } from './inspectSaved.ts';
+import { entry, objectText, pageContent, pageResource, reload } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -275,6 +275,46 @@ describe('content builder', () => {
     expect(ascii(finish().data)).toBe('0.5 g\n');
   });
 
+  // ISO 32000-1:2008, 8.6.8, Table 74: k takes four operands, rg three and g one, each from 0.0 to 1.0, and the refused colour does not become the current one, so the white check still sees the zero DeviceCMYK set before it (8.6.7).
+  it.each([
+    ['percentages', { kind: 'DeviceCMYK', components: [1, 50, 3, 0] }],
+    ['a negative component', { kind: 'DeviceCMYK', components: [1, 0.5, -0.3, 0] }],
+    ['a component that is not a number', { kind: 'DeviceGray', components: ['0.5'] }],
+    ['too few DeviceCMYK components', { kind: 'DeviceCMYK', components: [1, 0] }],
+    ['too many DeviceRGB components', { kind: 'DeviceRGB', components: [1, 0, 0, 0] }],
+    ['two DeviceGray components', { kind: 'DeviceGray', components: [1, 0] }],
+    ['no components', { kind: 'DeviceGray' }],
+  ])('refuses a hand-built colour with %s, writing nothing', (_, color) => {
+    const { content, finish } = createContentBuilder(5);
+    content.fillColor(cmyk(0, 0, 0, 0));
+    content.strokeColor(cmyk(0, 0, 0, 0));
+    content.graphicsState({ overprintFill: true, overprintStroke: true, overprintMode: 1 });
+    for (const operation of ['fillColor', 'strokeColor'] as const) {
+      expect(() => {
+        // @ts-expect-error -- a caller without type checking can give a colour any components.
+        content[operation](color);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-components' }));
+    }
+    for (const paint of ['fill', 'stroke'] as const) {
+      expect(() => {
+        content[paint]('nonzero');
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    }
+    expect(ascii(finish().data)).toBe('0 0 0 0 k\n0 0 0 0 K\n/GS1 gs\n');
+  });
+
+  it('keeps the colour set when the caller changes the components given', () => {
+    const components: [number, number, number, number] = [0, 0, 0, 0];
+    const { content, finish } = createContentBuilder(5);
+    content.fillColor({ kind: 'DeviceCMYK', components });
+    components[3] = 1;
+    content.graphicsState({ overprintFill: true, overprintMode: 1 });
+    expect(() => {
+      content.fill('nonzero');
+    }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    expect(ascii(finish().data)).toBe('0 0 0 0 k\n/GS1 gs\n');
+  });
+
   // The refused colour does not become the current colour, so the white check still sees the zero DeviceCMYK set before it (ISO 32000-1:2008, 8.6.7).
   it.each([
     [
@@ -303,6 +343,87 @@ describe('content builder', () => {
     expect(() => {
       paint(content);
     }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+  });
+
+  // ISO 32000-1:2008, 8.2, Figure 9: a path object holds path construction operators, then clipping and painting ones, and no other operator.
+  it.each<[string, (content: ContentBuilder) => void]>([
+    [
+      'save',
+      content => {
+        content.save();
+      },
+    ],
+    [
+      'restore',
+      content => {
+        content.restore();
+      },
+    ],
+    [
+      'transform',
+      content => {
+        content.transform(1, 0, 0, 1, 5, 5);
+      },
+    ],
+    [
+      'lineWidth',
+      content => {
+        content.lineWidth(2);
+      },
+    ],
+    [
+      'lineJoin',
+      content => {
+        content.lineJoin('round');
+      },
+    ],
+    [
+      'lineCap',
+      content => {
+        content.lineCap('round');
+      },
+    ],
+    [
+      'miterLimit',
+      content => {
+        content.miterLimit(4);
+      },
+    ],
+    [
+      'dash',
+      content => {
+        content.dash([1], 0);
+      },
+    ],
+    [
+      'fillColor',
+      content => {
+        content.fillColor(gray(0.5));
+      },
+    ],
+    [
+      'strokeColor',
+      content => {
+        content.strokeColor(gray(0.5));
+      },
+    ],
+    [
+      'graphicsState',
+      content => {
+        content.graphicsState({ fillAlpha: 0.5 });
+      },
+    ],
+  ])('refuses %s while a path is being constructed, writing nothing', (_, operation) => {
+    const { content, finish } = createContentBuilder(5);
+    content.save();
+    content.path(path => path.rect(0, 0, 5, 5));
+    const refused = (): void => {
+      operation(content);
+    };
+    expect(refused).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'text-object' }));
+    content.fill('nonzero');
+    content.restore();
+    expect(ascii(finish().data)).toBe('q\n0 0 5 5 re\nf\nQ\n');
   });
 
   // ISO 32000-1:2008, 8.4.3.2 allows width 0; the check runs on the value as written, so a width that rounds to zero is accepted.
@@ -428,6 +549,32 @@ describe('content builder', () => {
     }).not.toThrow();
   });
 
+  // ISO 32000-1:2008, 8.4.5, Table 58 gives OPM the values 0 and 1, and OP and op booleans.
+  it.each([
+    ['overprintMode', 7],
+    ['overprintMode', 0.5],
+    ['overprintMode', true],
+    ['overprintMode', null],
+    ['overprintFill', 1],
+    ['overprintStroke', 'false'],
+    ['overprintStroke', null],
+  ])('refuses %s %j and keeps the content written and the state set so far', (option, value) => {
+    const { content, finish } = createContentBuilder(5);
+    content.fillColor(cmyk(0, 0, 0, 0));
+    content.graphicsState({ overprintFill: true, overprintMode: 1 });
+    const set = (): void => {
+      content.graphicsState({ overprintFill: false, [option]: value });
+    };
+    expect(set).toThrow(InvalidArgumentError);
+    expect(set).toThrow(expect.objectContaining({ reason: 'graphics-state-options', argument: `options.${option}` }));
+    content.path(path => path.rect(0, 0, 5, 5));
+    expect(() => {
+      content.fill('nonzero');
+    }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    content.clip('nonzero');
+    expect(ascii(finish().data)).toBe('0 0 0 0 k\n/GS1 gs\n0 0 5 5 re\nW\nn\n');
+  });
+
   // ISO 32000-1:2008, 8.4.5, Table 58: OP alone sets both overprint flags, so on a page each flag set alone is written beside the other's current value.
   it.each([
     [{ overprintStroke: true }, '<</OP true/op false>>'],
@@ -454,6 +601,42 @@ describe('content builder', () => {
     ).toBe(expected);
   });
 
+  // ISO 32000-1:2008, 8.4.1, Tables 52 and 53: the path is no part of the graphics state, so no Q after the content drops it, and the next paint on the page would draw it too.
+  it.each<[string, (path: PathBuilder) => PathBuilder]>([
+    ['a rectangle', path => path.rect(10, 10, 20, 20)],
+    ['a move alone', path => path.moveTo(1, 1)],
+    ['a circle', path => path.circle(5, 5, 5)],
+  ])('refuses a page draw, a group and appended content that leave %s neither painted nor clipped', (_, draw) => {
+    const document = createDocument();
+    const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) });
+    const leave = (content: ContentBuilder): void => {
+      content.path(draw);
+    };
+    const refused: unknown = expect.objectContaining({ constructor: ValidationError, reason: 'text-object' });
+    expect(() => {
+      page.draw(leave);
+    }).toThrow(refused);
+    expect(() => document.group({ bbox: rect(pt(0), pt(0), pt(9), pt(9)) }, leave)).toThrow(refused);
+    page.draw(content => {
+      content.path(path => path.rect(60, 60, 20, 20));
+      content.fill('nonzero');
+    });
+    const loaded = reload(document.save());
+    expect(() => {
+      loaded.page(0).appendContent(leave);
+    }).toThrow(refused);
+    expect(pageContent(reload(loaded.save()), 0)).toBe('q\n60 60 20 20 re\nf\nQ\n');
+  });
+
+  it.each(['fill', 'stroke', 'fillAndStroke', 'clip'] as const)('ends a path with %s', operation => {
+    expect(
+      outcome(content => {
+        content.path(path => path.rect(0, 0, 5, 5));
+        content[operation]('nonzero');
+      }),
+    ).toBe(`0 0 5 5 re\n${{ fill: 'f\n', stroke: 'S\n', fillAndStroke: 'B\n', clip: 'W\nn\n' }[operation]}`);
+  });
+
   it('refuses a retained path builder after finish', () => {
     const { content, finish } = createContentBuilder(5);
     let retained: PathBuilder | undefined;
@@ -461,7 +644,8 @@ describe('content builder', () => {
       retained = path;
       return path.moveTo(0, 0);
     });
-    expect(ascii(finish().data)).toBe('0 0 m\n');
+    content.stroke();
+    expect(ascii(finish().data)).toBe('0 0 m\nS\n');
     expect(() => retained?.moveTo(1, 1)).toThrow(ValidationError);
   });
 
@@ -626,7 +810,8 @@ describe('properties', () => {
 const written = (draw: (path: PathBuilder) => PathBuilder, fractionDigits = 5): string => {
   const { content, finish } = createContentBuilder(fractionDigits);
   content.path(draw);
-  return ascii(finish().data);
+  content.fill('nonzero');
+  return ascii(finish().data).replace(/f\n$/u, '');
 };
 
 // The error a draw throws, and what the builder holds after it.
@@ -635,6 +820,7 @@ const refusal = (draw: (path: PathBuilder) => PathBuilder): { error: unknown; da
   let error: unknown;
   try {
     content.path(draw);
+    content.fill('nonzero');
   } catch (error_: unknown) {
     error = error_;
   }

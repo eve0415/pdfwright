@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
 import { pt } from '../length/length.ts';
+import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { cmyk, gray } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
@@ -35,6 +36,11 @@ const overprintPage = (document: PdfDocument, group?: PageOptions['group']): ((d
   };
 };
 
+const overprintBox = (content: ContentBuilder): void => {
+  content.graphicsState({ overprintFill: true, overprintStroke: true, overprintMode: 1 });
+  content.path(path => path.rect(0, 0, 20, 20));
+};
+
 describe('white overprint guard', () => {
   it('rejects direct zero DeviceCMYK fill under OPM 1 unless acknowledged', () => {
     const { content } = createContentBuilder(5);
@@ -61,6 +67,25 @@ describe('white overprint guard', () => {
     expect(() => {
       content.fill('nonzero');
     }).not.toThrow();
+  });
+
+  // The operand written decides, so a tint that rounds to 0 at the fraction digits is white, and one that rounds to the last digit is ink.
+  it.each([
+    { fractionDigits: 5, tint: 0.000004, operand: '0', white: true },
+    { fractionDigits: 5, tint: 0.000006, operand: '0.00001', white: false },
+    { fractionDigits: 1, tint: 0.04, operand: '0', white: true },
+    { fractionDigits: 1, tint: 0.06, operand: '0.1', white: false },
+  ])('judges a tint of $tint written with $fractionDigits fraction digits as $operand', ({ fractionDigits, tint, operand, white }) => {
+    const { content, finish } = createContentBuilder(fractionDigits);
+    content.fillColor(cmyk(0, 0, 0, tint));
+    content.graphicsState({ overprintFill: true, overprintMode: 1 });
+    let refused = false;
+    try {
+      content.fill('nonzero');
+    } catch (error: unknown) {
+      refused = error instanceof ValidationError && error.reason === 'invisible-overprint';
+    }
+    expect([refused, latin1Text(finish().data)]).toStrictEqual([white, `0 0 0 ${operand} k\n/GS1 gs\n${white ? '' : 'f\n'}`]);
   });
 
   it('checks the painting operation flag and restores state across q/Q', () => {
@@ -155,6 +180,7 @@ describe('white overprint guard', () => {
       expect(() => {
         fillBox(content);
       }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      content.clip('nonzero');
     });
   });
 
@@ -220,6 +246,32 @@ describe('white overprint through groups', () => {
       }).toThrow(ValidationError);
       content.group(inheritsColour, IDENTITY, { acknowledgeInvisibleOverprint: true });
     });
+  });
+
+  // The inherited fill colour alone would make a white fill invisible, but the refused stroke leaves neither paint in the group.
+  it('keeps no requirement of the fill when the stroke of the same fillAndStroke is refused', () => {
+    const document = createDocument();
+    const refused = document.group({ bbox: BOX, isolated: true, colorSpace: 'DeviceCMYK' }, content => {
+      content.strokeColor(cmyk(0, 0, 0, 0));
+      overprintBox(content);
+      expect(() => {
+        content.fillAndStroke('nonzero');
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+      content.clip('nonzero');
+    });
+    const painted = document.group({ bbox: BOX, isolated: true, colorSpace: 'DeviceCMYK' }, content => {
+      content.strokeColor(cmyk(0, 0, 0, 1));
+      overprintBox(content);
+      content.fillAndStroke('nonzero');
+    });
+    document.addPage({ mediaBox: BOX }).draw(content => {
+      content.fillColor(cmyk(0, 0, 0, 0));
+      content.group(refused, IDENTITY);
+      expect(() => {
+        content.group(painted, IDENTITY);
+      }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'invisible-overprint' }));
+    });
+    expect(pageContent(reload(document.save()), 0)).toBe('q\n0 0 0 0 k\nq\n1 0 0 1 0 0 cm\n/Fm1 Do\nQ\nQ\n');
   });
 
   it('passes a nested group requirement to the group that places it', () => {

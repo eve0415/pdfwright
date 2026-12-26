@@ -16,6 +16,12 @@ A page whose `Resources` cannot be parsed or is not a dictionary still loads, an
 - `listFonts`, `listColorants` and `extractText` report a `Resources` entry that cannot be parsed or is neither a dictionary nor a stream on that page.
 - `compareDocuments` reports a `Resources` entry that cannot be parsed as an `undecodable` difference, compares no resources on that page, and compares its fonts as if that page had none.
 
+### Content that leaves a scope open
+
+`appendContent` reads the content a page already has, so that new content starts in the graphics state the page starts with even when that content leaves a `q`, a path, a text object or a marked-content sequence open, or restores more states than it saves. A page whose content cannot be read, an operand nested deeper than `maxNesting` included, leaves an inline image without its `ID` or `EI`, or restores 28 or more states it never saved, is refused with `ValidationError` reason `page-content-unchecked`. Pass `isolate: false` to append without reading that content, in whatever graphics state it leaves.
+
+On a page whose content restores more states than it saves, the append can change how that content itself looks: each `Q` with no `q` of its own then restores the state the page starts with, where readers otherwise ignore it, so what the page draws after it loses the transform, clip and colours set before it. `isolate: false` leaves that drawing as it was.
+
 ### Page tree depth
 
 The `maxPageTreeDepth` load option limits page tree levels from the root through a page to 256 by default and throws `ResourceLimitError` when exceeded.

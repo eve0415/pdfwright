@@ -130,5 +130,6 @@
  * They include `renderPage` of a page of two damaged TrueType glyphs, one whose glyf entry declares points it holds no coordinates of and a composite that fails after placing a component, charged the points they declare, read and copy.
  * They include `renderPage` of a page of 1,025 fonts, whose last entry for finding glyphs is made in place of another and charges nothing for its Differences array.
  * They include `renderPage` of a glyph of a TrueType font whose name has an underscore and is in the program's post table alone, charged the points of that glyph's outline and not of the glyph of the character its name decomposes to.
+ * They include two calls of `appendContent` on a page whose own content the first decodes to isolate and the second does not read, and `addResource` on each of four pages with resources of their own, each page's read once to tell that no other page shares them.
  */
-export const CHARGE_REVISION: number = 110;
+export const CHARGE_REVISION: number = 111;

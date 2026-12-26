@@ -99,7 +99,7 @@ export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';
 export type { BoxName, EffectiveBox, EffectiveBoxes, LoadedPage, ResourcesEntry } from './document/loadedPage.ts';
 export type { PageGeometry } from './document/pageGeometry.ts';
-export type { ResourceCategory } from './document/pageResources.ts';
+export type { ResourceCategory } from './document/resourceSharing.ts';
 export type { SaveWarning, SaveWarningCode } from './save/saveWarning.ts';
 export type { LoadWarning, LoadWarningCode } from './parse/loadWarning.ts';
 export type { InspectWarning, InspectWarningCode } from './content/inspectWarning.ts';

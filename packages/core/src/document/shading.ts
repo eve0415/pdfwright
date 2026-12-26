@@ -10,7 +10,7 @@ import { formatNumber } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
-import { copyColor } from './separation.ts';
+import { copyColor, DEVICE_COMPONENTS } from './color.ts';
 
 /** A colour at a place along a gradient, from 0 at its start to 1 at its end, placed to the nearest 1/100,000. Two stops at one offset make a hard edge; of several at 0 only the last shows, and of several at 1 only the first, past the ends too. */
 export interface ShadingStop {
@@ -58,8 +58,6 @@ interface Stop {
   readonly at: number;
   readonly components: ReadonlyArray<number>;
 }
-
-const DEVICE_COMPONENTS = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 } as const satisfies Record<DeviceColor['kind'], number>;
 
 type SpaceValue = (space: ShadingSpace) => PdfDirectObject;
 

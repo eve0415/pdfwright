@@ -7,6 +7,8 @@ import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 
+import { inColorRange } from './color.ts';
+
 /** The ICC profile of an ICCBased colour space (ISO 32000-1:2008, 8.6.5.5): an input, display, output or colour space profile with Gray, RGB or CMYK data. */
 export interface IccBasedOptions {
   /** The profile bytes, copied when the space is created. */
@@ -22,7 +24,7 @@ export interface IccBased {
   readonly color: (...components: Array<number>) => IccColor;
 }
 
-/** A colour in an ICCBased space, as `IccBased.color` returns it; `fillColor` and `strokeColor` refuse one whose component count differs from its space's with ValidationError reason `color-components`. */
+/** A colour in an ICCBased space, as `IccBased.color` returns it; `fillColor` and `strokeColor` refuse one whose component count differs from its space's, or with a component outside 0 to 1, with ValidationError reason `color-components`. */
 export interface IccColor {
   readonly kind: 'ICCBased';
   readonly space: IccBased;
@@ -79,8 +81,7 @@ export const createIccBased = (components: 1 | 3 | 4): IccBased => {
     kind: 'ICCBased',
     components,
     color: (...values: Array<number>): IccColor => {
-      // ISO 32000-1:2008, 8.6.5.5, Table 69: Gray, RGB and CMYK components range from 0.0 to 1.0.
-      if (values.length !== components || !values.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1)) {
+      if (values.length !== components || !values.every(value => inColorRange(value))) {
         throw new ValidationError(`an ICCBased colour needs ${String(components)} components in [0, 1]`, 'color-components');
       }
       return Object.freeze({ kind: 'ICCBased', space, components: Object.freeze([...values]) });

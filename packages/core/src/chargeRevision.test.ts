@@ -130,6 +130,7 @@ const expectedInputs = {
   heldLoadSource: 'd70a38d0ec9ebb569c54be675b10b83578cdcc9e9ae5b4525ccbc04ec09dfaa9',
   pollStringSource: '20730eb9b3ca0a5969929ecdb1e32b11747e58ed77f707c538b55f33083b9e45',
   targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
+  ownResourcesSource: '85ca5487808e6e57ea44d3b4a178c2a9f2f6c824d3753699d3350bed8cdcb3de',
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
   rectangleFillSource: '0e56c7aaab62a1229afa84ec182be0ed707f5a0c58f123b085ad5ead0f866cec',
   curveFillSource: 'd862377c197224e1522861c43245be6caf869ef614b5073c4f1bd450eb19aa8d',
@@ -1941,6 +1942,27 @@ const targetSource = (): Uint8Array<ArrayBuffer> =>
       ],
     },
   ]).bytes;
+
+// Four pages, each with an indirect Resources object of its own whose ExtGState is an indirect object of its own, the first with content that restores a state it never saved and leaves one open.
+const ownResourcesSource = (): Uint8Array<ArrayBuffer> => {
+  const pages = [10, 20, 30, 40];
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: `<</Type/Pages/Kids[${pages.map(page => `${String(page)} 0 R`).join(' ')}]/Count 4/MediaBox[0 0 140 100]>>` },
+        { number: 3, body: streamBody('', `Q ${FILL} q 2 0 0 2 0 0 cm`) },
+        ...pages.flatMap((page, index) => [
+          { number: page, body: `<</Type/Page/Parent 2 0 R/Resources ${String(page + 1)} 0 R${index === 0 ? '/Contents 3 0 R' : ''}>>` },
+          { number: page + 1, body: `<</ExtGState ${String(page + 2)} 0 R>>` },
+          { number: page + 2, body: '<<>>' },
+        ]),
+      ],
+    },
+  ]).bytes;
+};
 
 // Two pages: the first draws content from two streams that the files divide at different line feeds, which joined with a line feed between them are the same (ISO 32000-1:2008, 7.7.3.3, Table 30), and the second and the catalog's Lang differ between them.
 const compareSource = (language: string, fill: string, parts: readonly [string, string]): Uint8Array<ArrayBuffer> =>
@@ -4148,6 +4170,7 @@ const inputs = {
   placeSource: placeSource(),
   indirectContentsSource: indirectContentsSource(),
   targetSource: targetSource(),
+  ownResourcesSource: ownResourcesSource(),
   compareSourceA: compareSource('en', '0.5 g', ['0 0 1 rg\n10 10 30 30 re f', '1 0 0 rg 50 50 20 20 re f']),
   compareSourceB: compareSource('de', '0.25 g', ['0 0 1 rg', '10 10 30 30 re f\n1 0 0 rg 50 50 20 20 re f']),
   pngRows: Uint8Array.from(pngRows),
@@ -5785,6 +5808,22 @@ const chargeMeasurements = () => {
             document.save({ mode: 'incremental' }).toBytes();
           },
         };
+      }),
+    // The second append reads nothing of the content the first isolated.
+    'appendContent.isolated': () =>
+      charged(inputs.ownResourcesSource, document => {
+        for (const width of [2, 3]) {
+          document.page(0).appendContent(content => {
+            content.lineWidth(width);
+          });
+        }
+      }),
+    // Each page's resources are read once to tell that no other page shares them, and again only where an addition edited them.
+    'addResource.everyPage': () =>
+      charged(inputs.ownResourcesSource, document => {
+        for (let index = 0; index < 4; index++) {
+          document.page(index).addResource('ExtGState', pdfDictionary());
+        }
       }),
     // The file declares PDF 1.2, older than the colour space and the gradient, so the save reads the catalog to raise the version, though nothing draws with either.
     'save.undrawnGradient': () =>

@@ -5,7 +5,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfNameFromBytes, pdfReal } from '../object/pdfObject.ts';
 
-import { cmyk, gray, rgb } from './color.ts';
+import { copyColor } from './color.ts';
 
 /** A colorant name in text or raw bytes and its alternate colour; `All` and `None` require matching `allow` or raise ValidationError reason `reserved-colorant`, and optional ASCII policy raises `colorant-ascii-only` under ISO 32000-1:2008, 8.6.6.4. */
 export interface SeparationOptions {
@@ -26,17 +26,6 @@ export interface SeparationRecord {
   readonly name: Uint8Array;
   readonly alternate: DeviceColor;
 }
-
-/** A device colour checked as its constructor checks one, with components of its own. */
-export const copyColor = (color: DeviceColor): DeviceColor => {
-  if (color.kind === 'DeviceCMYK') {
-    return cmyk(...color.components);
-  }
-  if (color.kind === 'DeviceRGB') {
-    return rgb(...color.components);
-  }
-  return gray(color.components[0]);
-};
 
 export const colorantKey = (name: Uint8Array): string => [...name].map(byte => byte.toString(16).padStart(2, '0')).join('');
 

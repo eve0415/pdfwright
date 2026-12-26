@@ -349,6 +349,18 @@ describe('content operations', () => {
     expect([image?.operator, image?.operands, image?.offset, image?.start, image?.end]).toStrictEqual(['BI', [integer(0)], 4, 2, end]);
   });
 
+  it('marks an inline image whose data no EI ends, whatever the data ends with', () => {
+    const image = 'BI /W 1 /H 1 /BPC 8 /CS /G ID a';
+    expect([' EI', ' EI q', 'EI', '', 'EIq', ' EIq'].map(end => spansAndLeftOver(`${image}${end}`)[0][0]?.unendedImage)).toStrictEqual([
+      undefined,
+      undefined,
+      undefined,
+      true,
+      true,
+      true,
+    ]);
+  });
+
   it('starts the span of a BI at BI when its operand is in an earlier stream', () => {
     const spans = [...readContentByteSpans([latin1Bytes('0'), latin1Bytes('BI /W 1 /H 1 /BPC 8 /CS /G ID A EI')], 32)].map(operation => [
       operation.stream,

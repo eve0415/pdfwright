@@ -106,6 +106,7 @@ describe('page-piece data and indirect objects', () => {
     const document = createDocument({ info: { modificationDate: lastModified } });
     const group = document.group({ bbox: rect(pt(0), pt(0), pt(20), pt(20)) }, content => {
       content.path(path => path.rect(0, 0, 20, 20));
+      content.fill('nonzero');
     });
     group.pieceInfo({ lastModified, data: new Map([[new Uint8Array([0x82, 0x62]), { private: { kind: 'integer', value: 7 } }]]) });
     document.pieceInfo({ data: { App: { private: { kind: 'boolean', value: true } } } });
@@ -254,6 +255,7 @@ describe('page-piece data and indirect objects', () => {
     const document = createDocument({ info: { modificationDate: lastModified } });
     const group = document.group({ bbox: rect(pt(0), pt(0), pt(20), pt(20)) }, content => {
       content.path(path => path.rect(0, 0, 20, 20));
+      content.fill('nonzero');
     });
     const data = new Map<string | Uint8Array, PieceData>([
       ['App', piece(1)],

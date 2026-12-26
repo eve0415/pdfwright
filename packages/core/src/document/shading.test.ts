@@ -467,12 +467,15 @@ describe('shading', () => {
         { offset: 1, color: blue },
       ]),
     );
-    expect(() => {
+    const shadeInPath = (): void => {
       document.addPage({ mediaBox }).draw(content => {
         content.path(path => path.rect(0, 0, 1, 1));
         content.shading(shading);
       });
-    }).toThrow(expect.objectContaining({ reason: 'text-object' }));
+    };
+    expect(shadeInPath).toThrow(expect.objectContaining({ reason: 'text-object' }));
+    // The refusal names what was refused, not another kind of object drawn between paths.
+    expect(shadeInPath).toThrow(/shading/u);
     expect(() => {
       createDocument()
         .addPage({ mediaBox })

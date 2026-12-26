@@ -1,0 +1,238 @@
+import type { PdfReference } from '../object/pdfObject.ts';
+import type { EditedObjects } from './editedObjects.ts';
+import type { PageEntry, TreeNode } from './pageTree.ts';
+
+import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { ParseError } from '../error/parseError.ts';
+import { dictionaryOf, referenceKey } from '../object/objectValues.ts';
+import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
+import { currentMeter } from '../operation/operation.ts';
+
+/** The resource dictionary categories of ISO 32000-1:2008, 7.8.3, Table 33 that map names to resources. */
+export type ResourceCategory = 'ExtGState' | 'ColorSpace' | 'Pattern' | 'Shading' | 'XObject' | 'Font' | 'Properties';
+
+const CATEGORIES = ['ExtGState', 'ColorSpace', 'Pattern', 'Shading', 'XObject', 'Font', 'Properties'] as const satisfies ReadonlyArray<ResourceCategory>;
+const CATEGORY_KEYS = CATEGORIES.map(category => ({ category, key: pdfName(category).bytes }));
+
+const RESOURCES = pdfName('Resources').bytes;
+
+// The keys of the indirect Resources object and category objects that one page or page tree node names, undefined when it has no Resources, or that an object read for them does not parse.
+type Named = ReadonlyArray<string> | 'damaged' | undefined;
+
+interface Reach {
+  readonly keys: ReadonlyArray<string>;
+  readonly damaged: boolean;
+  /** The object number of the page's own Resources reference, a change of which can change `keys`. */
+  readonly through: number | undefined;
+}
+
+const categoryKey = (category: ResourceCategory, reference: PdfReference): string => `${category} ${referenceKey(reference)}`;
+
+/**
+ * How many pages of a document reach each indirect Resources object and each indirect category object of one, for telling whether an object may be changed in place for one page (ISO 32000-1:2008, 7.8.3).
+ * A question reads pages only until it finds one that shares the object, and each page read is kept, so that the questions of a document's pages together read each page once; an edit has the pages that read the edited object read again at the next question.
+ */
+export class ResourceSharing {
+  private readonly objects: EditedObjects;
+  private readonly pages: ReadonlyArray<PageEntry>;
+  // The reach of each of the first pages, as many as were read, and how many of them reach each key.
+  private reaches: Array<Reach> = [];
+  private readonly counts = new Map<string, number>();
+  private damaged = 0;
+  private readonly pageOf = new Map<number, number>();
+  private readonly dependents = new Map<number, Set<number>>();
+  // What each page tree node read gives the pages under it, and the numbers of the objects that was read from, a change of which has every page read again.
+  private readonly nodes = new Map<TreeNode, Named>();
+  private readonly nodeObjects = new Set<number>();
+  // The Resources objects that do not parse, each parsed once however many pages name it.
+  private readonly failed = new Set<number>();
+  private revision: number;
+
+  constructor(objects: EditedObjects, pages: ReadonlyArray<PageEntry>) {
+    this.objects = objects;
+    this.pages = pages;
+    this.revision = objects.objectRevision;
+  }
+
+  /** Whether a page other than `page` has the object `reference` names as its Resources, own or inherited. */
+  resources(page: PageEntry, reference: PdfReference): boolean {
+    return this.reachedByAnother(page, referenceKey(reference), false);
+  }
+
+  /** Whether a page other than `page` has the object `reference` names as the `category` of its Resources, or may have it. */
+  category(page: PageEntry, category: ResourceCategory, reference: PdfReference): boolean {
+    // Resources that do not parse may still name a category object of the file, so it is treated as shared and copied rather than changed; they cannot name an object added since loading, such as that copy. The same goes for a category Table 33 does not have, which only a caller without type checking can ask about.
+    const unknown = !this.objects.added(reference.objectNumber);
+    return CATEGORIES.includes(category) ? this.reachedByAnother(page, categoryKey(category, reference), unknown) : unknown;
+  }
+
+  private reachedByAnother(page: PageEntry, key: string, countDamaged: boolean): boolean {
+    const shared = (): boolean => {
+      const own = this.reaches[this.pageOf.get(page.reference.objectNumber) ?? this.reaches.length];
+      const reaching = (this.counts.get(key) ?? 0) - (own?.keys.includes(key) === true ? 1 : 0);
+      return reaching > 0 || (countDamaged && this.damaged - (own?.damaged === true ? 1 : 0) > 0);
+    };
+    try {
+      this.update();
+      while (!shared()) {
+        const next = this.pages[this.reaches.length];
+        if (next === undefined) {
+          return false;
+        }
+        this.pageOf.set(next.reference.objectNumber, this.reaches.length);
+        this.reaches.push(this.counted(this.reaches.length, next));
+      }
+      return true;
+    } catch (error: unknown) {
+      // A call that ends in an error gives back the warnings it reported, so what it read is read again.
+      this.forget();
+      throw error;
+    }
+  }
+
+  private forget(): void {
+    this.reaches = [];
+    this.damaged = 0;
+    for (const kept of [this.counts, this.pageOf, this.dependents, this.nodes, this.nodeObjects, this.failed]) {
+      kept.clear();
+    }
+  }
+
+  // Reads again the pages that read an object edited since the last question.
+  private update(): void {
+    const { objects } = this;
+    const revision = objects.objectRevision;
+    if (revision === this.revision) {
+      return;
+    }
+    const stale = new Set<number>();
+    const edited = (objectNumber: number): boolean => {
+      this.failed.delete(objectNumber);
+      const page = this.pageOf.get(objectNumber);
+      if (page !== undefined) {
+        stale.add(page);
+      }
+      for (const dependent of this.dependents.get(objectNumber) ?? []) {
+        stale.add(dependent);
+      }
+      return this.nodeObjects.has(objectNumber);
+    };
+    if (objects.changedSince(this.revision, edited, currentMeter())) {
+      this.forget();
+    }
+    for (const index of stale) {
+      this.uncount(index);
+    }
+    for (const index of stale) {
+      const page = this.pages[index];
+      if (page !== undefined && index < this.reaches.length) {
+        this.reaches[index] = this.counted(index, page);
+      }
+    }
+    this.revision = revision;
+  }
+
+  private uncount(index: number): void {
+    const reach = this.reaches[index];
+    for (const key of reach?.keys ?? []) {
+      this.counts.set(key, (this.counts.get(key) ?? 0) - 1);
+    }
+    this.damaged -= reach?.damaged === true ? 1 : 0;
+    if (reach?.through !== undefined) {
+      this.dependents.get(reach.through)?.delete(index);
+    }
+  }
+
+  private counted(index: number, page: PageEntry): Reach {
+    const reach = this.read(page);
+    for (const key of reach.keys) {
+      this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    }
+    this.damaged += reach.damaged ? 1 : 0;
+    if (reach.through !== undefined) {
+      const dependents = this.dependents.get(reach.through);
+      if (dependents === undefined) {
+        this.dependents.set(reach.through, new Set([index]));
+      } else {
+        dependents.add(index);
+      }
+    }
+    return reach;
+  }
+
+  private read(page: PageEntry): Reach {
+    let through: number | undefined;
+    const own = this.named(page.reference, objectNumber => {
+      through = objectNumber;
+    });
+    // ISO 32000-1:2008, 7.7.3.4: as when reading the page, no ancestor's Resources applies instead of one that does not parse.
+    const named = own ?? this.inherited(page.parent);
+    return named === 'damaged' ? { keys: [], damaged: true, through } : { keys: named ?? [], damaged: false, through };
+  }
+
+  // What the nearest node above that has a Resources names, remembered for every node passed.
+  private inherited(parent: TreeNode | undefined): Named {
+    const passed: Array<TreeNode> = [];
+    let named: Named;
+    for (let node = parent; node !== undefined && named === undefined; node = node.parent) {
+      if (this.nodes.has(node)) {
+        named = this.nodes.get(node);
+        break;
+      }
+      passed.push(node);
+      this.nodeObjects.add(node.reference.objectNumber);
+      named = this.named(node.reference, objectNumber => {
+        this.nodeObjects.add(objectNumber);
+      });
+    }
+    for (const node of passed) {
+      this.nodes.set(node, named);
+    }
+    return named;
+  }
+
+  // What the Resources entry of one page or page tree node names; `through` takes the number of the object a reference there names.
+  private named(holder: PdfReference, through: (objectNumber: number) => void): Named {
+    // The entry and the categories of the dictionary it names, each looked up once.
+    chargeItems(1 + CATEGORIES.length);
+    let reference: PdfReference | undefined;
+    try {
+      const dictionary = this.objects.resolve(holder.objectNumber, holder.generation);
+      if (dictionary.kind !== 'dictionary') {
+        return 'damaged';
+      }
+      const value = dictionary.entries.get(RESOURCES);
+      if (value?.kind === 'reference') {
+        reference = value;
+        through(value.objectNumber);
+        if (this.failed.has(value.objectNumber)) {
+          return 'damaged';
+        }
+      }
+      const resources = this.objects.deref(value);
+      // A reference to a missing object reads as null (7.3.10), which is the same as an absent entry (7.3.7).
+      if (resources === undefined || resources.kind === 'null') {
+        return undefined;
+      }
+      const keys = reference === undefined ? [] : [referenceKey(reference)];
+      // Content interpretation reads the dictionary of a stream given as Resources, so its categories count too.
+      const entries = dictionaryOf(resources);
+      for (const { category, key } of CATEGORY_KEYS) {
+        const entry = entries?.get(key);
+        if (entry?.kind === 'reference') {
+          keys.push(categoryKey(category, entry));
+        }
+      }
+      return keys;
+    } catch (error: unknown) {
+      if (!(error instanceof ParseError) || error instanceof GenerationMismatchError) {
+        throw error;
+      }
+      if (reference !== undefined) {
+        this.failed.add(reference.objectNumber);
+      }
+      return 'damaged';
+    }
+  }
+}
