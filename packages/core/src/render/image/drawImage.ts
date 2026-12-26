@@ -30,7 +30,7 @@ import { bandPixels } from '../path.ts';
 
 import { gridLine, gridTolerance, imageBand, pastLine, squareMeetsBand, withImageCoverage } from './imageCoverage.ts';
 import { describeImage } from './imageDescription.ts';
-import { maskWords, matteCodes, planOf } from './imagePlan.ts';
+import { isJpeg, maskWords, matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows } from './sampleRows.ts';
 import { alphaRow, colourKeyRow, unblendRow } from './samples.ts';
 
@@ -461,8 +461,6 @@ const readRows = (
   return { rows: index, damage: undefined };
 };
 
-const isJpeg = (stream: SampleStream): boolean => stream.filters.at(-1)?.name === 'DCTDecode';
-
 // The cells a JPEG stream is reduced onto along each axis, by which openSampleRows picks the scale it is decoded at (jpegScaleOf); undefined for any other stream.
 const jpegCellsOf = (stream: SampleStream, fromDevice: Matrix, width: number, height: number): ReducedCells | undefined => {
   if (!isJpeg(stream)) {
@@ -700,15 +698,22 @@ const drawCovered = (
           reason: undefined,
         });
       }
-      // A mask whose rows part from the image's is reduced onto its own grid afterwards, read from this opening, so that its data is read and charged once. Until then it is held as the lock-step mask is held while the image is read, and has read no row. A JPEG mask opened at full scale for its Matte, which rows that part cannot remove, is closed instead and opened again where it may be decoded at an eighth of its size.
+      // A mask whose rows part from the image's is reduced onto its own grid afterwards, read from this opening, so that its data is read and charged once. Until then it is held as the lock-step mask is held while the image is read, and has read no row. A JPEG mask opened at full scale for its Matte, which rows that part cannot remove, is closed instead and opened again below, its frame read a second time and charged again, where it may be decoded at an eighth of its size.
       maskSource = matted && isJpeg(mask.image.stream) && (opened.width !== source.width || opened.height !== source.height) ? undefined : opened;
       if (maskSource === undefined) {
         opened.rows.return?.(undefined);
       }
     }
     const lockStep = maskSource !== undefined && maskSource.width === source.width && maskSource.height === source.height ? maskSource : undefined;
-    const maskGrid = mask === undefined || lockStep !== undefined ? undefined : gridOf(fromDevice, part.band, mask.image.width, mask.image.height);
-    if (maskGrid !== undefined && mask !== undefined && !exact(maskGrid, mask.image.width, mask.image.height)) {
+    // A mask reduced onto its own grid is read after the image's rows, but a JPEG mask is opened here, which reads its headers alone, since its rows are its frame's, whatever its dictionary says.
+    let separate: SampleRows | Failure | undefined = maskSource;
+    if (separate === undefined && mask !== undefined && isJpeg(mask.image.stream)) {
+      separate = openMask(page, mask, fromDevice);
+      maskSource = separate.kind === 'rows' ? separate : undefined;
+    }
+    const maskSize = maskSource ?? { width: mask?.image.width ?? 0, height: mask?.image.height ?? 0, bits: mask?.image.bitsPerComponent ?? 0 };
+    const maskGrid = mask === undefined || lockStep !== undefined ? undefined : gridOf(fromDevice, part.band, maskSize.width, maskSize.height);
+    if (maskGrid !== undefined && mask !== undefined && !exact(maskGrid, maskSize.width, maskSize.height)) {
       return refuse({
         kind: 'placeholder',
         warning: 'image-over-limit',
@@ -737,7 +742,7 @@ const drawCovered = (
     }
     if (maskGrid !== undefined && mask !== undefined) {
       const maskCells = maskGrid.window.columns.end - maskGrid.window.columns.start;
-      reserved += windowCells(maskGrid) + readingBytes(maskCells, 1, mask.image.width, rowBytes(mask.image.width, 1, mask.image.bitsPerComponent));
+      reserved += windowCells(maskGrid) + readingBytes(maskCells, 1, maskSize.width, rowBytes(maskSize.width, 1, maskSize.bits));
     }
     // Buffers whose bytes pass 2^53 pass any reservation, and are refused as one that does not fit.
     if (!Number.isSafeInteger(reserved)) {
@@ -777,7 +782,7 @@ const drawCovered = (
           cells: allocate(Uint8Array, windowCells(maskGrid), "an image mask's cells"),
           smooth: smoothingOf(maskGrid, mask.image.width, mask.image.height, description.interpolate),
         };
-        const maskRead = readMask(page, fromDevice, mask, maskPlane, maskSource, !failures.some(failure => failure.kind === 'placeholder'));
+        const maskRead = readMask(page, fromDevice, mask, maskPlane, separate, !failures.some(failure => failure.kind === 'placeholder'));
         if (maskRead !== undefined) {
           failures.push(maskRead);
         }
@@ -873,9 +878,7 @@ const readColour = (
   const srgb = indices ? allocate(Uint8Array, samples * 4, "a row of an image's colours") : undefined;
   const packed = indices ? allocate(Uint8Array, samples * 3, "a row of an image's packed colours") : undefined;
   const readAlpha =
-    mask !== undefined && lockStep !== undefined && space !== undefined
-      ? maskReader(columns, mask.image.bitsPerComponent, mask, "a row of an image's alpha")
-      : undefined;
+    mask !== undefined && lockStep !== undefined && space !== undefined ? maskReader(columns, lockStep.bits, mask, "a row of an image's alpha") : undefined;
   const ownAlpha = plan.colourKey !== undefined || space === undefined ? allocate(Uint8Array, samples, "a row of an image's alpha") : undefined;
   const mode = indices || ownBits ? 'indices' : 'codes';
   // Whether the error that ended the reading came from the mask's rows, read in step with the image's, and how many of the mask's rows were read.
@@ -951,10 +954,10 @@ const readMask = (
   fromDevice: Matrix,
   mask: MaskPlan,
   plane: Plane,
-  opened: Extract<SampleRows, { readonly kind: 'rows' }> | undefined,
+  opened: SampleRows | Failure | undefined,
   draw: boolean,
 ): Failure | undefined => {
-  // A mask not opened already is opened here: a mask of another size than its image, or a JPEG mask opened at full scale for its Matte and closed, whose frame is then read a second time, and charged again, to be decoded at the scale its own grid allows.
+  // A mask of another size than its image that is not a JPEG is opened here.
   const source = opened ?? openMask(page, mask, fromDevice);
   if (source.kind === 'partial') {
     return { ...source, kind: 'placeholder', warning: 'image-damaged' };

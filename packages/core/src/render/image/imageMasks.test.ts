@@ -759,6 +759,70 @@ describe('a JPEG whose samples a colour key or a lookup reads, drawn reduced eig
   });
 });
 
+describe('a mask behind DCTDecode', () => {
+  // A 16 by 16 grey JPEG of four flat blocks of 8 by 8, 188 and 68 over 28 and 228.
+  const MASK = dcJpeg({ width: 16, height: 16, differences: [60, -120, -40, 200] });
+  const TOP = [orange(188), orange(188), orange(68), orange(68)];
+  const BOTTOM = [orange(28), orange(28), orange(228), orange(228)];
+  const ALPHAS = rgbaRows(TOP, TOP, BOTTOM, BOTTOM);
+  // An image of `width` by 16 samples of 200 100 50 over 4 by 4 pixels, a reduction too small for the JPEG to be decoded at an eighth of its size, under the JPEG as a soft mask whose dictionary holds `entries`.
+  const masked = (width: number, entries: string) => {
+    const page = renderImagePage({
+      width: 4,
+      height: 4,
+      content: '4 0 0 4 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(
+          100,
+          `/Width ${String(width)}/Height 16/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 101 0 R`,
+          Uint8Array.from(Array.from({ length: 16 * width }, () => [200, 100, 50]).flat()),
+        ),
+        softMask(101, `${entries}/Filter/DCTDecode`, MASK),
+      ],
+    });
+    return { rgba: [...page.rgba], warnings: page.warnings };
+  };
+
+  it.each([1, 2, 4, 8, 16])('gives alpha from its 8-bit samples when its BitsPerComponent is %i, beside an image of its size and of another', bits => {
+    const entries = `/Width 16/Height 16/BitsPerComponent ${String(bits)}`;
+    const expected = { rgba: ALPHAS, warnings: [] };
+    expect([masked(16, entries), masked(17, entries)]).toStrictEqual([expected, expected]);
+  });
+
+  it('is reduced by the size of its frame when its Width and Height give another, as an image is', () => {
+    const expected = { rgba: ALPHAS, warnings: [] };
+    expect([masked(16, '/Width 1/Height 1/BitsPerComponent 8'), masked(16, '/Width 2/Height 40/BitsPerComponent 8')]).toStrictEqual([expected, expected]);
+  });
+
+  it('draws the placeholder for a stencil mask, whose samples are one bit each, and for an image it masks', () => {
+    const stencil = renderImagePage({
+      width: 1,
+      height: 1,
+      content: '1 0 0 rg /Im1 Do',
+      objects: [imageObject(100, '/Width 16/Height 16/ImageMask true/BitsPerComponent 1/Filter/DCTDecode', MASK)],
+    });
+    const explicit = drawMasked('/Mask 101 0 R', [
+      streamObject(101, '/Type/XObject/Subtype/Image/Width 16/Height 16/ImageMask true/BitsPerComponent 1/Filter/DCTDecode', MASK),
+    ]);
+    expect([[...stencil.rgba], stencil.warnings, [...explicit.rgba], explicit.warnings]).toStrictEqual([
+      [...PLACEHOLDER],
+      [
+        {
+          kind: 'image-not-drawn',
+          detail: 'image /Im1 (100 0 R) is not drawn: its DCTDecode samples are 8 bits each, not 1, as a stencil mask needs',
+        },
+      ],
+      [...PLACEHOLDER, ...PLACEHOLDER, ...PLACEHOLDER, ...PLACEHOLDER],
+      [
+        {
+          kind: 'image-not-drawn',
+          detail: "image /Im1 (100 0 R) is not drawn: its mask's DCTDecode samples are 8 bits each, not 1, as a stencil mask needs",
+        },
+      ],
+    ]);
+  });
+});
+
 describe('a JPEG whose frame is taller than its Height', () => {
   it("reduces an SMask of the dictionary's size onto its own grid, since its rows part from the frame's, rather than reading it row by row beside them", () => {
     // The image's dictionary and its SMask are 8 by 8, but its frame is 8 by 16, two flat data units of 138 over 113: its rows are the frame's, 16, which the mask's 8 cannot be read beside.
