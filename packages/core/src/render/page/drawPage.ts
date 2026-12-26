@@ -107,16 +107,22 @@ const MASK_TRANSFER_REASON = 'soft-mask-transfer' satisfies RenderWarningReason;
 // Whether an error is one that fails a mask reading its group or its TR, as it fails an object.
 const unreadable = (error: unknown): error is ParseError | UnsupportedFeatureError => error instanceof ParseError || error instanceof UnsupportedFeatureError;
 
+// An error that skips one object: its reason, where it carries one, and its message.
+interface Skip {
+  readonly reason: RenderWarningReason | undefined;
+  readonly message: string;
+}
+
 // Why an error skips one object, or undefined when it ends the page.
-const skipped = (error: unknown): { readonly reason: RenderWarningReason | undefined } | undefined => {
+const skipped = (error: unknown): Skip | undefined => {
   if (error instanceof ResourceLimitError) {
-    const { reason } = error;
-    return OBJECT_LIMITS.has(reason) && (reason !== 'max-held-bytes' || isPaintRefusal(error)) ? { reason } : undefined;
+    const { reason, message } = error;
+    return OBJECT_LIMITS.has(reason) && (reason !== 'max-held-bytes' || isPaintRefusal(error)) ? { reason, message } : undefined;
   }
   if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-    return { reason: error.reason };
+    return { reason: error.reason, message: error.message };
   }
-  return error instanceof GeometryError ? { reason: undefined } : undefined;
+  return error instanceof GeometryError ? { reason: undefined, message: error.message } : undefined;
 };
 
 // The pixels a clip leaves, as whole pixels.
@@ -498,12 +504,7 @@ export class PageDrawer {
     try {
       clip = chain.clipFor(event.state.drawClip);
     } catch (error: unknown) {
-      const skip = skipped(error);
-      if (skip === undefined) {
-        throw error;
-      }
-      const detail = `group ${String(event.sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
-      warn('paint-not-drawn', String(event.sequence), detail, skip.reason);
+      this.skip(error, event.sequence, `group ${String(event.sequence)} is not drawn`);
       return DISCARD;
     }
     if (clip === 'failed') {
@@ -726,13 +727,8 @@ export class PageDrawer {
     try {
       return this.parts.chain.clipFor(event.clip);
     } catch (error: unknown) {
-      const skip = skipped(error);
-      if (skip === undefined) {
-        throw error;
-      }
-      const detail = `soft mask ${String(event.sequence)} is not built, and nothing under the clip in force where it is set is drawn: ${error instanceof Error ? error.message : String(error)}`;
-      this.parts.warn('paint-not-drawn', String(event.sequence), detail, skip.reason);
-      this.parts.masks.fail(event.sequence, event.mask, skip.reason);
+      const what = `soft mask ${String(event.sequence)} is not built, and nothing under the clip in force where it is set is drawn`;
+      this.parts.masks.fail(event.sequence, event.mask, this.skip(error, event.sequence, what));
       this.lostMasks.add(event.mask);
       return undefined;
     }
@@ -1021,12 +1017,7 @@ export class PageDrawer {
       this.readyBlend();
       held.draw(surface);
     } catch (error: unknown) {
-      const skip = skipped(error);
-      if (skip === undefined) {
-        throw error;
-      }
-      const detail = `paint ${String(held.sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
-      this.parts.warn('paint-not-drawn', String(held.sequence), detail, skip.reason);
+      this.skip(error, held.sequence, `paint ${String(held.sequence)} is not drawn`);
     } finally {
       frames.paintMask = undefined;
       frames.paintBlend = 'Normal';
@@ -1116,13 +1107,18 @@ export class PageDrawer {
         frames.paintBlend = 'Normal';
       }
     } catch (error: unknown) {
-      const skip = skipped(error);
-      if (skip === undefined) {
-        throw error;
-      }
-      const detail = `paint ${String(sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
-      this.parts.warn('paint-not-drawn', String(sequence), detail, skip.reason);
+      this.skip(error, sequence, `paint ${String(sequence)} is not drawn`);
     }
+  }
+
+  // Skips the object of the draw event `sequence` that `error` met, with `paint-not-drawn` saying `what` and the error's message, and gives its reason; rethrows an error that ends the page.
+  private skip(error: unknown, sequence: number, what: string): RenderWarningReason | undefined {
+    const skip = skipped(error);
+    if (skip === undefined) {
+      throw error;
+    }
+    this.parts.warn('paint-not-drawn', String(sequence), `${what}: ${skip.message}`, skip.reason);
+    return skip.reason;
   }
 
   // ISO 32000-1:2008, 11.3.5: a paint under a blend mode other than Normal is blended with what lies below it, so once its colour is known to draw, and before anything it draws with is reserved, the non-isolated groups' buffers it lands in take in their backdrops (Frames.readyBackdrop), and each isolated group drawn directly around it is warned of. A paint `omitColorants` leaves out never gets here, so it changes no group; anything composited under a blend mode without coming here is readied as Frames.route composites it.
@@ -1427,7 +1423,7 @@ export class PageDrawer {
         }
         const failure = failures.get(skip.reason);
         if (failure === undefined) {
-          failures.set(skip.reason, { first: index, message: error instanceof Error ? error.message : String(error), count: 1 });
+          failures.set(skip.reason, { first: index, message: skip.message, count: 1 });
         } else {
           failure.count++;
         }
