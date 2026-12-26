@@ -259,34 +259,38 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one value for each component of an alternate space, each named in a colour space array already parsed and counted',
   },
-  'render/colour/renderColour.ts: new Float64Array(components * codes)': {
-    sites: 1,
-    why: 'D: a table of at most 256 codes, bitsPerComponent being 1, 2, 4 or 8 as checked just before, for each component of a colour space array already parsed and counted',
-  },
   'render/colour/renderColour.ts: new Float64Array(components)': {
-    sites: 2,
+    sites: 1,
     why: 'D: one value for each component of a colour space, each named in a colour space array already parsed and counted',
   },
   'render/colour/renderColour.ts: new Float64Array(width)': {
     sites: 1,
     why: 'D: one value for each component of an Indexed base space, each named in a colour space array already parsed and counted',
   },
-  'render/colour/renderColour.ts: new Int32Array(codes)': { sites: 1, why: 'D: a table of at most 256 codes, bitsPerComponent being 1, 2, 4 or 8' },
   'render/colour/renderColour.ts: new Int32Array(entries)': {
     sites: 1,
     why: 'D: one colour for each of at most 256 Indexed entries, hival being at most 255 (ISO 32000-1:2008, 8.6.6.3)',
   },
-  'render/colour/renderColour.ts: new Int32Array(slots)': {
-    sites: 1,
-    why: 'A: at most ROW_CACHE_SLOTS (65,536) cache slots (render/colour/renderColour.ts)',
-  },
-  'render/colour/renderColour.ts: new Uint32Array(slots)': {
-    sites: 1,
-    why: 'A: at most ROW_CACHE_SLOTS (65,536) cache slots (render/colour/renderColour.ts)',
-  },
   'render/colour/renderColour.ts: new Uint8Array(width * entries)': {
     sites: 1,
     why: 'D: one byte for each base component of each of at most 256 Indexed entries (ISO 32000-1:2008, 8.6.6.3), counted against the ledger first',
+  },
+  'render/colour/rowConverter.ts: new Float64Array(components * codes)': {
+    sites: 1,
+    why: 'D: a table of at most 256 codes, bitsPerComponent being 1, 2, 4 or 8 as checked just before, for each component of a colour space array already parsed and counted',
+  },
+  'render/colour/rowConverter.ts: new Float64Array(components)': {
+    sites: 1,
+    why: 'D: one value for each component of a colour space, each named in a colour space array already parsed and counted',
+  },
+  'render/colour/rowConverter.ts: new Int32Array(codes)': { sites: 1, why: 'D: a table of at most 256 codes, bitsPerComponent being 1, 2, 4 or 8' },
+  'render/colour/rowConverter.ts: new Int32Array(slots)': {
+    sites: 1,
+    why: 'A: at most ROW_CACHE_SLOTS (65,536) cache slots (render/colour/rowConverter.ts)',
+  },
+  'render/colour/rowConverter.ts: new Uint32Array(slots)': {
+    sites: 1,
+    why: 'A: at most ROW_CACHE_SLOTS (65,536) cache slots (render/colour/rowConverter.ts)',
   },
   'render/encodePng.ts: new Uint8Array(values.length * 4)': { sites: 1, why: 'A: the few fixed fields of an IHDR, gAMA or cHRM chunk' },
   'render/page/warningSubject.ts: Uint8Array.from({ length: hex.length / 2 }, (_, index) => Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16))': {

@@ -2,7 +2,7 @@ import type { PaintEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { RenderSpace } from './renderColour.ts';
+import type { RenderSpace } from './renderSpace.ts';
 
 import { buildPdf } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';

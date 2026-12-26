@@ -11,6 +11,8 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { RenderWarningReason } from '../renderWarnings.ts';
 import type { OmittedColorants } from './omittedColorants.ts';
+import type { ColourMode, NamedColorants, RenderSpace } from './renderSpace.ts';
+import type { Converter } from './rowConverter.ts';
 
 import { adapt } from '../../color/calibratedSource.ts';
 import { createColorTransform } from '../../color/createColorTransform.ts';
@@ -40,6 +42,7 @@ import { errorReason, quotedName } from '../renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 import { MAX_NAME_BYTES } from './omittedColorants.ts';
+import { ConvertedColours, colourSpace } from './renderSpace.ts';
 
 /** Something the resolver could not use as written, and what it did instead; it never throws for a damaged colour space or profile, except one whose reading passes a resource limit. */
 export interface RenderColourWarning {
@@ -67,58 +70,11 @@ export interface RenderColourWarning {
   readonly reason?: RenderWarningReason;
 }
 
-/**
- * Converts the 8-bit samples of `pixels` pixels, each as many bytes as the space has components, to sRGB: the red, green and blue of pixel p go to bytes 4p to 4p + 2 of `output`, and byte 4p + 3 is left as it is.
- * Its own loop allocates nothing per pixel; a colour it has not converted yet goes through the space's conversion, which may, and `beforeConversion`, when given, is called before each such conversion, so that a caller can charge it first: never for one component, whose 2^n colours are converted when the converter is built, on each miss of the cache for two to four components, and for every pixel past four.
- * It converts with the objects the space was resolved from at the document's revision then, so after an edit to the document a caller resolves the space again rather than keep it.
- */
-export type SampleRowConverter = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number, beforeConversion?: () => void) => void;
-
-/**
- * A colour space whose colours convert to sRGB.
- * It keeps converting with the objects it was resolved from at the document's revision then, its profiles, lookup and functions, so after an edit to the document a caller resolves the space again rather than keep it.
- */
-export interface ColourConverter {
-  readonly kind: 'colour';
-  /** How many components a colour in the space has. */
-  readonly components: number;
-  /** The minimum and maximum valid value of each component, flattened. */
-  readonly ranges: ReadonlyArray<number>;
-  /** A colour's components, in their ranges, as 8-bit sRGB packed into one number: red × 65,536 + green × 256 + blue. */
-  readonly toSrgb: (components: ReadonlyArray<number>) => number;
-  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise; like the space, it converts with what the space was resolved from. For two to four components it keeps a direct-mapped cache of rowCacheSlots(pixels) colours, eight bytes each, `pixels` being about how many pixels the caller converts, 65,536 slots (512 KiB) when it is undefined. */
-  readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number, pixels?: number) => SampleRowConverter;
-  /** Whether `rows` reads image samples as indices into an Indexed lookup, its default Decode being 0 to 2^n − 1 (ISO 32000-1:2008, 8.9.5.2, Table 90), rather than as component values in the components' ranges; it holds for an Indexed space however it is reached, named directly, as a Default space or as the Alternate of an ICCBased space whose profile is unusable. */
-  readonly readsIndices: boolean;
-}
-
-/**
- * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2), `omitted` where the resolver's `omitColorants` leaves that space out; `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4), a DeviceN space of None colorants alone (8.6.6.5) and an Indexed space on either, with its components and whether its samples are indices, as a space that paints has them; `omitted` for a space whose colorants the resolver's `omitColorants` leaves out (`OmittedColorants`), with its components and whether its samples are indices; `unreadable` for a space that cannot be read, which the resolver warns of.
- */
-export type RenderSpace =
-  | ColourConverter
-  | { readonly kind: 'pattern'; readonly underlying: ColourConverter | 'omitted' | undefined }
-  | { readonly kind: 'none'; readonly components: number; readonly readsIndices: boolean }
-  | { readonly kind: 'omitted'; readonly components: number; readonly readsIndices: boolean }
-  | { readonly kind: 'unreadable' };
-
-// A colour space's conversion before memoising: components in their ranges to packed 8-bit sRGB.
-interface Converter {
-  readonly components: number;
-  readonly ranges: ReadonlyArray<number>;
-  readonly convert: (components: ArrayLike<number>) => number;
-  // An image's Decode where it gives none, for `bitsPerComponent` bits, when it is not `ranges`.
-  readonly defaultDecode?: (bitsPerComponent: number) => ReadonlyArray<number>;
-}
-
 type DeviceFamily = DeviceColor['kind'];
 
 // Every conversion is relative colorimetric with black point compensation into sRGB2014.
 const TRANSFORM_OPTIONS: ColorTransformOptions = { intent: 'relativeColorimetric', blackPointCompensation: true };
 
-// The colours one resolver keeps converted for paints, for all its spaces together, each keyed by its space and that space's own components, and the characters their keys hold in all, which no count of the kept spaces includes, cleared when either would be passed, at the default keptStateScaleBytes; each scales with it.
-const MEMO_COLOURS = 1024;
-const MEMO_KEY_CHARACTERS = 32_768;
 // The resolved spaces one resolver keeps, those of both modes and those remembered as refused counted together, and the bytes their conversions are counted as holding in all, before it drops them all, at the default keptStateScaleBytes; each scales with it.
 // A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read.
 // Its parts name each ICC profile at PROFILE_FACTOR times its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds, each byte of a calculator program and each object the transform reads, counted as the content interpreter's tint transforms count them (`countedObject`, `evaluationCost`), the values once for each function object that reads them, since each copies the arrays it names, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too.
@@ -127,22 +83,6 @@ const MEMO_KEY_CHARACTERS = 32_768;
 // An array that several kept spaces read is counted for each of them, so such spaces may drop one another.
 const KEPT_SPACES = 256;
 const KEPT_SPACE_BYTES = 16 * 1024 * 1024;
-// The most slots of the direct-mapped cache of a row converter for two to four components: 65,536 keys and 65,536 colours, 512 KiB.
-const ROW_CACHE_SLOTS = 65_536;
-// The fewest slots of such a cache.
-const MIN_ROW_CACHE_SLOTS = 64;
-
-/** The slots of the direct-mapped cache a row converter of two to four components keeps for a caller converting about `pixels` pixels: the power of two at least twice `pixels`, from 64 to 65,536, or 65,536 when `pixels` is undefined; each slot holds eight bytes. */
-export const rowCacheSlots = (pixels: number | undefined): number => {
-  if (pixels === undefined || !(pixels * 2 < ROW_CACHE_SLOTS)) {
-    return ROW_CACHE_SLOTS;
-  }
-  let slots = MIN_ROW_CACHE_SLOTS;
-  while (slots < pixels * 2) {
-    slots *= 2;
-  }
-  return slots;
-};
 // The warnings one resolver records, each kind and detail once.
 const MAX_WARNINGS = 1024;
 // The characters a warning's detail keeps; a family name may run to the lexer's token limit.
@@ -219,151 +159,6 @@ type ReadOrError = PdfObject | Unreadable | undefined;
 const objectOf = (read: ReadOrError): PdfObject | undefined => (unreadable(read) ? undefined : read);
 // The first of `reads` that failed, the error a warning reporting what they lack carries.
 const failureOf = (...reads: ReadonlyArray<unknown>): Unreadable | undefined => reads.find(unreadable);
-
-// The colours one resolver keeps converted for paints, each by the space it was converted in and that space's own components exactly, those past them being ignored by the conversion: at most MEMO_COLOURS colours for all the resolver's spaces together, whose keys hold at most MEMO_KEY_CHARACTERS characters in all, however many components each space has, dropped all at once when either bound would be passed. A colour whose key alone passes the bound is converted each time.
-class ConvertedColours {
-  private readonly bySpace = new Map<number, Map<number | string, number>>();
-  private readonly maxColours: number;
-  private readonly maxCharacters: number;
-  private colours = 0;
-  private characters = 0;
-  private spaces = 0;
-
-  constructor(keptStateScaleBytes: number) {
-    this.maxColours = scaledCount(MEMO_COLOURS, keptStateScaleBytes);
-    this.maxCharacters = scaledCount(MEMO_KEY_CHARACTERS, keptStateScaleBytes);
-  }
-
-  memoised(converter: Converter): (components: ReadonlyArray<number>) => number {
-    const space = this.spaces++;
-    const count = converter.components;
-    return components => {
-      const key = count === 1 ? (components[0] ?? 0) : components.slice(0, count).join(' ');
-      const known = this.bySpace.get(space)?.get(key);
-      if (known !== undefined) {
-        return known;
-      }
-      const value = converter.convert(components);
-      const length = typeof key === 'string' ? key.length : 0;
-      if (length > this.maxCharacters) {
-        return value;
-      }
-      if (this.colours >= this.maxColours || this.characters + length > this.maxCharacters) {
-        this.bySpace.clear();
-        this.colours = 0;
-        this.characters = 0;
-      }
-      let colours = this.bySpace.get(space);
-      if (colours === undefined) {
-        colours = new Map();
-        this.bySpace.set(space, colours);
-      }
-      colours.set(key, value);
-      this.colours++;
-      this.characters += length;
-      return value;
-    };
-  }
-}
-
-const writePixel = (output: Uint8Array | Uint8ClampedArray, offset: number, value: number): void => {
-  output[offset] = (value >> 16) & 0xff;
-  output[offset + 1] = (value >> 8) & 0xff;
-  output[offset + 2] = value & 0xff;
-};
-
-const rowConverter = (
-  converter: Converter,
-  given: ReadonlyArray<number> | undefined,
-  bitsPerComponent: number,
-  pixels: number | undefined,
-): SampleRowConverter => {
-  const { components } = converter;
-  const valid = [1, 2, 4, 8].includes(bitsPerComponent);
-  const decode = given ?? (valid ? converter.defaultDecode?.(bitsPerComponent) : undefined) ?? converter.ranges;
-  if (!valid || decode.length !== components * 2 || decode.some(value => !Number.isFinite(value))) {
-    throw new InvalidArgumentError('sample rows need 1, 2, 4 or 8 bits per component and a finite minimum and maximum for each component');
-  }
-  // ISO 32000-1:2008, 8.9.5.2: a sample s of n bits is Dmin + s × (Dmax − Dmin) / (2^n − 1).
-  const maxCode = (1 << bitsPerComponent) - 1;
-  const codes = maxCode + 1;
-  const values = new Float64Array(components * codes);
-  for (let component = 0; component < components; component++) {
-    const minimum = decode[component * 2] ?? 0;
-    const maximum = decode[component * 2 + 1] ?? 0;
-    for (let code = 0; code < codes; code++) {
-      values[component * codes + code] = minimum + (code * (maximum - minimum)) / maxCode;
-    }
-  }
-  const check = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number): void => {
-    if (!Number.isSafeInteger(pixels) || pixels < 0 || pixels * components > samples.length || pixels * 4 > output.length) {
-      throw new InvalidArgumentError('sample row buffers do not hold the requested pixels');
-    }
-  };
-  const scratch = new Float64Array(components);
-  if (components === 1) {
-    // One component: every code converted once, into a table of 2^n colours.
-    const table = new Int32Array(codes);
-    for (let code = 0; code < codes; code++) {
-      scratch[0] = values[code] ?? 0;
-      table[code] = converter.convert(scratch);
-    }
-    return (samples, output, pixels) => {
-      check(samples, output, pixels);
-      for (let pixel = 0; pixel < pixels; pixel++) {
-        writePixel(output, pixel * 4, table[Math.min(samples[pixel] ?? 0, maxCode)] ?? 0);
-      }
-    };
-  }
-  const convertPixel = (samples: Uint8Array, start: number): number => {
-    for (let component = 0; component < components; component++) {
-      scratch[component] = values[component * codes + Math.min(samples[start + component] ?? 0, maxCode)] ?? 0;
-    }
-    return converter.convert(scratch);
-  };
-  if (components > 4) {
-    return (samples, output, pixels, beforeConversion) => {
-      check(samples, output, pixels);
-      for (let pixel = 0; pixel < pixels; pixel++) {
-        beforeConversion?.();
-        writePixel(output, pixel * 4, convertPixel(samples, pixel * components));
-      }
-    };
-  }
-  // Two to four components: a direct-mapped cache of rowCacheSlots(pixels) colours by their samples, kept with the converter and dropped with it; a colour in it is the one converting again gives.
-  const slots = rowCacheSlots(pixels);
-  const shift = 32 - Math.clz32(slots - 1);
-  const keys = new Uint32Array(slots);
-  const colours = new Int32Array(slots).fill(-1);
-  return (samples, output, pixels, beforeConversion) => {
-    check(samples, output, pixels);
-    for (let pixel = 0; pixel < pixels; pixel++) {
-      const start = pixel * components;
-      let key = 0;
-      for (let component = 0; component < components; component++) {
-        key = key * 256 + (samples[start + component] ?? 0);
-      }
-      const slot = Math.imul(key, 0x9e_37_79_b1) >>> (32 - shift);
-      let value = colours[slot] ?? -1;
-      if (value < 0 || keys[slot] !== key) {
-        beforeConversion?.();
-        value = convertPixel(samples, start);
-        keys[slot] = key;
-        colours[slot] = value;
-      }
-      writePixel(output, pixel * 4, value);
-    }
-  };
-};
-
-const colourSpace = (converter: Converter, converted: ConvertedColours): ColourConverter => ({
-  kind: 'colour',
-  components: converter.components,
-  ranges: converter.ranges,
-  toSrgb: converted.memoised(converter),
-  rows: (decode, bitsPerComponent, pixels) => rowConverter(converter, decode, bitsPerComponent, pixels),
-  readsIndices: converter.defaultDecode !== undefined,
-});
 
 // An ICC conversion by the reference of its profile stream and its Range, with the bytes its parsed profile holds and the decoded bytes of the stream it was parsed from, which a space that finds it kept counts as one that decodes it does.
 interface SharedProfile {
@@ -720,20 +515,11 @@ class KeptSpaceLedger {
   }
 }
 
-/** Whether a space is resolved with the colorants the resolver's `omitColorants` names left out, `left-out`, as a paint's space is, or drawn as without that option, `drawn`, as an image's soft mask's ColorSpace is, which is not a paint, and as a paint's space is while a soft mask's group is drawn, where ISO 32000-1:2008, 11.7.3 makes no spot colorant available and substitutes the alternate colour space. */
-export type NamedColorants = 'left-out' | 'drawn';
-
 /** How the warnings a resolved space raises name it: `name` gives the words for the space, and `stream`, if given, those for the content stream whose resources it is resolved against; each is called only when a warning needs it. */
 export interface SpaceNaming {
   readonly name: () => string;
   readonly stream?: (() => string) | undefined;
 }
-
-/**
- * How a `RenderColours` converts DeviceGray, DeviceRGB and DeviceCMYK colours that no Default space replaces: `page` as the page draws them, through the output intent, the `defaultCmykProfile` option or the built-in profile; `device-luminosity` without calibration, as inside the group of a luminosity soft mask whose group colour space is a device space (ISO 32000-1:2008, 11.5.3: "with no compensation for gamma or other colour calibration"), grey g as (g, g, g), RGB as written and CMYK as ((1 − C)(1 − K), (1 − M)(1 − K), (1 − Y)(1 − K)), each component clamped to 0 to 1 first, so that the luminosity of the result is that of 11.5.3, NOTE 3's DeviceRGB and DeviceCMYK formulas.
- * A space is converted in the mode it was resolved in, whatever the mode is when its colours are converted.
- */
-export type ColourMode = 'page' | 'device-luminosity';
 
 /** The group of a luminosity soft mask as `RenderColours.luminosityGroup` reads it. */
 export interface LuminosityGroup {

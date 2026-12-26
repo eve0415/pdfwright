@@ -6,7 +6,8 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderedPage } from '../renderPage.ts';
-import type { ColourMode, RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
+import type { RenderColourWarning, RenderColoursOptions } from './renderColour.ts';
+import type { ColourMode, RenderSpace } from './renderSpace.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -40,7 +41,8 @@ import { renderPage } from '../renderPage.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 import { OmittedColorants } from './omittedColorants.ts';
-import { RenderColours, rowCacheSlots } from './renderColour.ts';
+import { RenderColours } from './renderColour.ts';
+import { rowCacheSlots } from './rowConverter.ts';
 
 // LittleCMS 2.16 values below come from `transicc -i <profile> -o tests/fixtures/icc/sRGB2014.icc -t 1 -b -n` (relative colorimetric with black point compensation), CMYK entered in percent and RGB and gray from 0 to 255, each rounded to the nearest level.
 // CMYK 30 60 10 5 through each candidate profile, and the formula of ISO 32000-1:2008, 10.3.5 (R = 1 − min(1, C + K) and so on), differ by more than two levels in some channel between any two of them.
