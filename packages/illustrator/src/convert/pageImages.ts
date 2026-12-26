@@ -21,15 +21,7 @@ import { IllustratorResourceLimitError } from '../error/illustratorResourceLimit
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 
-/**
- * Why an image is refused, whatever placement draws it.
- *
- * - `image-data`: data the image reader does not decode, JPXDecode, JBIG2Decode or CCITTFaxDecode (ISO 32000-1:2008, 7.4), or data that is damaged or ends before its last row, of the image or its soft mask.
- * - `image-samples`: samples the model's 8-bit planes cannot hold exactly: 16 bits per component, or a Decode array that maps a code off the 256 levels from 0 to 1, or an Indexed code off the lookup table (8.9.5.2, 8.6.6.3).
- * - `image-alpha`: a Mask entry (8.9.6.3, 8.9.6.4), or a soft mask with a Matte, of another size than the image's or in another space than DeviceGray (11.6.5.3).
- * - `colour-space`: a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation whose alternate is DeviceCMYK or DeviceGray and whose tint transform can be evaluated.
- * - `spot-name`: a Separation whose colorant name the writer cannot hold.
- */
+/** Why an image is refused, whatever placement draws it: each is the `RefusedConstruct` of the same name, which describes it. */
 export type ImageRefusal = 'image-data' | 'image-samples' | 'image-alpha' | 'colour-space' | 'spot-name';
 
 /**
