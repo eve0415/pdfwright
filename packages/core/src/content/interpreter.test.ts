@@ -818,6 +818,8 @@ describe('transparency', () => {
     ['0 0 0 0 k', 'one that leaves spots', 'no cover'],
     ['0.1 0.1 0.1 0.1 k', 'one that leaves spots', 'one that leaves spots'],
     ['0.1 0.1 0 0.1 k', 'one that leaves spots', 'no cover'],
+    // Table 74 allows a component from 0 to 1; Ghostscript 10.05.1 reads one below 0 as 0.
+    ['-1 0.1 0.1 0.1 k', 'one that leaves spots', 'no cover'],
     ['1 g', 'one that leaves spots', 'one that leaves spots'],
     ['1 1 1 rg', 'one that leaves spots', 'one that leaves spots'],
     ['/Lab cs 100 0 0 sc', 'one that leaves spots', 'one that leaves spots'],

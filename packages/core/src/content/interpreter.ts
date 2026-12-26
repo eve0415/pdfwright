@@ -566,7 +566,7 @@ export interface TextShowEvent {
 
 /**
  * An opaque fill of a rectangle with sides parallel to the page axes, alone or among up to MAX_RECTANGLES that do not overlap in one path, not wholly clipped away: alpha 1, blend mode Normal, no soft mask, a colour space that is not a Pattern or a None separation.
- * Whatever the page showed there before, where the clip lets the fill paint, is hidden, except what `leavesSpots` says a fill leaves. Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that can leave process colorants as they were (8.6.7; 11.7.4.5, Table 149): one in a Separation or DeviceN space, which leaves every colorant it does not name, and one in overprint mode 1 in a space of four components, unless every component is known to be other than 0, whose colorant that mode leaves.
+ * Whatever the page showed there before, where the clip lets the fill paint, is hidden, except what `leavesSpots` says a fill leaves. Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that can leave process colorants as they were (8.6.7; 11.7.4.5, Table 149): one in a Separation or DeviceN space, which leaves every colorant it does not name, and one in overprint mode 1 in a space of four components, unless every component is known to be above 0, since that mode leaves the colorant of a component of 0.
  */
 export interface CoverEvent {
   /** [left bottom right top] in page space. */
@@ -4414,12 +4414,10 @@ class Interpreter {
     return familyName !== undefined && familyName !== 'Pattern';
   }
 
-  // 11.7.4.5, Table 149: whether an overprinting fill still paints every process colorant, and so hides what they showed. In overprint mode 1 a DeviceCMYK component of 0 leaves its colorant (8.6.7); renderers read an ICCBased space of four components in the same way or not, and an Indexed space gives no component here, so both count as leaving one unless every component is known to be other than 0.
+  // 11.7.4.5, Table 149: whether an overprinting fill still paints every process colorant, and so hides what they showed. In overprint mode 1 a DeviceCMYK component of 0 leaves its colorant (8.6.7); renderers read an ICCBased space of four components in the same way or not, and an Indexed space gives no component here, so both count as leaving one unless every component is known to be above 0. Ghostscript 10.05.1 reads a component below 0, which 8.6.8, Table 74, does not allow, as 0.
   private paintsProcess({ space, components }: ColorSpaceUse): boolean {
     const count = processComponents(value => (value?.kind === 'stream' ? value : this.quietly(value)), space);
-    return (
-      count !== undefined && (count !== 4 || this.state.overprintMode === 0 || (components.length === 4 && components.every(component => component !== 0)))
-    );
+    return count !== undefined && (count !== 4 || this.state.overprintMode === 0 || (components.length === 4 && components.every(component => component > 0)));
   }
 
   // Only fills that mark the page count: not those in a pattern cell, a glyph procedure or a soft mask's group.
