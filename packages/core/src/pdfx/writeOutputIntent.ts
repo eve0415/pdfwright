@@ -434,7 +434,7 @@ const writeIntent = (document: LoadedDocument, options: OutputIntentOptions): Ou
   }
   const catalogLowered = place({ document, prepared, sameGts, profile, options });
   const removed = existing.filter(intent => !intent.matches);
-  internals.objects.requireFullRewrite('color-conversion');
+  internals.objects.requireFullRewrite('pdfx-preparation');
   if (options.pdfx !== false) {
     internals.lowerPdfX4Version(catalogLowered);
   }

@@ -85,6 +85,8 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const version = internals.pdfX4VersionState();
     try {
       return withConversionTransforms(conversion, () => {
+        // The first reason given is the one an incremental save reports, and the output intent would give its own.
+        internals.objects.requireFullRewrite('color-conversion');
         const outputIntent = writeGtsPdfxOutputIntent(document, { outputProfile: options.outputProfile, ...options.outputIntent, pdfx });
         // ISO 32000-1:2008, 11.6.5.2, Table 144: a luminosity mask takes its values from the RGB content of its group, so masks are planned before any other pass converts that content.
         const refusals: Array<UnsupportedFeatureError> = [];

@@ -394,6 +394,7 @@ const propagatedArguments = {
   'metadata-history': false,
   'signed-document': false,
   'color-conversion': false,
+  'pdfx-preparation': false,
   'xref-entry-offset': false,
   'invalid-save-options': false,
   'invalid-image-options': false,

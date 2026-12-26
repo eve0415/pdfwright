@@ -380,6 +380,13 @@ describe('conversion options', () => {
     expect(error).toMatchObject({ reason: 'color-space' });
   });
 
+  it('refuses an incremental save as a colour conversion, although the output intent is written first', () => {
+    const { document } = converted('', '1 0 0 rg 0 0 10 10 re f', []);
+    const save = () => document.save({ mode: 'incremental' });
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'color-conversion' }));
+  });
+
   it('refuses to replace an existing output intent for another printing condition by default', () => {
     const document = loadDocument(documentBytes([unpainted], []));
     writeGtsPdfxOutputIntent(document, { outputProfile: syntheticCmykBytes, outputConditionIdentifier: 'Synthetic', info: 'Synthetic CMYK' });

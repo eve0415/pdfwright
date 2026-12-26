@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pt } from '../length/length.ts';
@@ -292,7 +293,15 @@ describe('pdfx page preparation', () => {
     expect(document.save().mode).toBe(mode);
   });
 
-  it('defaults the TrimBox to the CropBox, reduced to the MediaBox and to an explicit BleedBox', () => {
+  it('refuses an incremental save of added page boxes as PDF/X preparation', () => {
+    const document = boxed('');
+    preparePdfX4Pages(document);
+    const save = () => document.save({ mode: 'incremental' });
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'pdfx-preparation' }));
+  });
+
+  it('defaults the TrimBox to the CropBox,reduced to the MediaBox and to an explicit BleedBox', () => {
     const document = boxed('/CropBox[10 10 90 90]', '/BleedBox[5 5 95 95]', '/CropBox[10 10 90 90]/BleedBox[20 0 100 80]', '/CropBox[-10 20 110 120]');
     expect(preparePdfX4Pages(document).addedTrimBoxes).toStrictEqual([0, 1, 2, 3]);
     expect([0, 1, 2, 3].map(index => document.page(index).boxes().TrimBox.rect)).toStrictEqual([

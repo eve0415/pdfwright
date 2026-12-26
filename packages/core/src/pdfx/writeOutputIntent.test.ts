@@ -225,6 +225,14 @@ describe('gts pdfx output intent', () => {
     expect(textOf(intentOf(document), 'OutputCondition')).toContain('Gloss or matt coated, 115 g/m2');
   });
 
+  it('refuses an incremental save of the intent as PDF/X preparation', () => {
+    const document = loadDocument(base().bytes);
+    writeGtsPdfxOutputIntent(document, { outputProfile: profile, outputConditionIdentifier: 'FOGRA39' });
+    const save = () => document.save({ mode: 'incremental' });
+    expect(save).toThrow(InvalidArgumentError);
+    expect(save).toThrow(expect.objectContaining({ reason: 'pdfx-preparation' }));
+  });
+
   it('writes explicit descriptions in place of the registry defaults', () => {
     // ISO 32000-1:2008, 14.11.5, Table 365 defines Info, OutputCondition and RegistryName; the registry defaults apply only where the caller gives none.
     const document = loadDocument(base().bytes);

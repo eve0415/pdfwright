@@ -710,7 +710,7 @@ const preparePages = (document: LoadedDocument, internals: DocumentInternals, op
     document.set(page.reference, owner);
   }
   if (trim.size > 0 || groups.length > 0) {
-    internals.objects.requireFullRewrite('color-conversion');
+    internals.objects.requireFullRewrite('pdfx-preparation');
   }
   return { addedTrimBoxes: [...trim.keys()], addedPageGroups: groups };
 };

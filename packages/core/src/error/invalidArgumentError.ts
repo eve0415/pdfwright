@@ -6,6 +6,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
  * - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
  * - `color-conversion` — An incremental save cannot carry the colour conversion.
+ * - `pdfx-preparation` — An incremental save cannot carry an output intent, or the page boxes and page groups that `preparePdfX4Pages` adds.
  * - `xref-entry-offset` — An incremental save of a document loaded with `headerValidation: 'on-read'` would keep a cross-reference entry whose offset does not hold its object.
  * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
  * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or alpha, or supplies invalid limits.
@@ -85,6 +86,7 @@ export type InvalidArgumentReason =
   | 'metadata-history'
   | 'signed-document'
   | 'color-conversion'
+  | 'pdfx-preparation'
   | 'xref-entry-offset'
   | 'invalid-save-options'
   | 'invalid-image-options'
