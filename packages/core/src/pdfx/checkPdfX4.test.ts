@@ -680,6 +680,9 @@ describe('pdfx structural checker', () => {
       [lzwImage, 'violation'],
       ['BI /W 1 /H 1 /BPC 8 /CS /G /Filter /LZWDecode ID\nX\nEI', 'violation'],
       ['BI /W 1 /H 1 /BPC 8 /CS /G /F [/AHx /LZW] ID\nX\nEI', 'violation'],
+      // Of a key written twice, the last value holds.
+      ['BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW /Filter /AHx ID\n00>\nEI', 'passed'],
+      ['BI /W 1 /H 1 /BPC 8 /CS /G /Filter /AHx /F /LZW ID\nX\nEI', 'violation'],
     ])('checks the inline image %j in page content', (content, status) => {
       const document = prepared();
       setPageEntry(document, 0, 'Contents', stream(document, new TextEncoder().encode(content)));

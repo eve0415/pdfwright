@@ -11,7 +11,8 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
-import { readContentByteSpans } from '../content/contentOperations.ts';
+import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -548,15 +549,8 @@ const selectPattern = (context: RewriteContext, operation: SpannedContentOperati
 };
 
 const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boolean => {
-  const parameters = operation.inlineImage?.parameters ?? [];
-  for (let index = 0; index + 1 < parameters.length; index += 2) {
-    const key = parameters[index];
-    const value = parameters[index + 1];
-    if (key?.kind === 'name' && (nameText(key.bytes) === 'IM' || nameText(key.bytes) === 'ImageMask') && value?.kind === 'boolean' && value.value) {
-      return true;
-    }
-  }
-  return false;
+  const mask = inlineImageParameters(directValues(operation.inlineImage?.parameters ?? [])).get('ImageMask');
+  return mask?.kind === 'boolean' && mask.value;
 };
 
 const paintWith = (context: RewriteContext, channel: 'fill' | 'stroke'): void => {

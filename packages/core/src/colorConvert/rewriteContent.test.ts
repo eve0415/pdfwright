@@ -79,6 +79,15 @@ describe('inline image conversion', () => {
     expect(readInlineImage(result.bytes).samples).toStrictEqual(rgbRow(Uint8Array.of(18, 128, 192)));
   });
 
+  // 8.9.6.2: an image mask is painted with the nonstroking colour; of a key written twice, the last value holds.
+  it.each([
+    ['ImageMask true and then false', '/IM true /ImageMask false', []],
+    ['ImageMask false and then true', '/ImageMask false /IM true', ['P']],
+  ])('counts a pattern as painted by an inline image with %s accordingly', (_, masks, patterns) => {
+    const result = rewrite(`/Pattern cs /P scn BI ${masks} /W 8 /H 1 /BPC 1 /CS /G ID A\nEI`);
+    expect(result.patternUses.map(name => latin1Text(name))).toStrictEqual(patterns);
+  });
+
   it('keeps a converted inline image inline when it writes 4,096 bytes between ID and EI', () => {
     const pixels = noisyImage(15);
     const result = rewrite(`BI /W 32 /H 32 /BPC 8 /CS /RGB ID\n${latin1Text(pixels)}\nEI`);
