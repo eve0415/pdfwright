@@ -103,6 +103,26 @@ const listAgain = (document: ReturnType<typeof loadDocument>): void => {
   listFonts(document);
 };
 
+// A font with each subset tag, embedding a program of its own, all of one length, so that only the problems of the entries tell the counts of two files apart.
+const subsets = (...tags: ReadonlyArray<string>): Uint8Array =>
+  textPdfBytes({
+    pages: [{ resources: `/Font<<${tags.map((_, at) => `/F${String(at)} 10${String(at)} 0 R`).join('')}>>` }],
+    objects: tags.flatMap((tag, at) => [
+      { number: 100 + at, body: `<</Type/Font/Subtype/TrueType/BaseFont/${tag}+Arial/FontDescriptor 11${String(at)} 0 R>>` },
+      { number: 110 + at, body: `<</Type/FontDescriptor/FontName/${tag}+Arial/FontFile2 12${String(at)} 0 R>>` },
+      { number: 120 + at, body: streamBody('', `program ${String(at)}`) },
+    ]),
+  });
+
+// The details of the reused subset tags the fonts of `bytes` have as problems.
+const reusedTags = (bytes: Uint8Array): ReadonlyArray<string> =>
+  listed(bytes, { shownOn: false }).inventory.fonts.flatMap(({ problems }) =>
+    problems.filter(({ code }) => code === 'subset-tag-reused').map(({ detail }) => detail),
+  );
+
+// Pages whose Resources is no dictionary, whose reason of 45 characters the call returns for the first 1,024 pages and keeps for every page.
+const damagedPages = (pages: number): Uint8Array => textPdfBytes({ pages: Array.from({ length: pages }, () => ({ entries: '/Resources[1 2]' })) });
+
 const heldBy = (holder: string): readonly [boolean, string, string] => [true, 'max-held-bytes', holder];
 
 describe('listFonts under a held-bytes ledger with a bound', () => {
@@ -128,6 +148,24 @@ describe('listFonts under a held-bytes ledger with a bound', () => {
     // The entry has no name, a subtype of 5 bytes, the key direct:3.0:4631 and one page.
     const entry = 768 + 229 + 2 * 15 + 16 + problems.reduce((sum, units) => sum + units, 0);
     expect(holders(bytes, { shownOn: false }).holders['The font inventory']).toBe(entry + 2 * (256 + 2 * 45));
+  });
+
+  it('counts the problem of each entry whose subset tag another program has', () => {
+    const [reused, distinct] = [subsets('ABCDEF', 'ABCDEF'), subsets('ABCDEF', 'GHIJKL')];
+    const detail = 'other fonts with the tag ABCDEF embed different programs';
+    expect([reusedTags(reused), reusedTags(distinct)]).toStrictEqual([[detail, detail], []]);
+    const counted = [reused, distinct].map(bytes => holders(bytes, { shownOn: false }).holders['The font inventory'] ?? 0);
+    expect((counted[0] ?? 0) - (counted[1] ?? 0)).toBe(2 * (96 + 2 * detail.length));
+  });
+
+  it('counts the entry that tells how many unreadable reasons were left out', () => {
+    const reason = '1 further unreadable entries were not kept past the first 1024';
+    expect(listed(damagedPages(1025), { shownOn: false }).inventory.unreadable.at(-1)).toStrictEqual({ page: -1, reason, omitted: 1 });
+    const kept = 256 + 2 * 45;
+    expect([1024, 1025].map(pages => holders(damagedPages(pages), { shownOn: false }).holders['The font inventory'])).toStrictEqual([
+      1024 * 2 * kept,
+      1024 * 2 * kept + kept + 256 + 2 * reason.length,
+    ]);
   });
 
   it('takes nothing without a bound', () => {
