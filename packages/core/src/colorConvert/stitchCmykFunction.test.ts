@@ -88,8 +88,10 @@ describe('stitched CMYK functions', () => {
     const document = documentWith([{ number: 6, body }, { number: 7, body: '[]' }, ...children]);
     const source = document.get(pdfReference(6, 0));
     const { children: composed, compose } = recorder();
-    expect(() => stitchCmykFunction(document, source, { children: new Map(), key: '' }, compose)).toThrow(ValidationError);
-    expect(() => stitchCmykFunction(document, source, { children: new Map(), key: '' }, compose)).toThrow(expect.objectContaining({ reason: 'color-space' }));
+    expect(() => stitchCmykFunction(document, source, { children: new Map(), key: '', channels: 3 }, compose)).toThrow(ValidationError);
+    expect(() => stitchCmykFunction(document, source, { children: new Map(), key: '', channels: 3 }, compose)).toThrow(
+      expect.objectContaining({ reason: 'color-space' }),
+    );
     expect(composed).toStrictEqual([]);
   });
 
@@ -103,7 +105,7 @@ describe('stitched CMYK functions', () => {
       ...children,
     ]);
     const { children: composed, compose } = recorder();
-    const stitched = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '' }, compose);
+    const stitched = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '', channels: 3 }, compose);
     expect(composed).toStrictEqual([document.get(pdfReference(8, 0)), document.get(pdfReference(9, 0))]);
     expect(stitched.functions).toStrictEqual([sampled(1), sampled(2)]);
   });
@@ -115,7 +117,7 @@ describe('stitched CMYK functions', () => {
       ...children,
     ]);
     const source = dictionaryAt(document, 6);
-    const { dictionary } = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '' }, recorder().compose);
+    const { dictionary } = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '', channels: 3 }, recorder().compose);
     expect(['FunctionType', 'Domain', 'Bounds', 'Encode'].map(name => entry(dictionary, name))).toStrictEqual(
       ['FunctionType', 'Domain', 'Bounds', 'Encode'].map(name => entry(source, name)),
     );
@@ -126,7 +128,7 @@ describe('stitched CMYK functions', () => {
 
   it('writes one sampled stream per subfunction into the wrapper Functions array', () => {
     const document = documentWith([{ number: 6, body: '<</FunctionType 3/Domain[0 1]/Functions[8 0 R 9 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' }, ...children]);
-    const stitched = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '' }, recorder().compose);
+    const stitched = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '', channels: 3 }, recorder().compose);
     const written = writeCmykFunction(document, stitched, new Map());
     const functions = entry(dictionaryAt(document, written.objectNumber), 'Functions');
     if (functions?.kind !== 'array') {
@@ -146,7 +148,7 @@ describe('stitched CMYK functions', () => {
     const known: StitchedChildren = new Map();
     const { children: composed, compose } = recorder();
     const convert = (number: number, key: string): StitchedCmykFunction =>
-      stitchCmykFunction(document, document.get(pdfReference(number, 0)), { children: known, key }, compose);
+      stitchCmykFunction(document, document.get(pdfReference(number, 0)), { children: known, key, channels: 3 }, compose);
     const [first, second, third] = [convert(6, 'a'), convert(7, 'a'), convert(6, 'b')];
     expect([first, second, third].map(({ functions }) => functions)).toStrictEqual([
       [sampled(1), sampled(2), sampled(1)],
@@ -165,6 +167,35 @@ describe('stitched CMYK functions', () => {
       [one, two, one],
       [two, two, one],
     ]);
+  });
+
+  // ISO 32000-1:2008, 7.10.1: a function clips its outputs to its Range, which converted colours from 0 to 1 pass whole when it takes them all in.
+  it('hands the Range that clips the colours of its subfunctions over, and shares those of functions that clip them alike', () => {
+    const range = (values: string): string => wrapper('[8 0 R 9 0 R 8 0 R]').replace('/Domain', `/Range ${values}/Domain`);
+    const document = documentWith([
+      { number: 6, body: wrapper('[8 0 R 9 0 R 8 0 R]') },
+      { number: 7, body: range('[0 1 -1 2 0 1]') },
+      { number: 10, body: range('[0 .5 .25 .75 0 1]') },
+      { number: 11, body: range('12 0 R') },
+      { number: 12, body: '[0 .5 .25 .75 0 1]' },
+      ...children,
+    ]);
+    const known: StitchedChildren = new Map();
+    const clipped: Array<ReadonlyArray<number>> = [];
+    for (const number of [6, 7, 10, 11]) {
+      stitchCmykFunction(document, document.get(pdfReference(number, 0)), { children: known, key: 'a', channels: 3 }, (_, given) => {
+        clipped.push(given?.clip([0.9, 0.1, 0.9]) ?? []);
+        return sampled(clipped.length);
+      });
+    }
+    expect(clipped).toStrictEqual([[], [], [0.5, 0.25, 0.9], [0.5, 0.25, 0.9]]);
+  });
+
+  it.each(['[0 1]', '[0 1 0 1 0 1 0 1]', '[0 1 0 1 0 /A]', '[0 1 1 0 0 1]', '1'])('refuses a Range of %s for three outputs', range => {
+    const document = documentWith([{ number: 6, body: wrapper('[8 0 R 9 0 R 8 0 R]').replace('/Domain', `/Range ${range}/Domain`) }, ...children]);
+    const run = () => stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '', channels: 3 }, recorder().compose);
+    expect(run).toThrow(ValidationError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'color-space' }));
   });
 
   it('writes a sampled function as one stream', () => {

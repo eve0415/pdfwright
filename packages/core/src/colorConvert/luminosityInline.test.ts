@@ -10,6 +10,12 @@ import { grayInlineImage as grayInlineImageRaw } from './luminosityInline.ts';
 
 const grayInlineImage = inOperationOf(grayInlineImageRaw);
 
+// The gray inline image that takes the place of one RGB pixel with the parameters `entry` besides those it needs.
+const grayPixel = (entry: string): string => {
+  const image = [...readContent(latin1Bytes(`BI /W 1 /H 1 /BPC 8 /CS /RGB${entry} ID abc EI`), 32)][0]?.inlineImage;
+  return image === undefined ? 'no image' : latin1Text(grayInlineImage(image, ([red = 0]) => red, 1_048_576) ?? new Uint8Array());
+};
+
 describe('luminosity inline image conversion', () => {
   it('writes a gray inline image whose zlib data ends in white space and EI so that it reads back whole', () => {
     // 36 samples of 178 and 64 of 177 in this order give an Adler-32 trailer ending in newline, E and I, which a newline written before EI would complete as a false end of raw Flate inline data.
@@ -28,5 +34,9 @@ describe('luminosity inline image conversion', () => {
       throw new Error('the RGB inline image was not converted');
     }
     expect(readInlineImage(written)).toStrictEqual({ operators: ['BI'], warnings: [], samples: gray });
+  });
+
+  it('keeps the interpolation of the image', () => {
+    expect(grayPixel(' /Interpolate true')).toBe(grayPixel('').replace('/CS /G', '/CS /G /I true'));
   });
 });

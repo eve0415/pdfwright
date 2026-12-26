@@ -10,6 +10,7 @@ import type { CategoryItems } from './categoryItems.ts';
 import type { ImageIntents } from './imageIntents.ts';
 import type { RowMatte } from './imageRows.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { DefaultSpaces } from './sharedShadings.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { requireInternals } from '../document/documentInternals.ts';
@@ -36,10 +37,10 @@ import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { imageIntents } from './imageIntents.ts';
 import { convertImageRow, readImageSample } from './imageRows.ts';
-import { jpxColorFamily } from './jpxColor.ts';
+import { jpxStreamFamily } from './jpxColor.ts';
 import { pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
-import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { bareSpace, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface ImageConversionReport {
@@ -57,6 +58,8 @@ export interface ResourceSurvey {
   colorSpaces: boolean;
   /** A Shading or Pattern category, which the shading passes convert. */
   shadings: boolean;
+  /** The DefaultRGB spaces of the dictionaries, from which a shading that several name can take different colour spaces. */
+  readonly defaults: DefaultSpaces;
 }
 
 interface ImageTarget {
@@ -145,6 +148,10 @@ const invalid = (detail: string): never => {
 };
 
 const deref = (scan: ImageScan, value: PdfDirectObject | undefined): PdfDirectObject | PdfStream | undefined => scan.internals.objects.deref(value);
+
+/** Whether an image's ColorSpace entry is a name, alone or in an array, which is that of a device space. */
+const isNamedSpace = (scan: ImageScan, value: PdfDirectObject | undefined): boolean =>
+  bareSpace(deref(scan, value), item => deref(scan, item))?.kind === 'name';
 
 const imageNumber = (scan: ImageScan, image: PdfStream, key: Uint8Array): number => {
   const value = deref(scan, image.dictionary.get(key));
@@ -579,7 +586,7 @@ const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; ima
   if (scan.seen.has(reference.objectNumber)) {
     return;
   }
-  const family = jpxColorFamily(image.data, Math.min(scan.internals.maxDecodedBytes, CONVERSION_WORKING_BYTES));
+  const family = jpxStreamFamily(scan.internals, image, Math.min(scan.internals.maxDecodedBytes, CONVERSION_WORKING_BYTES));
   if (family === undefined) {
     throw new UnsupportedFeatureError('JPX image has no classifiable colour space', 'jpx-color-space');
   }
@@ -619,7 +626,7 @@ const planCompressedRgb = (
     throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(CONVERSION_WORKING_BYTES)} bytes)`);
   }
   const explicitColorSpace =
-    deref(scan, input.color)?.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'
+    isNamedSpace(scan, input.color) && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'
       ? explicitDefaultRgb(scan, input.resources)
       : undefined;
   scan.plans.push({ kind: 'kept', reference: input.reference, image: input.image, source: input.space, filter: input.filter, explicitColorSpace });
@@ -648,8 +655,6 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     options: { iccGray: scan.options.iccGray ?? 'convert' },
     cache: scan.cache,
   });
-  // The Indexed pass reads the lookups, which this one only passes over.
-  scan.cache.lookups.clear();
   if (resolved.kind !== 'rgb' && resolved.kind !== 'gray') {
     if (scan.survey !== undefined && resolved.kind !== 'deviceGray' && resolved.kind !== 'deviceCmyk' && resolved.kind !== 'untouched') {
       scan.survey.colorSpaces = true;
@@ -678,6 +683,7 @@ const scanResources = (scan: ImageScan, resources: PdfDictionaryEntries): void =
   if (scan.survey !== undefined) {
     scan.survey.colorSpaces ||= resources.has(COLOR_SPACE);
     scan.survey.shadings ||= resources.has(SHADING) || resources.has(PATTERN);
+    scan.survey.defaults.of(scan.internals, resources);
   }
   for (const reference of scan.images.take(resources)) {
     const image = deref(scan, reference);
@@ -726,8 +732,9 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
     const dictionary = new PdfDictionaryEntries(plan.image.dictionary.entries());
     if (plan.kind === 'kept') {
       let tagged: 'added' | 'existing' | 'jpx-colr' = 'existing';
-      if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && deref(scan, dictionary.get(COLOR_SPACE))?.kind === 'name') {
-        dictionary.set(COLOR_SPACE, iccBasedRgb(scan.document, scan.internals, plan.source.source.profile));
+      if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && isNamedSpace(scan, dictionary.get(COLOR_SPACE))) {
+        const { profile } = plan.source.source;
+        dictionary.set(COLOR_SPACE, iccBasedRgb(scan.document, scan.internals, { profile, sourceRgbProfile: scan.options.sourceRgbProfile }));
         scan.document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
         changed = true;
         tagged = 'added';
@@ -803,5 +810,6 @@ export const convertImages = (
   scan.plans.length = 0;
   scan.spaces.clear();
   scan.cache.profiles.clear();
+  scan.cache.lookups.clear();
   return report;
 };

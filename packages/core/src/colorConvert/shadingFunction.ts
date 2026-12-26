@@ -2,7 +2,7 @@ import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { FunctionSource } from './functionSource.ts';
+import type { FunctionSource, StitchedRange } from './functionSource.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
 import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFunction.ts';
@@ -10,7 +10,7 @@ import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFuncti
 import { ValidationError } from '../error/validationError.ts';
 import { pdfArray, pdfReal } from '../object/pdfObject.ts';
 
-import { functionSources } from './functionSource.ts';
+import { functionSources, UNKNOWN_SHAPE_GRID } from './functionSource.ts';
 import { numbersIn } from './indirectNumbers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { isStitchingFunction, stitchCmykFunction } from './stitchCmykFunction.ts';
@@ -63,26 +63,27 @@ export const convertedShadingFunction = (
 ): ConvertedCmykFunction => {
   const { value, what, channels, transform, dimensions, domain, key, tolerance, leastGrid } = config;
   const read = functionSources(internals, `${what} Function`);
-  const sampled = (fn: FunctionSource, over: ReadonlyArray<number>): SampledCmykFunction =>
+  const sampled = (fn: FunctionSource, over: ReadonlyArray<number>, range?: StitchedRange): SampledCmykFunction =>
     sampleCmykFunction({
       dimensions,
       domain: over,
-      evaluate: input => cmyk(transform, fn.evaluate(input)),
+      evaluate: input => cmyk(transform, range === undefined ? fn.evaluate(input) : range.clip(fn.evaluate(input))),
       evaluationBytes: fn.evaluationBytes,
       destination: context.options.outputProfile,
       lut8LabEncoding: context.options.lut8LabEncoding,
       grid: PLANE_GRID,
-      minimumGrid: Math.max(leastGrid, fn.minimumGrid(over)),
+      // A Range that clips can put a corner anywhere.
+      minimumGrid: Math.max(leastGrid, fn.minimumGrid(over), range === undefined ? 0 : UNKNOWN_SHAPE_GRID),
       midpointTolerance: tolerance,
     });
   const original = internals.objects.deref(value);
   if (dimensions === 1 && original !== undefined && isStitchingFunction(internals, original)) {
-    return stitchCmykFunction(context.document, original, { children: context.children, key }, child => {
+    return stitchCmykFunction(context.document, original, { children: context.children, key, channels }, (child, range) => {
       if (child.kind !== 'dictionary' && child.kind !== 'stream') {
         return invalid(`${what} stitching subfunction is invalid`);
       }
       const fn = read(child);
-      return fn.domain.length === 2 ? sampled(fn, fn.domain) : invalid(`${what} stitching subfunction must take one input`);
+      return fn.domain.length === 2 ? sampled(fn, fn.domain, range) : invalid(`${what} stitching subfunction must take one input`);
     });
   }
   return sampled(read(value, channels), domain);

@@ -2,6 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { StitchedRange } from './functionSource.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -16,7 +17,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { functionSources } from './functionSource.ts';
+import { functionSources, stitchedRange } from './functionSource.ts';
 import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
@@ -108,7 +109,9 @@ const grayFunction = (
     dimensions: 1 | 2;
     gray: (values: ReadonlyArray<number>) => number;
     depth: number;
-    /** The plans of the subfunctions of stitching functions, by the text of the function, so that one that any number of Functions entries name is sampled once. */
+    /** What the stitching functions that it is a subfunction of clip its colours to. */
+    range?: StitchedRange | undefined;
+    /** The plans of the subfunctions of stitching functions, by the text of the function and the Range that clips it, so that one that any number of Functions entries name is sampled once. */
     known: Map<string, GrayFunctionPlan>;
   },
 ): GrayFunctionPlan => {
@@ -122,8 +125,9 @@ const grayFunction = (
     if (functions?.kind !== 'array' || functions.items.length === 0) {
       throw new ValidationError('luminosity stitching function has no children', 'color-space');
     }
+    const range = stitchedRange(internals, dictionary, 3, config.range);
     const children = functions.items.map(value => {
-      const text = functionText(value);
+      const text = `${range?.key ?? ''}|${functionText(value)}`;
       const planned = config.known.get(text);
       if (planned !== undefined) {
         return planned;
@@ -132,7 +136,7 @@ const grayFunction = (
       if (entries === undefined) {
         throw new ValidationError('luminosity stitching child is invalid', 'color-space');
       }
-      const plan = grayFunction(internals, { ...config, value, domain: domain(internals, entries, 1), dimensions: 1, depth: config.depth + 1 });
+      const plan = grayFunction(internals, { ...config, value, range, domain: domain(internals, entries, 1), dimensions: 1, depth: config.depth + 1 });
       config.known.set(text, plan);
       return plan;
     });
@@ -143,7 +147,13 @@ const grayFunction = (
   }
   return {
     kind: 'sampled',
-    stream: sampleGray({ internals, functionValue: config.value, dimensions: config.dimensions, domain: config.domain, gray: config.gray }),
+    stream: sampleGray({
+      internals,
+      functionValue: config.value,
+      dimensions: config.dimensions,
+      domain: config.domain,
+      gray: values => config.gray(config.range === undefined ? values : config.range.clip(values)),
+    }),
   };
 };
 

@@ -3,6 +3,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { EvaluationCharge } from '../color/rowConversion.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { SpanCursor } from '../object/spanCursor.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
@@ -92,8 +93,20 @@ export const convertImageRow = (input: Uint8Array, parameters: RowParameters): U
   }
   const decodePixel = pixelDecoder(parameters);
   const converted = new Float64Array(4);
+  // The components of the pixel before, of which a gray image has one.
+  let [lastFirst, lastSecond, lastThird]: [number, number | undefined, number | undefined] = [Number.NaN, undefined, undefined];
+  const charge = new EvaluationCharge();
   for (let pixel = 0; pixel < width; pixel++) {
-    transform.convert(decodePixel(input, pixel), converted);
+    const components = decodePixel(input, pixel);
+    const [first = 0, second, third] = components;
+    // A pixel of the colour before it takes what that one gave, so that a flat area costs one evaluation.
+    if (first !== lastFirst || second !== lastSecond || third !== lastThird) {
+      transform.convert(components, converted);
+      charge.add();
+      lastFirst = first;
+      lastSecond = second;
+      lastThird = third;
+    }
     for (let channel = 0; channel < 4; channel++) {
       const value = Math.round((converted[channel] ?? 0) * (2 ** outputBits - 1));
       const index = pixel * 4 + channel;
@@ -105,6 +118,7 @@ export const convertImageRow = (input: Uint8Array, parameters: RowParameters): U
       }
     }
   }
+  charge.end();
   return result;
 };
 
@@ -117,13 +131,17 @@ export const grayImageRow = (
   const { width, bits, decode, gray } = parameters;
   const decodePixel = pixelDecoder({ channels: 3, bits, decode, matte: undefined });
   const maximum = bits === 16 ? 65_535 : 255;
-  const values = [0, 0, 0];
+  const values = [Number.NaN, Number.NaN, Number.NaN];
+  let sample = 0;
   for (let pixel = 0; pixel < width; pixel++) {
     const [first = 0, second = 0, third = 0] = decodePixel(input, pixel);
-    values[0] = first;
-    values[1] = second;
-    values[2] = third;
-    const sample = Math.round(Math.min(1, Math.max(0, gray(values))) * maximum);
+    // A pixel of the colour before it takes what that one gave.
+    if (first !== values[0] || second !== values[1] || third !== values[2]) {
+      values[0] = first;
+      values[1] = second;
+      values[2] = third;
+      sample = Math.round(Math.min(1, Math.max(0, gray(values))) * maximum);
+    }
     if (bits === 16) {
       target[pixel * 2] = Math.floor(sample / 256);
       target[pixel * 2 + 1] = sample % 256;

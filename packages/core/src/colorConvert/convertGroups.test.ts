@@ -237,26 +237,31 @@ const axialMaskPdf = buildPdf([
   },
 ]);
 
-const stitchedMaskPdf = buildPdf([
-  {
-    xref: 'classic',
-    objects: [
-      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-      { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R>>>>>>>>>>' },
-      { number: 4, body: streamBody('', '/GS gs 1 0 0 rg 0 0 10 10 re f') },
-      {
-        number: 6,
-        body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</Shading<</Sh1 9 0 R>>>>', '/Sh1 sh'),
-      },
-      { number: 9, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function 10 0 R>>' },
-      { number: 10, body: '<</FunctionType 3/Domain[0 1]/Functions[11 0 R 12 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
-      { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>' },
-      { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 1]/C1[0 0 1]/N 1>>' },
-    ],
-    trailer: '/Root 1 0 R',
-  },
-]);
+// A mask whose group paints an axial shading of the stitching function `stitching`, over the subfunctions 11, red, and 12, blue.
+const stitchedMaskPdf = (stitching: string) =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R>>>>>>>>>>',
+        },
+        { number: 4, body: streamBody('', '/GS gs 1 0 0 rg 0 0 10 10 re f') },
+        {
+          number: 6,
+          body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</Shading<</Sh1 9 0 R>>>>', '/Sh1 sh'),
+        },
+        { number: 9, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function 10 0 R>>' },
+        { number: 10, body: stitching },
+        { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>' },
+        { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 1]/C1[0 0 1]/N 1>>' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
 
 const meshMaskPdf = (): Uint8Array => {
   const writer = new MeshBitWriter();
@@ -821,12 +826,25 @@ describe('transparency group conversion', () => {
   });
 
   it('preserves a hard colour stop in a luminosity shading', () => {
-    const document = loadDocument(stitchedMaskPdf.bytes);
+    const document = loadDocument(stitchedMaskPdf('<</FunctionType 3/Domain[0 1]/Functions[11 0 R 12 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>').bytes);
     convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination });
     const result = maskFunction(document);
     expect(result.root.kind).toBe('dictionary');
     expect(result.evaluate([0.499])[0]).toBeCloseTo(0.3, 3);
     expect(result.evaluate([0.501])[0]).toBeCloseTo(0.11, 3);
+  });
+
+  // ISO 32000-1:2008, 7.10.1 and 7.10.4: each stitching function clips what its subfunctions give to its own Range, the inner one first.
+  it('clips the colours of a luminosity shading to the Range of each stitching function', () => {
+    const inner = '<</FunctionType 3/Domain[0 1]/Range[.8 .9 0 1 0 .2]/Functions[11 0 R 12 0 R]/Bounds[.5]/Encode[0 1 0 1]>>';
+    const outer = `<</FunctionType 3/Domain[0 1]/Range[0 .85 .1 1 0 1]/Functions[${inner} 11 0 R]/Bounds[.5]/Encode[0 1 0 1]>>`;
+    const document = loadDocument(stitchedMaskPdf(outer).bytes);
+    convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination });
+    const { evaluate } = maskFunction(document);
+    // The inner function gives red as [.9 0 0] and blue as [.8 0 .2], of which the outer one makes [.85 .1 0] and [.8 .1 .2].
+    expect(evaluate([0.1])[0]).toBeCloseTo(0.3 * 0.85 + 0.59 * 0.1, 3);
+    expect(evaluate([0.4])[0]).toBeCloseTo(0.3 * 0.8 + 0.59 * 0.1 + 0.11 * 0.2, 3);
+    expect(evaluate([0.9])[0]).toBeCloseTo(0.3 * 0.85 + 0.59 * 0.1, 3);
   });
 
   it('converts a mesh shading in a luminosity group to gray vertices', () => {
@@ -858,7 +876,8 @@ describe('transparency group conversion', () => {
   });
 
   it.each([
-    { name: 'a blend-mode array that names a separable mode', state: '<</BM[/Normal/Multiply]>>', changes: { blendMode: 1, alpha: 0, softMask: 0 } },
+    { name: 'no blend mode for an array whose first one is Normal', state: '<</BM[/Normal/Multiply]>>', changes: { blendMode: 0, alpha: 0, softMask: 0 } },
+    { name: 'a blend-mode array whose first one is separable', state: '<</BM[/Multiply/Normal]>>', changes: { blendMode: 1, alpha: 0, softMask: 0 } },
     { name: 'the Compatible blend mode', state: '<</BM/Compatible>>', changes: { blendMode: 0, alpha: 0, softMask: 0 } },
     { name: 'an opaque fill alpha', state: '<</ca 1>>', changes: { blendMode: 0, alpha: 0, softMask: 0 } },
     { name: 'a fill alpha just below 1', state: '<</ca 0.999>>', changes: { blendMode: 0, alpha: 1, softMask: 0 } },

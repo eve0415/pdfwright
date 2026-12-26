@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StitchedRange } from './functionSource.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
 
 import { requireInternals } from '../document/documentInternals.ts';
@@ -9,6 +10,7 @@ import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
+import { stitchedRange } from './functionSource.ts';
 import { functionText } from './functionText.ts';
 
 export interface StitchedCmykFunction {
@@ -32,12 +34,12 @@ export const isStitchingFunction = (internals: DocumentInternals | undefined, so
   return type?.kind === 'integer' && type.value === 3;
 };
 
-/** Keeps Domain, Bounds and Encode while replacing each Type 3 child with a sampled CMYK function, which `compose` gives once for each child that the map of `known.children` under `known.key` does not hold. */
+/** Keeps Domain, Bounds and Encode while replacing each Type 3 child with a sampled CMYK function, which `compose` gives, with the Range of `source` for the colours in `known.channels` components that a child gives, once for each child that the map of `known.children` under `known.key` and that Range does not hold. */
 export const stitchCmykFunction = (
   document: LoadedDocument,
   source: PdfObject,
-  known: { readonly children: StitchedChildren; readonly key: string },
-  compose: (child: PdfObject) => SampledCmykFunction,
+  known: { readonly children: StitchedChildren; readonly key: string; readonly channels: number },
+  compose: (child: PdfObject, range: StitchedRange | undefined) => SampledCmykFunction,
 ): StitchedCmykFunction => {
   if (source.kind !== 'dictionary') {
     throw new ValidationError('stitching function is not a dictionary', 'color-space');
@@ -47,8 +49,10 @@ export const stitchCmykFunction = (
   if (children?.kind !== 'array' || children.items.length === 0) {
     throw new ValidationError('stitching function has no subfunctions', 'color-space');
   }
-  const sampled = known.children.get(known.key) ?? new Map<string, SampledCmykFunction>();
-  known.children.set(known.key, sampled);
+  const range = stitchedRange(internals, source.entries, known.channels);
+  const key = range === undefined ? known.key : `${known.key}|${range.key}`;
+  const sampled = known.children.get(key) ?? new Map<string, SampledCmykFunction>();
+  known.children.set(key, sampled);
   const functions: Array<SampledCmykFunction> = [];
   for (const item of children.items) {
     const child = internals.objects.deref(item);
@@ -56,7 +60,7 @@ export const stitchCmykFunction = (
       throw new ValidationError('stitching subfunction is missing', 'color-space');
     }
     const text = functionText(item);
-    const converted = sampled.get(text) ?? compose(child);
+    const converted = sampled.get(text) ?? compose(child, range);
     sampled.set(text, converted);
     functions.push(converted);
   }

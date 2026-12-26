@@ -111,6 +111,15 @@ describe('inline image conversion', () => {
     expect(readInlineImage(result.bytes)).toStrictEqual({ operators: ['BI'], warnings: [], samples: rgbRow(pixels) });
   });
 
+  it.each([
+    { entry: ' /I true', written: ' /I true' },
+    { entry: ' /Interpolate true', written: ' /I true' },
+    { entry: ' /I false', written: '' },
+  ])('writes$written for$entry in a converted inline image', ({ entry, written }) => {
+    const [image, plain] = [entry, ''].map(given => latin1Text(rewrite(`BI /W 1 /H 1 /BPC 8 /CS /RGB${given} ID abc EI`).bytes));
+    expect(image).toBe(plain?.replace('/CS /CMYK', `/CS /CMYK${written}`));
+  });
+
   it('moves a converted inline image to an XObject when it would write 4,097 bytes between ID and EI', () => {
     const pixels = noisyImage(5);
     const result = rewrite(`BI /W 32 /H 32 /BPC 8 /CS /RGB ID\n${latin1Text(pixels)}\nEI`);
@@ -182,6 +191,20 @@ describe('the rendering intent that content is painted with', () => {
     const converted = text(image, { intent: 'absoluteColorimetric' });
     expect(converted).not.toBe(text(image));
     expect(text(`/AbsoluteColorimetric ri ${image}`)).toBe(`/AbsoluteColorimetric ri ${converted}`);
+  });
+
+  // ISO 32000-1:2008, 8.9.5, Table 89: the Intent entry of an image "shall override" the rendering intent of the graphics state.
+  it.each([
+    { space: 'DeviceRGB', cs: '/RGB', data: '\u00E6\u00E6\u00FF' },
+    { space: 'an Indexed space', cs: '[/Indexed/DeviceRGB 0<E6E6FF>]', data: '\0' },
+  ])('converts an inline image in $space with its own, unless one is chosen', ({ cs, data }) => {
+    const image = (intent: string): string => `BI /W 1 /H 1 /BPC 8 /CS ${cs}${intent} ID\n${data}\nEI`;
+    const own = image(' /Intent /AbsoluteColorimetric');
+    const bare = (content: string, options = {}): string => text(content, options).replace(' /Intent /AbsoluteColorimetric', '');
+    const absolutely = text(image(''), { intent: 'absoluteColorimetric' });
+    const relatively = text(image(''));
+    expect(absolutely).not.toBe(relatively);
+    expect([bare(own), bare(own, { intent: 'relativeColorimetric' })]).toStrictEqual([absolutely, relatively]);
   });
 
   it('keeps the colour and the intent that Q restores', () => {

@@ -78,7 +78,7 @@ const ALLOWED = {
   },
   'color/srgbSource.ts: new Uint8Array(SRGB2014_HEX.length / 2)': { sites: 1, why: 'A: the bytes of the sRGB profile the module embeds as a hex constant' },
   'colorConvert/convertOtherCarriers.ts: Float64Array.from(rgb)': { sites: 1, why: 'D: the components of one RGB colour, a JS array already held' },
-  'colorConvert/convertSpots.ts: Float64Array.from(original.evaluate(tints))': {
+  'colorConvert/convertSpots.ts: Float64Array.from(clipped)': {
     sites: 1,
     why: 'D: the outputs of a tint transform, a JS array already held, as the components of one colour of the alternate space',
   },
@@ -96,10 +96,6 @@ const ALLOWED = {
     why: 'A: the four channels of a CMYK mesh (meshParameters in colorConvert/convertMeshes.ts)',
   },
   'colorConvert/meshSubdivision.ts: Float64Array.from(rgb)': { sites: 1, why: 'D: the components of one RGB colour, a JS array already held' },
-  'colorConvert/paintScan.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
-  },
   'colorConvert/rewriteContent.ts: Float64Array.from(values)': { sites: 1, why: 'D: the operands of one colour operator, a JS array already held' },
   'colorConvert/sampleCmykFunction.ts: new Float64Array(count * 4)': {
     sites: 1,
@@ -108,6 +104,10 @@ const ALLOWED = {
   'colorConvert/shadingFunction.ts: Float64Array.from(components)': {
     sites: 1,
     why: 'D: the outputs of the colour function or the Background components of a shading or mesh, a JS array already held, as the components of one Gray or RGB colour',
+  },
+  'colorConvert/type3Glyphs.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {
+    sites: 1,
+    why: "D: one byte for each code point of a JS string already held, a glyph name from the font's encoding",
   },
   'content/bands.ts: new Int32Array(count + 1)': { sites: 1, why: 'D: one offset for each band, at most as many bands as the intervals already held' },
   'content/bands.ts: new Int32Array(entries)': { sites: 1, why: 'D: at most maxEntries entries, checked just before' },

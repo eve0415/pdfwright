@@ -46,6 +46,7 @@ import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
+import { blendModeOf } from './compositing.ts';
 import {
   directValues,
   MAX_CONTENT_DEPTH,
@@ -927,27 +928,6 @@ const INITIAL_STATE: GraphicsState = {
   group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
 };
 
-// 11.3.5, Tables 136 and 137: the standard blend modes.
-const BLEND_MODES = [
-  'Normal',
-  'Compatible',
-  'Multiply',
-  'Screen',
-  'Overlay',
-  'Darken',
-  'Lighten',
-  'ColorDodge',
-  'ColorBurn',
-  'HardLight',
-  'SoftLight',
-  'Difference',
-  'Exclusion',
-  'Hue',
-  'Saturation',
-  'Color',
-  'Luminosity',
-];
-
 // 8.6.5.1 and 8.6.6.1: these family names select a colour space directly; any other name is a ColorSpace resource.
 const FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
 
@@ -1052,9 +1032,6 @@ const allowedDash = (items: ReadonlyArray<PdfDirectObject>, read: (value: PdfDir
   }
   return valid && nonzero;
 };
-
-// 11.3.5: the blend mode a name gives, undefined for anything else. A name of any length, which many graphics state dictionaries may refer to, is compared without being decoded.
-const blendModeOf = (value: PdfObject | undefined): string | undefined => BLEND_MODES.find(mode => nameEquals(value, mode));
 
 // 8.4.3: the operators that set the line parameters.
 const LINE_OPERATORS: ReadonlySet<string> = new Set(['w', 'J', 'j', 'M', 'd']);
@@ -4662,7 +4639,7 @@ class Interpreter {
   }
 }
 
-// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays. A key the table does not abbreviate keeps its own bytes, which need not make a name a writer may write (7.3.5, Annex C, Table C.1), so that such a key is ignored as any unknown key is.
+// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays. A key the table does not list keeps its own bytes, which need not make a name a writer may write (7.3.5, Annex C, Table C.1), so that such a key is ignored as any unknown key is.
 const inlineShape = (image: InlineImage<MemoryStreamBytes>): DrawShape => {
   const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
   for (let index = 0; index + 1 < image.parameters.length; index += 2) {

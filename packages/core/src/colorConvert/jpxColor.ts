@@ -1,4 +1,6 @@
+import type { StreamSource } from '../filter/readStream.ts';
 import type { DataColorSpace } from '../icc/iccStructure.ts';
+import type { PdfStream } from '../object/objectValues.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
@@ -6,10 +8,14 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { imageFilterBytes } from '../filter/readStream.ts';
 import { parseBorrowedIccProfile } from '../icc/iccProfile.ts';
+import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView } from '../object/spanView.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
+
+const FILTER = pdfName('Filter').bytes;
 
 interface Box {
   readonly type: string;
@@ -141,4 +147,12 @@ export const jpxColorFamily = (data: StreamBytes, maxProfileBytes: number): JpxC
     offset = box.end;
   }
   return undefined;
+};
+
+/** `jpxColorFamily` of the data that the JPXDecode filter of image `stream` decodes; undefined too when a filter before it cannot be decoded. */
+export const jpxStreamFamily = (source: StreamSource, stream: PdfStream, maxProfileBytes: number): JpxColorFamily | undefined => {
+  const filter = source.objects.deref(stream.dictionary.get(FILTER));
+  // ISO 32000-1:2008, 7.4.1: the filters of an array decode the data in turn, so any before JPXDecode has encoded the JP2 file.
+  const data = filter?.kind === 'array' && filter.items.length > 1 ? imageFilterBytes(source, stream) : stream.data;
+  return typeof data === 'string' ? undefined : jpxColorFamily(data, maxProfileBytes);
 };

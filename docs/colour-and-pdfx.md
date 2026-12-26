@@ -12,7 +12,7 @@ The RGB arrays of annotations (`C`, `IC`, and `BG` and `BC` of `MK`) are convert
 
 Exact black (every component 0) in RGB and calibrated-gray fill, stroke and annotation colours becomes K-only by default, and `pureBlack: 'convert'` converts it instead.
 
-Paint in a converted colour with a zero component that would leave a plate unpainted under overprint mode 1 is bracketed with graphics states that set mode 0 ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `overprintMode: 'refuse'` throws `ValidationError` with reason `overprint-mode-change` instead. One operator that fills and strokes, overprinting such a colour and a DeviceCMYK colour of the document with a zero component, throws the same error with either setting, because no mode suits both.
+Paint in a converted colour with a zero component that would leave a plate unpainted under overprint mode 1 is bracketed with graphics states that set mode 0 ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `overprintMode: 'refuse'` throws `ValidationError` with reason `overprint-mode-change` instead. One operator that fills and strokes, overprinting such a colour and a DeviceCMYK colour of the document with a zero component, throws the same error with either setting, because no mode suits both. Text in a Type 3 font needs what the paint operators of the glyphs it shows do, whatever the text rendering mode, and one string that shows glyphs of both kinds throws it too.
 
 RGB transparency groups are blended in CMYK after conversion, so transparent and blended regions can differ from the RGB rendering.
 
@@ -97,11 +97,13 @@ The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, 
 
 ## Shadings, meshes and tint transforms
 
-`convertToCmyk` turns RGB shading meshes of Types 4–7 that have no Function into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. A patch with curved sides or an inward corner is first split, as deep at most, until its triangles are within 0.1 units of its shape, or within a thousandth of the mesh's extent where that is less and a ten-thousandth where that is more, because a mesh in small coordinates can be painted at any scale. Shadings with triangles still off by more than either are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
+`convertToCmyk` turns RGB shading meshes of Types 4–7 that have no Function into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. A patch with curved sides or an inward corner is first split, as deep at most, until its triangles are within 0.1 units of its shape, or within a thousandth of the mesh's extent where that is less and a ten-thousandth where that is more, because a mesh in small coordinates can be painted at any scale. A patch whose sides are not parallel is split too, as deep at most, until the colours of its triangles lie within 0.25 ΔE2000 of where the patch has them, unless the mesh would then pass the limit on its converted stream. Shadings with triangles still off by more than either are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
 
 Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples per segment. Type 3 stitching functions retain their boundaries. A segment starts with 2 samples when its function is exponential, with as many as the function has when it is sampled, or two for each step between them when it interpolates cubically (`Order` 3), and with 256 when it is a calculator or a further stitching function, with proportionally more where the shading's `Domain` is wider than that of the function or `Encode` runs past the function's samples, and the samples are doubled until the error at the midpoints between them is at most 0.5 ΔE2000 or the sample cap is reached. A function-based shading is sampled at 65 by 65 points, and a tint transform of several colorants at 17 along each. The error of every sampled function is measured between its samples, at 4,096 points at most, and one above 0.5 ΔE2000 in a shading, or above 0.1 in a mesh or tint transform, is listed in the `approximations` of its part of the report.
 
 A shading or mesh in a Separation or DeviceN space, or in an Indexed one, keeps its function, vertices and Background, which are tints or indices, and is given the space with a DeviceCMYK alternate or base.
+
+DeviceRGB in a shading or mesh is the DefaultRGB space of the resource dictionary that names it ([ISO 32000-1:2008, 8.6.5.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so one that several dictionaries name under different spaces becomes an object for each space.
 
 When converting a one-colorant DeviceN space's alternate, a Type 3 stitching tint transform throws `UnsupportedFeatureError` with reason `device-n-stitching`. A stitching function takes one tint input, so using it for several DeviceN colorants throws `ValidationError` with reason `color-space`.
 
@@ -186,13 +188,14 @@ Such a glyph whose conversion would need an overprint state or an image XObject 
 
 With the `document` intent:
 
-- a fill or stroke colour is converted with the intent in force where content paints with it, so one that is set before an `ri` or `RI` that changes the intent is set again after it, except that a colour that a form, pattern or glyph starts with keeps the intent in force where it was set
+- a fill or stroke colour is converted with the intent in force where content paints with it, so one that is set before an `ri` or `RI` that changes the intent is set again after it, also in a form that starts with it, except that a colour that a pattern or glyph starts with, and one of an uncoloured pattern that a form does, keeps the intent in force where it was set
 - a shading or mesh, and the Indexed lookup or tint transform of its colour space, is converted with the intent in force where `sh` paints it
 - a shading pattern is converted with its `ExtGState` `RI` or else the intent that the content in whose resources it is defined started with
 - a shading painted with two intents throws `ValidationError` with reason `color-space`
 - a shading pattern selected only in content that nothing paints takes no intent from it
 - likewise, an image XObject without an `Intent` entry is converted with the intent in force where `Do` paints it in any content that pages and annotation appearances paint
-- such an image whose samples, Indexed lookup or tint transform are converted that is painted with two intents throws the same error, `ValidationError` with reason `color-space`
+- an inline image is converted with its `Intent` entry or else the intent in force where it is painted
+- an image XObject without an `Intent` entry whose samples, Indexed lookup or tint transform are converted that is painted with two intents throws the same error, `ValidationError` with reason `color-space`
 - an image mask, a CMYK image or a compressed image that is kept takes no intent
 - the spaces of the ColorSpace resources, whose Indexed lookups and tint transforms any content can use, and the `Colorants` of any DeviceN space are converted with the relative colorimetric intent
 
@@ -201,7 +204,7 @@ With the `document` intent:
 Content is read once for each start state and set of resource values that convert it differently. Repeated work costs these steps:
 
 - Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode.
-- Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` operators select, since an image mask is converted there as a path is.
+- Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` and `Tf` operators select, since an image mask is converted there as a path is, and text in a Type 3 font as its glyphs are.
 - Resolving such a name again in another resource dictionary costs a step for each colour space it reaches and the bytes of their colorant names and lookup data.
 - Searching there for the free overprint state or image names costs a step for each pair of state names or each XObject entry it examines.
 - Looking up again in another resource dictionary the objects that content without Resources of its own names costs a step for each name it looks up and each tiling pattern without Resources it paints.
@@ -221,7 +224,7 @@ One conversion that takes more than `convertToCmyk`'s `maxCarrierScanSteps` such
 
 ### ICC profiles
 
-`parseIccProfile` reads a profile in which a tag no colour transform uses is malformed, and a `tag-unreadable` warning in `warnings` names the tag. These tags are the description (`desc`), copyright (`cprt`), media black point (`bkpt`) and chromatic adaptation (`chad`), whose value is then `undefined`, and the transfer curves of the other kind of data: `kTRC` in a profile whose data is not Gray, and `rTRC`, `gTRC` and `bTRC` in one whose data is. `convertToCmyk` and `renderPage` convert colours through such a profile when it belongs to one of the document's `ICCBased` spaces, and `convertToCmyk` also takes it as `sourceRgbProfile`. `writeGtsPdfxOutputIntent`, `convertToCmyk` for its `outputProfile`, and `iccBased` refuse it with `InvalidProfileError`. `checkPdfX4` reports a violation for an output intent that holds one.
+`parseIccProfile` reads a profile in which a tag no colour transform uses is malformed, and a `tag-unreadable` warning in `warnings` names the tag. These tags are the description (`desc`), copyright (`cprt`), media black point (`bkpt`) and chromatic adaptation (`chad`), whose value is then `undefined`, and the transfer curves of the other kind of data: `kTRC` in a profile whose data is not Gray, and `rTRC`, `gTRC` and `bTRC` in one whose data is. `convertToCmyk` and `renderPage` convert colours through such a profile when it belongs to one of the document's `ICCBased` spaces, and `convertToCmyk` also takes it as `sourceRgbProfile` unless it would write that profile into the file, as it does to tag a compressed image that is kept. `writeGtsPdfxOutputIntent`, `convertToCmyk` for its `outputProfile` and for a `sourceRgbProfile` that it would write, and `iccBased` refuse it with `InvalidProfileError`. `checkPdfX4` reports a violation for an output intent that holds one.
 
 `parseIccProfile` limits input to 24 MiB by default before making its own copy and throws `ResourceLimitError` past it. Its `maxIccProfileBytes` option sets another limit of at least 132 bytes.
 

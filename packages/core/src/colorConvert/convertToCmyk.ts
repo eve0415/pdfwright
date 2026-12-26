@@ -36,6 +36,7 @@ import { imageIntents } from './imageIntents.ts';
 import { carrierScanBudget, scanPaint, shadingIntents } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { rewritePageColors } from './rewritePage.ts';
+import { DefaultSpaces, splitSharedShadings } from './sharedShadings.ts';
 
 /** Requires source RGB and output CMYK ICC bytes plus an output condition; compressed RGB images default to ICC-tagged keep, `pdfx` is off unless supplied, profiles default to a 24 MiB cap, and conversion refusals use typed ValidationError or UnsupportedFeatureError reasons under ICC.1:2022 and ISO 32000-1:2008, 8.6. */
 export interface ConvertToCmykOptions extends Omit<RewriteColorOptions, 'sourceRgbProfile' | 'outputProfile'> {
@@ -98,7 +99,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
           const plan = scanPaint(document, conversion, budget, patternSpace);
           const forms = convertForms(document, conversion, plan);
           const page = rewritePageColors(document, conversion, patternSpace);
-          const survey: ResourceSurvey = { colorSpaces: false, shadings: false };
+          const survey: ResourceSurvey = { colorSpaces: false, shadings: false, defaults: new DefaultSpaces() };
           const intents = imageIntents(document, conversion, plan);
           const images = convertImages(document, conversion, intents, survey);
           // The passes after the images read the colour spaces, DefaultCMYK among them, so its profile is checked before they do, and again once every pass has written.
@@ -106,6 +107,9 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
           const indexed = survey.colorSpaces ? convertIndexedSpaces(document, conversion, intents) : { indexed: 0 };
           const shared = spotSpaces(document);
           const spots = survey.colorSpaces ? convertSpotSpaces(document, conversion, shared, intents) : { separations: 0, deviceN: 0, approximations: [] };
+          if (survey.shadings && survey.defaults.texts.size > 1) {
+            splitSharedShadings(document, conversion, survey.defaults);
+          }
           // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
           const usage = survey.shadings ? shadingIntents(document, conversion, budget, plan.inherited) : undefined;
           const shadings = usage === undefined ? { shadings: 0, approximations: [] } : convertShadings(document, conversion, usage, shared);

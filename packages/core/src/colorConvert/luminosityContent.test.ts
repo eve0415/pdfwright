@@ -10,7 +10,9 @@ import { grayInlineImage } from './luminosityInline.ts';
 
 /** The gray content of `content`, whose cs and CS all select DeviceRGB. */
 const grayContent = inOperationOf((content: string) =>
-  latin1Text(rewriteDeviceRgbLuminosity(latin1Bytes(content), { deviceSpace: () => 'DeviceRGB', gray: deviceRgbLuminosity, inline: () => null })),
+  latin1Text(
+    rewriteDeviceRgbLuminosity(latin1Bytes(content), { inherits: false, deviceSpace: () => 'DeviceRGB', gray: deviceRgbLuminosity, inline: () => null }),
+  ),
 );
 
 // ISO 32000-1:2008, 8.9.5.2: a component that Decode maps outside the range of its space takes the nearest value in it, as a renderer also takes one that an operator gives.
