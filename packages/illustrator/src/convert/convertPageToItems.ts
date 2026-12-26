@@ -114,7 +114,7 @@ export interface ConvertPageToItemsOptions {
  * - `soft-mask`: a soft mask applies to the paint or a group it is in (11.6.5).
  * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`, `type3-stroke-colour`: renderers disagree on what the paint shows, as `UnknownReason` describes; `type3-stroke-colour` is a paint of a d1 Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text (Table 113).
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
- * - `knockout`: the paint is in a knockout group (11.4.6).
+ * - `knockout`: the paint is in a knockout group (11.4.6), or is the fill or the stroke of one operator that paints both, of which the stroke knocks the fill out (11.7.4.4), where their alpha constants differ and the stroke's is below 1 or the stroke overprints.
  * - `geometry-not-finite`: the paint's matrix, a glyph's matrix, or a point of a clip around it, is not finite, or the walk gives no glyphs for text, as for a string whose font cannot be read.
  * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB and grey images but not for Lab ones, which it keeps, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray or an ICCBased space of other than four components, for which `convertToCmyk` of `@pdfwright/core/print` is the route, one in Lab or DeviceN, which it does not make one the model holds, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
@@ -225,7 +225,7 @@ interface PageStroke {
   readonly alpha: number;
   readonly line: PaintLine;
   readonly transform: AffineMatrix;
-  // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, and text in render modes 2 and 6, both at alpha constant 1.
+  // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, and text in render modes 2 and 6, both at one alpha constant.
   readonly paired: boolean;
 }
 
@@ -255,6 +255,7 @@ type PageDraw = PageFill | PageStroke | PageRaster | PageRefusal;
 
 // A paint under DEEP clip nodes or more, which every placement refuses, so that the page holds it once with its other refusals.
 const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' };
+const KNOCKOUT: PageRefusal = { kind: 'refused', construct: 'knockout' };
 const SPOT_IDENTITY: PageRefusal = { kind: 'refused', construct: 'spot-identity' };
 
 // An image's samples are what the converter reads, so the walk's not reading them refuses nothing.
@@ -426,6 +427,28 @@ class PageReader {
       return;
     }
     this.previous = { paint, draw };
+    this.keep(draw);
+  }
+
+  // The fill read just before a paint under the same clip and transparency groups.
+  private fillBefore({ sequence, clip, transparencyGroups }: GeometryPaint): PageFill | undefined {
+    const { previous } = this;
+    return previous?.draw.kind === 'fill' &&
+      previous.paint.sequence + 1 === sequence &&
+      previous.paint.clip === clip &&
+      previous.paint.transparencyGroups === transparencyGroups
+      ? previous.draw
+      : undefined;
+  }
+
+  // Refuses the fill read last, the last draw kept, for the stroke its operator paints.
+  private retractFill(): void {
+    this.draws.pop();
+    this.keep(KNOCKOUT);
+  }
+
+  // Keeps a draw, or counts a refusal and keeps it once for its construct.
+  private keep(draw: PageDraw): void {
     if (draw.kind === 'refused') {
       const count = this.refusals.get(draw.construct);
       this.refusals.set(draw.construct, (count ?? 0) + 1);
@@ -439,6 +462,11 @@ class PageReader {
   private draw(paint: GeometryPaint): PageDraw | undefined {
     // The walk's judgement first: optional content, a soft mask's group, an alpha of 0 or an empty pattern leaves no mark, while the clips around the paint still apply (ISO 32000-1:2008, 8.11.3.1).
     if (paint.mark === 'none') {
+      // A stroke at an alpha constant of 0 still knocks out the fill its operator paints under it (11.7.4.4).
+      const fill = paint.noMarkBecause === 'alpha' ? this.fillBefore(paint) : undefined;
+      if (fill !== undefined && fill.shape === (paint.operation === 'text-stroke' ? paint.glyphs : paint.path)) {
+        this.retractFill();
+      }
       return undefined;
     }
     // The walk judges the product of the alpha constants, while each composites on its own (ISO 32000-1:2008, 11.6.4.4), clamped to [0, 1]: Table 58 gives them no range, and renderers paint nothing at or below 0. A product above 0 with an alpha at or below 0 has a group among them at or below 0.
@@ -492,7 +520,7 @@ class PageReader {
       return { kind: 'refused', construct: 'blend-mode' };
     }
     if (paint.transparencyGroups.some(group => group.knockout)) {
-      return { kind: 'refused', construct: 'knockout' };
+      return KNOCKOUT;
     }
     const chain = this.chain(paint.clip, paint.transparencyGroups);
     if (chain === 'empty') {
@@ -530,17 +558,16 @@ class PageReader {
     if (chain === 'deep') {
       return DEEP_REFUSAL;
     }
-    const { previous } = this;
-    const last = previous?.paint;
-    const paired =
-      previous?.draw.kind === 'fill' &&
-      last !== undefined &&
-      last.sequence + 1 === paint.sequence &&
-      last.clip === paint.clip &&
-      last.transparencyGroups === paint.transparencyGroups &&
-      previous.draw.alpha === 1 &&
-      alpha === 1 &&
-      sameShape(previous.draw.shape, shape);
+    const fill = this.fillBefore(paint);
+    // The fill and the stroke of one operator share their shape, and those of two operators do not.
+    const oneOperator = fill?.shape === shape;
+    // ISO 32000-1:2008, 11.7.4.4: one operator that fills and strokes composites them as a group in which the stroke knocks the fill out. At equal alpha constants that is both in a group of that alpha, and an opaque stroke that does not overprint hides the fill below it either way; no item gives the others.
+    if (fill !== undefined && oneOperator && fill.alpha !== alpha && (alpha < 1 || paint.overprint)) {
+      this.retractFill();
+      return KNOCKOUT;
+    }
+    // At alpha constants of 1, two operators painting one path in turn give what one gives.
+    const paired = fill?.alpha === alpha && (oneOperator || (alpha === 1 && sameShape(fill.shape, shape)));
     const stroke: PageStroke = { kind: 'stroke', chain, shape, paint: colour, approximation, overprint: paint.overprint, alpha, line, transform, paired };
     // A stroke whose pen every placement refuses is written nowhere, so its colorant is not checked against the others. One left out as off the canvas or nested too deep still is, as a fill is, since that is known only once its placement is built.
     const written = colour.kind === 'process' || this.matrices.some(matrix => typeof penUnder(stroke, matrix) !== 'string');
@@ -560,7 +587,7 @@ class PageReader {
       return { kind: 'refused', construct: 'blend-mode' };
     }
     if (paint.transparencyGroups.some(group => group.knockout)) {
-      return { kind: 'refused', construct: 'knockout' };
+      return KNOCKOUT;
     }
     if (paint.overprint) {
       return { kind: 'refused', construct: 'image-overprint' };
@@ -1085,7 +1112,7 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
 
 /**
  * Converts the paths, text, clips and images of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
- * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone.
+ * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1 a group, and a paint at an alpha constant below 1 a group holding it alone, or a fill and the stroke its operator paints at the same constant in one group (11.7.4.4).
  * Text is converted to outlines, read with `walkGeometry`'s `glyphOutlines: 'read'` from the program `renderPage` draws each glyph from: each glyph with a contour becomes one path, in content order, among the items of the container its paint is in, its outline mapped to the page by the glyph's matrix, every subpath closed, filled by the nonzero winding number rule (ISO 32000-1:2008, 9.2.3) with its quadratic curves kept. Text in render modes 0, 2, 4 and 6 is filled and in modes 1, 2, 5 and 6 stroked (9.3.6, Table 106), modes 2 and 6 giving one path with both for each glyph, under the rules for the colour and the stroke of a path, the pen in user space (8.4.3.2). The clip text in modes 4 to 7 adds becomes a clipping group of every glyph's outline as one path clipped by the nonzero rule, as `renderPage` reads it, written as a compound clip where it has several subpaths. A Type 3 glyph's procedure gives paints of its own (9.6.5), which convert as any other.
  * Colours in DeviceCMYK and four-component ICCBased spaces become process colours of their components, DeviceGray the process colour `0 0 0 1−g` (ISO 32000-1:2008, 10.3.3), and Separation spaces whose alternate is DeviceCMYK or DeviceGray spots named by `readColorantName`, with the colorant's bytes as `nameBytes` where they are not the name in UTF-8, and the alternate at tint 1.0 as the spot's alternate. A colour that keeps every plate but changes its definition is converted and counted in `approximated`; whatever else cannot be written exactly is left out and counted in `refused`, never approximated silently.
  * Each image XObject an image or image mask paint draws is read once with `LoadedDocument.imageRows`, with its soft mask, and unpacked once to 8-bit planes, however many paints and placements draw it: 1, 2, 4 and 8-bit samples through their Decode array (8.9.5.2), Indexed codes through their lookup table (8.6.6.3), and an image mask as the alpha of a raster of its paint's colour (8.9.6.2). It becomes a raster wherever the paint's matrix and the placement draw it upright, turned by a quarter turn or mirrored, with its samples permuted once for each of those eight ways and each placement drawing it one way sharing the same arrays. A DeviceCMYK image gives CMYK samples, a four-component ICCBased image its components, and a Separation image, whose tint transform is read through one `createPdfFunctionReader` for the call, once for each object it is read from or each colour space object it is a direct value in, and evaluated once at each level the samples of the images using it hold, the ink amounts of a spot. Data that is damaged or that the reader does not decode is refused as `image-data`, not thrown.

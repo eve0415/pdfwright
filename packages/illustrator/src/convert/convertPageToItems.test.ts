@@ -789,13 +789,46 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    // ISO 32000-1:2008, 11.7.4.4: one operator that fills and strokes composites them as one group, in which the stroke knocks the fill out.
     it.each([
-      { ca: 0.5, CA: 0.25 },
-      { ca: 0.5, CA: 0.5 },
-    ])('splits B at ca $ca and CA $CA into a fill and a stroke, each in a group of its alpha', ({ ca, CA }) => {
-      expect(filledAndStroked(`/ca ${String(ca)}/CA ${String(CA)}`)).toStrictEqual([
-        { kind: 'group', opacity: ca, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL }] },
-        { kind: 'group', opacity: CA, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE }] },
+      { case: 'without overprint', state: '/ca 0.5/CA 0.5', overprint: null },
+      { case: 'that overprints', state: '/ca 0.5/CA 0.5/OP true/op true/OPM 1', overprint: { overprint: true } },
+    ])('writes B at one alpha constant, $case, as one item in one group of that alpha', ({ state, overprint }) => {
+      expect(filledAndStroked(state)).toStrictEqual([
+        {
+          kind: 'group',
+          opacity: 0.5,
+          items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: { ...BLACK_FILL, ...overprint }, stroke: { ...MAGENTA_STROKE, ...overprint } }],
+        },
+      ]);
+    });
+
+    it.each([
+      { state: '/ca 0.5/CA 0.25', count: 2 },
+      { state: '/ca 1/CA 0.5', count: 2 },
+      { state: '/ca 0.5/CA 1/OP true/op true/OPM 1', count: 2 },
+      // The stroke leaves no mark of its own, but knocks the fill out below it.
+      { state: '/ca 0.5/CA 0', count: 1 },
+    ])('refuses B under $state, and not the paints beside it, as knockout', ({ state, count }) => {
+      const page = { content: `${CMYK} 0 1 0 0 K 0 0 10 10 re f /G gs 0 0 10 10 re B 50 40 20 30 re f`, resources: `/ExtGState<</G<<${state}>>>>` };
+      const [converted] = convert(page).placements;
+      expect([converted?.item?.items.length, converted?.refused]).toStrictEqual([2, [{ construct: 'knockout', count }]]);
+    });
+
+    it('keeps apart a fill and a stroke of one path painted by two operators at one alpha constant below 1', () => {
+      expect(
+        convert({ content: `/G gs ${CMYK} 0 1 0 0 K 0 0 10 10 re f 0 0 10 10 re S`, resources: '/ExtGState<</G<</ca 0.5/CA 0.5>>>>' }).placements[0]?.item
+          ?.items,
+      ).toStrictEqual([
+        { kind: 'group', opacity: 0.5, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL }] },
+        { kind: 'group', opacity: 0.5, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE }] },
+      ]);
+    });
+
+    it('keeps the fill before a stroke at CA 0 that another operator paints', () => {
+      const content = `/G gs ${CMYK} 0 0 10 10 re f 0 0 10 10 re S 10 10 m S`;
+      expect(convert({ content, resources: '/ExtGState<</G<</CA 0>>>>' }).placements[0]?.item?.items).toStrictEqual([
+        { kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL },
       ]);
     });
 

@@ -226,6 +226,19 @@ const TEXT: Design = {
   ],
 };
 
+// On yellow, a cyan fill with a magenta stroke painted by one operator at one alpha constant, with and without overprint, and at ca 0.5 under an opaque stroke, each stroke wide enough to show what lies under its inner half.
+const FILL_AND_STROKE: Design = {
+  content: [
+    '0 0 1 0 k 5 5 90 90 re f 1 0 0 0 k 0 1 0 0 K 10 w',
+    'q /Half gs 15 15 20 70 re B Q',
+    'q /Over gs 45 15 15 70 re B Q',
+    'q /Opaque gs 72 15 12 70 re B Q',
+    '/S cs 1 scn 90 0 10 10 re f',
+  ].join('\n'),
+  resources: `/ColorSpace<</S ${GOLD}>>/ExtGState<</Half<</ca 0.5/CA 0.5>>/Over<</ca 0.5/CA 0.5/OP true/op true/OPM 1>>/Opaque<</ca 0.5/CA 1>>>>`,
+  objects: () => [],
+};
+
 describe('convertPageToItems render oracle', () => {
   it('converts a sheet of four placements of a design whose visible page Ghostscript separates at 150 dpi as it separates the source sheet', async () => {
     const measured = await separated(IMAGES);
@@ -238,6 +251,14 @@ describe('convertPageToItems render oracle', () => {
   it('converts a sheet of outlined TrueType and CFF text, filled, stroked and clipping, which Ghostscript separates at 150 dpi as it separates the source sheet', async () => {
     const measured = await separated(TEXT);
     for (const name of ['Cyan', 'Magenta', 'Yellow', 'Black', 'Gold']) {
+      expect(measured[name]?.ink[0]).toBeGreaterThan(0);
+    }
+    expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });
+  });
+
+  it('converts a fill and a stroke of one operator at an alpha constant below 1 to plates on which the stroke knocks the fill out as it does in the source', async () => {
+    const measured = await separated(FILL_AND_STROKE);
+    for (const name of ['Cyan', 'Magenta', 'Yellow', 'Gold']) {
       expect(measured[name]?.ink[0]).toBeGreaterThan(0);
     }
     expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });
