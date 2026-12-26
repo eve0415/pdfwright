@@ -18,7 +18,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { isSourceRefusal } from '../../error/workBudget.ts';
-import { BoxReducer } from '../../resample/boxReducer.ts';
+import { BoxReducer, exactWeights } from '../../resample/boxReducer.ts';
 import { rowBytes, unpackRow } from '../../resample/samples.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { GeometryError } from '../page/pageRender.ts';
@@ -198,11 +198,6 @@ const gridOf = (fromDevice: Matrix, band: Bounds, width: number, height: number)
 };
 
 const windowCells = ({ window }: CellGrid): number => (window.columns.end - window.columns.start) * (window.rows.end - window.rows.start);
-
-// Whether the counts of box filtering on `grid` stay exact integers: a cell's weight is samples × cells × 255 along each axis.
-const exact = (grid: CellGrid, width: number, height: number): boolean =>
-  Number.isSafeInteger(width * grid.columns * height * grid.rows * 255) ||
-  (Number.isSafeInteger(width * grid.columns * 255) && Number.isSafeInteger(height * grid.rows * 255));
 
 /** How a plane is sampled along each axis: bilinearly between the cell centres, or from the one cell a pixel centre falls in. */
 interface Smoothing {
@@ -675,7 +670,7 @@ const drawCovered = (
   let maskSource: SampleRows | undefined;
   try {
     const grid = gridOf(fromDevice, part.band, source.width, source.height);
-    if (!exact(grid, source.width, source.height)) {
+    if (!exactWeights(source.width, source.height, grid.columns, grid.rows)) {
       return refuse({
         kind: 'placeholder',
         warning: 'image-over-limit',
@@ -704,7 +699,7 @@ const drawCovered = (
     }
     const maskSize = maskSource ?? { width: mask?.image.width ?? 0, height: mask?.image.height ?? 0, bits: mask?.image.bitsPerComponent ?? 0 };
     const maskGrid = mask === undefined || lockStep !== undefined ? undefined : gridOf(fromDevice, part.band, maskSize.width, maskSize.height);
-    if (maskGrid !== undefined && mask !== undefined && !exact(maskGrid, maskSize.width, maskSize.height)) {
+    if (maskGrid !== undefined && mask !== undefined && !exactWeights(maskSize.width, maskSize.height, maskGrid.columns, maskGrid.rows)) {
       return refuse({
         kind: 'placeholder',
         warning: 'image-over-limit',
