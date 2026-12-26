@@ -1533,10 +1533,10 @@ describe('numbers outside the regular spelling', () => {
     expect(reading(walk(page, objects))).toStrictEqual([complete, complete ? 0 : 1]);
   });
 
-  // 8.9.7 does not say how the end of inline image data is found; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI and paint what follows, which this reads as image data.
+  // 8.9.7 does not say how the end of inline image data is found; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI and paint what follows.
   it.each([
     ['white space before EI', `BI /IM true /W 8 /H 1 ID A EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
-    ['no white space before EI', `BI /IM true /W 8 /H 1 ID AEI 0 g ${FILL}`, ['image-mask'], false],
+    ['no white space before EI', `BI /IM true /W 8 /H 1 ID AEI 0 g ${FILL}`, ['image-mask', 'fill'], true],
     // All three read unfiltered data by the length its parameters give, so that an EI inside it does not end it.
     ['an EI inside its data that white space does not surround', `BI /IM true /W 24 /H 1 ID AEI EI 0 g ${FILL}`, ['image-mask', 'fill'], true],
     ['no EI at all', `BI /IM true /W 8 /H 1 ID A 0 g ${FILL}`, ['image-mask'], false],

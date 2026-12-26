@@ -280,16 +280,15 @@ class Positions {
 /** The bytes of the operation written next, read by offset, and -1 past them: its head, and for an inline image one space, the data and its end. */
 type OperationBytes = (offset: number) => number;
 
-/** For each offset of an operation, whether a white-space run starts there that EI and white space follow within the operation, where a measured length ending at it would end the data (`InlineImageEnds.eiAfter`); the last byte, the line feed, is left to the next operation. */
+/** For each offset of an operation, whether EI and white space follow within the operation, there or after the white space that starts there, where a measured length ending at it would end the data (`InlineImageEnds.eiAfter`); the last byte, the line feed, is left to the next operation. */
 const eiRuns = (bytes: OperationBytes, length: number): Uint8Array => {
   const runs = allocateBytes(length, 'the white-space runs of an operation');
   let next = length - 1;
   for (let offset = length - 2; offset >= 0; offset--) {
-    if (isWhitespace(bytes(offset))) {
-      runs[offset] = bytes(next) === 0x45 && bytes(next + 1) === 0x49 && next + 2 < length && isWhitespace(bytes(next + 2)) ? 1 : 0;
-    } else {
+    if (!isWhitespace(bytes(offset))) {
       next = offset;
     }
+    runs[offset] = bytes(next) === 0x45 && bytes(next + 1) === 0x49 && next + 2 < length && isWhitespace(bytes(next + 2)) ? 1 : 0;
   }
   return runs;
 };
@@ -311,7 +310,7 @@ const SEARCH_FACTOR = 8;
 
 /**
  * Writes the comment, if any, that an operation of `length` bytes written next needs.
- * Unfiltered data whose parameters measure more bytes than it holds ends at its measured length when white space and EI follow there (`inlineImageExtent`), so a measured position in the operation, or on the line feed before it, is covered with `%` bytes, which are no white space; the lexer skips the comment (ISO 32000-1:2008, 7.2.3).
+ * Unfiltered data whose parameters measure more bytes than it holds ends at its measured length when EI follows there, with or without white space between them (`inlineImageExtent`), so a measured position in the operation, or on the line feed before it, is covered with `%` bytes, which are neither; the lexer skips the comment (ISO 32000-1:2008, 7.2.3).
  * The comment moves the operation, so a longer one is tried when a position then falls where it would end data, up to `length` plus 2 bytes, which keeps the output a constant factor of the operations; a position no such comment keeps is left for the read-back check.
  */
 const writeComment = (output: ByteWriter, positions: Positions, bytes: OperationBytes, length: number): void => {
@@ -382,7 +381,7 @@ const checkFractionDigits = (options: unknown): number | undefined => {
  * Tokens are separated by one space and each operation ends with a line feed. An inline image is written as its operands, BI, its parameters and ID, one space, its stored data, a line feed and EI (8.9.7), with no `/L` added and no data re-encoded.
  * Reals are written as the shortest decimal that reads back as the same number, with no exponent (7.3.3) and `.0` on a whole value, or rounded as `serializeObject` rounds them when `fractionDigits` is set; names of any length with a null byte as `#00`, references with any safe integers, and stray delimiters as their bytes.
  * Before an operation that holds the position at which an unfiltered inline image's parameters measure its data to end, past the data it holds, a comment of `%` bytes covers that position, so that the image reads back with the data it holds.
- * A list `readContentOperations` yields round-trips, except an inline image that ran to the end of its stream with no EI and whose data past its measured length is white space, which written with EI would read back shorter and is refused. A comment is at most two bytes longer than the operation it precedes, so that the output stays a constant factor of the operations, and an image whose measured position no such comment keeps from ending its data is refused too.
+ * A list `readContentOperations` yields round-trips, except an inline image that the line feed and EI written after its data would end elsewhere, which is refused: one that ran to the end of its stream with no EI and whose data past its measured length is white space, one whose data is one byte short of its measured length, and one whose data ends in EI after white space. A comment is at most two bytes longer than the operation it precedes, so that the output stays a constant factor of the operations, and an image whose measured position no such comment keeps from ending its data is refused too.
  * A dictionary entry whose value is null reads back absent (7.3.7), and the operands the reader returns after the last operator have no place in the input.
  *
  * Throws InvalidArgumentError with reason `content-operation`, naming the operation's index, for an operation whose bytes would read back as different operations or past a limit of the reader that no option raises: an operator that does not lex as one keyword of its spelling, or is `true`, `false` or `null`; `R` after two operands written as integers, a real written with no decimal point included, which reads back as a reference; an `invalid` operand that does not lex as one invalid token of its reason, or, inside an array or dictionary, as a keyword the parser keeps; an inline image on an operator other than BI; a BI without an image followed by an `ID` operation; a name whose escaped spelling is longer than 65,536 bytes; more than 16,384 operands, or parameters, in one operation; an operand of more than 16,384 values, itself included and dictionary keys not; and, from a caller without type checking, a string, name, invalid or stray-delimiter operand, a dictionary key or inline image data whose bytes are not a Uint8Array, an integer or reference whose numbers are not numbers, a real whose value is neither a number nor a Length, a boolean whose value is not a boolean, and a value of no operand kind.

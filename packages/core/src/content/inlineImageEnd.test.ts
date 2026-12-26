@@ -102,7 +102,11 @@ describe('the end every renderer gives inline image data', () => {
   it.each([
     ['an image mask with EI inside its data of the length its parameters give', 'BI /IM true /W 24 /H 1 ID AEI\nEI', GRAY, true],
     ['an image mask one byte past that length', 'BI /IM true /W 16 /H 1 ID ABC\nEI', GRAY, false],
-    ['an image mask one byte short of it', 'BI /IM true /W 32 /H 1 ID ABC\nEI', GRAY, false],
+    ['an image mask two bytes short of it', 'BI /IM true /W 32 /H 1 ID AB\nEI', GRAY, false],
+    // The line feed is the last byte of the length, and EI follows it.
+    ['an image mask one byte short of it before a line feed', 'BI /IM true /W 32 /H 1 ID ABC\nEI', GRAY, true],
+    ['data that EI follows without white space', 'BI /W 1 /H 1 /BPC 8 /CS /G ID AEI', GRAY, true],
+    ['ASCII85Decode data that EI follows without white space', 'BI /W 1 /H 1 /BPC 8 /CS /G /F /A85 ID 5l~>EI', GRAY, true],
     ['an image in a space of three components named by a resource', 'BI /W 1 /H 1 /BPC 8 /CS /X ID A B\nEI', { kind: 'components', count: 3 }, true],
     ['the same image in a space of one component', 'BI /W 1 /H 1 /BPC 8 /CS /X ID A B\nEI', GRAY, false],
     ['a width written as the real 24.0', 'BI /IM true /W 24.0 /H 1 ID AEI\nEI', GRAY, true],

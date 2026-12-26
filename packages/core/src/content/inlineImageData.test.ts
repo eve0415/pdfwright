@@ -75,6 +75,14 @@ const segment = (marker: number, payload: string): string => `ÿ${String.fromCod
 const jpeg = (comment: string, scan: string): string => `ÿØ${segment(0xfe, comment)}${segment(0xda, '\u0001\u0001\u0000\u0000?\u0000')}${scan}ÿ\u0000xÿÐyÿÙ`;
 const dct = (filter: PdfDirectObject): Array<PdfDirectObject> => [pdfName('F'), filter, ...gray(1, 1, 8)];
 
+// The bytes read to find the ends of a number of images whose data only an EI right after it ends; -1 where one is found elsewhere.
+const readsOfBareEnds = (images: number): number => {
+  const { view, reads } = counted(latin1Bytes('ID abEI Q '.repeat(images)));
+  const ends = new InlineImageEnds(view);
+  const found = Array.from({ length: images }, (_, index) => ends.first(index * 10 + 3, undefined)?.ei === index * 10 + 5);
+  return found.includes(false) ? -1 : reads();
+};
+
 describe('inline image data', () => {
   it('scans for EI when ImageMask is false and BitsPerComponent is absent', () => {
     const parameters = [
@@ -135,7 +143,7 @@ describe('inline image data', () => {
 
   it('scans for EI between white space when the data is filtered or its length does not end at EI', () => {
     const filtered = [pdfName('F'), pdfName('AHx'), ...gray(6, 1, 8)];
-    expect([read('ID\nA EI B EI Q', filtered), read('ID\nA EI B EI Q', gray(2, 1, 8))]).toStrictEqual([
+    expect([read('ID\nA EI B EI Q', filtered), read('ID\nA EI B EI Q', gray(3, 1, 8))]).toStrictEqual([
       ['A', ' B EI Q'],
       ['A', ' B EI Q'],
     ]);
@@ -214,6 +222,36 @@ describe('inline image data', () => {
     expect(read(text, parameters)).toStrictEqual(expected);
   });
 
+  // ISO 32000-1:2008, 8.9.7 asks for no white space before EI, and Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end each of these at the EI after it.
+  it.each([
+    ['samples of the measured length', 'A EI B', gray(6, 1, 8)],
+    ['samples in a named space', 'A EI BCDE', image(3, 1, 8, 'R0')],
+    ['ASCII base-85 text', '5l~>', [pdfName('F'), pdfName('A85'), ...gray(1, 1, 8)]],
+    ['ASCII base-85 text whose end marker white space divides', '5l~ \n>', [pdfName('F'), pdfName('ASCII85Decode')]],
+    ['hexadecimal text, first of two filters', '41>', [pdfName('F'), pdfArray([pdfName('AHx'), pdfName('Fl')])]],
+    ['a JPEG', jpeg(' EI ', 'A'), dct(pdfName('DCT'))],
+  ] as const)('ends %s at an EI right after it, past which another image follows', (_, data, parameters) => {
+    expect(read(`ID ${data}EI Q BI ID x EI`, parameters)).toStrictEqual([data, ' Q BI ID x EI']);
+  });
+
+  it('ends other data at the first EI right after it only in a stream where no EI follows white space', () => {
+    const flate = [pdfName('F'), pdfName('Fl')];
+    expect([read('ID xEIyEI Q zEI', flate), read('ID xyEI Q z EI', flate)]).toStrictEqual([
+      ['xEIy', ' Q zEI'],
+      ['xyEI Q z', ''],
+    ]);
+  });
+
+  // 7.4.3: the digits of ASCII base-85 are the characters ! to u, E and I among them.
+  it('takes ASCII base-85 text that holds EI and no end marker to the end of the content', () => {
+    expect(read('ID 5lEI Q', [pdfName('F'), pdfName('A85')])).toStrictEqual(['5lEI Q', '']);
+  });
+
+  it('reads the content after an EI right after filtered data once, however many such images it holds', () => {
+    const [once, twice, thrice] = [readsOfBareEnds(100), readsOfBareEnds(200), readsOfBareEnds(300)];
+    expect(thrice - twice).toBe(twice - once);
+  });
+
   describe('DCT-encoded data', () => {
     it.each([
       ['a COM segment', jpeg(' EI ', 'A'), pdfName('DCT')],
@@ -252,9 +290,11 @@ describe('inline image data', () => {
       const ends = new InlineImageEnds(view);
       const firstRead = readWith(bytes, ends, dct(pdfName('DCT')), 0);
       const readFirst = reads();
+      const second = ends.jpegEi(latin1Text(bytes).lastIndexOf('\u00FF\u00D8'));
+      const readSecond = reads() - readFirst;
       const secondRead = readWith(bytes, ends, dct(pdfName('DCT')), 4);
       // The second walk reads its SOI marker and stops at the COM marker the first walk passed.
-      expect([firstRead[0], secondRead, reads() - readFirst]).toStrictEqual([first.slice(0, -9), ['\u00FF\u00D8\u00FF\u00FE\u0000\u0002y', ' Q'], 2]);
+      expect([firstRead[0], secondRead, second, readSecond]).toStrictEqual([first.slice(0, -9), ['\u00FF\u00D8\u00FF\u00FE\u0000\u0002y', ' Q'], undefined, 2]);
     });
 
     it.each([
@@ -278,12 +318,12 @@ describe('inline image data', () => {
     expect(read(`ID\nA EI B${' '.repeat(count)}EI Q`, gray(6, 1, 8))).toStrictEqual(['A EI B', ' Q']);
   });
 
-  it.each([
-    ['no white space before EI', 'ID\nA EI BEI Q', ['A', ' BEI Q']],
-    ['no white space after EI', 'ID\nA EI B EIQ EI Q', ['A', ' B EIQ EI Q']],
-  ] as const)('scans for EI when the measured data is followed by %s', (_, text, expected) => {
-    expect(read(text, gray(6, 1, 8))).toStrictEqual(expected);
-  });
+  it.each([['no white space after EI', 'ID\nA EI B EIQ EI Q', ['A', ' B EIQ EI Q']]] as const)(
+    'scans for EI when the measured data is followed by %s',
+    (_, text, expected) => {
+      expect(read(text, gray(6, 1, 8))).toStrictEqual(expected);
+    },
+  );
 });
 
 const COMPONENTS = { G: 1, RGB: 3, CMYK: 4 } as const;
@@ -322,7 +362,7 @@ const readsOfImages = (images: number): number => {
 describe('where every renderer ends inline image data', () => {
   it.each([
     ['white space and EI after the data', 'A EI Q', 1, true],
-    ['EI right after the data', 'AEI Q', 1, false],
+    ['EI right after the data', 'AEI Q', 1, true],
     ['an EI in the data', 'EI EI Q', 2, false],
     ['an E that ends the data before white space and I', 'E I EI Q', 1, false],
     ['EI at the end of the stream', 'AB \n EI', 2, true],
