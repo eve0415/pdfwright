@@ -3,7 +3,7 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM } from '../trueType/glyphBounds.ts';
+import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM, glyphLocations } from '../trueType/glyphBounds.ts';
 import { sfntReader } from '../trueType/sfnt.ts';
 
 import { GlyphPathBuilder, MAX_OUTLINE_CONTOURS, MAX_OUTLINE_POINTS } from './glyphPath.ts';
@@ -88,7 +88,7 @@ const fail = (message: string, offset: number, reason: ParseReason = 'font-inval
 
 /**
  * Reads the tables a TrueType program's outlines need through `table`, which gives the bytes of a table by its tag: head (unitsPerEm and indexToLocFormat), maxp (numGlyphs), loca, glyf, and hhea with hmtx for advances when both are present.
- * Each glyph is read when asked for, so the work is the bytes of the glyphs read; a missing head, maxp, loca or glyf table throws ParseError with reason `font-missing-head`, `font-missing-maxp`, `font-missing-loca` or `font-missing-glyf`, and a unitsPerEm outside 16 to 16,384, a loca table shorter than numGlyphs + 1 offsets or an indexToLocFormat other than 0 or 1 throws ParseError.
+ * Each glyph is read when asked for, so the work is the bytes of the glyphs read; a missing head, maxp, loca or glyf table throws ParseError with reason `font-missing-head`, `font-missing-maxp`, `font-missing-loca` or `font-missing-glyf`, and a unitsPerEm outside 16 to 16,384 or an indexToLocFormat other than 0 or 1 throws ParseError. A loca table shorter than numGlyphs + 1 offsets costs only the glyphs whose offsets it does not hold, each of which throws ParseError with reason `font-truncated` when asked for (glyphLocations).
  */
 export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefined): TrueTypeOutlines => {
   const head = table('head');
@@ -116,13 +116,8 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     throw fail(`indexToLocFormat ${String(locaFormat)} is neither 0 nor 1`, 50);
   }
   const glyphCount = sfntReader(maxp).u16(4);
-  const width = locaFormat === 1 ? 4 : 2;
-  if ((glyphCount + 1) * width > loca.length) {
-    throw fail(`the loca table holds fewer than ${String(glyphCount + 1)} offsets`, loca.length, 'font-truncated');
-  }
-  const locations = sfntReader(loca);
+  const locations = glyphLocations(loca, locaFormat === 1, glyf.length);
   const data = sfntReader(glyf);
-  const location = (glyph: number): number => (width === 4 ? locations.u32(4 * glyph) : 2 * locations.u16(2 * glyph));
   const hhea = table('hhea');
   const hmtx = table('hmtx');
   const longMetrics = hhea === undefined || hhea.length < 36 ? 0 : sfntReader(hhea).u16(34);
@@ -221,8 +216,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
 
   // The points of a glyph, its components placed and transformed (the glyf chapter's composite glyph description), with `placed` counting the component records of the whole outline, `work` the points produced and records walked, and `keep` admitting each component kept for reuse.
   const assemble = (glyph: number, path: ReadonlyArray<number>, placed: { count: number }, work: OutlineWork, keep: (units: number) => boolean): Assembled => {
-    const start = location(glyph);
-    const end = location(glyph + 1);
+    const [start, end] = locations(glyph);
     if (end === start) {
       return { raw: { xs: [], ys: [], on: [], ends: [] }, metrics: glyph, records: 0, depth: 0, firstAt: [] };
     }
@@ -375,9 +369,9 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
 
   // The x a glyph's outline moves by so that its first phantom point, pp1 = xMin − lsb from the glyph's glyf header and hmtx entry, lands on the origin (the OpenType specification's glyf chapter, "Phantom points"); 0 for a glyph with no glyf data or a program with no hhea or hmtx table.
   const originShift = (glyph: number): number => {
-    const start = location(glyph);
+    const [start, end] = locations(glyph);
     const lsb = sideBearingOf(glyph);
-    if (location(glyph + 1) === start || lsb === undefined) {
+    if (end === start || lsb === undefined) {
       return 0;
     }
     return lsb - signed16(data.u16(start + 2));
