@@ -12,10 +12,12 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -237,6 +239,65 @@ describe('DeviceN Colorants', () => {
     const reloaded = loadDocument(document.save().toBytes());
     expect(report.spots.separations).toBe(1);
     expectConvertedA(reloaded, pageSpace(reloaded, 'CS2'));
+  });
+});
+
+const SPOT_OPTIONS = { sourceRgbProfile: source, outputProfile: destination };
+const SHARED = { number: 7, body: `[/DeviceN[/A/B]/DeviceRGB 6 0 R<</Colorants<</A ${SEPARATION_A}>>>>]` };
+const sharedNames = (count: number): string => `/ColorSpace<<${Array.from({ length: count }, (_, index) => `/N${String(index)} 7 0 R`).join('')}>>`;
+const spaceOf = (document: LoadedDocument, name: string): PdfDirectObject | undefined => {
+  const spaces = document.page(0).resources().get(pdfName('ColorSpace').bytes);
+  return spaces?.kind === 'dictionary' ? spaces.entries.get(pdfName(name).bytes) : undefined;
+};
+
+// What converting the spot spaces of a page with `count` names for the shared space charges.
+const chargedNames = (count: number): number => {
+  const document = deviceNDocument(sharedNames(count), [RGB_TINT, SHARED], '');
+  return inOperation(() => {
+    convertSpotSpacesRaw(document, SPOT_OPTIONS);
+    return currentMeter().used;
+  });
+};
+
+describe('a spot space that several names reach', () => {
+  it('is written once for its names and the images in it, and counted for each', () => {
+    const image = { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace 7 0 R', 'ab') };
+    const document = deviceNDocument(`${sharedNames(2)}/XObject<</Im 5 0 R>>`, [RGB_TINT, SHARED, image], '/Im Do');
+    const report = convertSpotSpaces(document, SPOT_OPTIONS);
+    const written = document.get(pdfReference(5, 0));
+    const shared = written.kind === 'stream' ? written.dictionary.get(pdfName('ColorSpace').bytes) : undefined;
+    expect(shared?.kind).toBe('reference');
+    expect([spaceOf(document, 'N0'), spaceOf(document, 'N1')]).toStrictEqual([shared, shared]);
+    expect([report.deviceN, report.separations]).toStrictEqual([3, 3]);
+    expect(pageSpace(document, 'N0').at(2)).toStrictEqual(pdfName('DeviceCMYK'));
+    expectConvertedA(document, pageSpace(document, 'N0'));
+  });
+
+  it('is sampled once however many names reach it', () => {
+    // A grid of 17 by 17 samples (ISO 32000-1:2008, 7.10.2).
+    const sampling = 17 * 17 * VALUE_WEIGHT;
+    const [one, five] = [chargedNames(1), chargedNames(5)];
+    expect([one > sampling, five - one < sampling]).toStrictEqual([true, true]);
+  });
+
+  it('is converted for each alternate that DeviceRGB stands for where a name reaches it', () => {
+    const calibrated = '/DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 1 1]>>]';
+    const form = {
+      number: 5,
+      body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</ColorSpace<</N0 7 0 R${calibrated}>>>>`, '/N0 cs 1 0 scn 0 0 10 10 re f'),
+    };
+    const document = deviceNDocument(`${sharedNames(1)}/XObject<</Fm 5 0 R>>`, [RGB_TINT, SHARED, form], '/Fm Do');
+    convertSpotSpaces(document, SPOT_OPTIONS);
+    const written = document.get(pdfReference(5, 0));
+    const resources = written.kind === 'stream' ? written.dictionary.get(pdfName('Resources').bytes) : undefined;
+    const spaces = resources?.kind === 'dictionary' ? resources.entries.get(pdfName('ColorSpace').bytes) : undefined;
+    const inForm = spaces?.kind === 'dictionary' ? spaces.entries.get(pdfName('N0').bytes) : undefined;
+    const formSpace = inForm?.kind === 'reference' ? document.get(inForm) : undefined;
+    const tints = [pageSpace(document, 'N0').at(3), formSpace?.kind === 'array' ? formSpace.items.at(3) : undefined];
+    const [onPage, onForm] = tints.map(tint => functionOf(document, tint)([0.5, 0]));
+    expect(close(onPage ?? [], cmykOf(0.5, 0.5, 0.5))).toBe(true);
+    expect(onForm).toHaveLength(4);
+    expect(close(onForm ?? [], cmykOf(0.5, 0.5, 0.5))).toBe(false);
   });
 });
 

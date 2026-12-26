@@ -21,7 +21,7 @@ import { createPdfFunction, pdfFunctionReader } from '../function/pdfFunction.ts
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { PdfDictionaryEntries, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertSpotSpaces as convertSpotSpacesRaw } from './convertSpots.ts';
@@ -754,7 +754,7 @@ describe('properties', () => {
           Float64Array.from(channels, ({ offset, slopes }) =>
             Math.min(1, Math.max(0, offset + inputs.reduce((sum, input, axis) => sum + (slopes[axis] ?? 0) * ((input - low) / width), 0))),
           );
-        const written = sampleCmykFunction({ dimensions, domain, evaluate, destination, grid: 5 });
+        const written = inOperation(() => sampleCmykFunction({ dimensions, domain, evaluate, destination, grid: 5 }));
         const size = written.dictionary.get(pdfName('Size').bytes);
         const grid = size?.kind === 'array' && size.items[0]?.kind === 'integer' ? size.items[0].value : 0;
         const read = createPdfFunction({ kind: 'stream', dictionary: written.dictionary, data: inflateZlib(written.data).data });

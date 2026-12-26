@@ -1,4 +1,5 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfFunction, PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { PdfStream } from '../object/objectValues.ts';
@@ -6,18 +7,21 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
-import type { SourceSpace } from './sourceSpace.ts';
+import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import type { ConvertedCmykFunction, StitchedCmykFunction } from './stitchCmykFunction.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
+import { referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
@@ -25,7 +29,7 @@ import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts
 import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
+import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 export interface SpotConversionReport {
@@ -38,6 +42,30 @@ interface SpotContext {
   readonly document: LoadedDocument;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
+  readonly memo: SpotMemo;
+}
+
+/** What planning keeps, so that a colour space costs its sampling once however many names, pages and images reach it. Nothing is written until every space is planned, so what a reference names stays the same. */
+interface SpotMemo {
+  readonly spaces: SpaceCache;
+  /** The converted tint transforms, by the function, the alternate space it gives colours in and the number of its inputs. */
+  readonly tints: Map<string, PlannedTint>;
+  /** The number of each function dictionary that no reference names. */
+  readonly direct: WeakMap<PdfObject, number>;
+}
+
+/** A converted tint transform and the indirect objects of the one it replaces. */
+interface PlannedTint {
+  readonly id: number;
+  readonly converted: ConvertedTint;
+  readonly discarded: ReadonlyArray<PdfReference>;
+}
+
+/** What writing keeps: the new object of each tint transform, and of each converted space that was an indirect object, by its plan's key. */
+interface SpotWriter {
+  readonly document: LoadedDocument;
+  readonly tints: Map<PlannedTint, PdfReference>;
+  readonly spaces: Map<string, PdfReference>;
 }
 
 type SampledFunction = SampledCmykFunction;
@@ -48,7 +76,9 @@ interface SpotPlan {
   readonly name: Uint8Array;
   readonly original: Extract<PdfDirectObject, { kind: 'array' }>;
   /** The converted tint transform, or undefined for a DeviceN whose own alternate needs no conversion but whose Colorants do. */
-  readonly sampled: ConvertedTint | undefined;
+  readonly tint: PlannedTint | undefined;
+  /** For a space that is an indirect object, text that two plans share exactly when they convert that object alike. */
+  readonly key: string | undefined;
   readonly kind: 'separation' | 'deviceN';
   readonly colorants: ReadonlyArray<SpotPlan>;
   readonly discarded: ReadonlyArray<PdfReference>;
@@ -161,6 +191,46 @@ const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separ
   return isStitchingFunction(internalsOf(context.document), space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
 };
 
+// The text of the object that holds the tint transform of `value`, a space whose array is `original`: the function, or else the space, when a reference names it, and otherwise the function dictionary itself.
+const tintIdentity = (memo: SpotMemo, value: PdfDirectObject, original: SpotPlan['original'], tint: PdfObject): string => {
+  const functionValue = original.items.at(3);
+  if (functionValue?.kind === 'reference') {
+    return `function ${referenceKey(functionValue)}`;
+  }
+  if (value.kind === 'reference') {
+    return `space ${referenceKey(value)}`;
+  }
+  let number = memo.direct.get(tint);
+  if (number === undefined) {
+    number = memo.tints.size;
+    memo.direct.set(tint, number);
+  }
+  return `direct ${String(number)}`;
+};
+
+const plannedTint = (
+  context: SpotContext,
+  space: SourceSpace & { kind: 'separation' | 'deviceN' },
+  held: { readonly value: PdfDirectObject; readonly original: SpotPlan['original']; readonly internals: DocumentInternals },
+): PlannedTint => {
+  const { memo } = context;
+  const { value, original, internals } = held;
+  const key = `${tintIdentity(memo, value, original, space.tint)}|${space.kind}|${String(space.names.length)}|${spaceKey(space.alternate, memo.spaces)}`;
+  let planned = memo.tints.get(key);
+  if (planned === undefined) {
+    const functionValue = original.items.at(3);
+    const discarded = functionValue === undefined ? [] : discardedFunctionObjects(internals, functionValue);
+    planned = { id: memo.tints.size, converted: convertedTint(context, space), discarded };
+    memo.tints.set(key, planned);
+  }
+  return planned;
+};
+
+const planKey = (value: PdfDirectObject, tint: PlannedTint | undefined, colorants: ReadonlyArray<SpotPlan>): string | undefined =>
+  value.kind === 'reference'
+    ? `${referenceKey(value)}|${String(tint?.id)}|${colorants.map(({ name, tint: colorant }) => `${hexText(name)}=${String(colorant?.id)}`).join(',')}`
+    : undefined;
+
 const checkNChannel = (context: SpotContext, original: Extract<PdfDirectObject, { kind: 'array' }>): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
@@ -193,6 +263,7 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
     resources: context.resources,
     sourceRgbProfile: context.options.sourceRgbProfile,
     options: { iccGray: context.options.iccGray ?? 'convert' },
+    cache: context.memo.spaces,
   });
   if (resolved.kind !== 'separation' && (resolved.kind !== 'deviceN' || family === 'separation')) {
     return undefined;
@@ -201,6 +272,8 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
+  // Every name of one space reads its colorant names again.
+  chargeItems(resolved.names.length);
   const convertible = alternateSource(resolved.alternate) !== undefined;
   const original = internals.objects.deref(value);
   if (original?.kind !== 'array') {
@@ -217,11 +290,9 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   if (value.kind === 'reference') {
     discarded.push(value);
   }
-  const functionValue = original.items.at(3);
-  if (convertible && functionValue !== undefined) {
-    discarded.push(...discardedFunctionObjects(internals, functionValue));
-  }
-  return { name, original, sampled: convertible ? convertedTint(context, resolved) : undefined, kind: resolved.kind, colorants: colorants.plans, discarded };
+  const tint = convertible ? plannedTint(context, resolved, { value, original, internals }) : undefined;
+  discarded.push(...(tint?.discarded ?? []));
+  return { name, original, tint, key: planKey(value, tint, colorants.plans), kind: resolved.kind, colorants: colorants.plans, discarded };
 };
 
 // ISO 32000-1:2008, 8.6.6.5, Table 71: the Colorants entry of a DeviceN attributes dictionary maps colorant names to Separation colour spaces.
@@ -237,6 +308,7 @@ const colorantPlans = (context: SpotContext, original: Extract<PdfDirectObject, 
   if (colorants?.kind !== 'dictionary') {
     return { plans: [], discarded: [] };
   }
+  chargeItems(colorants.entries.size);
   const plans: Array<SpotPlan> = [];
   for (const [name, value] of colorants.entries.entries()) {
     // ISO 32000-1:2008, 7.3.7: an entry whose value is null is treated as absent, which covers a reference to a missing object (7.3.10).
@@ -288,9 +360,9 @@ const resourceSpots = (context: SpotContext): ResourceSpotPlan | undefined => {
   return { resources, spaces: spaces.entries, spots, discarded };
 };
 
-const pagePlan = (document: LoadedDocument, pageIndex: number, options: RewriteColorOptions): PagePlan | undefined => {
-  const page = document.page(pageIndex);
-  const planned = resourceSpots({ document, resources: page.resources(), options });
+const pagePlan = (shared: Omit<SpotContext, 'resources'>, pageIndex: number): PagePlan | undefined => {
+  const page = shared.document.page(pageIndex);
+  const planned = resourceSpots({ ...shared, resources: page.resources() });
   return planned === undefined ? undefined : { ...planned, reference: page.reference };
 };
 
@@ -304,7 +376,7 @@ const planCarriers = (
     return invalid('document internals are unavailable');
   }
   for (const carrier of resourceCarriers(internals, { ...page, resources: context.resources }, state.seen)) {
-    const planned = resourceSpots({ document: context.document, resources: carrier.resources, options: context.options });
+    const planned = resourceSpots({ ...context, resources: carrier.resources });
     if (planned !== undefined) {
       state.plans.push({ ...planned, carrier });
     }
@@ -312,10 +384,10 @@ const planCarriers = (
 };
 
 const sameTint = (left: ConvertedTint | undefined, right: ConvertedTint | undefined): boolean => {
-  if (left === undefined || right === undefined) {
-    return left === right;
+  if (left === right) {
+    return true;
   }
-  if (left.kind !== right.kind) {
+  if (left === undefined || right === undefined) {
     return false;
   }
   if (left.kind === 'sampled' && right.kind === 'sampled') {
@@ -331,7 +403,7 @@ const sameTint = (left: ConvertedTint | undefined, right: ConvertedTint | undefi
 };
 
 const sameSpot = (left: SpotPlan, right: SpotPlan): boolean =>
-  sameTint(left.sampled, right.sampled) &&
+  sameTint(left.tint?.converted, right.tint?.converted) &&
   left.colorants.length === right.colorants.length &&
   left.colorants.every((colorant, index) => {
     const other = right.colorants[index];
@@ -378,8 +450,8 @@ const scanImages = (context: SpotContext, plans: Map<number, ImagePlan>): void =
   }
 };
 
-const convertedAttributes = (document: LoadedDocument, spot: SpotPlan, attributes: PdfDirectObject): PdfDirectObject => {
-  const internals = internalsOf(document);
+const convertedAttributes = (writer: SpotWriter, spot: SpotPlan, attributes: PdfDirectObject): PdfDirectObject => {
+  const internals = internalsOf(writer.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
@@ -390,38 +462,61 @@ const convertedAttributes = (document: LoadedDocument, spot: SpotPlan, attribute
   }
   const mapped = new PdfDictionaryEntries(colorants.entries.entries());
   for (const colorant of spot.colorants) {
-    mapped.set(colorant.name, convertedArray(document, colorant));
+    mapped.set(colorant.name, convertedSpace(writer, colorant));
   }
   const converted = new PdfDictionaryEntries(entries.entries.entries());
   converted.set(COLORANTS, pdfDictionary(mapped));
   return pdfDictionary(converted);
 };
 
-const convertedArray = (document: LoadedDocument, spot: SpotPlan): PdfDirectObject => {
+const writtenTint = (writer: SpotWriter, tint: PlannedTint): PdfReference => {
+  let reference = writer.tints.get(tint);
+  if (reference === undefined) {
+    reference = writeCmykFunction(writer.document, tint.converted);
+    writer.tints.set(tint, reference);
+  }
+  return reference;
+};
+
+const convertedArray = (writer: SpotWriter, spot: SpotPlan): PdfDirectObject => {
   const [family, colorants, alternate, tint, attributes, ...rest] = spot.original.items;
   if (family === undefined || colorants === undefined || alternate === undefined || tint === undefined) {
     return invalid('spot colour space is incomplete');
   }
   const items: Array<PdfDirectObject> =
-    spot.sampled === undefined ? [family, colorants, alternate, tint] : [family, colorants, pdfName('DeviceCMYK'), writeCmykFunction(document, spot.sampled)];
+    spot.tint === undefined ? [family, colorants, alternate, tint] : [family, colorants, pdfName('DeviceCMYK'), writtenTint(writer, spot.tint)];
   if (attributes !== undefined) {
-    items.push(spot.colorants.length === 0 ? attributes : convertedAttributes(document, spot, attributes));
+    items.push(spot.colorants.length === 0 ? attributes : convertedAttributes(writer, spot, attributes));
   }
   items.push(...rest);
   return pdfArray(items);
 };
 
-const convertedResources = (document: LoadedDocument, plan: ResourceSpotPlan): PdfDictionaryEntries => {
+/** The converted space: one new object for every name of a space that was an indirect object, or an array. */
+const convertedSpace = (writer: SpotWriter, spot: SpotPlan): PdfDirectObject => {
+  if (spot.key === undefined) {
+    return convertedArray(writer, spot);
+  }
+  let reference = writer.spaces.get(spot.key);
+  if (reference === undefined) {
+    reference = writer.document.object(convertedArray(writer, spot));
+    writer.spaces.set(spot.key, reference);
+  }
+  return reference;
+};
+
+const convertedResources = (writer: SpotWriter, plan: ResourceSpotPlan): PdfDictionaryEntries => {
   const spaces = new PdfDictionaryEntries(plan.spaces.entries());
   for (const spot of plan.spots) {
-    spaces.set(spot.name, convertedArray(document, spot));
+    spaces.set(spot.name, convertedSpace(writer, spot));
   }
   const resources = new PdfDictionaryEntries(plan.resources.entries());
   resources.set(COLOR_SPACE, pdfDictionary(spaces));
   return resources;
 };
 
-const applyPage = (document: LoadedDocument, plan: PagePlan): Array<PdfReference> => {
+const applyPage = (writer: SpotWriter, plan: PagePlan): Array<PdfReference> => {
+  const { document } = writer;
   const page = document.get(plan.reference);
   if (page.kind !== 'dictionary') {
     return invalid('page is not a dictionary');
@@ -431,20 +526,20 @@ const applyPage = (document: LoadedDocument, plan: PagePlan): Array<PdfReference
   if (oldResources?.kind === 'reference') {
     discarded.push(oldResources);
   }
-  page.entries.set(RESOURCES, pdfDictionary(convertedResources(document, plan)));
+  page.entries.set(RESOURCES, pdfDictionary(convertedResources(writer, plan)));
   document.set(plan.reference, page);
   return discarded;
 };
 
-const applyCarrier = (document: LoadedDocument, replacement: CarrierReplacement, plan: CarrierPlan): ReadonlyArray<PdfReference> => {
-  replacement.replace(plan.carrier, convertedResources(document, plan));
+const applyCarrier = (writer: SpotWriter, replacement: CarrierReplacement, plan: CarrierPlan): ReadonlyArray<PdfReference> => {
+  replacement.replace(plan.carrier, convertedResources(writer, plan));
   return plan.discarded;
 };
 
-const applyImage = (document: LoadedDocument, plan: ImagePlan): Array<PdfReference> => {
+const applyImage = (writer: SpotWriter, plan: ImagePlan): Array<PdfReference> => {
   const dictionary = new PdfDictionaryEntries(plan.image.dictionary.entries());
-  dictionary.set(COLOR_SPACE, convertedArray(document, plan.spot));
-  document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
+  dictionary.set(COLOR_SPACE, convertedSpace(writer, plan.spot));
+  writer.document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.image.data) });
   return [...plan.spot.discarded];
 };
 
@@ -459,8 +554,9 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
   const carriers: Array<CarrierPlan> = [];
   const images = new Map<number, ImagePlan>();
   const seenCarriers = carrierSeen();
+  const shared = { document, options, memo: { spaces: spaceCache(), tints: new Map<string, PlannedTint>(), direct: new WeakMap<PdfObject, number>() } };
   for (let page = 0; page < document.pageCount; page++) {
-    const planned = pagePlan(document, page, options);
+    const planned = pagePlan(shared, page);
     if (planned !== undefined) {
       pages.push(planned);
     }
@@ -469,7 +565,7 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
       return invalid('page entry is missing');
     }
     planCarriers(
-      { document, resources: document.page(page).resources(), options },
+      { ...shared, resources: document.page(page).resources() },
       { index: page, reference: entry.reference },
       { seen: seenCarriers, plans: carriers },
     );
@@ -477,7 +573,7 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
-        scanImages({ document, resources: visit.resources, options }, images);
+        scanImages({ ...shared, resources: visit.resources }, images);
       },
     });
     if (unreadable.length > 0) {
@@ -489,25 +585,26 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
     return { separations: 0, deviceN: 0, approximations: [] };
   }
   const discarded: Array<PdfReference> = [];
+  const writer: SpotWriter = { document, tints: new Map(), spaces: new Map() };
   for (const plan of pages) {
-    discarded.push(...applyPage(document, plan));
+    discarded.push(...applyPage(writer, plan));
   }
   const replacement = new CarrierReplacement(document, seenCarriers);
   for (const plan of carriers) {
-    discarded.push(...applyCarrier(document, replacement, plan));
+    discarded.push(...applyCarrier(writer, replacement, plan));
   }
   discarded.push(...replacement.finish());
   for (const plan of images.values()) {
-    discarded.push(...applyImage(document, plan));
+    discarded.push(...applyImage(writer, plan));
   }
   deleteDiscarded(document, internals, discarded);
   internals.objects.requireFullRewrite('color-conversion');
   // A DeviceN whose own tint needs no conversion counts only through its converted Colorants.
   const spots = planned
     .flatMap(spot => [spot, ...spot.colorants])
-    .flatMap(spot => (spot.sampled === undefined ? [] : [{ kind: spot.kind, sampled: spot.sampled }]));
+    .flatMap(spot => (spot.tint === undefined ? [] : [{ kind: spot.kind, converted: spot.tint.converted }]));
   const approximations = spots.flatMap(spot => {
-    const functions = spot.sampled.kind === 'sampled' ? [spot.sampled] : spot.sampled.functions;
+    const functions = spot.converted.kind === 'sampled' ? [spot.converted] : spot.converted.functions;
     return functions.filter(item => item.maxDeltaE2000 > 0.1).map(item => ({ maxDeltaE2000: item.maxDeltaE2000 }));
   });
   return {
