@@ -26,11 +26,32 @@ describe('standard 14 font metrics', () => {
     ]);
   });
 
+  it('names the standard 14 fonts', () => {
+    // ISO 32000-1:2008, 9.6.2.2 lists them.
+    expect([...STANDARD_14].toSorted()).toStrictEqual(
+      [
+        'Times-Roman',
+        'Helvetica',
+        'Courier',
+        'Symbol',
+        'Times-Bold',
+        'Helvetica-Bold',
+        'Courier-Bold',
+        'ZapfDingbats',
+        'Times-Italic',
+        'Helvetica-Oblique',
+        'Courier-Oblique',
+        'Times-BoldItalic',
+        'Helvetica-BoldOblique',
+        'Courier-BoldOblique',
+      ].toSorted(),
+    );
+  });
+
   it('has metrics for each of the standard 14 fonts, each with the width of its space', () => {
     // Every AFM file of the standard 14 fonts, Symbol and ZapfDingbats included, lists space first.
     const spaces = [...STANDARD_14].map(name => [name, standard14Metrics(name)?.width('space')]);
     expect(spaces.filter(([, width]) => width === undefined)).toStrictEqual([]);
-    expect(spaces).toHaveLength(14);
   });
 
   it('gives each bundled font as many widths as glyph names', () => {
