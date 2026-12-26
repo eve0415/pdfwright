@@ -1025,75 +1025,9 @@ class PaintWalker<G extends object, E extends object> {
       this.complete = false;
     }
     const extra = this.extension.fields(operation, event, shape, sequence, transform, owner);
-    if (transform === undefined && outcome.mark !== 'none') {
-      const { colour } = outcome;
-      return {
-        sequence,
-        operation,
-        inline,
-        alpha,
-        blendMode,
-        softMasked,
-        transfer,
-        overprint,
-        overprintMode,
-        hidden,
-        transform,
-        sources,
-        markedContent,
-        optionalContentGroups,
-        mark: 'unknown',
-        unknownBecause: 'geometry-not-finite',
-        colour,
-        ...extra,
-      };
-    }
-    if (outcome.mark === 'none') {
-      const { mark, noMarkBecause } = outcome;
-      return {
-        sequence,
-        operation,
-        inline,
-        alpha,
-        blendMode,
-        softMasked,
-        transfer,
-        overprint,
-        overprintMode,
-        hidden,
-        transform,
-        sources,
-        markedContent,
-        optionalContentGroups,
-        mark,
-        noMarkBecause,
-        ...extra,
-      };
-    }
-    if (outcome.mark === 'unknown') {
-      const { mark, unknownBecause, colour } = outcome;
-      return {
-        sequence,
-        operation,
-        inline,
-        alpha,
-        blendMode,
-        softMasked,
-        transfer,
-        overprint,
-        overprintMode,
-        hidden,
-        transform,
-        sources,
-        markedContent,
-        optionalContentGroups,
-        mark,
-        unknownBecause,
-        colour,
-        ...extra,
-      };
-    }
-    const { mark, colour } = outcome;
+    // A paint that marks has no position to mark under a matrix that is not finite.
+    const marked: Outcome =
+      transform === undefined && outcome.mark !== 'none' ? { mark: 'unknown', unknownBecause: 'geometry-not-finite', colour: outcome.colour } : outcome;
     return {
       sequence,
       operation,
@@ -1109,8 +1043,7 @@ class PaintWalker<G extends object, E extends object> {
       sources,
       markedContent,
       optionalContentGroups,
-      mark,
-      colour,
+      ...marked,
       ...extra,
     };
   }
