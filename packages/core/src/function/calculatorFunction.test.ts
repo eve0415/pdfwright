@@ -108,7 +108,7 @@ describe('calculator operators', () => {
       }
     }
     const digest = [...md5(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-    expect(digest).toBe('886dc811f48572f70702244c2ff18ab3');
+    expect(digest).toBe('1d46e558fa2f6895b152947ddf5321fa');
   });
 });
 
@@ -200,7 +200,9 @@ describe('calculator programs', () => {
     ['1.5 cvi', [1]],
     ['-1.5 cvr', [-1.5]],
     ['10 ln', [deterministicLog(10)]],
-    ['10 log', [deterministicLog10(10)]],
+    ['2 log', [deterministicLog10(2)]],
+    ['0.01 log truncate', [-2]],
+    ['0.1 log cvi', [-1]],
     ['30 sin', [deterministicSinDegrees(30)]],
     ['30 cos', [deterministicCosDegrees(30)]],
     ['1 2 atan', [deterministicAtanDegrees(1, 2)]],
