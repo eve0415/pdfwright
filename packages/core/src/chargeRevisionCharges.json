@@ -1,5 +1,5 @@
 {
-  "revision": 95,
+  "revision": 96,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -364,6 +364,7 @@
     "renderPage.longNameTextClip": 135999,
     "renderPage.untrackedForms": 33615,
     "renderPage.heldTintRefusal": 75086,
+    "renderPage.malformedCopyright": 2341,
     "renderPage.sharedProfile": 7980,
     "renderPage.profileGroups": 8287491,
     "renderPage.reparsedColorant": 13336,
