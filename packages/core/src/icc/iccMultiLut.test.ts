@@ -228,6 +228,28 @@ describe('icc multi-process lut tags', () => {
     });
   });
 
+  it('decodes the curves that A, M and B elements share once, also when their counts differ', () => {
+    // A four-input, three-output mAB whose A, M and B offsets all name the same four curves, of which M and B take the first three.
+    const clut = { grid: [2, 2, 2, 2], precision: 1, values: Array.from({ length: 48 }, (_, index) => index) };
+    const shared = [sampledCurveTag([1, 2]), sampledCurveTag([3, 4, 5]), sampledCurveTag([6, 7]), sampledCurveTag([8, 9])];
+    const tag = multiLutTag('mAB ', [4, 3], { b: shared, matrix: Array.from({ length: 12 }, () => 0), clut });
+    const at = new DataView(tag.buffer).getUint32(12);
+    const { a = [], m = [], b } = read(setUint32(setUint32(tag, 20, at), 28, at));
+    expect(a).toStrictEqual(
+      [
+        [1, 2],
+        [3, 4, 5],
+        [6, 7],
+        [8, 9],
+      ].map(samples => ({ kind: 'table', values: Uint16Array.from(samples) })),
+    );
+    expect([m.length, b.length]).toStrictEqual([3, 3]);
+    for (const [index, curve] of b.entries()) {
+      expect(curve).toBe(a[index]);
+      expect(m[index]).toBe(a[index]);
+    }
+  });
+
   it('rejects a tag shorter than its header and a tag of another type', () => {
     const tag = multiLutTag('mAB ', [3, 3], { b: identities(3) });
     expect(failure(tag, 31)).toStrictEqual({ reason: 'bad-tag-data', offset: START });
