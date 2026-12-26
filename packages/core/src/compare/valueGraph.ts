@@ -10,6 +10,7 @@ import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -115,16 +116,6 @@ export const summarize = (value: Value): ValueSummary => {
   }
   const text = serializedText(value);
   return { kind: value.kind, text: text.length > 120 ? `${text.slice(0, 117)}...` : text };
-};
-
-const numberOf = (value: Value): number | undefined => {
-  if (value?.kind === 'integer') {
-    return value.value;
-  }
-  if (value?.kind !== 'real') {
-    return undefined;
-  }
-  return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
 };
 
 const isNull = (value: Value): value is Extract<Value, { kind: 'null' }> | undefined => value === undefined || value.kind === 'null';

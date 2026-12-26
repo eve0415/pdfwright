@@ -14,6 +14,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
@@ -80,15 +81,7 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const numeric = (value: PdfDirectObject): number => {
-  if (value.kind === 'integer') {
-    return value.value;
-  }
-  if (value.kind === 'real') {
-    return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
-  }
-  return invalid('shading function has a nonnumeric value');
-};
+const numeric = (value: PdfDirectObject): number => numberOf(value) ?? invalid('shading function has a nonnumeric value');
 
 const arrayNumbers = (value: PdfDirectObject | undefined, expected: number): Array<number> => {
   if (value?.kind !== 'array' || value.items.length !== expected) {

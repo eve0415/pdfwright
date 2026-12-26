@@ -14,6 +14,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -94,15 +95,7 @@ const integer = (value: PdfDirectObject | undefined, name: string): number => {
   return value.value;
 };
 
-const numeric = (value: PdfDirectObject): number => {
-  if (value.kind === 'integer') {
-    return value.value;
-  }
-  if (value.kind === 'real') {
-    return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
-  }
-  return invalid('mesh Decode has a nonnumeric entry');
-};
+const numeric = (value: PdfDirectObject): number => numberOf(value) ?? invalid('mesh Decode has a nonnumeric entry');
 
 const arrayNumbers = (value: PdfDirectObject | undefined, length: number): Array<number> => {
   if (value?.kind !== 'array' || value.items.length !== length) {
