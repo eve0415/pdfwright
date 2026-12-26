@@ -12,7 +12,7 @@ import { pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
 import { chargeItems, operationMemo } from './itemWork.ts';
-import { currentMeter, OperationScopeError, stopCheck, withOperation } from './operation.ts';
+import { currentMeter, OperationScopeError, stopCheck, withOperation, WorkCountError } from './operation.ts';
 
 const UNLIMITED = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: 0 } satisfies OperationLimits;
 
@@ -122,6 +122,23 @@ describe('chargeItems', () => {
     expect([asked([511]), asked([511, 1]), asked([512, 511]), asked([512, 512])]).toStrictEqual([0, 1, 1, 2]);
   });
 
+  it.each([Number.NaN, -1, 0.5, 2 ** 53])('throws WorkCountError for the count %d and charges nothing, so that the limit still holds', count => {
+    const charged = inOperation(
+      () => {
+        expect(() => {
+          chargeItems(count);
+        }).toThrow(WorkCountError);
+        chargeItems(3);
+        expect(() => {
+          chargeItems(1);
+        }).toThrow(exhausted);
+        return currentMeter().used;
+      },
+      { ...UNLIMITED, maxProcessedBytes: 3 * 128 },
+    );
+    expect(charged).toBe(4 * 128);
+  });
+
   it('refuses to run outside an operation', () => {
     expect(() => {
       chargeItems(1);
@@ -211,6 +228,21 @@ describe('operationMemo', () => {
       read(large, 'large after another');
     });
     expect(reads).toStrictEqual(['large', 'small', 'large after another']);
+  });
+
+  // The memos of an operation keep 4,194,304 bytes together, and each value counts 128 bytes beside its own.
+  it.each([Number.NaN, -1, 0.5, 2 ** 53])('throws WorkCountError for a value of %d bytes, keeps nothing of it and holds the limit of the others', bytes => {
+    const { read, reads } = counting();
+    const [bad, first, second] = [{}, {}, {}];
+    inOperation(() => {
+      expect(() => read(bad, 'bad', bytes)).toThrow(WorkCountError);
+      read(bad, 'bad again');
+      read(first, 'first', 4_194_304 - 3 * 128);
+      read(first, 'first again');
+      read(second, 'second', 1);
+      read(first, 'first after the limit');
+    });
+    expect(reads).toStrictEqual(['bad', 'bad again', 'first', 'second', 'first after the limit']);
   });
 
   it('refuses to run outside an operation', () => {
