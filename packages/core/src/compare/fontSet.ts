@@ -16,11 +16,12 @@ export interface FontSet {
 /** The fonts a page uses, through its resources and its annotations' appearances. */
 export const fontSet = (fonts: DocumentFonts, page: PageEntry, resources: PdfDirectObject | undefined): FontSet => {
   const found = new Map<string, FontIdentity>();
+  const identityOf = fonts.reader();
   const unreadable = walkResources(fonts.document, page, {
     resources,
     tolerateStreamResolutionDepth: true,
     font: ({ dictionary, value }) => {
-      const identity = fonts.identity(dictionary, value);
+      const identity = identityOf(dictionary, value);
       found.set(JSON.stringify(identity), identity);
     },
   });

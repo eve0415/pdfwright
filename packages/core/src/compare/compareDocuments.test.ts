@@ -762,13 +762,13 @@ const pageOf = (difference: PdfDifference): string | number | undefined => {
 };
 
 // Two pages that share Resources 10 and font 11, which is read between the Resources and the graphics state that they hold directly or refer to.
-const withState = (opacity: string, referred: boolean): Uint8Array =>
+const withState = (opacity: string, referred: boolean, font = 'Helvetica'): Uint8Array =>
   pdf([
     { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 10 10]>>' },
     { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources 10 0 R>>' },
     { number: 4, body: '<</Type/Page/Parent 2 0 R/Resources 10 0 R>>' },
     { number: 10, body: `<</Font<</F 11 0 R>>/ExtGState${referred ? ' 12 0 R' : `<</G<</CA ${opacity}>>>>`}>>` },
-    { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    { number: 11, body: `<</Type/Font/Subtype/Type1/BaseFont/${font}>>` },
     { number: 12, body: `<</G<</CA ${opacity}>>>>` },
   ]);
 
@@ -849,6 +849,15 @@ describe('edits made during a comparison', () => {
       edits: 'b',
       changed: 10,
       to: withState('0.5', false),
+    },
+    {
+      name: 'the font being read',
+      area: 'fonts',
+      sources: [withState('1', true), withState('1', true)],
+      reads: 'a',
+      edits: 'a',
+      changed: 11,
+      to: withState('1', true, 'Courier'),
     },
   ])('compares $name again for the second page', ({ area, sources, reads, edits, changed, to }) => {
     const value = loadDocument(to).get(pdfReference(changed, 0));
