@@ -1,23 +1,20 @@
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
-import { reExports } from './packageEntries.ts';
+import { reExports, workspacePackages } from './packageEntries.ts';
 
 // The error table of Illustrator's README describes this reason's checks in the order the reader makes them, not as a list.
 const DESCRIBED_IN_PROSE = 'IllustratorContainerReason';
 
+// Every entry the manifests export, so that the reasons of a new subpath are checked as soon as an exports map names it.
+const entryFiles = (await workspacePackages(path.dirname(import.meta.dirname))).flatMap(({ directory, entries: list }) =>
+  list.map(({ source }) => pathToFileURL(path.join(directory, source))),
+);
 const entries = await Promise.all(
-  [
-    'core/src/index.ts',
-    'core/src/codec.ts',
-    'core/src/inspect.ts',
-    'core/src/print.ts',
-    'core/src/render.ts',
-    'core/src/testing.ts',
-    'illustrator/src/index.ts',
-  ].map(async path => {
-    const entry = new URL(`../packages/${path}`, import.meta.url);
+  entryFiles.map(async entry => {
     const readme = await readFile(new URL('../README.md', entry), 'utf8');
     return reExports(await readFile(entry, 'utf8'))
       .filter(({ name, typeOnly }) => typeOnly && name.endsWith('Reason') && name !== DESCRIBED_IN_PROSE)
