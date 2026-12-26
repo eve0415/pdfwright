@@ -428,6 +428,8 @@ const SQUARE_GEOMETRY = rectangle(0, 0, 10, 10);
 const BLACK_FILL = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
 const MAGENTA_STROKE = { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 } as const;
 
+const transparencyGroup = (attributes: string | undefined): string => (attributes === undefined ? '' : `/Group<</S/Transparency${attributes}>>`);
+
 // A transparency group drawn at alpha 0.5 under a W n clip: two overlapping fills, the second under a clip set inside the group.
 const grouped = (draws: number, attributes = ''): ReadonlyArray<Item> | undefined =>
   convert({
@@ -912,6 +914,43 @@ describe('convertPageToItems', () => {
       ['the innermost of two isolated groups', inGroups(ISOLATED, ISOLATED), inGroups(ISOLATED, '') ?? []],
     ])('keeps at alpha 1 %s', (_, items, expected) => {
       expect(items).toStrictEqual(expected);
+    });
+
+    // The page draws form 5, which fills one square in DeviceCMYK and one in a Separation, in the groups `page` and `form` give them. Object 7 is an ICCBased space of four components and 8 one of three.
+    it.each([
+      { case: 'no group', page: '', form: '', count: 0 },
+      { case: 'a DeviceRGB page group', page: '/CS/DeviceRGB', form: undefined, count: 1 },
+      { case: 'a DeviceGray page group', page: '/CS/DeviceGray', form: undefined, count: 1 },
+      { case: 'a DeviceCMYK page group', page: '/CS/DeviceCMYK', form: undefined, count: 0 },
+      { case: 'a page group without CS', page: '/I true', form: undefined, count: 0 },
+      { case: 'an ICCBased page group of four components', page: '/CS 7 0 R', form: undefined, count: 0 },
+      { case: 'an ICCBased page group of three components', page: '/CS 8 0 R', form: undefined, count: 1 },
+      { case: 'an isolated DeviceRGB group', page: undefined, form: '/I true/CS/DeviceRGB', count: 1 },
+      { case: 'an isolated CalRGB group', page: '/CS/DeviceCMYK', form: '/I true/CS[/CalRGB<</WhitePoint[1 1 1]>>]', count: 1 },
+      { case: 'an isolated DeviceCMYK group on a DeviceRGB page', page: '/CS/DeviceRGB', form: '/I true/CS/DeviceCMYK', count: 1 },
+      // Its CS is its parent's, whatever it gives.
+      { case: 'a DeviceRGB group that is not isolated', page: undefined, form: '/CS/DeviceRGB', count: 0 },
+    ])('lists the process colour, and not the spot, that $case converts, as blending-space-dropped', ({ page, form, count }) => {
+      const source: SourcePage = {
+        content: '/F Do',
+        entries: transparencyGroup(page),
+        resources: '/XObject<</F 5 0 R>>',
+        objects: [
+          {
+            number: 5,
+            body: streamBody(
+              `/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</ColorSpace<</S${separation('Gold')}>>>>${transparencyGroup(form)}`,
+              `${CMYK} 0 0 10 10 re f /S cs 1 scn 20 20 10 10 re f`,
+            ),
+          },
+          { number: 7, body: '[/ICCBased 9 0 R]' },
+          { number: 8, body: '[/ICCBased 10 0 R]' },
+          { number: 9, body: streamBody('/N 4', '') },
+          { number: 10, body: streamBody('/N 3', '') },
+        ],
+      };
+      const [converted] = convert(source).placements;
+      expect([converted?.refused, converted?.approximated]).toStrictEqual([[], count === 0 ? [] : [{ approximation: 'blending-space-dropped', count }]]);
     });
 
     it('gives each draw of a group a group of its own', () => {

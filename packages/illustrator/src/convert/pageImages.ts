@@ -84,7 +84,8 @@ const FUNCTION_WEIGHT = 64;
 // What each decoded byte of a calculator program (ISO 32000-1:2008, 7.10.5) counts besides itself while the call holds the program read into words: 36, above the 31.8 bytes of heap a byte of the densest program, procedures nested 15 deep in `{{}if}if` chains, and the 28 of repeated `{}if`, took on Node 26 with its data excluded, measured as heap used after a forced collection with 200 programs of each of 13,323 and 13,331 bytes kept.
 const PROGRAM_BYTES = 36;
 
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
+/** A reference as a key. */
+export const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 
 /**
  * What the reads of one call share: the options each read of an image's rows takes; the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs, and the decoded data of each function stream they read, counted against it once as it is decoded, a calculator program's at PROGRAM_BYTES more for each byte; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
@@ -284,15 +285,19 @@ const REFUSED_FILTERS: ReadonlySet<string> = new Set(['JPXDecode', 'JBIG2Decode'
 const decoder = new TextDecoder();
 const text = (bytes: Uint8Array): string => decoder.decode(bytes);
 
-const resolve = (document: LoadedDocument, value: ReadonlyPdfDirectObject | undefined): ReadonlyPdfObjectWithoutData | undefined =>
+/** The value itself, or the object a reference names, a stream without its data. */
+export const resolve = (document: LoadedDocument, value: ReadonlyPdfDirectObject | undefined): ReadonlyPdfObjectWithoutData | undefined =>
   value?.kind === 'reference' ? document.read(value, { streamData: 'omit' }) : value;
 
-const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
+/** The number a value holds, undefined for another value. */
+export const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
   value?.kind === 'integer' ? value.value : value?.kind === 'real' && typeof value.value === 'number' ? value.value : undefined;
 
-const nameOf = (value: ReadonlyPdfObjectWithoutData | undefined): string | undefined => (value?.kind === 'name' ? text(value.bytes) : undefined);
+/** The name a value holds, undefined for another value. */
+export const nameOf = (value: ReadonlyPdfObjectWithoutData | undefined): string | undefined => (value?.kind === 'name' ? text(value.bytes) : undefined);
 
-const itemsOf = (document: LoadedDocument, value: ReadonlyPdfObjectWithoutData | undefined): ReadonlyArray<ReadonlyPdfObjectWithoutData | undefined> =>
+/** The items of an array, each resolved, none for another value. */
+export const itemsOf = (document: LoadedDocument, value: ReadonlyPdfObjectWithoutData | undefined): ReadonlyArray<ReadonlyPdfObjectWithoutData | undefined> =>
   value?.kind === 'array' ? value.items.map(item => resolve(document, item)) : [];
 
 const refusedFilter = (document: LoadedDocument, dictionary: ReadonlyPdfDictionary): boolean => {

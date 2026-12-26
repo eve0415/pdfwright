@@ -28,6 +28,7 @@ import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit, strokeStyleP
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
 
+import { BlendingSpaces } from './blendingSpaces.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 import { ItemPoints, convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsEncloseArea } from './convertText.ts';
@@ -164,9 +165,10 @@ export type RefusedConstruct =
  *
  * - `icc-profile-dropped`: a colour, or an image's samples, in a four-component ICCBased space, an Indexed space over one, or DeviceCMYK where a four-component ICCBased DefaultCMYK replaces it (8.6.5.6), written as the process colour of its components without the profile (ISO 32000-1:2008, 8.6.5.5).
  * - `icc-overprint-assumed`: one of those colours that overprints under mode 1 with a component of 0, which the written DeviceCMYK paint leaves on the plates below. The source leaves it too in a reader that converts the profile's space implicitly to its CMYK device, because the profile is the press's (8.6.5.7, 8.6.7), and in any other the source paints every plate and knocks out what lies below.
+ * - `blending-space-dropped`: a process colour, or an image's samples in one, that the source composites in a colour space other than DeviceCMYK and a four-component ICCBased one, the CS of an isolated transparency group around the paint or of the page's group (11.4.7; 11.6.6, Table 147), so that its plates are converted there, as 100 % black in a DeviceRGB group is to four inks; the items keep its own components, composited in DeviceCMYK. A spot colour is not converted (11.7.3).
  * - `tint-transform-linearized`: a Separation colour written as a spot whose alternate is linear in the tint from no ink to the alternate at tint 1.0, as the writer writes every spot, where a component of the alternate the paint's tint transform gives differs from the tint times that component at tint 1.0 by more than half a unit in the last decimal place `DEFAULT_FRACTION_DIGITS` keeps (8.6.6.4); for a Separation image, where that holds at the tint any code of its samples decodes to (8.9.5.2).
  */
-export type Approximation = 'icc-profile-dropped' | 'icc-overprint-assumed' | 'tint-transform-linearized';
+export type Approximation = 'icc-profile-dropped' | 'icc-overprint-assumed' | 'blending-space-dropped' | 'tint-transform-linearized';
 
 /** The items of one placement. */
 export interface PlacedItems {
@@ -412,6 +414,7 @@ class PageReader {
   readonly draws: Array<PageDraw> = [];
   private readonly document: LoadedDocument;
   private readonly reads: ImageReads;
+  private readonly blending: BlendingSpaces;
   // The page's space to model coordinates under each placement.
   private readonly matrices: ReadonlyArray<AffineMatrix>;
   // Each image XObject read, by its object number and generation, and the samples of each colour an image mask is painted in.
@@ -429,10 +432,11 @@ class PageReader {
   private readonly spots = new Map<string, SpotColor>();
   private readonly spotNames = new Map<string, string>();
 
-  constructor(document: LoadedDocument, reads: ImageReads, matrices: ReadonlyArray<AffineMatrix>) {
+  constructor(document: LoadedDocument, pageIndex: number, reads: ImageReads, matrices: ReadonlyArray<AffineMatrix>) {
     this.matrices = matrices;
     this.document = document;
     this.reads = reads;
+    this.blending = new BlendingSpaces(document, pageIndex);
   }
 
   read(paint: GeometryPaint): void {
@@ -548,7 +552,8 @@ class PageReader {
     if ('construct' in converted) {
       return { kind: 'refused', construct: converted.construct };
     }
-    const { paint: colour, approximations } = converted;
+    const { paint: colour } = converted;
+    const approximations = this.blended(colour.kind, converted.approximations, paint);
     if (paint.operation === 'fill' || paint.operation === 'text-fill') {
       // A path without a segment, or glyphs without a contour, fill nothing (8.5.3.1), under any placement, so their colorant is not checked against the others.
       if (!shapeEnclosesArea(shape)) {
@@ -648,8 +653,21 @@ class PageReader {
     }
     const spot = image.colour.kind === 'spot' ? image.colour.spot : colour.mask?.space === 'spot' ? colour.mask.spot : undefined;
     return spot === undefined || this.identified({ kind: 'spot', spot })
-      ? { kind: 'image', chain, image, mask: colour.mask, approximations: colour.approximations, alpha: Math.min(1, paint.alphaConstant), transform }
+      ? {
+          kind: 'image',
+          chain,
+          image,
+          mask: colour.mask,
+          approximations: this.blended(spot === undefined ? 'process' : 'spot', colour.approximations, paint),
+          alpha: Math.min(1, paint.alphaConstant),
+          transform,
+        }
       : SPOT_IDENTITY;
+  }
+
+  // The approximations made in a colour, with that of a process colour whose transparency groups or page composite it in another space than CMYK; a spot keeps its own plate there (ISO 32000-1:2008, 11.7.3).
+  private blended(kind: 'process' | 'spot', approximations: ReadonlyArray<Approximation>, { transparencyGroups }: GeometryPaint): ReadonlyArray<Approximation> {
+    return kind === 'process' && this.blending.convertsIn(transparencyGroups) ? [...approximations, 'blending-space-dropped'] : approximations;
   }
 
   // The colour of an image mask's paint as constant samples, made once for each mask and colour, with the approximations made in the raster's colour.
@@ -1174,7 +1192,7 @@ const convert = (document: LoadedDocument, pageIndex: number, settings: ConvertS
   const { placements, box, walk: walkOptions, rows, maxItemPoints, maxRasterBytes, maxTintEvaluationBytes } = settings;
   const geometry = document.page(pageIndex).geometry(box);
   const matrices = placements.map(({ matrix }) => compose(geometry.matrix, matrix));
-  const page = new PageReader(document, new ImageReads(document, { maxRasterBytes, maxTintEvaluationBytes, rows }), matrices);
+  const page = new PageReader(document, pageIndex, new ImageReads(document, { maxRasterBytes, maxTintEvaluationBytes, rows }), matrices);
   const walk = walkGeometry(
     document,
     pageIndex,

@@ -1066,6 +1066,28 @@ describe('convertPageToItems images', () => {
     });
   });
 
+  it.each([
+    { image: 'a DeviceCMYK image', colorSpace: '/DeviceCMYK', data: [0, 0, 0, 255], approximated: [{ approximation: 'blending-space-dropped', count: 1 }] },
+    // Its plate is not converted (ISO 32000-1:2008, 11.7.3).
+    { image: 'no Separation image', colorSpace: separation(), data: [255], approximated: [] },
+  ])('lists $image in an isolated DeviceRGB group as blending-space-dropped', ({ colorSpace, data, approximated }) => {
+    const page: SourcePage = {
+      content: '/F Do',
+      resources: '/XObject<</F 6 0 R>>',
+      objects: [
+        imageObject(5, `${ONE_BY_ONE}/ColorSpace${colorSpace}`, data),
+        {
+          number: 6,
+          body: streamBody(
+            '/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Group<</S/Transparency/I true/CS/DeviceRGB>>/Resources<</XObject<</I 5 0 R>>>>',
+            'q 20 0 0 30 10 40 cm /I Do Q',
+          ),
+        },
+      ],
+    };
+    expect(convert(page).placements[0]?.approximated).toStrictEqual(approximated);
+  });
+
   describe('Default colour spaces', () => {
     it('lists a DeviceCMYK image under an ICCBased DefaultCMYK as icc-profile-dropped, as it does a fill', () => {
       expect(convert(defaulted(true, true)).placements).toStrictEqual(
