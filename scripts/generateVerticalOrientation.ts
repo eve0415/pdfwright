@@ -1,4 +1,4 @@
-// Writes packages/core/src/inspect/text/verticalOrientation.ts from the Unicode Character Database file VerticalOrientation.txt.
+// Writes packages/core/src/unicode/verticalOrientation.ts from the Unicode Character Database file VerticalOrientation.txt.
 // Run with: node scripts/generateVerticalOrientation.ts <directory holding VerticalOrientation.txt, which scripts/unicodeData.ts pins>
 
 import { writeFile } from 'node:fs/promises';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { SOURCES, dataLines, header, inputDirectory, paddedHex, readSource } from './unicodeData.ts';
 
 const SCRIPT = path.basename(import.meta.filename);
-const OUTPUT = path.join(import.meta.dirname, '../packages/core/src/inspect/text/verticalOrientation.ts');
+const OUTPUT = path.join(import.meta.dirname, '../packages/core/src/unicode/verticalOrientation.ts');
 
 const main = async (): Promise<void> => {
   const text = await readSource(inputDirectory(SCRIPT), SOURCES.verticalOrientation);

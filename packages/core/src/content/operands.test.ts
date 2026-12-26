@@ -1,4 +1,4 @@
-import type { ContentOperand } from './contentOperations.ts';
+import type { ContentOperand } from '../parse/contentOperations.ts';
 import type { OperandStorage } from './operands.ts';
 
 import { describe, expect, it } from 'vitest';

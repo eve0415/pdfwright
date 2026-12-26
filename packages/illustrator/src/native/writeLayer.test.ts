@@ -3,8 +3,9 @@ import type { Item, Layer, PathItem, RasterItem, Subpath } from '../model/illust
 import { UnsupportedFeatureError } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
+import { escapeXmlIdentifier } from '../syntax/nativeString.ts';
+
 import { nameBasedUuid } from './nameBasedUuid.ts';
-import { escapeXmlIdentifier } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeLayer } from './writeLayer.ts';
 

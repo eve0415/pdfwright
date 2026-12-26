@@ -1,5 +1,5 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { RenderWarning } from './renderWarnings.ts';
+import type { RenderWarning } from '../renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';
 

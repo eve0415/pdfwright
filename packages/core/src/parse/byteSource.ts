@@ -4,6 +4,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, LexWindow } from './lexer.ts';
 import type { RandomAccessSource, SourcePaging } from './sourcePages.ts';
 
+import { isWhitespace } from '../bytes/characterClass.ts';
 import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
@@ -12,7 +13,6 @@ import { SpanView } from '../object/spanView.ts';
 import { SourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { twoSpanLayout } from '../object/twoSpanLayout.ts';
 
-import { isWhitespace } from './characterClass.ts';
 import { HeldWarnings } from './loadWarning.ts';
 import { isOfferedSource, SourcePages } from './sourcePages.ts';
 import { StagedBudget } from './stagedBudget.ts';

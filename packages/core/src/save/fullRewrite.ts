@@ -3,15 +3,14 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { OperationBudgets } from '../operation/operation.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
-import type { SavedPdf } from '../write/savedPdf.ts';
 import type { SaveInput } from './incrementalSave.ts';
 import type { MergeContext } from './mergeSerialize.ts';
 import type { PackedObjectStream, PackedObjects } from './objectStreamWriter.ts';
+import type { SavedPdf } from './savedPdf.ts';
 import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { linearizationDictionary, versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
@@ -20,18 +19,28 @@ import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../operation/operation.ts';
 import { STREAM_END, STREAM_START } from '../serialize/serializeObject.ts';
+import { linearizationDictionary } from '../xref/linearization.ts';
 import { hasDataAfter, locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
+import { versionNumber } from '../xref/pdfVersion.ts';
 
 import { PdfEmitter } from './emitter.ts';
 import { writeFooter, writeHeader } from './fileFrame.ts';
-import { derivesIdentifier, refuseObjectNumber, savedIdentifier, savedOutput } from './incrementalSave.ts';
+import { derivesIdentifier, savedIdentifier, savedOutput } from './incrementalSave.ts';
 import { emitMerged, mergeContext, mergeSerialize } from './mergeSerialize.ts';
 import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandidates } from './objectStreamWriter.ts';
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
-import { idArray, MAX_TABLE_GENERATION, MAX_TABLE_OFFSET, predictedCoveringStream, UNUSED_ROW_CHARGE, writeCoveringTable } from './xrefWriter.ts';
+import {
+  idArray,
+  MAX_TABLE_GENERATION,
+  MAX_TABLE_OFFSET,
+  predictedCoveringStream,
+  UNUSED_ROW_CHARGE,
+  writeCoveringTable,
+  refuseObjectNumber,
+} from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
 const H = pdfName('H').bytes;

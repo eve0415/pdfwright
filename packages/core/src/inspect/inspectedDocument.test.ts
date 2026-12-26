@@ -4,11 +4,11 @@ import { expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { listSubsetTags } from '../font/embed/listSubsetTags.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
 import { listColorants } from './colorants/listColorants.ts';
 import { listFonts } from './fonts/listFonts.ts';
-import { listSubsetTags } from './fonts/listSubsetTags.ts';
 import { listOptionalContent } from './optionalContent/listOptionalContent.ts';
 import { createGlyphOutlineReader } from './paints/glyphOutlineReader.ts';
 import { walkGeometry } from './paints/walkGeometry.ts';

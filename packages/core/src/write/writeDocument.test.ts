@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { objectText, reload, streamBytes } from '../document/inspectSaved.ts';
+import { objectText, reload, streamBytes } from '../document/testing/inspectSaved.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { md5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';

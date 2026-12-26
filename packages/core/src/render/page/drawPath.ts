@@ -1,16 +1,16 @@
 import type { LineStyle } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
 import type { RawPath } from '../../content/rawPath.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { Clip } from '../clip.ts';
 import type { StrokeRun } from '../dash.ts';
 import type { Bounds, DevicePath, FillRule, FlatPath, GeometryWork, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { FillSurface, FlatPart, FlatSource, PartCoverage } from './pageRender.ts';
 
-import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { multiply } from '../../number/matrix.ts';
 import { clipBounds, clipCoverage } from '../clip.ts';
 import { multiplyBytes, roundHalfUp } from '../coverageBytes.ts';
 import { MODE_TEST_SEGMENTS } from '../coverageMode.ts';

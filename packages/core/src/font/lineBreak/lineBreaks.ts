@@ -1,6 +1,7 @@
 import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { rangeTable } from '../../unicode/rangeTable.ts';
 
 import { EAST_ASIAN_WIDTHS, LINE_BREAK_CLASSES, UNASSIGNED_PICTOGRAPHIC } from './lineBreakProperties.ts';
 
@@ -108,65 +109,21 @@ const BREAK_BEFORE = 8;
 // The unit's last code point is a zero width joiner (LB8a).
 const ENDS_WITH_JOINER = 16;
 
-interface Ranges<T> {
-  readonly firsts: Int32Array;
-  readonly lasts: Int32Array;
-  readonly values: ReadonlyArray<T>;
-}
-
-// A generated `FIRST;LAST;VALUE` table, read into parallel arrays for a binary search.
-const ranges = <T>(table: string, value: (field: string) => T): Ranges<T> => {
-  const lines = table.split('\n');
-  const firsts = new Int32Array(lines.length);
-  const lasts = new Int32Array(lines.length);
-  const values = lines.map((line, index) => {
-    const [first = '', last = '', field = ''] = line.split(';');
-    firsts[index] = Number.parseInt(first, 16);
-    lasts[index] = Number.parseInt(last, 16);
-    return value(field);
-  });
-  return { firsts, lasts, values };
-};
-
-const find = <T>(table: Ranges<T>, codePoint: number): T | undefined => {
-  let low = 0;
-  let high = table.firsts.length - 1;
-  while (low <= high) {
-    const middle = (low + high) >> 1;
-    if (codePoint < (table.firsts[middle] ?? 0)) {
-      high = middle - 1;
-    } else if (codePoint > (table.lasts[middle] ?? 0)) {
-      low = middle + 1;
-    } else {
-      return table.values[middle];
-    }
+// The class index and quote flag of a code point the table lists.
+const breakClass = rangeTable(LINE_BREAK_CLASSES, field => {
+  const [name = '', quote] = field.split('_');
+  const index = CLASS_INDEXES.get(name);
+  if (index === undefined) {
+    throw new Error(`unknown line break class ${field}`);
   }
-  return undefined;
-};
+  return { index, quote: quote === 'Pi' ? QUOTE_PI : quote === 'Pf' ? QUOTE_PF : 0 };
+});
 
-interface Tables {
-  // The class index and quote flag of each range.
-  readonly classes: Ranges<{ readonly index: number; readonly quote: number }>;
-  readonly widths: Ranges<number>;
-  readonly pictographic: Ranges<true>;
-}
+const eastAsianWidth = rangeTable(EAST_ASIAN_WIDTHS, field =>
+  field === 'A' ? WIDTH_A : field === 'F' ? WIDTH_F : field === 'W' ? WIDTH_W : field === 'H' ? WIDTH_H : 0,
+);
 
-// The tables are read on the first call, so that importing the package does not parse them.
-let tables: Tables | undefined;
-
-const loaded = (): Tables =>
-  (tables ??= {
-    classes: ranges(LINE_BREAK_CLASSES, field => {
-      const [name = '', quote] = field.split('_');
-      const index = CLASS_INDEXES.get(name);
-      if (index === undefined) {
-        throw new Error(`unknown line break class ${field}`);
-      }
-      return { index, quote: quote === 'Pi' ? QUOTE_PI : quote === 'Pf' ? QUOTE_PF : 0 };
-    }),
-    widths: ranges(EAST_ASIAN_WIDTHS, field => (field === 'A' ? WIDTH_A : field === 'F' ? WIDTH_F : field === 'W' ? WIDTH_W : field === 'H' ? WIDTH_H : 0)),
-    pictographic: ranges(UNASSIGNED_PICTOGRAPHIC, () => true as const),
-  });
+const isUnassignedPictographic = rangeTable(UNASSIGNED_PICTOGRAPHIC, () => true);
 
 // The units of a text in parallel arrays, one entry per unit: a character and the combining marks and zero width joiners UAX #14 LB9 attaches to it, which the rules from LB11 on read as one character of the base's class.
 interface Units {
@@ -215,7 +172,6 @@ const isHyphen = (lineBreak: LineBreakClass): boolean => lineBreak === 'HY' || l
 const isStrictness = (value: unknown): value is LineBreakStrictness => value === 'strict' || value === 'normal' || value === 'loose';
 
 const units = (text: string, strictness: LineBreakStrictness): Units => {
-  const { classes, widths, pictographic } = loaded();
   const breakBefore = strictness === 'loose' ? LOOSE_BREAK_BEFORE : strictness === 'normal' ? NORMAL_BREAK_BEFORE : new Set<number>();
   // A text has at most one unit per code unit, so the arrays are cut to the count at the end.
   const starts = allocate(Int32Array, text.length, "the starts of a text's units");
@@ -228,7 +184,7 @@ const units = (text: string, strictness: LineBreakStrictness): Units => {
   for (let offset = 0; offset < text.length;) {
     // A lone surrogate is its own code point, of class SG, which LB1 resolves to AL.
     const codePoint = text.codePointAt(offset) ?? 0;
-    const entry = find(classes, codePoint);
+    const entry = breakClass(codePoint);
     const original = entry?.index ?? AL;
     const previous = count - 1;
     if ((original === CM || original === ZWJ) && previous >= 0 && !NO_BASE.has(bases[previous] ?? AL)) {
@@ -246,10 +202,10 @@ const units = (text: string, strictness: LineBreakStrictness): Units => {
         const cj = original === CJ;
         bases[count] = cj ? NS : original;
         unitClasses[count] = cj ? NS : original;
-        eastAsianWidths[count] = find(widths, codePoint) ?? 0;
+        eastAsianWidths[count] = eastAsianWidth(codePoint) ?? 0;
         flags[count] =
           (entry?.quote ?? 0) |
-          (find(pictographic, codePoint) === true ? UNASSIGNED_PICTOGRAPHIC_FLAG : 0) |
+          (isUnassignedPictographic(codePoint) === true ? UNASSIGNED_PICTOGRAPHIC_FLAG : 0) |
           (breakBefore.has(codePoint) || (strictness === 'loose' && cj) ? BREAK_BEFORE : 0);
       }
       count++;

@@ -16,10 +16,10 @@ import { renderPage } from '../render/renderPage.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { rgb } from './color.ts';
-import { objectText } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { objectText } from './testing/inspectSaved.ts';
 
 const mediaBox = rect(pt(0), pt(0), pt(30), pt(20));
 

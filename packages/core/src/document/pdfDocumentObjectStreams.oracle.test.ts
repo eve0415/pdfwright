@@ -13,10 +13,10 @@ import { readMetadata } from '../metadata/readMetadata.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
-import { pageContent } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { pageContent } from './testing/inspectSaved.ts';
 
 const proof = (): PdfDocument => {
   const document = createDocument({ info: { title: 'Two plates' }, metadata: { xmp: false } });

@@ -15,8 +15,8 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { rgb } from './color.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
-import { createProductionPage } from './productionPageFixture.ts';
 import { rect } from './rect.ts';
+import { createProductionPage } from './testing/productionPageFixture.ts';
 
 const date = pdfDate({ year: 2024, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
 const digest = (bytes: Uint8Array): string => [...md5(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');

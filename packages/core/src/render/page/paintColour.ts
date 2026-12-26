@@ -1,17 +1,16 @@
 import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { Counted } from '../../function/functionCost.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, NamedColorants, RenderColours, RenderSpace } from '../colour/renderColour.ts';
 import type { ChargedFunction } from '../functionBuild.ts';
+import type { WarnRender } from '../renderWarnings.ts';
 import type { ShadeOptions, ShadingPlan } from '../shading/shadeBand.ts';
-import type { WarnRender } from './renderWarnings.ts';
 import type { HoldingStream } from './warningSubject.ts';
 
-import { IDENTITY, multiply } from '../../content/matrix.ts';
 import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { HeldMirror } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -19,15 +18,24 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionCost.ts';
+import { IDENTITY, multiply } from '../../number/matrix.ts';
 import { dictionaryOf, finiteNumbersOf, leadingNumbersOf, numberOf, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { BuildBytes, builtFunctions, isFunctionFailure, meteredFunctionStream, pastBuildBytes, rethrowUndecodable } from '../functionBuild.ts';
+import {
+  BuildBytes,
+  builtFunctions,
+  FUNCTION_BUILD_BYTES,
+  isFunctionFailure,
+  meteredFunctionStream,
+  pastBuildBytes,
+  rethrowUndecodable,
+} from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
+import { CONVERSION_BYTES } from '../renderCharges.ts';
+import { quotedName } from '../renderWarnings.ts';
 import { GRID_SAMPLES, LINE_SAMPLES } from '../shading/shadeBand.ts';
 
-import { CONVERSION_BYTES } from './renderCharges.ts';
-import { quotedName } from './renderWarnings.ts';
 import { holdingStream } from './warningSubject.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;
@@ -118,8 +126,8 @@ interface SampleInputs {
 
 // The shadings one call keeps the colour of, at the default keptStateScaleBytes, which scales it.
 const KEPT_SHADINGS = 64;
-/** What the kept shading outputs and the shading build running may count together, and what building the functions of one shading, or a soft mask's transfer function (`chargedFunction`), may count before it is refused with `shading-function-bytes`, at the default keptStateScaleBytes, which scales it: 4 MiB. */
-export const KEPT_SHADING_BYTES = 4_194_304;
+// What the kept shading outputs and the shading build running may count together, at the default keptStateScaleBytes, which scales it: a build may take all of it, so it is what one build may count.
+const KEPT_SHADING_BYTES = FUNCTION_BUILD_BYTES;
 /** What a held-bytes ledger with a bound of its own counts the kept shading outputs at: 1.025 times what they count, the 4.1 MiB they were measured to hold at 4 MiB counted (PaintColours). */
 export const SHADING_HELD: HeldMultiplier = { numerator: 41, denominator: 40 };
 // What an entry of evaluated outputs is counted as holding besides 8 bytes for each number and 3 for each sRGB sample it keeps, and what an entry of an error is.

@@ -6,7 +6,7 @@ import { seededBytes } from '../testing/seededBytes.ts';
 
 import { matchToken, TokenBuffer, tokenize } from './lz77.ts';
 import { DISTANCE_BASE, DISTANCE_EXTRA, LENGTH_BASE, LENGTH_EXTRA } from './tables.ts';
-import { seededInput } from './testData.ts';
+import { seededInput } from './testing/testData.ts';
 
 type Token = number | readonly [length: number, distance: number];
 

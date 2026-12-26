@@ -1,4 +1,4 @@
-import type { CubicSegment } from '../model/cubicSegments.ts';
+import type { CubicSegment } from '../geometry/cubicSegments.ts';
 import type { Anchor, Point, Subpath } from '../model/illustratorDocument.ts';
 
 type Vector = readonly [x: number, y: number];

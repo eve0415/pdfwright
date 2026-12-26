@@ -1,7 +1,7 @@
 import type { GradientStop, GradientStopColor, IllustratorDocument, Item, Gradient } from './illustratorDocument.ts';
 
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
-import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
 import { swatchNameKey } from './processSwatch.ts';
 

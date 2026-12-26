@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { pdfReference } from '../object/pdfObject.ts';
+import { fontKey } from '../resourceGraph/fontKey.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { drawFont } from './drawFont.ts';
 import { FontCache } from './fontCache.ts';
-import { fontKey } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 const WIDTHS = '/FirstChar 65/LastChar 65/Widths[667]';

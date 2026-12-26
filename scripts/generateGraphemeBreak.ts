@@ -1,4 +1,4 @@
-// Writes packages/core/src/font/lineBreak/graphemeBreakProperties.ts, the character properties the extended grapheme cluster boundary rules of UAX #29 read, and packages/core/src/font/lineBreak/graphemeBreakTestCases.ts, the conformance test cases, from the Unicode Character Database.
+// Writes packages/core/src/font/lineBreak/graphemeBreakProperties.ts, the character properties the extended grapheme cluster boundary rules of UAX #29 read, and packages/core/src/font/testing/graphemeBreakTestCases.ts, the conformance test cases, from the Unicode Character Database.
 // Run with: node scripts/generateGraphemeBreak.ts <directory holding the four files it reads, which scripts/unicodeData.ts pins>
 
 import { writeFile } from 'node:fs/promises';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { SOURCES, dataLines, header, inputDirectory, joined, perCodePoint, readSource, testCases } from './unicodeData.ts';
 
 const SCRIPT = path.basename(import.meta.filename);
-const DIRECTORY = path.join(import.meta.dirname, '../packages/core/src/font/lineBreak');
+const FONT = path.join(import.meta.dirname, '../packages/core/src/font');
 
 // The short alias of each Grapheme_Cluster_Break value (PropertyValueAliases.txt, `gcb`).
 const GCB_ALIASES: ReadonlyMap<string, string> = new Map([
@@ -77,8 +77,8 @@ const main = async (): Promise<void> => {
     `export const GRAPHEME_BREAK_TEST_CASES = \`${cases.join('\n')}\`;`,
     '',
   ].join('\n');
-  await writeFile(path.join(DIRECTORY, 'graphemeBreakProperties.ts'), properties);
-  await writeFile(path.join(DIRECTORY, 'graphemeBreakTestCases.ts'), fixture);
+  await writeFile(path.join(FONT, 'lineBreak/graphemeBreakProperties.ts'), properties);
+  await writeFile(path.join(FONT, 'testing/graphemeBreakTestCases.ts'), fixture);
   console.log(`wrote ${String(classes.length)} class ranges (${String(Buffer.byteLength(properties))} bytes) and ${String(cases.length)} test cases`);
 };
 

@@ -30,8 +30,8 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/t
 import { assert, expect, it } from 'vitest';
 
 import { internalsOf } from './document/documentInternals.ts';
-import { imageJpeg } from './document/encodedImageFixture.ts';
-import { verticalFontOptions } from './font/embed/verticalFontFixture.ts';
+import { imageJpeg } from './document/testing/encodedImageFixture.ts';
+import { verticalFontOptions } from './font/testing/verticalFontFixture.ts';
 import expected from './outputRevisionHashes.json';
 import { iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from './testing/iccProfileBytes.ts';
 import { sharedConversionPage } from './testing/sharedConversionPage.ts';

@@ -1,7 +1,7 @@
-import type { Matrix } from '../../content/matrix.ts';
 import type { ParseReason } from '../../error/parseError.ts';
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
 import type { UnsupportedFeatureReason } from '../../error/unsupportedFeatureError.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { PdfStream } from '../../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { OutlineFont } from '../drawFont.ts';

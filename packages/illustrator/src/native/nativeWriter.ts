@@ -3,7 +3,7 @@ import type { DeflateOptions, FlateRun, FlateRunEncoder } from '@pdfwright/core/
 import { InvalidArgumentError } from '@pdfwright/core';
 import { createFlateRunEncoder, createMd5, allocateBytes, isUint8Array } from '@pdfwright/core/codec';
 
-import { escapeNativeString } from './nativeString.ts';
+import { escapeNativeString } from '../syntax/nativeString.ts';
 
 export type NativeToken = string | { readonly utf8: string };
 

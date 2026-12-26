@@ -9,13 +9,13 @@ import type { TransparencyState } from './writeGroup.ts';
 
 import { md5 } from '@pdfwright/core/codec';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
+import { layerXmlIdentifiers } from '../syntax/nativeString.ts';
 
 import { nameBasedUuidOfDigest } from './nameBasedUuid.ts';
-import { layerXmlIdentifiers } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeDocumentData } from './writeDocumentData.ts';
 import { writeGradientDefinitions } from './writeGradient.ts';

@@ -1,9 +1,9 @@
-import type { RenderWarningKind } from './renderWarnings.ts';
+import type { RenderWarningKind } from '../renderWarnings.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { PendingWarnings, RenderWarnings } from './renderWarnings.ts';
+import { PendingWarnings, RenderWarnings } from '../renderWarnings.ts';
 
 interface Added {
   readonly kind: RenderWarningKind;

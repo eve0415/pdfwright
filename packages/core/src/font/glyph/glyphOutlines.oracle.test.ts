@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { SyntheticCffGlyph, SyntheticCffLayout, SyntheticCffOptions } from '../../testing/syntheticCff.ts';

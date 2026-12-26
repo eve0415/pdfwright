@@ -1,5 +1,5 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { ContentOperand } from './contentOperations.ts';
+import type { ContentOperand } from '../parse/contentOperations.ts';
 
 import { numberOf } from '../object/objectValues.ts';
 

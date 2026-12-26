@@ -12,7 +12,7 @@ import { comparison } from '../testing/byteComparison.ts';
 
 import { ZlibDeflater, createDeflateStream, deflateRaw, deflateZlib } from './deflate.ts';
 import { inflateRaw, inflateZlib } from './inflate.ts';
-import { concat, foxText, largeData, randomData, seededInput } from './testData.ts';
+import { concat, foxText, largeData, randomData, seededInput } from './testing/testData.ts';
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 

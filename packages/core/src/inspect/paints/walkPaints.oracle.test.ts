@@ -19,8 +19,8 @@ import { pt } from '../../length/length.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { paintsOnlyWhite } from '../testing/paintsOnlyWhiteExample.ts';
 
-import { paintsOnlyWhite } from './paintsOnlyWhiteExample.ts';
 import { walkPaints } from './walkPaints.ts';
 
 // Pages of 100 by 100 points, each painting one case over the middle of the page. The README's check says whether a page paints only white; each renderer, whether it leaves every pixel white.

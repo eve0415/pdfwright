@@ -9,10 +9,10 @@ import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { cmyk, gray } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
-import { contentHooks } from './contentFixture.ts';
-import { pageContent, reload } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { contentHooks } from './testing/contentFixture.ts';
+import { pageContent, reload } from './testing/inspectSaved.ts';
 
 const IDENTITY = [1, 0, 0, 1, 0, 0] as const satisfies [number, number, number, number, number, number];
 const BOX = rect(pt(0), pt(0), pt(20), pt(20));

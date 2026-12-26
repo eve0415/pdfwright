@@ -1,6 +1,6 @@
 import type { HeldCount } from '../error/heldCount.ts';
+import type { Matrix } from '../number/matrix.ts';
 import type { Intervals } from './bands.ts';
-import type { Matrix } from './matrix.ts';
 import type { Point } from './path.ts';
 
 import { vectorLength } from '../number/vectorLength.ts';

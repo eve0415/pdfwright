@@ -3,19 +3,19 @@ import type { SoftMask } from '../../content/interpreter.ts';
 import type { ColourMode, NamedColorants, RenderColours } from '../colour/renderColour.ts';
 import type { Blending, CoverageMask, Raster } from '../composite.ts';
 import type { CompositeTarget } from '../page/pageRender.ts';
-import type { RenderCharges } from '../page/renderCharges.ts';
-import type { RenderWarningReason, WarnRender } from '../page/renderWarnings.ts';
 import type { Bounds } from '../path.ts';
+import type { RenderCharges } from '../renderCharges.ts';
 import type { RenderMemory } from '../renderMemory.ts';
+import type { RenderWarningReason, WarnRender } from '../renderWarnings.ts';
 import type { SoftMasks } from './softMasks.ts';
 
 import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { compositeArea, compositeBand, compositeColours, compositeKnockout, compositeLayer, compositeNonIsolated, underlayBackdrop } from '../composite.ts';
-import { bufferLimitName } from '../page/renderWarnings.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, intersectBounds, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES, unionBounds } from '../path.ts';
 import { pastRenderBytes } from '../renderMemory.ts';
+import { bufferLimitName } from '../renderWarnings.ts';
 
 import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMaskArea } from './softMasks.ts';
 

@@ -3,8 +3,8 @@ import type { Length } from '@pdfwright/core';
 
 import { InvalidArgumentError, formatInteger } from '@pdfwright/core';
 
-import { formatNativeNumber } from './formatNativeNumber.ts';
-import { escapeNativeString } from './nativeString.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
+import { escapeNativeString } from '../syntax/nativeString.ts';
 
 export interface SerializedDictionaryWriter {
   open: (kind: 'Document' | 'Dictionary' | 'Array') => void;

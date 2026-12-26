@@ -6,9 +6,9 @@ import { createFlateRunEncoder, inflateZlib, joinFlateRuns, md5 } from '@pdfwrig
 import * as fc from 'fast-check';
 import { assert, describe, expect, it } from 'vitest';
 
+import { escapeNativeString } from '../syntax/nativeString.ts';
 import { storedBlockData } from '../testing/storedDeflate.ts';
 
-import { escapeNativeString } from './nativeString.ts';
 import { createNativeWriter } from './nativeWriter.ts';
 
 const encoder = new TextEncoder();

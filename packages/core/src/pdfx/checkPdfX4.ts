@@ -8,8 +8,6 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
-import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
-import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
@@ -25,6 +23,8 @@ import { readMetadata } from '../metadata/readMetadata.ts';
 import { dictionaryOf, nameEquals, nameOf, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
+import { directValues, readContentByteSpans } from '../parse/contentOperations.ts';
+import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
 import { pdfX4Rules } from './pdfX4Rules.ts';

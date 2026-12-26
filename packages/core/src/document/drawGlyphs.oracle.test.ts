@@ -9,10 +9,10 @@ import { embedFont } from '../font/embed/embedFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 
-import { glyphFont, ligaturePair, positioned } from './glyphRunFixture.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { glyphFont, ligaturePair, positioned } from './testing/glyphRunFixture.ts';
 
 const pdf = (kind: 'glyphs' | 'rectangles' | 'blank'): Uint8Array => {
   const document = createDocument();

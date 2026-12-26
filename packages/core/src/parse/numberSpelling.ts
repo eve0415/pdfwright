@@ -1,4 +1,4 @@
-import { isDigit } from './characterClass.ts';
+import { isDigit } from '../bytes/characterClass.ts';
 
 /** The most characters of a number that every renderer reads alike in an object or a content stream: an eighth of the 256 characters at which Ghostscript 10.05.1 and MuPDF 1.25.1 cut a number. */
 export const REGULAR_NUMBER_LENGTH = 32;

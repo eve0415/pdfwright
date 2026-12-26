@@ -7,19 +7,19 @@ import type { FontRead } from '../font/boundedFonts.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
 import type { DrawFont } from '../font/drawFont.ts';
 import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
+import type { Matrix } from '../number/matrix.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { HeldAccount, HeldBytes } from '../operation/heldBytes.ts';
+import type { ContentOperation, InlineImage, SpannedContentOperation } from '../parse/contentOperations.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
-import type { ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 import type { FontSelection } from './fontSelections.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
 import type { InspectWarning, InspectWarningCode, InspectWarningReason, WarningSubject } from './inspectWarning.ts';
-import type { Matrix } from './matrix.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
@@ -35,7 +35,7 @@ import { unreadable } from '../error/unreadable.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { drawFont } from '../font/drawFont.ts';
 import { FontCache } from '../font/fontCache.ts';
-import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
+import { IDENTITY, isFiniteMatrix, multiply, multiplyAt, transformPoint } from '../number/matrix.ts';
 import { holdsName } from '../object/longNameKeys.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { dictionaryOf, dottedReferenceKey, latin1, latin1Bytes, nameEquals, numberOf, numbersOf, presentValue } from '../object/objectValues.ts';
@@ -44,10 +44,6 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
 import { chargeItems, operationMemo } from '../operation/itemWork.ts';
 import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
-import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
-
-import { Clip, rectanglePath } from './clip.ts';
-import { blendModeOf } from './compositing.ts';
 import {
   directValues,
   MAX_CONTENT_DEPTH,
@@ -57,15 +53,19 @@ import {
   readContentByteSpans,
   readTransientContent,
   STOP_POLL_OPERATIONS,
-} from './contentOperations.ts';
+} from '../parse/contentOperations.ts';
+import { inlineImageKey, inlineImageParameters } from '../parse/inlineImageParameters.ts';
+import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
+import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../resourceGraph/fontKey.ts';
+
+import { Clip, rectanglePath } from './clip.ts';
+import { blendModeOf } from './compositing.ts';
 import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents, processComponents } from './defaultColorSpace.ts';
 import { FontSelections, HELD_FONTS_HELD } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
-import { inlineImageKey, inlineImageParameters } from './inlineImageParameters.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
-import { IDENTITY, isFiniteMatrix, multiply, multiplyAt, transformPoint } from './matrix.ts';
 import { NAMED_FAMILIES } from './nameUses.ts';
 import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } from './operands.ts';
 import { pageContent } from './pageContent.ts';

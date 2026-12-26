@@ -1,10 +1,10 @@
-import type { Matrix } from './matrix.ts';
+import type { Matrix } from '../number/matrix.ts';
 import type { CurveOperands } from './pathConstruction.ts';
 
+import { transformPoint } from '../number/matrix.ts';
 import { vectorLength } from '../number/vectorLength.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { transformPoint } from './matrix.ts';
 import { PathConstruction } from './pathConstruction.ts';
 import { PATH_POINT_BYTES } from './rawPath.ts';
 

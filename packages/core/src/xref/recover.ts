@@ -7,6 +7,7 @@ import type { LexContext, LexWindow } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 
+import { isDigit, isRegular, isWhitespace } from '../bytes/characterClass.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -17,7 +18,6 @@ import { dictionaryOf, latin1, nameOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { isDigit, isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { BLOCK_BYTES, ENDOBJ, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer, quietLexContext } from '../parse/lexer.ts';

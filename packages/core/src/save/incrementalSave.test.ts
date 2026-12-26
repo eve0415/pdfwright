@@ -2,7 +2,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfObject } from '../object/publicObject.ts';
 import type { RandomAccessSource } from '../parse/sourcePages.ts';
 import type { TestPdf, TestSection } from '../testing/pdfBuilder.ts';
-import type { SavedPdf } from '../write/savedPdf.ts';
+import type { SavedPdf } from './savedPdf.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';

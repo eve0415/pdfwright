@@ -6,6 +6,7 @@ import type { StreamFilter } from './decodeStream.ts';
 import type { DecoderStep, Deref, PlannedFilter } from './filterPlan.ts';
 import type { PredictorParameters } from './predictor.ts';
 
+import { hexValue, isWhitespace } from '../bytes/characterClass.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -16,7 +17,6 @@ import { huffmanEntry } from '../flate/huffman.ts';
 import { checkZlibHeader, decodeCompressedChunks, inflateStreamChunksOnce, readBlockHeader, trailerFindings } from '../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../flate/tables.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
-import { hexValue, isWhitespace } from '../parse/characterClass.ts';
 
 import { finalAscii85Group, writeAscii85Group } from './ascii85.ts';
 import { MAX_FILTER_STAGES } from './decodeStream.ts';

@@ -10,11 +10,11 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { woffFile } from '../testing/woffFile.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { readFontTables } from './fontTables.ts';
 import { listFontFaces } from './listFontFaces.ts';
-import { woffFile } from './woffFile.ts';
 
 const FONT = syntheticTrueType({
   name: 'PdfwrightTest',

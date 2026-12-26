@@ -2,13 +2,13 @@ import type { ByteSource } from '../parse/byteSource.ts';
 import type { LexLimits } from '../parse/lexer.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 
+import { isDigit, isRegular, isWhitespace, startsNumber } from '../bytes/characterClass.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { STOP_POLL_BYTES } from '../error/workBudget.ts';
 import { nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { isDigit, isRegular, isWhitespace, startsNumber } from '../parse/characterClass.ts';
 import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
 import { DEFAULT_LEX_LIMITS, Lexer, isTokenLimit, quietLexContext } from '../parse/lexer.ts';
 import { chargeLexer, DEFAULT_MAX_OBJECT_VALUES, fileValueLimit, parseObject } from '../parse/parseObject.ts';

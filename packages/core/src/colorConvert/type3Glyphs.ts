@@ -5,11 +5,11 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { hexText } from '../bytes/hexText.ts';
-import { readContentByteSpans } from '../content/contentOperations.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { dictionaryOf, latin1Bytes, nameEquals } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { readContentByteSpans } from '../parse/contentOperations.ts';
 
 // ISO 32000-1:2008, 9.6.6.3: a Type 3 font's glyph names come from its Encoding alone, so its font descriptor is not read for them.
 export const NO_DESCRIPTOR: Descriptor = { dictionary: undefined, symbolic: false, nonsymbolic: false, missingWidth: 0 };

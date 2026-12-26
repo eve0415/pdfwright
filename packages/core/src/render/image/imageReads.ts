@@ -1,14 +1,14 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfReference } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
-import type { RenderWarningReason } from '../page/renderWarnings.ts';
+import type { RenderWarningReason } from '../renderWarnings.ts';
 import type { ImageEntries } from './imageDescription.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { referenceLabel } from '../../object/objectValues.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledCount } from '../keptStateScale.ts';
-import { cutWarningText } from '../page/renderWarnings.ts';
+import { cutWarningText } from '../renderWarnings.ts';
 
 import { readImageEntries } from './imageDescription.ts';
 

@@ -1,5 +1,6 @@
 import type { ParseReason } from '../error/parseError.ts';
 
+import { isWhitespace } from '../bytes/characterClass.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import {
@@ -11,7 +12,6 @@ import {
   deterministicSinDegrees,
 } from '../number/deterministicMath.ts';
 import { latin1 } from '../object/objectValues.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
 
 interface Procedure {
   readonly kind: 'procedure';

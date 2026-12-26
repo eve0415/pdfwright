@@ -13,7 +13,7 @@ import { operationBudgets, withBudgets } from '../../operation/operation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
-import { RenderCharges } from '../page/renderCharges.ts';
+import { RenderCharges } from '../renderCharges.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPageObserved } from '../renderPage.ts';
 

@@ -54,9 +54,9 @@ import fograBytes from '../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 
 import expected from './chargeRevisionCharges.json';
-import { keptFormContentPage, keptFormCountPage } from './content/keptFormContentFixture.ts';
+import { keptFormContentPage, keptFormCountPage } from './content/testing/keptFormContentFixture.ts';
 import { internalsOf } from './document/documentInternals.ts';
-import { imageJpeg } from './document/encodedImageFixture.ts';
+import { imageJpeg } from './document/testing/encodedImageFixture.ts';
 import { largeCidPage, largeCollectionCidPage, largeCollectionCidProvider } from './font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from './font/testing/nonFiniteOutlinePage.ts';
 import { postNamedGlyphPage } from './font/testing/postNamedGlyphPage.ts';

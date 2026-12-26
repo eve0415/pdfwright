@@ -32,7 +32,6 @@ import type {
 } from './walkPaints.ts';
 
 import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
-import { GLYPH_SPACE, isFiniteMatrix, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { inspectedInternals } from '../../document/documentInternals.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -40,6 +39,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { FontProviderError } from '../../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../../font/glyph/glyphOutlineCache.ts';
+import { GLYPH_SPACE, isFiniteMatrix, multiply, transformPoint } from '../../number/matrix.ts';
 
 import { DEFAULT_MAX_PATH_POINTS, PaintGlyphOutlines } from './paintGlyphOutlines.ts';
 import { runPaintWalk } from './walkPaints.ts';

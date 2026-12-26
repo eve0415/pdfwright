@@ -1,5 +1,5 @@
 import type { Rgba } from '../../testing/imagePage.ts';
-import type { RenderWarning } from '../page/renderWarnings.ts';
+import type { RenderWarning } from '../renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';
 

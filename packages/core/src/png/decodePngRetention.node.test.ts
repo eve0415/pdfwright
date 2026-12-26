@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { heldHeap } from '../testing/heldHeap.ts';
 
 import { decodePng } from './decodePng.ts';
-import { encodeTestPng, pngChunk } from './pngTestEncoder.ts';
+import { encodeTestPng, pngChunk } from './testing/pngTestEncoder.ts';
 
 const COUNT = 100_000;
 

@@ -1,20 +1,19 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { ContentOperand, ContentOperation } from '../parse/contentOperations.ts';
 import type { LexContext, Token } from '../parse/lexer.ts';
 import type { WriteMode } from '../serialize/serializeObject.ts';
-import type { ContentOperand, ContentOperation } from './contentOperations.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { isRegular, isWhitespace } from '../bytes/characterClass.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
-import { isRegular, isWhitespace } from '../parse/characterClass.ts';
+import { CONTENT_VALUE_LIMIT, MAX_CONTENT_OPERANDS, directValues } from '../parse/contentOperations.ts';
+import { InlineImageEnds, inlineImageExtent, unfilteredImageLengths } from '../parse/inlineImageData.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { nameSpellingLength, realToken, writeDirectWith } from '../serialize/serializeObject.ts';
-
-import { CONTENT_VALUE_LIMIT, MAX_CONTENT_OPERANDS, directValues } from './contentOperations.ts';
-import { InlineImageEnds, inlineImageExtent, unfilteredImageLengths } from './inlineImageData.ts';
 
 /** Options for `writeContentOperations`; a value outside its type throws InvalidArgumentError when it is called. */
 export interface WriteContentOptions {

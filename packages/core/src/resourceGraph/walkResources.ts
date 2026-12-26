@@ -1,19 +1,19 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { ParseReason } from '../error/parseError.ts';
-import type { FontOwner } from '../font/loadFont.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { FontOwner } from './fontKey.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
-import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../font/loadFont.ts';
 import { dictionaryOf, dottedReferenceKey, latin1, referenceOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { annotationFlags } from './annotationFlags.ts';
+import { fontKey, fontResourceOwner, graphicsStateFontOwner } from './fontKey.ts';
 import { shadingPatternState } from './shadingPatternState.ts';
 
 const FONT = pdfName('Font').bytes;
@@ -77,14 +77,14 @@ export interface FontVisit {
   readonly dictionary: PdfDictionaryEntries;
   /** The name of the Font resource, or of the ExtGState resource whose Font entry holds the font; empty for a font in an indirect graphics state parameter dictionary (see `graphicsStateFontOwner`). */
   readonly name: Uint8Array;
-  /** The owner that `fontKey` in `font/loadFont.ts` takes with `name` to key a direct font as the content interpreter does. */
+  /** The owner that `fontKey` takes with `name` to key a direct font as the content interpreter does. */
   readonly owner: string;
 }
 
 export interface ResourceWalk {
   /** The page's Resources value, own or inherited, as `inherited` in `document/loadedPage.ts` finds it with the caller's inheritance cache. */
   readonly resources: PdfDirectObject | undefined;
-  /** The owner of the page's resource dictionary that names its direct fonts, as `pageResourcesOwner` in `font/loadFont.ts` gives it; `page` when absent. */
+  /** The owner of the page's resource dictionary that names its direct fonts, as `pageResourcesOwner` gives it; `page` when absent. */
   readonly owner?: string;
   /** Called once per resource dictionary after the walk, in the order the walk read them. */
   readonly visit?: (visit: ResourceVisit) => void;

@@ -3,8 +3,7 @@ import type { GradientStop } from '../model/illustratorDocument.ts';
 import type { NativeToken, NativeWriter } from './nativeWriter.ts';
 
 import { rampPercent } from '../model/gradientDefinitions.ts';
-
-import { formatNativeNumber } from './formatNativeNumber.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
 const formatAll = (values: ReadonlyArray<number>): Array<string> => values.map(value => formatNativeNumber(value));
 

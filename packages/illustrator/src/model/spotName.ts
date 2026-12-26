@@ -1,6 +1,6 @@
 import type { SpotColor } from './illustratorDocument.ts';
 
-import { isUtf8 } from '../native/nativeString.ts';
+import { isUtf8 } from '../syntax/nativeString.ts';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });

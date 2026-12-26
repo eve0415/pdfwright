@@ -7,10 +7,10 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { byteRange, byteView } from '../object/spanView.ts';
+import { directValues, readContent } from '../parse/contentOperations.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
-import { directValues, readContent } from './contentOperations.ts';
 import { ccittEnd, endsWhereRenderersEnd, jpegEnd } from './inlineImageEnd.ts';
 
 const quiet = (): void => {

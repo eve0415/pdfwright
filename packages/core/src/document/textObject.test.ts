@@ -20,10 +20,10 @@ import { buildPdf, latin1Text } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { cmyk, gray } from './color.ts';
-import { entry, objectText, pageContent, pageResource, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { entry, objectText, pageContent, pageResource, resolved, streamBytes } from './testing/inspectSaved.ts';
 
 // 2048 units to the em, so widths in text space are fractions. U+0020 and U+00A0 share glyph 3; U+20BB7 is astral; U+00AD (soft hyphen) and U+200B are mapped, U+200D (zero width joiner) is not.
 const FONT = parseOpenTypeFont(

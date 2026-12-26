@@ -3,7 +3,7 @@ import type { LoadedPage } from '../document/loadedPage.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import type { PdfObject } from '../object/publicObject.ts';
-import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
+import type { SavedPdf, StreamedSavedPdf } from '../save/savedPdf.ts';
 import type { OperationLimits } from './operation.ts';
 
 import { describe, expect, it } from 'vitest';

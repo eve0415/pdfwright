@@ -8,12 +8,12 @@ import { imageBytesBudget, processedBytesBudget, sourceReadBytesBudget, structur
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { withBudgets } from '../../operation/operation.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { RenderCharges } from '../renderCharges.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
 import { strokePath } from '../stroke.ts';
 
 import { withWork } from './pageRender.ts';
-import { RenderCharges } from './renderCharges.ts';
 
 const line = (from: number, to: number): FlatPath => ({
   subpaths: [{ start: { x: from, y: 0 }, points: [{ x: to, y: 0 }], closed: false }],

@@ -1,9 +1,9 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
+import { hexValue, isWhitespace } from '../bytes/characterClass.ts';
 import { ParseError } from '../error/parseError.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
-import { hexValue, isWhitespace } from '../parse/characterClass.ts';
 
 /**
  * Decodes ASCIIHexDecode data into `output`, which refuses output past its limit; ParseError for a character that is not a hexadecimal digit. `end` is the offset after the EOD marker `>`.

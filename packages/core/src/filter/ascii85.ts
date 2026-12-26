@@ -3,11 +3,11 @@ import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
+import { isWhitespace } from '../bytes/characterClass.ts';
 import { ParseError } from '../error/parseError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
 import { eachStreamSpan, isSourceStreamBytes } from '../object/streamBytes.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
 
 /** Writes the first `count` of the four bytes of a group's value, at most 2^32 - 1, most significant first (ISO 32000-1:2008, 7.4.3). */
 export const writeAscii85Group = (output: Pick<BoundedOutput, 'push'>, value: number, count: number): void => {

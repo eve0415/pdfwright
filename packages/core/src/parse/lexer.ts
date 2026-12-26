@@ -3,6 +3,7 @@ import type { InvalidObjectReason } from '../object/pdfObject.ts';
 import type { ByteView, LocatedSpan } from '../object/spanView.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
+import { hexValue, isDigit, isRegular, isWhitespace, startsNumber } from '../bytes/characterClass.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { parseStringsCount } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -12,7 +13,6 @@ import { HASHED_CHARACTERS } from '../object/longNameKeys.ts';
 import { latin1Bytes } from '../object/objectValues.ts';
 import { byteAt, SpanView } from '../object/spanView.ts';
 
-import { hexValue, isDigit, isRegular, isWhitespace, startsNumber } from './characterClass.ts';
 import { REGULAR_NUMBER_LENGTH } from './numberSpelling.ts';
 import { WindowEndError } from './windowEndError.ts';
 
@@ -283,6 +283,11 @@ export class Lexer {
     this.context = context;
   }
 
+  /** What the tokens read so far are charged as work: VALUE_WEIGHT for each value and key parsed from them plus every byte scanned. */
+  get work(): number {
+    return VALUE_WEIGHT * this.values + this.scanned;
+  }
+
   /** Returns true at the end of the source and throws WindowEndError at the end of a window that is not. */
   atEnd(position: number): boolean {
     if (position < this.source.length) {
@@ -482,7 +487,7 @@ export class Lexer {
       return;
     }
     try {
-      poll(VALUE_WEIGHT * this.values + this.scanned + position - from);
+      poll(this.work + position - from);
     } catch (error: unknown) {
       this.stopAt(position);
       throw error;
@@ -739,7 +744,7 @@ export class Lexer {
     if (checkPending === undefined && poll === undefined) {
       return;
     }
-    const pending = VALUE_WEIGHT * this.values + this.scanned + position - this.scanFrom;
+    const pending = this.work + position - this.scanFrom;
     try {
       checkPending?.(pending);
       poll?.(pending);

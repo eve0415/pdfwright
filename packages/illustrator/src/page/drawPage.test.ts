@@ -39,7 +39,7 @@ import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 
 import { writtenItem } from '../geometry/bounds.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { prepareDocument } from '../model/prepareDocument.ts';
 import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { writeNative } from '../native/writeNative.ts';

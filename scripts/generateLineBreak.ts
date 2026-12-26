@@ -1,4 +1,4 @@
-// Writes packages/core/src/font/lineBreak/lineBreakProperties.ts, the character properties the Unicode Line Breaking Algorithm (UAX #14) reads, and packages/core/src/font/lineBreak/lineBreakTestCases.ts, the conformance test cases, from the Unicode Character Database.
+// Writes packages/core/src/font/lineBreak/lineBreakProperties.ts, the character properties the Unicode Line Breaking Algorithm (UAX #14) reads, and packages/core/src/font/testing/lineBreakTestCases.ts, the conformance test cases, from the Unicode Character Database.
 // Run with: node scripts/generateLineBreak.ts <directory holding the five files it reads, which scripts/unicodeData.ts pins>
 
 import { writeFile } from 'node:fs/promises';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { SOURCES, dataLines, header, inputDirectory, joined, perCodePoint, readSource, testCases } from './unicodeData.ts';
 
 const SCRIPT = path.basename(import.meta.filename);
-const DIRECTORY = path.join(import.meta.dirname, '../packages/core/src/font/lineBreak');
+const FONT = path.join(import.meta.dirname, '../packages/core/src/font');
 
 // The Line_Break class of every code point, with the resolutions UAX #14 LB1 gives in the absence of other criteria applied: AI, SG and XX are AL, and SA is CM for General_Category Mn or Mc and AL otherwise. CJ stays, since the strictness level resolves it. QU is split by General_Category into QU_Pi, QU_Pf and QU, which LB15a, LB15b and LB19 tell apart.
 const lineBreakClasses = (lineBreak: string, categories: ReadonlyArray<string>): Array<string> => {
@@ -73,8 +73,8 @@ const main = async (): Promise<void> => {
     `export const LINE_BREAK_TEST_CASES = \`${cases.join('\n')}\`;`,
     '',
   ].join('\n');
-  await writeFile(path.join(DIRECTORY, 'lineBreakProperties.ts'), properties);
-  await writeFile(path.join(DIRECTORY, 'lineBreakTestCases.ts'), fixture);
+  await writeFile(path.join(FONT, 'lineBreak/lineBreakProperties.ts'), properties);
+  await writeFile(path.join(FONT, 'testing/lineBreakTestCases.ts'), fixture);
   console.log(
     `wrote ${String(classes.length)} class ranges, ${String(widths.length)} width ranges and ${String(unassignedPictographic.length)} pictographic ranges, and ${String(cases.length)} test cases`,
   );

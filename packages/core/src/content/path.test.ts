@@ -1,11 +1,11 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { IDENTITY } from '../number/matrix.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 
 import { Clip } from './clip.ts';
-import { IDENTITY } from './matrix.ts';
 import { MAX_CLIP_VERTICES, PathBuilder } from './path.ts';
 
 const cubic = (points: ReadonlyArray<number>, t: number): readonly [number, number] => {

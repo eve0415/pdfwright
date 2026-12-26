@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 
-import { InlineImageEnds } from '../packages/core/src/content/inlineImageData.ts';
 import { SpanView } from '../packages/core/src/object/spanView.ts';
+import { InlineImageEnds } from '../packages/core/src/parse/inlineImageData.ts';
 import { heldBytes } from '../packages/core/src/testing/heldHeap.ts';
 
 // ITU-T T.81 (1992), B.1.1.2 and B.1.1.3: a marker is any number of 0xFF bytes and a code, and TEM, 0xFF01, stands alone, so either run is a JPEG's markers without end.

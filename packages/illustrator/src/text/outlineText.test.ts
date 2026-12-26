@@ -1,4 +1,4 @@
-import type { AffineMatrix } from '../convert/convertPageToItems.ts';
+import type { AffineMatrix } from '../geometry/transform.ts';
 import type { Fill, Group, Item, PathItem, Point, Segment } from '../model/illustratorDocument.ts';
 import type { OutlineTextOptions } from './outlineText.ts';
 import type { OpenTypeFont } from '@pdfwright/core';

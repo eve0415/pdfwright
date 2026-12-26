@@ -4,9 +4,9 @@ import type { NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { bleedSides } from '../model/bleedSides.ts';
 import { CANVAS_SIZE, rulerOrigin } from '../model/canvas.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 
 import { createSerializedDictionaryWriter } from './serializedDictionary.ts';

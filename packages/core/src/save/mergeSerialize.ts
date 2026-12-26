@@ -6,6 +6,7 @@ import type { OriginalValue } from './originalValue.ts';
 import type { SaveWarning } from './saveWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { isRegular } from '../bytes/characterClass.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { LongNameKeys } from '../object/longNameKeys.ts';
 import { latin1 } from '../object/objectValues.ts';
@@ -13,7 +14,6 @@ import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
-import { isRegular } from '../parse/characterClass.ts';
 import { STREAM_END, STREAM_START, needsSpace, writeName, writePdfObject } from '../serialize/serializeObject.ts';
 
 import { PdfEmitter } from './emitter.ts';

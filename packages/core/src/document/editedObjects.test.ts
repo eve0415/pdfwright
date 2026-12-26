@@ -28,9 +28,9 @@ import { ObjectIndex } from '../xref/objectIndex.ts';
 
 import { internalsOf } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
-import { keys } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { ObjectStore } from './objectStore.ts';
+import { keys } from './testing/inspectSaved.ts';
 
 const source = (): TestPdf =>
   buildPdf([

@@ -27,9 +27,9 @@ import type {
   Stroke,
   Subpath,
 } from '../model/illustratorDocument.ts';
-import type { CodedBlendMode } from '../native/blendModeCodes.ts';
-import type { GradientRamp } from '../native/gradientRamp.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
+import type { CodedBlendMode } from '../syntax/blendModeCodes.ts';
+import type { GradientRamp } from '../syntax/gradientRamp.ts';
 import type { LayerSpan, LineRecord, NativeOutline } from './nativeOutline.ts';
 import type { NativeRecord, RasterPlanes } from './nativeTokenizer.ts';
 import type { NativeWork } from './nativeWork.ts';
@@ -41,16 +41,17 @@ import { InvalidArgumentError, ParseError, UnsupportedFeatureError, pt, subtract
 import { IllustratorParseError } from '../error/illustratorParseError.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
+import { singularMatrix } from '../geometry/rasterMatrix.ts';
 import { ARTBOARD_LIMIT } from '../model/artboardPages.ts';
+import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT } from '../model/documentLimits.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
 import { swatchPlate } from '../model/processSwatch.ts';
-import { singularMatrix } from '../model/rasterMatrix.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT, rasterWithoutArea } from '../model/validateDocument.ts';
-import { blendModeOfCode } from '../native/blendModeCodes.ts';
-import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
-import { gradientRamp, canonicalLinear, radialRamp } from '../native/gradientRamp.ts';
+import { blendModeOfCode } from '../syntax/blendModeCodes.ts';
+import { formatNativeNumber, nativeFractionDigits } from '../syntax/formatNativeNumber.ts';
+import { gradientRamp, canonicalLinear, radialRamp } from '../syntax/gradientRamp.ts';
+import { rasterWithoutArea } from '../syntax/rasterTokens.ts';
 
 import { clippedMessage } from './nativeMessage.ts';
 import { ARRAY_KEY, POINT_KEY, outlineNative } from './nativeOutline.ts';

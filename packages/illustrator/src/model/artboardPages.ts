@@ -3,7 +3,7 @@ import type { Length, LoadedPage } from '@pdfwright/core';
 
 import { compare, multiply, negate, pt, subtract } from '@pdfwright/core';
 
-import { coordinateLength } from './coordinateNumber.ts';
+import { coordinateLength } from '../geometry/coordinateNumber.ts';
 
 /** The most artboards a document may have, which the writer writes and the reader accepts. */
 export const ARTBOARD_LIMIT = 1000;

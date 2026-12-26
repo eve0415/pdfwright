@@ -1,16 +1,16 @@
-import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView, LocatedSpan } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { ContentTokenReader } from './contentTokens.ts';
 import type { Decoded } from './decodedStream.ts';
 import type { Differences } from './differenceList.ts';
 import type { GraphContext } from './valueGraph.ts';
 
+import { isWhitespace } from '../bytes/characterClass.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
-import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
 import { inherited } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -19,7 +19,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { byteView, SpanView } from '../object/spanView.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
+import { InlineImageEnds, inlineImageExtent } from '../parse/inlineImageData.ts';
 import { lexerForView } from '../parse/lexer.ts';
 
 import { OperationWalk, sameOperation } from './contentTokens.ts';

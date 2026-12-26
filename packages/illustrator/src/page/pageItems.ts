@@ -2,8 +2,8 @@ import type { Bounds, Vector } from '../geometry/bounds.ts';
 import type { Coordinate, Item, PathItem } from '../model/illustratorDocument.ts';
 
 import { itemBounds, unionBounds, writtenItem } from '../geometry/bounds.ts';
-import { coordinateNumber, writtenNumber } from '../model/coordinateNumber.ts';
-import { matrixCorners } from '../model/rasterMatrix.ts';
+import { coordinateNumber, writtenNumber } from '../geometry/coordinateNumber.ts';
+import { matrixCorners } from '../geometry/rasterMatrix.ts';
 
 // What one paint covers, as the model gives it or as the page writes it, whether it is a line of width 0, and for a raster its matrix turns or skews, the four corners of its parallelogram in order around it.
 interface Mark {

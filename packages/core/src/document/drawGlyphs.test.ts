@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
-import { glyphFont, hebrewFont, ligaturePair, positioned } from './glyphRunFixture.ts';
+import { glyphFont, hebrewFont, ligaturePair, positioned } from './testing/glyphRunFixture.ts';
 
 const pageBox = { mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) };
 const sources = (bytes: Uint8Array): string => {

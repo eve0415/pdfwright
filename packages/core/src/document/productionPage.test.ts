@@ -7,7 +7,7 @@ import { formatLength, mm } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 
 import { loadDocument } from './loadDocument.ts';
-import { createProductionPage } from './productionPageFixture.ts';
+import { createProductionPage } from './testing/productionPageFixture.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 

@@ -15,7 +15,6 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../../error/validationError.ts';
-import { listSubsetTags } from '../../inspect/fonts/listSubsetTags.ts';
 import { hasUnitsPerEmScale } from '../cff/cffFontMatrix.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { tagOption } from '../fontFile/verticalAlternates.ts';
@@ -23,6 +22,7 @@ import { tagOption } from '../fontFile/verticalAlternates.ts';
 import { glyphVerticalMetrics } from './cidWidths.ts';
 import { cffFontProgram, trueTypeFontProgram } from './fontObjects.ts';
 import { validateGlyphRun } from './glyphRun.ts';
+import { listSubsetTags } from './listSubsetTags.ts';
 import { textRun } from './textRun.ts';
 import { verticalSelections } from './verticalText.ts';
 

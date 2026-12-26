@@ -4,7 +4,7 @@ import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { VerticalSelections } from './verticalText.ts';
 
 import { VerticalTextError } from '../../error/unsupportedFeatureError.ts';
-import { hasVerticalAlternate } from '../../inspect/text/verticalAlternates.ts';
+import { hasVerticalAlternate } from '../../unicode/transformedOrientation.ts';
 import { codePointLabel, horizontalRun } from '../fontFile/horizontalRun.ts';
 
 import { resolvedScriptTags } from './verticalText.ts';

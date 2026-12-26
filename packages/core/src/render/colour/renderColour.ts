@@ -9,7 +9,7 @@ import type { PdfFunction } from '../../function/pdfFunction.ts';
 import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { RenderWarningReason } from '../page/renderWarnings.ts';
+import type { RenderWarningReason } from '../renderWarnings.ts';
 import type { OmittedColorants } from './omittedColorants.ts';
 
 import { adapt } from '../../color/calibratedSource.ts';
@@ -36,7 +36,7 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { BuildBytes, builtFunctions, rethrowUndecodable } from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
-import { errorReason, quotedName } from '../page/renderWarnings.ts';
+import { errorReason, quotedName } from '../renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 import { MAX_NAME_BYTES } from './omittedColorants.ts';

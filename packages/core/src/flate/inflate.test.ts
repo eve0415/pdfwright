@@ -1,6 +1,6 @@
 import type { StreamBytes } from '../object/publicObject.ts';
-import type { Run } from './dynamicBlockFixture.ts';
 import type { FlateWarning } from './inflate.ts';
+import type { Run } from './testing/dynamicBlockFixture.ts';
 
 import * as fc from 'fast-check';
 import { zlibSync as compressFflate, unzlibSync as inflateFflate } from 'fflate';
@@ -17,9 +17,9 @@ import { atCuts, atEveryCut, cutPositions, outcome as decodeOutcome } from '../t
 
 import { BitWriter } from './bitWriter.ts';
 import { deflateZlib } from './deflate.ts';
-import { dynamicBlock, lengths, zlib } from './dynamicBlockFixture.ts';
 import { decodeChunks, InflateOutput, inflateChunks, inflateRaw, inflateStreamChunks, inflateStreamInto, inflateZlib, inflateZlibInto } from './inflate.ts';
-import { concat, foxText, largeData, randomData, seededInput } from './testData.ts';
+import { dynamicBlock, lengths, zlib } from './testing/dynamicBlockFixture.ts';
+import { concat, foxText, largeData, randomData, seededInput } from './testing/testData.ts';
 
 const dataSet = (): Array<Uint8Array> => [new Uint8Array(), new Uint8Array([123]), foxText(), randomData()];
 

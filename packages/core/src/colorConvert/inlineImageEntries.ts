@@ -1,13 +1,13 @@
-import type { InlineImage } from '../content/contentOperations.ts';
-import type { InlineImageKey } from '../content/inlineImageParameters.ts';
 import type { PdfDirectObject, PdfName } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
+import type { InlineImage } from '../parse/contentOperations.ts';
+import type { InlineImageKey } from '../parse/inlineImageParameters.ts';
 
-import { directValues } from '../content/contentOperations.ts';
-import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { directValues } from '../parse/contentOperations.ts';
+import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 
 /** The entries of an inline image that conversion reads. */
 export interface InlineEntries {

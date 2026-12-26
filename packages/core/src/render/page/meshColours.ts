@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { Bounds } from '../path.ts';
 import type { KeptBuffer, RenderMemory } from '../renderMemory.ts';
 import type { MeshPlan, MeshWork, ShadeOptions, WholeMesh } from '../shading/shadeBand.ts';
@@ -9,10 +9,10 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { bandPixels } from '../path.ts';
+import { CELLS_PER_BYTE } from '../renderCharges.ts';
 import { shadeBand } from '../shading/shadeBand.ts';
 
 import { settled } from './paintColour.ts';
-import { CELLS_PER_BYTE } from './renderCharges.ts';
 
 /** The meshes, each under one matrix into one buffer, a call remembers the cost and the colours of: past them the one used least recently is forgotten. */
 const KEPT_MESHES = 16;

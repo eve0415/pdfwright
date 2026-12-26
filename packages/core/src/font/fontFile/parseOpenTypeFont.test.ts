@@ -13,10 +13,10 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { charstringAt, charstringPowerOfTwo, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { woffFile } from '../testing/woffFile.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
-import { woffFile } from './woffFile.ts';
 
 // Glyph advances that differ from glyph to glyph, so that a lookup off by one glyph or a sum that drops one gives another width.
 const OPTIONS: SyntheticFontOptions = {

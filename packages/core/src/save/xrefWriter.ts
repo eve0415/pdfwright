@@ -7,6 +7,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ZlibDeflater } from '../flate/deflate.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
+import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
 /** A cross-reference entry to write: type 0 free (next free number, generation), 1 in use (offset, generation), 2 compressed (object stream number, index). */
 export interface Entry {
@@ -23,6 +24,16 @@ export const MAX_TABLE_OFFSET = 9_999_999_999;
 
 /** The largest generation a cross-reference table entry gives (ISO 32000-1:2008, 7.5.4: "The maximum generation number is 65,535"). */
 export const MAX_TABLE_GENERATION = 65_535;
+
+/** Refuses a save that would number an object above the largest object number a reference holds, which pdfwright itself would not read back. */
+export const refuseObjectNumber = (objectNumber: number): void => {
+  if (objectNumber > MAX_OBJECT_NUMBER) {
+    throw new InvalidArgumentError(
+      `the save would write object ${String(objectNumber)}, above ${String(MAX_OBJECT_NUMBER)}, the largest object number a reference holds`,
+      'object-number-limit',
+    );
+  }
+};
 
 // ISO 32000-1:2008, 7.5.4: "nnnnnnnnnn ggggg n eol", each entry exactly 20 bytes; the end-of-line here is SP LF.
 const tableLine = (entry: Omit<Entry, 'objectNumber'>): string => {
