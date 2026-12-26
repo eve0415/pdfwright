@@ -530,6 +530,7 @@ describe('value graph comparison', () => {
     { name: 'arrays of 1,000 items', body: `[${'1 '.repeat(1000)}]`, limit: 10_000_000 },
     { name: 'strings of 50,000 bytes', body: `(${'a'.repeat(50_000)})`, limit: 5_000_000 },
     { name: 'streams of 50,000 bytes', body: streamBody('', 'a'.repeat(50_000)), limit: 5_000_000 },
+    { name: 'dictionaries with a key of 50,000 bytes', body: `<</${'a'.repeat(50_000)} 1>>`, limit: 5_000_000 },
   ])('charges comparing $name again with others, and not comparing each once', ({ body, limit }) => {
     const compare = (at: (place: number) => number) =>
       compareDocuments(

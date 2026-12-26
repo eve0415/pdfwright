@@ -215,7 +215,7 @@ class SiteNames {
 }
 
 /**
- * Charges the bytes of strings, names and stream data compared or hashed as stored, past an allowance of `free` bytes that the length of both files gives: comparing every one of them once costs less than reading the files did, but any number of pairs can hold the same one (CWE-770).
+ * Charges the bytes of strings, names, dictionary keys and stream data compared or hashed as stored, past an allowance of `free` bytes that the length of both files gives: comparing every one of them once costs less than reading the files did, but any number of pairs can hold the same one (CWE-770).
  */
 class StoredBytes {
   private free: number;
@@ -374,10 +374,13 @@ export class ValueGraph {
         tasks.push({ kind: 'compare', ...pair, place: linkPlace(place, name), role: roleOf?.(name) });
       }
     };
+    const { storedBytes } = this.context;
     forEachEntry(left, (key, value) => {
+      storedBytes.read(key.length);
       add(key, { left: value, right: right.get(key) });
     });
     forEachEntry(right, (key, value) => {
+      storedBytes.read(key.length);
       if (left.get(key) === undefined) {
         add(key, { left: undefined, right: value });
       }
