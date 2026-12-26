@@ -566,15 +566,13 @@ class LoadedPdf implements LoadedDocument {
     this.pages = parts.pages;
     this.sharing = new ResourceSharing(this.objects, this.pages);
     const { store } = parts.read;
-    // A call that an error every tolerant reader lets through ends, such as a failed read of the source, drops the warnings it reported and what the store came to keep during it of the objects they name, so that the call made again reports them again as it does on a fresh document.
+    // A call that an error every tolerant reader lets through ends, such as a failed read of the source, drops the warnings it reported and what the store came to keep during it by the reads that reported them, so that the call made again reports them again as it does on a fresh document.
     observeCalls(this, () => {
-      const since = store.beginCall();
-      const end = this.log.call();
+      const ends = [store.beginCall(), this.log.call()];
       return ended => {
-        if (ended !== undefined && mustPropagate(ended.error)) {
-          store.forget(end('drop'), since);
-        } else {
-          end('keep');
+        const warnings = ended !== undefined && mustPropagate(ended.error) ? 'drop' : 'keep';
+        for (const end of ends) {
+          end(warnings);
         }
       };
     });

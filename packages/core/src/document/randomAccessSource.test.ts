@@ -2113,6 +2113,37 @@ describe('a call refused by a failed read of the source', () => {
     },
   );
 
+  // The page's TrimBox, object 7, is a member of object stream 20, whose checksum does not match, and names object 8, which holds its last number: its read reports the checksum, and every read of the source after it, the last that of object 8, can still be refused.
+  it.each([
+    { caches: 'the default caches', options: {}, held: false },
+    { caches: 'the default caches in a budget', options: {}, held: true },
+    { caches: 'no caches', options: { maxPinnedObjectStreamBytes: 0, parsedObjectCacheBytes: 0 }, held: false },
+    { caches: 'no caches in a budget', options: { maxPinnedObjectStreamBytes: 0, parsedObjectCacheBytes: 0 }, held: true },
+  ])('reports the damage of an object stream in the call made again after a refused one, with $caches', async ({ options, held }) => {
+    const { bytes, text } = buildPdf([
+      {
+        xref: 'stream',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 20]/Resources<<>>/TrimBox 7 0 R>>' },
+          { number: 5, body: streamBody('', ' '.repeat(2 * PAGE)) },
+          { number: 8, body: '19' },
+          { number: 9, body: streamBody('', ' '.repeat(2 * PAGE)) },
+        ],
+        objectStreams: [{ number: 20, members: [{ number: 7, body: '[1 2 9 8 0 R]' }], encoding: 'flate' }],
+      },
+    ]);
+    const checksumEnd = text.indexOf('\nendstream', text.indexOf('20 0 obj')) - 1;
+    bytes[checksumEnd] = (bytes[checksumEnd] ?? 0) ^ 1;
+    const { reads, documentWarnings } = await retried(bytes, { ...paging, ...options }, (document, step) => {
+      const read = (): Retried => ({ bytes: new Uint8Array(0), value: step(() => document.page(0).box('TrimBox')) });
+      return held ? createBudget([document], { maxProcessedBytes: 1_000_000 }).run(read) : read();
+    });
+    expect([reads > 1, documentWarnings]).toStrictEqual([true, ['flate-checksum-mismatch undefined']]);
+  });
+
   it('reports again, in the call made again, the warning of an object the document kept before the call and the refused attempt pushed out of the cache of parsed objects', () => {
     // A cache of 40,000 bytes keeps content stream 4 from a get before the render, and the first image, read late in the render, pushes it out.
     const options: LoadOptions = { ...paging, parsedObjectCacheBytes: 40_000 };

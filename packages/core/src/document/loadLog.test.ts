@@ -274,27 +274,21 @@ describe('load log', () => {
     );
   });
 
-  it('holds the warnings of a call until it ends, keeps them in order after earlier ones when kept, and drops them, naming their objects, when dropped', () => {
+  it('holds the warnings of a call until it ends, keeps them in order after earlier ones when kept, and drops them when dropped', () => {
     const log = new LoadLog();
     log.warn(warning('dangling-reference', 'before'));
     const kept = log.call();
     log.warn({ code: 'startxref-corrected', detail: 'first', objectNumber: 4 });
     log.note(warning('dangling-reference', 'second'));
     const held = [details(log), log.tolerated];
-    const keptNames = kept('keep');
+    kept('keep');
     const dropped = log.call();
     log.warn({ code: 'duplicate-key', detail: 'third', objectNumber: 7 });
     log.warn({ code: 'duplicate-key', detail: 'fourth', objectNumber: 2 });
     log.warn({ code: 'duplicate-key', detail: 'fifth', objectNumber: 7 });
     log.note(warning('dangling-reference', 'sixth'));
-    const droppedNames = dropped('drop');
-    expect([held, keptNames, [...droppedNames], details(log), log.tolerated]).toStrictEqual([
-      [['before'], false],
-      new Set(),
-      [7, 2],
-      ['before', 'first', 'second'],
-      true,
-    ]);
+    dropped('drop');
+    expect([held, details(log), log.tolerated]).toStrictEqual([[['before'], false], ['before', 'first', 'second'], true]);
   });
 
   it('keeps the warnings of a call nested in another in the outer one, which drops them when it is dropped, and drops those of a nested call that is dropped', () => {
@@ -308,14 +302,14 @@ describe('load log', () => {
     log.warn(warning('dangling-reference', 'dropped'));
     dropped('drop');
     const inOuter = details(log);
-    const names = outer('drop');
+    outer('drop');
     const again = log.call();
     log.warn(warning('dangling-reference', 'outer again'));
     const nested = log.call();
     log.warn({ code: 'startxref-corrected', detail: 'nested again', objectNumber: 5 });
     nested('keep');
     again('keep');
-    expect([inOuter, [...names], details(log), log.tolerated]).toStrictEqual([[], [3], ['outer again', 'nested again'], true]);
+    expect([inOuter, details(log), log.tolerated]).toStrictEqual([[], ['outer again', 'nested again'], true]);
   });
 
   // Each warning keeps its position in the log as its detail, the call's last being an unreadable object, so that the kept details show the order and the count of those past the first 1,024.
