@@ -1,4 +1,4 @@
-import type { BlendMode } from './blend.ts';
+import type { BlendMode } from '../content/blendModes.ts';
 import type { Bounds } from './path.ts';
 
 import { blendColour } from './blend.ts';

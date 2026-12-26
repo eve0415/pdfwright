@@ -1,3 +1,4 @@
+import type { BlendMode } from '../content/blendModes.ts';
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
 import type { PreparedText } from '../font/embed/textRun.ts';
 import type { MissingGlyph } from '../font/fontFile/horizontalRun.ts';
@@ -15,6 +16,7 @@ import type { PdfShading } from './shading.ts';
 import type { TextBuilder, TextStateKnowledge } from './textObject.ts';
 import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
+import { BLEND_MODES } from '../content/blendModes.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
@@ -53,23 +55,7 @@ export interface GraphicsStateOptions {
   /** Stroke opacity from 0 to 1. */
   strokeAlpha?: number;
   /** Blend mode for subsequent painting, one of the 16 standard blend modes of ISO 32000-1:2008, 11.3.5, Tables 136 and 137; any other value, `Compatible` included, throws InvalidArgumentError with reason `graphics-state-options` and argument `options.blendMode` before anything is written or the graphics state changes. */
-  blendMode?:
-    | 'Normal'
-    | 'Multiply'
-    | 'Screen'
-    | 'Overlay'
-    | 'Darken'
-    | 'Lighten'
-    | 'ColorDodge'
-    | 'ColorBurn'
-    | 'HardLight'
-    | 'SoftLight'
-    | 'Difference'
-    | 'Exclusion'
-    | 'Hue'
-    | 'Saturation'
-    | 'Color'
-    | 'Luminosity';
+  blendMode?: BlendMode;
   /** Whether fills overprint underlying separations; a value that is not a boolean is refused as an unknown `blendMode` is, with argument `options.overprintFill`. */
   overprintFill?: boolean;
   /** Whether strokes overprint underlying separations; a value that is not a boolean is refused with argument `options.overprintStroke`. */
@@ -296,30 +282,12 @@ const overprintFlags = (options: GraphicsStateOptions, state: CurrentGraphicsSta
   return { overprintFill, overprintStroke: state.overprintStroke };
 };
 
-// ISO 32000-1:2008, 11.3.5.2 and 11.3.5.3, Tables 136 and 137: the standard blend modes, as case-sensitive names (7.3.5).
-const BLEND_MODES = {
-  Normal: true,
-  Multiply: true,
-  Screen: true,
-  Overlay: true,
-  Darken: true,
-  Lighten: true,
-  ColorDodge: true,
-  ColorBurn: true,
-  HardLight: true,
-  SoftLight: true,
-  Difference: true,
-  Exclusion: true,
-  Hue: true,
-  Saturation: true,
-  Color: true,
-  Luminosity: true,
-} as const satisfies Record<NonNullable<GraphicsStateOptions['blendMode']>, true>;
+const BLEND_MODE_NAMES: ReadonlySet<unknown> = new Set(BLEND_MODES);
 
 const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGraphicsState, checkMask: (mask: SoftMask) => SoftMask): GraphicsStateOptions => {
-  // Checked before the state writes below, so a refused call leaves the graphics state as it was; the typeof check keeps a non-string that converts to a mode's name out, since Object.hasOwn converts its key.
+  // Checked before the state writes below, so a refused call leaves the graphics state as it was; a set compares without converting, so a non-string that converts to a mode's name is refused too.
   const mode: unknown = options.blendMode;
-  if (mode !== undefined && !(typeof mode === 'string' && Object.hasOwn(BLEND_MODES, mode))) {
+  if (mode !== undefined && !BLEND_MODE_NAMES.has(mode)) {
     throw new InvalidArgumentError('blendMode must be one of the 16 standard blend modes', 'graphics-state-options', 'options.blendMode');
   }
   validFlag('overprintFill', options.overprintFill);

@@ -1,5 +1,5 @@
+import type { BlendMode } from '../../content/blendModes.ts';
 import type { ContentSource, PaintEvent, SoftMask } from '../../content/interpreter.ts';
-import type { BlendMode } from '../blend.ts';
 import type { CoverageMask, KnockoutPart } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';

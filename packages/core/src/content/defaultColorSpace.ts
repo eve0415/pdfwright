@@ -2,6 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
+import { DEVICE_COMPONENTS } from '../document/color.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { dictionaryOf, latin1, numberOf, presentValue } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -21,14 +22,7 @@ const DEFAULT_SPACES: ReadonlyMap<string, Uint8Array> = new Map([
   ['DeviceCMYK', pdfName('DefaultCMYK').bytes],
 ]);
 
-const UNIT_COMPONENTS: ReadonlyMap<string, number> = new Map([
-  ['DeviceGray', 1],
-  ['CalGray', 1],
-  ['DeviceRGB', 3],
-  ['CalRGB', 3],
-  ['DeviceCMYK', 4],
-  ['Separation', 1],
-]);
+const UNIT_COMPONENTS: ReadonlyMap<string, number> = new Map([...Object.entries(DEVICE_COMPONENTS), ['CalGray', 1], ['CalRGB', 3], ['Separation', 1]]);
 
 // The most components a space of any family but DeviceN has.
 const MAX_FIXED_COMPONENTS = 4;

@@ -1,10 +1,10 @@
+import type { BlendMode } from '../../content/blendModes.ts';
 import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent, SoftMask } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfStream } from '../../object/objectValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
-import type { BlendMode } from '../blend.ts';
 import type { Clip } from '../clip.ts';
 import type { OmittedColorants } from '../colour/omittedColorants.ts';
 import type { LuminosityGroup, RenderColours } from '../colour/renderColour.ts';

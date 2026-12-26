@@ -25,6 +25,7 @@ import { sameBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
+  DEFAULT_MAX_GLYPHS,
   INSPECTION_KEPT_CONTENT_LIMITS,
   interpretationHolders,
   interpretPage,
@@ -57,7 +58,6 @@ import { isType3Text, markBeforeColour, ownSpaceCount, paintsInTextColour, patte
 import { SpellingStreams } from './spellingStreams.ts';
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
-const MAX_GLYPHS = 1_000_000;
 // The colours a walk keeps resolved by value, and the most components a colour kept has, so that the keys they hold stay small.
 const MAX_KEPT_RESOLUTIONS = 4096;
 const MAX_KEYED_COMPONENTS = 32;
@@ -1486,7 +1486,7 @@ const walk = <G extends object, E extends object>(
           ...limits,
           ...INSPECTION_KEPT_CONTENT_LIMITS,
           ...(clips === undefined ? null : { maxClipPaths: clips.maxClipPaths, maxClipPathBytes: clips.maxClipPathBytes, lostTextClips: 'keep' }),
-          maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
+          maxGlyphs: options.maxGlyphs ?? DEFAULT_MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: reader,
           // The groups each paint is under, which optional content ignored does not read.

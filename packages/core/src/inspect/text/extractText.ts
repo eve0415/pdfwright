@@ -21,7 +21,7 @@ import type { ActualTextSpan } from './textUnits.ts';
 import { Clip, KeptClips } from '../../content/clip.ts';
 import { colorSpaceFamily, processComponents } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { DEFAULT_MAX_GLYPHS, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
@@ -215,9 +215,6 @@ export interface ExtractTextOptions {
    */
   readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
 }
-
-/** The default for `ExtractTextOptions.maxGlyphs`. */
-const MAX_GLYPHS = 1_000_000;
 
 /**
  * What a glyph's record is counted at under a held-bytes ledger with a bound, beside the bytes of its code and two bytes for each UTF-16 code unit of its texts: 608, above the 603.8 bytes a glyph, at most, that 50,000 to 400,000 glyphs of Helvetica, each shown by a Tj of its own, kept in the returned records on Node 26, measured as heap used plus ArrayBuffers after a forced collection, their code and texts included, which the font's store of glyphs shares between records.
@@ -1031,7 +1028,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
 export const extractTextHeld = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions, ledger: HeldBytes | undefined): PageText =>
   withCappedDocumentOperation(document, processedBytesCap('extractText', options), () => {
     const parts = inspectedInternals(document);
-    const maxGlyphs = options.maxGlyphs ?? MAX_GLYPHS;
+    const maxGlyphs = options.maxGlyphs ?? DEFAULT_MAX_GLYPHS;
     // A limit that is not a count is refused rather than compared: no glyph count is ever past NaN.
     if (!Number.isSafeInteger(maxGlyphs) || maxGlyphs < 0) {
       throw new InvalidArgumentError(`extractText: maxGlyphs ${shownValue(maxGlyphs)} is not a non-negative safe integer`);
