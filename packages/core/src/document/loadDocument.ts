@@ -84,6 +84,7 @@ import { dropAdded } from './dropAdded.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
+import { SoftMasks } from './image.ts';
 import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows, readImageRowsOptions } from './imageRows.ts';
 import { createdGroupVersion, listCreatedGroup, orderAwaits, orderLoadedGroups, separatedGroup } from './loadedLayers.ts';
 import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
@@ -523,6 +524,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
   private readonly settledStreams: ContentContext['settledStreams'] = new Map();
   private readonly editKeys: ContentContext['editKeys'] = new WeakMap();
+  private readonly softMasks: ContentContext['softMasks'] = new SoftMasks();
   private readonly layers: LoadedLayers = { groups: [], written: undefined };
   /** The handles of `layers.groups`, in the same order. */
   private readonly layerHandles: Array<PdfOptionalContentGroup> = [];
@@ -703,6 +705,7 @@ class LoadedPdf implements LoadedDocument {
       dropAdded(formNumbers),
       dropAdded(copiedNumbers),
       dropAdded(registeredOptionalContent),
+      this.softMasks.checkpoint(),
     ];
     const fonts = new Map(this.placed.fontNumbers);
     const fontBuilds = new Map(this.fontBuilds);
@@ -760,6 +763,7 @@ class LoadedPdf implements LoadedDocument {
         features: this.features,
         settledStreams: this.settledStreams,
         editKeys: this.editKeys,
+        softMasks: this.softMasks,
         isolation: items => isolationOf(this.internals, items),
         updateCatalog: this.updateCatalog,
         fontBuilds: this.fontBuilds,

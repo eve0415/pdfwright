@@ -5,6 +5,7 @@ import type { DocumentHandles } from './documentHandles.ts';
 import type { EditedObjects, ObjectChange } from './editedObjects.ts';
 import type { FontNumbers, FontObjects, FontRecord } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects, OptionalContentVersion } from './formRecord.ts';
+import type { SoftMaskRecord, SoftMasks } from './image.ts';
 import type { ResourceAddition, ResourceContext } from './pageResources.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecord } from './resourceRecord.ts';
@@ -27,6 +28,7 @@ import { isRegular } from '../parse/characterClass.ts';
 
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { ContentScope } from './contentScope.ts';
+import { numberFonts } from './fontRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
@@ -56,8 +58,10 @@ export interface ContentContext extends ResourceContext {
   readonly features: ContentFeatures;
   /** For each page appended to, by its object number, the leading streams of its Contents that together leave the graphics state the page starts with. */
   readonly settledStreams: Map<number, ReadonlyArray<SettledStream>>;
-  /** What stands in `settledStreams` for each edit it names, so that it keeps no data of an edit replaced since. */
+  /** What stands in `settledStreams` and `softMasks` for each edit they name, so that they keep no data of an edit replaced since. */
   readonly editKeys: WeakMap<ObjectChange, symbol>;
+  /** The soft masks appends wrote, each by its object number and the key of the edit that wrote it, so that a mask edited or undone since is written again. */
+  readonly softMasks: SoftMasks<{ readonly number: number; readonly edit: symbol | undefined }>;
   /** The operators that isolate the content the given items of a page's Contents array name from content after it. */
   readonly isolation: (items: ReadonlyArray<PdfDirectObject>) => Isolation;
   readonly updateCatalog: (update: FormCatalogEdit) => void;
@@ -139,42 +143,47 @@ const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace 
   return name === 'DeviceRGB' || name === 'DeviceGray' ? name : 'DeviceCMYK';
 };
 
-// Writes the image and group objects a record uses, nested groups first, once per document, the forms and placed optional content groups it uses, and reserves the objects of each font it uses, which materializeFonts fills.
-// A font's block is reserved once, its first object for the Type 0 font of its horizontal handle when the record draws that, else of its vertical one; a Type 0 font of the other writing mode drawn then or later is one object reserved after the blocks. A font's CIDFont and program are never reserved twice.
+// The key that stands for the edit object `objectNumber` has, which an edit since replaces; undefined for an object no edit changed.
+const editKey = (context: ContentContext, objectNumber: number): symbol | undefined => {
+  const change = context.objects.changes.get(objectNumber);
+  if (change === undefined) {
+    return undefined;
+  }
+  const { editKeys } = context;
+  let edit = editKeys.get(change);
+  if (edit === undefined) {
+    edit = Symbol('edit');
+    editKeys.set(change, edit);
+  }
+  return edit;
+};
+
+// The object number of the soft mask an earlier image alike in it wrote, or of one written now.
+const softMaskNumber = (context: ContentContext, mask: SoftMaskRecord): number =>
+  context.softMasks.share(
+    mask,
+    ({ number, edit }) => editKey(context, number) === edit,
+    () => {
+      const { objectNumber } = context.objects.add(softMaskObject(mask));
+      return { number: objectNumber, edit: editKey(context, objectNumber) };
+    },
+  ).number;
+
+// Writes the image and group objects a record uses, nested groups first, once per document, images with alike soft masks sharing one, the forms and placed optional content groups it uses, and reserves the objects of each font it uses, which materializeFonts fills.
 const place = (context: ContentContext, record: ResourceRecord, forms: FormObjects): void => {
   const { objects, placed } = context;
-  const horizontalFonts = new Set<FontRecord>();
-  for (const face of record.fonts.keys()) {
-    if (face.writingMode === 'horizontal') {
-      horizontalFonts.add(face.font);
-    }
-  }
-  for (const face of record.fonts.keys()) {
-    const font = face.font;
-    if (!placed.fontNumbers.has(font)) {
-      const first = objects.size;
-      for (let index = 0; index < font.objectCount; index++) {
-        objects.add({ kind: 'null' });
-      }
-      placed.fontNumbers.set(
-        font,
-        horizontalFonts.has(font) ? { first, horizontal: first, vertical: undefined } : { first, horizontal: undefined, vertical: first },
-      );
-    }
-  }
-  for (const face of record.fonts.keys()) {
-    const numbers = placed.fontNumbers.get(face.font);
-    if (numbers !== undefined && numbers[face.writingMode] === undefined) {
-      const number = objects.size;
+  numberFonts(placed.fontNumbers, [...record.fonts.keys()], count => {
+    const first = objects.size;
+    for (let index = 0; index < count; index++) {
       objects.add({ kind: 'null' });
-      placed.fontNumbers.set(face.font, { ...numbers, [face.writingMode]: number });
     }
-  }
+    return first;
+  });
   for (const image of record.images.keys()) {
     if (placed.imageNumbers.has(image)) {
       continue;
     }
-    const mask = image.softMask === undefined ? undefined : objects.add(softMaskObject(image.softMask)).objectNumber;
+    const mask = image.softMask === undefined ? undefined : softMaskNumber(context, image.softMask);
     const parent = objects.add(imageObject(image, mask)).objectNumber;
     placed.imageNumbers.set(image, mask === undefined ? { parent } : { parent, mask });
   }
@@ -535,19 +544,10 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
   throw new ParseError(`the Contents of page ${referenceLabel(page.reference)} is neither a stream nor an array`, 0);
 };
 
-const settledStream = (context: ContentContext, item: PdfDirectObject): SettledStream => {
-  const change = item.kind === 'reference' ? context.objects.changes.get(item.objectNumber) : undefined;
-  if (change === undefined) {
-    return { item, edit: undefined };
-  }
-  const { editKeys } = context;
-  let edit = editKeys.get(change);
-  if (edit === undefined) {
-    edit = Symbol('edit');
-    editKeys.set(change, edit);
-  }
-  return { item, edit };
-};
+const settledStream = (context: ContentContext, item: PdfDirectObject): SettledStream => ({
+  item,
+  edit: item.kind === 'reference' ? editKey(context, item.objectNumber) : undefined,
+});
 
 const sameItem = (left: PdfDirectObject, right: PdfDirectObject): boolean =>
   left.kind === 'reference' && right.kind === 'reference'

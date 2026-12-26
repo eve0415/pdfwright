@@ -1,5 +1,5 @@
 import type { PdfObject } from '../object/pdfObject.ts';
-import type { ImageOptions } from './image.ts';
+import type { ImageOptions, SoftMaskRecord } from './image.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import { pt } from '../length/length.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 
 import { cmyk } from './color.ts';
+import { SoftMasks } from './image.ts';
 import { entry, keys, objectText, pageContent, pageResource, reload, streamBytes } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -213,6 +214,40 @@ describe('image XObjects', () => {
     });
     const saved = reload(document.save());
     expect([...streamBytes(pageResource(saved, 0, 'XObject', 'Im1'))]).toStrictEqual([10, 20, 30]);
+  });
+});
+
+// A mask record of one sample, `level`, taken as its encoded data.
+const oneSampleMask = (level: number): SoftMaskRecord => ({ width: 1, height: 1, data: Uint8Array.of(level), filter: 'FlateDecode' });
+
+describe('the soft masks a document has written', () => {
+  it('forgets on a checkpoint the masks added since, and keeps those added before', () => {
+    const masks = new SoftMasks<number>();
+    let next = 0;
+    const share = (level: number): number =>
+      masks.share(
+        oneSampleMask(level),
+        () => true,
+        () => ++next,
+      );
+    share(1);
+    const forget = masks.checkpoint();
+    share(2);
+    share(3);
+    forget();
+    expect([share(1), share(3), share(2)]).toStrictEqual([1, 4, 5]);
+  });
+
+  it('writes a mask again when what was written for it no longer holds, and keeps that one', () => {
+    const masks = new SoftMasks<number>();
+    let next = 0;
+    const share = (holds: boolean): number =>
+      masks.share(
+        oneSampleMask(1),
+        () => holds,
+        () => ++next,
+      );
+    expect([share(true), share(true), share(false), share(true)]).toStrictEqual([1, 1, 2, 2]);
   });
 });
 

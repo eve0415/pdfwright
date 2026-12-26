@@ -1,8 +1,9 @@
+import type { PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject } from '../object/publicObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { PdfGroup } from './group.ts';
-import type { ImageOptions } from './image.ts';
+import type { ImageOptions, PdfImage } from './image.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { ShadingOptions, ShadingStop } from './shading.ts';
 
@@ -835,6 +836,45 @@ describe('appending built content', () => {
     ]);
   });
 
+  // Table 145: a soft mask is an image of its own, so images whose masks are alike can name one object.
+  it('writes one soft mask for images whose masks are alike, in one append or across several', () => {
+    const document = load(page('/Resources<<>>'));
+    const first = maskedImage(document, 1, { width: 2, height: 1 });
+    const second = maskedImage(document, 2, { width: 2, height: 1 });
+    // The same samples in another layout are another mask.
+    const tall = maskedImage(document, 3, { width: 1, height: 2 });
+    const third = maskedImage(document, 4, { width: 2, height: 1 });
+    drawImages(document, [first, second, tall]);
+    drawImages(document, [third]);
+    const [one, two, other, four] = masksNamed(document);
+    expect([two === one, other === one, four === one]).toStrictEqual([true, false, true]);
+  });
+
+  it.each<[string, (document: LoadedDocument, mask: PdfReference) => void]>([
+    [
+      'edited',
+      (document, mask) => {
+        document.set(mask, document.get(mask));
+      },
+    ],
+    [
+      'deleted',
+      (document, mask) => {
+        document.delete(mask);
+      },
+    ],
+  ])('writes a soft mask again once the one it would share was %s', (_, change) => {
+    const document = load(page('/Resources<<>>'));
+    const size = { width: 2, height: 1 };
+    drawImages(document, [maskedImage(document, 1, size)]);
+    const [written = 0] = masksNamed(document);
+    change(document, pdfReference(written, 0));
+    drawImages(document, [maskedImage(document, 2, size)]);
+    drawImages(document, [maskedImage(document, 3, size)]);
+    const [, again, shared] = masksNamed(document);
+    expect([again === written, shared === again]).toStrictEqual([false, true]);
+  });
+
   it('walks the names a page gives as often for an append naming twenty resources as for one naming two', () => {
     expect(crowdWalks(20)).toBe(crowdWalks(2));
   });
@@ -848,6 +888,35 @@ describe('appending built content', () => {
     expect(keys(resolved(document, document.page(0).resources().get(pdfName('XObject').bytes))).slice(CROWD, CROWD + 2)).toStrictEqual(['Fm51', 'Fm52']);
   });
 });
+
+// A grey image of one `level` with a two-sample soft mask of the given size.
+const maskedImage = (document: LoadedDocument, level: number, size: { width: number; height: number }): PdfImage =>
+  document.image({
+    width: 1,
+    height: 1,
+    colorSpace: 'DeviceGray',
+    bitsPerComponent: 8,
+    samples: Uint8Array.of(level),
+    softMask: { ...size, samples: Uint8Array.of(10, 200) },
+  });
+
+const drawImages = (document: LoadedDocument, images: ReadonlyArray<PdfImage>): void => {
+  document.page(0).appendContent(builder => {
+    for (const image of images) {
+      builder.image(image, [1, 0, 0, 1, 0, 0]);
+    }
+  });
+};
+
+// The object number of the soft mask of each image the first page names, in the order of the page's names.
+const masksNamed = (document: LoadedDocument): Array<number> => {
+  const images = resolved(document, document.page(0).resources().get(pdfName('XObject').bytes));
+  return keys(images).map(name => {
+    const image = entry(document, images, name);
+    const mask = image.kind === 'stream' ? image.dictionary.get(pdfName('SMask').bytes) : undefined;
+    return mask?.kind === 'reference' ? mask.objectNumber : 0;
+  });
+};
 
 const CROWD = 50;
 

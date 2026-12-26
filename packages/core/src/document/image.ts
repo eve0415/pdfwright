@@ -1,16 +1,20 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { DeviceColor } from './color.ts';
 import type { ImageEncoding, ImageInput } from './encodedImage.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { ZlibDeflater, deflateZlib } from '../flate/deflate.ts';
+import { streamMd5 } from '../hash/streamMd5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { sameStreamBytes } from '../object/streamBytes.ts';
 
 import { separationObject } from './separation.ts';
 
@@ -125,6 +129,57 @@ export interface PreparedImageRecord extends Omit<ImageRecord, 'colorSpace'> {
 }
 
 const preparedImages = new WeakMap<PreparedImage, PreparedImageRecord>();
+
+// What a soft mask's samples are read by: masks alike in it, with the same encoded data, are one mask. DecodeParms of predictor 1 say what their absence does (ISO 32000-1:2008, 7.4.4.3, Table 8).
+const softMaskLayout = ({ width, height, filter, decodeParms }: SoftMaskRecord): string =>
+  JSON.stringify([
+    width,
+    height,
+    filter,
+    ...(decodeParms === undefined || decodeParms.predictor === 1
+      ? []
+      : [decodeParms.predictor, decodeParms.colors, decodeParms.bitsPerComponent, decodeParms.columns]),
+  ]);
+
+interface SharedMask<Written> {
+  readonly data: StreamBytes;
+  written: Written;
+}
+
+/** The soft masks a document has written, each with what the writer keeps of it, so that images whose masks are alike share one object. */
+export class SoftMasks<Written> {
+  private readonly masks = new Map<string, Array<SharedMask<Written>>>();
+  // The list each mask was added to, in the order they were added.
+  private readonly added: Array<Array<SharedMask<Written>>> = [];
+
+  /** What was written for a mask alike `mask`, where `holds` says it still stands, and otherwise what `write` writes for it now. */
+  share(mask: SoftMaskRecord, holds: (written: Written) => boolean, write: () => Written): Written {
+    const key = `${hexText(streamMd5(mask.data))} ${softMaskLayout(mask)}`;
+    const alike = this.masks.get(key) ?? [];
+    const shared = alike.find(candidate => sameStreamBytes(candidate.data, mask.data));
+    if (shared !== undefined) {
+      if (!holds(shared.written)) {
+        shared.written = write();
+      }
+      return shared.written;
+    }
+    const written = write();
+    alike.push({ data: mask.data, written });
+    this.added.push(alike);
+    this.masks.set(key, alike);
+    return written;
+  }
+
+  /** Notes the masks added so far; the function returned forgets those added since. */
+  checkpoint(): () => void {
+    const { length } = this.added;
+    return () => {
+      for (const alike of this.added.splice(length)) {
+        alike.pop();
+      }
+    };
+  }
+}
 
 const validDimension = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
