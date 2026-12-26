@@ -1298,6 +1298,85 @@ interface IgnoredSelections {
   readonly stroke?: ColorSpaceUse;
 }
 
+// What q saves: the graphics state, and the clip nodes, the bytes of their paths and their points kept when it saved it, which Q restores.
+interface SavedState {
+  readonly state: GraphicsState;
+  readonly clipNodes: number;
+  readonly clipPathBytes: number;
+  readonly clipPoints: number;
+}
+
+// What belongs to one running content stream. A stream drawn inside it runs in a frame of its own, so that nothing it changes is left in the frame of the stream that drew it.
+interface StreamFrame {
+  state: GraphicsState;
+  // The states q saved.
+  stack: Array<SavedState>;
+  // The state of the stream drawing this one, where it drew it; undefined for the page's content. It holds every mask a state outside this stream can hold.
+  readonly enclosing: GraphicsState | undefined;
+  textMatrix: Matrix;
+  lineMatrix: Matrix;
+  positionKnown: boolean;
+  // The open text object, numbered in order of BT.
+  textObject: number | undefined;
+  // Whether the text object shows text in a render mode that adds to the clip (4 to 7), which ET applies.
+  textClip: boolean;
+  // Whether a string the text object showed in a clipping mode could not be read, so that the glyphs it adds to the clip are not all known.
+  textClipLost: boolean;
+  path: PathBuilder | undefined;
+  pendingClip: FillRule | undefined;
+  // For a draw handler: the path as content builds it, what it recorded up to the paint, and the glyphs a text object adds to the clip.
+  rawPath: PathRecorder | undefined;
+  recorded: RawPath | undefined;
+  clipGlyphs: Array<DrawGlyph> | undefined;
+  // The fonts counted for the current text object with what they count, undefined while it has added no glyph to a clip.
+  clipFonts: { readonly fonts: Set<DrawFont>; bytes: number } | undefined;
+  compatibility: number;
+  // Kept apart from the graphics state: 14.6 requires marked-content pairs to nest properly with BT and ET, not with q and Q.
+  markedContent: ReadonlyArray<MarkedContent>;
+  // The marked-content sequences of the streams drawing this one, which its EMC cannot close.
+  readonly markedFloor: number;
+  // Selections made where colour operators are ignored.
+  ignored: IgnoredSelections;
+  // The clip nodes kept on the page, in the current state, the states q saved and the states of the streams drawing this one, with the bytes their paths keep and their points, glyphs counted as CLIP_COPY_GLYPH_POINTS each.
+  clipNodes: number;
+  clipPathBytes: number;
+  clipPoints: number;
+  // The glyphs text objects have added to clips and not yet made into a node, in this stream and the streams drawing it, and the DrawFont bytes counted for their fonts; maxClipPathBytes counts both beside clipPathBytes.
+  pendingClipGlyphs: number;
+  pendingClipFontBytes: number;
+  // The number of the streams being drawn, for the form memo.
+  activeStreams: number;
+}
+
+// The frame a content stream starts in: the page's content without `outer`, else a stream drawn by the one in `outer`, which starts with its text matrices and what the page counts.
+const streamFrame = (state: GraphicsState, outer?: StreamFrame, markedContent: ReadonlyArray<MarkedContent> = []): StreamFrame => ({
+  state,
+  stack: [],
+  enclosing: outer?.state,
+  textMatrix: outer?.textMatrix ?? IDENTITY,
+  lineMatrix: outer?.lineMatrix ?? IDENTITY,
+  positionKnown: outer?.positionKnown ?? true,
+  textObject: undefined,
+  textClip: false,
+  textClipLost: false,
+  path: undefined,
+  pendingClip: undefined,
+  rawPath: undefined,
+  recorded: undefined,
+  clipGlyphs: undefined,
+  clipFonts: undefined,
+  compatibility: 0,
+  markedContent,
+  markedFloor: markedContent.length,
+  ignored: {},
+  clipNodes: outer?.clipNodes ?? 0,
+  clipPathBytes: outer?.clipPathBytes ?? 0,
+  clipPoints: outer?.clipPoints ?? 0,
+  pendingClipGlyphs: outer?.pendingClipGlyphs ?? 0,
+  pendingClipFontBytes: outer?.pendingClipFontBytes ?? 0,
+  activeStreams: outer?.activeStreams ?? 0,
+});
+
 // How many bytes of the renderer's content bound allow one tracked stream, including its reference, kept entry, and the view and buffer of decoded data. Empty forms decoded into buffers of their own held about 312 bytes each in Node 26.
 const KEPT_CONTENT_RECORD_BYTES = 512;
 
@@ -1449,19 +1528,9 @@ class Interpreter {
   private readonly stateOperands = new GraphicsStateOperands();
   // The fonts graphics states select, counted by the state slots holding them as operand arrays are, and the dropped models they keep.
   private readonly selections: FontSelections;
-  private stack: Array<GraphicsState> = [];
-  private state: GraphicsState = INITIAL_STATE;
-  private textMatrix: Matrix = IDENTITY;
-  private lineMatrix: Matrix = IDENTITY;
+  // The frame of the content stream being interpreted.
+  private frame: StreamFrame = streamFrame(INITIAL_STATE);
   private readonly translation: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
-  private positionKnown = true;
-  // Whether the text object shows text in a render mode that adds to the clip (4 to 7), which ET applies.
-  private textClip = false;
-  // Whether a string the text object showed in a clipping mode could not be read, so that the glyphs it adds to the clip are not all known.
-  private textClipLost = false;
-  private path: PathBuilder | undefined = undefined;
-  private pendingClip: FillRule | undefined = undefined;
-  // For a draw handler: the path as content builds it, what it recorded up to the paint, and the glyphs a text object adds to the clip.
   private readonly draw: ((event: DrawEvent) => InterpretControl) | undefined;
   private readonly maxPathPoints: number;
   private readonly maxClipGlyphs: number;
@@ -1469,43 +1538,18 @@ class Interpreter {
   private clipGlyphCount = 0;
   private readonly maxClipPaths: number;
   private readonly keepsLostTextClips: boolean;
-  // The clip nodes kept on the page, in the current state, the states q saved and the states of the streams drawing the current one; and, for each state q saved, the count when it was saved, which Q restores.
-  private clipNodes = 0;
-  private clipMarks: Array<number> = [];
-  // The bytes the paths of those nodes keep, and the bytes when each state was saved, beside clipMarks.
   private readonly maxClipPathBytes: number | undefined;
   private readonly maxDrawnClipSegments: number | undefined;
   private readonly maxDrawnPathSegments: number | undefined;
-  private clipPathBytes = 0;
-  private clipByteMarks: Array<number> = [];
-  // The points of those nodes, glyphs counted as CLIP_COPY_GLYPH_POINTS each, and the points when each state was saved, beside clipMarks; and what kept.clips takes for a caller's copy of each node and of each point.
-  private clipPoints = 0;
-  private clipPointMarks: Array<number> = [];
+  // What kept.clips takes for a caller's copy of each clip node and of each of its points.
   private readonly clipCopyNodeBytes: number;
   private readonly clipCopyPointBytes: number;
-  // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
-  private pendingClipGlyphs = 0;
-  // The DrawFont bytes counted for the fonts of the glyphs those text objects have added, which maxClipPathBytes counts beside them, and the fonts counted for the current text object with what they count, undefined while it has added no glyph to a clip.
-  private pendingClipFontBytes = 0;
-  private clipFonts: { readonly fonts: Set<DrawFont>; bytes: number } | undefined = undefined;
   // What the renderer reads of each model whose glyphs a draw handler is given, made at its first such glyph.
   private readonly drawFonts = new WeakMap<FontModel, DrawFont>();
   private drawSequence = 0;
   // For a draw handler: the sequence of the begin-soft-mask event of each mask not yet dropped, from that event until its drop-soft-mask. Each entry is a mask some graphics state of the streams being interpreted holds, at most one for each state, MAX_STATE_DEPTH + 1 a stream and streams nested no deeper than MAX_CONTENT_DEPTH, until an interpretation a throw ends leaves those of its states; the map lives as long as the page's interpretation.
   private readonly maskBegins = new Map<SoftMask, number>();
-  // The state of the stream drawing the current one, where it drew it; undefined for the page's content. It holds every mask a state outside the current stream can hold.
-  private enclosing: GraphicsState | undefined = undefined;
-  private rawPath: PathRecorder | undefined = undefined;
-  private recorded: RawPath | undefined = undefined;
-  private clipGlyphs: Array<DrawGlyph> | undefined = undefined;
-  private compatibility = 0;
-  // Kept apart from the graphics state: 14.6 requires marked-content pairs to nest properly with BT and ET, not with q and Q.
-  private markedContent: ReadonlyArray<MarkedContent> = [];
   private markedContentIds = 0;
-  // The marked-content sequences of the streams drawing the current one, which its EMC cannot close.
-  private markedFloor = 0;
-  // Selections made where colour operators are ignored, in the stream being interpreted.
-  private ignored: IgnoredSelections = {};
   private complete = true;
   private operations = 0;
   private sequence = 0;
@@ -1531,8 +1575,7 @@ class Interpreter {
   // Counts builds since the memo was last emptied, including entries whose keys have since been collected.
   private builtChains = 0;
   private readonly resourceChains: 'bounded' | 'all';
-  // The open text object, numbered in order of BT, and the count of those begun.
-  private textObject: number | undefined = undefined;
+  // The count of text objects begun.
   private textObjects = 0;
   // The forms decoded once, by reference, and the decoded content of those decoded again with what decoding its data charged, which later draws read and charge instead of decoding it again. Both hold what references resolve to at `keptRevision`, and an edit of the document's objects drops them.
   private decodedOnce = new Set<string>();
@@ -1544,9 +1587,8 @@ class Interpreter {
   private readonly maxKeptContentBytes: number | undefined;
   private readonly maxKeptContentRecords: number;
   private keptRevision: number;
-  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the paint events made under a current transformation matrix that is not finite, which tell a run that made one, and the tiling cells running for a paint under one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
+  // The draws of forms already run, when forms are run once for each state; the Type 3 glyph text paints made in a colour, which tell a run that made one; the paint events made under a current transformation matrix that is not finite, which tell a run that made one, and the tiling cells running for a paint under one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
   private readonly memo: FormMemo | undefined;
-  private activeStreams = 0;
   private colouredGlyphPaints = 0;
   private unplacedPaints = 0;
   private unplacedCells = 0;
@@ -1619,32 +1661,32 @@ class Interpreter {
 
   // Counts a clip node against maxClipPaths and the bytes its path or glyphs keep against maxClipPathBytes, and charges it, before it is kept; a text clip's glyphs leave pendingClipGlyphs, and the counted bytes of their fonts pendingClipFontBytes, as its node counts them.
   private keepClipNode(clip: DrawClip, fontBytes = 0): void {
-    if (this.clipNodes >= this.maxClipPaths) {
+    if (this.frame.clipNodes >= this.maxClipPaths) {
       throw new ResourceLimitError('clip-paths', `a page keeps more than ${String(this.maxClipPaths)} clipping paths`);
     }
     const bytes = clip.kind === 'path' ? clip.path.verbs.byteLength + clip.path.points.byteLength : clip.glyphs.length * CLIP_GLYPH_HEAP_BYTES + fontBytes;
     if (
       this.maxClipPathBytes !== undefined &&
-      this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + bytes > this.maxClipPathBytes
+      this.frame.clipPathBytes + this.frame.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + this.frame.pendingClipFontBytes + bytes > this.maxClipPathBytes
     ) {
       throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
     }
     const points = clip.kind === 'path' ? clip.path.points.length / 2 : clip.glyphs.length * CLIP_COPY_GLYPH_POINTS;
     this.holdClips(bytes + this.clipCopyNodeBytes + points * this.clipCopyPointBytes);
     currentMeter().charge(CLIP_PATH_BYTES);
-    this.clipNodes++;
-    this.clipPathBytes += bytes;
-    this.clipPoints += points;
+    this.frame.clipNodes++;
+    this.frame.clipPathBytes += bytes;
+    this.frame.clipPoints += points;
   }
 
   // Moves what is taken through `kept.clips` to what maxClipPathBytes counts of the clipping paths kept and to the caller's copies of their nodes, with `more` bytes about to be kept.
   private holdClips(more = 0): void {
     this.heldClips.to(
-      this.clipPathBytes +
-        this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES +
-        this.pendingClipFontBytes +
-        this.clipNodes * this.clipCopyNodeBytes +
-        this.clipPoints * this.clipCopyPointBytes +
+      this.frame.clipPathBytes +
+        this.frame.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES +
+        this.frame.pendingClipFontBytes +
+        this.frame.clipNodes * this.clipCopyNodeBytes +
+        this.frame.clipPoints * this.clipCopyPointBytes +
         more,
     );
   }
@@ -1690,12 +1732,13 @@ class Interpreter {
     if (this.draw === undefined) {
       return;
     }
-    const kept = this.enclosing?.softMask;
-    if (this.state.softMask !== kept) {
-      this.dropMask(this.state.softMask);
+    const kept = this.frame.enclosing?.softMask;
+    if (this.frame.state.softMask !== kept) {
+      this.dropMask(this.frame.state.softMask);
     }
-    for (let index = this.stack.length - 1; index >= 0; index--) {
-      const mask = this.stack[index]?.softMask;
+    const { stack } = this.frame;
+    for (let index = stack.length - 1; index >= 0; index--) {
+      const mask = stack[index]?.state.softMask;
       if (mask !== kept) {
         this.dropMask(mask);
       }
@@ -1720,9 +1763,9 @@ class Interpreter {
 
   // Stops the current state holding its font before Tf or gs selects another, so that a font the new load drops is not kept for a state that no longer selects it; the state holds no font until the selection is made, so that a throw in between cannot remove its hold twice.
   private leaveFont(): void {
-    const { font } = this.state;
+    const { font } = this.frame.state;
     if (font !== undefined) {
-      this.state = { ...this.state, font: undefined };
+      this.frame.state = { ...this.frame.state, font: undefined };
       this.selections.removeHolder(font.selection);
     }
   }
@@ -1792,18 +1835,18 @@ class Interpreter {
 
   // Removes the holds of a stream's current and saved states, and of the colour selections it kept where colour operators are ignored.
   private removeStreamHolds(): void {
-    this.removeStateHolds(this.state);
-    for (const saved of this.stack) {
-      this.removeStateHolds(saved);
+    this.removeStateHolds(this.frame.state);
+    for (const saved of this.frame.stack) {
+      this.removeStateHolds(saved.state);
     }
-    this.stateOperands.release(this.ignored.fill?.components);
-    this.stateOperands.release(this.ignored.stroke?.components);
+    this.stateOperands.release(this.frame.ignored.fill?.components);
+    this.stateOperands.release(this.frame.ignored.stroke?.components);
   }
 
   // Adds a clipping path to the state's drawClip and reports it.
   private addDrawClip(clip: DrawClip, scope: Scope, fontBytes = 0): void {
     this.keepClipNode(clip, fontBytes);
-    this.state = { ...this.state, drawClip: clip };
+    this.frame.state = { ...this.frame.state, drawClip: clip };
     this.reportClip(clip, scope);
   }
 
@@ -1814,8 +1857,8 @@ class Interpreter {
         kind: 'clip',
         clip,
         context: scope.context,
-        markedContent: this.markedContent,
-        ctm: this.state.ctm,
+        markedContent: this.frame.markedContent,
+        ctm: this.frame.state.ctm,
         hidden: this.hiddenIn(scope) !== false,
         ...(this.recording ? { optionalContentValues: scope.optionalContentValues } : null),
         sequence: this.drawSequence++,
@@ -1828,14 +1871,14 @@ class Interpreter {
   }
 
   finish(): void {
-    if (this.markedContent.length > 0) {
-      this.warn('marked-content-unbalanced', `${String(this.markedContent.length)} marked-content sequences are not closed by EMC`, false);
+    if (this.frame.markedContent.length > 0) {
+      this.warn('marked-content-unbalanced', `${String(this.frame.markedContent.length)} marked-content sequences are not closed by EMC`, false);
     }
     this.removeStreamHolds();
     // Annotation appearances start from the initial state and read only the soft mask of the state the page content ended in, so the holds of the page's states on their arrays and font selections are removed.
-    this.state = { ...INITIAL_STATE, softMask: this.state.softMask };
-    this.stack = [];
-    this.ignored = {};
+    this.frame.state = { ...INITIAL_STATE, softMask: this.frame.state.softMask };
+    this.frame.stack = [];
+    this.frame.ignored = {};
   }
 
   result(stopped: boolean): InterpretResult {
@@ -1900,10 +1943,10 @@ class Interpreter {
     if (this.optionalContent === undefined) {
       return false;
     }
-    const top = this.markedContent.at(-1);
+    const top = this.frame.markedContent.at(-1);
     let marked: Hiding = false;
-    if (top?.hiddenFrom !== undefined && top.hiddenFrom >= this.markedFloor) {
-      marked = top.agreedFrom !== undefined && top.agreedFrom >= this.markedFloor ? true : 'contested';
+    if (top?.hiddenFrom !== undefined && top.hiddenFrom >= this.frame.markedFloor) {
+      marked = top.agreedFrom !== undefined && top.agreedFrom >= this.frame.markedFloor ? true : 'contested';
     }
     return hiding(scope.hidden, marked);
   }
@@ -2025,7 +2068,7 @@ class Interpreter {
     }
     // 7.8.2: inside BX and EX "unrecognized operators shall be ignored without error"; elsewhere they are ignored with a warning, as readers do.
     if (checked.kind === 'unknown') {
-      if (this.compatibility === 0) {
+      if (this.frame.compatibility === 0) {
         this.warn('unknown-operator', step.where, false);
       }
       return;
@@ -2090,7 +2133,7 @@ class Interpreter {
 
   // The operands of SC, sc, SCN and scn against the current space (Table 74): numbers within the space's ranges, as many as it has components, an Indexed index an integer, and in a Pattern space only scn and SCN with a pattern name, after the components of an uncoloured pattern's underlying space.
   private colourComponents(operator: string, values: ReadonlyArray<PdfDirectObject>): string | undefined {
-    const current = operator === 'sc' || operator === 'scn' ? this.state.fill : this.state.stroke;
+    const current = operator === 'sc' || operator === 'scn' ? this.frame.state.fill : this.frame.state.stroke;
     const named = values.at(-1)?.kind === 'name';
     const numbers = named ? values.slice(0, -1) : values;
     const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : this.quietly(value));
@@ -2281,7 +2324,7 @@ class Interpreter {
       colorSpaces.map((_, index) => index),
       scope,
       hidden,
-      this.state,
+      this.frame.state,
       undefined,
       shape,
     );
@@ -2294,7 +2337,7 @@ class Interpreter {
     spaceOf: ReadonlyArray<number>,
     scope: Scope,
     hidden: Hiding,
-    state: GraphicsState = this.state,
+    state: GraphicsState = this.frame.state,
     marking: ReadonlyArray<number> = spaceOf,
     shape?: DrawShape,
     font?: FontModel,
@@ -2328,7 +2371,7 @@ class Interpreter {
       spaceOf,
       state,
       context: scope.context,
-      markedContent: this.markedContent,
+      markedContent: this.frame.markedContent,
       sequence: this.sequence++,
       hidden: hidden !== false,
       contested: hidden === 'contested',
@@ -2369,7 +2412,7 @@ class Interpreter {
       return;
     }
     const sequence = this.sequence;
-    const state = transfer === undefined ? this.state : { ...this.state, transfer };
+    const state = transfer === undefined ? this.frame.state : { ...this.frame.state, transfer };
     if (first === undefined) {
       this.emitSpaces(kind, [], [], step.scope, hidden, state, undefined, shape, font);
     } else if (second === undefined) {
@@ -2400,7 +2443,15 @@ class Interpreter {
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
       const painted = isPatternSpace(use)
-        ? this.pattern(step, { use, cells, overprints, group: this.cellGroup(kind, index), hidden, space: index, alpha: ownAlpha(kind, this.state, index) })
+        ? this.pattern(step, {
+            use,
+            cells,
+            overprints,
+            group: this.cellGroup(kind, index),
+            hidden,
+            space: index,
+            alpha: ownAlpha(kind, this.frame.state, index),
+          })
         : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
@@ -2414,10 +2465,10 @@ class Interpreter {
     const paint = this.sequence;
     const drawn = shape === undefined || this.draw === undefined ? undefined : this.drawSequence;
     const transfer = this.takeShadingTransfer();
-    const state = transfer === undefined ? this.state : { ...this.state, transfer };
+    const state = transfer === undefined ? this.frame.state : { ...this.frame.state, transfer };
     this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font, this.shadingOverprint(kind, overprints));
     // 8.7.3.1: a cell runs at the pattern matrix, so a cell replicated over an area under a matrix that is not finite is told apart from any other only here.
-    const unplaced = finiteMatrix(this.state.ctm) ? 0 : 1;
+    const unplaced = finiteMatrix(this.frame.state.ctm) ? 0 : 1;
     for (const cell of cells) {
       this.unplacedCells += unplaced;
       try {
@@ -2433,7 +2484,7 @@ class Interpreter {
     if (overprints.length === 0) {
       return undefined;
     }
-    const { state } = this;
+    const { state } = this.frame;
     return Array.from(overprints, (reading, index) => {
       if (reading === undefined) {
         return undefined;
@@ -2452,9 +2503,9 @@ class Interpreter {
 
   // 11.6.7: a tiling pattern's cell is "implicitly enclosed in a non-isolated transparency group", whose result the paint composites "subject to the values of the graphics state parameters in effect at the time": the alpha constant of the paint's fill or stroke, its blend mode and its soft mask.
   private cellGroup(kind: PaintKind, index: number): GroupCompositing {
-    const { blendMode, softMask, group, transfer } = this.state;
+    const { blendMode, softMask, group, transfer } = this.frame.state;
     return {
-      alpha: alphaOf(kind, this.state, index),
+      alpha: alphaOf(kind, this.frame.state, index),
       blendMode: group.blendMode === 'Normal' ? blendMode : group.blendMode,
       softMasked: group.softMasked || softMask !== undefined,
       transfer: transfer ?? group.transfer,
@@ -2749,107 +2800,40 @@ class Interpreter {
       const depthReason = this.document.maxNesting <= MAX_CONTENT_DEPTH ? 'max-nesting' : 'content-stream-depth';
       throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
     }
-    // The stream's BBox node, and every node the stream makes, are dropped when it ends.
-    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, clipPoints, clipPointMarks, pendingClipGlyphs, pendingClipFontBytes } = this;
-    if (boxClip !== undefined) {
-      this.keepClipNode(boxClip);
-    }
-    const saved = {
-      state: this.state,
-      stack: this.stack,
-      textMatrix: this.textMatrix,
-      lineMatrix: this.lineMatrix,
-      positionKnown: this.positionKnown,
-      textClip: this.textClip,
-      textClipLost: this.textClipLost,
-      path: this.path,
-      pendingClip: this.pendingClip,
-      compatibility: this.compatibility,
-      markedContent: this.markedContent,
-      markedFloor: this.markedFloor,
-      ignored: this.ignored,
-      textObject: this.textObject,
-      rawPath: this.rawPath,
-      recorded: this.recorded,
-      clipGlyphs: this.clipGlyphs,
-      clipFonts: this.clipFonts,
-      enclosing: this.enclosing,
-    };
-    this.enclosing = this.state;
-    this.rawPath = undefined;
-    this.recorded = undefined;
-    this.textClipLost = false;
-    this.clipGlyphs = undefined;
-    this.clipFonts = undefined;
-    this.ignored = {};
-    this.textObject = undefined;
+    const outer = this.frame;
+    const frame = streamFrame(scope.initial, outer, markedContent === 'fresh' ? [] : outer.markedContent);
+    this.frame = frame;
     // A stream's initial arrays and font come from its enclosing states or from the shared defaults.
     // Its current state holds its own references as it replaces them or saves them with q.
-    this.state = scope.initial;
-    this.addStateHolds(this.state);
-    this.stack = [];
-    this.clipMarks = [];
-    this.clipByteMarks = [];
-    this.clipPointMarks = [];
-    this.path = undefined;
-    this.pendingClip = undefined;
-    this.compatibility = 0;
-    if (markedContent === 'fresh') {
-      this.markedContent = [];
-    }
-    this.markedFloor = this.markedContent.length;
-    const activeStreams = this.activeStreams;
+    this.addStateHolds(frame.state);
     if (key !== undefined) {
       this.active.add(key);
       if (this.memo !== undefined) {
-        this.activeStreams = this.memo.active(activeStreams, key);
+        frame.activeStreams = this.memo.active(frame.activeStreams, key);
       }
     }
     this.depth++;
     try {
+      // The stream's BBox node, and every node the stream makes, are counted in its frame and dropped with it.
+      if (boxClip !== undefined) {
+        this.keepClipNode(boxClip);
+      }
       this.run([data], scope, boxClip);
       this.dropStreamMasks();
-      if (this.markedContent.length > this.markedFloor) {
+      if (this.frame.markedContent.length > this.frame.markedFloor) {
         this.warn(
           'marked-content-unbalanced',
-          `${scope.label(0)}: ${String(this.markedContent.length - this.markedFloor)} marked-content sequences are not closed by EMC`,
+          `${scope.label(0)}: ${String(this.frame.markedContent.length - this.frame.markedFloor)} marked-content sequences are not closed by EMC`,
           false,
         );
       }
     } finally {
       this.removeStreamHolds();
-      ({
-        state: this.state,
-        stack: this.stack,
-        textMatrix: this.textMatrix,
-        lineMatrix: this.lineMatrix,
-        positionKnown: this.positionKnown,
-        textClip: this.textClip,
-        textClipLost: this.textClipLost,
-      } = saved);
-      ({
-        path: this.path,
-        pendingClip: this.pendingClip,
-        compatibility: this.compatibility,
-        markedContent: this.markedContent,
-        markedFloor: this.markedFloor,
-        ignored: this.ignored,
-        textObject: this.textObject,
-      } = saved);
-      ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs, clipFonts: this.clipFonts, enclosing: this.enclosing } = saved);
-      this.clipNodes = clipNodes;
-      this.clipMarks = clipMarks;
-      this.clipPathBytes = clipPathBytes;
-      this.clipByteMarks = clipByteMarks;
-      this.clipPoints = clipPoints;
-      this.clipPointMarks = clipPointMarks;
-      this.pendingClipGlyphs = pendingClipGlyphs;
-      this.pendingClipFontBytes = pendingClipFontBytes;
+      this.frame = outer;
       this.holdClips();
       if (key !== undefined) {
         this.active.delete(key);
       }
-      this.activeStreams = activeStreams;
       this.depth--;
     }
   }
@@ -2949,20 +2933,16 @@ class Interpreter {
 
   private graphics(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
     if (operator === 'q') {
-      if (this.stack.length >= MAX_STATE_DEPTH) {
+      if (this.frame.stack.length >= MAX_STATE_DEPTH) {
         throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
-      this.addStateHolds(this.state);
-      this.stack.push(this.state);
-      if (this.draw !== undefined) {
-        this.clipMarks.push(this.clipNodes);
-        this.clipByteMarks.push(this.clipPathBytes);
-        this.clipPointMarks.push(this.clipPoints);
-      }
+      const { state, stack, clipNodes, clipPathBytes, clipPoints } = this.frame;
+      this.addStateHolds(state);
+      stack.push({ state, clipNodes, clipPathBytes, clipPoints });
     }
     // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
     else if (operator === 'Q') {
-      const saved = this.stack.pop();
+      const saved = this.frame.stack.pop();
       if (saved === undefined && this.handlers.ambiguous !== undefined) {
         const kind = step.scope.context.sources.at(-1)?.kind;
         if (kind !== 'form' && kind !== 'annotation') {
@@ -2970,33 +2950,33 @@ class Interpreter {
         }
       }
       // 8.4.2: Q restores "the entire graphics state to its former value", the soft mask among it (Table 52), so a mask that only the state Q discards holds is dropped: a mask enters a state only from the state before it or by gs, so a saved state deeper than the restored one cannot hold it.
-      if (this.draw !== undefined && saved !== undefined && this.state.softMask !== saved.softMask) {
+      if (this.draw !== undefined && saved !== undefined && this.frame.state.softMask !== saved.state.softMask) {
         try {
-          this.dropMask(this.state.softMask);
+          this.dropMask(this.frame.state.softMask);
         } catch (error: unknown) {
-          this.removeStateHolds(saved);
+          this.removeStateHolds(saved.state);
           throw error;
         }
       }
+      // Q drops the clip nodes made since its q; an unbalanced Q drops none.
       if (saved !== undefined) {
-        this.removeStateHolds(this.state);
-        this.state = saved;
+        this.removeStateHolds(this.frame.state);
+        this.frame.state = saved.state;
+        this.frame.clipNodes = saved.clipNodes;
+        this.frame.clipPathBytes = saved.clipPathBytes;
+        this.frame.clipPoints = saved.clipPoints;
       }
-      // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
-      this.clipNodes = this.clipMarks.pop() ?? this.clipNodes;
-      this.clipPathBytes = this.clipByteMarks.pop() ?? this.clipPathBytes;
-      this.clipPoints = this.clipPointMarks.pop() ?? this.clipPoints;
       this.holdClips();
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
       const matrix: Matrix = [number(values, 0), number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)];
-      this.state = { ...this.state, ctm: multiply(matrix, this.state.ctm) };
+      this.frame.state = { ...this.frame.state, ctm: multiply(matrix, this.frame.state.ctm) };
     } else if (this.draw !== undefined && LINE_OPERATORS.has(operator)) {
       this.lineOperator(operator, values);
     } else if (operator === 'BX') {
-      this.compatibility++;
+      this.frame.compatibility++;
     } else if (operator === 'EX') {
-      this.compatibility = Math.max(0, this.compatibility - 1);
+      this.frame.compatibility = Math.max(0, this.frame.compatibility - 1);
     } else {
       return false;
     }
@@ -3009,20 +2989,20 @@ class Interpreter {
       return;
     }
     const value = number(values, 0);
-    const { line } = this.state;
+    const { line } = this.frame.state;
     if (operator === 'w') {
-      this.state = { ...this.state, line: { ...line, width: value } };
+      this.frame.state = { ...this.frame.state, line: { ...line, width: value } };
     } else if (operator === 'J') {
-      this.state = { ...this.state, line: { ...line, cap: value } };
+      this.frame.state = { ...this.frame.state, line: { ...line, cap: value } };
     } else if (operator === 'j') {
-      this.state = { ...this.state, line: { ...line, join: value } };
+      this.frame.state = { ...this.frame.state, line: { ...line, join: value } };
     } else if (operator === 'M') {
-      this.state = { ...this.state, line: { ...line, miterLimit: value } };
+      this.frame.state = { ...this.frame.state, line: { ...line, miterLimit: value } };
     } else {
       const [array] = values;
       if (array?.kind === 'array') {
         const dash = this.stateOperands.replace(line.dash, array.items.length, () => array.items.map(item => numberOf(item) ?? 0));
-        this.state = { ...this.state, line: { ...line, dash, dashPhase: number(values, 1) } };
+        this.frame.state = { ...this.frame.state, line: { ...line, dash, dashPhase: number(values, 1) } };
       }
     }
   }
@@ -3041,7 +3021,7 @@ class Interpreter {
   }
 
   private applyLine({ width, cap, join, miterLimit: limit, dash }: LineReading): void {
-    let { line } = this.state;
+    let { line } = this.frame.state;
     if (width !== undefined || cap !== undefined || join !== undefined || limit !== undefined) {
       line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: limit ?? line.miterLimit };
     }
@@ -3049,8 +3029,8 @@ class Interpreter {
       this.stateOperands.release(line.dash);
       line = { ...line, ...dash };
     }
-    if (line !== this.state.line) {
-      this.state = { ...this.state, line };
+    if (line !== this.frame.state.line) {
+      this.frame.state = { ...this.frame.state, line };
     }
   }
 
@@ -3119,54 +3099,54 @@ class Interpreter {
   private textState(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
     const value = number(values, 0);
     if (operator === 'Tc') {
-      this.state = { ...this.state, characterSpacing: value };
+      this.frame.state = { ...this.frame.state, characterSpacing: value };
     } else if (operator === 'Tw') {
-      this.state = { ...this.state, wordSpacing: value };
+      this.frame.state = { ...this.frame.state, wordSpacing: value };
     } else if (operator === 'Tz') {
-      this.state = { ...this.state, horizontalScaling: value / 100 };
+      this.frame.state = { ...this.frame.state, horizontalScaling: value / 100 };
     } else if (operator === 'TL') {
-      this.state = { ...this.state, leading: value };
+      this.frame.state = { ...this.frame.state, leading: value };
     } else if (operator === 'Tr') {
       if (isTextRenderingMode(value)) {
-        this.state = { ...this.state, renderMode: value };
+        this.frame.state = { ...this.frame.state, renderMode: value };
       } else {
         this.warn('bad-operands', `${step.where}: ${String(value)} is not a text rendering mode`, true);
       }
     } else if (operator === 'Ts') {
-      this.state = { ...this.state, rise: value };
+      this.frame.state = { ...this.frame.state, rise: value };
     } else if (operator === 'Tf') {
       this.leaveFont();
       const font = this.namedFont(step, nameBytes(values[0]));
-      this.state = { ...this.state, font, fontSize: number(values, 1) };
+      this.frame.state = { ...this.frame.state, font, fontSize: number(values, 1) };
     } else if (operator === 'gs') {
       this.graphicsStateParameters(step, nameBytes(values[0]));
     }
     // 9.4.1, Table 107: BT sets the text matrix and the text line matrix to the identity matrix.
     else if (operator === 'BT') {
       this.setLine(IDENTITY);
-      this.textClip = false;
-      this.textClipLost = false;
-      this.pendingClipGlyphs -= this.clipGlyphs?.length ?? 0;
-      this.pendingClipFontBytes -= this.clipFonts?.bytes ?? 0;
+      this.frame.textClip = false;
+      this.frame.textClipLost = false;
+      this.frame.pendingClipGlyphs -= this.frame.clipGlyphs?.length ?? 0;
+      this.frame.pendingClipFontBytes -= this.frame.clipFonts?.bytes ?? 0;
       this.holdClips();
-      this.clipGlyphs = undefined;
-      this.clipFonts = undefined;
-      this.textObject = this.textObjects++;
+      this.frame.clipGlyphs = undefined;
+      this.frame.clipFonts = undefined;
+      this.frame.textObject = this.textObjects++;
     } else if (operator === 'ET') {
       this.endText(step.scope);
-      this.textObject = undefined;
+      this.frame.textObject = undefined;
     } else if (operator === 'Td') {
       this.nextLine(value, number(values, 1));
     } else if (operator === 'TD') {
       // 9.4.2, Table 108: TD has the effect of −ty TL followed by tx ty Td.
-      this.state = { ...this.state, leading: -number(values, 1) };
+      this.frame.state = { ...this.frame.state, leading: -number(values, 1) };
       this.nextLine(value, number(values, 1));
     } else if (operator === 'Tm') {
       this.setLine([value, number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)]);
     }
     // Table 108: T* "has the same effect as the code" 0 -Tl Td.
     else if (operator === 'T*') {
-      this.nextLine(0, -this.state.leading);
+      this.nextLine(0, -this.frame.state.leading);
     } else {
       return false;
     }
@@ -3177,28 +3157,28 @@ class Interpreter {
   // For a draw handler the glyphs are kept, and become one clipping path; Type 3 glyphs are not among them, since "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font".
   // A string that could not be read adds no glyph that is known, though its outlines would clip, so the clip is marked `lost`.
   private endText(scope: Scope): void {
-    this.positionKnown = true;
-    if (this.textClip && this.handlers.cover !== undefined) {
-      this.state = { ...this.state, clip: this.state.clip.intersectUnknown() };
+    this.frame.positionKnown = true;
+    if (this.frame.textClip && this.handlers.cover !== undefined) {
+      this.frame.state = { ...this.frame.state, clip: this.frame.state.clip.intersectUnknown() };
     }
-    const lost = this.textClipLost;
-    this.textClip = false;
-    this.textClipLost = false;
-    if (this.clipGlyphs !== undefined || (lost && this.keepsLostTextClips)) {
-      const glyphs = this.clipGlyphs ?? [];
-      const fontBytes = this.clipFonts?.bytes ?? 0;
-      this.pendingClipGlyphs -= glyphs.length;
-      this.pendingClipFontBytes -= fontBytes;
-      this.addDrawClip({ kind: 'glyphs', glyphs, lost, parent: this.state.drawClip }, scope, fontBytes);
-      this.clipGlyphs = undefined;
-      this.clipFonts = undefined;
+    const lost = this.frame.textClipLost;
+    this.frame.textClip = false;
+    this.frame.textClipLost = false;
+    if (this.frame.clipGlyphs !== undefined || (lost && this.keepsLostTextClips)) {
+      const glyphs = this.frame.clipGlyphs ?? [];
+      const fontBytes = this.frame.clipFonts?.bytes ?? 0;
+      this.frame.pendingClipGlyphs -= glyphs.length;
+      this.frame.pendingClipFontBytes -= fontBytes;
+      this.addDrawClip({ kind: 'glyphs', glyphs, lost, parent: this.frame.state.drawClip }, scope, fontBytes);
+      this.frame.clipGlyphs = undefined;
+      this.frame.clipFonts = undefined;
     }
   }
 
   private setLine(matrix: Matrix): void {
-    this.lineMatrix = matrix;
-    this.textMatrix = matrix;
-    this.positionKnown = true;
+    this.frame.lineMatrix = matrix;
+    this.frame.textMatrix = matrix;
+    this.frame.positionKnown = true;
   }
 
   private translate(matrix: Matrix, x: number, y: number): Matrix {
@@ -3209,7 +3189,7 @@ class Interpreter {
 
   // Table 108, Td: "Move to the start of the next line, offset from the start of the current line by" the operands.
   private nextLine(x: number, y: number): void {
-    this.setLine(this.translate(this.lineMatrix, x, y));
+    this.setLine(this.translate(this.frame.lineMatrix, x, y));
   }
 
   private namedFont(step: Step, name: Uint8Array): FontUse | undefined {
@@ -3334,7 +3314,7 @@ class Interpreter {
     }
     this.applyOverprint(kept.overprint);
     this.blendAmbiguity(step, kept.unnamedBlend);
-    this.setTransparency(kept.fillAlpha, kept.strokeAlpha, kept.blendMode, kept.removesMask ? undefined : this.state.softMask);
+    this.setTransparency(kept.fillAlpha, kept.strokeAlpha, kept.blendMode, kept.removesMask ? undefined : this.frame.state.softMask);
     if (kept.font !== undefined) {
       this.selectStateFont(step, name, kept.value, kept.font.value, kept.font.size, 0);
     }
@@ -3411,7 +3391,7 @@ class Interpreter {
       fontValue.kind === 'reference' ? undefined : { resources, owner, category: 'graphics-state', name },
       finding + meter.used - loading,
     );
-    this.state = { ...this.state, font: selected, fontSize };
+    this.frame.state = { ...this.frame.state, font: selected, fontSize };
   }
 
   // 8.4.5, Table 58: TR2 is "Same as TR except that the value may also be the name Default, denoting the transfer function that was in effect at the start of the page. If both TR and TR2 are present in the same graphics state parameter dictionary, TR2 shall take precedence"; for TR, "The name Identity may be used to represent the identity function".
@@ -3430,7 +3410,7 @@ class Interpreter {
 
   private applyTransfer(transfer: PdfDirectObject | 'absent' | undefined): void {
     if (transfer !== 'absent') {
-      this.state = { ...this.state, transfer };
+      this.frame.state = { ...this.frame.state, transfer };
     }
   }
 
@@ -3452,11 +3432,11 @@ class Interpreter {
 
   private applyOverprint({ stroke, fill, mode }: OverprintReading): void {
     if (stroke !== undefined || fill !== undefined || mode !== undefined) {
-      this.state = {
-        ...this.state,
-        strokeOverprint: stroke ?? this.state.strokeOverprint,
-        fillOverprint: fill ?? this.state.fillOverprint,
-        overprintMode: mode ?? this.state.overprintMode,
+      this.frame.state = {
+        ...this.frame.state,
+        strokeOverprint: stroke ?? this.frame.state.strokeOverprint,
+        fillOverprint: fill ?? this.frame.state.fillOverprint,
+        overprintMode: mode ?? this.frame.state.overprintMode,
       };
     }
   }
@@ -3484,7 +3464,7 @@ class Interpreter {
       // A state with an SMask dictionary is not kept, so the reads of its mask and of the group drawn for it, bounded only by maxOperations, are not noted.
       this.following = undefined;
     }
-    const replaced = this.state.softMask;
+    const replaced = this.frame.state.softMask;
     let softMask = replaced;
     // Table 58, SMask: "altering it with the gs operator completely replaces the old value with the new one"; the name None removes it.
     if (mask?.kind === 'name') {
@@ -3497,7 +3477,7 @@ class Interpreter {
         subtype:
           subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Alpha') ? 'Alpha' : nameIs(subtype.bytes, 'Luminosity') ? 'Luminosity' : undefined,
         group: group?.kind === 'reference' ? group : undefined,
-        ctm: this.state.ctm,
+        ctm: this.frame.state.ctm,
       };
     }
     this.setTransparency(fillAlpha, strokeAlpha, recognised, softMask);
@@ -3509,22 +3489,22 @@ class Interpreter {
 
   // 11.3.5 reads an array with no blend mode a reader recognises as Normal; for any other value it gives none, and Ghostscript 10.05.1 and Poppler 25.03 keep the current blend mode where MuPDF 1.25.1 sets Normal.
   private blendAmbiguity(step: Step, unnamedBlend: boolean): void {
-    if (unnamedBlend && this.state.blendMode !== 'Normal') {
-      this.ambiguity(`${step.where}: BM names no blend mode while ${this.state.blendMode} is current`);
+    if (unnamedBlend && this.frame.state.blendMode !== 'Normal') {
+      this.ambiguity(`${step.where}: BM names no blend mode while ${this.frame.state.blendMode} is current`);
     }
   }
 
   private setTransparency(fillAlpha: number | undefined, strokeAlpha: number | undefined, blendMode: string | undefined, softMask: SoftMask | undefined): void {
-    const replaced = this.state.softMask;
+    const replaced = this.frame.state.softMask;
     // Table 58, SMask: gs "completely replaces the old value with the new one", so the replaced mask is dropped, before its successor is drawn, unless the nearest saved state holds it: the states holding a mask are the current one and a run of those saved last, outside the stream as well, where `enclosing` stands for them.
-    if (this.draw !== undefined && softMask !== replaced && (this.stack.at(-1) ?? this.enclosing)?.softMask !== replaced) {
+    if (this.draw !== undefined && softMask !== replaced && (this.frame.stack.at(-1)?.state ?? this.frame.enclosing)?.softMask !== replaced) {
       this.dropMask(replaced);
     }
-    this.state = {
-      ...this.state,
-      fillAlpha: fillAlpha ?? this.state.fillAlpha,
-      strokeAlpha: strokeAlpha ?? this.state.strokeAlpha,
-      blendMode: blendMode === 'Compatible' ? 'Normal' : (blendMode ?? this.state.blendMode),
+    this.frame.state = {
+      ...this.frame.state,
+      fillAlpha: fillAlpha ?? this.frame.state.fillAlpha,
+      strokeAlpha: strokeAlpha ?? this.frame.state.strokeAlpha,
+      blendMode: blendMode === 'Compatible' ? 'Normal' : (blendMode ?? this.frame.state.blendMode),
       softMask,
     };
   }
@@ -3546,7 +3526,7 @@ class Interpreter {
       hidden: step.scope.hidden,
       skippable: step.scope.skippable,
       // The state gs has just set, whose clip is the one in force where the mask is set.
-      mask: { mask, clip: this.state.drawClip },
+      mask: { mask, clip: this.frame.state.drawClip },
     };
     // The group's paints make the mask, not what a cell or glyph procedure draws, so they are not counted among its paints.
     const { counters } = this;
@@ -3562,12 +3542,12 @@ class Interpreter {
     if (operator === 'Tj') {
       this.show(step, values[0]);
     } else if (operator === "'") {
-      this.nextLine(0, -this.state.leading);
+      this.nextLine(0, -this.frame.state.leading);
       this.show(step, values[0]);
     } else if (operator === '"') {
       // Table 109, ": "Move to the next line and show a text string, using aw as the word spacing and ac as the character spacing".
-      this.state = { ...this.state, wordSpacing: number(values, 0), characterSpacing: number(values, 1) };
-      this.nextLine(0, -this.state.leading);
+      this.frame.state = { ...this.frame.state, wordSpacing: number(values, 0), characterSpacing: number(values, 1) };
+      this.nextLine(0, -this.frame.state.leading);
       this.show(step, values[2]);
     } else if (operator === 'TJ') {
       this.showArray(step, values[0]);
@@ -3589,12 +3569,12 @@ class Interpreter {
       } else {
         adjustment = (adjustment ?? 0) + value;
         // ISO 32000-1:2008, 9.4.3, Table 109: the number moves along the font's writing mode, so a font the reserve released is read again first, as an edit since its selection can have changed it, and one that cannot be read leaves the position unknown, as a string in it does.
-        const use = this.state.font;
+        const use = this.frame.state.font;
         if (use !== undefined && use.selection.model === undefined && this.fontModel(use) === undefined) {
-          this.positionKnown = false;
+          this.frame.positionKnown = false;
         } else {
-          const [x, y] = adjustmentDisplacement(value, use?.selection.writingMode ?? 0, this.state);
-          this.textMatrix = this.translate(this.textMatrix, x, y);
+          const [x, y] = adjustmentDisplacement(value, use?.selection.writingMode ?? 0, this.frame.state);
+          this.frame.textMatrix = this.translate(this.frame.textMatrix, x, y);
         }
       }
     }
@@ -3628,18 +3608,18 @@ class Interpreter {
 
   // Notes that the glyphs of a string shown in a clipping render mode are not known, so that the clip at ET has an unknown shape (9.3.6).
   private loseTextClip(string: Uint8Array): void {
-    if (CLIPPING_MODES.has(this.state.renderMode) && string.length > 0) {
-      this.textClip = true;
-      this.textClipLost = true;
+    if (CLIPPING_MODES.has(this.frame.state.renderMode) && string.length > 0) {
+      this.frame.textClip = true;
+      this.frame.textClipLost = true;
     }
   }
 
   private show(step: Step, value: PdfDirectObject | undefined, adjustment?: number): void {
-    const use = this.state.font;
+    const use = this.frame.state.font;
     const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
     if (use === undefined) {
       this.warn('resource-missing', `${step.where}: no font is set`, true);
-      this.positionKnown = false;
+      this.frame.positionKnown = false;
       this.loseTextClip(string);
       return;
     }
@@ -3677,7 +3657,7 @@ class Interpreter {
     const { scope } = step;
     const font = this.fontModel(use);
     if (font === undefined) {
-      this.positionKnown = false;
+      this.frame.positionKnown = false;
       // A Type 3 font, as the one selected was, adds nothing to the clip.
       if (!use.selection.isType3) {
         this.loseTextClip(string);
@@ -3685,8 +3665,8 @@ class Interpreter {
       return undefined;
     }
     this.reportFont(font);
-    const { textMatrix, positionKnown } = this;
-    const { renderMode } = this.state;
+    const { textMatrix, positionKnown } = this.frame;
+    const { renderMode } = this.frame.state;
     const drawGlyphs = font.type3 !== undefined && renderMode !== 3;
     const drawn = this.draw !== undefined && font.type3 === undefined;
     const kept = drawGlyphs || drawn || (scope.pageText && this.handlers.text !== undefined);
@@ -3715,22 +3695,22 @@ class Interpreter {
       let index = 0;
       for (const glyph of split.glyphs) {
         if (glyphs !== undefined) {
-          glyphs.textMatrices.set(this.textMatrix, 6 * index);
-          glyphs.positionKnown[index] = this.positionKnown ? 1 : 0;
+          glyphs.textMatrices.set(this.frame.textMatrix, 6 * index);
+          glyphs.positionKnown[index] = this.frame.positionKnown ? 1 : 0;
         }
         index++;
-        const displacement = glyphDisplacement(glyph, font.writingMode, this.state);
+        const displacement = glyphDisplacement(glyph, font.writingMode, this.frame.state);
         if (displacement === undefined) {
-          this.positionKnown = false;
+          this.frame.positionKnown = false;
         } else {
-          this.textMatrix = this.translate(this.textMatrix, displacement[0], displacement[1]);
+          this.frame.textMatrix = this.translate(this.frame.textMatrix, displacement[0], displacement[1]);
         }
       }
     } else {
-      this.positionKnown = false;
+      this.frame.positionKnown = false;
     }
     const clips = CLIPPING_MODES.has(renderMode) && string.length > 0;
-    this.textClip ||= clips;
+    this.frame.textClip ||= clips;
     // 9.7.6.2: a string is split by the codespace ranges of its CMap, those of a CMap it uses among them, so where that one is not available the string may hold other codes than those read.
     if (clips && font.type3 === undefined && (split.kind !== 'glyphs' || (font.encoding.kind === 'cmap' && !font.encoding.available))) {
       this.loseTextClip(string);
@@ -3744,8 +3724,8 @@ class Interpreter {
     }
     const hidden = this.hiddenIn(scope);
     if (font.type3 === undefined && string.length > 0) {
-      const fill = FILLING_MODES.has(renderMode) ? this.state.fill : undefined;
-      const stroke = STROKING_MODES.has(renderMode) ? this.state.stroke : undefined;
+      const fill = FILLING_MODES.has(renderMode) ? this.frame.state.fill : undefined;
+      const stroke = STROKING_MODES.has(renderMode) ? this.frame.state.stroke : undefined;
       if (fill !== undefined || stroke !== undefined) {
         this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden, shape, font);
       }
@@ -3761,9 +3741,9 @@ class Interpreter {
           positionKnown,
           shown: glyphs ?? NO_SHOWN_GLYPHS,
           unsplit: split.kind === 'glyphs' ? undefined : split,
-          state: this.state,
+          state: this.frame.state,
           context: scope.context,
-          markedContent: this.markedContent,
+          markedContent: this.frame.markedContent,
           sequence: this.sequence++,
           hidden: hidden !== false,
           unplaced: this.unplacedCells > 0,
@@ -3789,7 +3769,7 @@ class Interpreter {
 
   // The glyphs a text paint draws, each with its text rendering matrix (9.4.4), which a clipping render mode also adds to the text object's clip.
   private glyphShape(font: FontModel, shown: ShownGlyphs, clips: boolean): DrawShape {
-    const { fontSize, horizontalScaling, rise, ctm } = this.state;
+    const { fontSize, horizontalScaling, rise, ctm } = this.frame.state;
     const drawing = this.drawFontOf(font);
     const glyphs: DrawGlyphs = { font: drawing, shown, textScale: [fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], ctm, writingMode: font.writingMode };
     const count = shown.glyphs.length;
@@ -3800,29 +3780,30 @@ class Interpreter {
         throw new ResourceLimitError('clip-glyphs', `a page adds more than ${String(this.maxClipGlyphs)} glyphs to clips`);
       }
       // The font's counted bytes are counted once for each text object, at the first of its glyphs the text object adds.
-      const fontBytes = this.clipFonts?.fonts.has(drawing) !== true ? drawing.counted : 0;
+      const fontBytes = this.frame.clipFonts?.fonts.has(drawing) !== true ? drawing.counted : 0;
       if (
         this.maxClipPathBytes !== undefined &&
-        this.clipPathBytes + (this.pendingClipGlyphs + count) * CLIP_GLYPH_HEAP_BYTES + this.pendingClipFontBytes + fontBytes > this.maxClipPathBytes
+        this.frame.clipPathBytes + (this.frame.pendingClipGlyphs + count) * CLIP_GLYPH_HEAP_BYTES + this.frame.pendingClipFontBytes + fontBytes >
+          this.maxClipPathBytes
       ) {
         throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path and glyphs`);
       }
       this.holdClips(count * CLIP_GLYPH_HEAP_BYTES + fontBytes);
       currentMeter().charge(count * CLIP_GLYPH_BYTES);
       this.clipGlyphCount += count;
-      this.pendingClipGlyphs += count;
+      this.frame.pendingClipGlyphs += count;
       if (fontBytes > 0) {
-        this.clipFonts ??= { fonts: new Set(), bytes: 0 };
-        this.clipFonts.fonts.add(drawing);
-        this.clipFonts.bytes += fontBytes;
-        this.pendingClipFontBytes += fontBytes;
+        this.frame.clipFonts ??= { fonts: new Set(), bytes: 0 };
+        this.frame.clipFonts.fonts.add(drawing);
+        this.frame.clipFonts.bytes += fontBytes;
+        this.frame.pendingClipFontBytes += fontBytes;
       }
       // A clip keeps each glyph as its own object, which CLIP_GLYPH_HEAP_BYTES counts.
-      this.clipGlyphs ??= [];
+      this.frame.clipGlyphs ??= [];
       for (let index = 0; index < count; index++) {
         const glyph = drawGlyphAt(glyphs, index);
         if (glyph !== undefined) {
-          this.clipGlyphs.push(glyph);
+          this.frame.clipGlyphs.push(glyph);
         }
       }
     }
@@ -3848,7 +3829,7 @@ class Interpreter {
     if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
     }
-    const { fontSize, horizontalScaling, rise, ctm } = this.state;
+    const { fontSize, horizontalScaling, rise, ctm } = this.frame.state;
     const textSpace = multiply([fontSize * horizontalScaling, 0, 0, fontSize, 0, rise], multiplyAt(shown.textMatrices, 6 * index, ctm));
     const reference = value?.kind === 'reference' ? value : undefined;
     this.repeatedKeys(this.quietly(font.reference));
@@ -3857,7 +3838,7 @@ class Interpreter {
     }
     const source: ContentSource = { kind: 'type3-glyph', reference, font: font.key, glyphName: name, described };
     const colour = described === 'd1' ? 'd1-glyph' : step.scope.context.colour;
-    const state: GraphicsState = { ...this.state, ctm: multiply(font.glyphMatrix, textSpace) };
+    const state: GraphicsState = { ...this.frame.state, ctm: multiply(font.glyphMatrix, textSpace) };
     // Table 112, Resources: without it the glyph procedures' names "shall be looked up in the resource dictionary of the page on which the font is used".
     // The procedure of hidden text is hidden whole, and a reader need not run it.
     const scope = this.childScope(step.scope, {
@@ -3900,7 +3881,7 @@ class Interpreter {
     if (coloured) {
       this.colouredGlyphPaints++;
     }
-    this.paintWith('text', coloured ? this.state.fill : undefined, undefined, step, hidden, undefined, model);
+    this.paintWith('text', coloured ? this.frame.state.fill : undefined, undefined, step, hidden, undefined, model);
     return { font, value, stream, data, described, paint };
   }
 
@@ -3990,14 +3971,14 @@ class Interpreter {
   }
 
   private currentColour(target: 'fill' | 'stroke', { scope }: Step): ColorSpaceUse | undefined {
-    return scope.context.colour === 'used' ? this.state[target] : this.ignored[target];
+    return scope.context.colour === 'used' ? this.frame.state[target] : this.frame.ignored[target];
   }
 
   private select(target: 'fill' | 'stroke', use: ColorSpaceUse, { scope }: Step): void {
     if (scope.context.colour === 'used') {
-      this.state = target === 'fill' ? { ...this.state, fill: use } : { ...this.state, stroke: use };
+      this.frame.state = target === 'fill' ? { ...this.frame.state, fill: use } : { ...this.frame.state, stroke: use };
     } else {
-      this.ignored = target === 'fill' ? { ...this.ignored, fill: use } : { ...this.ignored, stroke: use };
+      this.frame.ignored = target === 'fill' ? { ...this.frame.ignored, fill: use } : { ...this.frame.ignored, stroke: use };
     }
     stopAt(this.handlers.select?.({ target, use, context: scope.context, sequence: this.sequence++, skippable: scope.skippable }));
   }
@@ -4040,7 +4021,7 @@ class Interpreter {
     );
     const use: ColorSpaceUse = { ...current, components, pattern };
     if (used) {
-      this.state = target === 'fill' ? { ...this.state, fill: use } : { ...this.state, stroke: use };
+      this.frame.state = target === 'fill' ? { ...this.frame.state, fill: use } : { ...this.frame.state, stroke: use };
     } else {
       this.select(target, use, step);
     }
@@ -4070,7 +4051,7 @@ class Interpreter {
   // 14.6, Table 320: BMC and BDC begin a sequence "terminated by a balancing EMC operator"; BDC's properties are "either an inline dictionary containing the property list or a name object associated with it in the Properties subdictionary".
   private marked(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
     if (operator === 'BMC' || operator === 'BDC') {
-      if (this.markedContent.length >= MAX_STATE_DEPTH) {
+      if (this.frame.markedContent.length >= MAX_STATE_DEPTH) {
         throw new ResourceLimitError('marked-content-depth', `marked content nests deeper than ${String(MAX_STATE_DEPTH)}`);
       }
       const [tag, list] = values;
@@ -4082,13 +4063,13 @@ class Interpreter {
       const optional = marksOptional && this.optionalContent !== undefined;
       const visibility = optional ? this.visibility(named) : 'none';
       const hides = visibility === 'hidden' || visibility === 'contested';
-      const position = this.markedContent.length;
+      const position = this.frame.markedContent.length;
       let shown: MarkedContent['optionalContent'];
       if (visibility !== 'none') {
         shown = hides ? 'hidden' : 'visible';
       }
-      this.markedContent = [
-        ...this.markedContent,
+      this.frame.markedContent = [
+        ...this.frame.markedContent,
         {
           id: this.markedContentIds++,
           tag: nameBytes(tag),
@@ -4097,14 +4078,14 @@ class Interpreter {
           ...(marksOptional && this.reached(named) !== undefined
             ? { optionalContentValue: named, optionalContentDepth: step.scope.optionalContentValues.length }
             : null),
-          hiddenFrom: hides ? position : this.markedContent.at(-1)?.hiddenFrom,
-          agreedFrom: visibility === 'hidden' ? position : this.markedContent.at(-1)?.agreedFrom,
-          textObject: this.textObject,
+          hiddenFrom: hides ? position : this.frame.markedContent.at(-1)?.hiddenFrom,
+          agreedFrom: visibility === 'hidden' ? position : this.frame.markedContent.at(-1)?.agreedFrom,
+          textObject: this.frame.textObject,
         },
       ];
     } else if (operator === 'EMC') {
-      const open = this.markedContent.at(-1);
-      if (open === undefined || this.markedContent.length <= this.markedFloor) {
+      const open = this.frame.markedContent.at(-1);
+      if (open === undefined || this.frame.markedContent.length <= this.frame.markedFloor) {
         this.warn('marked-content-unbalanced', `${step.where}: no marked-content sequence is open in this stream`, false);
         // Renderers end the sequence the drawing stream opened, which changes what optional content hides after it.
         if (this.optionalContent !== undefined && open?.hiddenFrom !== undefined) {
@@ -4112,10 +4093,10 @@ class Interpreter {
         }
       } else {
         // 14.6: "each pair of matching operators (BMC … EMC, BDC … EMC, or BT … ET) shall be properly (separately) nested"; renderers end a sequence that is not at its EMC, and so does this. The crossing is reported only where optional content is read, which it can hide.
-        if (this.optionalContent !== undefined && open.textObject !== this.textObject) {
+        if (this.optionalContent !== undefined && open.textObject !== this.frame.textObject) {
           this.warn('marked-content-unbalanced', `${step.where}: the marked-content sequence crosses the boundary of a text object`, false);
         }
-        this.markedContent = this.markedContent.slice(0, -1);
+        this.frame.markedContent = this.frame.markedContent.slice(0, -1);
       }
     } else {
       return operator === 'MP' || operator === 'DP';
@@ -4131,22 +4112,22 @@ class Interpreter {
     const at = (index: number): number => number(values, index);
     // A draw handler is given the path as content builds it, with every segment and curve.
     if (this.draw !== undefined) {
-      this.rawPath ??= new PathRecorder(this.state.ctm, this.maxPathPoints);
-      this.recorded = undefined;
-      this.rawPath.operate(operator, at);
+      this.frame.rawPath ??= new PathRecorder(this.frame.state.ctm, this.maxPathPoints);
+      this.frame.recorded = undefined;
+      this.frame.rawPath.operate(operator, at);
     }
     // Only a cover handler is told of the path flattened, and of the clips made of such paths.
     if (this.handlers.cover !== undefined) {
       // The path takes the CTM when its first segment is added; cm may not appear inside a path object (8.2; Annex L, Figure 9).
-      this.path ??= new PathBuilder(this.state.ctm);
-      this.path.operate(operator, at);
+      this.frame.path ??= new PathBuilder(this.frame.state.ctm);
+      this.frame.path.operate(operator, at);
     }
     return true;
   }
 
   private recordedPath(raw: PathRecorder): RawPath {
-    this.recorded ??= raw.path();
-    return this.recorded;
+    this.frame.recorded ??= raw.path();
+    return this.frame.recorded;
   }
 
   // The recorded path as a draw handler is given it: without its points when it has more lines, curves and closing lines than `most`, since such a path is refused from its verbs alone, its verbs then taken from the copy already made or else copied alone; the copy without points is not kept, so that a paint and a clip of the same path, whose bounds differ, each get their own.
@@ -4154,46 +4135,46 @@ class Interpreter {
     if (most === undefined || raw.segments <= most) {
       return this.recordedPath(raw);
     }
-    const { recorded } = this;
+    const { recorded } = this.frame;
     return recorded === undefined ? raw.verbsOnly() : { matrix: recorded.matrix, verbs: recorded.verbs, points: new Float64Array(0) };
   }
 
   // What a path-painting operator draws, closing the path first for s, b and b* (Table 60); nothing when no path was built.
   private pathShape(operator: string): DrawShape | undefined {
-    const raw = this.rawPath;
+    const raw = this.frame.rawPath;
     if (raw === undefined) {
       return undefined;
     }
     if (CLOSING_PAINTS.has(operator)) {
       raw.close();
-      this.recorded = undefined;
+      this.frame.recorded = undefined;
     }
     return { kind: 'path', path: this.drawnPath(raw, this.maxDrawnPathSegments), rule: EVEN_ODD_PAINTS.has(operator) ? 'even-odd' : 'nonzero' };
   }
 
   // 8.5.4: "After the path has been painted, the clipping path in the graphics state shall be set to the intersection of the current clipping path and the newly constructed path."
   private endPath(scope: Scope): void {
-    if (this.pendingClip !== undefined) {
-      if (this.path !== undefined) {
-        this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
+    if (this.frame.pendingClip !== undefined) {
+      if (this.frame.path !== undefined) {
+        this.frame.state = { ...this.frame.state, clip: this.frame.state.clip.intersect(this.frame.path, this.frame.pendingClip) };
       }
-      if (this.rawPath !== undefined) {
+      if (this.frame.rawPath !== undefined) {
         this.addDrawClip(
           {
             kind: 'path',
-            path: this.drawnPath(this.rawPath, this.maxDrawnClipSegments),
-            rule: this.pendingClip,
+            path: this.drawnPath(this.frame.rawPath, this.maxDrawnClipSegments),
+            rule: this.frame.pendingClip,
             origin: 'content',
-            parent: this.state.drawClip,
+            parent: this.frame.state.drawClip,
           },
           scope,
         );
       }
     }
-    this.pendingClip = undefined;
-    this.path = undefined;
-    this.rawPath = undefined;
-    this.recorded = undefined;
+    this.frame.pendingClip = undefined;
+    this.frame.path = undefined;
+    this.frame.rawPath = undefined;
+    this.frame.recorded = undefined;
   }
 
   // 12.7.2, Table 218: the interactive form dictionary's NeedAppearances.
@@ -4350,12 +4331,14 @@ class Interpreter {
   // 11.7.4.5, Table 149: whether an overprinting fill still paints every process colorant, and so hides what they showed. In overprint mode 1 a DeviceCMYK component of 0 leaves its colorant (8.6.7); renderers read an ICCBased space of four components in the same way or not, and an Indexed space gives no component here, so both count as leaving one unless every component is known to be above 0. Ghostscript 10.05.1 reads a component below 0, which 8.6.8, Table 74, does not allow, as 0.
   private paintsProcess({ space, components }: ColorSpaceUse): boolean {
     const count = processComponents(value => (value?.kind === 'stream' ? value : this.quietly(value)), space);
-    return count !== undefined && (count !== 4 || this.state.overprintMode === 0 || (components.length === 4 && components.every(component => component > 0)));
+    return (
+      count !== undefined && (count !== 4 || this.frame.state.overprintMode === 0 || (components.length === 4 && components.every(component => component > 0)))
+    );
   }
 
   // Only fills that mark the page count: not those in a pattern cell, a glyph procedure or a soft mask's group.
   private cover(scope: Scope): void {
-    const { fillAlpha, blendMode, softMask, fill, fillOverprint, clip, group } = this.state;
+    const { fillAlpha, blendMode, softMask, fill, fillOverprint, clip, group } = this.frame.state;
     if (fillAlpha !== 1 || blendMode !== 'Normal' || softMask !== undefined || !this.opaque(fill.space)) {
       return;
     }
@@ -4369,7 +4352,7 @@ class Interpreter {
     if (fillOverprint && !this.paintsProcess(fill)) {
       return;
     }
-    for (const rectangle of this.path?.axisAlignedRectangles() ?? []) {
+    for (const rectangle of this.frame.path?.axisAlignedRectangles() ?? []) {
       const [left, bottom, right, top] = rectangle;
       const placed = clip.classifyQuad([left, bottom, right, bottom, right, top, left, top]);
       if (placed !== 'outside' && placed !== 'unknown') {
@@ -4387,8 +4370,8 @@ class Interpreter {
       const shape = this.draw === undefined ? undefined : this.pathShape(operator);
       this.paintWith(
         paint,
-        paint === 'stroke' ? this.state.stroke : this.state.fill,
-        paint === 'fill-stroke' ? this.state.stroke : undefined,
+        paint === 'stroke' ? this.frame.state.stroke : this.frame.state.fill,
+        paint === 'fill-stroke' ? this.frame.state.stroke : undefined,
         step,
         hidden,
         shape,
@@ -4399,10 +4382,10 @@ class Interpreter {
       }
       this.endPath(scope);
     } else if (operator === 'W' || operator === 'W*') {
-      this.pendingClip = operator === 'W' ? 'nonzero' : 'even-odd';
+      this.frame.pendingClip = operator === 'W' ? 'nonzero' : 'even-odd';
     } else if (operator === 'n') {
-      if (this.pendingClip !== undefined) {
-        this.emitPaint('clip', [this.state.fill, this.state.stroke], scope);
+      if (this.frame.pendingClip !== undefined) {
+        this.emitPaint('clip', [this.frame.state.fill, this.frame.state.stroke], scope);
       }
       this.endPath(scope);
     } else if (operator === 'Do') {
@@ -4451,7 +4434,7 @@ class Interpreter {
       const { sources, colour } = scope.context;
       const drawing: FormDrawing = {
         source: { kind: 'form', reference },
-        base: this.state,
+        base: this.frame.state,
         parent: sources,
         colour,
         markedContent: 'inherit',
@@ -4483,7 +4466,7 @@ class Interpreter {
       if (object.dictionary.get(IMAGE_MASK)?.kind === 'reference' || object.dictionary.get(COLOR_SPACE) !== undefined) {
         this.ambiguity(`${where}: an image mask with a ColorSpace or an indirect ImageMask`);
       }
-      this.paintWith('image-mask', this.state.fill, undefined, imageStep, hidden, this.imageShape(object, value));
+      this.paintWith('image-mask', this.frame.state.fill, undefined, imageStep, hidden, this.imageShape(object, value));
     } else {
       this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], imageStep.scope, hidden, this.imageShape(object, value));
     }
@@ -4495,21 +4478,21 @@ class Interpreter {
 
   // The key of a draw of a form that can be skipped, or undefined for a form an edit set or added, whose data its caller may change without an edit, and for a draw under a current transformation matrix that is not finite or in a tiling cell a paint under one draws, whose paints a consumer reports as having no position, which the key, leaving out the matrix, cannot tell from a draw under a finite one. Its parts other than colours and sources are a few numbers each, and colours and sources are described once for each object, so a key costs a bounded amount whatever the content.
   private formKey({ scope }: Step, reference: PdfReference, hidden: Hiding, revision: number): string | undefined {
-    if (this.memo === undefined || this.document.objects.changes.has(reference.objectNumber) || !finiteMatrix(this.state.ctm) || this.unplacedCells > 0) {
+    if (this.memo === undefined || this.document.objects.changes.has(reference.objectNumber) || !finiteMatrix(this.frame.state.ctm) || this.unplacedCells > 0) {
       return undefined;
     }
     const key = this.memo.key({
       reference: dottedReferenceKey(reference),
       revision,
       depth: this.depth,
-      active: this.activeStreams,
+      active: this.frame.activeStreams,
       sources: scope.context.sources,
       colour: scope.context.colour,
       resourceChain: scope.resourceChain,
       inherited: scope.inherited,
       hidden,
-      markedContent: this.markedContent,
-      state: this.state,
+      markedContent: this.frame.markedContent,
+      state: this.frame.state,
     });
     return key;
   }
@@ -4678,7 +4661,7 @@ class Interpreter {
     const shape = this.draw === undefined ? undefined : inlineShape(image);
     if (isMask) {
       this.maskBits(step.where, maskBits);
-      this.paintWith('inline-image-mask', this.state.fill, undefined, step, undefined, shape);
+      this.paintWith('inline-image-mask', this.frame.state.fill, undefined, step, undefined, shape);
       return;
     }
     this.emitPaint('inline-image', use === undefined ? [] : [use], scope, undefined, shape);

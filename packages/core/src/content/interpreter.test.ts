@@ -794,6 +794,14 @@ describe('transparency', () => {
     expect(covers.map(cover => cover.rectangle)).toStrictEqual([[0, 0, 10, 10]]);
   });
 
+  it('applies the glyphs a text object adds to the clip to its own stream, not to a form drawn inside it', () => {
+    // 9.3.6 applies them at the ET of their text object, which the ET of the form, with no BT before it, does not end.
+    const { covers } = run({ content: 'BT /F1 10 Tf 7 Tr (A) Tj /Fm Do ET', resources: '/Font<</F1 101 0 R>>/XObject<</Fm 140 0 R>>' }, [
+      form(140, '/BBox[0 0 100 100]', 'ET 0 0 10 10 re f'),
+    ]);
+    expect(covers.map(cover => cover.rectangle)).toStrictEqual([[0, 0, 10, 10]]);
+  });
+
   it('resets transparency inside a transparency group and records how the group is composited', () => {
     const { covers, paints } = run(
       {
