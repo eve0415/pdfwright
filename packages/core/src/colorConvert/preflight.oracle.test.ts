@@ -4,7 +4,6 @@ import { readFile } from 'node:fs/promises';
 
 import { describe, expect, it } from 'vitest';
 
-import { pdfDate } from '../date/pdfDate.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
@@ -31,7 +30,6 @@ const base = buildPdf([
 const fixture = async (name: string): Promise<Uint8Array> =>
   Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));
 const output = parseIccProfile(await fixture('fogra28l.icc'));
-const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
 
 // ICC.1:2022, 7.2.5 Table 18: the profile class is the four bytes at offset 12, so a copy with only that signature changed differs from the original in class alone.
 const withClass = async (name: string, profileClass: string): Promise<Uint8Array> => {
@@ -128,12 +126,6 @@ describe('colour conversion preflight', () => {
     expect(document.save().toBytes()).toStrictEqual(before);
   });
 
-  it('skips the PieceInfo check when the caller invalidates application data', () => {
-    expect(() => {
-      checkConversionRefusals(documentWith('page', 'PieceInfo'), output, { applicationData: { invalidate: date } });
-    }).not.toThrow();
-  });
-
   it('ignores PieceInfo on an object nothing reachable references', () => {
     const page = { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>>>' };
     const orphan = loaded([page, { number: 4, body: '<</PieceInfo<</App<<>>>>>>' }]);
@@ -154,12 +146,6 @@ describe('colour conversion preflight', () => {
     expect(() => {
       checkConversionRefusals(document, output);
     }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'unreadable-resource' }));
-  });
-
-  it('allows explicit removal of application data', () => {
-    expect(() => {
-      checkConversionRefusals(documentWith('page', 'PieceInfo'), output, { applicationData: 'remove' });
-    }).not.toThrow();
   });
 
   it('finds PieceInfo on a reachable form', () => {
@@ -231,14 +217,11 @@ describe('colour conversion preflight', () => {
     }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'unreadable-resource' }));
   });
 
-  it('refuses DefaultGray unless removal is selected', () => {
+  it('refuses DefaultGray', () => {
     const document = withDefault('DefaultGray');
     expect(() => {
       checkConversionRefusals(document, output);
     }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'default-gray' }));
-    expect(() => {
-      checkConversionRefusals(document, output, { removeDefaultGray: true });
-    }).not.toThrow();
   });
 
   it.each([

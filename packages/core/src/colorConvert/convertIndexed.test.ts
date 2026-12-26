@@ -1,10 +1,11 @@
 import type { ColorSource, ColorTransformOptions } from '../color/createColorTransform.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 
-import { readFile } from 'node:fs/promises';
-
 import { describe, expect, it } from 'vitest';
 
+import displayP3 from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
@@ -23,11 +24,8 @@ import { convertToCmyk } from './convertToCmyk.ts';
 const convertIndexedSpaces = inOperationOf(convertIndexedSpacesRaw);
 const decodedData = inOperationOf(decodedDataRaw);
 
-const fixture = async (name: string): Promise<Uint8Array> =>
-  Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));
-const source = parseIccProfile(await fixture('sRGB.icm'));
-const destination = parseIccProfile(await fixture('fogra28l.icc'));
-const displayP3 = await fixture('DisplayP3-v4.icc');
+const source = parseIccProfile(srgbBytes);
+const destination = parseIccProfile(fograBytes);
 const grayIcc = parseIccProfile(
   iccProfileBytes({
     profileClass: 'mntr',

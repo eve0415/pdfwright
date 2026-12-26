@@ -9,6 +9,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
+import type { OverprintSearch } from './overprintResources.ts';
 import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
@@ -17,7 +18,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { effectiveResources, inherited } from '../document/loadedPage.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -38,6 +39,7 @@ import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 import { CategoryWalk } from './categoryItems.ts';
 import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
+import { searchOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, intentOf, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
@@ -175,12 +177,6 @@ const INLINE_SPACES: ReadonlySet<string> = new Set([...OPERAND_SPACES, 'G', 'CMY
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
-/** The overprint state names that conversion in a resource dictionary adds, and the steps the search takes. */
-interface OverprintSearch {
-  readonly names: OverprintNames;
-  readonly steps: number;
-}
-
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 // A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
@@ -277,7 +273,6 @@ interface Facts {
   readonly id: number;
   readonly encoded: number;
   readonly decoded: number;
-  readonly first: string | undefined;
   readonly reads: ReadonlyArray<Read>;
   /** The names its Do operators select, whose value is whether each is an image mask, which conversion reads only under overprint mode 1. */
   readonly masks: ReadonlyArray<Read>;
@@ -285,7 +280,6 @@ interface Facts {
   readonly lookups: ReadonlyArray<Lookup>;
   bytes: StreamBytes | undefined;
   reached: boolean;
-  interpreted: boolean;
   /** The values of its lookups were computed for a reach, so computing them for another is charged. */
   footprinted: boolean;
 }
@@ -843,7 +837,8 @@ class PaintScan {
   private readonly walkedKeys = new Set<string>();
   private readonly overprintNames = new Map<string, OverprintSearch>();
   private readonly imageNames = new Map<string, InlineNameIndex>();
-  private outputCount = 0;
+  /** The next of the numbers that stream data, planned outputs and fallback scopes are told apart by. */
+  private nextNumber = 0;
   private readonly inherited: ReadonlySet<string>;
   private readonly patternSpace: PdfName | undefined;
   phase: 'painted' | 'fallback' = 'painted';
@@ -1218,7 +1213,7 @@ class PaintScan {
     // Equal digests group data, and the bytes decide, so that a collision cannot make different data equal.
     let id = group.find(item => sameStreamBytes(item.bytes, bytes))?.id;
     if (id === undefined) {
-      id = this.outputCount++;
+      id = this.nextNumber++;
       group.push({ bytes, id });
       this.data.set(key, group);
     }
@@ -1285,18 +1280,7 @@ class PaintScan {
     if (known !== undefined) {
       return known;
     }
-    const states = this.dictionary(scope.entries.get(EXT_G_STATE));
-    let steps = 0;
-    let found: OverprintNames | undefined;
-    for (let index = 0; found === undefined; index += 2) {
-      const names = { off: `PWOPM${String(index)}`, on: `PWOPM${String(index + 1)}` };
-      steps++;
-      // The same search as `chooseOverprintNames`, which the writers of the other passes use.
-      if (states?.has(pdfName(names.off).bytes) !== true && states?.has(pdfName(names.on).bytes) !== true) {
-        found = names;
-      }
-    }
-    const result = { names: found, steps };
+    const result = searchOverprintNames(this.dictionary(scope.entries.get(EXT_G_STATE)));
     this.overprintNames.set(id, result);
     return result;
   }
@@ -1433,13 +1417,11 @@ class PaintScan {
       id: this.intern(`facts ${key}`),
       encoded: invocation.stream?.data.byteLength ?? data.byteLength,
       decoded: data.byteLength,
-      first: first?.operator,
       ...(invocation.kind === 'page'
         ? { reads: [], masks: [], lookups: [] }
         : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.intern(text) })),
       bytes: data,
       reached: false,
-      interpreted: false,
       footprinted: false,
     };
     this.facts.set(key, facts);
@@ -1474,7 +1456,7 @@ class PaintScan {
     if (found !== undefined) {
       return found.id;
     }
-    const id = this.outputCount++;
+    const id = this.nextNumber++;
     group.push({ bytes, id });
     this.outputs.set(key, group);
     return id;
@@ -1484,7 +1466,6 @@ class PaintScan {
   private interpret(invocation: Invocation, facts: Facts, state: ColorEntryState): Interpretation {
     const again = facts.bytes === undefined;
     const bytes = this.bytesFor(invocation, facts);
-    facts.interpreted = true;
     const lookUp = (value: PdfDirectObject | undefined): PdfObject | undefined => this.lookUp(value);
     let uses: ContentUses;
     let output: Interpretation['output'];
@@ -2492,7 +2473,7 @@ class PaintScan {
   fallbackScope(entries: PdfDictionaryEntries): Scope {
     let id = this.fallbackScopes.get(entries);
     if (id === undefined) {
-      id = `visit ${String(this.outputCount++)}`;
+      id = `visit ${String(this.nextNumber++)}`;
       this.fallbackScopes.set(entries, id);
     }
     return this.scope(entries, { id, dictionary: id, holder: id, useScope: id, page: false });
@@ -2676,14 +2657,6 @@ class PaintScan {
   }
 }
 
-const internalsFor = (document: LoadedDocument): DocumentInternals => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
-  return internals;
-};
-
 /**
  * The rendering intents with which content paints shadings, found by following, from every page and annotation appearance, the forms that content paints, the coloured tiling patterns it paints with and the d0 glyphs of Type 3 fonts its text shows, each in the graphics state it starts in, and then the patterns and glyphs of carriers that nothing paints from their own start, where only intents their content selects are known and the shading patterns it selects take none.
  * A direct shading or shading pattern is recorded under the page or carrier key of the resource dictionary its name resolves in, as the shading plans key it.
@@ -2695,7 +2668,7 @@ const scanShadingIntents = (
   budget: WorkBudget,
   inherited: ReadonlySet<string> = new Set(),
 ): ShadingIntents => {
-  const internals = internalsFor(document);
+  const internals = requireInternals(document);
   const scan = new PaintScan(document, internals, { options, mode: 'intents', budget, cache: spaceCache(), inherited });
   const seen = carrierSeen();
   const listed: Array<{ readonly page: number; readonly carriers: ReadonlyArray<ResourceCarrier> }> = [];
@@ -3130,7 +3103,7 @@ export const scanPaint = (
   budget: WorkBudget = carrierScanBudget(options.maxCarrierScanSteps),
   patternSpace?: PdfName,
 ): PaintPlan => {
-  const internals = internalsFor(document);
+  const internals = requireInternals(document);
   const cache = spaceCache();
   const scan = new PaintScan(document, internals, { options, mode: 'plan', budget, cache, patternSpace });
   for (let index = 0; index < document.pageCount; index++) {

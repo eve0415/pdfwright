@@ -3,7 +3,6 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { ShadingItems } from './categoryItems.ts';
 import type { SpotSpaces } from './convertSpots.ts';
@@ -13,7 +12,7 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { PlannedSpace } from './shadingSpace.ts';
 import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFunction.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -37,6 +36,7 @@ import { convertedBackground, convertedShadingFunction } from './shadingFunction
 import { planShadingSpace } from './shadingSpace.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { sampledFunctions, writeCmykFunction } from './stitchCmykFunction.ts';
+import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface MeshConversionReport {
   readonly meshes: number;
@@ -60,31 +60,27 @@ interface MeshScan extends ShadingItems {
   readonly spots: SpotSpaces;
 }
 
-interface MeshPlan {
+interface MeshTarget {
   readonly reference: PdfReference;
   readonly shading: PdfStream;
-  readonly data: StreamBytes;
-  readonly decode: PdfDirectObject | undefined;
-  readonly background: PdfDirectObject | undefined;
-  readonly discarded: ReadonlyArray<PdfReference>;
-  readonly function: ConvertedCmykFunction | undefined;
-  /** The space that alone is replaced for a mesh whose vertices or function give tints or indices. */
-  readonly space: PlannedSpace | undefined;
-  readonly outputComponentBits: number | undefined;
-  readonly outputCoordinateBits: number | undefined;
-  readonly outputType: 4 | undefined;
-  readonly triangles: number | undefined;
-  readonly cappedTriangles: number | undefined;
 }
 
+/** The vertex data of a mesh written anew in DeviceCMYK. */
 interface EncodedMesh {
   readonly data: Uint8Array;
-  readonly outputComponentBits: number;
-  readonly outputCoordinateBits: number | undefined;
-  readonly outputType: 4 | undefined;
-  readonly triangles: number | undefined;
-  readonly cappedTriangles: number | undefined;
+  readonly componentBits: number;
+  /** For a mesh refined into free-form triangles (Type 4) with flags of eight bits: the width of their coordinates and how many are still off. Undefined for one whose vertices alone are converted. */
+  readonly refined: { readonly coordinateBits: number; readonly cappedTriangles: number } | undefined;
 }
+
+/** What conversion changes of a mesh whose colours are its own: the function that its vertices give inputs of, or the colours of the vertices. */
+type ConvertedMeshPlan = MeshTarget & {
+  readonly background: PdfDirectObject | undefined;
+  readonly discarded: ReadonlyArray<PdfReference>;
+} & ({ readonly kind: 'function'; readonly function: ConvertedCmykFunction } | ({ readonly kind: 'vertices'; readonly decode: PdfDirectObject } & EncodedMesh));
+
+/** A mesh whose vertices or function give tints or indices has its space alone replaced. */
+type MeshPlan = ConvertedMeshPlan | (MeshTarget & { readonly kind: 'space'; readonly space: PlannedSpace });
 
 const SHADING_TYPE = pdfName('ShadingType').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -95,7 +91,6 @@ const VERTICES_PER_ROW = pdfName('VerticesPerRow').bytes;
 const DECODE = pdfName('Decode').bytes;
 const BACKGROUND = pdfName('Background').bytes;
 const FUNCTION = pdfName('Function').bytes;
-const MAX_MESH_WORKING_BYTES = 4 * 1024 * 1024;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -209,25 +204,7 @@ const functionMesh = (
     };
     scan.functions.set(text, planned);
   }
-  const originalDecode = shading.dictionary.get(DECODE);
-  if (originalDecode === undefined) {
-    return invalid('function-driven mesh Decode is missing');
-  }
-  return {
-    reference,
-    shading,
-    data: shading.data,
-    decode: originalDecode,
-    background,
-    discarded: color.kind === 'reference' ? [color] : [],
-    function: planned.converted,
-    space: undefined,
-    outputComponentBits: undefined,
-    outputCoordinateBits: undefined,
-    outputType: undefined,
-    triangles: undefined,
-    cappedTriangles: undefined,
-  };
+  return { kind: 'function', reference, shading, background, discarded: color.kind === 'reference' ? [color] : [], function: planned.converted };
 };
 
 const validateLattice = (type: 4 | 5 | 6 | 7, verticesPerRow: number | undefined, records: number | undefined): void => {
@@ -246,54 +223,35 @@ const encodedMesh = (config: { scan: MeshScan; shading: PdfStream; type: 4 | 5 |
   if (typeof data === 'string') {
     return invalid(`mesh stream cannot be decoded: ${data}`);
   }
-  const maxBytes = Math.min(internals.maxDecodedBytes, MAX_MESH_WORKING_BYTES);
+  const maxBytes = Math.min(internals.maxDecodedBytes, CONVERSION_WORKING_BYTES);
   const parameters = meshParameters({ internals, shading, type, channels, transform, maxBytes });
   const verticesPerRow = type === 5 ? integer(internals, shading.dictionary.get(VERTICES_PER_ROW), 'VerticesPerRow') : undefined;
-  const refined =
-    channels === 3
-      ? subdivideMesh(data, {
-          type,
-          coordinateBits: parameters.coordinateBits,
-          componentBits: parameters.componentBits,
-          flagBits: parameters.flagBits,
-          decode: parameters.decode,
-          verticesPerRow,
-          transform,
-          destination: scan.options.outputProfile,
-          lut8LabEncoding: scan.options.lut8LabEncoding,
-          maxBytes: parameters.maxBytes,
-        })
-      : undefined;
-  const converted = refined === undefined ? convertMeshSamples(data, parameters) : undefined;
-  validateLattice(type, verticesPerRow, converted?.records);
-  return {
-    data: deflateZlib(refined?.data ?? converted?.data ?? data),
-    outputComponentBits: refined?.componentBits ?? parameters.outputComponentBits,
-    outputCoordinateBits: refined?.coordinateBits,
-    outputType: refined === undefined ? undefined : 4,
-    triangles: refined?.triangles,
-    cappedTriangles: refined?.cappedTriangles,
-  };
+  if (channels === 3) {
+    const refined = subdivideMesh(data, {
+      type,
+      coordinateBits: parameters.coordinateBits,
+      componentBits: parameters.componentBits,
+      flagBits: parameters.flagBits,
+      decode: parameters.decode,
+      verticesPerRow,
+      transform,
+      destination: scan.options.outputProfile,
+      lut8LabEncoding: scan.options.lut8LabEncoding,
+      maxBytes: parameters.maxBytes,
+    });
+    validateLattice(type, verticesPerRow, undefined);
+    return {
+      data: deflateZlib(refined.data),
+      componentBits: refined.componentBits,
+      refined: { coordinateBits: refined.coordinateBits, cappedTriangles: refined.cappedTriangles },
+    };
+  }
+  const converted = convertMeshSamples(data, parameters);
+  validateLattice(type, verticesPerRow, converted.records);
+  return { data: deflateZlib(converted.data), componentBits: parameters.outputComponentBits, refined: undefined };
 };
 
-/** The plan of a mesh of which `space` is all that changes. */
-const keptMesh = ({ reference, shading }: { reference: PdfReference; shading: PdfStream }, space: PlannedSpace): MeshPlan => ({
-  reference,
-  shading,
-  data: shading.data,
-  decode: undefined,
-  background: undefined,
-  discarded: space.discarded,
-  function: undefined,
-  space,
-  outputComponentBits: undefined,
-  outputCoordinateBits: undefined,
-  outputType: undefined,
-  triangles: undefined,
-  cappedTriangles: undefined,
-});
-
-const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: PdfStream }, resources: PdfDictionaryEntries): MeshPlan | undefined => {
+const meshPlan = (scan: MeshScan, target: MeshTarget, resources: PdfDictionaryEntries): MeshPlan | undefined => {
   const { reference, shading } = target;
   const { internals, options, usage } = scan;
   const type = meshKind(integer(internals, shading.dictionary.get(SHADING_TYPE), 'ShadingType'));
@@ -313,8 +271,8 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
   const intent =
     options.intent === undefined || options.intent === 'document' ? (usage.indirect.get(reference.objectNumber) ?? 'relativeColorimetric') : options.intent;
   if (space.kind !== 'rgb' && space.kind !== 'gray') {
-    const planned = planShadingSpace({ document: scan.document, resources, options, spots: scan.spots }, color, { resolved: space, intent });
-    return planned === undefined ? undefined : keptMesh(target, planned);
+    const planned = planShadingSpace({ document: scan.document, internals, resources, options, spots: scan.spots }, color, { resolved: space, intent });
+    return planned === undefined ? undefined : { kind: 'space', reference, shading, space: planned };
   }
   const channels = sourceChannels(space.kind);
   const transform = conversionTransform(options, space.source, intent);
@@ -322,21 +280,15 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
   if (shading.dictionary.get(FUNCTION) !== undefined) {
     return functionMesh(scan, { reference, shading, color, channels, transform, key: `${intent}|${spaceKey(space, scan.spots.memo.spaces)}`, background });
   }
-  const converted = encodedMesh({ scan, shading, type, channels, transform });
+  const encoded = encodedMesh({ scan, shading, type, channels, transform });
   return {
+    kind: 'vertices',
     reference,
     shading,
-    data: converted.data,
+    ...encoded,
     decode: outputDecode(internals, shading),
     background,
     discarded: color.kind === 'reference' ? [color] : [],
-    function: undefined,
-    space: undefined,
-    outputComponentBits: converted.outputComponentBits,
-    outputCoordinateBits: converted.outputCoordinateBits,
-    outputType: converted.outputType,
-    triangles: converted.triangles,
-    cappedTriangles: converted.cappedTriangles,
   };
 };
 
@@ -355,17 +307,17 @@ const scanResources = (scan: MeshScan, resources: PdfDictionaryEntries): void =>
   }
 };
 
-/** Converts unfunctioned Type 4–7 meshes to adaptively refined CMYK triangles, with the `document` intent under the intent that `usage` holds for each, samples the function of others, and replaces the alternate or base of a Separation, DeviceN or Indexed space. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections. */
+/**
+ * Converts Type 4–7 meshes, with the `document` intent under the intent that `usage` holds for each. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections.
+ * An RGB mesh without a Function is refined into CMYK triangles. A calibrated gray one has its vertices alone converted, and no error between them is measured. A mesh with a Function keeps its vertices and has the function sampled. A mesh in a Separation, DeviceN or Indexed space has the alternate or base of that space replaced.
+ */
 export const convertMeshShadings = (
   document: LoadedDocument,
   options: RewriteColorOptions,
   usage: ShadingIntents = shadingIntents(document, options),
   spots: SpotSpaces = spotSpaces(document),
 ): MeshConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const scan: MeshScan = {
     document,
     internals,
@@ -393,29 +345,25 @@ export const convertMeshShadings = (
   const functions = new Map<ConvertedCmykFunction, PdfReference>();
   for (const plan of scan.plans.values()) {
     const dictionary = new PdfDictionaryEntries(plan.shading.dictionary.entries());
-    dictionary.set(COLOR_SPACE, plan.space === undefined ? pdfName('DeviceCMYK') : plan.space.write());
-    if (plan.function !== undefined) {
+    dictionary.set(COLOR_SPACE, plan.kind === 'space' ? plan.space.write() : pdfName('DeviceCMYK'));
+    if (plan.kind === 'function') {
       dictionary.set(FUNCTION, writeCmykFunction(document, plan.function, functions));
-    } else if (plan.decode !== undefined) {
+    } else if (plan.kind === 'vertices') {
       dictionary.set(DECODE, plan.decode);
-      if (plan.outputComponentBits !== undefined) {
-        dictionary.set(BITS_PER_COMPONENT, { kind: 'integer', value: plan.outputComponentBits });
-      }
-      if (plan.outputCoordinateBits !== undefined) {
-        dictionary.set(BITS_PER_COORDINATE, { kind: 'integer', value: plan.outputCoordinateBits });
-      }
-      if (plan.outputType !== undefined) {
-        dictionary.set(SHADING_TYPE, { kind: 'integer', value: plan.outputType });
+      dictionary.set(BITS_PER_COMPONENT, { kind: 'integer', value: plan.componentBits });
+      if (plan.refined !== undefined) {
+        dictionary.set(BITS_PER_COORDINATE, { kind: 'integer', value: plan.refined.coordinateBits });
+        dictionary.set(SHADING_TYPE, { kind: 'integer', value: 4 });
         dictionary.set(BITS_PER_FLAG, { kind: 'integer', value: 8 });
         dictionary.delete(VERTICES_PER_ROW);
       }
       setFlateEncoded(dictionary);
     }
-    if (plan.background !== undefined) {
+    if (plan.kind !== 'space' && plan.background !== undefined) {
       dictionary.set(BACKGROUND, plan.background);
     }
-    document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.data) });
-    discarded.push(...plan.discarded);
+    document.set(plan.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(plan.kind === 'vertices' ? plan.data : plan.shading.data) });
+    discarded.push(...(plan.kind === 'space' ? plan.space.discarded : plan.discarded));
   }
   if (scan.plans.size > 0) {
     deleteDiscarded(document, internals, discarded);
@@ -423,15 +371,14 @@ export const convertMeshShadings = (
   }
   const approximations: Array<{ shading: PdfReference; kind: 'mesh-interpolation' | 'function-sampling'; cappedTriangles?: number }> = [];
   for (const plan of scan.plans.values()) {
-    const capped = plan.cappedTriangles;
-    const sampled = plan.space?.functions ?? (plan.function === undefined ? undefined : sampledFunctions(plan.function));
-    if (sampled === undefined) {
+    if (plan.kind === 'vertices') {
+      const capped = plan.refined?.cappedTriangles;
       if (capped === undefined) {
         approximations.push({ shading: plan.reference, kind: 'mesh-interpolation' });
       } else if (capped > 0) {
         approximations.push({ shading: plan.reference, kind: 'mesh-interpolation', cappedTriangles: capped });
       }
-    } else if (sampled.some(item => item.maxDeltaE2000 > DEFAULT_TOLERANCE)) {
+    } else if ((plan.kind === 'space' ? plan.space.functions : sampledFunctions(plan.function)).some(item => item.maxDeltaE2000 > DEFAULT_TOLERANCE)) {
       approximations.push({ shading: plan.reference, kind: 'function-sampling' });
     }
   }

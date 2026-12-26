@@ -1,12 +1,14 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { RevisedObjects } from '../operation/itemWork.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems, operationMemo } from '../operation/itemWork.ts';
 
 import { noteAmbiguousJpeg } from './conversionTransforms.ts';
 import { iccBasedRgb } from './profileObjects.ts';
@@ -67,6 +69,18 @@ export const inlineNameIndex = (category: PdfDictionaryEntries | undefined): Inl
   };
 };
 
+// The held indexes, and the first free index past each, at 8 bytes a number.
+const keptNames = operationMemo<InlineNameIndex>(({ held }) => held.length * 16);
+
+/** The index of the generated image names of `category`, an XObject category read through `objects`, made and charged once in an operation for all the contents whose resources name the category. */
+export const inlineNamesOf = (objects: RevisedObjects, category: PdfDictionaryEntries | undefined): InlineNameIndex =>
+  category === undefined
+    ? inlineNameIndex(undefined)
+    : keptNames(category, objects, () => {
+        chargeItems(category.size);
+        return inlineNameIndex(category);
+      });
+
 /** Adds each image that inline images of a content moved to as an image XObject of `resources`, noting those of a JPEG whose colour transform was assumed in the conversion `options` scope. */
 export const addInlineXObjects = (
   document: LoadedDocument,
@@ -77,10 +91,7 @@ export const addInlineXObjects = (
   if (images.length === 0) {
     return;
   }
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const category = internals.objects.deref(resources.get(XOBJECT));
   const mapped = category?.kind === 'dictionary' ? new PdfDictionaryEntries(category.entries.entries()) : new PdfDictionaryEntries();
   for (const image of images) {

@@ -10,7 +10,7 @@ import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -33,6 +33,7 @@ export interface IndexedConversionReport {
 
 interface IndexedContext {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly cache: SpaceCache;
@@ -73,10 +74,6 @@ interface ImageUpdate {
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 
-const invalid = (detail: string): never => {
-  throw new ValidationError(detail, 'color-space');
-};
-
 /** The Indexed space that takes the place of `space`, or a Pattern space over the one that takes the place of its underlying space, whose operands, an index, stay as they are. */
 const convertedIndexedResource = (options: RewriteColorOptions, space: SourceSpace): PdfDirectObject | undefined => {
   if (space.kind === 'indexed') {
@@ -96,11 +93,7 @@ const sourceSpaceOf = ({ document, resources, options, cache }: IndexedContext, 
 
 /** `unconverted` keeps the references of the ColorSpace categories found to hold nothing to convert, which holds for every resource dictionary that names them, so that none is read again. */
 const convertedResources = (context: IndexedContext, unconverted: Set<string>): ResourceResult => {
-  const { document, resources } = context;
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals, resources } = context;
   const oldColors = resources.get(COLOR_SPACE);
   const shared = oldColors?.kind === 'reference' ? referenceKey(oldColors) : undefined;
   const colors = shared !== undefined && unconverted.has(shared) ? undefined : internals.objects.deref(oldColors);
@@ -158,11 +151,7 @@ const planImages = (
   { images, intents }: { readonly images: CategoryItems<PdfReference>; readonly intents: ImageIntents },
   updates: Map<number, ImageUpdate>,
 ): void => {
-  const { document, resources, options } = context;
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals, resources, options } = context;
   for (const value of images.take(resources)) {
     const image = internals.objects.deref(value);
     if (image?.kind !== 'stream') {
@@ -194,10 +183,7 @@ const planCarriers = (
   page: { index: number; reference: PdfReference },
   state: { seen: CarrierSeen; updates: Array<CarrierUpdate>; unconverted: Set<string> },
 ): number => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   let count = 0;
   for (const carrier of resourceCarriers(internals, { ...page, resources: context.resources }, state.seen)) {
     const converted = convertedResources({ ...context, resources: carrier.resources }, state.unconverted);
@@ -244,15 +230,12 @@ export const convertIndexedSpaces = (
   options: RewriteColorOptions,
   intents: ImageIntents = imageIntents(document, options),
 ): IndexedConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const pages = new Map<string, PageUpdate>();
   const images = new Map<number, ImageUpdate>();
   const carriers: Array<CarrierUpdate> = [];
   const seen = carrierSeen();
-  const shared = { document, options, cache: spaceCache() };
+  const shared = { document, internals, options, cache: spaceCache() };
   const unconverted = new Set<string>();
   const items = imageItems(internals.objects);
   const visit = ({ resources }: ResourceVisit): void => {

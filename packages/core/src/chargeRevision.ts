@@ -156,7 +156,8 @@
  * They include `convertToCmyk` of a page with a calculator tint transform, an axial shading whose stitching function names one subfunction twice, which is sampled once, a patch mesh, whose quads and converted colours are charged as one value each, a calibrated gray mesh and a luminosity mask that paints the shading.
  * They include `convertToCmyk` of a page with a patch mesh in one colour and in coordinates of 0 to 1, whose quads follow its curved side as they do in larger coordinates, and of one with a patch whose sides are an S and a patch with an inward corner, whose quads follow them.
  * They include `convertToCmyk` of a page and a form that name one Shading and one Pattern category, whose entries are charged as one value each when they are gone through again for the form.
+ * They include `convertToCmyk` of an image behind FlateDecode then ASCIIHexDecode whose rows end before 1 MiB of spaces, of which the conversion decodes no more than one chunk, and of two pages that name one XObject category and each move an inline image to a name it does not hold, whose entries are charged as one value each once for both pages.
  * They include `convertToCmyk` of three pages, two that share one Resources object and one whose Resources name the same indirect categories, whose annotations share an appearance subdictionary and whose luminosity mask draws an RGB image in its group and in a form, with the image bytes of that conversion and of one refused for the Matte of the image's soft mask.
  * They include `listFonts` and `listColorants` of the same pages, which charge one value for each font, colorant or warning they repeat for the second of two pages that share one Resources object, whose categories are gone through for the first page alone or, in `listColorants`, once more to find what every page after the first repeats.
  */
-export const CHARGE_REVISION: number = 124;
+export const CHARGE_REVISION: number = 125;

@@ -3,7 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -42,10 +42,7 @@ export const stitchCmykFunction = (
   if (source.kind !== 'dictionary') {
     throw new ValidationError('stitching function is not a dictionary', 'color-space');
   }
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const children = internals.objects.deref(source.entries.get(pdfName('Functions').bytes));
   if (children?.kind !== 'array' || children.items.length === 0) {
     throw new ValidationError('stitching function has no subfunctions', 'color-space');

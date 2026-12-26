@@ -39,7 +39,7 @@ import { chargeImage } from '../operation/operation.ts';
 
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
-import { imageByteRows, readImageSample } from './imageRows.ts';
+import { grayImageRow, imageByteRows } from './imageRows.ts';
 import { numbersIn } from './indirectNumbers.ts';
 import { addInlineXObjects } from './inlineResources.ts';
 import { jpxColorFamily } from './jpxColor.ts';
@@ -409,28 +409,12 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
     refuse(scan, new UnsupportedFeatureError('luminosity image soft mask is preblended with an RGB Matte'));
     return undefined;
   }
-  const maximum = 2 ** bits - 1;
-  const outputMaximum = 2 ** outputBits - 1;
   let row = 0;
   for (const input of imageByteRows(data, inputRowBytes)) {
     if (stencil !== undefined && ranges !== undefined) {
       stencil.set(stencilRow(input, { width, channels: 3, bits, ranges }), row * stencilRowBytes);
     }
-    for (let pixel = 0; pixel < width; pixel++) {
-      const rgb = Array.from({ length: 3 }, (_, channel) => {
-        const raw = readImageSample(input, pixel * 3 + channel, bits) / maximum;
-        return (decode[channel * 2] ?? 0) + raw * ((decode[channel * 2 + 1] ?? 1) - (decode[channel * 2] ?? 0));
-      });
-      const luminance = rgbToGray(rgb);
-      const gray = Math.round(Math.min(1, Math.max(0, luminance)) * outputMaximum);
-      const offset = row * outputRowBytes + pixel * (outputBits / 8);
-      if (outputBits === 8) {
-        output[offset] = gray;
-      } else {
-        output[offset] = Math.floor(gray / 256);
-        output[offset + 1] = gray % 256;
-      }
-    }
+    grayImageRow(input, { width, bits, decode, gray: rgbToGray }, output.subarray(row * outputRowBytes, (row + 1) * outputRowBytes));
     row++;
   }
   const dictionary = new Entries(image.dictionary.entries());

@@ -23,7 +23,7 @@ describe('mesh bit records', () => {
       writer.write(bits, value);
     }
     writer.alignByte();
-    const bytes = writer.finish(6);
+    const bytes = writer.finish();
     expect(bytes).toStrictEqual(Uint8Array.of(0xa0, 0x10, 0x3f, 0xc0, 0x20, 0x00));
     const reader = new MeshBitReader(bytes);
     expect([reader.read(2), reader.read(8), reader.read(8), reader.read(8), reader.read(8), reader.read(8)]).toStrictEqual([2, 128, 64, 255, 0, 128]);
@@ -36,19 +36,28 @@ describe('mesh bit records', () => {
     writer.write(1, 1);
     writer.alignByte();
     writer.write(1, 1);
-    expect(writer.finish(2)).toStrictEqual(Uint8Array.of(0x80, 0x80));
+    expect(writer.finish()).toStrictEqual(Uint8Array.of(0x80, 0x80));
   });
 
-  it('rejects output beyond the mesh limit', () => {
-    const writer = new MeshBitWriter();
+  it('refuses the byte past its ceiling as that byte is written', () => {
+    const writer = new MeshBitWriter(2);
+    writer.write(16, 0x01_02);
+    const past = (): void => {
+      writer.write(8, 3);
+    };
+    expect(past).toThrow(ResourceLimitError);
+    expect(past).toThrow(expect.objectContaining({ reason: 'mesh-working-bytes' }));
+  });
+
+  it('refuses a padded last byte past its ceiling', () => {
+    const writer = new MeshBitWriter(1);
     writer.write(8, 1);
-    expect(() => writer.finish(0)).toThrow(ResourceLimitError);
-    expect(() => writer.finish(0)).toThrow(expect.objectContaining({ reason: 'mesh-working-bytes' }));
-    expect(writer.finish(1)).toStrictEqual(Uint8Array.of(0x01));
+    writer.write(1, 1);
+    expect(() => writer.finish()).toThrow(expect.objectContaining({ reason: 'mesh-working-bytes' }));
   });
 
   it('finishes an empty record as no bytes', () => {
-    expect(new MeshBitWriter().finish(0)).toStrictEqual(new Uint8Array());
+    expect(new MeshBitWriter(0).finish()).toStrictEqual(new Uint8Array());
   });
 });
 
@@ -91,7 +100,7 @@ describe('mesh field values', () => {
   ])('writes %d bits of %d', (bits, value, expected) => {
     const writer = new MeshBitWriter();
     writer.write(bits, value);
-    expect(writer.finish(4)).toStrictEqual(expected);
+    expect(writer.finish()).toStrictEqual(expected);
   });
 });
 
@@ -169,7 +178,7 @@ describe('properties', () => {
           }
         }
         const expected = referencePacking(fields);
-        const bytes = writer.finish(expected.length);
+        const bytes = writer.finish();
         expect(bytes).toStrictEqual(expected);
         const reader = new MeshBitReader(bytes);
         const values = fields.map(field => {

@@ -24,6 +24,21 @@ Colour conversion follows a shading pattern's own `ExtGState` to the resources o
 
 Image XObjects and inline images are converted alike, an inline image also when it names an RGB or calibrated gray space of the ColorSpace resources ([ISO 32000-1:2008, 8.9.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). An image mask has no colour space and stays as it is.
 
+The samples of an image XObject are decoded a row at a time, through FlateDecode and LZWDecode with their predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode and the Identity Crypt filter.
+A predictor's rows need not be the image's rows ([ISO 32000-1:2008, 7.4.4.3, Table 8](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and may be as long as the image row or 4 MiB, whichever is longer.
+`convertToCmyk` refuses an image XObject whose samples it cannot read through them:
+
+| The image XObject                                                                                | Error                     | `reason`               |
+| ------------------------------------------------------------------------------------------------ | ------------------------- | ---------------------- |
+| Data that decodes to fewer or more bytes than the rows its dimensions give                       | `ValidationError`         | `color-space`          |
+| Data that is damaged, such as a deflate block that is cut off                                    | `ParseError`              | `stream-data`          |
+| A Filter that is not a name or an array of names                                                 | `ValidationError`         | `color-space`          |
+| A malformed DecodeParms, such as one that is not a dictionary or whose Columns is not an integer | `ParseError`              | `stream-filter`        |
+| Any other filter, such as `CCITTFaxDecode` or `JBIG2Decode`                                      | `UnsupportedFeatureError` | `stream-filter`        |
+| A Crypt filter other than Identity                                                               | `UnsupportedFeatureError` | `crypt-filter`         |
+| More than 32 filters that decode                                                                 | `ResourceLimitError`      | `render-filter-stages` |
+| A predictor's row longer than both the image row and 4 MiB                                       | `ResourceLimitError`      | `predictor-row-bytes`  |
+
 ### Compressed RGB images
 
 RGB `DCTDecode` and `JPXDecode` image XObjects are kept encoded by default and listed in `images.keptRgbImages`. They are tagged with the source profile unless they already carry a colour space or, for JPX, name RGB in their `colr` box. Compressed RGB inline images move to ICC-tagged image XObjects, except those that name a CalRGB space of the ColorSpace resources, which tags them already.
@@ -74,13 +89,15 @@ Inside a luminosity mask whose group it converts to gray, which is a `DeviceRGB`
 
 A malformed `Matte` or preblended soft mask throws `ValidationError` with reason `color-space`, and a malformed image or shading is rejected as it would be outside a mask before either refusal.
 
+A shading mesh in such a mask that has no Function has its colours converted to gray, and twice its decoded data, like the converted data, is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller, past which the conversion throws `ResourceLimitError` with reason `mesh-working-bytes`.
+
 ### Alpha masks
 
 The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, and its images as those of a page are. A form that such a group draws throws `UnsupportedFeatureError` with reason `alpha-mask-form`.
 
 ## Shadings, meshes and tint transforms
 
-`convertToCmyk` turns RGB shading meshes of Types 4–7 into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. A patch with curved sides or an inward corner is first split, as deep at most, until its triangles are within 0.1 units of its shape, or within a thousandth of the mesh's extent where that is less and a ten-thousandth where that is more, because a mesh in small coordinates can be painted at any scale. Shadings with triangles still off by more than either are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
+`convertToCmyk` turns RGB shading meshes of Types 4–7 that have no Function into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. A patch with curved sides or an inward corner is first split, as deep at most, until its triangles are within 0.1 units of its shape, or within a thousandth of the mesh's extent where that is less and a ten-thousandth where that is more, because a mesh in small coordinates can be painted at any scale. Shadings with triangles still off by more than either are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
 
 Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples per segment. Type 3 stitching functions retain their boundaries. A segment starts with 2 samples when its function is exponential, with as many as the function has when it is sampled, and with 256 when it is a calculator or a further stitching function, with proportionally more where the shading's `Domain` is wider than that of the function or `Encode` runs past the function's samples, and the samples are doubled until the error at the midpoints between them is at most 0.5 ΔE2000 or the sample cap is reached. A function-based shading is sampled at 65 by 65 points, and a tint transform of several colorants at 17 along each. The error of every sampled function is measured between its samples, at 4,096 points at most, and one above 0.5 ΔE2000 in a shading, or above 0.1 in a mesh or tint transform, is listed in the `approximations` of its part of the report.
 
@@ -229,9 +246,7 @@ Image conversion holds:
 
 It throws `ResourceLimitError` when those rows exceed `loadDocument`'s `maxDecodedBytes` option (16 MiB by default).
 
-A lone `FlateDecode` is decoded by image row, and a JPEG selected for transcoding is decoded by MCU row. Images under other filter chains are decoded whole within that limit.
-
-For unfiltered image XObjects and those with a single FlateDecode filter, sample data longer than the dimensions allow throws `ValidationError` with reason `color-space`.
+Image XObjects are decoded by image row behind any chain of the filters [above](#images), and a JPEG selected for transcoding is decoded by MCU row. Each filter of a chain also holds buffers of a fixed size, less than 300 KiB, and each predictor 128 KiB and at most two of its rows.
 
 A converted JPEG image XObject or inline JPEG selected for transcoding must fit its decoded samples within `maxDecodedBytes`. `measureByteLength()` regenerates the encoded stream to count it without retaining it.
 
