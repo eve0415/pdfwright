@@ -286,20 +286,23 @@ describe('encoded image ownership and limits', () => {
     }
   });
 
-  it.each([{ maxDecodedBytes: -1 }, { maxProcessedBytes: 1.5 }, Object.assign({}, { validateJpeg: 'yes' })])('rejects invalid validation limits %j', limits => {
-    {
-      const input: PrepareImageLimits = {};
-      Object.assign(input, limits);
-      const run = () => prepareFlateImage(flate, input);
-      expect(run).toThrow(InvalidArgumentError);
-      expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
-    }
+  it.each([
+    [{ maxDecodedBytes: -1 }, 'invalid-limit', 'options.maxDecodedBytes'],
+    [{ maxProcessedBytes: 1.5 }, 'invalid-limit', 'options.maxProcessedBytes'],
+    [{ validateJpeg: 'yes' }, 'invalid-image-options', 'options.validateJpeg'],
+    [{ validateJpeg: null }, 'invalid-image-options', 'options.validateJpeg'],
+  ])('rejects invalid validation limits %j', (limits, reason, argument) => {
+    const input: PrepareImageLimits = {};
+    Object.assign(input, limits);
+    const run = () => prepareFlateImage(flate, input);
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason, argument }));
   });
 
   it.each(['maxRowBytes', 'maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)(
-    'rejects %s below 1 or fractional for Flate and JPEG input, and accepts 1 where no JPEG is validated',
+    'rejects %s below 1, fractional or null for Flate and JPEG input, and accepts 1 where no JPEG is validated',
     limit => {
-      for (const value of [0, 1.5]) {
+      for (const value of [0, 1.5, null]) {
         const limits: PrepareImageLimits = {};
         Object.assign(limits, { [limit]: value });
         for (const run of [
@@ -307,29 +310,10 @@ describe('encoded image ownership and limits', () => {
           () => prepareJpegImage({ width: 8, height: 8, components: 3, bitsPerComponent: 8, data: imageJpeg(3) }, limits),
         ]) {
           expect(run).toThrow(InvalidArgumentError);
-          expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+          expect(run).toThrow(expect.objectContaining({ reason: 'invalid-limit', argument: `options.${limit}` }));
         }
       }
       expect(save(attach(flate)).toBytes()).toStrictEqual(save({ source: prepareFlateImage(flate, { [limit]: 1 }), colorSpace: 'DeviceGray' }).toBytes());
-    },
-  );
-
-  // As LoadOptions and the content limits read them, null takes the default.
-  it.each(['validateJpeg', 'maxDecodedBytes', 'maxProcessedBytes', 'maxRowBytes', 'maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)(
-    'reads a %s of null as absent for Flate and JPEG input',
-    field => {
-      const limits: PrepareImageLimits = {};
-      Object.assign(limits, { [field]: null });
-      const jpeg = { width: 8, height: 8, components: 3, bitsPerComponent: 8, data: imageJpeg(3, true) } as const;
-      const written = (flateLimits: PrepareImageLimits, jpegLimits: PrepareImageLimits) => [
-        save({ source: prepareFlateImage(flate, flateLimits), colorSpace: 'DeviceGray' }).toBytes(),
-        save({ source: prepareJpegImage(jpeg, jpegLimits), colorSpace: 'DeviceRGB' }).toBytes(),
-      ];
-      expect(written(limits, limits)).toStrictEqual(written({}, {}));
-      // A null validateJpeg validates, as the default does, so a JPEG whose scans are damaged is refused.
-      const damaged = () => prepareJpegImage({ ...jpeg, data: damagedImageJpeg('ac') }, limits);
-      expect(damaged).toThrow(InvalidArgumentError);
-      expect(damaged).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
     },
   );
 

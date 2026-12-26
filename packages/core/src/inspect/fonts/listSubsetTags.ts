@@ -5,7 +5,7 @@ import type { PageEntry } from '../../document/pageTree.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { FontVisit } from '../../resourceGraph/walkResources.ts';
 
-import { inspectedInternals, withDocumentOperation } from '../../document/documentInternals.ts';
+import { requireInternals, withDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { subsetTagOf } from '../../font/embed/fontNames.ts';
@@ -52,7 +52,7 @@ const resourcesOf = ({ objects }: DocumentInternals, page: PageEntry, cache: Inh
  */
 export const listSubsetTags = (document: LoadedDocument): ReadonlySet<string> =>
   withDocumentOperation(document, () => {
-    const parts = inspectedInternals(document);
+    const parts = requireInternals(document, 'listSubsetTags');
     const tags = new Set<string>();
     const font = (visit: FontVisit): void => {
       const tag = readable(() => tagOf(parts, visit));

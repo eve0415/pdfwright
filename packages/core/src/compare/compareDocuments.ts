@@ -10,11 +10,10 @@ import type { OwnerPair } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
 import type { Place } from './valuePlace.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, inherited } from '../document/loadedPage.ts';
 import { PAGE_BOXES } from '../document/pageTree.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { isList, optionReader } from '../error/optionReader.ts';
 import { LongNameKeys } from '../object/longNameKeys.ts';
 import { referenceKey } from '../object/objectValues.ts';
@@ -80,14 +79,6 @@ interface Sides {
   readonly a: DocumentInternals;
   readonly b: DocumentInternals;
 }
-
-const internals = (document: LoadedDocument, name: string): DocumentInternals => {
-  const parts = internalsOf(document);
-  if (parts === undefined) {
-    throw new InvalidArgumentError(`document ${name} was not loaded by loadDocument`);
-  }
-  return parts;
-};
 
 const sameNumbers = (left: ReadonlyArray<number>, right: ReadonlyArray<number>): boolean =>
   left.length === right.length && left.every((value, index) => value === right[index]);
@@ -332,9 +323,9 @@ class Comparison {
  * Both documents are read under one processed-bytes budget, the smaller of their two maxProcessedBytes, and one source-read budget, the smaller of their two maxSourceReadBytes.
  */
 export const compareDocuments = (a: LoadedDocument, b: LoadedDocument, options: CompareOptions = {}): DocumentComparison => {
-  const maxDifferences = reader.positive('maxDifferences', options.maxDifferences) ?? MAX_DIFFERENCES;
+  const maxDifferences = reader.limit('maxDifferences', options.maxDifferences, 1) ?? MAX_DIFFERENCES;
   const include = areasOf(options.include);
-  const sides: Sides = { a: internals(a, 'a'), b: internals(b, 'b') };
+  const sides: Sides = { a: requireInternals(a, 'compareDocuments', 'a'), b: requireInternals(b, 'compareDocuments', 'b') };
   const limits = {
     maxProcessedBytes: Math.min(sides.a.maxProcessedBytes, sides.b.maxProcessedBytes),
     maxImageBytes: Math.min(sides.a.maxImageBytes, sides.b.maxImageBytes),

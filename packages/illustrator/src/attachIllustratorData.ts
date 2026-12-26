@@ -5,6 +5,7 @@ import type { DeflateOptions } from '@pdfwright/core/codec';
 import { InvalidArgumentError, ParseError, PdfDictionaryEntries, pdfDateString, pdfDictionary, pdfName, pdfString } from '@pdfwright/core';
 
 import { addContainerObjects, compatibility17Content } from './container/privateData.ts';
+import { requireLoaded } from './convert/convertOptions.ts';
 import { IllustratorUnsupportedFeatureError } from './error/illustratorUnsupportedFeatureError.ts';
 import { IllustratorValidationError } from './error/illustratorValidationError.ts';
 import { matchesArtboard, pageTrimSize } from './model/artboardPages.ts';
@@ -44,17 +45,17 @@ const checkOptions = (options: unknown): CheckedOptions => {
     return {};
   }
   if (typeof options !== 'object' || options === null) {
-    throw new InvalidArgumentError('options must be an object', undefined, 'options');
+    throw new InvalidArgumentError('attachIllustratorData: options must be an object', undefined, 'options');
   }
   const level: unknown = 'level' in options ? options.level : undefined;
   const checkedLevel = LEVELS.find(candidate => candidate === level);
   if (level !== undefined && checkedLevel === undefined) {
-    throw new InvalidArgumentError('compression level must be from 0 to 9', undefined, 'options.level');
+    throw new InvalidArgumentError('attachIllustratorData: level must be from 0 to 9', undefined, 'options.level');
   }
   const creator: unknown = 'creator' in options ? options.creator : undefined;
   // The rule writeHeader applies, checked here so that the options are refused before the model is read.
   if (creator !== undefined && (typeof creator !== 'string' || /[^ -~]/u.test(creator))) {
-    throw new InvalidArgumentError('creator requires printable ASCII', undefined, 'options.creator');
+    throw new InvalidArgumentError('attachIllustratorData: creator requires printable ASCII', undefined, 'options.creator');
   }
   return { ...(creator === undefined ? null : { creator }), ...(checkedLevel === undefined ? null : { level: checkedLevel }) };
 };
@@ -91,7 +92,7 @@ const readPieceInfo = (document: LoadedDocument, page: LoadedPage, pageEntries: 
  * The native copy accepts linear and centred radial gradients, path and raster transparency, gray rasters and RGB-alternate spot rasters. All rasters may omit alpha.
  * The function draws nothing and reads neither the page's content nor its resources; it reads only the boxes the size check needs, and changes none of them. The caller keeps the page and the artwork the same, since a PDF reader shows the page and Illustrator edits the native copy. A spot whose `nameBytes` are not its name in UTF-8 is recovered by `readIllustratorPdf` only from a page that paints it under those bytes.
  *
- * Every check runs before the document changes, in this order: the options, where a value other than an object or undefined, a `level` that is not an integer from 0 to 9 and a `creator` that is not printable ASCII raise `InvalidArgumentError`; the model, which `IllustratorValidationError` with reason `illustrator-model` refuses as `writeIllustratorPdf` does, with miter limits and dashes judged at ten fractional digits, since no page is drawn; a model of more than one artboard, `IllustratorUnsupportedFeatureError` with reason `illustrator-artboards`; a document of other than one page, `IllustratorValidationError` with reason `illustrator-page-count`; a page whose TrimBox, reduced to its MediaBox and scaled by its UserUnit, differs from the artboard by more than 0.005 pt on a side, `IllustratorValidationError` with reason `illustrator-page-size`; and a page PieceInfo that is not a dictionary, or that names the page or its resource dictionary, its own or inherited, `ParseError`. Unknown option keys are ignored.
+ * Every check runs before the document changes, in this order: the options, where a value other than an object or undefined, a `level` that is not an integer from 0 to 9 and a `creator` that is not printable ASCII raise `InvalidArgumentError`; the document, which must be one `loadDocument` returned, or `InvalidArgumentError` with reason `document-handle` is raised; the model, which `IllustratorValidationError` with reason `illustrator-model` refuses as `writeIllustratorPdf` does, with miter limits and dashes judged at ten fractional digits, since no page is drawn; a model of more than one artboard, `IllustratorUnsupportedFeatureError` with reason `illustrator-artboards`; a document of other than one page, `IllustratorValidationError` with reason `illustrator-page-count`; a page whose TrimBox, reduced to its MediaBox and scaled by its UserUnit, differs from the artboard by more than 0.005 pt on a side, `IllustratorValidationError` with reason `illustrator-page-size`; and a page PieceInfo that is not a dictionary, or that names the page or its resource dictionary, its own or inherited, `ParseError`. Unknown option keys are ignored.
  *
  * The Illustrator entry of the page's PieceInfo is replaced and other applications' entries are kept as written, an indirect PieceInfo keeping its object number. The objects of an earlier entry that came from the source file are left as unreferenced objects, since the page or the document can use them too, so a document loaded, attached and saved in full again and again keeps the earlier copies' objects in each save. The streams an earlier call added to the same `LoadedDocument` are deleted, except any the caller has since deleted or set to an object that is not a stream.
  *
@@ -103,6 +104,7 @@ export const attachIllustratorData = (
   options?: AttachIllustratorDataOptions,
 ): AttachIllustratorDataResult => {
   const { creator, level } = checkOptions(options);
+  requireLoaded(document, 'attachIllustratorData');
   const prepared = prepareDocument(model, 10);
   const [artboard] = model.artboards;
   if (artboard === undefined || model.artboards.length > 1) {

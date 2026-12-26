@@ -1,3 +1,4 @@
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { EditedObjects, ObjectChange } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { EffectiveBoxes, ObjectResolver } from '../document/loadedPage.ts';
@@ -9,15 +10,15 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { CopiedObject, PlacementHost, SourceCopy } from './placementHost.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
+import { internalsOf, requireInternals, requirePage, withDocumentOperation } from '../document/documentInternals.ts';
 import { fontHostOf } from '../document/fontRecord.ts';
 import { effectiveBoxes, inherited, ownBox } from '../document/loadedPage.ts';
 import { heapEstimate, syntaxLength } from '../document/objectStore.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { shownValue } from '../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { nextTag, subsetTagOf } from '../font/embed/fontNames.ts';
@@ -68,7 +69,7 @@ const TYPED_ARRAY_BYTES = 256;
 // Heap bytes of a copied dictionary and array beyond those of an integer value, measured at about 272 for a dictionary value with empty entries and 80 for an empty array value, against 48 for an integer value.
 const DICTIONARY_BYTES = 224;
 const ARRAY_BYTES = 32;
-const STREAM_DATA = new Set<string>(['view', 'copy']);
+const reader = optionReader('placePage', 'place-options');
 const DEFAULT_MAX_OBJECTS = 1_000_000;
 
 const ROOT = pdfName('Root').bytes;
@@ -354,14 +355,6 @@ const ownBoxes = (boxes: EffectiveBoxes): EffectiveBoxes => ({
   rotate: boxes.rotate,
   userUnit: boxes.userUnit,
 });
-
-const positiveCount = (value: number | undefined, fallback: number, name: string): number => {
-  const result = value ?? fallback;
-  if (!Number.isSafeInteger(result) || result <= 0) {
-    throw new InvalidArgumentError(`copyPage: ${name} ${shownValue(result)} is not a positive safe integer`);
-  }
-  return result;
-};
 
 // How a stream's data is copied: from its span in the source, or from the edit's data when it has none, and whether into one array of the copy's own rather than as views.
 interface StreamData {
@@ -870,7 +863,7 @@ class ValueCopier {
 
 /** The source page and copies available before committing a placement; `boxes` is what the caller's reader returned for the page. */
 export interface PageCopy<Boxes = unknown> {
-  readonly source: NonNullable<ReturnType<typeof internalsOf>>;
+  readonly source: DocumentInternals;
   readonly page: PdfDictionaryEntries;
   readonly catalog: PdfDictionaryEntries | undefined;
   readonly inheritedResources: boolean;
@@ -927,27 +920,16 @@ export interface PageCopyRequest<Boxes, T> {
 /** Prepares a caller's placement from the staged copies before committing them to the target. */
 export const preparePageCopy = <Boxes, T>(request: PageCopyRequest<Boxes, T>): T => {
   const { target, source, pageIndex, options, readBoxes, prepare, uncopied, pageGroup = 'copy', extraRoots } = request;
-  const internals = internalsOf(source);
-  if (internals === undefined) {
-    throw new InvalidArgumentError('copyPage: the source was not read by loadDocument');
-  }
+  const internals = requireInternals(source, 'placePage', 'source');
   const fontHost = fontHostOf(target);
   if (fontHost === undefined) {
-    throw new InvalidArgumentError('copyPage: the target was not made by createDocument or loadDocument');
+    throw new InvalidArgumentError('placePage: target is not a document createDocument or loadDocument returned', 'document-handle', 'target');
   }
-  // A value that is not an integer is checked before it indexes the pages, which would convert it to a key.
-  const entry = Number.isSafeInteger(pageIndex) ? internals.pages[pageIndex] : undefined;
-  if (entry === undefined) {
-    throw new InvalidArgumentError(`copyPage: page index ${shownValue(pageIndex)} is outside 0 to ${String(internals.pages.length - 1)}`);
-  }
-  const streamData = options.streamData ?? 'view';
-  // A caller without type checking can pass any value.
-  if (!STREAM_DATA.has(streamData)) {
-    throw new InvalidArgumentError(`copyPage: streamData ${shownValue(streamData)} is neither 'view' nor 'copy'`);
-  }
+  const [, entry] = requirePage(internals.pages, 'placePage', pageIndex);
+  const streamData = reader.oneOf('streamData', options.streamData, ['view', 'copy']) ?? 'view';
   const edited = internals.objects;
-  const maxObjects = positiveCount(options.maxCopiedObjects, DEFAULT_MAX_OBJECTS, 'maxCopiedObjects');
-  const maxBytes = positiveCount(options.maxCopiedBytes, Math.max(GIBIBYTE, edited.store.source.length), 'maxCopiedBytes');
+  const maxObjects = reader.limit('maxCopiedObjects', options.maxCopiedObjects, 1) ?? DEFAULT_MAX_OBJECTS;
+  const maxBytes = reader.limit('maxCopiedBytes', options.maxCopiedBytes, 1) ?? Math.max(GIBIBYTE, edited.store.source.length);
   const existing = placementHostOf(target);
 
   const outside = <R>(read: () => R): R => (uncopied === undefined ? read() : withinBudget(uncopied, read));

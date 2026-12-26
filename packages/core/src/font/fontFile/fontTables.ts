@@ -2,6 +2,7 @@ import type { NameTable } from './fontMetrics.ts';
 
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { readLimit } from '../../error/optionReader.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -33,20 +34,12 @@ const DEFAULT_MAX_FONT_TABLES = 256;
 const DEFAULT_MAX_FONT_FACES = 256;
 const DEFAULT_MAX_FONT_NAME_RECORDS = 1024 * 1024;
 
-/** A limit a font option sets, `name`, or InvalidArgumentError when it is not a positive integer. */
-export const positiveInteger = (value: number, name: string): number => {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new InvalidArgumentError(`${name} must be a positive integer`);
-  }
-  return value;
-};
-
-/** The limits the options set, with the defaults for those they leave out; a limit that is not a positive integer throws InvalidArgumentError. */
-export const fontFileLimits = (options: FontFileLimitOptions): FontFileLimits => ({
-  maxFontBytes: positiveInteger(options.maxFontBytes ?? DEFAULT_MAX_FONT_BYTES, 'maxFontBytes'),
-  maxFontTables: positiveInteger(options.maxFontTables ?? DEFAULT_MAX_FONT_TABLES, 'maxFontTables'),
-  maxFontFaces: positiveInteger(options.maxFontFaces ?? DEFAULT_MAX_FONT_FACES, 'maxFontFaces'),
-  maxFontNameRecords: positiveInteger(options.maxFontNameRecords ?? DEFAULT_MAX_FONT_NAME_RECORDS, 'maxFontNameRecords'),
+/** The limits the options of the public function `call` set, with the defaults for those they leave out; a limit that is not a positive safe integer throws InvalidArgumentError. */
+export const fontFileLimits = (call: string, options: FontFileLimitOptions): FontFileLimits => ({
+  maxFontBytes: readLimit(call, 'maxFontBytes', options.maxFontBytes, 1) ?? DEFAULT_MAX_FONT_BYTES,
+  maxFontTables: readLimit(call, 'maxFontTables', options.maxFontTables, 1) ?? DEFAULT_MAX_FONT_TABLES,
+  maxFontFaces: readLimit(call, 'maxFontFaces', options.maxFontFaces, 1) ?? DEFAULT_MAX_FONT_FACES,
+  maxFontNameRecords: readLimit(call, 'maxFontNameRecords', options.maxFontNameRecords, 1) ?? DEFAULT_MAX_FONT_NAME_RECORDS,
   copyInput: options.copyInput ?? true,
 });
 

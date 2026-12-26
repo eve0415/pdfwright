@@ -1,7 +1,17 @@
 import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { ContentSource, CoverEvent, GlyphDrawnEvent, GraphicsState, MarkedContent, TextShowEvent } from '../../content/interpreter.ts';
+import type {
+  AnnotationSelection,
+  ContentLimits,
+  ContentSource,
+  CoverEvent,
+  GlyphDrawnEvent,
+  GraphicsState,
+  InterpreterLimits,
+  MarkedContent,
+  TextShowEvent,
+} from '../../content/interpreter.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { ObjectEditHistory } from '../../document/editedObjects.ts';
@@ -21,15 +31,13 @@ import type { ActualTextSpan } from './textUnits.ts';
 import { Clip, KeptClips } from '../../content/clip.ts';
 import { colorSpaceFamily, processComponents } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { DEFAULT_MAX_GLYPHS, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { inspectedAnnotations, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
-import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { heldBytesCap, processedBytesCap, requireInternals, requirePage, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, userUnitOf } from '../../document/loadedPage.ts';
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
@@ -185,25 +193,19 @@ export interface PageText {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-/** Controls annotation appearances, predefined CMaps, and the limits on a page: annotations default to none, maxGlyphs to one million, maxOperations to 10,000,000 and maxContentBytes to 256 MiB; exceeding a limit raises ResourceLimitError under ISO 32000-1:2008, 9.7 and 12.5.3. */
-export interface ExtractTextOptions {
+/** Controls annotation appearances, none by default (ISO 32000-1:2008, 12.5.3), predefined CMaps (9.7) and the limits on a page, whose `maxGlyphs` also counts the glyphs a Type 3 glyph procedure shows, which are not extracted; an option outside its type throws InvalidArgumentError. */
+export interface ExtractTextOptions extends ContentLimits {
   /** Which annotations' normal appearances are read after the page content: none (the default), those that print (ISO 32000-1:2008, 12.5.3, Table 165), or all. Each annotation of an Annots array an edit set, written in a page dictionary an edit set or as an object an edit set or added, is charged 1,024 processed bytes before it is read, since no parse charges it. */
-  readonly annotations?: 'printable' | 'none' | 'all';
+  readonly annotations?: AnnotationSelection;
   /** Supplies predefined CMaps other than Identity-H and Identity-V, and registry–ordering–UCS2 maps. */
   readonly cmapProvider?: CMapProvider;
-  /** The glyphs the page may show, counting those of a form each time it is drawn and those a Type 3 glyph procedure shows each time it runs, which are not extracted; past it ResourceLimitError is thrown. Default 1,000,000. */
-  readonly maxGlyphs?: number;
-  /** The content operations a page may execute, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
-  readonly maxOperations?: number;
-  /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
-  readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, the objects and streams it parses and decodes, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap.
    */
   readonly maxProcessedBytes?: number;
   /**
-   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs, such as from a `cmapProvider`, also counts what it holds of its own in the enclosing call's bound, which bounds it even without a bound of its own, and what the document holds is counted once, in the outermost call (CWE-770).
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs, such as from a `cmapProvider`, also counts what it holds of its own in the enclosing call's bound, which bounds it even without a bound of its own, and what the document holds is counted once, in the outermost call (CWE-770).
    * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText`, 120 for each marked-content sequence of each list of open sequences, which consecutive glyphs shown in the same sequences share, each ActualText span at 256 bytes beside 20 for each glyph it lists and two for each UTF-16 code unit of its text, which the spans that name one string share, and 336 bytes a glyph more for its boxes and 48 for each show of text in a spot colour or a Type 3 font, kept until the call ends; 768 bytes for each clipping path a glyph or fill was painted under, kept as long, with 32 for each edge of its flattened path, or 640 and 72 an edge for a path of 16 edges or more; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
@@ -211,7 +213,7 @@ export interface ExtractTextOptions {
   /**
    * `default` hides the optional content that the document's default configuration turns off, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every glyph as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
    * An `OptionalContentSelection` turns on the listed groups whose references `on` holds and turns off every other, reading membership dictionaries, OC entries and the configuration's Intent as `default` does (8.11.4.3, Table 101); `ignore` is not every group on, since a membership dictionary with policy AllOff or a visibility expression `[/Not …]` hides its content when every group is on.
-   * Default `default`, also when `null`.
+   * Default `default`.
    */
   readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
 }
@@ -1027,23 +1029,22 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
  */
 export const extractTextHeld = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions, ledger: HeldBytes | undefined): PageText =>
   withCappedDocumentOperation(document, processedBytesCap('extractText', options), () => {
-    const parts = inspectedInternals(document);
-    const maxGlyphs = options.maxGlyphs ?? DEFAULT_MAX_GLYPHS;
-    // A limit that is not a count is refused rather than compared: no glyph count is ever past NaN.
-    if (!Number.isSafeInteger(maxGlyphs) || maxGlyphs < 0) {
-      throw new InvalidArgumentError(`extractText: maxGlyphs ${shownValue(maxGlyphs)} is not a non-negative safe integer`);
-    }
+    const parts = requireInternals(document, 'extractText');
+    requirePage(parts.pages, 'extractText', pageIndex);
     const limits = interpreterLimits('extractText', options);
+    const annotations = inspectedAnnotations('extractText', options.annotations) ?? 'none';
     const optionalContent = optionalContentMode('extractText', options.optionalContent);
     const held = ledger ?? callLedger('extractText', heldBytesCap('extractText', options, parts));
     return withHeldDocument(parts, held, holding =>
-      parts.objects.withEditHistory(changedBetween => collectText(parts, pageIndex, options, { maxGlyphs, limits, optionalContent, changedBetween }, holding)),
+      parts.objects.withEditHistory(changedBetween =>
+        collectText(parts, pageIndex, options, { limits, annotations, optionalContent, changedBetween }, holding),
+      ),
     );
   });
 
 interface CollectSettings {
-  readonly maxGlyphs: number;
-  readonly limits: ReturnType<typeof interpreterLimits>;
+  readonly limits: InterpreterLimits;
+  readonly annotations: AnnotationSelection;
   readonly optionalContent: ReturnType<typeof optionalContentMode>;
   readonly changedBetween: ObjectEditHistory;
 }
@@ -1056,7 +1057,7 @@ const collectText = (
   settings: CollectSettings,
   holding: HeldBytes | undefined,
 ): PageText => {
-  const { maxGlyphs, limits, optionalContent, changedBetween } = settings;
+  const { limits, annotations, optionalContent, changedBetween } = settings;
   const fonts = new FontCache(parts, options.cmapProvider, 'least-recently-used', 'all', {
     metrics: holding?.account('The font metrics lookups'),
     kept: holding?.account('The font cache', FONT_CACHE_HELD),
@@ -1066,7 +1067,7 @@ const collectText = (
   const warnings = new PageWarnings('with-repeats');
   const collector = new TextCollector(
     parts,
-    { pageIndex, maxGlyphs },
+    { pageIndex, maxGlyphs: limits.maxGlyphs },
     changedBetween,
     warnings,
     holding === undefined
@@ -1084,11 +1085,10 @@ const collectText = (
   try {
     const result = interpretPage(parts, pageIndex, {
       fonts,
-      maxGlyphs,
       ...limits,
       ...INSPECTION_KEPT_CONTENT_LIMITS,
       ...interpretationHolders(holding),
-      annotations: options.annotations ?? 'none',
+      annotations,
       optionalContent: reader,
       text: event => {
         collector.add(event);

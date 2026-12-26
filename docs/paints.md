@@ -1,6 +1,6 @@
 # Walking paints
 
-`walkPaints(document, pageIndex, visit, options)` of `@pdfwright/core/inspect` calls `visit` with each painting operation of a page in content order, then with those of the annotations its `annotations` option chooses, until `visit` returns `'stop'`.
+`walkPaints(document, pageIndex, visit, options)` of `@pdfwright/core/inspect` calls `visit` with each painting operation of a page in content order, then with those of the annotations its `annotations` option chooses, none by default (`'none'`, `'printable'`, `'view'`, as `renderPage` draws by default, or `'all'`), until `visit` returns `'stop'`.
 
 The result keeps up to 1,024 warnings, giving distinct warnings priority and filling any remaining places with repeats, plus a final `warnings-truncated` entry when warnings were omitted.
 The [inspection warning rules](inspecting.md) also describe how omitted warnings affect `complete`.
@@ -413,7 +413,7 @@ Of each clipping path a page keeps until `Q` or the end of its stream, it holds 
 
 Under `glyphOutlines: 'read'`, the bound counts the outline cache at 1.1 times what it counts and the font programs as they count, as `renderPage` counts them, and each public copy of an outline at 320 bytes and 64 a point: measured as above, with the object a glyph's `outline` wraps it in, a copy held 269 bytes at one point and 54.9 to 56.3 a point from 4,096 points. The cache counts the copies it keeps. A text paint's glyphs count each copy they hold once more, from the paint until the next paint event, and a text clip's glyphs count each copy they hold once from the first node that holds it until the walk ends, since the walk is not told when `Q` drops a node.
 
-It takes no `forms` option, since a form draw that `once-per-state` skips would lose its geometry: the state it compares leaves out the transformation matrix and the clip. A `forms` option, or `annotations: 'view'`, throws `InvalidArgumentError`.
+It takes no `forms` option, since a form draw that `once-per-state` skips would lose its geometry: the state it compares leaves out the transformation matrix and the clip. A `forms` option throws `InvalidArgumentError`.
 
 ## Limits and costs
 

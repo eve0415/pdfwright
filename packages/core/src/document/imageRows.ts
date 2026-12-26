@@ -229,7 +229,7 @@ interface GivenImageRowsOptions {
 
 const isOptions = (value: unknown): value is GivenImageRowsOptions => typeof value === 'object' && value !== null;
 
-/** Checks the options of a read of rows. A value that is not an object, or an invalid option, throws InvalidArgumentError with reason `stream-options`. */
+/** Checks the options of a read of rows. A value that is not an object, or an option outside its type, throws InvalidArgumentError with reason `stream-options`, and a limit out of its range with `invalid-limit`. */
 export const readImageRowsOptions = (options: unknown = {}): CheckedImageRowsOptions => {
   if (!isOptions(options)) {
     throw rowsOption.refused('options', options, 'an object');
@@ -245,12 +245,12 @@ export const readImageRowsOptions = (options: unknown = {}): CheckedImageRowsOpt
     throw rowsOption.refused('onWarning', onWarning, 'a function');
   }
   return {
-    maxRowBytes: rowsOption.nonNegative('maxRowBytes', options.maxRowBytes) ?? DEFAULT_MAX_ROW_BYTES,
-    maxProcessedBytes: rowsOption.nonNegative('maxProcessedBytes', options.maxProcessedBytes),
-    maxFilterOutputBytes: rowsOption.nonNegative('maxFilterOutputBytes', options.maxFilterOutputBytes),
-    maxCoefficientBytes: rowsOption.positive('maxCoefficientBytes', options.maxCoefficientBytes) ?? DEFAULT_MAX_COEFFICIENT_BYTES,
-    maxScans: rowsOption.positive('maxScans', options.maxScans),
-    maxHeldBytes: rowsOption.nonNegative('maxHeldBytes', options.maxHeldBytes),
+    maxRowBytes: rowsOption.limit('maxRowBytes', options.maxRowBytes) ?? DEFAULT_MAX_ROW_BYTES,
+    maxProcessedBytes: rowsOption.limit('maxProcessedBytes', options.maxProcessedBytes),
+    maxFilterOutputBytes: rowsOption.limit('maxFilterOutputBytes', options.maxFilterOutputBytes),
+    maxCoefficientBytes: rowsOption.limit('maxCoefficientBytes', options.maxCoefficientBytes, 1) ?? DEFAULT_MAX_COEFFICIENT_BYTES,
+    maxScans: rowsOption.limit('maxScans', options.maxScans, 1),
+    maxHeldBytes: rowsOption.limit('maxHeldBytes', options.maxHeldBytes),
     predictorRows: rowsOption.oneOf('predictorRows', options.predictorRows, ['within-image-row', 'any']) ?? 'within-image-row',
     colorSpaceResources: colorSpaceResources?.entries,
     onIndirectRead,
@@ -265,13 +265,13 @@ export const imageRowsMaxProcessedBytes = (documentLimit: number, options: Check
 /**
  * What a read of rows of the document `parts` describes is bounded by under `options` in what it holds: the smaller of its `maxHeldBytes` and `LoadOptions.maxHeldBytes` through heldBytesCap, what the document holds that no earlier call changes, and the room left in the bounded calls the read is opened inside.
  */
-export const imageRowsHeld = (parts: DocumentInternals, { maxHeldBytes: own }: CheckedImageRowsOptions): ImageRowsHeld => {
+export const imageRowsHeld = (parts: DocumentInternals, { maxHeldBytes }: CheckedImageRowsOptions): ImageRowsHeld => {
   let documentBytes = 0;
   for (const [, bytes] of documentHolders(parts)) {
     documentBytes += bytes;
   }
   return {
-    maxBytes: heldBytesCap('imageRows', own === undefined ? {} : { maxHeldBytes: own }, parts),
+    maxBytes: heldBytesCap('imageRows', { maxHeldBytes }, parts),
     documentBytes,
     ensureEnclosing: bytes => {
       ensureEnclosingHeld(parts, bytes, 'The read of rows');

@@ -1105,7 +1105,7 @@ describe('arguments', () => {
       expect.stringMatching(/^createGlyphOutlineReader: maxProcessedBytes /u),
       expect.stringMatching(/^createGlyphOutlineReader: maxPathPoints /u),
       expect.stringMatching(/^createGlyphOutlineReader: maxHeldBytes /u),
-      'accepted',
+      expect.stringMatching(/^createGlyphOutlineReader: maxHeldBytes /u),
     ]);
   });
 

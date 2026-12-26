@@ -5,8 +5,8 @@ import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, SaveBase } from './readStructure.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { isList, optionReader, readLimit } from '../error/optionReader.ts';
 import { shownValue } from '../error/shownValue.ts';
-import { ValidationError } from '../error/validationError.ts';
 import { withCap, withOperation } from '../operation/operation.ts';
 
 /** What other parts of the library read from a loaded document; the public interface does not expose it. */
@@ -49,22 +49,41 @@ export const registerInternals = (document: LoadedDocument, parts: DocumentInter
 /** The internals of a document this library loaded, or undefined for any other value. */
 export const internalsOf = (document: LoadedDocument): DocumentInternals | undefined => internals.get(document);
 
-/** The internals of the document an inspection call is given; a value loadDocument did not return throws InvalidArgumentError, whose argument is `document`. */
-export const inspectedInternals = (document: LoadedDocument): DocumentInternals => {
+/**
+ * The internals of the document the public function `call` is given as its parameter `argument`; a value loadDocument did not return throws InvalidArgumentError `document-handle`.
+ * The passes of `convertToCmyk`, the only code that leaves `call` out, read the internals again from the document it has checked.
+ */
+export const requireInternals = (document: LoadedDocument, call = 'convertToCmyk', argument = 'document'): DocumentInternals => {
   const parts = internals.get(document);
   if (parts === undefined) {
-    throw new InvalidArgumentError('the document was not loaded by loadDocument', undefined, 'document');
+    throw new InvalidArgumentError(`${call}: ${argument} is not a document loadDocument returned`, 'document-handle', argument);
   }
   return parts;
 };
 
-/** The internals of a document this library loaded, for a call that takes no other document; any other value throws ValidationError. */
-export const requireInternals = (document: LoadedDocument): DocumentInternals => {
-  const parts = internals.get(document);
-  if (parts === undefined) {
-    throw new ValidationError('document internals are unavailable');
+/** The page `index` of `pages` that the public function `call` is given as its parameter or option `argument`; an index that is not a page's throws InvalidArgumentError `page-index`. */
+export const requirePage = (pages: ReadonlyArray<PageEntry>, call: string, index: unknown, argument = 'pageIndex'): readonly [number, PageEntry] => {
+  // A value that is not an integer is checked before it indexes the pages, which would convert it to a key.
+  const entry = typeof index === 'number' && Number.isSafeInteger(index) ? pages[index] : undefined;
+  if (typeof index !== 'number' || entry === undefined) {
+    throw new InvalidArgumentError(
+      `${call}: page index ${shownValue(index)} is not a page of the document, which has ${String(pages.length)}`,
+      'page-index',
+      argument,
+    );
   }
-  return parts;
+  return [index, entry];
+};
+
+/** The page indexes the `pages` option of the inspection function `call` lists, in its order, or every page when it is absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated. */
+export const pageIndexes = (pages: ReadonlyArray<PageEntry>, call: string, value: unknown): Array<number> => {
+  if (value === undefined) {
+    return [...pages.keys()];
+  }
+  if (!isList(value)) {
+    throw optionReader(call, 'inspect-options').refused('pages', value, 'an array of page indexes');
+  }
+  return Array.from(value, index => requirePage(pages, call, index, 'options.pages')[0]);
 };
 
 /** Runs a public operation on `document` under the document's processed-bytes budget; a value this library did not load has no source to process. */
@@ -88,36 +107,20 @@ export const withCappedDocumentOperation = <T>(document: LoadedDocument, maxProc
 };
 
 /**
- * The cap an inspection call's `maxProcessedBytes` option sets on the bytes the call processes, or undefined when the option is absent or `null`.
- * A value that is not a non-negative safe integer throws InvalidArgumentError naming `caller`, as `interpreterLimits` does for the content limits; it is read before the call starts, since the cap bounds the whole call.
+ * The cap an inspection call's `maxProcessedBytes` option sets on the bytes the call processes, or undefined when the option is absent.
+ * It is read before the call starts, since the cap bounds the whole call, so it is also what refuses options that are not an object.
  */
-export const processedBytesCap = (caller: string, options: { readonly maxProcessedBytes?: number }): number | undefined => {
-  // A caller without type checking can pass anything: options that are neither an object nor a function, whose properties the call reads as it reads an object's, are left to the checks the call makes once it starts, and null reads as absent, as it does for the content limits.
-  const given: unknown = options;
-  if ((typeof given !== 'object' && typeof given !== 'function') || given === null || !('maxProcessedBytes' in given)) {
-    return undefined;
-  }
-  const { maxProcessedBytes } = given;
-  if (maxProcessedBytes === undefined || maxProcessedBytes === null) {
-    return undefined;
-  }
-  if (typeof maxProcessedBytes !== 'number' || !Number.isSafeInteger(maxProcessedBytes) || maxProcessedBytes < 0) {
-    throw new InvalidArgumentError(`${caller}: maxProcessedBytes ${shownValue(maxProcessedBytes)} is not a non-negative safe integer`);
-  }
-  return maxProcessedBytes;
+export const processedBytesCap = (call: string, options: { readonly maxProcessedBytes?: number }): number | undefined => {
+  optionReader(call, 'inspect-options').object(options);
+  return readLimit(call, 'maxProcessedBytes', options.maxProcessedBytes);
 };
 
-/**
- * The bound a call's `maxHeldBytes` option sets on what the call holds at once: the smaller of the option and the document's own cap, `LoadOptions.maxHeldBytes`, or undefined when both are unbounded, the option absent or `null` (CWE-770).
- * A value that is not a non-negative safe integer throws InvalidArgumentError naming `caller`, as processedBytesCap does; a call that refuses a `null` limit checks the option itself first.
- */
-export const heldBytesCap = (caller: string, options: { readonly maxHeldBytes?: number }, parts: DocumentInternals): number | undefined => {
-  // As processedBytesCap reads them, options that are neither an object nor a function are left to the call's own checks, and null reads as absent.
-  const given: unknown = options;
-  const own = (typeof given === 'object' || typeof given === 'function') && given !== null && 'maxHeldBytes' in given ? given.maxHeldBytes : undefined;
-  if (own !== undefined && own !== null && (typeof own !== 'number' || !Number.isSafeInteger(own) || own < 0)) {
-    throw new InvalidArgumentError(`${caller}: maxHeldBytes ${shownValue(own)} is not a non-negative safe integer`);
-  }
-  const bound = Math.min(typeof own === 'number' ? own : Number.POSITIVE_INFINITY, parts.maxHeldBytes);
+/** The bound a call's `maxHeldBytes` option sets on what the call holds at once: the smaller of the option and the document's own cap, `LoadOptions.maxHeldBytes`, or undefined when both are unbounded (CWE-770). */
+export const heldBytesCap = (
+  call: string,
+  options: { readonly maxHeldBytes?: number | undefined },
+  parts: Pick<DocumentInternals, 'maxHeldBytes'>,
+): number | undefined => {
+  const bound = Math.min(readLimit(call, 'maxHeldBytes', options.maxHeldBytes) ?? Number.POSITIVE_INFINITY, parts.maxHeldBytes);
   return bound === Number.POSITIVE_INFINITY ? undefined : bound;
 };

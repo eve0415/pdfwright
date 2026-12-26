@@ -386,15 +386,9 @@ describe('object byte limit', () => {
     expect(resourceLimit(() => renderPage(document, 0, size))).toMatchObject({ reason });
   });
 
-  it('reads an absent, null or Infinity maxObjectBytes as unbounded and names the option when it refuses a value', () => {
-    // @ts-expect-error -- a caller without type checking can pass null, which leaves the parse unbounded.
-    const nulled = loadDocument(base.bytes, { maxObjectBytes: null }).limits;
+  it('reads an absent or Infinity maxObjectBytes as unbounded and names the option when it refuses a value', () => {
     const infinite = loadDocument(base.bytes, { maxObjectBytes: Number.POSITIVE_INFINITY }).limits;
-    expect([loadDocument(base.bytes).limits.maxObjectBytes, nulled.maxObjectBytes, infinite.maxObjectBytes]).toStrictEqual([
-      Number.POSITIVE_INFINITY,
-      Number.POSITIVE_INFINITY,
-      Number.POSITIVE_INFINITY,
-    ]);
+    expect([loadDocument(base.bytes).limits.maxObjectBytes, infinite.maxObjectBytes]).toStrictEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]);
     for (const maxObjectBytes of [-1, 1.5, Number.NEGATIVE_INFINITY]) {
       const refused = (): void => {
         loadDocument(base.bytes, { maxObjectBytes });
@@ -1396,32 +1390,22 @@ describe('document limits', () => {
     ]);
   });
 
-  it('defaults maxLoadProcessedBytes to maxProcessedBytes, and reads an absent or null maxSourceReadBytes as unbounded', () => {
+  it('defaults maxLoadProcessedBytes to maxProcessedBytes, and reads an absent maxSourceReadBytes as unbounded', () => {
     const options: LoadOptions = { maxProcessedBytes: 100_008 };
     const loaded = loadDocument(base.bytes, options).limits;
-    // @ts-expect-error -- a caller without type checking can pass null, which leaves the allowance unbounded.
-    const nulled = loadDocument(base.bytes, { maxSourceReadBytes: null }).limits;
-    expect([loaded.maxProcessedBytes, loaded.maxLoadProcessedBytes, loaded.maxSourceReadBytes, nulled.maxSourceReadBytes]).toStrictEqual([
-      100_008,
-      100_008,
-      Number.POSITIVE_INFINITY,
-      Number.POSITIVE_INFINITY,
-    ]);
+    expect([loaded.maxProcessedBytes, loaded.maxLoadProcessedBytes, loaded.maxSourceReadBytes]).toStrictEqual([100_008, 100_008, Number.POSITIVE_INFINITY]);
   });
 
-  it('reads an absent, null or Infinity maxHeldBytes as unbounded, takes 0 and the largest safe integer, and refuses any other value, naming the option', () => {
-    // @ts-expect-error -- a caller without type checking can pass null, which leaves the cap unbounded, as it leaves every other limit at its default.
-    const nulled = loadDocument(base.bytes, { maxHeldBytes: null }).limits;
+  it('reads an absent or Infinity maxHeldBytes as unbounded, takes 0 and the largest safe integer, and refuses any other value, naming the option', () => {
     expect(
       [
         loadDocument(base.bytes).limits,
-        nulled,
         // The load itself is left unbounded, so that a cap of 0 bounds only the calls after it.
         ...[Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER].map(
           maxHeldBytes => loadDocument(base.bytes, { maxHeldBytes, maxLoadHeldBytes: Number.POSITIVE_INFINITY }).limits,
         ),
       ].map(({ maxHeldBytes }) => maxHeldBytes),
-    ).toStrictEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER]);
+    ).toStrictEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 0, Number.MAX_SAFE_INTEGER]);
     for (const maxHeldBytes of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NEGATIVE_INFINITY, Number.NaN]) {
       expect(() => loadDocument(base.bytes, { maxHeldBytes })).toThrow(InvalidArgumentError);
       expect(() => loadDocument(base.bytes, { maxHeldBytes })).toThrow(/maxHeldBytes/u);

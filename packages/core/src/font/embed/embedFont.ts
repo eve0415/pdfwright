@@ -196,11 +196,11 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
 export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenTypeFont, options: EmbedFontOptions = {}): PdfFont => {
   const host = fontHostOf(document);
   if (host === undefined) {
-    throw new InvalidArgumentError('the document was not made by createDocument or loadDocument');
+    throw new InvalidArgumentError('embedFont: document is not one createDocument or loadDocument returned', 'document-handle', 'document');
   }
   const internals = openTypeInternalsOf(font);
   if (internals === undefined) {
-    throw new InvalidArgumentError('the font was not read by parseOpenTypeFont');
+    throw new InvalidArgumentError('embedFont: the font was not read by parseOpenTypeFont');
   }
   // The widths are hmtx's at 1000 / unitsPerEm, so outlines a FontMatrix draws at another scale would not fit them.
   if (internals.outlines === 'cff' && !hasUnitsPerEmScale(internals.cff, font.unitsPerEm)) {

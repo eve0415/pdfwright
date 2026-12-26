@@ -5,7 +5,7 @@ import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../ob
 import { borrowBytes, checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
@@ -36,7 +36,7 @@ export interface FlateWarning {
   readonly offset: number;
 }
 
-/** Caps decoded output at 256 MiB by default; invalid caps raise InvalidArgumentError without a reason and output past the cap raises ResourceLimitError under RFC 1950 and RFC 1951. An output buffer within the cap that the engine cannot allocate raises ResourceLimitError with reason `allocation-failed`. */
+/** Caps decoded output at 256 MiB by default; an invalid cap raises InvalidArgumentError with reason `invalid-limit`, and output past the cap raises ResourceLimitError under RFC 1950 and RFC 1951. An output buffer within the cap that the engine cannot allocate raises ResourceLimitError with reason `allocation-failed`. */
 export interface InflateOptions {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. Defaults to 256 MiB. */
   maxOutputBytes?: number;
@@ -64,6 +64,7 @@ export interface InflateZlibOptions extends InflateOptions {
   memory?: InflateMemory;
 }
 
+/** The options of `inflateChunks`. */
 export interface ChunkedInflateOptions extends InflateOptions {
   /** Receives trailer warnings before the first decoded chunk is yielded. */
   onWarning?: (warning: FlateWarning) => void;
@@ -76,9 +77,10 @@ interface DecodedRaw {
   bytesConsumed: number;
 }
 
-interface InflatedZlib {
-  data: Uint8Array<ArrayBuffer>;
-  warnings: Array<FlateWarning>;
+/** What `inflateZlib` returns: the decoded bytes, and what it found wrong with the trailer or the data after it. */
+export interface InflatedZlib {
+  readonly data: Uint8Array<ArrayBuffer>;
+  readonly warnings: ReadonlyArray<FlateWarning>;
 }
 
 interface InflatedZlibWithEnd extends InflatedZlib {
@@ -91,13 +93,8 @@ const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 // The bytes of the buffer an output starts with, which doubles as it fills.
 const INITIAL_CAPACITY = 256;
 
-const maxOutputBytes = (options?: InflateOptions): number => {
-  const limit = options?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
-  if (!Number.isSafeInteger(limit) || limit < 0) {
-    throw new InvalidArgumentError('maxOutputBytes must be a non-negative integer');
-  }
-  return limit;
-};
+const maxOutputBytes = (call: string, options: InflateOptions | undefined): number =>
+  readLimit(call, 'maxOutputBytes', options?.maxOutputBytes) ?? DEFAULT_MAX_OUTPUT_BYTES;
 
 /** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `uncharged` to the meter once the inflate returns or throws, and a refusal by the meter charges the bytes inflated before it refuses. */
 export class InflateOutput {
@@ -501,7 +498,7 @@ const decodeRaw = (reader: BitReader, output: InflateOutput, check: TreeCheck): 
 
 /** Decodes a raw DEFLATE stream under the output limit. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array<ArrayBuffer> =>
-  decodeRaw(new BitReader(borrowBytes(data)), new InflateOutput(maxOutputBytes(options), undefined), 'oversubscribed').data;
+  decodeRaw(new BitReader(borrowBytes(data)), new InflateOutput(maxOutputBytes('inflateRaw', options), undefined), 'oversubscribed').data;
 
 /** Checks the two-byte header of a zlib stream of which `length` bytes are there: RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set. */
 export const checkZlibHeader = (length: number, cmf: number, flg: number): void => {
@@ -588,7 +585,7 @@ export const inflateZlib = (data: Uint8Array, options?: InflateZlibOptions): Inf
             onOutput(output.length);
           },
         ]);
-  const output = new InflateOutput(maxOutputBytes(options), meter, options?.memory);
+  const output = new InflateOutput(maxOutputBytes('inflateZlib', options), meter, options?.memory);
   try {
     const { data: inflated, warnings } = inflateZlibInto(borrowBytes(data), output);
     return { data: inflated, warnings };
@@ -717,7 +714,7 @@ const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, option
 
 /** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated when called, before iteration starts. The input is copied by default; with copyInput: false it is borrowed until iteration ends. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions): Generator<Uint8Array<ArrayBuffer>> => {
-  const limit = maxOutputBytes(options);
+  const limit = maxOutputBytes('inflateChunks', options);
   const input = borrowBytes(data);
   if (options?.copyInput === false) {
     return scanThenDecodeChunks(input, limit, options);
@@ -729,7 +726,7 @@ export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions)
 
 /** Inflates borrowed encoded stream data under the chunked output limit. */
 export const inflateStreamChunks = (data: StreamBytes, options?: Omit<ChunkedInflateOptions, 'copyInput'>): Generator<Uint8Array<ArrayBuffer>> =>
-  scanThenDecodeChunks(data, maxOutputBytes(options), options);
+  scanThenDecodeChunks(data, maxOutputBytes('inflateChunks', options), options);
 
 const decodeChunksOnce = function* (
   data: StreamBytes,
@@ -779,4 +776,4 @@ export const inflateStreamChunksOnce = (
     readonly onWarning?: (warning: FlateWarning) => void;
   },
 ): Generator<Uint8Array<ArrayBuffer>, void, undefined> =>
-  decodeChunksOnce(data, maxOutputBytes(options), options.meter, options.stops ?? options.meter, options.onWarning);
+  decodeChunksOnce(data, maxOutputBytes('inflateChunks', options), options.meter, options.stops ?? options.meter, options.onWarning);

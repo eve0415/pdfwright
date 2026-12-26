@@ -1084,9 +1084,19 @@ describe('annotations', () => {
     expect(details).toStrictEqual(['annotation 0: its flags are not an integer']);
   });
 
-  it('refuses view mode without a draw handler', () => {
+  it('draws the same annotations in view mode without a draw handler', () => {
     const document = textPdf({ pages: [ANNOTATED], objects: ANNOTATIONS });
-    expect(() => inOperation(() => interpretPage(document, 0, { annotations: 'view' }))).toThrow(InvalidArgumentError);
+    const drawn: Array<number> = [];
+    inOperation(() =>
+      interpretPage(document, 0, {
+        annotations: 'view',
+        paint: event => {
+          const [source] = event.context.sources;
+          drawn.push(source?.kind === 'annotation' ? source.index : -1);
+        },
+      }),
+    );
+    expect(drawn).toStrictEqual([0]);
   });
 });
 

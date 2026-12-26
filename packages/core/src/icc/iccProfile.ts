@@ -3,8 +3,8 @@ import type { MultiLut } from './iccMultiLut.ts';
 import type { IccHeader, IccStructure, IccTagRecord, IccWarning, Xyz } from './iccStructure.ts';
 import type { Curve, Matrix3 } from './iccTags.ts';
 
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
+import { readLimit } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
@@ -56,10 +56,7 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
   options: ParseIccProfileOptions,
   readStructure: (source: Uint8Array) => IccStructure<Buffer>,
 ): IccProfile<Buffer> => {
-  const maxIccProfileBytes = options.maxIccProfileBytes ?? 24 * 1024 * 1024;
-  if (!Number.isSafeInteger(maxIccProfileBytes) || maxIccProfileBytes < 132) {
-    throw new InvalidArgumentError('maxIccProfileBytes must be an integer of at least 132');
-  }
+  const maxIccProfileBytes = readLimit('parseIccProfile', 'maxIccProfileBytes', options.maxIccProfileBytes, 132) ?? 24 * 1024 * 1024;
   if (source.length > maxIccProfileBytes) {
     throw new ResourceLimitError('max-icc-profile-bytes', 'ICC profile exceeds maxIccProfileBytes');
   }

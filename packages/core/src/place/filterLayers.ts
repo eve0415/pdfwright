@@ -1,5 +1,5 @@
 import type { SpannedContentOperation } from '../content/contentOperations.ts';
-import type { InterpretOptions, InterpreterLimits } from '../content/interpreter.ts';
+import type { ContentLimits, InterpreterLimits } from '../content/interpreter.ts';
 import type { OperandStorage } from '../content/operands.ts';
 import type { OptionalContent } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
@@ -37,7 +37,7 @@ import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { addName, categoryKey, ResourceNameKeys, resourcePruner } from './resourceNames.ts';
 
 /** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
-export interface LayerFilterBudget extends InterpreterLimits {
+export interface LayerFilterBudget extends Pick<InterpreterLimits, 'maxContentBytes' | 'maxOperations'> {
   operations: number;
   contentBytes: number;
 }
@@ -121,11 +121,10 @@ export interface LayerFilter {
 }
 
 /** A budget with nothing read yet, with the limits and defaults of the content interpreter; a limit that is not a non-negative safe integer throws InvalidArgumentError naming `caller`. */
-export const layerFilterBudget = (caller: string, options: Pick<InterpretOptions, 'maxContentBytes' | 'maxOperations'>): LayerFilterBudget => ({
-  ...interpreterLimits(caller, options),
-  operations: 0,
-  contentBytes: 0,
-});
+export const layerFilterBudget = (caller: string, options: Pick<ContentLimits, 'maxContentBytes' | 'maxOperations'>): LayerFilterBudget => {
+  const { maxOperations, maxContentBytes } = interpreterLimits(caller, options);
+  return { maxOperations, maxContentBytes, operations: 0, contentBytes: 0 };
+};
 
 const SUBTYPE = pdfName('Subtype').bytes;
 const FONT = pdfName('Font').bytes;

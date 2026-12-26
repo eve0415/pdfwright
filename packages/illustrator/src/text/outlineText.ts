@@ -50,7 +50,7 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
     throw new InvalidArgumentError('outlineText: options must have a fill, a stroke or both', undefined, 'options');
   }
   const matrix = matrixOf(options.matrix, 'options.matrix', 'outlineText');
-  const points = new ItemPoints(limit(options.maxItemPoints, 'maxItemPoints', 'outlineText') ?? DEFAULT_MAX_ITEM_POINTS, 'outlineText');
+  const points = new ItemPoints(limit(options.maxItemPoints, 'maxItemPoints', 'outlineText', 1) ?? DEFAULT_MAX_ITEM_POINTS, 'outlineText');
   let pen: Stroke | undefined;
   if (stroke !== undefined) {
     const width = penWidth(coordinateNumber(stroke.width), matrix);

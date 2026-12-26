@@ -16,7 +16,7 @@ export interface InstalledCffFaces {
 /** Whether the face's table directory has a `CFF2` table and no `CFF ` table, the outlines parseOpenTypeFont refuses by design with UnsupportedFeatureError reason `font-cff2`. A file whose directory cannot be read has none, so an oracle test reads that face and fails on it. */
 export const hasCff2Outlines = (bytes: Uint8Array, face: number): boolean => {
   try {
-    return readFontFaces(bytes, fontFileLimits({ copyInput: false }))[face]?.outlines === 'cff2';
+    return readFontFaces(bytes, fontFileLimits('listFontFaces', { copyInput: false }))[face]?.outlines === 'cff2';
   } catch {
     return false;
   }

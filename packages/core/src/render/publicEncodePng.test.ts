@@ -126,7 +126,7 @@ const refusals = (values: ReadonlyArray<unknown>, call: (value: unknown) => Uint
   });
 
 // `count` InvalidArgumentErrors of `reason` that name `argument`, as refusals gives them.
-const refusedWith = (count: number, reason: 'png-page' | 'png-options', argument: string): Array<unknown> => {
+const refusedWith = (count: number, reason: 'invalid-limit' | 'png-page' | 'png-options', argument: string): Array<unknown> => {
   const expected: unknown = expect.objectContaining({ reason, argument });
   return Array.from({ length: count }, () => expected);
 };
@@ -232,7 +232,7 @@ describe('encodePng options', () => {
 
   it.each(['maxPixels', 'maxRenderBytes'])('refuses a %s that is not a non-negative safe integer, naming it', option => {
     const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', null, [10], true];
-    expect(refusals(values, value => attempt(small, { [option]: value }))).toStrictEqual(refusedWith(values.length, 'png-options', `options.${option}`));
+    expect(refusals(values, value => attempt(small, { [option]: value }))).toStrictEqual(refusedWith(values.length, 'invalid-limit', `options.${option}`));
   });
 
   it('accepts a maxPixels at the image area and refuses one pixel under it, and so refuses 0', () => {

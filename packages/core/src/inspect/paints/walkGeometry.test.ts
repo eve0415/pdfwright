@@ -628,20 +628,20 @@ describe('options', () => {
     return 'accepted';
   };
 
-  it('refuses forms, annotations view and a maxPathPoints that is not a non-negative safe integer, naming the call', () => {
+  it('refuses forms, and a maxPathPoints or maxOperations that is not a non-negative safe integer, naming the call', () => {
     expect(
-      [{ forms: 'every-draw' }, { forms: 'once-per-state' }, { annotations: 'view' }, { maxPathPoints: -1 }, { maxPathPoints: 1.5 }, { maxOperations: -1 }].map(
+      [{ forms: 'every-draw' }, { forms: 'once-per-state' }, { maxPathPoints: null }, { maxPathPoints: -1 }, { maxPathPoints: 1.5 }, { maxOperations: -1 }].map(
         options => refused(options),
       ),
     ).toStrictEqual([
       expect.stringMatching(/^walkGeometry: forms /u),
       expect.stringMatching(/^walkGeometry: forms /u),
-      expect.stringMatching(/^walkGeometry: annotations /u),
+      expect.stringMatching(/^walkGeometry: maxPathPoints /u),
       expect.stringMatching(/^walkGeometry: maxPathPoints /u),
       expect.stringMatching(/^walkGeometry: maxPathPoints /u),
       expect.stringMatching(/^walkGeometry: maxOperations /u),
     ]);
-    expect([refused({ forms: undefined, maxPathPoints: null }), refused({ maxPathPoints: 3 })]).toStrictEqual(['accepted', 'accepted']);
+    expect([refused({ forms: undefined, maxPathPoints: undefined }), refused({ maxPathPoints: 3 })]).toStrictEqual(['accepted', 'accepted']);
   });
 });
 

@@ -129,16 +129,13 @@ describe('a processed-bytes cap on one inspection call', () => {
       expect(() => call(load(), { maxProcessedBytes: -1 })).toThrow(/maxProcessedBytes/);
     });
 
-    it(`refuses a cap on ${name} that is not a non-negative safe integer, and reads null as no cap`, () => {
-      for (const value of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '10']) {
+    it(`refuses a cap on ${name} that is not a non-negative safe integer, null among them`, () => {
+      for (const value of [null, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '10']) {
         const options: CapOptions = {};
         Reflect.set(options, 'maxProcessedBytes', value);
         expect(() => call(load(), options)).toThrow(InvalidArgumentError);
-        expect(() => call(load(), options)).toThrow(/maxProcessedBytes/);
+        expect(() => call(load(), options)).toThrow(expect.objectContaining({ reason: 'invalid-limit', argument: 'options.maxProcessedBytes' }));
       }
-      const unset: CapOptions = {};
-      Reflect.set(unset, 'maxProcessedBytes', null);
-      expect([outcomeOf(() => call(load(cost), unset)), outcomeOf(() => call(load(cost - 1), unset))]).toStrictEqual(['done', 'max-processed-bytes']);
     });
   }
 });

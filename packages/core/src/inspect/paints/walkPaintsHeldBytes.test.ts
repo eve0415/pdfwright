@@ -378,17 +378,10 @@ describe('walkPaints maxHeldBytes', () => {
     ]);
   });
 
-  it('refuses a bound that is not a non-negative safe integer, naming it, and reads null as absent', () => {
+  it('refuses a bound that is not a non-negative safe integer, naming it', () => {
     for (const maxHeldBytes of [-1, 1.5, Number.POSITIVE_INFINITY]) {
       expect(() => walkPaints(loadDocument(annotated(20)), 0, () => undefined, { maxHeldBytes })).toThrow(InvalidArgumentError);
       expect(() => walkPaints(loadDocument(annotated(20)), 0, () => undefined, { maxHeldBytes })).toThrow(/maxHeldBytes/u);
     }
-    // A null bound leaves the document cap alone to bound the call, walking at the peak and refusing one byte below it.
-    // @ts-expect-error -- a caller without type checking can pass null.
-    const nulled: WalkPaintsOptions = { annotations: 'all', maxHeldBytes: null };
-    expect([
-      refusal(annotated(20), nulled, { ...UNCACHED, maxHeldBytes: 21_786 }),
-      refusal(annotated(20), nulled, { ...UNCACHED, maxHeldBytes: 21_785 }),
-    ]).toStrictEqual([undefined, heldBy('The objects read')]);
   });
 });

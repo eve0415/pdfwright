@@ -34,15 +34,16 @@ import type {
 import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
 import { GLYPH_SPACE, isFiniteMatrix, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
-import { inspectedInternals } from '../../document/documentInternals.ts';
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { requireInternals } from '../../document/documentInternals.ts';
+import { optionReader } from '../../error/optionReader.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { shownValue } from '../../error/shownValue.ts';
 import { FontProviderError } from '../../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../../font/glyph/glyphOutlineCache.ts';
 
 import { DEFAULT_MAX_PATH_POINTS, PaintGlyphOutlines } from './paintGlyphOutlines.ts';
 import { runPaintWalk } from './walkPaints.ts';
+
+const reader = optionReader('walkGeometry', 'inspect-options');
 
 /**
  * What a held-bytes ledger with a bound counts for the walk's copy of each clipping path the content interpreter keeps, beside its count of the interpreter's own (InterpretOptions `kept.clipCopies`), from the node's clip event until Q or the end of its stream drops the node, and for the area node of each tiling pattern's paint, under `The tiling areas`, while a cell may still take it as its parent.
@@ -647,43 +648,28 @@ export const walkGeometryHeld = (
   ledger: HeldBytes | undefined,
 ): PaintWalk => {
   // The memo of form draws keys a draw apart from the transformation matrix and the clip, so a skipped draw would lose its geometry.
-  // A caller without type checking can pass options that are not an object, which the walk reads as walkPaints reads them.
-  const given: unknown = options;
-  if ((typeof given === 'object' || typeof given === 'function') && given !== null && 'forms' in given && given.forms !== undefined) {
-    throw new InvalidArgumentError(`walkGeometry: forms ${shownValue(given.forms)} is not taken; every draw of a form is walked`);
+  reader.object(options);
+  if ('forms' in options && options.forms !== undefined) {
+    throw reader.refused('forms', options.forms, 'taken, since every draw of a form is walked');
   }
-  // The interpreter takes `view` from a caller with a draw handler, as this walk is.
-  const annotations: unknown = options.annotations;
-  if (annotations === 'view') {
-    throw new InvalidArgumentError('walkGeometry: annotations view is not one of printable, none, all');
-  }
-  const maxPathPoints: unknown = options.maxPathPoints ?? DEFAULT_MAX_PATH_POINTS;
-  if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
-    throw new InvalidArgumentError(`walkGeometry: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
-  }
-  const glyphOutlines: unknown = options.glyphOutlines ?? 'none';
-  if (glyphOutlines !== 'none' && glyphOutlines !== 'read') {
-    throw new InvalidArgumentError(`walkGeometry: glyphOutlines ${shownValue(glyphOutlines)} is not one of none, read`);
-  }
+  const maxPathPoints = reader.limit('maxPathPoints', options.maxPathPoints) ?? DEFAULT_MAX_PATH_POINTS;
+  const glyphOutlines = reader.oneOf('glyphOutlines', options.glyphOutlines, ['none', 'read']) ?? 'none';
   const fontProvider: unknown = options.fontProvider;
   if (fontProvider !== undefined && typeof fontProvider !== 'function') {
-    throw new InvalidArgumentError(`walkGeometry: fontProvider ${shownValue(fontProvider)} is not a function`);
+    throw reader.refused('fontProvider', fontProvider, 'a function');
   }
-  const maxFontBytes: unknown = options.maxFontBytes;
-  if (maxFontBytes !== undefined && (typeof maxFontBytes !== 'number' || !Number.isSafeInteger(maxFontBytes) || maxFontBytes < 0)) {
-    throw new InvalidArgumentError(`walkGeometry: maxFontBytes ${shownValue(maxFontBytes)} is not a non-negative safe integer`);
-  }
+  const maxFontBytes = reader.limit('maxFontBytes', options.maxFontBytes);
   // The outlines are read as renderPage reads them, the outline cache and the font programs counted at renderPage's multiples.
   const outlines =
     glyphOutlines === 'read'
       ? (walk: PaintWalkHandle<GeometryClip>): PaintGlyphOutlines => {
-          const parts = inspectedInternals(document);
+          const parts = requireInternals(document, 'walkGeometry');
           const cache = walk.account('The glyph outline cache', GLYPH_OUTLINE_HELD);
           const programs = walk.account('The glyph outline programs');
           return new PaintGlyphOutlines(
             parts,
             options.fontProvider,
-            options.maxFontBytes,
+            maxFontBytes,
             cache === undefined || programs === undefined ? undefined : { outlines: cache, programs },
           );
         }

@@ -159,14 +159,18 @@ describe('renderPage option domains', () => {
   });
 
   it.each([
-    { name: 'box', cases: ['cropbox', 'Trim', 'ArtBox ', '', 5, null, true, ['CropBox']] },
     { name: 'optionalContent', cases: ['Default', 'all', 'honour', 'Print', 'printed', '', 1, null, false] },
-    { name: 'annotations', cases: ['View', 'print', 'all', '', 1, null, true] },
+    { name: 'annotations', cases: ['View', 'print', 'every', '', 1, null, true] },
     { name: 'outputIntent', cases: ['Honour', 'honor', 'default', '', 1, null, true] },
     { name: 'background', cases: ['white', 'Paper', 'opaque', '', 1, null, false] },
     { name: 'predictorRows', cases: ['Any', 'all', 'none', 'within', '', 1, null, true] },
   ])('refuses a $name outside its set, naming it', ({ name, cases }) => {
     expect(refusals(cases, option(name))).toStrictEqual(refusedWith(cases.length, 'render-options', `options.${name}`));
+  });
+
+  it('refuses a box that is not a page boundary, naming it', () => {
+    const boxes = ['cropbox', 'Trim', 'ArtBox ', '', 5, null, true, ['CropBox']];
+    expect(refusals(boxes, option('box'))).toStrictEqual(refusedWith(boxes.length, 'page-box-name', 'options.box'));
   });
 
   it('refuses a fontProvider that is not a function, naming it', () => {
@@ -178,13 +182,13 @@ describe('renderPage option domains', () => {
     'refuses a %s that is not a non-negative safe integer, naming it',
     name => {
       const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true, 10n];
-      expect(refusals(values, option(name))).toStrictEqual(refusedWith(values.length, 'render-options', `options.${name}`));
+      expect(refusals(values, option(name))).toStrictEqual(refusedWith(values.length, 'invalid-limit', `options.${name}`));
     },
   );
 
   it('refuses a maxCoefficientBytes that is not a positive safe integer, 0 among them, naming it', () => {
     const values = [0, -0, -1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true];
-    expect(refusals(values, option('maxCoefficientBytes'))).toStrictEqual(refusedWith(values.length, 'render-options', 'options.maxCoefficientBytes'));
+    expect(refusals(values, option('maxCoefficientBytes'))).toStrictEqual(refusedWith(values.length, 'invalid-limit', 'options.maxCoefficientBytes'));
     expect([pixels({ maxCoefficientBytes: 1 }), pixels({ maxCoefficientBytes: MAX })]).toStrictEqual([RED_SQUARE, RED_SQUARE]);
   });
 
@@ -200,7 +204,7 @@ describe('renderPage option domains', () => {
     'maxCoefficientBytes',
     'keptStateScaleBytes',
   ])('refuses a %s of null, which is not an absent limit, naming it', name => {
-    expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));
+    expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'invalid-limit', `options.${name}`));
   });
 
   it('draws a device colour at a keptStateScaleBytes of 0, which keeps nothing, and of the largest safe integer', () => {
@@ -221,7 +225,7 @@ describe('renderPage option domains', () => {
 
   it('refuses a document this library did not load, naming it', () => {
     const lookalikes = [{}, null, undefined, 'document', Object.create(document), { ...document }];
-    expect(refusals(lookalikes, value => drawAt(value, 0, { size: PPI_72 }))).toStrictEqual(refusedWith(lookalikes.length, 'render-document', undefined));
+    expect(refusals(lookalikes, value => drawAt(value, 0, { size: PPI_72 }))).toStrictEqual(refusedWith(lookalikes.length, 'document-handle', 'document'));
   });
 
   it('renders the last page and refuses an index past it, naming pageIndex', () => {
@@ -233,7 +237,7 @@ describe('renderPage option domains', () => {
     expect(rows(1)).toStrictEqual(withSquare(1, 1, [0, 0, 255, 255]));
     expect(rows(2)).toStrictEqual(withSquare(2, 0, [255, 0, 255, 255]));
     const indices = [-1, 3, 4, 0.5, 2.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_VALUE, '0', '2', null, undefined, [0], true];
-    expect(refusals(indices, value => drawAt(three, value, { size: PPI_72 }))).toStrictEqual(refusedWith(indices.length, 'render-page-index', 'pageIndex'));
+    expect(refusals(indices, value => drawAt(three, value, { size: PPI_72 }))).toStrictEqual(refusedWith(indices.length, 'page-index', 'pageIndex'));
   });
 });
 

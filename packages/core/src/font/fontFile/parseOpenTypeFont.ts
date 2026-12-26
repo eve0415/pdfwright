@@ -342,8 +342,8 @@ const checkCffOutlines = (table: Uint8Array, glyphCount: number, unitsPerEm: num
  * Malformed files throw ParseError with a `font-*` reason; CFF2 outlines (`font-cff2`), a synthetic CFF font (`font-cff-synthetic`), WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
 export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOptions = {}): OpenTypeFont<ArrayBuffer> => {
-  const { format, outlines, tables } = readFontTables(data, fontFileLimits(options), options.face);
   const verticalLimits = verticalLayoutLimits(options);
+  const { format, outlines, tables } = readFontTables(data, fontFileLimits('parseOpenTypeFont', options), options.face);
   const headValues = readHead(requiredTable(tables, 'head'));
   const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'), outlines);
   const hhea = readHhea(requiredTable(tables, 'hhea'), glyphCount);

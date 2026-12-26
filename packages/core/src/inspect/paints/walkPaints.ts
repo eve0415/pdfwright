@@ -1,12 +1,15 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning, InspectWarningCode } from '../../content/inspectWarning.ts';
 import type {
+  AnnotationSelection,
   ColorSpaceUse,
+  ContentLimits,
   ContentSource,
   DrawEvent,
   DrawnEvent,
   DrawShape,
   InterpretControl,
+  InterpreterLimits,
   InterpretOptions,
   MarkedContent,
   MissingAppearanceEvent,
@@ -25,7 +28,7 @@ import { sameBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
-  DEFAULT_MAX_GLYPHS,
+  inspectedAnnotations,
   INSPECTION_KEPT_CONTENT_LIMITS,
   interpretationHolders,
   interpretPage,
@@ -38,9 +41,10 @@ import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
-import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { heldBytesCap, processedBytesCap, requireInternals, requirePage, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { optionReader } from '../../error/optionReader.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
@@ -65,21 +69,15 @@ const MCID = pdfName('MCID').bytes;
 /** What each object number the walk reads is counted at under a held-bytes ledger with a bound, kept to check how the object is written once the walk ends: 80, above the 69.8 bytes a number, at most, that 4,097 to 262,145 numbers held in a set and in the arrays the check makes from it, on Node 26, measured as heap used plus ArrayBuffers after a forced collection, with 8 bytes more for the copy the sorted array is made from. */
 const READ_OBJECT_HELD_BYTES = 80;
 
-/** Selects which annotations are walked, how optional content is read, and the interpreter limits of the page; an option outside its type throws InvalidArgumentError. */
-export interface WalkPaintsOptions {
+/** Selects which annotations are walked, how optional content is read, and the limits on the page, which count a form's content at each draw that is walked (see `forms`); an option outside its type throws InvalidArgumentError. */
+export interface WalkPaintsOptions extends ContentLimits {
   /** Whose normal appearances are walked after the page content: those that print (ISO 32000-1:2008, 12.5.3, Table 165), all, or none, the default. Each annotation of an Annots array an edit set, written in a page dictionary an edit set or as an object an edit set or added, is charged 1,024 processed bytes before it is read, since no parse charges it. */
-  readonly annotations?: 'printable' | 'none' | 'all';
+  readonly annotations?: AnnotationSelection;
   /** `default` reads optional content under the document's default configuration, as a printing application does (8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every paint as visible, as a reader without optional content support draws it; an `OptionalContentSelection` turns on the listed groups whose references `on` holds and turns off every other, reading membership dictionaries, OC entries and the configuration's Intent as `default` does (8.11.4.3, Table 101); `ignore` is not every group on, since a membership dictionary with policy AllOff or a visibility expression `[/Not …]` hides its content when every group is on. Default `default`. */
   readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
-  /** The content operations the page may execute, counting a form's operations each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 10,000,000. */
-  readonly maxOperations?: number;
-  /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
-  readonly maxContentBytes?: number;
-  /** The glyphs the page's text may show, counting a form's glyphs each time it is drawn and walked (see `forms`) and a Type 3 glyph procedure's each time it runs; past it ResourceLimitError is thrown. Default 1,000,000. */
-  readonly maxGlyphs?: number;
   /**
    * The bytes the whole call may process, including the objects and streams it parses and decodes, the tint transforms it evaluates and, in `once-per-state` mode, the resource chains it builds past 4,096. Past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback, is inside the cap: a paint callback's own reads of the document count against the walk's cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback, is inside the cap: a paint callback's own reads of the document count against the walk's cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap.
    */
   readonly maxProcessedBytes?: number;
   /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs. */
@@ -93,7 +91,7 @@ export interface WalkPaintsOptions {
    */
   readonly forms?: 'every-draw' | 'once-per-state';
   /**
-   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and a bounded call made from `visit` or a `cmapProvider` counts what it holds of its own in this call's bound, which bounds it even without a bound of its own; what the document holds is counted once, in the outermost call (CWE-770).
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and a bounded call made from `visit` or a `cmapProvider` counts what it holds of its own in this call's bound, which bounds it even without a bound of its own; what the document holds is counted once, in the outermost call (CWE-770).
    * It counts the number of each object the walk reads, at 80 bytes, kept to check how each is written once the walk ends, and the object streams that check decodes again, the least recently read dropped for another; with `forms: 'once-per-state'`, each key of a form's state and each description keys share that the walk keeps, at 144 bytes beside two for each UTF-16 code unit, up to the 4,096 states and 1,048,576 characters above, and each resource name of more than 64 bytes kept for a read of content in the same way; the tint transforms kept, as the walk counts what they read and decode for its bound on them, and each stream a transform decodes as it decodes, each buffer before it is allocated, with 640 bytes for each evaluation kept and 16 for each number the evaluations hold; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups and a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The paints go to `visit` and are not kept. The figures are deterministic, not the heap.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
@@ -327,8 +325,6 @@ const CELLS = Symbol('cells');
 const DEVICE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab'] as const;
 
 const deviceFamily = (family: string): (typeof DEVICE_FAMILIES)[number] | undefined => DEVICE_FAMILIES.find(name => name === family);
-
-const FORM_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['forms']>>(['every-draw', 'once-per-state']);
 
 const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ kind: 'page' })]);
 const NO_MARKED_CONTENT: ReadonlyArray<PaintMarkedContent> = Object.freeze([]);
@@ -1407,13 +1403,16 @@ export const walkPaintsHeld = (
   options: WalkPaintsOptions,
   ledger: HeldBytes | undefined,
 ): PaintWalk =>
-  runPaintWalk('walkPaints', document, pageIndex, visit, options, NO_EXTENSION, ledger, () => {
-    const forms = options.forms ?? 'every-draw';
-    if (!FORM_MODES.has(forms)) {
-      throw new InvalidArgumentError(`walkPaints: forms ${shownValue(forms)} is not one of every-draw, once-per-state`);
-    }
-    return forms;
-  });
+  runPaintWalk(
+    'walkPaints',
+    document,
+    pageIndex,
+    visit,
+    options,
+    NO_EXTENSION,
+    ledger,
+    () => optionReader('walkPaints', 'inspect-options').oneOf('forms', options.forms, ['every-draw', 'once-per-state']) ?? 'every-draw',
+  );
 
 /**
  * Runs a walk of a page's paints for `call`, which names the call in the errors it throws: checks the document, `visit` and the options walkPaints takes but `forms`, which `formsOf` reads and checks after the content limits, and walks with `extension`'s fields on each paint and its events beside them, under `ledger` in place of the ledger `maxHeldBytes` makes when it is given.
@@ -1429,21 +1428,24 @@ export const runPaintWalk = <G extends object, E extends object>(
   formsOf: () => NonNullable<WalkPaintsOptions['forms']>,
 ): PaintWalk =>
   withCappedDocumentOperation(document, processedBytesCap(call, options), () => {
-    const parts = inspectedInternals(document);
+    const parts = requireInternals(document, call);
+    requirePage(parts.pages, call, pageIndex);
     // A callback without type checking can be anything.
     const callback: unknown = visit;
     if (typeof callback !== 'function') {
-      throw new InvalidArgumentError(`${call}: visit is not a function`);
+      throw new InvalidArgumentError(`${call}: visit ${shownValue(callback)} is not a function`, 'inspect-options', 'visit');
     }
     const limits = interpreterLimits(call, options);
+    const annotations = inspectedAnnotations(call, options.annotations) ?? 'none';
     const mode = optionalContentMode(call, options.optionalContent);
     const forms = formsOf();
     const held = ledger ?? callLedger(call, heldBytesCap(call, options, parts));
-    return withHeldDocument(parts, held, holding => walk(parts, pageIndex, visit, options, { limits, mode, forms }, extension, holding));
+    return withHeldDocument(parts, held, holding => walk(parts, pageIndex, visit, options, { limits, annotations, mode, forms }, extension, holding));
   });
 
 interface WalkSettings {
-  readonly limits: ReturnType<typeof interpreterLimits>;
+  readonly limits: InterpreterLimits;
+  readonly annotations: AnnotationSelection;
   readonly mode: ReturnType<typeof optionalContentMode>;
   readonly forms: NonNullable<WalkPaintsOptions['forms']>;
 }
@@ -1458,7 +1460,7 @@ const walk = <G extends object, E extends object>(
   extension: PaintExtension<G, E>,
   holding: HeldBytes | undefined,
 ): PaintWalk => {
-  const { limits, mode, forms } = settings;
+  const { limits, annotations, mode, forms } = settings;
   const fonts = new FontCache(parts, options.cmapProvider, 'least-recently-used', 'all', {
     metrics: holding?.account('The font metrics lookups'),
     kept: holding?.account('The font cache', FONT_CACHE_HELD),
@@ -1486,8 +1488,7 @@ const walk = <G extends object, E extends object>(
           ...limits,
           ...INSPECTION_KEPT_CONTENT_LIMITS,
           ...(clips === undefined ? null : { maxClipPaths: clips.maxClipPaths, maxClipPathBytes: clips.maxClipPathBytes, lostTextClips: 'keep' }),
-          maxGlyphs: options.maxGlyphs ?? DEFAULT_MAX_GLYPHS,
-          annotations: options.annotations ?? 'none',
+          annotations,
           optionalContent: reader,
           // The groups each paint is under, which optional content ignored does not read.
           optionalContentRecording: reader === 'ignore' ? 'off' : 'record',

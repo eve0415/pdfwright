@@ -1,9 +1,9 @@
 import type { Anchor, Coordinate, PathGeometry, Point, Segment, Subpath } from '../model/illustratorDocument.ts';
 import type { AffineMatrix, ConvertPageToItemsOptions, PagePlacement } from './convertPageToItems.ts';
-import type { BoxName, ImageRowsOptions } from '@pdfwright/core';
+import type { BoxName, ImageRowsOptions, LoadedDocument } from '@pdfwright/core';
 import type { WalkGeometryOptions } from '@pdfwright/core/inspect';
 
-import { InvalidArgumentError } from '@pdfwright/core';
+import { InvalidArgumentError, createBudget } from '@pdfwright/core';
 
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
@@ -29,17 +29,54 @@ const refuseIn = (caller: string, argument: string, message: string): never => {
   throw new InvalidArgumentError(`${caller}: ${argument} ${message}`, undefined, argument);
 };
 
+// A value as a refusal shows it, as the refusals of @pdfwright/core do: a string quoted, a number or boolean as it is written, and anything else but null by its type.
+const shown = (value: unknown): string =>
+  typeof value === 'string'
+    ? JSON.stringify(value)
+    : typeof value === 'number' || typeof value === 'boolean'
+      ? String(value)
+      : value === null
+        ? 'null'
+        : typeof value;
+
+/** Refuses a value `caller` was given as its document that loadDocument did not return with InvalidArgumentError reason `document-handle`, as every function of @pdfwright/core that takes a loaded document does. */
+export const requireLoaded = (document: LoadedDocument, caller: string): void => {
+  try {
+    createBudget([document]);
+  } catch (error: unknown) {
+    if (error instanceof InvalidArgumentError && error.reason === 'document-handle') {
+      throw new InvalidArgumentError(`${caller}: document is not a document loadDocument returned`, 'document-handle', 'document');
+    }
+    throw error;
+  }
+};
+
+/** Refuses a page index that is not one of the document's pages with InvalidArgumentError reason `page-index`, naming `caller`. */
+export const requirePageIndex = (document: LoadedDocument, pageIndex: unknown, caller: string): void => {
+  if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= document.pageCount) {
+    throw new InvalidArgumentError(
+      `${caller}: page index ${shown(pageIndex)} is not a page of the document, which has ${String(document.pageCount)}`,
+      'page-index',
+      'pageIndex',
+    );
+  }
+};
+
 const refuse = (argument: string, message: string): never => refuseIn('convertPageToItems', argument, message);
 
 const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null;
 
-/** A limit given, or undefined; anything but a positive safe integer is refused with InvalidArgumentError naming `caller` and `options.<name>`. */
-export const limit = (value: unknown, name: string, caller = 'convertPageToItems'): number | undefined => {
+/** A limit given, or undefined; anything but a safe integer of `least` or more, null included, is refused with InvalidArgumentError reason `invalid-limit`, naming `caller` and `options.<name>`, as the functions of @pdfwright/core refuse theirs. */
+export const limit = (value: unknown, name: string, caller: string, least: 0 | 1): number | undefined => {
   if (value === undefined) {
     return undefined;
   }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
-    return refuseIn(caller, `options.${name}`, 'must be a positive safe integer');
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < least) {
+    throw new InvalidArgumentError(
+      `${caller}: ${name} ${shown(value)} is not a ${least === 0 ? 'non-negative' : 'positive'} safe integer`,
+      'invalid-limit',
+      `options.${name}`,
+    );
   }
   return value;
 };
@@ -188,10 +225,10 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
     return refuse('options', 'must be an object');
   }
   const placements = placementsOf(options.placements);
-  const read = (name: keyof ConvertPageToItemsOptions): number | undefined => limit(options[name], name);
-  const maxItemPoints = read('maxItemPoints') ?? DEFAULT_MAX_ITEM_POINTS;
-  const maxRasterBytes = read('maxRasterBytes') ?? DEFAULT_MAX_RASTER_BYTES;
-  const maxTintEvaluationBytes = read('maxTintEvaluationBytes') ?? DEFAULT_MAX_TINT_EVALUATION_BYTES;
+  const read = (name: keyof ConvertPageToItemsOptions, least: 0 | 1 = 0): number | undefined => limit(options[name], name, 'convertPageToItems', least);
+  const maxItemPoints = read('maxItemPoints', 1) ?? DEFAULT_MAX_ITEM_POINTS;
+  const maxRasterBytes = read('maxRasterBytes', 1) ?? DEFAULT_MAX_RASTER_BYTES;
+  const maxTintEvaluationBytes = read('maxTintEvaluationBytes', 1) ?? DEFAULT_MAX_TINT_EVALUATION_BYTES;
   const maxProcessedBytes = read('maxProcessedBytes');
   const maxOperations = read('maxOperations');
   const maxContentBytes = read('maxContentBytes');
@@ -200,16 +237,21 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   const maxHeldBytes = read('maxHeldBytes');
   const maxRowBytes = read('maxRowBytes');
   const maxFilterOutputBytes = read('maxFilterOutputBytes');
-  const maxCoefficientBytes = read('maxCoefficientBytes');
-  const maxScans = read('maxScans');
-  const { predictorRows, cmapProvider, fontProvider, maxFontBytes, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
+  const maxCoefficientBytes = read('maxCoefficientBytes', 1);
+  const maxScans = read('maxScans', 1);
+  const maxFontBytes = read('maxFontBytes');
+  const { predictorRows, cmapProvider, fontProvider, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
   const boxName: unknown = box;
   if (boxName !== 'MediaBox' && boxName !== 'CropBox' && boxName !== 'BleedBox' && boxName !== 'TrimBox' && boxName !== 'ArtBox') {
-    return refuse('options.box', 'must name a page boundary');
+    throw new InvalidArgumentError(
+      `convertPageToItems: box ${shown(boxName)} is not one of MediaBox, CropBox, BleedBox, TrimBox, ArtBox`,
+      'page-box-name',
+      'options.box',
+    );
   }
   const appearances: unknown = annotations;
-  if (appearances !== 'printable' && appearances !== 'none' && appearances !== 'all') {
-    return refuse('options.annotations', 'must be printable, none or all');
+  if (appearances !== 'none' && appearances !== 'view' && appearances !== 'printable' && appearances !== 'all') {
+    return refuse('options.annotations', 'must be none, view, printable or all');
   }
   const rows: unknown = predictorRows;
   if (rows !== undefined && rows !== 'within-image-row' && rows !== 'any') {
@@ -222,10 +264,6 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   const provider: unknown = fontProvider;
   if (provider !== undefined && typeof provider !== 'function') {
     return refuse('options.fontProvider', 'must be a function');
-  }
-  const fontBytes: unknown = maxFontBytes;
-  if (fontBytes !== undefined && (typeof fontBytes !== 'number' || !Number.isSafeInteger(fontBytes) || fontBytes < 0)) {
-    return refuse('options.maxFontBytes', 'must be a non-negative safe integer');
   }
   const held = maxHeldBytes === undefined ? null : { maxHeldBytes };
   return {

@@ -22,7 +22,7 @@ import { FILLING_MODES, STROKING_MODES } from '../content/operands.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { effectiveResources, inherited } from '../document/loadedPage.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
@@ -54,10 +54,7 @@ import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
 export const carrierScanBudget = (maxCarrierScanSteps?: number): WorkBudget => {
-  const limit = maxCarrierScanSteps ?? 16 * 1024 * 1024;
-  if (!Number.isSafeInteger(limit) || limit < 0) {
-    throw new InvalidArgumentError('maxCarrierScanSteps must be a non-negative integer');
-  }
+  const limit = readLimit('convertToCmyk', 'maxCarrierScanSteps', maxCarrierScanSteps) ?? 16 * 1024 * 1024;
   return new WorkBudget(limit, 'max-carrier-scan-steps', `repeated carrier work takes more than maxCarrierScanSteps (${String(limit)}) steps`);
 };
 

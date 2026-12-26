@@ -1,5 +1,6 @@
 import type { FontOutlines } from './fontTables.ts';
 
+
 import { faceNames, fontFileLimits, readFontFaces } from './fontTables.ts';
 
 /** Limits for `listFontFaces`, as `parseOpenTypeFont` applies them. */
@@ -28,7 +29,7 @@ export interface FontFileFace {
  * A malformed container or `name` table throws ParseError with a `font-*` reason, two faces' `name` tables that overlap without coinciding throw it with reason `font-name-overlap`, a WOFF2 file throws UnsupportedFeatureError, and a file past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords` throws ResourceLimitError.
  */
 export const listFontFaces = (data: Uint8Array, options: ListFontFacesOptions = {}): ReadonlyArray<FontFileFace> => {
-  const limits = fontFileLimits({ ...options, copyInput: false });
+  const limits = fontFileLimits('listFontFaces', { ...options, copyInput: false });
   const faces = readFontFaces(data, limits);
   const names = faceNames(data, faces, limits);
   return Object.freeze(

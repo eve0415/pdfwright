@@ -5,6 +5,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -674,13 +675,8 @@ const checkIndices = (samples: Uint8Array | Uint16Array, palette: Uint8Array, of
   }
 };
 
-const maxBytesOption = (options: DecodePngOptions): number => {
-  const limit = options.maxDecodedBytes ?? DEFAULT_MAX_DECODED_BYTES;
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new InvalidArgumentError('maxDecodedBytes must be a positive integer');
-  }
-  return limit;
-};
+const maxBytesOption = (options: DecodePngOptions): number =>
+  readLimit('decodePng', 'maxDecodedBytes', options.maxDecodedBytes, 1) ?? DEFAULT_MAX_DECODED_BYTES;
 
 const decodeSamples = (input: {
   readonly data: Uint8Array;

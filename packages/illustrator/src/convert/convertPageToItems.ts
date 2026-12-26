@@ -4,6 +4,7 @@ import type { ConvertSettings } from './convertOptions.ts';
 import type { ImageRefusal, PageImage } from './pageImages.ts';
 import type { BoxName, InspectWarning, LoadedDocument } from '@pdfwright/core';
 import type {
+  AnnotationSelection,
   CMapProvider,
   FontProvider,
   GeometryPaint,
@@ -30,7 +31,7 @@ import { PAGE_NESTING } from '../page/drawPage.ts';
 
 import { BlendingSpaces } from './blendingSpaces.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
-import { ItemPoints, convertSettings } from './convertOptions.ts';
+import { ItemPoints, convertSettings, requireLoaded, requirePageIndex } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
 import { ImageReads, orientation, readPageImage, referenceKey } from './pageImages.ts';
 import { areaOf, hasSegment, strokeGeometryOf } from './pathGeometry.ts';
@@ -55,9 +56,9 @@ export interface ConvertPageToItemsOptions {
   readonly box?: BoxName;
   /** The optional content reading `walkGeometry` takes. */
   readonly optionalContent?: WalkGeometryOptions['optionalContent'];
-  /** Whose appearances are walked: `printable` by default, so that every annotation a printed sheet would show is listed as refused rather than lost; `none` converts the page content alone. */
-  readonly annotations?: 'printable' | 'none' | 'all';
-  /** Forwarded to `walkGeometry`, which counts a form's operations each time it is drawn; past it ResourceLimitError `max-operations`. A positive safe integer, as are the other limits; 10,000,000 by default. */
+  /** Whose appearances are walked: `printable` by default, so that every annotation a printed sheet would show is listed as refused rather than lost; `none` converts the page content alone, and `view` and `all` walk those `walkGeometry` walks. */
+  readonly annotations?: AnnotationSelection;
+  /** Forwarded to `walkGeometry`, which counts a form's operations each time it is drawn; past it ResourceLimitError `max-operations`. 10,000,000 by default. */
   readonly maxOperations?: number;
   /** Forwarded to `walkGeometry`; past it ResourceLimitError `max-content-bytes`. 268,435,456 (256 MiB) by default. */
   readonly maxContentBytes?: number;
@@ -67,7 +68,7 @@ export interface ConvertPageToItemsOptions {
   readonly maxPathPoints?: number;
   /** Forwarded to `walkGeometry`, which reads the outlines of glyphs as `renderPage` reads them: it gives a font program for a font whose own program cannot be drawn, called once per font key and request, as `renderPage`'s `fontProvider`; what it throws propagates unchanged. */
   readonly fontProvider?: FontProvider;
-  /** Forwarded to `walkGeometry`: the most bytes the decoded font programs the call holds may count, a non-negative safe integer, as `renderPage`'s `maxFontBytes`, 25,165,824 (24 MiB) by default; the glyphs of a program that alone counts more are refused as `text-outline-not-kept`. */
+  /** Forwarded to `walkGeometry`: the most bytes the decoded font programs the call holds may count, as `renderPage`'s `maxFontBytes`, 25,165,824 (24 MiB) by default; the glyphs of a program that alone counts more are refused as `text-outline-not-kept`. */
   readonly maxFontBytes?: number;
   /** Forwarded to `walkGeometry` and to each read of an image, as `walkGeometry` and `LoadedDocument.imageRows` take it; past it ResourceLimitError `max-held-bytes`. By default the document's `LoadOptions.maxHeldBytes` alone. */
   readonly maxHeldBytes?: number;
@@ -1192,6 +1193,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
   const settings = convertSettings(options);
+  requireLoaded(document, 'convertPageToItems');
+  requirePageIndex(document, pageIndex, 'convertPageToItems');
   const { maxProcessedBytes } = settings;
   return maxProcessedBytes === undefined
     ? convert(document, pageIndex, settings)

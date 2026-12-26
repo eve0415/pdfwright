@@ -72,6 +72,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
   // Made before the operation starts, so that an invalid limit is refused before anything is charged to a budget the call runs under.
   const budget = carrierScanBudget(options.maxCarrierScanSteps);
   return withDocumentOperation(document, () => {
+    const internals = requireInternals(document, 'convertToCmyk');
     const sourceRgbProfile = parseIccProfile(options.sourceRgbProfile);
     const outputProfile = parseIccProfile(options.outputProfile);
     if (sourceRgbProfile.header.colorSpace !== 'RGB') {
@@ -81,7 +82,6 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const checkProfiles = checkConversionRefusals(document, outputProfile, { outputIntent: policy });
     const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
     const pdfx = options.pdfx !== undefined && options.pdfx !== false;
-    const internals = requireInternals(document);
     const previous = internals.objects.fork();
     const version = internals.pdfX4VersionState();
     try {
