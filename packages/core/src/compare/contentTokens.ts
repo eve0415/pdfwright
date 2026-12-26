@@ -9,9 +9,10 @@ import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.t
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { byteRange, byteView } from '../object/spanView.ts';
+import { byteRange } from '../object/spanView.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS, singleItemArrayRun } from '../object/valueWalk.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 
@@ -165,14 +166,6 @@ const operatorText = (lexer: Lexer, token: Token): string => {
     .join('');
 };
 
-/**
- * Splits content into operations, each its operands followed by its operator, as canonical text that ignores white space, comments and number spellings; operations compare as exact text.
- * ISO 32000-1:2008, 7.8.2: "A content stream is a PDF stream object whose data consists of a sequence of instructions describing the graphical elements to be painted on a page."
- * Throws ParseError for operands that cannot be read, such as an unterminated string. The values and bytes lexed are charged to `meter`, also when reading fails.
- */
-export const contentOperations = (data: StreamBytes, maxNesting: number, meter: WorkBudget): Array<string> =>
-  Array.from(contentOperationIterator({ bytes: byteView(data) }, maxNesting, meter, { boundOperands: false }), operation => operation.text);
-
 export interface ContentTokenReader {
   readonly bytes: ByteView;
   readonly readInlineImage?: (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>) => { readonly start: number; readonly end: number };
@@ -183,20 +176,20 @@ interface PositionedOperation {
   readonly end: number;
 }
 
-interface ContentReaderOptions {
-  readonly start?: number;
-  readonly boundOperands?: boolean;
-}
-
+/**
+ * Splits content into operations, each its operands followed by its operator, as canonical text that ignores white space, comments and number spellings; operations compare as exact text.
+ * ISO 32000-1:2008, 7.8.2: "A content stream is a PDF stream object whose data consists of a sequence of instructions describing the graphical elements to be painted on a page."
+ * Throws ParseError for operands that cannot be read, such as an unterminated string, and ResourceLimitError past the content reader's limits of pending operands and of values in one operand. The values and bytes lexed are charged to `meter`, also when reading fails.
+ */
 export const contentOperationIterator = function* (
   reader: ContentTokenReader,
   maxNesting: number,
   meter: WorkBudget,
-  { start = 0, boundOperands = true }: ContentReaderOptions = {},
+  start = 0,
 ): Generator<PositionedOperation, void> {
   const lexer = lexerForView(reader.bytes, 0, start, true, quiet());
   try {
-    yield* operationsFrom(lexer, maxNesting, boundOperands, reader.readInlineImage);
+    yield* operationsFrom(lexer, maxNesting, reader.readInlineImage);
   } finally {
     chargeLexer(meter, lexer);
   }
@@ -205,7 +198,6 @@ export const contentOperationIterator = function* (
 const operationsFrom = function* (
   lexer: Lexer,
   maxNesting: number,
-  boundOperands: boolean,
   readInlineImage: ContentTokenReader['readInlineImage'],
 ): Generator<PositionedOperation, void> {
   const { source: bytes } = lexer;
@@ -226,14 +218,14 @@ const operationsFrom = function* (
       imageParameters = [];
       continue;
     }
-    if (boundOperands && operands.length >= MAX_CONTENT_OPERANDS) {
+    if (operands.length >= MAX_CONTENT_OPERANDS) {
       throw new ResourceLimitError('content-operands', `content has more than ${String(MAX_CONTENT_OPERANDS)} pending operands`);
     }
     if (token.kind === 'invalid' || token.kind === 'arrayClose' || token.kind === 'dictionaryClose') {
       lexer.next();
       operands.push(`?${hex(byteRange(bytes, token.start, token.end))}`);
     } else {
-      const value = parseObject(lexer, maxNesting, boundOperands ? CONTENT_VALUE_LIMIT : undefined);
+      const value = parseObject(lexer, maxNesting, CONTENT_VALUE_LIMIT);
       operands.push(canonical(value));
       imageParameters.push(value);
     }
@@ -243,16 +235,50 @@ const operationsFrom = function* (
   }
 };
 
-export type ContentOperations = { readonly ok: true; readonly operations: ReadonlyArray<string> } | { readonly ok: false; readonly reason: string };
+/** Reads the operations of one content one at a time, up to its end or to where it cannot be read; resource limits propagate. */
+export class OperationWalk {
+  private readonly iterator: ReturnType<typeof contentOperationIterator>;
+  count = 0;
+  position = 0;
+  /** Why reading stopped before the end of the content. */
+  error: string | undefined;
 
-/** The operations of decoded content, or why they cannot be read; resource limits propagate. */
-export const readOperations = (bytes: StreamBytes, maxNesting: number, meter: WorkBudget): ContentOperations => {
-  try {
-    return { ok: true, operations: contentOperations(bytes, maxNesting, meter) };
-  } catch (error: unknown) {
-    if (error instanceof ParseError) {
-      return { ok: false, reason: error.message };
-    }
-    throw error;
+  constructor(view: ContentTokenReader, maxNesting: number, start = 0) {
+    this.iterator = contentOperationIterator(view, maxNesting, currentMeter(), start);
   }
+
+  next(): string | undefined {
+    try {
+      const { value } = this.iterator.next();
+      if (value !== undefined) {
+        this.count++;
+        this.position = value.end;
+        return value.text;
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof ParseError)) {
+        throw error;
+      }
+      this.error = error.message;
+    }
+    return undefined;
+  }
+
+  close(): void {
+    this.iterator.return();
+  }
+}
+
+/** Whether two walks give the same operations; both are read to where they end, so that content that cannot be read is known also when an earlier operation differs. */
+export const sameOperations = (a: OperationWalk, b: OperationWalk): boolean => {
+  let same = true;
+  try {
+    for (let left = a.next(), right = b.next(); left !== undefined || right !== undefined; left = a.next(), right = b.next()) {
+      same &&= left === right;
+    }
+  } finally {
+    a.close();
+    b.close();
+  }
+  return same;
 };

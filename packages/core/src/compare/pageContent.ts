@@ -11,7 +11,6 @@ import type { ResolvedTexts } from './resolvedText.ts';
 
 import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStreamBytes, decodeToImageFilter } from '../filter/decodeStream.ts';
@@ -22,7 +21,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 import { lexerForView } from '../parse/lexer.ts';
 
-import { contentOperationIterator } from './contentTokens.ts';
+import { OperationWalk } from './contentTokens.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { sameText } from './resolvedText.ts';
 import { rootPlace } from './valuePlace.ts';
@@ -341,38 +340,6 @@ interface PageSides {
   readonly pageA: PageEntry;
   readonly pageB: PageEntry;
   readonly texts: { readonly a: ResolvedTexts; readonly b: ResolvedTexts };
-}
-
-class OperationWalk {
-  private readonly iterator: ReturnType<typeof contentOperationIterator>;
-  count = 0;
-  position = 0;
-  error: string | undefined;
-
-  constructor(view: ContentTokenReader, maxNesting: number, start = 0) {
-    this.iterator = contentOperationIterator(view, maxNesting, currentMeter(), { start });
-  }
-
-  next(): string | undefined {
-    try {
-      const { value } = this.iterator.next();
-      if (value !== undefined) {
-        this.count++;
-        this.position = value.end;
-        return value.text;
-      }
-    } catch (error: unknown) {
-      if (!(error instanceof ParseError)) {
-        throw error;
-      }
-      this.error = error.message;
-    }
-    return undefined;
-  }
-
-  close(): void {
-    this.iterator.return();
-  }
 }
 
 // Count a trailing run of equal operations once the readers have been aligned by their end.

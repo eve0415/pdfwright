@@ -17,9 +17,13 @@ import { currentMeter, withOperation } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
-import { contentOperations } from './contentTokens.ts';
+import { contentOperationIterator } from './contentTokens.ts';
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
+
+// The text of each operation of a content stream.
+const contentOperations = (data: Uint8Array, meter = unlimited()): Array<string> =>
+  Array.from(contentOperationIterator({ bytes: data }, 32, meter), ({ text }) => text);
 
 const page = (entries: string, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): LoadedDocument =>
   loadDocument(
@@ -323,22 +327,22 @@ describe('page content comparison', () => {
   });
 
   it('reads inline image data as raw bytes and ignores comments', () => {
-    const commented = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nab EI % comment\nQ'), 32, unlimited());
-    const same = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nab EI\nQ'), 32, unlimited());
-    const other = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nac EI\nQ'), 32, unlimited());
+    const commented = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nab EI % comment\nQ'));
+    const same = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nab EI\nQ'));
+    const other = contentOperations(latin1Bytes('BI /W 1 /H 1 ID\nac EI\nQ'));
     expect(commented).toStrictEqual(same);
     expect([same.length, other[0] === same[0], other[1] === same[1], other[2] === same[2]]).toStrictEqual([3, true, false, true]);
   });
 
   it('keeps an EI sequence inside unfiltered inline image samples', () => {
-    const operations = contentOperations(latin1Bytes('BI /W 6 /H 1 /BPC 8 /CS /G ID\nA EI B EI Q'), 32, unlimited());
+    const operations = contentOperations(latin1Bytes('BI /W 6 /H 1 /BPC 8 /CS /G ID\nA EI B EI Q'));
     expect(operations).toHaveLength(3);
     expect(operations[1]).toContain('412045492042');
   });
 
   it('keeps the first byte of ASCII base-85 inline image data that follows ID directly', () => {
-    const [, direct] = contentOperations(latin1Bytes('BI /F /A85 ID<~9j~> EI'), 32, unlimited());
-    const [, spaced] = contentOperations(latin1Bytes('BI /F /A85 ID\n<~9j~> EI'), 32, unlimited());
+    const [, direct] = contentOperations(latin1Bytes('BI /F /A85 ID<~9j~> EI'));
+    const [, spaced] = contentOperations(latin1Bytes('BI /F /A85 ID\n<~9j~> EI'));
     expect([direct, spaced]).toStrictEqual(['/46 /413835 ID3c7e396a7e3e ID', '/46 /413835 ID3c7e396a7e3e ID']);
   });
 
@@ -415,7 +419,7 @@ describe('content operations', () => {
     ['true null x', ['true null x']],
     ['false x', ['false x']],
   ])('splits %s into operations', (text, operations) => {
-    expect(contentOperations(latin1Bytes(text), 32, unlimited())).toStrictEqual(operations);
+    expect(contentOperations(latin1Bytes(text))).toStrictEqual(operations);
   });
 });
 
@@ -683,11 +687,11 @@ describe('processed bytes of content tokens', () => {
   it('charges 128 per operand value and 1 per byte lexed, and a read that fails up to where it failed', () => {
     const read = processedBytesBudget(Number.MAX_SAFE_INTEGER);
     const content = '1 2 m [3 4] TJ /P <</K 0>> BDC';
-    contentOperations(latin1Bytes(content), 32, read);
+    contentOperations(latin1Bytes(content), read);
     // Two numbers, an array and its two items, a name, and a dictionary with its key and value.
     expect(read.used).toBe(9 * 128 + content.length);
     const failed = processedBytesBudget(Number.MAX_SAFE_INTEGER);
-    expect(() => contentOperations(latin1Bytes('1 2 (open'), 32, failed)).toThrow(expect.objectContaining({ name: 'ParseError' }));
+    expect(() => contentOperations(latin1Bytes('1 2 (open'), failed)).toThrow(expect.objectContaining({ name: 'ParseError' }));
     // The first number is counted; looking past the second for a reference reads the string, which fails before the second is counted.
     expect(failed.used).toBe(128 + 9);
   });

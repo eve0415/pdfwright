@@ -5,8 +5,10 @@ import type { ValueSummary } from './pdfDifference.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { MAX_CONTENT_OPERANDS } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -261,6 +263,10 @@ const valueAt = (graph: ObjectGraph, start: number, path: ReadonlyArray<string |
   return undefined;
 };
 
+// The documents whose form cannot be read, when the pages of two documents draw forms with the given contents.
+const unreadableForms = (a: string, b: string): ReadonlyArray<string> =>
+  compareDocuments(xObject('Form', a), xObject('Form', b)).differences.map(each => (each.kind === 'undecodable' ? each.document : each.kind));
+
 describe('value graph comparison', () => {
   it('follows reference chains far deeper than a call stack allows', () => {
     const [one, two] = [outlineEnding('last'), outlineEnding('changed')];
@@ -487,6 +493,26 @@ describe('value graph comparison', () => {
         },
       ],
     ]);
+  });
+
+  // Each content starts with an operation that differs from the other's.
+  it('reports the content of a form it cannot read in each document, also past an operation that differs', () => {
+    expect([unreadableForms('1 g q (open', '2 g Q Q'), unreadableForms('1 g q', '2 g Q Q (open'), unreadableForms('1 g (open', '2 g Q (open')]).toStrictEqual([
+      ['a'],
+      ['b'],
+      ['a', 'b'],
+    ]);
+  });
+
+  it.each([
+    { name: 'operands before one operator', content: (count: number) => `${'1 '.repeat(count)}g`, most: MAX_CONTENT_OPERANDS, reason: 'content-operands' },
+    // The array itself is a value too.
+    { name: 'values in one operand', content: (count: number) => `[${'1 '.repeat(count)}] g`, most: MAX_CONTENT_OPERANDS - 1, reason: 'object-values' },
+  ])('reads as many $name in a form as in page content', ({ content, most, reason }) => {
+    const compare = (count: number) => compareDocuments(xObject('Form', content(count)), xObject('Form', '2 g')).differences.map(each => each.kind);
+    expect(compare(most)).toStrictEqual(['page-resources']);
+    expect(() => compare(most + 1)).toThrow(ResourceLimitError);
+    expect(() => compare(most + 1)).toThrow(expect.objectContaining({ reason }));
   });
 
   // ISO 32000-1:2008, 7.3.4 and 7.3.5: a literal and a hexadecimal string with the same bytes are the same string, and a name is not a string.
