@@ -13,11 +13,14 @@ import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { sameStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
 import { contentOperationIterator } from './contentTokens.ts';
+
+vi.mock(import('../object/streamBytes.ts'), { spy: true });
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
@@ -82,6 +85,15 @@ const where = (comparison: DocumentComparison): ReadonlyArray<unknown> =>
   comparison.differences.map(difference =>
     difference.kind === 'undecodable' ? { kind: difference.kind, where: difference.where, document: difference.document } : difference,
   );
+
+// How many times comparing two like pages, whose Contents name one stream `times` times, compares stored stream bytes.
+const storedComparisons = (times: number): number => {
+  const repeating = (): LoadedDocument => document(`[${'4 0 R '.repeat(times)}]`, [{ number: 4, body: streamBody('', 'q Q') }]);
+  const [a, b] = [repeating(), repeating()];
+  vi.mocked(sameStreamBytes).mockClear();
+  expect(compareDocuments(a, b, { include: ['content'] })).toStrictEqual({ equal: true, differences: [] });
+  return vi.mocked(sameStreamBytes).mock.calls.length;
+};
 
 describe('page content comparison', () => {
   it('compares a stream with non-stream content without resolving unrelated stream entries', () => {
@@ -438,6 +450,10 @@ describe('page content comparison', () => {
     ]);
     expect(() => compareDocuments(stream('[[[[[1]]]]] Tj', { maxNesting: 4 }), stream('0 0 m'))).toThrow(ResourceLimitError);
     expect(() => compareDocuments(stream('[[[[[1]]]]] Tj', { maxNesting: 4 }), stream('0 0 m'))).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+  });
+
+  it('compares the stored bytes of a pair of content streams once however often Contents repeats it', () => {
+    expect([storedComparisons(2), storedComparisons(6)]).toStrictEqual([1, 1]);
   });
 
   it('reads the content of each document within the maxNesting of that document', () => {

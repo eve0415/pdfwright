@@ -5,6 +5,9 @@ import type { PdfDifference } from './pdfDifference.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { cmyk } from '../document/color.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ObjectStore } from '../document/objectStore.ts';
@@ -56,6 +59,27 @@ describe('document comparison: pages and boxes', () => {
       { kind: 'page-count', a: 2, b: 1 },
       { kind: 'page-setting', page: 0, entry: 'Rotate', a: 0, b: 180 },
     ]);
+  });
+
+  // Comparing a converted image reads it again, which charges the 192 bytes of samples its dictionary declares to the image budget, once for each document.
+  it.each(['a', 'b'] as const)('reads the images of both documents within the smaller maxImageBytes of the two, set on %s', side => {
+    const samples = streamBody('/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB', 'x'.repeat(192));
+    const bytes = pdf([
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]>>' },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<</XObject<</I1 4 0 R>>>>>>' },
+      { number: 4, body: samples },
+    ]);
+    const converted = (maxImageBytes: number): LoadedDocument => {
+      const document = loadDocument(bytes, { maxImageBytes });
+      convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
+      return document;
+    };
+    const compare = (limit: number): boolean => {
+      const [ample, limited] = [converted(1000), converted(limit)];
+      return side === 'a' ? compareDocuments(limited, ample).equal : compareDocuments(ample, limited).equal;
+    };
+    expect(compare(384)).toBe(true);
+    expect(() => compare(383)).toThrow(expect.objectContaining({ reason: 'max-image-bytes' }));
   });
 
   it('refuses values that are not loaded documents', () => {
