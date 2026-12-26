@@ -76,6 +76,24 @@ describe('black-point compensation', () => {
   );
 });
 
+describe('the black of a subtractive source without black ink', () => {
+  // A CMY profile whose lightness falls by 60/255 of the range for each ink, so that no ink is L* 100 and full ink L* 100 · 75/255, neutral throughout.
+  const cmy = iccProfile({
+    header: { profileClass: 'output', colorSpace: 'CMY', pcs: 'Lab' },
+    colorants: undefined,
+    trc: undefined,
+    deviceToPcs: { 0: lut8(3, 3, bits => [255 - 60 * bits.filter(bit => bit === 1).length, 128, 128]) },
+  });
+
+  // LittleCMS 2.16 cmspcs.c, _cmsEndPointsBySpace: the black of CMY is full ink of all three.
+  it.each([
+    { label: 'full ink to zero black', input: [1, 1, 1], expected: [0, 0, 0] },
+    { label: 'no ink to white', input: [0, 0, 0], expected: D50 },
+  ])('maps $label', ({ input, expected }) => {
+    expect(largestDifference(converted(cmy, xyzDestination(), options('relativeColorimetric', true), input), expected)).toBeLessThan(1e-9);
+  });
+});
+
 // A LUT-based Lab CMYK destination whose CLUT writes a, b and L* to channels 0, 1 and 2 under tag 0, which every intent reads.
 const lutDestination = (version: number): IccProfile =>
   iccProfile({

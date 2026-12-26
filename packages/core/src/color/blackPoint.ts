@@ -75,9 +75,12 @@ const roundtrip = (profile: IccProfile, config: { intent: RenderingIntent; optio
 };
 
 const darkerColorant = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
+  // LittleCMS 2.16 cmspcs.c, _cmsEndPointsBySpace: full ink is the darkest colorant of CMYK and CMY. It names none for an nCLR space, whose zeros here are no ink: white, which gives a zero black.
   let channels = [0, 0, 0];
   if (profile.header.colorSpace === 'CMYK') {
     channels = [1, 1, 1, 1];
+  } else if (profile.header.colorSpace === 'CMY') {
+    channels = [1, 1, 1];
   } else if (profile.header.colorSpace === 'Gray') {
     channels = [0];
   }
