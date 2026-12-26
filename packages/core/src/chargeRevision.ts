@@ -105,7 +105,8 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
- * They include `extractText` of a page whose fonts name in pairs one Widths array, one CharProcs dictionary and one descendant CIDFont of more than 256 items each, the descendant's W written directly with a group that lists no width: the items past the 256th are charged at each read of the Widths and once for the call for the dictionaries.
+ * They include `extractText` of a page whose fonts name in pairs one Widths array, one CharProcs dictionary and one descendant CIDFont of more than 256 items each, the descendant's W written directly with a group that lists no width: the entries past the 256th are charged once for the call for the dictionaries, and the items of the Widths, of which each font reads the first 256, are not.
  * They include `extractText` of a page of two Type 3 fonts that name one CharProcs dictionary an edit gave 300 keys the file does not hold: the keys past the 256th that only the edit holds are charged at the load of each font.
+ * They include `renderPage` of a page of two damaged TrueType glyphs, one whose glyf entry declares points it holds no coordinates of and a composite that fails after placing a component, charged the points they declare, read and copy.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;

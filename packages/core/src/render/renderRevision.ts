@@ -42,7 +42,8 @@
  * - `providedSymbol` shows five glyphs of Symbol, which embeds no program and has no Encoding, from a CFF program fontProvider gives, selected by the names the Symbol encoding of ISO 32000-1:2008, Annex D.5 gives their codes rather than through the program's own built-in encoding.
  * - `nonFiniteOutlines` fills A in three CFF fonts, whose outline has a point no double holds in each, from a charstring whose lines add up past it, a FontMatrix and a seac accent offset, and then clips with each A in render mode 7 and fills the page, so that each glyph is drawn as the box of a font that cannot be drawn.
  * - `irregularFonts` shows A in two CFF fonts with faults no outline depends on, a TrueType font that finds A by a post name beside an index that names no string, and a CIDFontType2 font whose CIDToGIDMap refers to null.
+ * - `partlyReadFonts` shows A in three TrueType fonts, whose only cmap subtable is a (0, 3) one, whose cmap segments overlap and whose loca table is an entry short, two CFF fonts whose FontFile3 is mislabelled or has no Subtype, a TrueType font whose cmap is damaged, as a box, and AAB in a font whose Widths holds null.
  *
  * Raise this revision whenever identical input and options produce different pixels, PNG bytes or resampled codes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 30;
+export const RENDER_REVISION: number = 31;

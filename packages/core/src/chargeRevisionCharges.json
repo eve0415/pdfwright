@@ -1,5 +1,5 @@
 {
-  "revision": 96,
+  "revision": 97,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -145,7 +145,7 @@
     "extractText.cidWidths": 10599,
     "extractText.lostTextClip": 489,
     "extractText.useCMapChain": 8389,
-    "extractText.sharedFontValues": 245616,
+    "extractText.sharedFontValues": 234352,
     "extractText.editedCharProcs": 13633,
     "extractText.largeCollectionCid": 5318,
     "extractText.pagedStringSourceReadBytes": 40022,
@@ -223,6 +223,7 @@
     "renderPage.maskClips": 3527,
     "renderPage.trueTypeText": 7234,
     "renderPage.compositeGlyph": 8482,
+    "renderPage.damagedGlyphs": 16378,
     "renderPage.textClip": 9924,
     "renderPage.cffText": 6916,
     "renderPage.providedFont": 6885,
@@ -370,7 +371,7 @@
     "renderPage.profileGroups": 8287491,
     "renderPage.reparsedColorant": 13336,
     "renderPage.parentFieldEdit": 13801,
-    "renderPage.providerAskedAgain": 14516,
+    "renderPage.providerAskedAgain": 13620,
     "renderPage.providerEmbedsProgram": 7967,
     "renderPage.defaultSpaceNameForms": 23873,
     "renderPage.cachedSpaceDepth": 40078,
