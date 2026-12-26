@@ -1,6 +1,6 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterBounds, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
-import type { Cmyk } from './colours.ts';
+import type { ConvertedPaint } from './colours.ts';
 import type { ConvertSettings } from './convertOptions.ts';
 import type { ImageRefusal, PageImage } from './pageImages.ts';
 import type { BoxName, InspectWarning, LoadedDocument } from '@pdfwright/core';
@@ -10,7 +10,6 @@ import type {
   FontProvider,
   GeometryPaint,
   PaintClip,
-  PaintColor,
   PaintGlyph,
   PaintGlyphOutline,
   PaintLine,
@@ -36,7 +35,7 @@ import { PAGE_NESTING } from '../page/drawPage.ts';
 import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
 import { BlendingSpaces } from './blendingSpaces.ts';
-import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
+import { TINT_TOLERANCE, convertColour } from './colours.ts';
 import { convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
 import { ImageReads, orientation, readPageImage, referenceKey } from './pageImages.ts';
@@ -291,62 +290,10 @@ const strokeStyle = (line: PaintLine, matrix: AffineMatrix): Pick<Stroke, 'cap' 
   ...(line.dash.length === 0 ? null : { dash: scaledDash({ array: line.dash, phase: line.dashPhase }, matrix) }),
 });
 
-const processCmyk = ({ space, components }: PaintColor): Cmyk | undefined => deviceCmyk(space.family, components);
-
 // The 8-bit sample of a component from 0 to 1, or undefined where it lies further than the tolerance from one of the 256 levels a raster holds.
 const sampleOf = (component: number): number | undefined => {
   const level = Math.round(component * 255);
   return Math.abs(component - level / 255) <= TINT_TOLERANCE ? level : undefined;
-};
-
-// The paints a page colour converts to: the converter refuses a Separation of All, which registration would paint, as an unsupported colour space.
-type ConvertedPaint = Extract<Paint, { readonly kind: 'process' | 'spot' }>;
-
-// A paint's colour as the model holds it, with the approximations made, or the construct that refuses it.
-type Converted = { readonly paint: ConvertedPaint; readonly approximations: ReadonlyArray<Approximation> } | { readonly construct: RefusedConstruct };
-
-const convertColour = (paint: GeometryPaint & { readonly mark: 'color' }): Converted => {
-  const { color: colour, overprint, overprintMode } = paint;
-  const { space } = colour;
-  const icc = space.family === 'ICCBased' && space.components === 4;
-  const process = icc ? [...colour.components] : processCmyk(colour);
-  // An ICCBased space's Range can admit components outside 0 to 1 (ISO 32000-1:2008, 8.6.5.5, Table 66), which no process colour holds.
-  if (process?.some(component => component < 0 || component > 1)) {
-    return { construct: 'color-space' };
-  }
-  if (process !== undefined) {
-    // ISO 32000-1:2008, 8.6.7 applies overprint mode 1 to DeviceCMYK and, through 8.6.5.7, to a CIE-based space converted to it, not to DeviceGray.
-    if (overprint && (space.family === 'DeviceGray' || overprintMode === 0)) {
-      return { construct: 'overprint-mode' };
-    }
-    // The writer refuses a paint that mode 1 leaves on no plate, its components those the page writes as 0.
-    if (overprint && process.every(component => component === 0 || vanishesOnPage(component))) {
-      return { construct: 'overprint-mode' };
-    }
-    const [c = 0, m = 0, y = 0, k = 0] = process;
-    // ISO 32000-1:2008, 8.6.5.7 and 8.6.7: overprint mode 1 leaves the plate of a component of 0 where the ICCBased space is converted implicitly to the device's CMYK, which the reader decides, and always where the paint is in DeviceCMYK.
-    const doubted = icc && overprint && process.includes(0);
-    return {
-      paint: { kind: 'process', cmyk: [c, m, y, k] },
-      approximations: [...(icc ? (['icc-profile-dropped'] as const) : []), ...(doubted ? (['icc-overprint-assumed'] as const) : [])],
-    };
-  }
-  if (space.family !== 'Separation') {
-    return { construct: 'color-space' };
-  }
-  // The walk gives no alternate at tint 1.0 for the colorants All and None, which 8.6.6.4 gives special meanings.
-  const full = paint.fullTintAlternate === undefined ? undefined : processCmyk(paint.fullTintAlternate);
-  const painted = colour.alternate === undefined ? undefined : processCmyk(colour.alternate);
-  if (full === undefined || painted === undefined) {
-    return { construct: 'color-space' };
-  }
-  const spot = spotColour(space.colorantBytes, full);
-  if (spot === undefined) {
-    return { construct: 'spot-name' };
-  }
-  const [tint = 1] = colour.components;
-  // ISO 32000-1:2008, 8.6.6.4: the writer's tint transform gives tint × the alternate at 1.0, compared in the process colour the model holds.
-  return { paint: { kind: 'spot', spot, tint }, approximations: linearTint(painted, full, tint) ? [] : ['tint-transform-linearized'] };
 };
 
 // The fill and stroke of text in render modes 2 and 6 share their glyphs.

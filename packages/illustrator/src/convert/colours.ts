@@ -1,9 +1,12 @@
-import type { SpotColor } from '../model/illustratorDocument.ts';
+import type { Paint, SpotColor } from '../model/illustratorDocument.ts';
+import type { Approximation, RefusedConstruct } from './convertPageToItems.ts';
+import type { GeometryPaint, PaintColor } from '@pdfwright/core/inspect';
 
 import { DEFAULT_FRACTION_DIGITS } from '@pdfwright/core';
 import { readColorantName } from '@pdfwright/core/inspect';
 
 import { isWritableSpotName } from '../model/spotName.ts';
+import { vanishesOnPage } from '../model/validateDocument.ts';
 
 export type Cmyk = readonly [c: number, m: number, y: number, k: number];
 
@@ -36,4 +39,57 @@ export const spotColour = (bytes: Uint8Array, full: Cmyk): SpotColor | undefined
   const alternate = { space: 'cmyk', components: full } as const;
   // Valid UTF-8 decodes and encodes back to the same bytes.
   return name.encoding === 'utf8' ? { name: name.text, alternate } : { name: name.text, nameBytes: bytes, alternate };
+};
+
+const processCmyk = ({ space, components }: PaintColor): Cmyk | undefined => deviceCmyk(space.family, components);
+
+/** The paints a page colour converts to: the converter refuses a Separation of All, which registration would paint, as an unsupported colour space. */
+export type ConvertedPaint = Extract<Paint, { readonly kind: 'process' | 'spot' }>;
+
+// A paint's colour as the model holds it, with the approximations made, or the construct that refuses it.
+type Converted = { readonly paint: ConvertedPaint; readonly approximations: ReadonlyArray<Approximation> } | { readonly construct: RefusedConstruct };
+
+/** The colour of a paint as the model holds it, or the construct that refuses it. */
+export const convertColour = (paint: GeometryPaint & { readonly mark: 'color' }): Converted => {
+  const { color: colour, overprint, overprintMode } = paint;
+  const { space } = colour;
+  const icc = space.family === 'ICCBased' && space.components === 4;
+  const process = icc ? [...colour.components] : processCmyk(colour);
+  // An ICCBased space's Range can admit components outside 0 to 1 (ISO 32000-1:2008, 8.6.5.5, Table 66), which no process colour holds.
+  if (process?.some(component => component < 0 || component > 1)) {
+    return { construct: 'color-space' };
+  }
+  if (process !== undefined) {
+    // ISO 32000-1:2008, 8.6.7 applies overprint mode 1 to DeviceCMYK and, through 8.6.5.7, to a CIE-based space converted to it, not to DeviceGray.
+    if (overprint && (space.family === 'DeviceGray' || overprintMode === 0)) {
+      return { construct: 'overprint-mode' };
+    }
+    // The writer refuses a paint that mode 1 leaves on no plate, its components those the page writes as 0.
+    if (overprint && process.every(component => component === 0 || vanishesOnPage(component))) {
+      return { construct: 'overprint-mode' };
+    }
+    const [c = 0, m = 0, y = 0, k = 0] = process;
+    // ISO 32000-1:2008, 8.6.5.7 and 8.6.7: overprint mode 1 leaves the plate of a component of 0 where the ICCBased space is converted implicitly to the device's CMYK, which the reader decides, and always where the paint is in DeviceCMYK.
+    const doubted = icc && overprint && process.includes(0);
+    return {
+      paint: { kind: 'process', cmyk: [c, m, y, k] },
+      approximations: [...(icc ? (['icc-profile-dropped'] as const) : []), ...(doubted ? (['icc-overprint-assumed'] as const) : [])],
+    };
+  }
+  if (space.family !== 'Separation') {
+    return { construct: 'color-space' };
+  }
+  // The walk gives no alternate at tint 1.0 for the colorants All and None, which 8.6.6.4 gives special meanings.
+  const full = paint.fullTintAlternate === undefined ? undefined : processCmyk(paint.fullTintAlternate);
+  const painted = colour.alternate === undefined ? undefined : processCmyk(colour.alternate);
+  if (full === undefined || painted === undefined) {
+    return { construct: 'color-space' };
+  }
+  const spot = spotColour(space.colorantBytes, full);
+  if (spot === undefined) {
+    return { construct: 'spot-name' };
+  }
+  const [tint = 1] = colour.components;
+  // ISO 32000-1:2008, 8.6.6.4: the writer's tint transform gives tint × the alternate at 1.0, compared in the process colour the model holds.
+  return { paint: { kind: 'spot', spot, tint }, approximations: linearTint(painted, full, tint) ? [] : ['tint-transform-linearized'] };
 };
