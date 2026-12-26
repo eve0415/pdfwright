@@ -10,6 +10,7 @@ import type { ImageDescription, SampleStream } from './imageDescription.ts';
 import type { IgnoredEntry, ImagePlan, MaskPlan } from './imagePlan.ts';
 import type { ReducedCells, SampleRows } from './sampleRows.ts';
 
+import { inverse, singular } from '../../content/inverseMatrix.ts';
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -20,7 +21,6 @@ import { isSourceRefusal } from '../../error/workBudget.ts';
 import { BoxReducer } from '../../resample/boxReducer.ts';
 import { rowBytes, unpackRow } from '../../resample/samples.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
-import { inverse, singular } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { errorReason } from '../page/renderWarnings.ts';
