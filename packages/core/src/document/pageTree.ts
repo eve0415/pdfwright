@@ -5,6 +5,7 @@ import type { ObjectStore } from './objectStore.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { nameOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 /** A page tree node and the node above it; nodes are shared, so a deep tree costs one link per node. */
@@ -40,18 +41,8 @@ const TYPE = pdfName('Type').bytes;
 const KIDS = pdfName('Kids').bytes;
 const COUNT = pdfName('Count').bytes;
 
-const typeOf = (entries: PdfDictionaryEntries): string => {
-  const type = entries.get(TYPE);
-  if (type?.kind === 'name') {
-    let text = '';
-    for (const byte of type.bytes) {
-      text += String.fromCodePoint(byte);
-    }
-    return text;
-  }
-  // A node without Type is read as a page tree node when it has Kids, and as a page otherwise.
-  return entries.has(KIDS) ? 'Pages' : 'Page';
-};
+// A node without Type is read as a page tree node when it has Kids, and as a page otherwise.
+const typeOf = (entries: PdfDictionaryEntries): string => nameOf(entries.get(TYPE)) ?? (entries.has(KIDS) ? 'Pages' : 'Page');
 
 /** `12 0 R`, as messages name an object. */
 export const referenceLabel = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
@@ -88,11 +79,7 @@ const holdsNoBoxReference = (entries: PdfDictionaryEntries): boolean =>
     return value?.kind !== 'reference' && (value?.kind !== 'array' || value.items.every(item => item.kind !== 'reference'));
   });
 
-const nodeOf = (store: ObjectStore, reference: PdfDirectObject | undefined, parent: string): PdfDictionaryEntries => {
-  // ISO 32000-1:2008, 7.7.3.2, Table 29, Kids: "An array of indirect references to the immediate children of this node. The children shall only be page objects or other page tree nodes."
-  if (reference?.kind !== 'reference') {
-    throw new ParseError(`page tree node ${parent} has a kid that is not an indirect reference`, 0);
-  }
+const nodeOf = (store: ObjectStore, reference: PdfReference, parent: string): PdfDictionaryEntries => {
   const value = store.resolve(reference.objectNumber, reference.generation);
   if (value.kind !== 'dictionary') {
     throw new ParseError(`page tree node ${parent} has kid ${referenceLabel(reference)}, which is ${value.kind === 'null' ? 'missing' : `a ${value.kind}`}`, 0);
@@ -128,8 +115,8 @@ export const enumeratePages = (store: ObjectStore, root: PdfDirectObject | undef
   const pages: Array<PageEntry> = [];
   const visited = new Set<number>();
   const stack: Array<PendingNode> = [{ reference: root, parent: undefined, depth: 1, directBoxes: true }];
-  while (stack.length > 0) {
-    const { reference, parent, depth, directBoxes } = stack.pop() ?? { reference: root, parent: undefined, depth: 1, directBoxes: true };
+  for (let pending = stack.pop(); pending !== undefined; pending = stack.pop()) {
+    const { reference, parent, depth, directBoxes } = pending;
     if (depth > options.maxPageTreeDepth) {
       throw new ResourceLimitError('max-page-tree-depth', `page tree exceeds maxPageTreeDepth (${String(options.maxPageTreeDepth)})`);
     }
@@ -154,6 +141,7 @@ export const enumeratePages = (store: ObjectStore, root: PdfDirectObject | undef
     const below: TreeNode = { reference, parent };
     for (let index = kids.items.length - 1; index >= 0; index--) {
       const kid = kids.items[index];
+      // ISO 32000-1:2008, 7.7.3.2, Table 29, Kids: "An array of indirect references to the immediate children of this node. The children shall only be page objects or other page tree nodes."
       if (kid?.kind !== 'reference') {
         throw new ParseError(`page tree node ${referenceLabel(reference)} has a kid that is not an indirect reference`, 0);
       }
