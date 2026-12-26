@@ -155,7 +155,7 @@ export interface FontOutlines {
 }
 
 type Program =
-  | { readonly kind: 'cff'; readonly cff: CffOutlines; readonly tables: ((tag: string) => Uint8Array | undefined) | undefined }
+  | { readonly kind: 'cff'; readonly cff: CffOutlines }
   | { readonly kind: 'truetype'; readonly outlines: TrueTypeOutlines; readonly tables: (tag: string) => Uint8Array | undefined }
   | {
       readonly kind: 'none';
@@ -276,7 +276,7 @@ const sfntProgram = (data: Uint8Array): Program => {
   const cff = tables('CFF ');
   if (cff !== undefined) {
     const maxp = tables('maxp');
-    return { kind: 'cff', cff: readCffOutlines(cff, maxp === undefined ? undefined : sfntReader(maxp).u16(4)), tables };
+    return { kind: 'cff', cff: readCffOutlines(cff, maxp === undefined ? undefined : sfntReader(maxp).u16(4)) };
   }
   if (tables('glyf') !== undefined) {
     return { kind: 'truetype', outlines: readTrueTypeOutlines(tables), tables };
@@ -303,7 +303,7 @@ const tolerant = (read: () => Program): Program => {
 // The sfntVersion values of a TrueType or OpenType program (the OpenType specification's font file chapter): 0x00010000, 'true' and 'OTTO'.
 const SFNT_VERSIONS = new Set([0x00_01_00_00, 0x74_72_75_65, 0x4f_54_54_4f]);
 
-const bareCff = (data: Uint8Array): Program => ({ kind: 'cff', cff: readCffOutlines(data), tables: undefined });
+const bareCff = (data: Uint8Array): Program => ({ kind: 'cff', cff: readCffOutlines(data) });
 
 // The major version a CFF program starts with (Adobe Technical Note #5176, 6), which no sfntVersion does.
 const CFF_MAJOR = 1;

@@ -78,14 +78,13 @@ export interface SubroutineCall {
 }
 
 /**
- * What a walk reports as it goes: the path in absolute glyph-space coordinates, each stem hint as its two edges, each hint mask with the charstring it is in, its offset and its bytes, and each subroutine call.
- * A walk with a path or stem callback walks every call; otherwise a subroutine called again in a state it was walked in is not walked again, so its masks and calls are reported on its first walk only, unless walkGlyph walks the glyph again without reuse.
+ * What a walk reports as it goes: the path in absolute glyph-space coordinates, each hint mask with the charstring it is in, its offset and its bytes, and each subroutine call.
+ * A walk with a path callback walks every call; otherwise a subroutine called again in a state it was walked in is not walked again, so its masks and calls are reported on its first walk only, unless walkGlyph walks the glyph again without reuse.
  */
 export interface CharstringVisitor {
   readonly moveTo?: (x: number, y: number) => void;
   readonly lineTo?: (x: number, y: number) => void;
   readonly curveTo?: (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => void;
-  readonly stem?: (direction: 'horizontal' | 'vertical', from: number, to: number) => void;
   readonly mask?: (operator: 'hintmask' | 'cntrmask', owner: CharstringOwner, at: number, bytes: Uint8Array) => void;
   readonly call?: (call: SubroutineCall) => void;
   /** Given, the deprecated seac form of endchar (Adobe Technical Note #5177, Appendix C) ends the glyph and reports its four arguments, the accent's offset and the StandardEncoding codes of the base and accent characters, in place of a refusal. */
@@ -96,12 +95,11 @@ export interface CharstringVisitor {
   readonly skipBounds?: boolean;
 }
 
-/** A glyph's advance width in glyph-space units, the bounding box of the curves and lines it draws, [xMin yMin xMax yMax], or `empty` when it draws none, or `undetermined` when it uses the random operator, the steps its walk took, and the subroutine walks it kept for reuse. */
+/** A glyph's advance width in glyph-space units, the bounding box of the curves and lines it draws, [xMin yMin xMax yMax], or `empty` when it draws none, or `undetermined` when it uses the random operator, and the steps its walk took. */
 export interface GlyphWalk {
   readonly width: number;
   readonly bounds: readonly [number, number, number, number] | 'empty' | 'undetermined';
   readonly steps: number;
-  readonly reusable: number;
 }
 
 type Box = [number, number, number, number];
@@ -230,8 +228,7 @@ const walkCharstring = (
   const [glyphStart, glyphEnd] = objectAt(table, layout.charStrings, glyph);
   const limit = Math.min(charstringStepLimit(glyphEnd - glyphStart), budget - stepsBefore);
   const lenient = mode === 'lenient';
-  const reuse =
-    reuseAllowed && !lenient && visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
+  const reuse = reuseAllowed && !lenient && visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined;
   const summaries = new Map<string, Summary>();
 
   // The argument stack, and for each argument the offsets of the number that pushed it and of the frame it was pushed in, or −1 for a result.
@@ -421,7 +418,8 @@ const walkCharstring = (
     }
   };
 
-  const addStems = (direction: 'horizontal' | 'vertical', at: number): void => {
+  // The stem hints the arguments declare, a pair each; only their count is used, which sets the length of a hint mask.
+  const addStems = (at: number): void => {
     // Adobe Technical Note #5177, 3.1 and 4.3: "All hints must be declared at the beginning of the charstring program", and a mask holds a bit for each stem declared there; FreeType ignores stems declared after a mask or once a path has begun, so a later one would give a mask another length than it reads.
     if (lenient && (masked || drawn)) {
       return;
@@ -432,16 +430,9 @@ const walkCharstring = (
     if (stack.length % 2 !== 0 && !lenient) {
       throw invalid('a stem hint operator has an odd number of arguments', at);
     }
-    let edge = 0;
-    for (let index = stack.length % 2; index < stack.length; index += 2) {
-      const from = edge + (stack[index] ?? 0);
-      const to = from + (stack[index + 1] ?? 0);
-      edge = to;
-      stems++;
-      if (stems > MAX_STEM_HINTS) {
-        throw invalid(`a charstring declares more than ${String(MAX_STEM_HINTS)} stem hints`, at);
-      }
-      visitor.stem?.(direction, from, to);
+    stems += Math.floor(stack.length / 2);
+    if (stems > MAX_STEM_HINTS) {
+      throw invalid(`a charstring declares more than ${String(MAX_STEM_HINTS)} stem hints`, at);
     }
   };
 
@@ -629,21 +620,21 @@ const walkCharstring = (
       case 18:
         readWidth(stack.length % 2 === 1);
         expect(count => lenient || count >= 2, 'hstem', at);
-        addStems('horizontal', at);
+        addStems(at);
         clear();
         return next;
       case 3:
       case 23:
         readWidth(stack.length % 2 === 1);
         expect(count => lenient || count >= 2, 'vstem', at);
-        addStems('vertical', at);
+        addStems(at);
         clear();
         return next;
       case 19:
       case 20: {
         readWidth(stack.length % 2 === 1);
         // Adobe Technical Note #5177, 4.3: arguments before a mask declare vertical stems, and the mask holds a bit for each stem, in whole bytes.
-        addStems('vertical', at);
+        addStems(at);
         clear();
         const length = Math.ceil(stems / 8);
         if (next + length > frame.end) {
@@ -975,7 +966,7 @@ const walkCharstring = (
   } finally {
     visitor.steps?.(steps);
   }
-  return { width: width ?? defaultWidth, bounds: determined() ? (rootBox ?? 'empty') : 'undetermined', steps, reusable: summaries.size };
+  return { width: width ?? defaultWidth, bounds: determined() ? (rootBox ?? 'empty') : 'undetermined', steps };
 };
 
 /**

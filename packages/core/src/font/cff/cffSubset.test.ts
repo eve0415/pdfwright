@@ -67,6 +67,12 @@ const privateOf = (table: Uint8Array, layout: CffLayout, glyph: number): Array<r
   return dict === undefined ? [] : operatorBytes(table, dict.privateDict.operators).filter(([key]) => key !== 19);
 };
 
+// The bytes a DICT's operators cover, from the first operand of the first to the end of the last.
+const extentOf = (operators: ReadonlyMap<number, CffOperator> = new Map()): [number, number] => [
+  Math.min(...[...operators.values()].map(operator => operator.start)),
+  Math.max(...[...operators.values()].map(operator => operator.end)),
+];
+
 const operand = (layout: CffLayout, key: number): number => layout.topDict.get(key)?.operands[0] ?? -1;
 
 // The program for these glyphs, read back by the checker.
@@ -150,8 +156,9 @@ describe('cffSubset', () => {
     const [one, other] = shared.layout.fontDicts;
     expect(one?.privateDict).toBe(other?.privateDict);
     // The FDArray, that Private DICT and its one Subr INDEX end the program.
-    expect([other?.end, one?.privateDict.end, one?.privateDict.subrs?.end]).toStrictEqual([
-      one?.privateDict.start,
+    const privateDict = extentOf(one?.privateDict.operators);
+    expect([extentOf(other?.operators)[1], privateDict[1], one?.privateDict.subrs?.end]).toStrictEqual([
+      privateDict[0],
       one?.privateDict.subrs?.start,
       shared.subset.bytes.length,
     ]);
@@ -229,7 +236,10 @@ describe('cffSubset', () => {
     expect(one?.privateDict).not.toBe(other?.privateDict);
     expect(one?.privateDict.subrs?.start).toBe(other?.privateDict.subrs?.start);
     // The second Private DICT, then the one Subr INDEX, end the program.
-    expect([other?.privateDict.end, other?.privateDict.subrs?.end]).toStrictEqual([other?.privateDict.subrs?.start, shared.subset.bytes.length]);
+    expect([extentOf(other?.privateDict.operators)[1], other?.privateDict.subrs?.end]).toStrictEqual([
+      other?.privateDict.subrs?.start,
+      shared.subset.bytes.length,
+    ]);
   });
 
   it('writes a name-keyed font as CID-keyed, its Private DICT under the one Font DICT and its font operators, FontMatrix included, in the Top DICT only', () => {

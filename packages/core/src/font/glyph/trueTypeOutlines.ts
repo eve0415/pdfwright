@@ -78,8 +78,6 @@ export interface TrueTypeOutlines {
    * Damaged glyph data throws ParseError with reason `font-truncated` or `font-invalid`; an outline past MAX_OUTLINE_POINTS points, MAX_OUTLINE_CONTOURS contours, MAX_OUTLINE_COMPONENTS component records or MAX_COMPONENT_DEPTH levels throws ResourceLimitError with reason `glyph-outline-points`, `glyph-outline-contours`, `glyph-outline-components` or `glyph-outline-depth`, the reason being the limit a reading in order meets first, whatever was read before.
    */
   readonly outline: (glyph: number, work?: OutlineWork, keep?: (units: number) => boolean) => TrueTypeGlyph;
-  /** The part of MAX_REUSED_POINTS the components kept for reuse count for. */
-  readonly retained: () => number;
 }
 
 const signed16 = (value: number): number => (value >= 0x80_00 ? value - 0x1_00_00 : value);
@@ -391,7 +389,6 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
       work.points += raw.xs.length;
       return { path: quadraticPath(raw, originShift(metrics)), advance: advanceOf(metrics) };
     },
-    retained: () => reusedUnits,
   };
 };
 

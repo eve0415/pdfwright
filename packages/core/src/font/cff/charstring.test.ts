@@ -127,7 +127,6 @@ const record = ({ table, layout }: Font, extra: CharstringVisitor = {}, mode: Ch
       moveTo: (x, y) => events.push(`M ${String(x)} ${String(y)}`),
       lineTo: (x, y) => events.push(`L ${String(x)} ${String(y)}`),
       curveTo: (...points) => events.push(`C ${points.join(' ')}`),
-      stem: (direction, from, to) => events.push(`${direction} ${String(from)} ${String(to)}`),
       mask: (operator, _, __, bytes) => events.push(`${operator} ${[...bytes].join(' ')}`),
     },
     Number.POSITIVE_INFINITY,
@@ -228,12 +227,12 @@ describe('walkGlyph', () => {
       ['rmoveto', [7, 1, 2, 'rmoveto', 'endchar'], 107, ['M 1 2']],
       ['hmoveto', [7, 5, 'hmoveto', 'endchar'], 107, ['M 5 0']],
       ['vmoveto', [7, 5, 'vmoveto', 'endchar'], 107, ['M 0 5']],
-      ['hstem', [7, 1, 2, 'hstem', 'endchar'], 107, ['horizontal 1 3']],
-      ['hstemhm', [7, 1, 2, 'hstemhm', 'endchar'], 107, ['horizontal 1 3']],
-      ['vstem', [7, 1, 2, 'vstem', 'endchar'], 107, ['vertical 1 3']],
-      ['vstemhm', [7, 1, 2, 'vstemhm', 'endchar'], 107, ['vertical 1 3']],
-      ['hintmask', [7, 1, 2, 'hintmask', { raw: [0x80] }, 'endchar'], 107, ['vertical 1 3', 'hintmask 128']],
-      ['cntrmask', [7, 1, 2, 'cntrmask', { raw: [0x80] }, 'endchar'], 107, ['vertical 1 3', 'cntrmask 128']],
+      ['hstem', [7, 1, 2, 'hstem', 'endchar'], 107, []],
+      ['hstemhm', [7, 1, 2, 'hstemhm', 'endchar'], 107, []],
+      ['vstem', [7, 1, 2, 'vstem', 'endchar'], 107, []],
+      ['vstemhm', [7, 1, 2, 'vstemhm', 'endchar'], 107, []],
+      ['hintmask', [7, 1, 2, 'hintmask', { raw: [0x80] }, 'endchar'], 107, ['hintmask 128']],
+      ['cntrmask', [7, 1, 2, 'cntrmask', { raw: [0x80] }, 'endchar'], 107, ['cntrmask 128']],
       ['no width argument', [1, 2, 'rmoveto', 'endchar'], 300, ['M 1 2']],
       ['a lone endchar', ['endchar'], 300, []],
     ] as const)('reads the width from the first stack-clearing operator, %s', (_, tokens, width, events) => {
@@ -336,10 +335,6 @@ describe('walkGlyph', () => {
   });
 
   describe('hints', () => {
-    it('reports each stem by its edges, each pair counted from the last edge before it', () => {
-      expect(walked(10, 20, 5, 6, 'hstem', 1, 2, 'vstem', 'endchar').events).toStrictEqual(['horizontal 10 30', 'horizontal 35 41', 'vertical 1 3']);
-    });
-
     // Four horizontal stems and the rest vertical; mask bytes 14 and 10 read as endchar and callsubr, and 11 and 29 as return and callgsubr, so a mask one byte short or long breaks the walk.
     it.each([
       ['eight stems with one byte', 8, [14]],
@@ -347,14 +342,13 @@ describe('walkGlyph', () => {
       ['sixteen stems with two bytes', 16, [11, 29]],
     ] as const)('reads %s of mask', (_, stems, mask) => {
       const walk = walked(...ones(4), 'hstemhm', ...ones(stems - 4), 'vstemhm', 'hintmask', { raw: mask }, 1, 2, 'rmoveto', 'endchar');
-      expect(walk.events.slice(stems)).toStrictEqual([`hintmask ${mask.join(' ')}`, 'M 1 2']);
+      expect(walk.events).toStrictEqual([`hintmask ${mask.join(' ')}`, 'M 1 2']);
     });
 
-    it.each([
-      ['hintmask', 'hintmask 192'],
-      ['cntrmask', 'cntrmask 192'],
-    ] as const)('declares vertical stems from the arguments of a first %s', (operator, mask) => {
-      expect(walked(1, 2, 'hstemhm', 3, 4, operator, { raw: [0xc0] }, 'endchar').events).toStrictEqual(['horizontal 1 3', 'vertical 3 7', mask]);
+    // Eight horizontal stems fill one mask byte, so that the vertical stem the mask's arguments declare takes a second.
+    it.each(['hintmask', 'cntrmask'] as const)('declares vertical stems from the arguments of a first %s', operator => {
+      const walk = walked(...ones(8), 'hstemhm', 3, 4, operator, { raw: [0xc0, 0x80] }, 1, 2, 'rmoveto', 'endchar');
+      expect(walk.events).toStrictEqual([`${operator} 192 128`, 'M 1 2']);
     });
 
     it.each([
@@ -369,7 +363,6 @@ describe('walkGlyph', () => {
 
     it('allows a hint mask without arguments after a moveto, and a second one after a hint mask', () => {
       expect(walked(1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 0, 0, 'rmoveto', 'hintmask', { raw: [0] }, 'endchar').events).toStrictEqual([
-        'horizontal 1 3',
         'hintmask 128',
         'M 0 0',
         'hintmask 0',
@@ -379,7 +372,7 @@ describe('walkGlyph', () => {
     it('takes 96 stems and refuses a 97th', () => {
       // Four operators of 24 stems each take 4 × 49 bytes; a fifth declares the 97th.
       const ninetySix: Array<Token> = [...ones(24), 'hstemhm', ...ones(24), 'hstemhm', ...ones(24), 'vstemhm', ...ones(24), 'vstemhm'];
-      expect(walked(...ninetySix, 'endchar').events).toHaveLength(96);
+      expect(refusal(fontOf(program(...ninetySix, 'endchar')))).toBeUndefined();
       expect(refusal(fontOf(program(...ninetySix, 1, 1, 'vstemhm', 'endchar')))).toStrictEqual(invalidAt(198));
     });
 
@@ -629,7 +622,7 @@ describe('walkGlyph', () => {
         const walk = walkGlyph(font.table, font.layout, 1);
         const full = walkGlyph(font.table, font.layout, 1, { lineTo: () => undefined });
         // The moveto and endchar take 4 steps.
-        expect([walk.reusable, walk.steps, full.steps, full.reusable]).toStrictEqual([kept, 4 + 6 * count + 4 * kept + 6 * unkept, 4 + 10 * count, 0]);
+        expect([walk.steps, full.steps]).toStrictEqual([4 + 6 * count + 4 * kept + 6 * unkept, 4 + 10 * count]);
         expect(walk.bounds).toStrictEqual([0, 0, count * (count + 1), 0]);
         expect(full.bounds).toStrictEqual(walk.bounds);
         expect(MAX_REUSED_WALKS).toBe(1024);
@@ -787,16 +780,19 @@ describe('walkGlyph in lenient mode', () => {
   });
 
   describe('stem hints after drawing has begun', () => {
+    // Each begins with eight stems, so that one more counted would give the mask after it a second byte.
+    const eight: ReadonlyArray<Token> = [...ones(8), 'hstemhm'];
+
     it.each([
-      ['a line', [1, 2, 'hstemhm', 0, 0, 'rmoveto', 10, 'hlineto', 5, 6, 'hstem', 'endchar'], ['horizontal 1 3', 'M 0 0', 'L 10 0'], 10],
+      ['a line', [...eight, 0, 0, 'rmoveto', 10, 'hlineto', 5, 6, 'hstem', 'hintmask', { raw: [0x80] }, 'endchar'], ['M 0 0', 'L 10 0', 'hintmask 128'], 24],
       [
         'a curve',
-        [1, 2, 'hstemhm', 0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 'rrcurveto', 5, 6, 'vstem', 'endchar'],
-        ['horizontal 1 3', 'M 0 0', 'C 1 2 4 6 9 12'],
-        15,
+        [...eight, 0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 'rrcurveto', 5, 6, 'vstem', 'hintmask', { raw: [0x80] }, 'endchar'],
+        ['M 0 0', 'C 1 2 4 6 9 12', 'hintmask 128'],
+        29,
       ],
-      ['a hint mask', [1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 3, 4, 'hstem', 'endchar'], ['horizontal 1 3', 'hintmask 128'], 7],
-      ['a counter mask', [1, 2, 'hstemhm', 'cntrmask', { raw: [0x80] }, 3, 4, 'vstem', 'endchar'], ['horizontal 1 3', 'cntrmask 128'], 7],
+      ['a hint mask', [...eight, 'hintmask', { raw: [0x80] }, 3, 4, 'hstem', 'hintmask', { raw: [0x40] }, 'endchar'], ['hintmask 128', 'hintmask 64'], 21],
+      ['a counter mask', [...eight, 'cntrmask', { raw: [0x80] }, 3, 4, 'vstem', 'cntrmask', { raw: [0x40] }, 'endchar'], ['cntrmask 128', 'cntrmask 64'], 21],
     ] as const)('ignores stems declared after %s, which strict mode refuses at the operator', (_, tokens, events, at) => {
       const font = fontOf(program(...tokens));
       expect(record(font, {}, 'lenient').events).toStrictEqual(events);
@@ -804,9 +800,9 @@ describe('walkGlyph in lenient mode', () => {
     });
 
     it('ignores the stems that the arguments of a second hint mask declare, which strict mode refuses', () => {
-      const font = fontOf(program(1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 3, 4, 'hintmask', { raw: [0xc0] }, 'endchar'));
-      expect(record(font, {}, 'lenient').events).toStrictEqual(['horizontal 1 3', 'hintmask 128', 'hintmask 192']);
-      expect(refusal(font)).toStrictEqual(invalidAt(7));
+      const font = fontOf(program(...eight, 'hintmask', { raw: [0x80] }, 3, 4, 'hintmask', { raw: [0xc0] }, 'endchar'));
+      expect(record(font, {}, 'lenient').events).toStrictEqual(['hintmask 128', 'hintmask 192']);
+      expect(refusal(font)).toStrictEqual(invalidAt(21));
     });
 
     it('keeps the hint mask length the stems before the drawing give', () => {
@@ -815,20 +811,20 @@ describe('walkGlyph in lenient mode', () => {
         program(...ones(8), 'hstemhm', 0, 0, 'rmoveto', 10, 'hlineto', ...ones(1), 'hstem', 'hintmask', { raw: [0x80] }, 5, 'hlineto', 'endchar'),
       );
       const { events, bounds } = record(font, {}, 'lenient');
-      expect(events.slice(8)).toStrictEqual(['M 0 0', 'L 10 0', 'hintmask 128', 'L 15 0']);
+      expect(events).toStrictEqual(['M 0 0', 'L 10 0', 'hintmask 128', 'L 15 0']);
       expect(bounds).toStrictEqual([0, 0, 15, 0]);
     });
 
     it('counts a stem declared after a moveto but before any mask, line or curve, which strict mode refuses', () => {
-      const font = fontOf(program(0, 0, 'rmoveto', 3, 4, 'hstem', 'endchar'));
-      expect(record(font, {}, 'lenient').events).toStrictEqual(['M 0 0', 'horizontal 3 7']);
-      expect(refusal(font)).toStrictEqual(invalidAt(5));
+      const font = fontOf(program(...eight, 0, 0, 'rmoveto', 3, 4, 'hstem', 'hintmask', { raw: [0x80, 0x80] }, 'endchar'));
+      expect(record(font, {}, 'lenient').events).toStrictEqual(['M 0 0', 'hintmask 128 128']);
+      expect(refusal(font)).toStrictEqual(invalidAt(22));
     });
 
     it('counts the arguments of a hint mask after a moveto as vertical stems, which strict mode refuses', () => {
-      const font = fontOf(program(1, 2, 'hstemhm', 0, 0, 'rmoveto', 3, 4, 'hintmask', { raw: [0xc0] }, 'endchar'));
-      expect(record(font, {}, 'lenient').events).toStrictEqual(['horizontal 1 3', 'M 0 0', 'vertical 3 7', 'hintmask 192']);
-      expect(refusal(font)).toStrictEqual(invalidAt(8));
+      const font = fontOf(program(...eight, 0, 0, 'rmoveto', 3, 4, 'hintmask', { raw: [0xc0, 0x80] }, 'endchar'));
+      expect(record(font, {}, 'lenient').events).toStrictEqual(['M 0 0', 'hintmask 192 128']);
+      expect(refusal(font)).toStrictEqual(invalidAt(22));
     });
 
     it('takes the width from the operator of an ignored stem hint', () => {
@@ -874,7 +870,6 @@ describe('walkGlyph in lenient mode', () => {
       const font = fontOf(program(0, 0, 'rmoveto', ...call, ...call, ...call, 'endchar'), { globals: [program('hlineto', 'return')] });
       const strict = walkGlyph(font.table, font.layout, 1);
       const walk = walkGlyph(font.table, font.layout, 1, {}, Number.POSITIVE_INFINITY, 'lenient');
-      expect([strict.reusable, walk.reusable]).toStrictEqual([1, 0]);
       expect(walk.steps).toBeGreaterThan(strict.steps);
       expect(walk.bounds).toStrictEqual(strict.bounds);
     });
@@ -922,7 +917,7 @@ describe('walkGlyph with a seac visitor', () => {
 
   it('is refused as seac by a visitor that has no seac callback, with or without a width', () => {
     expect(refusal(fontOf(program(1, 2, 3, 4, 'endchar')), 'glyph', { moveTo: () => undefined })).toStrictEqual({ kind: 'seac', at: 4 });
-    expect(refusal(fontOf(program(7, 1, 2, 3, 4, 'endchar')), 'glyph', { stem: () => undefined }, 'lenient')).toStrictEqual({ kind: 'seac', at: 5 });
+    expect(refusal(fontOf(program(7, 1, 2, 3, 4, 'endchar')), 'glyph', { moveTo: () => undefined }, 'lenient')).toStrictEqual({ kind: 'seac', at: 5 });
   });
 });
 
@@ -985,7 +980,9 @@ describe('walkGlyph with points past what a double holds', () => {
       globals: [program(HALF, 0, 'rlineto', 'return')],
     });
     const walk = walkGlyph(back.table, back.layout, 1);
-    expect([walk.bounds, walk.reusable]).toStrictEqual([[-HALF_VALUE, 0, HALF_VALUE, 0], 1]);
+    // The second call takes fewer steps than in a walk that reuses nothing.
+    expect([walk.bounds, walk.steps]).toStrictEqual([[-HALF_VALUE, 0, HALF_VALUE, 0], 458]);
+    expect(walk.steps).toBeLessThan(walkGlyph(back.table, back.layout, 1, { lineTo: () => undefined }).steps);
   });
 
   it.each([
@@ -1196,7 +1193,7 @@ const planned = (font: Font, skipBounds: boolean, mode: CharstringMode = 'strict
       Number.POSITIVE_INFINITY,
       mode,
     );
-    return { width: walk.width, bounds: walk.bounds, steps: walk.steps, reusable: walk.reusable, events };
+    return { width: walk.width, bounds: walk.bounds, steps: walk.steps, events };
   } catch (error) {
     if (error instanceof CharstringRefusalError) {
       return { refused: error.kind, offset: error.offset, steps: error.steps, events };
@@ -1206,7 +1203,7 @@ const planned = (font: Font, skipBounds: boolean, mode: CharstringMode = 'strict
 };
 
 describe('walkGlyph with skipBounds', () => {
-  it('takes the same steps, width, reused walks, hint masks and calls as a walk with bounds, and reports the bounds as empty', () => {
+  it('takes the same steps, width, hint masks and calls as a walk with bounds, and reports the bounds as empty', () => {
     // The glyph declares a stem, masks it, calls a subroutine that draws a curve, draws a line, calls the subroutine again in the same state, which reuses its walk, and draws an hvcurveto.
     const font = fontOf(
       program(
@@ -1236,8 +1233,8 @@ describe('walkGlyph with skipBounds', () => {
       { globals: [program(1, 2, 3, 4, 5, 6, 'rrcurveto', 'return')] },
     );
     const events = ['hintmask in glyph 1 @4: 128', 'global 0 from glyph 1 @10, operand glyph 1 @9', 'global 0 from glyph 1 @14, operand glyph 1 @13'];
-    expect(planned(font, false)).toStrictEqual({ width: 107, bounds: [0, 0, 36, 31], steps: 30, reusable: 1, events });
-    expect(planned(font, true)).toStrictEqual({ width: 107, bounds: 'empty', steps: 30, reusable: 1, events });
+    expect(planned(font, false)).toStrictEqual({ width: 107, bounds: [0, 0, 36, 31], steps: 30, events });
+    expect(planned(font, true)).toStrictEqual({ width: 107, bounds: 'empty', steps: 30, events });
   });
 
   it('reports the bounds of a glyph that uses random as undetermined', () => {

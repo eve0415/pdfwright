@@ -1,7 +1,7 @@
 import type { ParseReason } from '../../error/parseError.ts';
 import type { UnsupportedFeatureReason } from '../../error/unsupportedFeatureError.ts';
 import type { SyntheticCffOptions, SyntheticCffTable } from '../../testing/syntheticCff.ts';
-import type { CffLayout } from './cffTable.ts';
+import type { CffLayout, CffOperator } from './cffTable.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -83,6 +83,12 @@ const readsOf = (table: Uint8Array): number => {
   checkCffTable(counted, GLYPHS);
   return reads;
 };
+
+// The bytes a DICT's operators cover, from the first operand of the first to the end of the last.
+const extentOf = (operators: ReadonlyMap<number, CffOperator>): [number, number] => [
+  Math.min(...[...operators.values()].map(operator => operator.start)),
+  Math.max(...[...operators.values()].map(operator => operator.end)),
+];
 
 const failure = (table: Uint8Array, glyphCount = GLYPHS): readonly [ParseReason | undefined, number] => {
   try {
@@ -540,8 +546,8 @@ describe('checkCffTable', () => {
       expect(found.keying).toBe('cid');
       expect(found.fdSelect).toBe(layout.auxiliary);
       expect([found.charStrings.start, found.charStrings.offsets, found.charStrings.count]).toStrictEqual([layout.charStrings, layout.charStrings + 3, GLYPHS]);
-      expect(found.fontDicts.map(dict => [dict.start, dict.end])).toStrictEqual(layout.fontDicts);
-      expect(found.fontDicts.map(dict => [dict.privateDict.start, dict.privateDict.end])).toStrictEqual(layout.privateDicts);
+      expect(found.fontDicts.map(dict => extentOf(dict.operators))).toStrictEqual(layout.fontDicts);
+      expect(found.fontDicts.map(dict => extentOf(dict.privateDict.operators))).toStrictEqual(layout.privateDicts);
       const subroutines = found.fontDicts.map(dict => {
         const subrs = dict.privateDict.subrs;
         return subrs === undefined ? undefined : Array.from({ length: subrs.count }, (_, index) => [...bytes.subarray(...objectAt(bytes, subrs, index))]);
@@ -561,7 +567,6 @@ describe('checkCffTable', () => {
       expect(fontMatrix?.operands).toStrictEqual([0.5, 0, 0, 0.5, 0, 0]);
       expect(fontMatrix?.end).toBe(found.fontDicts[1]?.operators.get(18)?.start);
       expect(found.fontDicts[1]?.operators.get(18)?.end).toBe(privateOffset + 5);
-      expect(found.fontDicts[1]?.end).toBe(privateOffset + 5);
     });
 
     it('keeps the later of two equal operators, with its own bytes', () => {
@@ -582,11 +587,9 @@ describe('checkCffTable', () => {
     it("returns a name-keyed font's Top DICT as its one Font DICT, which every glyph selects", () => {
       const { bytes, layout } = tableOf(NAME);
       const found = checkCffTable(bytes, GLYPHS);
-      expect([found.keying, found.fdSelect, found.fontDicts.map(dict => [dict.start, dict.end, dict.privateDict.start, dict.privateDict.end])]).toStrictEqual([
-        'name',
-        undefined,
-        [[...layout.topDict, ...(layout.privateDicts[0] ?? [])]],
-      ]);
+      expect([found.keying, found.fdSelect, found.fontDicts.map(dict => [...extentOf(dict.operators), ...extentOf(dict.privateDict.operators)])]).toStrictEqual(
+        ['name', undefined, [[...layout.topDict, ...(layout.privateDicts[0] ?? [])]]],
+      );
       expect(found.topDict).toBe(found.fontDicts[0]?.operators);
       expect([0, 1, 2, 3].map(glyph => fdIndexOf(bytes, found, glyph))).toStrictEqual([0, 0, 0, 0]);
     });
@@ -661,13 +664,7 @@ describe('checkCffTable in its lenient mode', () => {
     const { bytes } = tableOf(options);
     expect(failure(bytes)[0]).toBe('font-invalid');
     const charset = readCffCharset(bytes, lenient(bytes));
-    expect(charset.kind === 'charset' ? [0, 1, 2, 3, 4].map(glyph => [charset.identifier(glyph), charset.glyphOf(glyph)]) : charset.kind).toStrictEqual([
-      [0, 0],
-      [1, 1],
-      [2, 2],
-      [3, 3],
-      [undefined, undefined],
-    ]);
+    expect(charset.kind === 'charset' ? [0, 1, 2, 3, 4].map(cid => charset.glyphOf(cid)) : charset.kind).toStrictEqual([0, 1, 2, 3, undefined]);
   });
 
   it('refuses a name-keyed font of more glyphs than its predefined charset names, and a charset or DICT cut short', () => {

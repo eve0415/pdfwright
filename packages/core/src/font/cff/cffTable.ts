@@ -300,26 +300,20 @@ const checkDisjoint = (ranges: ReadonlyArray<readonly [number, number, number]>,
   }
 };
 
-/** A Private DICT: its bytes, from `start` to before `end`, its operators by key, and its local Subr INDEX, if it has one. */
+/** A Private DICT: its operators by key and its local Subr INDEX, if it has one. */
 export interface CffPrivateDict {
-  readonly start: number;
-  readonly end: number;
   readonly operators: ReadonlyMap<number, CffOperator>;
   readonly subrs: CffIndex | undefined;
 }
 
 /** A Top DICT or Font DICT as read, with the Private DICT it names. */
 interface DictWithPrivate {
-  readonly start: number;
-  readonly end: number;
   readonly operators: ReadonlyMap<number, CffOperator>;
   readonly range: PrivateRange;
 }
 
 /** A Private DICT as read, before its local Subr INDEX is. */
 interface PrivateRead {
-  readonly start: number;
-  readonly end: number;
   readonly operators: ReadonlyMap<number, CffOperator>;
   readonly subrs: number | undefined;
 }
@@ -351,7 +345,7 @@ const checkPrivates = (table: Uint8Array, dicts: ReadonlyArray<DictWithPrivate>,
         }
         subrs.set(at, entry.at);
       }
-      part = { start: offset, end: offset + size, operators, subrs: at };
+      part = { operators, subrs: at };
       read.set(key, part);
     }
     return [dict, part] as const;
@@ -369,13 +363,13 @@ const checkPrivates = (table: Uint8Array, dicts: ReadonlyArray<DictWithPrivate>,
     'local Subr INDEXes',
   );
   const finished = new Map<PrivateRead, CffPrivateDict>();
-  return named.map(([{ start, end, operators }, part]) => {
+  return named.map(([{ operators }, part]) => {
     let privateDict = finished.get(part);
     if (privateDict === undefined) {
-      privateDict = { start: part.start, end: part.end, operators: part.operators, subrs: part.subrs === undefined ? undefined : indexes.get(part.subrs) };
+      privateDict = { operators: part.operators, subrs: part.subrs === undefined ? undefined : indexes.get(part.subrs) };
       finished.set(part, privateDict);
     }
-    return { start, end, operators, privateDict };
+    return { operators, privateDict };
   });
 };
 
@@ -464,10 +458,8 @@ const checkFdSelect = (table: Uint8Array, offset: number, glyphCount: number, fo
   }
 };
 
-/** A Font DICT of a CID-keyed font, or the Top DICT of a name-keyed one: its bytes, from `start` to before `end`, its operators by key, and the Private DICT it names. */
+/** A Font DICT of a CID-keyed font, or the Top DICT of a name-keyed one: its operators by key and the Private DICT it names. */
 export interface CffFontDict {
-  readonly start: number;
-  readonly end: number;
   readonly operators: ReadonlyMap<number, CffOperator>;
   readonly privateDict: CffPrivateDict;
 }
@@ -586,11 +578,7 @@ export const checkCffTable = (table: Uint8Array, maxpGlyphs: number | undefined,
   if (!cidKeyed) {
     // Adobe Technical Note #5176, 12: Encoding offsets 0 and 1 name the predefined Standard and Expert encodings, and any other lies inside the table.
     offsetOperand(top, ENCODING, 'Encoding', table.length);
-    const fontDicts = checkPrivates(
-      table,
-      [{ start: topStart, end: topEnd, operators: top, range: privateRange(top, 'Top DICT', table.length, topStart) }],
-      mode,
-    );
+    const fontDicts = checkPrivates(table, [{ operators: top, range: privateRange(top, 'Top DICT', table.length, topStart) }], mode);
     return { keying: 'name', topDict: top, strings, charStrings, globalSubrs, fdSelect: undefined, fontDicts };
   }
   const fdArrayAt = offsetOperand(top, FD_ARRAY, 'FDArray', table.length);
@@ -605,7 +593,7 @@ export const checkCffTable = (table: Uint8Array, maxpGlyphs: number | undefined,
   const dicts = Array.from({ length: fonts.count }, (_, index) => {
     const [start, end] = objectAt(table, fonts, index);
     const operators = readDict(table, [start, end], 'Font DICT', mode);
-    return { start, end, operators, range: privateRange(operators, 'Font DICT', table.length, start) };
+    return { operators, range: privateRange(operators, 'Font DICT', table.length, start) };
   });
   checkFdSelect(table, fdSelectAt, glyphCount, fonts.count);
   const fontDicts = checkPrivates(table, dicts, mode);

@@ -16,12 +16,10 @@ export interface CffPredefinedExpert {
   readonly detail: string;
 }
 
-/** A CFF font's charset: the identifier of each glyph, a SID in a name-keyed font and a CID in a CID-keyed one, and the glyph an identifier or, in a name-keyed font, a glyph name selects. */
+/** A CFF font's charset, as the glyph that an identifier, a SID in a name-keyed font and a CID in a CID-keyed one, or, in a name-keyed font, a glyph name selects. */
 export interface CffCharset {
   readonly kind: 'charset';
   readonly glyphCount: number;
-  /** The glyph's SID or CID: 0 for glyph 0, .notdef, and undefined past the glyph count. */
-  readonly identifier: (glyph: number) => number | undefined;
   /** The first glyph whose SID or CID is `identifier`, or undefined when no glyph has it. */
   readonly glyphOf: (identifier: number) => number | undefined;
   /** In a name-keyed font, the first glyph whose SID names `name`; undefined for a name no glyph has and in a CID-keyed font. */
@@ -88,7 +86,6 @@ export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset
   return {
     kind: 'charset',
     glyphCount,
-    identifier: glyph => (Number.isInteger(glyph) && glyph >= 0 && glyph < glyphCount ? identifiers[glyph] : undefined),
     glyphOf: identifier => glyphs.get(identifier),
     glyphNamed: name => (layout.keying === 'name' ? namesOf().get(name) : undefined),
   };
