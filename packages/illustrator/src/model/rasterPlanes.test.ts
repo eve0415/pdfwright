@@ -1,7 +1,7 @@
 import type { ImagePlane } from '@pdfwright/core';
 import type { FlateRun, FlateRunOptions } from '@pdfwright/core/codec';
 
-import { ValidationError, contiguousStreamBytes, createImagePlaneEncoder, imagePlaneFromFlate } from '@pdfwright/core';
+import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, imagePlaneFromFlate } from '@pdfwright/core';
 import { deflateZlib, inflateZlib, isUint8Array, joinFlateRuns, md5 } from '@pdfwright/core/codec';
 import { assert, describe, expect, it } from 'vitest';
 
@@ -74,6 +74,9 @@ describe('complement samples', () => {
 
 const blocks = (run: FlateRun): ReadonlyArray<Uint8Array> | undefined => storedBlockData(contiguousStreamBytes(joinFlateRuns([run])));
 
+// 2^53 − 1 pixels, a count model validation accepts, is past what any runtime can allocate.
+const refusedFullTint = () => createRasterPlaneStore().fullTint(Number.MAX_SAFE_INTEGER, 1, 'pdf');
+
 describe('the planes of one write', () => {
   it('compress one array once for each layout, and take a plane as it is', () => {
     const store = createRasterPlaneStore();
@@ -111,6 +114,25 @@ describe('the planes of one write', () => {
     expect(new Set(joined.spans.slice(1, -1)).size * 4).toBe(joined.spans.length - 2);
     expect(inflateZlib(contiguousStreamBytes(joined), { maxOutputBytes: 2 ** 20 }).data).toStrictEqual(new Uint8Array(2 ** 20).fill(255));
     expect(store.fullTint(2, 3, 'pdf')).toStrictEqual(new Uint8Array(6).fill(255));
+  });
+
+  it('give a full tint of each size once, in the default form as an array of 255 for each pixel', () => {
+    const store = createRasterPlaneStore();
+    // 2 × 4 shares its width with 2 × 3 and 4 × 2 its height with 3 × 2, so a store keyed by width or by height alone returns too few samples.
+    const sizes = [
+      [2, 3],
+      [2, 4],
+      [3, 2],
+      [4, 2],
+    ] as const;
+    const tints = sizes.map(([width, height]) => store.fullTint(width, height, 'pdf'));
+    expect(tints).toStrictEqual([6, 8, 6, 8].map(length => new Uint8Array(length).fill(255)));
+    expect(store.fullTint(2, 3, 'pdf')).toBe(tints[0]);
+  });
+
+  it('report a full tint the engine cannot allocate as a resource limit', () => {
+    expect(refusedFullTint).toThrow(ResourceLimitError);
+    expect(refusedFullTint).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 53 - 1 }));
   });
 
   // A transposed layout holds as many samples, so only a comparison of each dimension refuses it.

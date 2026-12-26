@@ -17,18 +17,7 @@ import type {
 } from './illustratorDocument.ts';
 import type { Length } from '@pdfwright/core';
 
-import {
-  InvalidArgumentError,
-  UnsupportedFeatureError,
-  ValidationError,
-  add,
-  formatLength,
-  formatNumber,
-  isImagePlane,
-  pdfDate,
-  pt,
-  subtract,
-} from '@pdfwright/core';
+import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, formatLength, formatNumber, pdfDate, pt, subtract } from '@pdfwright/core';
 import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
@@ -44,6 +33,7 @@ import { firstArtboard } from './firstArtboard.ts';
 import { gradientDefinitions } from './gradientDefinitions.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
 import { matrixCorners, singularMatrix } from './rasterMatrix.ts';
+import { fillsLayout } from './rasterPlanes.ts';
 import { sameAlternate } from './spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from './spotName.ts';
 
@@ -349,15 +339,6 @@ const validateHeader = (document: IllustratorDocument): void => {
     nativeText(title, 'title');
   }
   validateArtboards(document);
-};
-
-// Whether samples are as many bytes as their plane needs, or a compressed plane of its size and components.
-const fills = (samples: unknown, { width, height }: RasterItem, components: 1 | 4): boolean => {
-  if (isUint8Array(samples)) {
-    return samples.length === width * height * components;
-  }
-  // A copy of a plane is no ImagePlane, so a plane's size is the size of the samples its run holds.
-  return isImagePlane(samples) && samples.width === width && samples.height === height && samples.components === components;
 };
 
 const lengthOf = (value: Coordinate): Length => (typeof value === 'number' ? pt(value) : value);
@@ -765,21 +746,22 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     } else {
       checkMatrix(item);
     }
-    if (item.alpha !== undefined && !fills(item.alpha, item, 1)) {
+    const fills = (samples: unknown, components: 1 | 4): boolean => fillsLayout(samples, { width: item.width, height: item.height, components });
+    if (item.alpha !== undefined && !fills(item.alpha, 1)) {
       throw new IllustratorValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
     objectValue(item.color, 'raster color');
     knownVariant(item.color.space, ['gray', 'cmyk', 'spot', 'process'], 'raster color space');
     if (item.color.space === 'cmyk' || item.color.space === 'gray') {
       knownFields(item.color, ['space', 'samples'], 'device raster');
-      if (!fills(item.color.samples, item, item.color.space === 'gray' ? 1 : 4)) {
+      if (!fills(item.color.samples, item.color.space === 'gray' ? 1 : 4)) {
         throw new IllustratorValidationError('device sample length does not match dimensions', 'illustrator-model');
       }
     } else if (item.color.space === 'process') {
       knownFields(item.color, ['space', 'swatch', 'samples', 'samplesAre'], 'process raster');
       sampleForm(item.color.samplesAre);
       checkSwatch(item.color.swatch);
-      if (!fills(item.color.samples, item, 1)) {
+      if (!fills(item.color.samples, 1)) {
         throw new IllustratorValidationError('process sample length does not match dimensions', 'illustrator-model');
       }
     } else {
@@ -792,7 +774,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       if (item.color.samples === undefined && pixels > FULL_TINT_PIXEL_LIMIT) {
         throw new IllustratorValidationError('raster pixel count is too large', 'illustrator-model');
       }
-      if (item.color.samples !== undefined && !fills(item.color.samples, item, 1)) {
+      if (item.color.samples !== undefined && !fills(item.color.samples, 1)) {
         throw new IllustratorValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }
     }
