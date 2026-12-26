@@ -1,7 +1,7 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
 type ArrayObject = Extract<PdfDirectObject, { kind: 'array' }>;
 

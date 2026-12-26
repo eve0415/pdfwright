@@ -5,12 +5,12 @@ import type { OptionalContentGroupRecord, OptionalContentOrderRecord } from './w
 
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { dictionaryOf, nameOf } from '../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfString } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
 import { defaultOrder, pushAll, withoutGroups } from './writeOptionalContent.ts';
 

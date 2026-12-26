@@ -11,7 +11,7 @@ import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { STOP_POLL_BYTES } from '../error/workBudget.ts';
+import { STOP_POLL_BYTES, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
@@ -21,7 +21,7 @@ import { BLOCK_BYTES, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { HeldWarnings } from '../parse/loadWarning.ts';
-import { VALUE_WEIGHT, chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
+import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { refuseEncryption } from './encryption.ts';
 import { loadHolders } from './loadHeld.ts';

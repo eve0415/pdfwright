@@ -19,6 +19,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { nextTag } from '../font/embed/fontNames.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { formatLength } from '../length/length.ts';
@@ -27,7 +28,6 @@ import { PdfDictionaryEntries, parsedDictionaryEntries } from '../object/pdfDict
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { copySourceSpans, heldContiguousBytes, isSourceStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withinBudget } from '../operation/operation.ts';
-import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
 import { copyLookup, placementHostFor, placementHostOf } from './placementHost.ts';
 

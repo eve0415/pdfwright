@@ -26,7 +26,7 @@ import { shownValue } from '../error/shownValue.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { structureBytesBudget } from '../error/workBudget.ts';
+import { structureBytesBudget, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
@@ -37,7 +37,6 @@ import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../obje
 import { isSourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { currentMeter, withinBudget } from '../operation/operation.ts';
-import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
 import { preparePageCopy } from './copyPage.ts';
 import { layerFilterBudget } from './filterLayers.ts';

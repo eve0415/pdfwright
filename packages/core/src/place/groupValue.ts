@@ -1,9 +1,9 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { latin1, numberOf } from '../object/objectValues.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
 type Container = Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }>;
 
