@@ -273,17 +273,19 @@ export class ValueGraph {
 
   // Entries are pushed in reverse so that they are compared, and reported, in order.
   private pushEntries({ left, right, path, skip = new Set() }: EntryPair): void {
-    const keys = new Map<string, Uint8Array>();
-    for (const [key] of left.entries()) {
-      keys.set(latin1(key), key);
-    }
-    for (const [key] of right.entries()) {
-      keys.set(latin1(key), key);
-    }
     const tasks: Array<Task> = [];
-    for (const [name, key] of keys) {
+    const compare = (key: Uint8Array): void => {
+      const name = latin1(key);
       if (!skip.has(name)) {
         tasks.push({ kind: 'compare', left: left.get(key), right: right.get(key), path: { parent: path, key: name } });
+      }
+    };
+    for (const [key] of left.entries()) {
+      compare(key);
+    }
+    for (const [key] of right.entries()) {
+      if (!left.has(key)) {
+        compare(key);
       }
     }
     this.tasks.push(...tasks.toReversed());

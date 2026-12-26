@@ -6,6 +6,7 @@ import type { SaveWarning } from './saveWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { LongNameKeys } from '../object/longNameKeys.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
@@ -74,16 +75,18 @@ class MergeWriter {
   }
 
   dictionary(entries: PdfDictionaryEntries, original: SourceNode | undefined): void {
-    const occurrences = new Map<string, Array<SourceEntry>>();
+    const longNames = new LongNameKeys();
+    // The last entry of each key, and whether the original held the key before it.
+    const occurrences = new Map<string, { readonly last: SourceEntry; readonly repeated: boolean }>();
     for (const entry of original?.entries ?? []) {
-      const key = latin1(entry.key);
-      occurrences.set(key, [...(occurrences.get(key) ?? []), entry]);
+      const key = longNames.keyOf(latin1(entry.key));
+      occurrences.set(key, { last: entry, repeated: occurrences.has(key) });
     }
     this.writer.writeAscii('<<');
     for (const [key, value] of entries.entries()) {
-      const found = occurrences.get(latin1(key)) ?? [];
-      const last = found.at(-1);
-      if (found.length > 1) {
+      const found = occurrences.get(longNames.keyOf(latin1(key)));
+      const last = found?.last;
+      if (found?.repeated === true) {
         this.context.warn({
           code: 'duplicate-key-resolved',
           detail: `a changed dictionary had the key /${latin1(key)} more than once; only the last value is written`,
