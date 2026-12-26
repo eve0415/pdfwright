@@ -12,9 +12,8 @@ import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionC
 import { nameIs } from '../../object/nameBytes.ts';
 import { referenceKey } from '../../object/objectValues.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { chargedFunction, isFunctionFailure } from '../functionBuild.ts';
+import { chargedFunction, FUNCTION_BUILD_BYTES, isFunctionFailure } from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
-import { KEPT_SHADING_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';
 
 import { alphaByte } from './frames.ts';
 

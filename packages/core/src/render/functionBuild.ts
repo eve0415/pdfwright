@@ -33,6 +33,9 @@ export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
 export const isFunctionFailure = (error: unknown): error is ParseError | UnsupportedFeatureError | ResourceLimitError =>
   error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
 
+/** What building the functions of one shading, or a soft mask's transfer function (`chargedFunction`), may count before it is refused with `shading-function-bytes`, at the default keptStateScaleBytes, which scales it: 4 MiB. */
+export const FUNCTION_BUILD_BYTES = 4_194_304;
+
 /** What building the functions of one shading, or a soft mask's transfer function, has counted, `room` told of each new total so that it can refuse the build or make room for it. */
 export class BuildBytes {
   private counted = 0;
