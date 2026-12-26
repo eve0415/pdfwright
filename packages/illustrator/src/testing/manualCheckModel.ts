@@ -1,4 +1,4 @@
-import type { PagePlacement } from '../convert/convertPageToItems.ts';
+import type { PagePlacement } from '../convert/pageItems.ts';
 import type {
   GradientStop,
   IllustratorDocument,

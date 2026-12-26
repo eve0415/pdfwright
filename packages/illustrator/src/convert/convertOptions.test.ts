@@ -1,6 +1,6 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { ClipGroup, Item, PathGeometry } from '../model/illustratorDocument.ts';
-import type { ConvertPageToItemsOptions, PageItems, PagePlacement } from './convertPageToItems.ts';
+import type { ConvertPageToItemsOptions, PageItems, PagePlacement } from './pageItems.ts';
 import type { LoadedDocument, LoadOptions } from '@pdfwright/core';
 import type { TestObject } from '@pdfwright/core/testing';
 

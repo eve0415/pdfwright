@@ -1,5 +1,5 @@
 import type { ClipGroup, PathGeometry } from '../model/illustratorDocument.ts';
-import type { PageItems, PagePlacement } from './convertPageToItems.ts';
+import type { PageItems, PagePlacement } from './pageItems.ts';
 import type { LoadedDocument } from '@pdfwright/core';
 import type { ConvertToCmykOptions } from '@pdfwright/core/print';
 import type { TestObject } from '@pdfwright/core/testing';

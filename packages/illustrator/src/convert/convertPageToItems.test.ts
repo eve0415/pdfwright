@@ -1,5 +1,5 @@
 import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, SpotColor, Stroke, Subpath } from '../model/illustratorDocument.ts';
-import type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './convertPageToItems.ts';
+import type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, RefusedConstruct } from './pageItems.ts';
 import type { LoadedDocument } from '@pdfwright/core';
 import type { GeometryClip, GeometryPaint } from '@pdfwright/core/inspect';
 import type { TestObject } from '@pdfwright/core/testing';

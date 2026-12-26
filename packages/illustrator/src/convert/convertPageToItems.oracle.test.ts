@@ -1,7 +1,7 @@
 import type { Plate, PlateFile } from '../../../../scripts/plateOracle.ts';
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { Item, PathGeometry } from '../model/illustratorDocument.ts';
-import type { PagePlacement } from './convertPageToItems.ts';
+import type { PagePlacement } from './pageItems.ts';
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
