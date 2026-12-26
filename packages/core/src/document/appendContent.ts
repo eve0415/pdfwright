@@ -20,8 +20,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { formatLength } from '../length/length.ts';
 import { formatNumber } from '../number/formatNumber.ts';
-import { deepEqual } from '../object/deepEqual.ts';
-import { numberOf } from '../object/objectValues.ts';
+import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
@@ -130,14 +129,6 @@ const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
     }
     throw error;
   }
-};
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
 };
 
 // ISO 32000-1:2008, 11.4.7: the page group's colour space is the blending space; without one, writer policy assumes DeviceCMYK, the space of print devices.
@@ -278,51 +269,104 @@ const additions = (resources: PdfDirectObject | undefined, found: ReadonlySet<st
   return list;
 };
 
-// A number as a save writes it: a real rounded to the document's fraction digits, and a whole one as an integer, which ISO 32000-1:2008, 7.3.3, NOTE 2 allows wherever a real is expected.
+type NumberReader = (value: PdfDirectObject) => number | undefined;
+
+// ISO 32000-1:2008, Annex C, Table C.1: the largest magnitude of a real a save writes.
+const MAX_REAL = 3.403e38;
+
+// A number as a save writes it: a real rounded to the document's fraction digits, and a whole one as an integer, which ISO 32000-1:2008, 7.3.3, NOTE 2 allows wherever a real is expected. A real past the range a save writes has no such form.
 const writtenNumber = (value: PdfDirectObject, fractionDigits: number): number | undefined => {
   if (value.kind === 'integer') {
     return value.value;
   }
-  if (value.kind !== 'real') {
+  const real = numberOf(value);
+  if (value.kind !== 'real' || real === undefined || !(Math.abs(real) < MAX_REAL)) {
     return undefined;
   }
   return Number(typeof value.value === 'number' ? formatNumber(value.value, fractionDigits) : formatLength(value.value, fractionDigits));
 };
 
-// Whether an existing resource value is the same object as a new one, its numbers compared as `numberIn` reads them; the new values hold no strings.
-const sameResource = (existing: PdfDirectObject, value: PdfDirectObject, numberIn: (value: PdfDirectObject) => number | undefined): boolean => {
-  const number = numberIn(value);
-  if (number !== undefined) {
-    return numberIn(existing) === number;
+// Deeper than any resource value appended content names, whose arrays and dictionaries nest three deep at most.
+const KEY_DEPTH = 8;
+
+// A text that two resource values share when they are the same, their numbers compared as `numberIn` reads them and their dictionaries as sets of entries. Undefined for a value no appended resource is the same as, whose values hold no strings: one holding a string, a stream or a number `numberIn` cannot read, or nesting past KEY_DEPTH.
+const valueKey = (value: PdfDirectObject, numberIn: NumberReader, depth = 0): string | undefined => {
+  switch (value.kind) {
+    case 'integer':
+    case 'real': {
+      const number = numberIn(value);
+      return number === undefined ? undefined : `${String(number)} `;
+    }
+    case 'name':
+      return `/${String(value.bytes.length)}:${latin1(value.bytes)}`;
+    case 'reference':
+      return `r${referenceKey(value)} `;
+    case 'boolean':
+      return value.value ? 't' : 'f';
+    case 'null':
+      return 'n';
+    case 'array': {
+      if (depth >= KEY_DEPTH) {
+        return undefined;
+      }
+      let key = '[';
+      for (const item of value.items) {
+        const itemKey = valueKey(item, numberIn, depth + 1);
+        if (itemKey === undefined) {
+          return undefined;
+        }
+        key += itemKey;
+      }
+      return `${key}]`;
+    }
+    case 'dictionary': {
+      if (depth >= KEY_DEPTH) {
+        return undefined;
+      }
+      const entries: Array<string> = [];
+      for (const [name, item] of value.entries.entries()) {
+        const itemKey = valueKey(item, numberIn, depth + 1);
+        if (itemKey === undefined) {
+          return undefined;
+        }
+        entries.push(`${String(name.length)}:${latin1(name)}${itemKey}`);
+      }
+      // No key is the start of another's, each beginning with its length, so sorting puts equal sets of entries in one order.
+      return `<${String(value.entries.size)} ${entries.sort().join('')}>`;
+    }
+    default:
+      return undefined;
   }
-  if (value.kind === 'array') {
-    return (
-      existing.kind === 'array' &&
-      existing.items.length === value.items.length &&
-      value.items.every((item, index) => {
-        const other = existing.items[index];
-        return other !== undefined && sameResource(other, item, numberIn);
-      })
-    );
-  }
-  if (value.kind === 'dictionary') {
-    return (
-      existing.kind === 'dictionary' &&
-      existing.entries.size === value.entries.size &&
-      [...value.entries.entries()].every(([key, item]) => {
-        const other = existing.entries.get(key);
-        return other !== undefined && sameResource(other, item, numberIn);
-      })
-    );
-  }
-  return deepEqual(existing, value, 'strict');
 };
 
 // ISO 32000-1:2008, 7.3.5: a name byte outside the printable ASCII range, a delimiter, a white-space character or NUMBER SIGN is written as a # escape; content refers to a resource by its name written verbatim, so only a name needing no escape can be reused.
 const writtenVerbatim = (name: Uint8Array): boolean => name.every(byte => byte >= 0x21 && byte <= 0x7e && byte !== 0x23 && isRegular(byte));
 
-// A name `names`, the page's resources of the category, already give the same colour space, shading or graphics state, or the same image, group, form or font object written by an earlier append.
-const existingName = (context: ContentContext, names: PdfDictionaryEntries, resource: RegisteredResource): string | undefined => {
+/** What the page's resources of one category name, for one append. */
+interface TakenNames {
+  /** The object revision the entries were read at. */
+  revision: number;
+  entries: PdfDictionaryEntries;
+  /** Every name taken in the category, the ones the content was given included. */
+  readonly names: Set<string>;
+  /** The first name of each value `entries` holds, by its key, made at the first question for one. */
+  values: ReadonlyMap<string, string> | undefined;
+}
+
+// The first name the entries give each value, among the names content can write.
+const namesByValue = (entries: PdfDictionaryEntries, numberIn: NumberReader): ReadonlyMap<string, string> => {
+  const names = new Map<string, string>();
+  for (const [name, value] of entries.entries()) {
+    const key = writtenVerbatim(name) ? valueKey(value, numberIn) : undefined;
+    if (key !== undefined && !names.has(key)) {
+      names.set(key, latin1(name));
+    }
+  }
+  return names;
+};
+
+// The value a name of the page would hold to stand for the resource: a colour space, shading or graphics state like it, or the image, group, form or font object an earlier append wrote; undefined when no page can name it yet.
+const resourceValue = (context: ContentContext, resource: RegisteredResource): PdfDirectObject | undefined => {
   let number: number | undefined;
   if (resource.kind === 'image') {
     number = context.placed.imageNumbers.get(resource.record)?.parent;
@@ -351,18 +395,23 @@ const existingName = (context: ContentContext, names: PdfDictionaryEntries, reso
       value = pdfDictionary(graphicsStateDictionary(options, mask === undefined ? undefined : pdfReference(mask, 0)));
     }
   }
+  return value;
+};
+
+// The name the page's resources of a category already give the resource, if any.
+const existingName = (context: ContentContext, category: ResourceCategory, taken: TakenNames, resource: RegisteredResource): string | undefined => {
+  const value = resourceValue(context, resource);
   if (value === undefined) {
     return undefined;
   }
   // A colour space matches one an earlier save rounded. The numbers of a graphics state compare exactly, since a save can write more fraction digits than the content has.
-  const exact = resource.kind === 'graphicsState' || resource.kind === 'initialState';
-  const numberIn = exact ? numberOf : (item: PdfDirectObject): number | undefined => writtenNumber(item, context.fractionDigits);
-  for (const [key, existing] of names.entries()) {
-    if (writtenVerbatim(key) && sameResource(existing, value, numberIn)) {
-      return latin1(key);
-    }
+  const numberIn = category === 'ExtGState' ? numberOf : (item: PdfDirectObject): number | undefined => writtenNumber(item, context.fractionDigits);
+  const key = valueKey(value, numberIn);
+  if (key === undefined) {
+    return undefined;
   }
-  return undefined;
+  taken.values ??= namesByValue(taken.entries, numberIn);
+  return taken.values.get(key);
 };
 
 /** Where a loaded document writes the objects of the forms and optional content one edit registers. */
@@ -386,23 +435,29 @@ const built = (
   isolate: boolean,
   catalogEdits: Set<FormCatalogEdit>,
 ): { readonly data: Uint8Array; readonly write: () => void } => {
-  const taken = new Map<ResourceCategory, { readonly revision: number; readonly entries: PdfDictionaryEntries; readonly names: Set<string> }>();
-  // What the page's resources of a category name, read again only when an edit was made since, and every name taken in it, the ones the content was given included.
-  const takenIn = (category: ResourceCategory): { readonly entries: PdfDictionaryEntries; readonly names: Set<string> } => {
+  const taken = new Map<ResourceCategory, TakenNames>();
+  // Read again only when an edit was made since, and indexed again only when that edit replaced the category.
+  const takenIn = (category: ResourceCategory): TakenNames => {
     const revision = context.objects.objectRevision;
     const known = taken.get(category);
     if (known?.revision === revision) {
       return known;
     }
     const entries = takenNames(context, page, category);
+    if (known?.entries === entries) {
+      known.revision = revision;
+      return known;
+    }
     const names = known?.names ?? new Set<string>();
     for (const [key] of entries.entries()) {
       names.add(latin1(key));
     }
-    const found = { revision, entries, names };
-    taken.set(category, found);
-    return found;
+    const read: TakenNames = { revision, entries, names, values: undefined };
+    taken.set(category, read);
+    return read;
   };
+  // For each prefix, the ordinals of one run whose names are all taken, so that the names a page holds are passed once and not once for each new name.
+  const runs = new Map<ResourcePrefix, { readonly from: number; readonly to: number }>();
   const record = createResourceRecord();
   // The names the page already gives resources of the content, each after its category and a space.
   const found = new Set<string>();
@@ -410,7 +465,7 @@ const built = (
     blendingSpace: blendingSpace(context, page),
     existing: resource => {
       const category = EXISTING[resource.kind];
-      const name = existingName(context, takenIn(category).entries, resource);
+      const name = existingName(context, category, takenIn(category), resource);
       if (name !== undefined) {
         found.add(`${category} ${name}`);
       }
@@ -418,12 +473,15 @@ const built = (
     },
     name: (prefix, ordinal) => {
       const { names } = takenIn(CATEGORY[prefix]);
-      let number = ordinal;
+      const run = runs.get(prefix);
+      const joins = run !== undefined && ordinal >= run.from && ordinal <= run.to + 1;
+      let number = joins ? run.to + 1 : ordinal;
       while (names.has(`${prefix}${String(number)}`)) {
         number++;
       }
       const name = `${prefix}${String(number)}`;
       names.add(name);
+      runs.set(prefix, { from: joins ? run.from : ordinal, to: number });
       return name;
     },
   });

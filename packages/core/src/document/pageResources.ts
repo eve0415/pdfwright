@@ -163,11 +163,11 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
   }
 };
 
-/** Names already used in a category of the page's effective resources. */
+/** The entries of a category of the page's effective resources, whose keys are the names already used in it, borrowed from the document, so that a caller only reads them. */
 export const takenNames = (context: ResourceContext, page: PageEntry, category: ResourceCategory): PdfDictionaryEntries => {
   // Refused here as when adding, so that a caller refuses before writing any object the resource needs.
   const resources = resourcesDictionary(context.objects, page, resourcesEntry(context.objects, page));
-  return asDictionary(context.objects, resources.get(pdfName(category).bytes), `the ${category} resources of page ${referenceLabel(page.reference)}`);
+  return dictionaryValue(context.objects, resources.get(pdfName(category).bytes), `the ${category} resources of page ${referenceLabel(page.reference)}`);
 };
 
 /** Adds a resource under a name unused in its category and returns the name's bytes. */

@@ -1,6 +1,7 @@
 import type { PdfObject } from '../object/publicObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
+import type { PdfGroup } from './group.ts';
 import type { ImageOptions } from './image.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { ShadingOptions, ShadingStop } from './shading.ts';
@@ -18,6 +19,7 @@ import { inflateZlib } from '../flate/inflate.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
 import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../length/length.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { placePage } from '../place/placePage.ts';
@@ -684,6 +686,8 @@ describe('appending built content', () => {
     ['a different tint', '/C0[0 0 0 0]/C1[0 0.4 0 0]', 'CS1', ['CS1', 'CS7']],
     ['a further function entry', '/C0[0 0 0 0]/C1[0 0.5 0 0]/Range[0 1 0 1 0 1 0 1]', 'CS1', ['CS1', 'CS7']],
     ['a fifth component', '/C0[0 0 0 0]/C1[0 0.5 0 0 0]', 'CS1', ['CS1', 'CS7']],
+    ['the function entries in another order', '/C1[0 0.5 0 0]/C0[0 0 0 0]', 'CS7', ['CS7']],
+    ['a component past any real a save writes', `/C0[0 0 0 0]/C1[0 1${'0'.repeat(39)}.0 0 0]`, 'CS1', ['CS1', 'CS7']],
   ])('reuses a name the page resources already give the same separation, with %s', (_, components, name, names) => {
     const spot = `[/Separation /Spot /DeviceCMYK <</FunctionType 2/Domain[0 1]${components}/N 1>>]`;
     const document = load(page(`/Contents 4 0 R/Resources<</ColorSpace<</CS7 ${spot}>>>>`));
@@ -694,6 +698,15 @@ describe('appending built content', () => {
       `q\n/${name} cs\n1 scn\nQ\n`,
       names,
     ]);
+  });
+
+  it('reuses the first of two names the page gives the same separation', () => {
+    const spot = '[/Separation /Spot /DeviceCMYK <</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.5 0 0]/N 1>>]';
+    const document = load(page(`/Contents 4 0 R/Resources<</ColorSpace<</CS7 ${spot}/CS8 ${spot}>>>>`));
+    document.page(0).appendContent(builder => {
+      builder.fillColor(document.separation({ name: 'Spot', alternate: cmyk(0, 0.5, 0, 0) }), 1);
+    });
+    expect(content(document, 5)).toBe('q\n/CS7 cs\n1 scn\nQ\n');
   });
 
   // A separation is written with five fraction digits, so a tint matches an existing one when both round to the same five digits.
@@ -821,7 +834,55 @@ describe('appending built content', () => {
       '<</Fm1 5 0 R>>',
     ]);
   });
+
+  it('walks the names a page gives as often for an append naming twenty resources as for one naming two', () => {
+    expect(crowdWalks(20)).toBe(crowdWalks(2));
+  });
+
+  it('passes the names a page already uses once, and not once for each new name', () => {
+    const { document, groups } = crowdedPage(20);
+    using has = vi.spyOn(Set.prototype, 'has');
+    drawGroups(document, groups);
+    const probes = has.mock.contexts.filter(context => atLeastCrowd(context)).length;
+    expect(probes).toBeLessThanOrEqual(CROWD + 2 * groups.length);
+    expect(keys(resolved(document, document.page(0).resources().get(pdfName('XObject').bytes))).slice(CROWD, CROWD + 2)).toStrictEqual(['Fm51', 'Fm52']);
+  });
 });
+
+const CROWD = 50;
+
+const atLeastCrowd = (collection: unknown): boolean =>
+  typeof collection === 'object' && collection !== null && 'size' in collection && typeof collection.size === 'number' && collection.size >= CROWD;
+
+// A page whose XObject resources already use the names Fm1 to Fm50, and `count` groups of its document.
+const crowdedPage = (count: number): { document: LoadedDocument; groups: Array<PdfGroup> } => {
+  const names = Array.from({ length: CROWD }, (_, index) => `/Fm${String(index + 1)} 4 0 R`).join('');
+  const document = load(page(`/Resources<</XObject<<${names}>>>>`));
+  const groups = Array.from({ length: count }, () =>
+    document.group({ bbox: rect(pt(0), pt(0), pt(1), pt(1)) }, builder => {
+      builder.path(path => path.rect(0, 0, 1, 1));
+      builder.fill('nonzero');
+    }),
+  );
+  return { document, groups };
+};
+
+const drawGroups = (document: LoadedDocument, groups: ReadonlyArray<PdfGroup>): void => {
+  document.page(0).appendContent(builder => {
+    for (const group of groups) {
+      builder.group(group, [1, 0, 0, 1, 0, 0]);
+    }
+  });
+};
+
+// How many times a redraw of `count` groups a page already names walks a dictionary as large as its XObject category.
+const crowdWalks = (count: number): number => {
+  const { document, groups } = crowdedPage(count);
+  drawGroups(document, groups);
+  using entries = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
+  drawGroups(document, groups);
+  return entries.mock.contexts.filter(context => atLeastCrowd(context)).length;
+};
 
 // A page of 20 by 20 points with one content stream for each of `streams`, before anything is appended.
 const pageWith = (...streams: ReadonlyArray<string>): LoadedDocument =>
