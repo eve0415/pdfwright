@@ -32,6 +32,9 @@ export interface DescendantFont {
 /** A rectangle [llx lly urx ury] with its corners ordered. */
 export type Rectangle = readonly [number, number, number, number];
 
+/** A glyph box wider or taller than this many ems is taken as damage rather than an outline, whether a `glyf` header, a charstring or a Type 3 glyph's d1 operator gives it. */
+export const MAX_GLYPH_EMS = 16;
+
 /** What a Type 3 font's glyphs are drawn from (Table 112). */
 export interface Type3Parts {
   /** The CharProcs dictionary, whose keys are glyph names and whose values are glyph procedures. */

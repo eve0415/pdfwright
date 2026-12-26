@@ -4,6 +4,7 @@ import type { CffIndex, CffLayout } from './cffTable.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { MAX_GLYPH_EMS } from '../fontModel.ts';
 
 import { cffFontMatrixReader, shearsWithinTolerance } from './cffFontMatrix.ts';
 import { DEFAULT_WIDTH_X, NOMINAL_WIDTH_X } from './cffFormat.ts';
@@ -995,9 +996,7 @@ export const walkGlyph = (
   }
 };
 
-// A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes, and so is one with an edge, or a top, further than this from the origin.
-const MAX_GLYPH_EMS = 16;
-
+// A box past MAX_GLYPH_EMS is taken as damage, and so is one with an edge, or a top, further than that from the origin.
 const boxFits = (box: Rectangle, maxWidth: number, maxHeight: number): boolean => box[2] - box[0] <= maxWidth && box[3] - box[1] <= maxHeight;
 
 /** Why and where walkGlyph stops before the end of a glyph. */
