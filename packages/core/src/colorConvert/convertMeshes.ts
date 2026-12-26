@@ -5,11 +5,13 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { SpotSpaces } from './convertSpots.ts';
 import type { FunctionSource } from './functionSource.ts';
 import type { MeshSampleOptions } from './meshSamples.ts';
 import type { ShadingIntents } from './paintScan.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
+import type { PlannedSpace } from './shadingSpace.ts';
 import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFunction.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -21,6 +23,7 @@ import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
+import { spotSpaces } from './convertSpots.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionSources } from './functionSource.ts';
 import { functionText } from './functionText.ts';
@@ -30,6 +33,7 @@ import { subdivideMesh } from './meshSubdivision.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
 import { shadingIntents } from './paintScan.ts';
 import { DEFAULT_GRID, sampleCmykFunction } from './sampleCmykFunction.ts';
+import { planShadingSpace } from './shadingSpace.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
@@ -53,16 +57,19 @@ interface MeshScan {
   readonly functions: Map<string, { readonly converted: ConvertedCmykFunction; readonly discarded: ReadonlyArray<PdfReference> }>;
   readonly children: StitchedChildren;
   readonly usage: ShadingIntents;
+  readonly spots: SpotSpaces;
 }
 
 interface MeshPlan {
   readonly reference: PdfReference;
   readonly shading: PdfStream;
   readonly data: StreamBytes;
-  readonly decode: PdfDirectObject;
+  readonly decode: PdfDirectObject | undefined;
   readonly background: PdfDirectObject | undefined;
   readonly discarded: ReadonlyArray<PdfReference>;
   readonly function: ConvertedCmykFunction | undefined;
+  /** The space that alone is replaced for a mesh whose vertices or function give tints or indices. */
+  readonly space: PlannedSpace | undefined;
   readonly outputComponentBits: number | undefined;
   readonly outputCoordinateBits: number | undefined;
   readonly outputType: 4 | undefined;
@@ -266,6 +273,7 @@ const functionMesh = (
     background,
     discarded: color.kind === 'reference' ? [color] : [],
     function: planned.converted,
+    space: undefined,
     outputComponentBits: undefined,
     outputCoordinateBits: undefined,
     outputType: undefined,
@@ -319,9 +327,26 @@ const encodedMesh = (config: { scan: MeshScan; shading: PdfStream; type: 4 | 5 |
   };
 };
 
+/** The plan of a mesh of which `space` is all that changes. */
+const keptMesh = ({ reference, shading }: { reference: PdfReference; shading: PdfStream }, space: PlannedSpace): MeshPlan => ({
+  reference,
+  shading,
+  data: shading.data,
+  decode: undefined,
+  background: undefined,
+  discarded: space.discarded,
+  function: undefined,
+  space,
+  outputComponentBits: undefined,
+  outputCoordinateBits: undefined,
+  outputType: undefined,
+  triangles: undefined,
+  cappedTriangles: undefined,
+});
+
 const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: PdfStream }, resources: PdfDictionaryEntries): MeshPlan | undefined => {
   const { reference, shading } = target;
-  const { internals } = scan;
+  const { internals, options, usage } = scan;
   const type = meshKind(integer(internals, shading.dictionary.get(SHADING_TYPE), 'ShadingType'));
   if (type === undefined) {
     return undefined;
@@ -332,16 +357,16 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
   }
   const space = resolveSourceSpace(scan.document, color, {
     resources,
-    sourceRgbProfile: scan.options.sourceRgbProfile,
-    options: { iccGray: scan.options.iccGray ?? 'convert' },
+    sourceRgbProfile: options.sourceRgbProfile,
+    options: { iccGray: options.iccGray ?? 'convert' },
   });
-  if (space.kind !== 'rgb' && space.kind !== 'gray') {
-    return undefined;
-  }
-  const channels = sourceChannels(space.kind);
-  const { options, usage } = scan;
   const intent =
     options.intent === undefined || options.intent === 'document' ? (usage.indirect.get(reference.objectNumber) ?? 'relativeColorimetric') : options.intent;
+  if (space.kind !== 'rgb' && space.kind !== 'gray') {
+    const planned = planShadingSpace({ document: scan.document, resources, options, spots: scan.spots }, color, { resolved: space, intent });
+    return planned === undefined ? undefined : keptMesh(target, planned);
+  }
+  const channels = sourceChannels(space.kind);
   const transform = conversionTransform(options, space.source, intent);
   const background = backgroundFor(internals, shading.dictionary.get(BACKGROUND), { channels, transform });
   if (shading.dictionary.get(FUNCTION) !== undefined) {
@@ -356,6 +381,7 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
     background,
     discarded: color.kind === 'reference' ? [color] : [],
     function: undefined,
+    space: undefined,
     outputComponentBits: converted.outputComponentBits,
     outputCoordinateBits: converted.outputCoordinateBits,
     outputType: converted.outputType,
@@ -397,11 +423,12 @@ const scanResources = (scan: MeshScan, visit: ResourceVisit): void => {
   }
 };
 
-/** Converts unfunctioned Type 4–7 meshes to adaptively refined CMYK triangles, with the `document` intent under the intent that `usage` holds for each. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections. */
+/** Converts unfunctioned Type 4–7 meshes to adaptively refined CMYK triangles, with the `document` intent under the intent that `usage` holds for each, samples the function of others, and replaces the alternate or base of a Separation, DeviceN or Indexed space. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections. */
 export const convertMeshShadings = (
   document: LoadedDocument,
   options: RewriteColorOptions,
   usage: ShadingIntents = shadingIntents(document, options),
+  spots: SpotSpaces = spotSpaces(document),
 ): MeshConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -416,6 +443,7 @@ export const convertMeshShadings = (
     functions: new Map(),
     children: new Map(),
     usage,
+    spots,
   };
   const visit = (resource: ResourceVisit): void => {
     scanResources(scan, resource);
@@ -433,8 +461,10 @@ export const convertMeshShadings = (
   const functions = new Map<ConvertedCmykFunction, PdfReference>();
   for (const plan of scan.plans.values()) {
     const dictionary = new PdfDictionaryEntries(plan.shading.dictionary.entries());
-    dictionary.set(COLOR_SPACE, pdfName('DeviceCMYK'));
-    if (plan.function === undefined) {
+    dictionary.set(COLOR_SPACE, plan.space === undefined ? pdfName('DeviceCMYK') : plan.space.write());
+    if (plan.function !== undefined) {
+      dictionary.set(FUNCTION, writeCmykFunction(document, plan.function, functions));
+    } else if (plan.decode !== undefined) {
       dictionary.set(DECODE, plan.decode);
       if (plan.outputComponentBits !== undefined) {
         dictionary.set(BITS_PER_COMPONENT, { kind: 'integer', value: plan.outputComponentBits });
@@ -449,8 +479,6 @@ export const convertMeshShadings = (
       }
       dictionary.set(FILTER, pdfName('FlateDecode'));
       dictionary.delete(DECODE_PARMS);
-    } else {
-      dictionary.set(FUNCTION, writeCmykFunction(document, plan.function, functions));
     }
     if (plan.background !== undefined) {
       dictionary.set(BACKGROUND, plan.background);
@@ -465,13 +493,14 @@ export const convertMeshShadings = (
   const approximations: Array<{ shading: PdfReference; kind: 'mesh-interpolation' | 'function-sampling'; cappedTriangles?: number }> = [];
   for (const plan of scan.plans.values()) {
     const capped = plan.cappedTriangles;
-    if (plan.function === undefined) {
+    const sampled = plan.space?.functions ?? (plan.function === undefined ? undefined : sampledFunctions(plan.function));
+    if (sampled === undefined) {
       if (capped === undefined) {
         approximations.push({ shading: plan.reference, kind: 'mesh-interpolation' });
       } else if (capped > 0) {
         approximations.push({ shading: plan.reference, kind: 'mesh-interpolation', cappedTriangles: capped });
       }
-    } else if (sampledFunctions(plan.function).some(item => item.maxDeltaE2000 > 0.1)) {
+    } else if (sampled.some(item => item.maxDeltaE2000 > 0.1)) {
       approximations.push({ shading: plan.reference, kind: 'function-sampling' });
     }
   }

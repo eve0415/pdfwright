@@ -1,5 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries, PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -127,6 +127,46 @@ describe('the stops of a gradient', () => {
     });
     const errors = stops.map((stop, index) => Math.max(...stop.map((component, channel) => Math.abs(component - (expected[index]?.[channel] ?? Number.NaN)))));
     expect([Math.max(...errors) < 0.01, approximations]).toStrictEqual([true, []]);
+  });
+});
+
+const itemsOf = (value: PdfDirectObject | undefined): ReadonlyArray<PdfDirectObject> => (value?.kind === 'array' ? value.items : []);
+
+const shadingOf = (document: LoadedDocument): PdfDictionaryEntries | undefined => {
+  const shadings = document.page(0).resources().get(pdfName('Shading').bytes);
+  const value = shadings?.kind === 'dictionary' ? shadings.entries.get(pdfName('A').bytes) : undefined;
+  const found = value?.kind === 'reference' ? document.get(value) : value;
+  return found?.kind === 'dictionary' ? found.entries : undefined;
+};
+
+const convertedShading = (value: string, objects: ReadonlyArray<TestObject>) => {
+  const document = pages(1, `<</Shading<</A ${value}>>>>`, '/A sh', objects);
+  const before = shadingOf(document);
+  const report = inOperation(() => convertShadings(document, OPTIONS));
+  return { document, before, after: shadingOf(document), report };
+};
+
+describe('a shading in a space other than RGB and gray', () => {
+  const TINT = '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>';
+  const RAMP = '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>';
+  const gradient = (space: string): string => `<</ShadingType 2/ColorSpace ${space}/Coords[0 0 1 0]/Background[.5]/Function ${RAMP}>>`;
+  // ISO 32000-1:2008, 8.7.4.5.3: the function of such a shading gives tints, so only the alternate that the tints are painted in without the plate changes.
+  it.each([
+    { name: 'direct', value: gradient(`[/Separation/Ink/DeviceRGB ${TINT}]`), objects: [] },
+    { name: 'indirect', value: '6 0 R', objects: [{ number: 6, body: gradient(`[/Separation/Ink/DeviceRGB ${TINT}]`) }] },
+  ])('keeps the function and Background of a $name gradient in a Separation, whose alternate alone is converted', ({ value, objects }) => {
+    const { document, before, after, report } = convertedShading(value, objects);
+    const [family, name, alternate, tint] = itemsOf(after?.get(pdfName('ColorSpace').bytes));
+    expect([family, name, alternate, tint?.kind]).toStrictEqual([pdfName('Separation'), pdfName('Ink'), pdfName('DeviceCMYK'), 'reference']);
+    expect(tint?.kind === 'reference' ? document.get(tint).kind : undefined).toBe('stream');
+    const keys = ['Function', 'Background', 'Coords'].map(key => pdfName(key).bytes);
+    expect(keys.map(key => after?.get(key))).toStrictEqual(keys.map(key => before?.get(key)));
+    expect(report).toStrictEqual({ shadings: 1, approximations: [] });
+  });
+
+  it('is left as it is when its alternate is DeviceCMYK', () => {
+    const { before, after, report } = convertedShading(gradient('[/Separation/Ink/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]'), []);
+    expect([after, report]).toStrictEqual([before, { shadings: 0, approximations: [] }]);
   });
 });
 

@@ -29,7 +29,7 @@ import { convertIndexedSpaces } from './convertIndexed.ts';
 import { convertMeshShadings } from './convertMeshes.ts';
 import { convertOtherCarriers } from './convertOtherCarriers.ts';
 import { convertShadings } from './convertShadings.ts';
-import { convertSpotSpaces } from './convertSpots.ts';
+import { convertSpotSpaces, spotSpaces } from './convertSpots.ts';
 import { withDeferredDeletes } from './discardedObjects.ts';
 import { imageIntents } from './imageIntents.ts';
 import { carrierScanBudget, scanPaint, shadingIntents } from './paintScan.ts';
@@ -102,11 +102,12 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
           // The passes after the images read the colour spaces, DefaultCMYK among them, so its profile is checked before they do, and again once every pass has written.
           checkProfiles();
           const indexed = survey.colorSpaces ? convertIndexedSpaces(document, conversion, intents) : { indexed: 0 };
-          const spots = survey.colorSpaces ? convertSpotSpaces(document, conversion) : { separations: 0, deviceN: 0, approximations: [] };
+          const shared = spotSpaces(document);
+          const spots = survey.colorSpaces ? convertSpotSpaces(document, conversion, shared) : { separations: 0, deviceN: 0, approximations: [] };
           // The shading plans key direct shadings by the carriers the form, Indexed and spot passes wrote, so the content is scanned for shading intents as those passes left it, within the same budget.
           const usage = survey.shadings ? shadingIntents(document, conversion, budget, plan.inherited) : undefined;
-          const shadings = usage === undefined ? { shadings: 0, approximations: [] } : convertShadings(document, conversion, usage);
-          const meshes = usage === undefined ? { meshes: 0, approximations: [] } : convertMeshShadings(document, conversion, usage);
+          const shadings = usage === undefined ? { shadings: 0, approximations: [] } : convertShadings(document, conversion, usage, shared);
+          const meshes = usage === undefined ? { meshes: 0, approximations: [] } : convertMeshShadings(document, conversion, usage, shared);
           const otherCarriers = convertOtherCarriers(document, conversion, plan);
           checkProfiles();
           // The mask planning refuses paint that the later passes also check, so its refusal waits for them and malformed paint is rejected as invalid first.

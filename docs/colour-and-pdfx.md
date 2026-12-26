@@ -78,6 +78,8 @@ The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, 
 
 Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples per segment. Type 3 stitching functions retain their boundaries. A segment starts with 2 samples when its function is exponential, with as many as the function has when it is sampled, and with 256 when it is a calculator or a further stitching function, and the samples are doubled until the error at the midpoints between them is at most 0.5 ΔE2000 or the sample cap is reached. A function-based shading is sampled at 65 by 65 points, and a tint transform of several colorants at 17 along each. The error of every sampled function is measured between its samples, at 4,096 points at most, and one above 0.5 ΔE2000 in a shading, or above 0.1 in a mesh or tint transform, is listed in the `approximations` of its part of the report.
 
+A shading or mesh in a Separation or DeviceN space, or in an Indexed one, keeps its function, vertices and Background, which are tints or indices, and is given the space with a DeviceCMYK alternate or base.
+
 When converting a one-colorant DeviceN space's alternate, a Type 3 stitching tint transform throws `UnsupportedFeatureError` with reason `device-n-stitching`. A stitching function takes one tint input, so using it for several DeviceN colorants throws `ValidationError` with reason `color-space`.
 
 ## Forms, patterns and Type 3 glyphs

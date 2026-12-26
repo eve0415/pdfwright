@@ -4,11 +4,13 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { SpotSpaces } from './convertSpots.ts';
 import type { FunctionSource, FunctionSources } from './functionSource.ts';
 import type { PageResources } from './pageResources.ts';
 import type { ShadingIntents } from './paintScan.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { PlannedSpace } from './shadingSpace.ts';
 import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFunction.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
@@ -18,6 +20,7 @@ import { pdfArray, pdfDictionary, pdfName, pdfReal } from '../object/pdfObject.t
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
+import { spotSpaces } from './convertSpots.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionSources } from './functionSource.ts';
 import { functionText } from './functionText.ts';
@@ -26,6 +29,7 @@ import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from '
 import { shadingIntents, useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
+import { planShadingSpace } from './shadingSpace.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
@@ -43,6 +47,7 @@ interface ShadingContext {
   /** The converted functions, by the text of the function and all that sampling it depends on, so that a shading that several pages or names reach costs its sampling once. Nothing is written until every shading is planned, so what a reference names stays the same. */
   readonly functions: Map<string, PlannedFunction>;
   readonly children: StitchedChildren;
+  readonly spots: SpotSpaces;
 }
 
 /** A converted function and the indirect objects of the one it replaces. */
@@ -60,7 +65,8 @@ interface ShadingWriter {
 interface ShadingPlan {
   readonly reference: PdfReference | undefined;
   readonly shading: Extract<PdfObject, { kind: 'dictionary' }>;
-  readonly function: PlannedFunction;
+  /** The converted function, or the space that alone is replaced for a shading whose function gives tints or indices. */
+  readonly conversion: PlannedFunction | PlannedSpace;
   readonly background: PdfDirectObject | undefined;
 }
 
@@ -207,7 +213,8 @@ const planShading = (
     options: { iccGray: context.options.iccGray ?? 'convert' },
   });
   if (space.kind !== 'rgb' && space.kind !== 'gray') {
-    return undefined;
+    const planned = planShadingSpace(context, color, { resolved: space, intent: context.intent });
+    return planned === undefined ? undefined : { reference, shading, conversion: planned, background: undefined };
   }
   const channels = space.kind === 'rgb' ? 3 : 1;
   const dimensions = type === 1 ? 2 : 1;
@@ -234,7 +241,7 @@ const planShading = (
   return {
     reference,
     shading,
-    function: planned,
+    conversion: planned,
     background: backgroundFor(context.document, shading.entries.get(BACKGROUND), { channels, transform }),
   };
 };
@@ -355,8 +362,12 @@ const carrierShadingPlans = (
 
 const convertedDictionary = ({ document, functions }: ShadingWriter, plan: ShadingPlan): PdfDictionaryEntries => {
   const dictionary = new PdfDictionaryEntries(plan.shading.entries.entries());
+  if ('write' in plan.conversion) {
+    dictionary.set(COLOR_SPACE, plan.conversion.write());
+    return dictionary;
+  }
   dictionary.set(COLOR_SPACE, pdfName('DeviceCMYK'));
-  dictionary.set(FUNCTION, writeCmykFunction(document, plan.function.converted, functions));
+  dictionary.set(FUNCTION, writeCmykFunction(document, plan.conversion.converted, functions));
   if (plan.background !== undefined) {
     dictionary.set(BACKGROUND, plan.background);
   }
@@ -429,7 +440,7 @@ const applyDirectCarriers = (writer: ShadingWriter, plans: ReadonlyArray<Carrier
 };
 
 /**
- * Converts function, axial and radial shading functions while preserving geometry and stops. ISO 32000-1:2008, 8.7.4.5.2–4 and Tables 79–81 define their domains, coordinates and functions.
+ * Converts function, axial and radial shading functions while preserving geometry and stops, or, for a shading in a Separation, DeviceN or Indexed space, the alternate or base of that space. ISO 32000-1:2008, 8.7.4.5.2–4 and Tables 79–81 define their domains, coordinates and functions.
  * A direct shading is converted in page resources and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches, but not in a soft-mask group or what only it reaches.
  * With the `document` intent, a shading is sampled with the rendering intent in force where content paints it with sh, and a shading pattern with the intent its ExtGState selects or else the one the content in whose resources it is defined starts with (11.6.7), as `usage` holds them, so a glyph takes the intent of the text that shows it, a form the intent of the content that paints it, and a tiling pattern the intent of the content in whose resources it is defined; one shading painted with different intents throws ValidationError `color-space`.
  */
@@ -437,6 +448,7 @@ export const convertShadings = (
   document: LoadedDocument,
   options: RewriteColorOptions,
   usage: ShadingIntents = shadingIntents(document, options),
+  spots: SpotSpaces = spotSpaces(document),
 ): ShadingConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -447,7 +459,7 @@ export const convertShadings = (
   const pageShadings: PageShadings = { plans: new Map(), names: new Map() };
   const carrierDirect: Array<CarrierShadingPlan> = [];
   const seenCarriers = carrierSeen();
-  const shared = { document, options, functions: new Map<string, PlannedFunction>(), children: new Map() };
+  const shared = { document, options, functions: new Map<string, PlannedFunction>(), children: new Map(), spots };
   const sharedPlans: SharedPlans = { plans, patternPlans, categories: new CategoriesSeen(internals) };
   const visit = ({ resources }: ResourceVisit): void => {
     scanResources({ ...shared, resources }, sharedPlans, usage);
@@ -462,12 +474,13 @@ export const convertShadings = (
     }
     walk(page);
   }
+  const all = [
+    ...plans.values(),
+    ...[...patternPlans.values()].map(item => item.shading),
+    ...[...pageShadings.plans.values()].flatMap(page => page.plans.map(item => item.shading)),
+    ...carrierDirect.map(item => item.shading),
+  ];
   const discarded: Array<PdfReference> = [];
-  for (const planned of shared.functions.values()) {
-    for (const reference of planned.discarded) {
-      discarded.push(reference);
-    }
-  }
   const writer: ShadingWriter = { document, functions: new Map() };
   for (const plan of plans.values()) {
     if (plan.reference === undefined) {
@@ -487,19 +500,17 @@ export const convertShadings = (
   for (const reference of [...applyDirectPages(writer, pageShadings.plans.values()), ...applyDirectCarriers(writer, carrierDirect, seenCarriers)]) {
     discarded.push(reference);
   }
-  const direct = [...pageShadings.plans.values()].flatMap(page => page.plans);
-  if (plans.size > 0 || patternPlans.size > 0 || direct.length > 0 || carrierDirect.length > 0) {
+  if (all.length > 0) {
+    for (const conversion of new Set(all.map(plan => plan.conversion))) {
+      for (const reference of conversion.discarded) {
+        discarded.push(reference);
+      }
+    }
     deleteDiscarded(document, internals, discarded);
     internals.objects.requireFullRewrite('color-conversion');
   }
-  const all = [
-    ...plans.values(),
-    ...[...patternPlans.values()].map(item => item.shading),
-    ...direct.map(item => item.shading),
-    ...carrierDirect.map(item => item.shading),
-  ];
-  const approximations = all.flatMap(plan =>
-    sampledFunctions(plan.function.converted)
+  const approximations = all.flatMap(({ conversion }) =>
+    ('write' in conversion ? conversion.functions : sampledFunctions(conversion.converted))
       .filter(item => item.maxDeltaE2000 > 0.5)
       .map(item => ({ maxDeltaE2000: item.maxDeltaE2000 })),
   );
