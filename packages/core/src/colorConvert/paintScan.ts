@@ -127,11 +127,12 @@ export interface PaintPlan {
   readonly patternSpace: PdfName | undefined;
 }
 
-/** The rendering intents that content paints each shading with: indirect shadings by object number, direct shadings by `useKey` of the scope that holds them, and the direct shadings of shading patterns by the pattern's object number. */
+/** The rendering intents that content paints each shading with: indirect shadings by object number, direct shadings by `useKey` of the scope that holds them, and the direct shadings of shading patterns by the pattern's object number, or for a direct pattern by `useKey` of the scope that holds it. */
 export interface ShadingIntents {
   readonly indirect: Map<number, RenderingIntent>;
   readonly direct: Map<string, RenderingIntent>;
   readonly patterns: Map<number, RenderingIntent>;
+  readonly directPatterns: Map<string, RenderingIntent>;
 }
 
 const XOBJECT = pdfName('XObject').bytes;
@@ -778,7 +779,7 @@ class PaintScan {
   readonly mode: Mode;
   readonly budget: WorkBudget;
   readonly cache: SpaceCache;
-  readonly intents: ShadingIntents = { indirect: new Map(), direct: new Map(), patterns: new Map() };
+  readonly intents: ShadingIntents = { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
   readonly reaches: Array<Reach> = [];
   readonly pageReaches: Array<Reach> = [];
   readonly painted = new Set<string>();
@@ -1724,15 +1725,15 @@ class PaintScan {
         if (value?.kind === 'reference') {
           this.rememberIntent(this.intents.indirect, value.objectNumber, use.intent);
         } else if (value?.kind === 'dictionary') {
-          this.rememberIntent(this.intents.direct, this.directShadingKey(scope, use.name), use.intent);
+          this.rememberIntent(this.intents.direct, this.directKey(scope, use.name), use.intent);
         }
       }
     }
     return sink;
   }
 
-  /** `useKey` of a direct shading `name` in `scope`, built once for each scope and name, as a carrier key can be as long as the name of a font. */
-  private directShadingKey(scope: Scope, name: Uint8Array): string {
+  /** `useKey` of a direct shading or pattern `name` in `scope`, built once for each scope and name, as a carrier key can be as long as the name of a font. */
+  private directKey(scope: Scope, name: Uint8Array): string {
     const key = `${String(scope.uid)} ${hex(name)}`;
     let found = this.shadingKeys.get(key);
     if (found === undefined) {
@@ -1771,13 +1772,16 @@ class PaintScan {
         });
       } else if (this.mode === 'intents' && !invocation.fallback && entries !== undefined && integerIs(type, 2)) {
         // A shading pattern that content nothing paints selects paints nothing, so only painted content gives it an intent.
-        this.shadingPattern(value, entries, owner);
+        this.shadingPattern({ value, entries, key: () => this.directKey(scope, name) }, owner);
       }
     }
   }
 
   // ISO 32000-1:2008, 11.6.7 and Table 76: a shading pattern paints with the parameters that "the content stream ... in which the pattern shall be defined as a resource" started with, augmented by its ExtGState, of which only those that affect sh, such as the rendering intent, are used.
-  private shadingPattern(value: PdfDirectObject | undefined, entries: PdfDictionaryEntries, start: Start): void {
+  private shadingPattern(
+    { value, entries, key }: { readonly value: PdfDirectObject | undefined; readonly entries: PdfDictionaryEntries; readonly key: () => string },
+    start: Start,
+  ): void {
     const state = this.dictionary(entries.get(EXT_G_STATE));
     const own = this.lookUp(state?.get(RENDERING_INTENT));
     let intent: RenderingIntent | undefined = start.intentKnown ? start.state.intent : undefined;
@@ -1790,8 +1794,12 @@ class PaintScan {
     }
     if (shading?.kind === 'reference') {
       this.rememberIntent(this.intents.indirect, shading.objectNumber, intent);
-    } else if (shading?.kind === 'dictionary' && value?.kind === 'reference') {
-      this.rememberIntent(this.intents.patterns, value.objectNumber, intent);
+    } else if (shading?.kind === 'dictionary') {
+      if (value?.kind === 'reference') {
+        this.rememberIntent(this.intents.patterns, value.objectNumber, intent);
+      } else {
+        this.rememberIntent(this.intents.directPatterns, key(), intent);
+      }
     }
   }
 
@@ -2667,7 +2675,7 @@ const internalsFor = (document: LoadedDocument): DocumentInternals => {
 
 /**
  * The rendering intents with which content paints shadings, found by following, from every page and annotation appearance, the forms that content paints, the coloured tiling patterns it paints with and the d0 glyphs of Type 3 fonts its text shows, each in the graphics state it starts in, and then the patterns and glyphs of carriers that nothing paints from their own start, where only intents their content selects are known and the shading patterns it selects take none.
- * A direct shading is recorded under the page or carrier key of the resource dictionary its sh resolves in, as the shading plans key it.
+ * A direct shading or shading pattern is recorded under the page or carrier key of the resource dictionary its name resolves in, as the shading plans key it.
  * Throws ValidationError `color-space` when one shading is painted with different intents.
  */
 const scanShadingIntents = (
@@ -2737,7 +2745,7 @@ const scanShadingIntents = (
 export const shadingIntents = (document: LoadedDocument, options: RewriteColorOptions, budget?: WorkBudget, inherited?: ReadonlySet<string>): ShadingIntents =>
   options.intent === undefined || options.intent === 'document'
     ? scanShadingIntents(document, options, budget ?? carrierScanBudget(options.maxCarrierScanSteps), inherited)
-    : { indirect: new Map(), direct: new Map(), patterns: new Map() };
+    : { indirect: new Map(), direct: new Map(), patterns: new Map(), directPatterns: new Map() };
 
 /** Decides, from the outputs of the reaches the plan scan found, which converted forms to write and which conversion each carrier keeps. */
 class Planner {

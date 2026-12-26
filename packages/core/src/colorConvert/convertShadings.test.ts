@@ -246,6 +246,78 @@ describe('the intent that the tint transform of a shading is converted with', ()
   });
 });
 
+/** The entry `path` leads to from `value`, through dictionaries, streams and the references to them. */
+const heldAt = (document: LoadedDocument, value: PdfDirectObject | undefined, path: ReadonlyArray<string>): PdfDirectObject | undefined => {
+  let held = value;
+  for (const key of path) {
+    const found = held?.kind === 'reference' ? document.get(held) : held;
+    const entries = found?.kind === 'stream' ? found.dictionary : found?.kind === 'dictionary' ? found.entries : undefined;
+    held = entries?.get(pdfName(key).bytes);
+  }
+  return held;
+};
+
+// ISO 32000-1:2008, Table 76: a shading pattern is a dictionary, so a Pattern category can hold it directly.
+describe('a shading written directly in a shading pattern that a resource dictionary holds directly', () => {
+  const TINT = '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[.2 .4 .6]/N 1>>';
+  const RGB = `<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function ${TINT}>>`;
+  const patterns = (state = ''): string => `<</P<</PatternType 2/Matrix[2 0 0 2 0 0]/Shading ${RGB}${state}>>/Q 8 0 R>>`;
+  const FILL = '/Pattern cs /P scn 0 0 1 1 re f';
+  const form = (resources: string): TestObject => ({ number: 6, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources ${resources}`, FILL) });
+  const indirect = { number: 8, body: `<</PatternType 2/Shading ${RGB}>>` };
+  const PAGE = ['Pattern', 'P'];
+  const FORM = ['XObject', 'Fm', 'Resources', 'Pattern', 'P'];
+
+  it.each<{ name: string; resources: string; content?: string; objects?: ReadonlyArray<TestObject>; path: ReadonlyArray<string>; shadings: number }>([
+    { name: 'a page', resources: `<</Pattern ${patterns()}>>`, path: PAGE, shadings: 2 },
+    { name: 'an indirect category of a page', resources: '<</Pattern 7 0 R>>', objects: [{ number: 7, body: patterns() }], path: PAGE, shadings: 2 },
+    { name: 'a page beside a direct shading', resources: `<</Shading<</A ${RGB}>>/Pattern ${patterns()}>>`, path: PAGE, shadings: 3 },
+    { name: 'a form', resources: '<</XObject<</Fm 6 0 R>>>>', content: '/Fm Do', objects: [form(`<</Pattern ${patterns()}>>`)], path: FORM, shadings: 2 },
+  ])('is converted in $name, and the rest of the pattern kept', ({ resources, content = FILL, objects = [], path, shadings }) => {
+    const document = pages(1, resources, content, [indirect, ...objects]);
+    const report = inOperation(() => convertShadings(document, OPTIONS));
+    const pattern = heldAt(document, { kind: 'dictionary', entries: document.page(0).resources() }, path);
+    expect(pattern?.kind).toBe('dictionary');
+    expect(heldAt(document, pattern, ['Shading', 'ColorSpace'])).toStrictEqual(pdfName('DeviceCMYK'));
+    expect(streamsIn(document, heldAt(document, pattern, ['Shading', 'Function']))).toStrictEqual(
+      streamsIn(document, heldAt(document, pdfReference(8, 0), ['Shading', 'Function'])),
+    );
+    expect(itemsOf(heldAt(document, pattern, ['Matrix']))).toHaveLength(6);
+    expect(report).toStrictEqual({ shadings, approximations: [] });
+  });
+
+  // ISO 32000-1:2008, 11.6.7: the pattern starts with the intent of the content that defines it, or takes the RI of its ExtGState.
+  it.each([
+    { name: 'its ExtGState', resources: `<</Pattern ${patterns('/ExtGState<</RI/AbsoluteColorimetric>>')}>>`, content: FILL, objects: [], path: PAGE },
+    {
+      name: 'the form that defines it',
+      resources: '<</XObject<</Fm 6 0 R>>>>',
+      content: '/AbsoluteColorimetric ri /Fm Do',
+      objects: [form(`<</Pattern ${patterns()}>>`)],
+      path: FORM,
+    },
+  ])('is converted with the intent of $name', ({ resources, content, objects, path }) => {
+    const convertedWith = (intent: 'document' | 'relativeColorimetric' | 'absoluteColorimetric') => {
+      const document = pages(1, resources, content, [indirect, ...objects]);
+      inOperation(() => convertShadings(document, { ...OPTIONS, intent }));
+      return streamsIn(document, heldAt(document, { kind: 'dictionary', entries: document.page(0).resources() }, [...path, 'Shading']));
+    };
+    const absolute = convertedWith('absoluteColorimetric');
+    expect(convertedWith('document')).toStrictEqual(absolute);
+    expect(convertedWith('relativeColorimetric')).not.toStrictEqual(absolute);
+  });
+
+  it('keeps its function and has the alternate of its Separation converted', () => {
+    const resources = `<</Pattern<</P<</PatternType 2/Shading ${spaced(`[/Separation/Ink/DeviceRGB ${TINT}]`)}>>>>>>`;
+    const document = pages(1, resources, FILL);
+    const functionValue = heldAt(document, { kind: 'dictionary', entries: document.page(0).resources() }, [...PAGE, 'Shading', 'Function']);
+    inOperation(() => convertShadings(document, OPTIONS));
+    const shading = heldAt(document, { kind: 'dictionary', entries: document.page(0).resources() }, [...PAGE, 'Shading']);
+    expect(itemsOf(heldAt(document, shading, ['ColorSpace'])).slice(0, 3)).toStrictEqual([pdfName('Separation'), pdfName('Ink'), pdfName('DeviceCMYK')]);
+    expect(heldAt(document, shading, ['Function'])).toStrictEqual(functionValue);
+  });
+});
+
 describe('the function of a shading that several pages and names reach', () => {
   // The passes before this one can give each page a copy of the Resources its file shares. The report counts the shadings of each resource dictionary once.
   it.each([
