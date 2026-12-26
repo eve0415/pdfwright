@@ -30,6 +30,8 @@ export type Token =
   | { kind: 'keyword'; keyword: Keyword; start: number; end: number; spelling?: string }
   | { kind: 'eof'; start: number; end: number };
 
+export const isKeyword = (token: Token, keyword: Keyword): boolean => token.kind === 'keyword' && token.keyword === keyword;
+
 /** Bytes a lexer reads: `base` is the offset of `bytes[0]` in the source, and `final` says whether the source ends where `bytes` ends. */
 export interface LexWindow {
   readonly bytes: Uint8Array;

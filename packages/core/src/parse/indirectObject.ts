@@ -10,7 +10,8 @@ import type { FileParseLimits } from './parseObject.ts';
 import { ParseError } from '../error/parseError.ts';
 
 import { isRegular } from './characterClass.ts';
-import { Lexer } from './lexer.ts';
+import { ENDOBJ, ENDSTREAM } from './endstreamIndex.ts';
+import { isKeyword, Lexer } from './lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from './parseObject.ts';
 
 /** Where an indirect object's bytes are: absolute offsets in the file. `clean` is false when parsing it raised a warning. */
@@ -44,10 +45,6 @@ export interface IndirectObjectContext extends LexContext, FileParseLimits {
   /** 'skip' leaves a stream's data empty, for a reader that needs only the dictionary and where the data is; 'read', the default, reads it. */
   readonly data?: 'read' | 'skip';
 }
-
-const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
-
-const isKeyword = (token: Token, keyword: string): boolean => token.kind === 'keyword' && token.keyword === keyword;
 
 // ISO 32000-1:2008, 7.3.10: "The definition of an indirect object in a PDF file shall consist of its object number and generation number (separated by white space), followed by the value of the object bracketed between the keywords obj and endobj."
 interface ObjectHeader {
@@ -105,8 +102,6 @@ const declaredLength = (dictionary: PdfDictionaryEntries, context: IndirectObjec
   }
   return length?.kind === 'integer' && length.value >= 0 ? length.value : undefined;
 };
-
-const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 
 const noEndstream = (dataStart: number): ParseError => new ParseError('stream data has no endstream keyword', dataStart);
 

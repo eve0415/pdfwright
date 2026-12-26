@@ -18,7 +18,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { isDigit, isRegular, isWhitespace } from '../parse/characterClass.ts';
-import { BLOCK_BYTES, EndstreamIndex } from '../parse/endstreamIndex.ts';
+import { BLOCK_BYTES, ENDOBJ, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer, quietLexContext } from '../parse/lexer.ts';
 import { HeldWarnings } from '../parse/loadWarning.ts';
@@ -217,7 +217,6 @@ class KeywordCursor {
 }
 
 const OBJ = [0x6f, 0x62, 0x6a];
-const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 const TRAILER = [0x74, 0x72, 0x61, 0x69, 0x6c, 0x65, 0x72];
 const TYPE = pdfName('Type').bytes;
 const PAGES = pdfName('Pages').bytes;
