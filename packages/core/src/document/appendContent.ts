@@ -47,6 +47,8 @@ export interface ContentContext extends ResourceContext {
   readonly features: ContentFeatures;
   /** For each page appended to, by its object number, the leading streams of its Contents that together leave the graphics state the page starts with. */
   readonly settledStreams: Map<number, ReadonlyArray<SettledStream>>;
+  /** What stands in `settledStreams` for each edit it names, so that it keeps no data of an edit replaced since. */
+  readonly editKeys: WeakMap<ObjectChange, symbol>;
   /** The operators that isolate the content the given items of a page's Contents array name from content after it. */
   readonly isolation: (items: ReadonlyArray<PdfDirectObject>) => Isolation;
   readonly updateCatalog: (update: FormCatalogEdit) => void;
@@ -54,10 +56,10 @@ export interface ContentContext extends ResourceContext {
   readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly numbers: FontNumbers; readonly tag: string | undefined }>;
 }
 
-/** An item of a Contents array as it was when the streams up to it were found to leave nothing open: the object it names, and the edit that object had, which an edit since replaces. */
+/** An item of a Contents array as it was when the streams up to it were found to leave nothing open: the object it names, and the key `editKeys` gives the edit that object had, which an edit since replaces. */
 export interface SettledStream {
   readonly item: PdfDirectObject;
-  readonly change: ObjectChange | undefined;
+  readonly edit: symbol | undefined;
 }
 
 export interface AppendRequest {
@@ -442,10 +444,19 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
   throw new ParseError(`the Contents of page ${label(page.reference)} is neither a stream nor an array`, 0);
 };
 
-const settledStream = (context: ContentContext, item: PdfDirectObject): SettledStream => ({
-  item,
-  change: item.kind === 'reference' ? context.objects.changes.get(item.objectNumber) : undefined,
-});
+const settledStream = (context: ContentContext, item: PdfDirectObject): SettledStream => {
+  const change = item.kind === 'reference' ? context.objects.changes.get(item.objectNumber) : undefined;
+  if (change === undefined) {
+    return { item, edit: undefined };
+  }
+  const { editKeys } = context;
+  let edit = editKeys.get(change);
+  if (edit === undefined) {
+    edit = Symbol('edit');
+    editKeys.set(change, edit);
+  }
+  return { item, edit };
+};
 
 const sameItem = (left: PdfDirectObject, right: PdfDirectObject): boolean =>
   left.kind === 'reference' && right.kind === 'reference'
@@ -455,9 +466,9 @@ const sameItem = (left: PdfDirectObject, right: PdfDirectObject): boolean =>
 // How many of the page's first streams earlier appends left settled: none once an edit changed one of them or the list they lead.
 const settledCount = (context: ContentContext, page: PageEntry, existing: ReadonlyArray<PdfDirectObject>): number => {
   const settled = context.settledStreams.get(page.reference.objectNumber) ?? [];
-  const unchanged = settled.every(({ item, change }, index) => {
+  const unchanged = settled.every(({ item, edit }, index) => {
     const current = existing[index];
-    return current !== undefined && sameItem(current, item) && settledStream(context, current).change === change;
+    return current !== undefined && sameItem(current, item) && settledStream(context, current).edit === edit;
   });
   return unchanged ? settled.length : 0;
 };
