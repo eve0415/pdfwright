@@ -22,7 +22,6 @@ import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionText } from './functionText.ts';
 import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
-import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
@@ -489,7 +488,6 @@ export const convertShadings = (
   budget?: WorkBudget,
   inherited?: ReadonlySet<string>,
 ): ShadingConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');

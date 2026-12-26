@@ -23,7 +23,6 @@ import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
-import { checkConversionRefusals } from './preflight.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
@@ -437,7 +436,6 @@ const scanResources = (scan: MeshScan, visit: ResourceVisit): void => {
 
 /** Converts unfunctioned Type 4–7 meshes to adaptively refined CMYK triangles. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections. */
 export const convertMeshShadings = (document: LoadedDocument, options: RewriteColorOptions): MeshConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');

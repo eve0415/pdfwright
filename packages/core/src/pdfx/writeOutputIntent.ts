@@ -263,10 +263,8 @@ interface PlaceInput {
 
 const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): boolean => {
   const { catalog, root, existing, internals, condition } = prepared;
-  const unparsed = unparsedBehind(
-    internals,
-    existing.filter(intent => !intent.matches),
-  );
+  const removed = existing.filter(intent => !intent.matches);
+  const unparsed = unparsedBehind(internals, removed);
   const entries = newEntries({ options, condition, sameGts, profile });
   const intentReference = sameGts?.reference;
   const updated = intentReference ?? document.object(pdfDictionary(entries));
@@ -287,6 +285,10 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
     catalog.set(key('Version'), pdfName('1.6'));
   }
   document.set(root, pdfDictionary(catalog));
+  // Telling what else uses a removed intent's objects walks the whole document.
+  if (removed.length === 0) {
+    return catalogLowered;
+  }
   // Intents may list one intent twice or share a profile, and a reference to a free object or another generation names no object (ISO 32000-1:2008, 7.3.10); delete refuses those, and an object stream that holds objects in use (7.5.7), which those objects still need, so each of them is kept.
   const remove = (reference: PdfReference): void => {
     try {
@@ -297,14 +299,14 @@ const place = ({ document, prepared, sameGts, profile, options }: PlaceInput): b
       }
     }
   };
-  for (const intent of existing) {
-    if (!intent.matches && intent.reference !== undefined) {
+  for (const intent of removed) {
+    if (intent.reference !== undefined) {
       remove(intent.reference);
     }
   }
   const reachable = reachableObjects(internals).objects;
-  for (const intent of existing) {
-    if (!intent.matches && intent.profile !== undefined && !reachable.has(intent.profile.objectNumber)) {
+  for (const intent of removed) {
+    if (intent.profile !== undefined && !reachable.has(intent.profile.objectNumber)) {
       remove(intent.profile);
     }
   }

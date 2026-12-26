@@ -36,8 +36,9 @@ const pushChildren = (work: Array<PdfDirectObject>, value: PdfObject): void => {
  * Lists the objects reachable from the trailer through indirect references (ISO 32000-1:2008, 7.3.10), over the document as edited: objects set, added or deleted and trailer entries set since loading count as they are now.
  * A reference counts only when it names an in-use object with its current generation; a reference to a free or missing object reaches nothing, since 7.3.10 says it "shall be treated as a reference to the null object".
  * The walk uses a work list rather than recursion and resolves each object once, so its work is linear in the size of the reachable objects.
+ * `visit` is called with each object as the walk resolves it, so that a caller that reads every reachable object need not resolve it again.
  */
-export const reachableObjects = (document: DocumentInternals): ReachableObjects => {
+export const reachableObjects = (document: DocumentInternals, visit?: (object: PdfObject) => void): ReachableObjects => {
   const { objects: edited, structure } = document;
   const objects = new Map<number, number>();
   const unreadable: Array<{ reference: PdfReference; reason: string }> = [];
@@ -53,14 +54,18 @@ export const reachableObjects = (document: DocumentInternals): ReachableObjects 
       continue;
     }
     objects.set(objectNumber, generation);
+    let object: PdfObject;
     try {
-      pushChildren(work, edited.resolve(objectNumber, generation));
+      object = edited.resolve(objectNumber, generation);
     } catch (error: unknown) {
       if (!isUnreadableObject(error)) {
         throw error;
       }
       unreadable.push({ reference: value, reason: error.message });
+      continue;
     }
+    visit?.(object);
+    pushChildren(work, object);
   }
   return { objects, unreadable };
 };

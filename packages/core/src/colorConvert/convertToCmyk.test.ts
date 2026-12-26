@@ -423,6 +423,38 @@ describe('conversion options', () => {
     expect(error).toMatchObject({ reason: 'color-space' });
   });
 
+  it('refuses a document with PieceInfo and leaves it unchanged', () => {
+    const document = loadDocument(documentBytes([{ resources: '', content: '1 0 0 rg 0 0 10 10 re f' }], [], '/PieceInfo<</App<<>>>>'));
+    const { error, before, after } = refusal(document, cmykOptions);
+    expect([error, after]).toStrictEqual([expect.any(ValidationError), before]);
+    expect(error).toMatchObject({ reason: 'application-data' });
+  });
+
+  // Object 20 is reachable but no page uses it, so only a walk of the whole document reads it.
+  it.each([
+    ['nothing', '0 0 10 10 re f', 1],
+    ['a page', '1 0 0 rg 0 0 10 10 re f', 2],
+    ['a page and a form', '1 0 0 rg 0 0 10 10 re f /Fm Do', 2],
+  ])('reads the whole document once to check it and once to delete what it replaced when it converts %s', (_, content, expected) => {
+    const read: Array<number> = [];
+    const bytes = documentBytes(
+      [{ resources: '/XObject<</Fm 5 0 R>>', content }],
+      [
+        { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 1 0 rg 0 0 5 5 re f') },
+        { number: 20, body: '<</Note(unused)>>' },
+      ],
+      '/Extra 20 0 R',
+    );
+    const document = loadDocument(bytes, {
+      parsedObjectCacheBytes: 0,
+      beforeRead: ({ objectNumber }) => {
+        read.push(objectNumber);
+      },
+    });
+    convertToCmyk(document, cmykOptions);
+    expect(read.filter(number => number === 20)).toHaveLength(expected);
+  });
+
   it('refuses to replace an existing output intent for another printing condition by default', () => {
     const document = loadDocument(documentBytes([unpainted], []));
     writeGtsPdfxOutputIntent(document, { outputProfile: syntheticCmykBytes, outputConditionIdentifier: 'Synthetic', info: 'Synthetic CMYK' });
