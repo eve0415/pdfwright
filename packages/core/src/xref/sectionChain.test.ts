@@ -5,7 +5,7 @@ import type { SectionChain } from './sectionChain.ts';
 import type { XrefSection } from './xrefSection.ts';
 
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ByteSource } from '../parse/byteSource.ts';
@@ -75,16 +75,17 @@ const pages = { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' };
 const updated = (formats: ReadonlyArray<'classic' | 'stream'>): TestPdf =>
   buildPdf(formats.map((xref, index) => ({ xref, objects: index === 0 ? [catalog, pages] : [{ number: 3, body: String(index) }], trailer: '/Root 1 0 R' })));
 
-const hybridPdf = (): TestPdf =>
-  buildPdf([
-    { xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' },
-    {
-      xref: 'hybrid',
-      objects: [{ number: 5, body: '<<>>' }],
-      objectStreams: [{ number: 4, members: [{ number: 3, body: '(hidden)' }] }],
-      trailer: '/Root 1 0 R',
-    },
-  ]);
+const hybridSections: ReadonlyArray<TestSection> = [
+  { xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' },
+  {
+    xref: 'hybrid',
+    objects: [{ number: 5, body: '<<>>' }],
+    objectStreams: [{ number: 4, members: [{ number: 3, body: '(hidden)' }] }],
+    trailer: '/Root 1 0 R',
+  },
+];
+
+const hybridPdf = (): TestPdf => buildPdf(hybridSections);
 
 describe('cross-reference section chains', () => {
   it('follows Prev from the newest section to the oldest', () => {
@@ -150,6 +151,30 @@ describe('cross-reference section chains', () => {
   ])('rejects %s at the start of its trailer', (_, edit, build) => {
     const text = edit(build());
     expect(parseErrorOffset(() => chainOf(latin1Bytes(text)))).toStrictEqual({ offset: newestTrailerStart(text) });
+  });
+
+  it('reads and consults a stream that several XRefStm entries name once, at the first section that names it', () => {
+    const base = hybridPdf();
+    const stream = Number(/\/XRefStm (\d+)/u.exec(base.text)?.[1]);
+    const repeated = (updates: number): Uint8Array =>
+      buildPdf([
+        ...hybridSections,
+        ...Array.from({ length: updates }, (_, index) => ({
+          xref: 'classic' as const,
+          objects: [{ number: 20 + index, body: '(update)' }],
+          trailer: `/Root 1 0 R/XRefStm ${String(stream)}`,
+        })),
+      ]).bytes;
+    const { chain, warnings } = chainOf(repeated(2));
+    const offsets = chain.sections.map(({ section }) => `classic@${String(section.offset)}`);
+    expect([order(chain), chain.sections.map(({ hybrid }) => hybrid?.offset), warnings]).toStrictEqual([
+      [offsets[0], `stream@${String(stream)}`, ...offsets.slice(1)],
+      [stream, stream, stream, undefined],
+      [],
+    ]);
+    using parsed = vi.spyOn(ByteSource.prototype, 'parseAt');
+    chainOf(repeated(2));
+    expect(parsed.mock.calls.filter(([offset]) => offset === stream)).toHaveLength(1);
   });
 
   // ISO 32000-1:2008, 7.5.8.4, Table 19: XRefStm gives the byte offset of a cross-reference stream.

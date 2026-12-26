@@ -33,8 +33,8 @@ const ABSENT_ENTRY: IndexEntry = { type: ABSENT, location: 0, generation: 0 };
 const ENTRIES = 'the cross-reference entries';
 const INDEX = 'the slots of the cross-reference index';
 
-// The bytes of the four columns XrefEntries keeps for each entry it has room for.
-const ENTRY_COLUMN_BYTES = 17;
+/** The bytes of the four columns XrefEntries keeps for each entry it has room for. */
+export const ENTRY_COLUMN_BYTES = 17;
 
 // ISO 32000-1:2008, 7.5.4: "The maximum generation number is 65,535", at which an entry "shall never be reused".
 const MAX_FREE_GENERATION = 65_535;
