@@ -1,10 +1,12 @@
 import type { SpannedContentOperation } from '../content/contentOperations.ts';
+import type { ResourceLimitReason } from '../error/resourceLimitError.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 
 import { readTransientContent } from '../content/contentOperations.ts';
 import { decodeContentItems } from '../content/pageContent.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pollStop } from '../operation/operation.ts';
@@ -117,6 +119,11 @@ export interface Isolation {
   readonly after: string;
 }
 
+// The limits the operator reader sets on one operation, past which content cannot be read whatever budget the call has left.
+const READER_LIMITS: ReadonlySet<ResourceLimitReason> = new Set(['max-nesting', 'content-operands', 'object-values', 'max-token-bytes']);
+
+const unreadableOperation = (error: unknown): error is Error => unreadable(error) || (error instanceof ResourceLimitError && READER_LIMITS.has(error.reason));
+
 const unchecked = (detail: string): ValidationError =>
   new ValidationError(
     `the page's content cannot be isolated from content appended after it: ${detail}; append with isolate: false to follow it as it is`,
@@ -125,7 +132,7 @@ const unchecked = (detail: string): ValidationError =>
 
 /**
  * The isolation of the content that items of a page's Contents array name (ISO 32000-1:2008, 8.4.2): one q and Q, a q more for each Q the content has no q for, which that Q takes in place of the first, and the operators that end the path, text object, marked-content sequences and saves the content leaves open.
- * Throws ValidationError with reason `page-content-unchecked` when an item cannot be read, when the content leaves an inline image open, which no operator is sure to end, or when it needs more saves before it than Table C.1 allows.
+ * Throws ValidationError with reason `page-content-unchecked` when an item cannot be read, when an operation cannot be, one past `maxNesting` or another limit on its operands included, when the content leaves an inline image open, which no operator is sure to end, or when it needs more saves before it than Table C.1 allows.
  */
 export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<PdfDirectObject>): Isolation => {
   const { streams, problems } = decodeContentItems(document, items);
@@ -144,7 +151,7 @@ export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<Pd
       }
     }
   } catch (error: unknown) {
-    if (!unreadable(error)) {
+    if (!unreadableOperation(error)) {
       throw error;
     }
     throw unchecked(error.message);

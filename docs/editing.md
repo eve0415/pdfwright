@@ -18,7 +18,7 @@ A page whose `Resources` cannot be parsed or is not a dictionary still loads, an
 
 ### Content that leaves a scope open
 
-`appendContent` reads the content a page already has, so that new content starts in the graphics state the page starts with even when that content leaves a `q`, a path, a text object or a marked-content sequence open, or restores more states than it saves. A page whose content cannot be read, leaves an inline image without its `ID` or `EI`, or restores 28 or more states it never saved, is refused with `ValidationError` reason `page-content-unchecked`. Pass `isolate: false` to append without reading that content, in whatever graphics state it leaves.
+`appendContent` reads the content a page already has, so that new content starts in the graphics state the page starts with even when that content leaves a `q`, a path, a text object or a marked-content sequence open, or restores more states than it saves. A page whose content cannot be read, an operand nested deeper than `maxNesting` included, leaves an inline image without its `ID` or `EI`, or restores 28 or more states it never saved, is refused with `ValidationError` reason `page-content-unchecked`. Pass `isolate: false` to append without reading that content, in whatever graphics state it leaves.
 
 ### Page tree depth
 

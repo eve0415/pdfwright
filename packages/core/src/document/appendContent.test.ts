@@ -886,6 +886,35 @@ describe('isolating the page’s own content', () => {
     expect(contentAfter(existing)).toBe(expected);
   });
 
+  // The default maxNesting is 256, an operator takes at most 16,384 operands, an array holds at most 16,384 values with itself counted, and a token at most 65,536 bytes.
+  it.each([
+    ['nested arrays', (count: number): string => `${'['.repeat(count)}${']'.repeat(count)} TJ`, 256],
+    ['operands', (count: number): string => `${'0 '.repeat(count)}w`, 16_384],
+    ['values in an array', (count: number): string => `[${'0 '.repeat(count - 1)}] TJ`, 16_384],
+    ['bytes in a token', (count: number): string => `/${'a'.repeat(count - 1)} gs`, 65_536],
+  ])('isolates content at the limit on %s and refuses content past it', (_, existing, limit) => {
+    expect([limit, limit + 1].map(count => contentAfter(existing(count)))).toStrictEqual([
+      `q\n${existing(limit)}\nQ\nq\nQ\n`,
+      'ValidationError page-content-unchecked',
+    ]);
+  });
+
+  it('decodes no more of the page’s content than maxDecodedBytes', () => {
+    const source = pageWith('1 w', '\n2 w').save().toBytes();
+    const append = (maxDecodedBytes: number): void => {
+      loadDocument(source, { maxDecodedBytes }).page(0).appendContent(latin1Bytes('n'));
+    };
+    expect(() => {
+      append(7);
+    }).not.toThrow();
+    expect(() => {
+      append(6);
+    }).toThrow(ResourceLimitError);
+    expect(() => {
+      append(6);
+    }).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
   it('refuses a page with a stream it cannot decode, leaving the page as it was, unless asked not to isolate', () => {
     const document = load([...page('/Contents 9 0 R/Resources<<>>'), { number: 9, body: streamBody('/Filter/Unknown', 'abc') }]);
     const before = object(document, 3);
