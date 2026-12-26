@@ -275,7 +275,6 @@ interface Facts {
   readonly id: number;
   readonly encoded: number;
   readonly decoded: number;
-  readonly first: string | undefined;
   readonly reads: ReadonlyArray<Read>;
   /** The names its Do operators select, whose value is whether each is an image mask, which conversion reads only under overprint mode 1. */
   readonly masks: ReadonlyArray<Read>;
@@ -283,7 +282,6 @@ interface Facts {
   readonly lookups: ReadonlyArray<Lookup>;
   bytes: StreamBytes | undefined;
   reached: boolean;
-  interpreted: boolean;
   /** The values of its lookups were computed for a reach, so computing them for another is charged. */
   footprinted: boolean;
 }
@@ -850,7 +848,8 @@ class PaintScan {
   private readonly walkedKeys = new Set<string>();
   private readonly overprintNames = new Map<string, OverprintSearch>();
   private readonly imageNames = new Map<string, InlineNameIndex>();
-  private outputCount = 0;
+  /** The next of the numbers that stream data, planned outputs and fallback scopes are told apart by. */
+  private nextNumber = 0;
   private readonly inherited: ReadonlySet<string>;
   private readonly patternSpace: PdfName | undefined;
   phase: 'painted' | 'fallback' = 'painted';
@@ -1225,7 +1224,7 @@ class PaintScan {
     // Equal digests group data, and the bytes decide, so that a collision cannot make different data equal.
     let id = group.find(item => sameStreamBytes(item.bytes, bytes))?.id;
     if (id === undefined) {
-      id = this.outputCount++;
+      id = this.nextNumber++;
       group.push({ bytes, id });
       this.data.set(key, group);
     }
@@ -1440,13 +1439,11 @@ class PaintScan {
       id: this.intern(`facts ${key}`),
       encoded: invocation.stream?.data.byteLength ?? data.byteLength,
       decoded: data.byteLength,
-      first: first?.operator,
       ...(invocation.kind === 'page'
         ? { reads: [], masks: [], lookups: [] }
         : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.intern(text) })),
       bytes: data,
       reached: false,
-      interpreted: false,
       footprinted: false,
     };
     this.facts.set(key, facts);
@@ -1481,7 +1478,7 @@ class PaintScan {
     if (found !== undefined) {
       return found.id;
     }
-    const id = this.outputCount++;
+    const id = this.nextNumber++;
     group.push({ bytes, id });
     this.outputs.set(key, group);
     return id;
@@ -1491,7 +1488,6 @@ class PaintScan {
   private interpret(invocation: Invocation, facts: Facts, state: ColorEntryState): Interpretation {
     const again = facts.bytes === undefined;
     const bytes = this.bytesFor(invocation, facts);
-    facts.interpreted = true;
     const lookUp = (value: PdfDirectObject | undefined): PdfObject | undefined => this.lookUp(value);
     let uses: ContentUses;
     let output: Interpretation['output'];
@@ -2499,7 +2495,7 @@ class PaintScan {
   fallbackScope(entries: PdfDictionaryEntries): Scope {
     let id = this.fallbackScopes.get(entries);
     if (id === undefined) {
-      id = `visit ${String(this.outputCount++)}`;
+      id = `visit ${String(this.nextNumber++)}`;
       this.fallbackScopes.set(entries, id);
     }
     return this.scope(entries, { id, dictionary: id, holder: id, useScope: id, page: false });

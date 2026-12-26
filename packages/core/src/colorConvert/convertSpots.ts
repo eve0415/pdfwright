@@ -64,7 +64,7 @@ interface SpotMemo {
 /** A converted tint transform and the indirect objects of the one it replaces. */
 interface PlannedTint {
   readonly id: number;
-  readonly converted: ConvertedTint;
+  readonly converted: ConvertedCmykFunction;
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
@@ -86,10 +86,6 @@ export const spotSpaces = (document: LoadedDocument): SpotSpaces => ({
   memo: { spaces: spaceCache(), tints: new Map(), children: new Map() },
   writer: { document, internals: requireInternals(document), functions: new Map(), spaces: new Map() },
 });
-
-type SampledFunction = SampledCmykFunction;
-
-type ConvertedTint = ConvertedCmykFunction;
 
 export interface SpotPlan {
   readonly name: Uint8Array;
@@ -156,7 +152,7 @@ const alternateSource = (space: SourceSpace): ColorSource | undefined => (space.
 const tintIntent = ({ options, painted }: SpotContext): RenderingIntent =>
   options.intent === undefined || options.intent === 'document' ? (painted?.() ?? 'relativeColorimetric') : options.intent;
 
-const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: FunctionSources): SampledFunction => {
+const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: FunctionSources): SampledCmykFunction => {
   const dimensions = space.kind === 'separation' ? 1 : space.names.length;
   if (dimensions > 4) {
     throw new UnsupportedFeatureError('DeviceN has more than four colourants', 'device-n-components');
@@ -195,7 +191,7 @@ const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'se
   return stitchCmykFunction(context.document, space.tint, known, child => sampleFunction(context, { ...space, tint: child }, read));
 };
 
-const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }): ConvertedTint => {
+const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }): ConvertedCmykFunction => {
   const { internals } = context;
   const read = functionSources(internals, 'tint function');
   return isStitchingFunction(internals, space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
@@ -411,7 +407,7 @@ const planCarriers = (
   }
 };
 
-const sameTint = (left: ConvertedTint | undefined, right: ConvertedTint | undefined): boolean => {
+const sameTint = (left: ConvertedCmykFunction | undefined, right: ConvertedCmykFunction | undefined): boolean => {
   if (left === right) {
     return true;
   }
