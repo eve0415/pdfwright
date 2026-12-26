@@ -15,7 +15,7 @@ import { truncatedDetail } from '../warning/warningText.ts';
 
 /**
  * What a render warning reports:
- * - `icc-profile-unusable`, `calibrated-space-unusable`, `default-space-unusable`, `output-intent-unusable`, `indexed-lookup-short`, `tint-transform-failed`, `colour-space-unreadable`: a colour space or profile that could not be used as written, and what was drawn instead, with the `reason` of the error behind it where it carries one;
+ * - `icc-profile-unusable`, `calibrated-space-unusable`, `default-space-unusable`, `output-intent-unusable`, `indexed-lookup-short`, `tint-transform-failed`, `color-space-unreadable`: a colour space or profile that could not be used as written, and what was drawn instead, with the `reason` of the error behind it where it carries one;
  * - `colorant-not-omitted`: a DeviceN space some of whose components, but not all, the `omitColorants` option names, drawn with those components as written rather than at a tint of 0, since 0 cannot be relied on to leave them out there: an NChannel space whose Process dictionary lists one as a component of a process colour space that is not CMYK, a tint transform whose Domain for one does not contain 0, or an attributes dictionary, its Subtype or a Process dictionary that cannot be read; one warning for each space and resources dictionary it is kept under, its detail naming it as the other colour warnings do;
  * - `font-not-drawn`: a font whose glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines, or a font, or a part of one, that could not be read, or whose predefined Encoding CMap is not available, so that its text is drawn from what could be read or not drawn, its subject being the font's key whichever of the renderer and the content interpreter found it, with the `reason` of the ParseError or UnsupportedFeatureError that made the program or a glyph one that cannot be drawn, or of the content interpreter's warning, where it carries one;
  * - `image-not-drawn`: an image drawn as a grey placeholder because its data cannot be decoded: a JPXDecode, JBIG2Decode or CCITTFaxDecode filter or another filter that cannot be decoded, a BitsPerComponent that is not 1, 2, 4, 8 or 16, or 16 bits in a space that reads indices;
@@ -39,7 +39,7 @@ export type RenderWarningKind =
   | 'output-intent-unusable'
   | 'indexed-lookup-short'
   | 'tint-transform-failed'
-  | 'colour-space-unreadable'
+  | 'color-space-unreadable'
   | 'colorant-not-omitted'
   | 'font-not-drawn'
   | 'image-not-drawn'
@@ -68,7 +68,7 @@ export interface RenderWarning {
 /**
  * The reason a RenderWarning can carry: the reason of the error behind it, a `ParseReason`, `UnsupportedFeatureReason`, `ResourceLimitReason`, `InvalidProfileReason` or `InvalidArgumentReason`, each union taken whole, or one of the renderer's own, which no error carries.
  * The class a name came from is not kept, and a name two unions share keeps the meaning of each: `stream-filter` from ParseError means a stream's filter chain or decode parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), and from UnsupportedFeatureError that the stream names a filter pdfwright does not decode (7.4.1, Table 6) or a Predictor that 7.4.4.4, Table 10 does not define; `xref-entry-offset` is ParseError's, an object not at the offset its cross-reference entry gives (7.3.10, 7.5.4), since InvalidArgumentError's is defined for an incremental save, which never runs under `renderPage`. An InvalidArgumentError behind a render warning carries `detached-input` when an input buffer the document borrows was detached or resized below the byte range it reads.
- * - `color-space-bytes` — A `colour-space-unreadable` space was refused because what it read or built counts more than the colour resolver's bound.
+ * - `color-space-bytes` — A `color-space-unreadable` space was refused because what it read or built counts more than the colour resolver's bound.
  * - `soft-mask-subtype` — A soft mask's S is neither Alpha nor Luminosity (ISO 32000-1:2008, 11.6.5.2, Table 144).
  * - `soft-mask-transfer` — A soft mask's TR cannot be used, and no error reason says why.
  * - `soft-mask-group` — A soft mask's group stream has a Subtype other than Form or, for a luminosity mask, a Group dictionary, group colour space or resources that cannot be read, and no error reason says why.

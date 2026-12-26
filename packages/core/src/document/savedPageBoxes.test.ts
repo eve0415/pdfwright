@@ -146,7 +146,7 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
 
   it('applies the generation policy to a box that names another generation of a set object', () => {
     const strict = bleedBoxNamingAnotherGeneration('error', 'box');
-    expect(() => strict.document.save({ mode })).toThrow(expect.objectContaining({ name: 'GenerationMismatchError', offset: strict.offset }));
+    expect(() => strict.document.save({ mode })).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'generation-mismatch', offset: strict.offset }));
     const tolerant = bleedBoxNamingAnotherGeneration('null', 'box');
     tolerant.document.save({ mode });
     expect(tolerant.document.warnings.map(warning => [warning.code, warning.objectNumber])).toStrictEqual([['generation-mismatch', tolerant.number]]);
@@ -155,7 +155,7 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
   // A box the source page does not have is read only as the save writes it, so its coordinates are read through the written objects.
   it('applies the generation policy to a new box coordinate that names another generation of a set object', () => {
     const strict = bleedBoxNamingAnotherGeneration('error', 'coordinate');
-    expect(() => strict.document.save({ mode })).toThrow(expect.objectContaining({ name: 'GenerationMismatchError', offset: strict.offset }));
+    expect(() => strict.document.save({ mode })).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'generation-mismatch', offset: strict.offset }));
     const tolerant = bleedBoxNamingAnotherGeneration('null', 'coordinate');
     expect(() => tolerant.document.save({ mode })).toThrow(ParseError);
     expect(tolerant.document.warnings.map(warning => [warning.code, warning.objectNumber])).toStrictEqual([['generation-mismatch', tolerant.number]]);

@@ -1,6 +1,6 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { InterpreterLimits, MarkedContent, PaintEvent } from '../../content/interpreter.ts';
+import type { AnnotationSelection, InterpreterLimits, MarkedContent, PaintEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
@@ -18,7 +18,7 @@ import { isType3Text, markBeforeColour, ownSpaceCount, patternMark, PendingType3
 
 /** How the pages are walked: the annotations whose appearances are walked, the interpreter limits of each page, and the CMaps text is split with. */
 export interface PageWalkSettings {
-  readonly annotations: 'printable' | 'none' | 'all';
+  readonly annotations: AnnotationSelection;
   readonly limits: InterpreterLimits;
   readonly cmapProvider: CMapProvider | undefined;
 }

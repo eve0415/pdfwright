@@ -15,6 +15,7 @@ export type Quad = readonly [number, number, number, number, number, number, num
 /** ISO 32000-1:2008, 8.5.4, Table 61: W uses the nonzero winding number rule and W* the even-odd rule. */
 export type FillRule = 'nonzero' | 'even-odd';
 
+/** How a quadrilateral lies against a clipping path; `unknown` where the path's shape is not known. */
 export type ClipClass = 'inside' | 'outside' | 'partial' | 'unknown';
 
 // A point closer than this to a clip boundary counts as on it, and so as inside: a glyph set flush against a clip edge is not clipped.

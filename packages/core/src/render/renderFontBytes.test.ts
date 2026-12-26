@@ -79,6 +79,6 @@ describe('maxFontBytes', () => {
       true,
       null,
     ];
-    expect(values.map(value => refused(value))).toStrictEqual(values.map(() => ['render-options', 'options.maxFontBytes']));
+    expect(values.map(value => refused(value))).toStrictEqual(values.map(() => ['invalid-limit', 'options.maxFontBytes']));
   });
 });

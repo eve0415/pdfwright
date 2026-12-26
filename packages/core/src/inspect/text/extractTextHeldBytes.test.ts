@@ -491,17 +491,10 @@ describe('extractText maxHeldBytes', () => {
     }
   });
 
-  it('refuses a bound that is not a non-negative safe integer, naming it, and reads null as absent', () => {
+  it('refuses a bound that is not a non-negative safe integer, naming it', () => {
     for (const maxHeldBytes of [-1, 1.5, Number.POSITIVE_INFINITY]) {
       expect(() => extractText(loadDocument(glyphs(3)), 0, { maxHeldBytes })).toThrow(InvalidArgumentError);
       expect(() => extractText(loadDocument(glyphs(3)), 0, { maxHeldBytes })).toThrow(/maxHeldBytes/u);
     }
-    // A null bound leaves the document cap alone to bound the call, extracting at the peak and refusing one byte below it.
-    // @ts-expect-error -- a caller without type checking can pass null.
-    const nulled: ExtractTextOptions = { maxHeldBytes: null };
-    expect([
-      refusal(glyphs(3), nulled, { ...UNCACHED, maxHeldBytes: 17_796 }),
-      refusal(glyphs(3), nulled, { ...UNCACHED, maxHeldBytes: 17_795 }),
-    ]).toStrictEqual([undefined, heldBy('The glyph boxes')]);
   });
 });

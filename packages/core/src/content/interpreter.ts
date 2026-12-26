@@ -24,13 +24,13 @@ import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
 import type { RawPath } from './rawPath.ts';
 
+import { requirePage } from '../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { allocate, copiedBytes } from '../error/allocation.ts';
 import { HeldMirror } from '../error/heldCount.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader, readLimit } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { shownValue } from '../error/shownValue.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { drawFont } from '../font/drawFont.ts';
@@ -261,7 +261,7 @@ export type ContentSource =
   | { readonly kind: 'soft-mask'; readonly group: PdfReference | undefined };
 
 /** Whether colour operators take effect: 8.6.8 restricts them "In any glyph description that uses the d1 operator" and "In the content stream of an uncoloured tiling pattern", where they are ignored. */
-export type ColourUse = 'used' | 'd1-glyph' | 'uncoloured-pattern';
+export type ColourUse = 'used' | 'd1-glyph' | 'uncolored-pattern';
 
 /** Where a paint or text-show event happened. */
 export interface PaintContext {
@@ -724,6 +724,25 @@ export type DrawEvent =
   | { readonly kind: 'end-group' | 'end-soft-mask' | 'end-tiling'; readonly begin: number; readonly sequence: number }
   | { readonly kind: 'drop-soft-mask'; readonly begin: number; readonly sequence: number };
 
+/**
+ * Which annotations' normal appearances are drawn after the page content (ISO 32000-1:2008, 12.5.3, Table 165):
+ * - `none`: no annotation;
+ * - `view`: those displayed on a screen, whose flags set neither Hidden nor NoView;
+ * - `printable`: those that print, whose flags set Print and not Hidden;
+ * - `all`: every one, whatever its flags.
+ */
+export type AnnotationSelection = 'none' | 'view' | 'printable' | 'all';
+
+/** The limits on the content of one page, each a non-negative safe integer that takes its default when it is undefined; `null` and any other value throw InvalidArgumentError with reason `invalid-limit`. */
+export interface ContentLimits {
+  /** The content operations a page may execute, counting each operator, and a form's, tiling pattern cell's, Type 3 glyph procedure's, soft-mask group's and annotation appearance's each time it is drawn; past it ResourceLimitError `max-operations` is thrown. Default 10,000,000. */
+  readonly maxOperations?: number;
+  /** The decoded content bytes a page may lex, summed over its content streams and counting a form's, tiling pattern cell's, Type 3 glyph procedure's, soft-mask group's and annotation appearance's each time it is drawn; past it ResourceLimitError `max-content-bytes` is thrown. Default 268,435,456 (256 MiB). */
+  readonly maxContentBytes?: number;
+  /** The glyphs a page may show, counting those of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance each time it is drawn; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */
+  readonly maxGlyphs?: number;
+}
+
 /** What an event handler returns: `stop` ends the interpretation at the event, which `InterpretResult.stopped` then says; anything else goes on. */
 export type InterpretControl = 'stop' | undefined;
 
@@ -767,13 +786,13 @@ export interface OptionalContentNamedEvent {
   readonly value: PdfDirectObject;
 }
 
-export interface InterpretOptions extends InterpretHandlers {
+export interface InterpretOptions extends InterpretHandlers, ContentLimits {
   /** The document's font cache, shared between pages so that each font is read once; a new one is made when absent. */
   readonly fonts?: FontCache;
   /** Inherited page attributes shared between pages. */
   readonly inheritance?: InheritedCache;
-  /** Which annotations' normal appearances are drawn after the page content: those that print (Table 165), none (the default), all, or, only with a draw handler, those displayed on a screen: neither Hidden nor NoView (ISO 32000-1:2008, 12.5.3). */
-  readonly annotations?: 'printable' | 'none' | 'all' | 'view';
+  /** Which annotations' normal appearances are drawn after the page content: none by default. */
+  readonly annotations?: AnnotationSelection;
   /** The points one path keeps for a draw handler, MAX_PATH_POINTS by default; past it ResourceLimitError `path-points` is thrown. */
   readonly maxPathPoints?: number;
   /** The glyphs text in render modes 4 to 7 adds to clips for a draw handler over a page, counting text in Type 3 glyph procedures, forms and patterns each time it is drawn, MAX_CLIP_GLYPHS by default; past it ResourceLimitError `clip-glyphs` is thrown. */
@@ -790,13 +809,6 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxDrawnClipSegments?: number;
   /** The most lines, curves and closing lines a draw handler can draw of one painted path: a path of more is given to it in its paint event with every verb and no points, so that only its verbs are copied from the path as content built it. Absent, every painted path keeps its points. */
   readonly maxDrawnPathSegments?: number;
-  /** The operations a page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. */
-  readonly maxOperations?: number;
-  /**
-   * The decoded content bytes a page may lex: its content streams once, and each form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance each time it is executed; past it ResourceLimitError is thrown.
-   * The operation count does not see bytes that produce no operations, such as comments, so a large form drawn many times would otherwise cost unbounded time.
-   */
-  readonly maxContentBytes?: number;
   /**
    * The decoded bytes of form, soft-mask group and annotation appearance content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it. Content that would take the kept bytes past the bound is decoded and charged again at each draw, including parsing the objects its Filter and DecodeParms name when the document's cache has dropped them. Absent, kept content is bounded by `maxContentBytes` alone.
    */
@@ -807,8 +819,6 @@ export interface InterpretOptions extends InterpretHandlers {
    * The graphics state parameter dictionaries the page keeps as gs read them, for later gs operators that select the same resource, from that read until the call ends or an edit of the document's objects drops them, the one selected least recently dropped past the count and read again at its next selection. Default KEPT_GRAPHICS_STATES; 0 keeps none.
    */
   readonly maxKeptGraphicsStates?: number;
-  /** The glyphs the page may show, counting the text of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it runs, although text-show events do not deliver the text of a glyph procedure; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */
-  readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';
   /**
@@ -849,43 +859,30 @@ export interface InterpretOptions extends InterpretHandlers {
     | undefined;
 }
 
-// 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
-const ANNOTATION_MODES: ReadonlyArray<NonNullable<InterpretOptions['annotations']>> = ['printable', 'none', 'all'];
+/** The values of AnnotationSelection, in the order a refusal lists them. */
+export const ANNOTATION_SELECTIONS: ReadonlyArray<AnnotationSelection> = ['none', 'view', 'printable', 'all'];
 
-const FORM_MODES: ReadonlyArray<NonNullable<InterpretOptions['forms']>> = ['every-draw', 'once-per-state'];
+/** The `annotations` option of the inspection function `call`, or undefined when it is absent. */
+export const inspectedAnnotations = (call: string, value: unknown): AnnotationSelection | undefined =>
+  optionReader(call, 'inspect-options').oneOf('annotations', value, ANNOTATION_SELECTIONS);
+
+const FORM_MODES = ['every-draw', 'once-per-state'] as const;
+
+// The options of interpretPage, which its callers in the library set, having checked those a caller of theirs gave.
+const interpretOption = optionReader('interpretPage', 'inspect-options');
 
 /** The limits of the content interpreter, each a non-negative safe integer. */
-export type InterpreterLimits = Required<Pick<InterpretOptions, 'maxContentBytes' | 'maxOperations'>>;
-
-const refusedLimit = (caller: string, name: string, value: unknown): InvalidArgumentError =>
-  new InvalidArgumentError(`${caller}: ${name} ${shownValue(value)} is not a non-negative safe integer`);
-
-// A limit of interpretPage that bounds nothing when absent.
-const optionalLimit = (name: string, value: unknown): number | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw refusedLimit('interpretPage', name, value);
-  }
-  return value;
-};
+export type InterpreterLimits = Required<ContentLimits>;
 
 /**
- * The limits of the content interpreter, with defaults applied: `maxOperations` and `maxContentBytes` from `options`, or MAX_OPERATIONS and MAX_CONTENT_BYTES.
- * A limit that is not a non-negative safe integer, as a caller without type checking can pass, throws InvalidArgumentError naming `caller`, rather than being compared: no count is ever past NaN.
+ * The limits of the content interpreter that the public function `call` is given, with their defaults applied.
+ * A limit that is not a non-negative safe integer, as a caller without type checking can pass, is refused rather than compared: no count is ever past NaN.
  */
-export const interpreterLimits = (caller: string, options: Pick<InterpretOptions, 'maxContentBytes' | 'maxOperations'>): InterpreterLimits => {
-  const maxOperations: unknown = options.maxOperations ?? MAX_OPERATIONS;
-  const maxContentBytes: unknown = options.maxContentBytes ?? MAX_CONTENT_BYTES;
-  if (typeof maxOperations !== 'number' || !Number.isSafeInteger(maxOperations) || maxOperations < 0) {
-    throw refusedLimit(caller, 'maxOperations', maxOperations);
-  }
-  if (typeof maxContentBytes !== 'number' || !Number.isSafeInteger(maxContentBytes) || maxContentBytes < 0) {
-    throw refusedLimit(caller, 'maxContentBytes', maxContentBytes);
-  }
-  return { maxOperations, maxContentBytes };
-};
+export const interpreterLimits = (call: string, options: ContentLimits): InterpreterLimits => ({
+  maxOperations: readLimit(call, 'maxOperations', options.maxOperations) ?? MAX_OPERATIONS,
+  maxContentBytes: readLimit(call, 'maxContentBytes', options.maxContentBytes) ?? MAX_CONTENT_BYTES,
+  maxGlyphs: readLimit(call, 'maxGlyphs', options.maxGlyphs) ?? DEFAULT_MAX_GLYPHS,
+});
 
 export interface InterpretResult {
   /** False when some content could not be read or interpreted: undecodable streams, bad operands, missing resources. */
@@ -1594,7 +1591,7 @@ class Interpreter {
     this.clipCopyPointBytes = options.kept?.clipCopies?.point ?? 0;
     this.keptRevision = document.objects.objectRevision;
     this.keptStatesRevision = this.keptRevision;
-    this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
+    this.maxKeptStates = interpretOption.limit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.recording = options.optionalContentRecording === 'record';
     this.readsOverprint = options.overprint === 'read' || options.cover !== undefined;
@@ -1603,30 +1600,18 @@ class Interpreter {
     const limits = interpreterLimits('interpretPage', options);
     this.maxOperations = limits.maxOperations;
     this.maxContentBytes = limits.maxContentBytes;
-    this.maxGlyphs = options.maxGlyphs ?? DEFAULT_MAX_GLYPHS;
+    this.maxGlyphs = limits.maxGlyphs;
     this.draw = options.draw;
-    const maxPathPoints: unknown = options.maxPathPoints ?? MAX_PATH_POINTS;
-    if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
-      throw refusedLimit('interpretPage', 'maxPathPoints', maxPathPoints);
-    }
-    this.maxPathPoints = maxPathPoints;
-    const maxClipGlyphs: unknown = options.maxClipGlyphs ?? MAX_CLIP_GLYPHS;
-    if (typeof maxClipGlyphs !== 'number' || !Number.isSafeInteger(maxClipGlyphs) || maxClipGlyphs < 0) {
-      throw refusedLimit('interpretPage', 'maxClipGlyphs', maxClipGlyphs);
-    }
-    this.maxClipGlyphs = maxClipGlyphs;
-    const maxClipPaths: unknown = options.maxClipPaths ?? MAX_CLIP_PATHS;
-    if (typeof maxClipPaths !== 'number' || !Number.isSafeInteger(maxClipPaths) || maxClipPaths < 0) {
-      throw refusedLimit('interpretPage', 'maxClipPaths', maxClipPaths);
-    }
-    this.maxClipPaths = maxClipPaths;
+    this.maxPathPoints = interpretOption.limit('maxPathPoints', options.maxPathPoints) ?? MAX_PATH_POINTS;
+    this.maxClipGlyphs = interpretOption.limit('maxClipGlyphs', options.maxClipGlyphs) ?? MAX_CLIP_GLYPHS;
+    this.maxClipPaths = interpretOption.limit('maxClipPaths', options.maxClipPaths) ?? MAX_CLIP_PATHS;
     this.keepsLostTextClips = options.lostTextClips === 'keep';
-    this.maxClipPathBytes = optionalLimit('maxClipPathBytes', options.maxClipPathBytes);
-    this.maxDrawnClipSegments = optionalLimit('maxDrawnClipSegments', options.maxDrawnClipSegments);
-    this.maxDrawnPathSegments = optionalLimit('maxDrawnPathSegments', options.maxDrawnPathSegments);
-    this.maxKeptContentBytes = optionalLimit('maxKeptContentBytes', options.maxKeptContentBytes);
+    this.maxClipPathBytes = interpretOption.limit('maxClipPathBytes', options.maxClipPathBytes);
+    this.maxDrawnClipSegments = interpretOption.limit('maxDrawnClipSegments', options.maxDrawnClipSegments);
+    this.maxDrawnPathSegments = interpretOption.limit('maxDrawnPathSegments', options.maxDrawnPathSegments);
+    this.maxKeptContentBytes = interpretOption.limit('maxKeptContentBytes', options.maxKeptContentBytes);
     this.maxKeptContentRecords =
-      options.maxKeptContentRecords ??
+      interpretOption.limit('maxKeptContentRecords', options.maxKeptContentRecords) ??
       (this.maxKeptContentBytes === undefined ? Number.POSITIVE_INFINITY : Math.floor(this.maxKeptContentBytes / KEPT_CONTENT_RECORD_BYTES));
   }
 
@@ -2598,7 +2583,7 @@ class Interpreter {
     const state: GraphicsState = base === undefined ? { ...initial, ctm, drawClip } : { ...initial, ctm, drawClip, fill: base, stroke: base };
     const reference = value.kind === 'reference' ? value : undefined;
     const source: ContentSource = { kind: 'tiling-pattern', reference, coloured: base === undefined };
-    const colour = base === undefined ? parent.parentColour : 'uncoloured-pattern';
+    const colour = base === undefined ? parent.parentColour : 'uncolored-pattern';
     // A cell that a hidden paint would draw is hidden whole, and a reader need not run it.
     const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden !== false });
     const data = this.decoded(stream, step.where, undefined, reference);
@@ -4704,22 +4689,10 @@ const pageResources = (
  * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, an annotations mode outside the type, or a limit that is not a non-negative safe integer throws InvalidArgumentError, and a decoded size past the document's limits, content past the interpreter's limits or optional content past the reader's limits ResourceLimitError.
  */
 export const interpretPage = (document: DocumentInternals, pageIndex: number, options: InterpretOptions = {}): InterpretResult => {
-  const page = Number.isInteger(pageIndex) ? document.pages[pageIndex] : undefined;
-  if (page === undefined) {
-    throw new InvalidArgumentError(`page index ${shownValue(pageIndex)} is not a page of this document, which has ${String(document.pages.length)}`);
-  }
-  const annotations = options.annotations ?? 'none';
+  const [, page] = requirePage(document.pages, 'interpretPage', pageIndex);
   // A mode outside the type, as a caller without type checking can pass, is refused rather than drawn as 'all'.
-  if (!ANNOTATION_MODES.includes(annotations) && !(annotations === 'view' && options.draw !== undefined)) {
-    throw new InvalidArgumentError(`annotations ${shownValue(annotations)} is not one of ${ANNOTATION_MODES.join(', ')}`);
-  }
-  if (options.maxGlyphs !== undefined && (!Number.isSafeInteger(options.maxGlyphs) || options.maxGlyphs < 0)) {
-    throw new InvalidArgumentError('maxGlyphs must be a non-negative safe integer');
-  }
-  const forms = options.forms ?? 'every-draw';
-  if (!FORM_MODES.includes(forms)) {
-    throw new InvalidArgumentError(`forms ${shownValue(forms)} is not one of ${FORM_MODES.join(', ')}`);
-  }
+  const annotations = interpretOption.oneOf('annotations', options.annotations, ANNOTATION_SELECTIONS) ?? 'none';
+  const forms = interpretOption.oneOf('forms', options.forms, FORM_MODES) ?? 'every-draw';
   // A skipped draw makes none of these events, and the key leaves out what they report beyond paints, such as whether a selection is skippable.
   if (
     forms === 'once-per-state' &&
@@ -4727,7 +4700,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
       handler => handler !== undefined,
     )
   ) {
-    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph, optionalContentNamed or draw handler');
+    throw interpretOption.refused('forms', forms, 'taken with a select, text, cover, fontKey, glyph, optionalContentNamed or draw handler');
   }
   // A cache made here is the call's own, so it takes through `held` as the interpretation does and gives back when it ends.
   const fonts = options.fonts ?? new FontCache(document, undefined, 'least-recently-used', 'all', { metrics: options.held });
@@ -4750,7 +4723,7 @@ const interpretWith = (
   document: DocumentInternals,
   page: PageEntry,
   options: InterpretOptions,
-  annotations: NonNullable<InterpretOptions['annotations']>,
+  annotations: AnnotationSelection,
 ): InterpretResult => {
   const { resources, owner } = pageResources(interpreter, page, { document, cache: options.inheritance ?? createInheritedCache() });
   interpreter.setPage({ resources, owner });

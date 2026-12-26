@@ -2,7 +2,7 @@ import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { LoadedDocument, LoadOptions } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
-import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
+import type { PagePaint, PaintColor, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -99,7 +99,7 @@ const inspectRunLengthMask = (width: number, runLengthData: string): PaintWalk =
 const round = (value: number): number => Math.round(value * 1e4) / 1e4;
 
 // A colour as its family, with its colorants, and its components, then its alternate after an arrow.
-const colourOf = ({ space, components, alternate }: PaintColour): string => {
+const colourOf = ({ space, components, alternate }: PaintColor): string => {
   let family: string = space.family;
   if (space.family === 'Separation') {
     family = `Separation(${space.colorant ?? '(invalid UTF-8)'})`;
@@ -116,9 +116,9 @@ const describePaint = (paint: PagePaint): string => {
     return `${paint.operation} none ${paint.noMarkBecause}`;
   }
   if (paint.mark === 'unknown') {
-    return `${paint.operation} unknown ${paint.unknownBecause}${paint.colour === undefined ? '' : ` [${colourOf(paint.colour)}]`}`;
+    return `${paint.operation} unknown ${paint.unknownBecause}${paint.color === undefined ? '' : ` [${colourOf(paint.color)}]`}`;
   }
-  return `${paint.operation} ${colourOf(paint.colour)}`;
+  return `${paint.operation} ${colourOf(paint.color)}`;
 };
 
 const described = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: WalkPaintsOptions = {}): Array<string> =>
@@ -178,14 +178,14 @@ describe('the paints of a page', () => {
     ].join(' ');
     const { paints } = walk({ content, resources: spaces }, [{ number: 100, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.5 1 0]/N 1>>' }]);
     // ISO 32000-1:2008, 8.6.8, Table 74: a CMYK space starts at [0 0 0 1]; 8.6.5.6: DefaultGray replaces DeviceGray; 8.6.6.3: an index selects a palette entry, rounded, and one past hival is not resolved; Table 65 clamps a Lab space's initial 0 into its Range.
-    expect([paints.map(paint => describePaint(paint)), paints.map(paint => (paint.mark === 'colour' ? paint.colour.substituted : undefined))]).toStrictEqual([
+    expect([paints.map(paint => describePaint(paint)), paints.map(paint => (paint.mark === 'color' ? paint.color.substituted : undefined))]).toStrictEqual([
       [
         'fill DeviceCMYK 0 0 0 1',
-        'fill unknown default-colour-space [Separation(Spot) 1 -> DeviceCMYK 0 0.5 1 0]',
+        'fill unknown default-color-space [Separation(Spot) 1 -> DeviceCMYK 0 0.5 1 0]',
         'fill DeviceRGB 1 0 0',
         'fill DeviceRGB 0 0 1',
         'fill DeviceRGB 1 0 0',
-        'fill unknown colour-unresolved',
+        'fill unknown color-unresolved',
         'fill Lab 0 0 10',
       ],
       [false, undefined, false, false, false, undefined, false],
@@ -196,7 +196,7 @@ describe('the paints of a page', () => {
     // ISO 32000-1:2008, 8.6.6.3 and Table 74: an Indexed colour takes a single integer index into its lookup table.
     const resources = '/ColorSpace<</I[/Indexed/DeviceRGB 1<000000FF0000>]>>';
     const content = `/I cs 1 sc ${FILL} 1 0 sc ${FILL}`;
-    expect(described({ content, resources })).toStrictEqual(['fill DeviceRGB 1 0 0', 'fill unknown colour-unresolved']);
+    expect(described({ content, resources })).toStrictEqual(['fill DeviceRGB 1 0 0', 'fill unknown color-unresolved']);
   });
 
   it('evaluates the tint transform of a spot colour at tint 0, which can be black', () => {
@@ -204,7 +204,7 @@ describe('the paints of a page', () => {
       '/ColorSpace<</Ink[/Separation/Ink/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]/Pair[/DeviceN[/A/B]/DeviceCMYK<</FunctionType 2/Domain[0 1 0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>]>>';
     expect(described({ content: `/Ink cs 0 sc ${FILL} /Pair cs 0 0 sc ${FILL}`, resources: spaces })).toStrictEqual([
       'fill Separation(Ink) 0 -> DeviceGray 0',
-      'fill unknown colour-unresolved [DeviceN(A,B) 0 0]',
+      'fill unknown color-unresolved [DeviceN(A,B) 0 0]',
     ]);
   });
 });
@@ -223,7 +223,7 @@ describe('tint transforms outside the regular class', () => {
   ])('leaves the colour of a spot through %s unresolved', (_name, dictionary, program) => {
     const objects: ReadonlyArray<TestObject> = [{ number: 100, body: streamBody(dictionary.slice(2), program) }];
     expect(described({ content: `/S cs 0 sc ${FILL}`, resources: '/ColorSpace<</S[/Separation/Spot/DeviceGray 100 0 R]>>' }, objects)).toStrictEqual([
-      'fill unknown colour-unresolved [Separation(Spot) 0]',
+      'fill unknown color-unresolved [Separation(Spot) 0]',
     ]);
   });
 
@@ -232,7 +232,7 @@ describe('tint transforms outside the regular class', () => {
     expect([
       described({ content: `/S cs 0 sc ${FILL}`, resources: stitchedSpot('[-49 0]', '[0 1]') }, objects),
       described({ content: `/S cs 0 sc ${FILL}`, resources: stitchedSpot('[-49 0]', '[-49 0]') }, objects),
-    ]).toStrictEqual([['fill unknown colour-unresolved [Separation(Spot) 0]'], ['fill Separation(Spot) 0 -> DeviceGray 1']]);
+    ]).toStrictEqual([['fill unknown color-unresolved [Separation(Spot) 0]'], ['fill Separation(Spot) 0 -> DeviceGray 1']]);
   });
 });
 
@@ -256,15 +256,15 @@ describe('Default colour spaces', () => {
   ];
 
   it('reports a device colour that a Default space replaces with a space other than ICCBased as unknown, carrying the replaced colour', () => {
-    expect(described(page(`0 g ${FILL}`), objects)).toStrictEqual(['fill unknown default-colour-space [Separation(Spot) 0 -> DeviceCMYK 0 0 0 0]']);
+    expect(described(page(`0 g ${FILL}`), objects)).toStrictEqual(['fill unknown default-color-space [Separation(Spot) 0 -> DeviceCMYK 0 0 0 0]']);
   });
 
   it('reports a device colour as unknown where the Default spaces of the streams drawing it differ', () => {
     // The form, the annotation appearance and the d1 glyph procedure have Resources of their own without DefaultGray, which the page sets.
     expect(described(page('/A Do 1 g BT /T3 10 Tf (a) Tj ET'), objects, { annotations: 'printable' })).toStrictEqual([
-      'fill unknown default-colour-space [DeviceGray 1]',
-      'fill unknown default-colour-space [DeviceGray 1]',
-      'fill unknown default-colour-space [DeviceGray 1]',
+      'fill unknown default-color-space [DeviceGray 1]',
+      'fill unknown default-color-space [DeviceGray 1]',
+      'fill unknown default-color-space [DeviceGray 1]',
     ]);
   });
 
@@ -273,13 +273,13 @@ describe('Default colour spaces', () => {
     ['cs in an array of its name alone (8.6.3)', `/S cs 1 sc ${FILL}`],
   ])('reports a device colour set by %s as unknown where the ColorSpace resources repeat a key, of which Ghostscript reads the first', (_name, content) => {
     expect(described({ content, resources: `/ColorSpace<</S[/DeviceGray]/DefaultGray ${SPOT}/DefaultGray null>>` })).toStrictEqual([
-      'fill unknown default-colour-space [DeviceGray 1]',
+      'fill unknown default-color-space [DeviceGray 1]',
     ]);
   });
 
   it('reports a device colour that every stream drawing it replaces with one ICCBased space as that space', () => {
     const { paints } = walk({ content: '/I Do', resources: '/ColorSpace<</DefaultGray 111 0 R>>/XObject<</I 103 0 R>>' }, objects);
-    expect(paints.map(paint => [describePaint(paint), paint.mark === 'colour' && paint.colour.substituted])).toStrictEqual([['fill ICCBased 1', true]]);
+    expect(paints.map(paint => [describePaint(paint), paint.mark === 'color' && paint.color.substituted])).toStrictEqual([['fill ICCBased 1', true]]);
   });
 });
 
@@ -309,10 +309,10 @@ describe('paints that leave no mark', () => {
   // Renderers paint a d1 glyph at the fill alpha in modes 0 and 4, and Ghostscript 10.05.1 or MuPDF 1.25.1 at the stroke alpha in each of the others; all of them paint a d0 glyph's own operators at their own alpha.
   it.each([
     ['ca 0 in mode 0', '/ca 0', 0, ['fill none alpha', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill none alpha']],
-    ['ca 0 in mode 1', '/ca 0', 1, ['fill DeviceRGB 1 0 0', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill unknown colour-unresolved']],
+    ['ca 0 in mode 1', '/ca 0', 1, ['fill DeviceRGB 1 0 0', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill unknown color-unresolved']],
     ['ca 0 in mode 4', '/ca 0', 4, ['fill none alpha', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill none alpha']],
-    ['ca 0 in mode 7', '/ca 0', 7, ['fill DeviceRGB 1 0 0', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill unknown colour-unresolved']],
-    ['CA 0 in mode 1', '/CA 0', 1, ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 1 0 0', 'stroke none alpha', 'text-fill unknown colour-unresolved']],
+    ['ca 0 in mode 7', '/ca 0', 7, ['fill DeviceRGB 1 0 0', 'fill none alpha', 'stroke DeviceRGB 1 0 0', 'text-fill unknown color-unresolved']],
+    ['CA 0 in mode 1', '/CA 0', 1, ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 1 0 0', 'stroke none alpha', 'text-fill unknown color-unresolved']],
     ['ca 0 and CA 0 in mode 1', '/ca 0/CA 0', 1, ['fill none alpha', 'fill none alpha', 'stroke none alpha', 'text-fill none alpha']],
   ])('reports a d1 glyph, a d0 glyph that fills and strokes and a glyph without a procedure at %s', (_, state, mode, expected) => {
     const font = TYPE3('/a 101 0 R/b 102 0 R');
@@ -758,7 +758,7 @@ const concatenated = (chain: ReadonlyArray<readonly [number, number, number, num
   );
 
 describe('transformation matrices that are not finite', () => {
-  const RED: PaintColour = { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined };
+  const RED: PaintColor = { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined };
   const COMMON = {
     inline: false,
     alpha: 1,
@@ -784,7 +784,7 @@ describe('transformation matrices that are not finite', () => {
           markedContent: [],
           mark: 'unknown',
           unknownBecause: 'geometry-not-finite',
-          colour: RED,
+          color: RED,
         },
         {
           ...COMMON,
@@ -819,8 +819,8 @@ describe('transformation matrices that are not finite', () => {
             hidden: false,
             transform: [8.589934592000001e306, 0, 0, 8.589934592000001e306, 0, 0],
             markedContent: [],
-            mark: 'colour',
-            colour: RED,
+            mark: 'color',
+            color: RED,
           },
         ],
         true,
@@ -837,7 +837,7 @@ describe('transformation matrices that are not finite', () => {
             markedContent: [],
             mark: 'unknown',
             unknownBecause: 'geometry-not-finite',
-            colour: RED,
+            color: RED,
           },
         ],
         false,
@@ -862,10 +862,10 @@ describe('transformation matrices that are not finite', () => {
       ...COMMON,
       operation: 'fill',
       hidden: false,
-      sources: [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }],
+      sources: [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, colored: true }],
       markedContent: [],
     } as const;
-    const placed = { ...cell, transform: [1, 0, 0, 1, 0, 0], mark: 'colour', colour: RED } as const;
+    const placed = { ...cell, transform: [1, 0, 0, 1, 0, 0], mark: 'color', color: RED } as const;
     expect([cells(33), cells(34)]).toStrictEqual([
       [
         [
@@ -877,7 +877,7 @@ describe('transformation matrices that are not finite', () => {
       ],
       [
         [
-          { ...cell, sequence: 0, transform: undefined, mark: 'unknown', unknownBecause: 'geometry-not-finite', colour: RED },
+          { ...cell, sequence: 0, transform: undefined, mark: 'unknown', unknownBecause: 'geometry-not-finite', color: RED },
           { ...placed, sequence: 1 },
         ],
         false,
@@ -1026,8 +1026,8 @@ describe('alpha constants whose product is not finite', () => {
       sources: [{ kind: 'page' }, { kind: 'form', objectNumber: 100 }],
       markedContent: [],
       optionalContentGroups: [],
-      mark: 'colour',
-      colour: { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined },
+      mark: 'color',
+      color: { space: { family: 'DeviceRGB' }, components: [1, 0, 0], substituted: false, alternate: undefined },
     } as const;
     expect(walked).toStrictEqual([
       [[{ ...paint, alpha: 1e308 }], false, ['renderers-differ', 'renderers-differ', 'renderers-differ']],
@@ -1148,8 +1148,8 @@ describe('patterns and Type 3 glyphs', () => {
       const { paints, walk: result } = walk({ content: `/Coloured cs /C scn ${FILL} /Base cs 0.75 /U scn ${FILL}`, resources }, objects);
       expect([result.complete, result.warnings]).toStrictEqual([true, []]);
       expect(paints.map(paint => [describePaint(paint), paint.sources])).toStrictEqual([
-        ['fill DeviceGray 0.25', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }]],
-        ['fill DeviceGray 0.75', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 101, coloured: false }]],
+        ['fill DeviceGray 0.25', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, colored: true }]],
+        ['fill DeviceGray 0.75', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 101, colored: false }]],
       ]);
     },
   );
@@ -1192,8 +1192,8 @@ describe('patterns and Type 3 glyphs', () => {
     expect(described({ content, resources }, objects)).toStrictEqual([
       'fill DeviceRGB 1 0 0',
       'stroke DeviceRGB 1 0 0',
-      'fill unknown type3-stroke-colour',
-      'stroke unknown type3-stroke-colour',
+      'fill unknown type3-stroke-color',
+      'stroke unknown type3-stroke-color',
       'fill DeviceRGB 1 0 0',
       'stroke DeviceRGB 1 0 0',
       'fill none alpha',
@@ -1201,19 +1201,19 @@ describe('patterns and Type 3 glyphs', () => {
     ]);
     // A stroke colour in a space the resources lack cannot be compared with the fill colour.
     expect(described({ content: 'BT /T3 10 Tf 1 0 0 rg /Missing CS 1 SC 1 Tr (a) Tj ET', resources }, objects)).toStrictEqual([
-      'fill unknown colour-unresolved',
-      'stroke unknown colour-unresolved',
+      'fill unknown color-unresolved',
+      'stroke unknown color-unresolved',
     ]);
   });
 
   // The fill is in the DeviceN space [/Gold/#ff#01] whose second name is not UTF-8, at 1 0.5; the stroke in the space given, written apart from it.
   it.each([
-    ['the same names and tints', '[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]', '1 0.5', 'colour'],
-    ['another name that is not UTF-8', '[/DeviceN[/Gold/#ff#02]/DeviceGray 102 0 R]', '1 0.5', 'type3-stroke-colour'],
-    ['the names in another order', '[/DeviceN[/#ff#01/Gold]/DeviceGray 102 0 R]', '1 0.5', 'type3-stroke-colour'],
-    ['another tint', '[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]', '1 0.25', 'type3-stroke-colour'],
-    ['one name fewer', '[/DeviceN[/Gold]/DeviceGray 103 0 R]', '1', 'type3-stroke-colour'],
-    ['another family', '[/Separation/Gold/DeviceGray 103 0 R]', '1', 'type3-stroke-colour'],
+    ['the same names and tints', '[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]', '1 0.5', 'color'],
+    ['another name that is not UTF-8', '[/DeviceN[/Gold/#ff#02]/DeviceGray 102 0 R]', '1 0.5', 'type3-stroke-color'],
+    ['the names in another order', '[/DeviceN[/#ff#01/Gold]/DeviceGray 102 0 R]', '1 0.5', 'type3-stroke-color'],
+    ['another tint', '[/DeviceN[/Gold/#ff#01]/DeviceGray 102 0 R]', '1 0.25', 'type3-stroke-color'],
+    ['one name fewer', '[/DeviceN[/Gold]/DeviceGray 103 0 R]', '1', 'type3-stroke-color'],
+    ['another family', '[/Separation/Gold/DeviceGray 103 0 R]', '1', 'type3-stroke-color'],
   ])('compares the stroke colour of a d1 glyph with the fill colour by %s', (_, stroke, tints, expected) => {
     const program = { number: 102, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ pop }') };
     const single = { number: 103, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ }') };
@@ -1247,7 +1247,7 @@ describe('patterns and Type 3 glyphs', () => {
   it('reports the paints of a glyph procedure that begins with neither d0 nor d1 as unknown', () => {
     // Table 112: the procedure's "first operator" is "either d0 or d1"; renderers paint such a glyph in differing colours.
     const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1 g 1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f') }];
-    expect(described({ content: 'BT /T3 10 Tf 0 g (a) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual(['fill unknown colour-unresolved']);
+    expect(described({ content: 'BT /T3 10 Tf 0 g (a) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual(['fill unknown color-unresolved']);
   });
 
   it("counts a tiling cell's own alpha, whatever the paint's", () => {
@@ -1273,7 +1273,7 @@ describe('patterns and Type 3 glyphs', () => {
     const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 d0 0 0 1 rg 0 0 750 750 re f') }];
     expect(described({ content: `BT /T3 10 Tf 1 0 0 rg (ab) Tj ET 0.75 g ${FILL}`, resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual([
       'fill DeviceRGB 0 0 1',
-      'text-fill unknown colour-unresolved',
+      'text-fill unknown color-unresolved',
       'fill DeviceGray 0.75',
     ]);
   });
@@ -1546,7 +1546,7 @@ describe('numbers outside the regular spelling', () => {
       [['fill Separation(Spot) 0 -> DeviceGray 1'], true, 0],
       [['fill Separation(Spot) 0 -> DeviceGray 1'], false, 1],
       [['fill Separation(Spot) 0 -> DeviceGray 1'], true, 0],
-      [['fill unknown colour-unresolved [Separation(Spot) 0]'], true, 0],
+      [['fill unknown color-unresolved [Separation(Spot) 0]'], true, 0],
     ]);
   });
 
@@ -1856,7 +1856,7 @@ describe('the objects given to the callback', () => {
       Object.assign(first?.transform ?? [], [9]);
     }).toThrow(TypeError);
     expect(() => {
-      Object.assign(first?.mark === 'colour' ? first.colour.components : [], [0]);
+      Object.assign(first?.mark === 'color' ? first.color.components : [], [0]);
     }).toThrow(TypeError);
   });
 
@@ -1889,7 +1889,7 @@ const resolved = (bytes: Uint8Array, options: LoadOptions = {}, visit: (paint: P
       return undefined;
     }),
   );
-  const colours = new Set(paints.flatMap(paint => (paint.mark === 'none' || paint.colour === undefined ? [] : [paint.colour])));
+  const colours = new Set(paints.flatMap(paint => (paint.mark === 'none' || paint.color === undefined ? [] : [paint.color])));
   return {
     paints: paints.map(paint => describePaint(paint)),
     resolutions: colours.size,
@@ -1949,9 +1949,9 @@ describe('colours selected again', () => {
         'fill Lab 50 0 10',
         'fill Separation(Spot) 0.5 -> DeviceCMYK 0.5 0.25 0 0',
         'fill Separation(Spot) 0.5 -> DeviceCMYK 0.5 0.25 0 0',
-        'fill unknown colour-unresolved',
-        'fill unknown colour-unresolved',
-        'fill unknown default-colour-space [CalRGB 1 0 0]',
+        'fill unknown color-unresolved',
+        'fill unknown color-unresolved',
+        'fill unknown default-color-space [CalRGB 1 0 0]',
         'fill DeviceRGB 1 0 0',
       ],
       // Two RGB colours, two Indexed colours in I and one in J, two Lab colours, each Separation selection, whose tint lookup is charged, and the form's colour under its own Default space. The unreadable lookup gives no colour.
@@ -2016,7 +2016,7 @@ describe('colours selected again', () => {
         document,
         0,
         paint => {
-          seen.push(paint.mark === 'colour' ? paint.colour.components.map(component => Math.round(component * 4) / 4) : undefined);
+          seen.push(paint.mark === 'color' ? paint.color.components.map(component => Math.round(component * 4) / 4) : undefined);
           if (seen.length === 2) {
             data.set(latin1Bytes('\u00BF'));
           }
@@ -2034,7 +2034,7 @@ describe('colours selected again', () => {
 
   it('resolves the same components again in another family', () => {
     const page = { content: `/DeviceGray cs 0.5 0.5 0.5 sc ${FILL} 0.5 0.5 0.5 rg ${FILL}` };
-    expect(resolved(textPdfBytes({ pages: [page] })).paints).toStrictEqual(['fill unknown colour-unresolved', 'fill DeviceRGB 0.5 0.5 0.5']);
+    expect(resolved(textPdfBytes({ pages: [page] })).paints).toStrictEqual(['fill unknown color-unresolved', 'fill DeviceRGB 0.5 0.5 0.5']);
   });
 
   // CWE-770: a page of a few bytes can select a colour again, and any number of components can refer to one name. Each cs charges the 8 bytes of every initial tint.
@@ -2073,7 +2073,7 @@ describe('colours selected again', () => {
     const { paints } = resolved(textPdfBytes({ pages: [page], objects }), {}, (_paint, document) => {
       document.set(pdfReference(120, 0), pdfName('Silver'));
     });
-    expect(paints).toStrictEqual([before, after, after].map(colour => `fill unknown colour-unresolved [${colour}]`));
+    expect(paints).toStrictEqual([before, after, after].map(colour => `fill unknown color-unresolved [${colour}]`));
   });
 
   it('resolves a colour again after a callback repairs its tint transform', () => {
@@ -2092,8 +2092,8 @@ describe('colours selected again', () => {
     });
     expect(walked).toStrictEqual({
       paints: [
-        'fill unknown colour-unresolved [Separation(X) 0.5]',
-        'fill unknown colour-unresolved [Separation(X) 0.5]',
+        'fill unknown color-unresolved [Separation(X) 0.5]',
+        'fill unknown color-unresolved [Separation(X) 0.5]',
         'fill Separation(X) 0.5 -> DeviceGray 0.5',
         'fill Separation(X) 0.5 -> DeviceGray 0.5',
         'fill Separation(X) 0.5 -> DeviceGray 0.5',
@@ -2170,7 +2170,7 @@ const none = (): undefined => undefined;
 const greysOf = (document: LoadedDocument, after: (paints: number) => void = () => undefined): ReadonlyArray<ReadonlyArray<number> | undefined> => {
   const greys: Array<ReadonlyArray<number> | undefined> = [];
   walkPaints(document, 0, paint => {
-    greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+    greys.push(paint.mark === 'color' ? paint.color.components : undefined);
     after(greys.length);
     return undefined;
   });
@@ -2203,19 +2203,6 @@ const drawnBytes = (draws: number): Uint8Array =>
     pages: [{ content: '/Fm1 Do '.repeat(draws).padEnd(8000, ' '), resources: '/XObject<</Fm1 110 0 R>>' }],
     objects: [{ number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter/ASCIIHexDecode', hex(`0 g ${FILL}`)) }],
   });
-
-// The message of the InvalidArgumentError `call` throws; anything else it throws is thrown on.
-const refusalMessage = (call: () => void): string => {
-  try {
-    call();
-  } catch (error: unknown) {
-    if (error instanceof InvalidArgumentError) {
-      return error.message;
-    }
-    throw error;
-  }
-  return 'accepted';
-};
 
 describe('options and limits', () => {
   it('refuses a page that is not a page, a callback that is not a function and options outside their types', () => {
@@ -2356,8 +2343,8 @@ describe('options and limits', () => {
     );
     const alternates = new Set<string>();
     const walked = walkPaints(document, 0, paint => {
-      if (paint.mark === 'colour' && paint.colour.alternate !== undefined) {
-        alternates.add(paint.colour.alternate.components.join(' '));
+      if (paint.mark === 'color' && paint.color.alternate !== undefined) {
+        alternates.add(paint.color.alternate.components.join(' '));
       }
       return undefined;
     });
@@ -2419,7 +2406,7 @@ describe('options and limits', () => {
       );
       const alternates: Array<ReadonlyArray<number> | undefined> = [];
       walkPaints(document, 0, paint => {
-        alternates.push(paint.mark === 'colour' ? paint.colour.alternate?.components : undefined);
+        alternates.push(paint.mark === 'color' ? paint.color.alternate?.components : undefined);
         if (alternates.length === 1) {
           document.set(pdfReference(101, 0), document.get(pdfReference(103, 0)));
         }
@@ -2446,7 +2433,7 @@ describe('options and limits', () => {
     );
     const alternates: Array<ReadonlyArray<number> | undefined> = [];
     walkPaints(document, 0, paint => {
-      alternates.push(paint.mark === 'colour' ? paint.colour.alternate?.components : undefined);
+      alternates.push(paint.mark === 'color' ? paint.color.alternate?.components : undefined);
       if (alternates.length === 1) {
         document.set(pdfReference(number, 0), document.get(pdfReference(102, 0)));
       }
@@ -2476,7 +2463,7 @@ describe('options and limits', () => {
     );
     const greys: Array<ReadonlyArray<number> | undefined> = [];
     walkPaints(document, 0, paint => {
-      greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+      greys.push(paint.mark === 'color' ? paint.color.components : undefined);
       if (greys.length === 2) {
         document.set(pdfReference(number, 0), document.get(pdfReference(number + 1, 0)));
       }
@@ -2501,7 +2488,7 @@ describe('options and limits', () => {
     document.set(pdfReference(110, 0), { kind: 'stream', dictionary: form.dictionary, data });
     const greys: Array<ReadonlyArray<number> | undefined> = [];
     walkPaints(document, 0, paint => {
-      greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+      greys.push(paint.mark === 'color' ? paint.color.components : undefined);
       if (greys.length === 2) {
         data.set(latin1Bytes(hex(`0.75 g ${FILL}`)));
       }
@@ -2894,7 +2881,7 @@ describe('forms walked once for each state', () => {
       '1 0 0 rg /F Do /D Do',
       '',
       [form(100, FILL), formWith(101, '/XObject<</F 100 0 R>>/ColorSpace<</DefaultRGB/DeviceCMYK>>', '/F Do')],
-      ['fill DeviceRGB 1 0 0 alpha 1', 'fill unknown default-colour-space [DeviceRGB 1 0 0] alpha 1'],
+      ['fill DeviceRGB 1 0 0 alpha 1', 'fill unknown default-color-space [DeviceRGB 1 0 0] alpha 1'],
     ],
   ] as const)('walks a form again where %s differs', (_name, content, resources, objects, expected) => {
     const placed = objects.some(object => object.number === 110) ? '110' : '100';
@@ -3330,7 +3317,7 @@ describe('forms walked once for each state', () => {
       document,
       0,
       paint => {
-        greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+        greys.push(paint.mark === 'color' ? paint.color.components : undefined);
         if (greys.length === 1) {
           data.set(latin1Bytes(`0.75 g ${FILL}`));
         }
@@ -3382,8 +3369,8 @@ describe('forms walked once for each state', () => {
           document,
           0,
           paint => {
-            if (paint.mark === 'colour') {
-              seen.push(paint.colour.components.map(component => Math.round(component * 4) / 4));
+            if (paint.mark === 'color') {
+              seen.push(paint.color.components.map(component => Math.round(component * 4) / 4));
             }
             if (seen.length === 1) {
               data.set(latin1Bytes(after));
@@ -3405,7 +3392,7 @@ describe('forms walked once for each state', () => {
       'the stroke colour of stroked text, set beside a fill of grey 1',
       '1 g /I CS 0 SC BT /T 10 Tf 1 Tr (a) Tj ET /I CS 0 SC BT (a) Tj ET',
       FILL,
-      ['fill DeviceGray 1', 'fill unknown type3-stroke-colour'],
+      ['fill DeviceGray 1', 'fill unknown type3-stroke-color'],
     ],
     [
       'the fill colour, for a form that strokes',
@@ -3492,8 +3479,8 @@ describe('forms walked once for each state', () => {
         document,
         0,
         paint => {
-          if (paint.mark === 'colour' && paint.colour.space.family === 'Separation' && paint.colour.space.colorant === 'Gold') {
-            seen.push(paint.colour.alternate?.components);
+          if (paint.mark === 'color' && paint.color.space.family === 'Separation' && paint.color.space.colorant === 'Gold') {
+            seen.push(paint.color.alternate?.components);
           }
           data.set(latin1Bytes('{ pop 0.75 }'));
           return undefined;
@@ -3547,9 +3534,9 @@ describe('forms walked once for each state', () => {
     expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual(walk(page, objects).paints.map(paint => summary(paint)));
     expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual([
       'fill DeviceGray 0 alpha 1',
-      'text-fill unknown colour-unresolved alpha 0.5',
+      'text-fill unknown color-unresolved alpha 0.5',
       'fill DeviceGray 0 alpha 1',
-      'text-fill unknown colour-unresolved alpha 1',
+      'text-fill unknown color-unresolved alpha 1',
     ]);
     // The second draw of form 110 is walked again in a state already kept, which counts as neither skipped nor past the bounds.
     expect(once(page, objects).walk.formReuse).toStrictEqual({ skipped: 0, pastBounds: 0 });
@@ -3592,7 +3579,7 @@ describe('forms walked once for each state', () => {
       const expected = [
         'fill DeviceGray 0',
         'fill Separation(SpotA) 1 -> DeviceGray 0',
-        'text-fill unknown colour-unresolved',
+        'text-fill unknown color-unresolved',
         'fill DeviceGray 0',
         `fill Separation(${edit ? 'SpotB' : 'SpotA'}) 1 -> DeviceGray 0`,
       ];
@@ -3615,9 +3602,9 @@ describe('forms walked once for each state', () => {
     expect(new Set(once(page, objects).paints.map(paint => summary(paint)))).toStrictEqual(new Set(walk(page, objects).paints.map(paint => summary(paint))));
     expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual([
       'fill DeviceGray 0 alpha 1',
-      'text-fill unknown colour-unresolved alpha 0.5',
+      'text-fill unknown color-unresolved alpha 0.5',
       'fill DeviceGray 0 alpha 1',
-      'text-fill unknown colour-unresolved alpha 1',
+      'text-fill unknown color-unresolved alpha 1',
     ]);
   });
 
@@ -3720,26 +3707,6 @@ describe('forms walked once for each state', () => {
     expect([walked('every-draw'), walked('once-per-state')]).toStrictEqual([expected, expected]);
   });
 
-  it('caps the walk by the maxProcessedBytes of options that are a function, as of a plain object', () => {
-    const exhausted: unknown = expect.objectContaining({ reason: 'max-processed-bytes' });
-    for (const options of [{ maxProcessedBytes: 0 }, Object.assign((): undefined => undefined, { maxProcessedBytes: 0 })]) {
-      const walk = () => walkPaints(twoFills(), 0, none, options);
-      expect(walk).toThrow(ResourceLimitError);
-      expect(walk).toThrow(exhausted);
-    }
-  });
-
-  it('shows a page index that is not a page the same way when walking paints and when listing colorants', () => {
-    const loaded = twoFills();
-    const walked = refusalMessage(() => {
-      walkPaints(loaded, 7, none);
-    });
-    const listed = refusalMessage(() => {
-      listColorants(loaded, { pages: [7] });
-    });
-    expect([walked, listed]).toStrictEqual(['page index 7 is not a page of this document, which has 1', walked]);
-  });
-
   it('refuses a forms mode outside its type', () => {
     expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
   });
@@ -3802,8 +3769,8 @@ describe('properties', () => {
   });
 });
 
-const spacesFor = (content: string, resources: string, objects?: ReadonlyArray<TestObject>): ReadonlyArray<PaintColour['space'] | undefined> =>
-  walk({ content, resources }, objects).paints.map(paint => (paint.mark === 'none' ? undefined : paint.colour?.space));
+const spacesFor = (content: string, resources: string, objects?: ReadonlyArray<TestObject>): ReadonlyArray<PaintColor['space'] | undefined> =>
+  walk({ content, resources }, objects).paints.map(paint => (paint.mark === 'none' ? undefined : paint.color?.space));
 
 describe('paint colorant names', () => {
   it('reports Separation text only for well-formed UTF-8 names and always gives their original bytes', () => {
@@ -3885,9 +3852,9 @@ describe('paint colorant names', () => {
       content.path(path => path.rect(5, 5, 20, 20));
       content.fill('nonzero');
     });
-    const spaces: Array<PaintColour['space'] | undefined> = [];
+    const spaces: Array<PaintColor['space'] | undefined> = [];
     walkPaints(loadDocument(document.save().toBytes()), 0, paint => {
-      spaces.push(paint.mark === 'none' ? undefined : paint.colour?.space);
+      spaces.push(paint.mark === 'none' ? undefined : paint.color?.space);
     });
     expect(spaces).toStrictEqual([
       { family: 'Separation', colorant: name, colorantBytes: Uint8Array.of(0xef, 0xbb, 0xbf, 0xe7, 0xae, 0x94, 0x23, 0xc3, 0xa9) },

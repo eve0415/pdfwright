@@ -86,7 +86,7 @@ const DEVICE_GREY: Lookup = { space: pdfName('DeviceGray'), components: [0.5], n
 const REFERENCED_GREY: Lookup = { space: pdfReference(5, 0), components: [0.5], name: '/R' };
 // The warnings of a Default space refused for passing the resolver's bound, `bound`.
 const refusedDefault = (bound: number): Array<string> => [
-  `colour-space-unreadable:color-space-bytes colour space /DefaultGray (6 0 R): the colour space counts more than ${String(bound)} bytes`,
+  `color-space-unreadable:color-space-bytes colour space /DefaultGray (6 0 R): the colour space counts more than ${String(bound)} bytes`,
   'default-space-unusable: colour space /DefaultGray (6 0 R): the Default space for DeviceGray is not a colour space of 1 components',
 ];
 
@@ -199,7 +199,7 @@ describe('a colour space that shares an ICC profile with a space resolved before
       const { after, alone } = afterAndAlone(shared(99_000, extra), [T], S);
       return [after.shown, alone.shown, after.warnings, alone.warnings];
     });
-    const refused = ['colour-space-unreadable:color-space-bytes colour space /S: the colour space counts more than 16777216 bytes'];
+    const refused = ['color-space-unreadable:color-space-bytes colour space /S: the colour space counts more than 16777216 bytes'];
     expect(results).toStrictEqual([
       [ORANGE, ORANGE, [], []],
       ['unreadable', 'unreadable', refused, refused],
@@ -678,7 +678,7 @@ describe('a space that reads, beside other objects, a profile the kept spaces ho
   // The Default space, with a lookup of 14,380 bytes, counts 20,006 bytes with the profile, which T holds: it is refused for the bound at 40,011 bytes of keptStateScaleBytes and read whole from 40,012, after T as alone, and either way ignored as a space of one component, DeviceRGB drawn as sRGB.
   it('refuses a Default space that passes the bound with the profile as it does alone', () => {
     const unusable = 'default-space-unusable: colour space /DefaultRGB (6 0 R): the Default space for DeviceRGB is not a colour space of 3 components';
-    const refused = ['colour-space-unreadable:color-space-bytes colour space /DefaultRGB (6 0 R): the colour space counts more than 20005 bytes', unusable];
+    const refused = ['color-space-unreadable:color-space-bytes colour space /DefaultRGB (6 0 R): the colour space counts more than 20005 bytes', unusable];
     expect(
       [40_011, 40_012].map(keptStateScaleBytes => afterAndAlone(indexedDefaultPage(14_380), [HOLDS_PROFILE], DEVICE_RGB_NAME, keptStateScaleBytes)),
     ).toStrictEqual([
@@ -983,7 +983,7 @@ describe('a space built over kept spaces that a resolver keeping nothing would h
       {
         shown: ['unreadable'],
         kept: [0],
-        warnings: ['colour-space-unreadable:color-space-bytes colour space /W: the colour space counts more than 35092 bytes'],
+        warnings: ['color-space-unreadable:color-space-bytes colour space /W: the colour space counts more than 35092 bytes'],
       },
     ]);
   });

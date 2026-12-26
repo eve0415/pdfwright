@@ -458,17 +458,19 @@ describe('document information and page precision', () => {
   });
 
   it.each([undefined, 'illustrator-17'] as const)('writes a supplied XMP packet as given and no Info under compatibility %s', compatibility => {
-    const xmp = new TextEncoder().encode('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>');
-    const pdf = writeIllustratorPdf(model, { xmp, ...(compatibility === undefined ? null : { compatibility }) });
+    const packet = new TextEncoder().encode(
+      '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>',
+    );
+    const pdf = writeIllustratorPdf(model, { metadata: { packet }, ...(compatibility === undefined ? null : { compatibility }) });
     const loaded = loadDocument(pdf);
     const reference = loaded.catalog().get(pdfName('Metadata').bytes);
     const stream = reference?.kind === 'reference' ? loaded.get(reference) : undefined;
-    expect([stream?.kind === 'stream' ? stream.data : undefined, latin1(pdf).includes('/Info')]).toStrictEqual([xmp, false]);
+    expect([stream?.kind === 'stream' ? stream.data : undefined, latin1(pdf).includes('/Info')]).toStrictEqual([packet, false]);
     expect(readIllustratorPdf(pdf).document).toStrictEqual(readIllustratorPdf(writeIllustratorPdf(model)).document);
   });
 
   it('refuses a supplied XMP packet beside info', () => {
-    expect(() => writeIllustratorPdf(model, { xmp: new Uint8Array(1), info: { title: 'Die sheet' } })).toThrow(InvalidArgumentError);
+    expect(() => writeIllustratorPdf(model, { metadata: { packet: new Uint8Array(1) }, info: { title: 'Die sheet' } })).toThrow(InvalidArgumentError);
   });
 
   it('writes a caller-supplied modificationDate as ModDate and the XMP modify date', () => {

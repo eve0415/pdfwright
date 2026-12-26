@@ -221,15 +221,12 @@ describe('listFonts maxHeldBytes', () => {
   it('takes the smaller of its own bound and the document cap LoadOptions.maxHeldBytes sets, which bounds it alone too', () => {
     const smallest = 32_768 + 20_024 + 1632;
     const refused = heldBy('The Type 3 glyph procedures');
-    // @ts-expect-error -- a caller without type checking can pass null, which reads as absent.
-    const nulled: ListFontsOptions = { maxHeldBytes: null };
     expect([
       refusal(type3, { maxHeldBytes: smallest }, { ...UNCACHED, maxHeldBytes: smallest - 1 }),
       refusal(type3, { maxHeldBytes: smallest - 1 }, { ...UNCACHED, maxHeldBytes: smallest }),
       refusal(type3, {}, { ...UNCACHED, maxHeldBytes: smallest }),
       refusal(type3, {}, { ...UNCACHED, maxHeldBytes: smallest - 1 }),
-      refusal(type3, nulled, { ...UNCACHED, maxHeldBytes: smallest - 1 }),
-    ]).toStrictEqual([refused, refused, undefined, refused, refused]);
+    ]).toStrictEqual([refused, refused, undefined, refused]);
   });
 
   it('counts what it holds in the bound of a call it runs inside', () => {

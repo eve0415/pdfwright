@@ -154,7 +154,7 @@ describe('paths', () => {
     const { paints } = walked(bytesOf({ content: `${CTM}${content}`, resources }, objects, '/OCProperties<</OCGs[100 0 R]/D<</OFF[100 0 R]>>>>'));
     expect(paints.map(paint => ({ operation: paint.operation, mark: paint.mark, path: paint.path, line: paint.line }))).toStrictEqual([
       { operation: 'fill', mark: 'none', path: { segments: 'mll', points: TRIANGLE_POINTS, rule: 'nonzero' }, line: undefined },
-      { operation: 'text-fill', mark: 'colour', path: undefined, line: undefined },
+      { operation: 'text-fill', mark: 'color', path: undefined, line: undefined },
       { operation: 'image', mark: 'unknown', path: undefined, line: undefined },
       { operation: 'shading', mark: 'unknown', path: undefined, line: undefined },
     ]);
@@ -628,20 +628,20 @@ describe('options', () => {
     return 'accepted';
   };
 
-  it('refuses forms, annotations view and a maxPathPoints that is not a non-negative safe integer, naming the call', () => {
+  it('refuses forms, and a maxPathPoints or maxOperations that is not a non-negative safe integer, naming the call', () => {
     expect(
-      [{ forms: 'every-draw' }, { forms: 'once-per-state' }, { annotations: 'view' }, { maxPathPoints: -1 }, { maxPathPoints: 1.5 }, { maxOperations: -1 }].map(
+      [{ forms: 'every-draw' }, { forms: 'once-per-state' }, { maxPathPoints: null }, { maxPathPoints: -1 }, { maxPathPoints: 1.5 }, { maxOperations: -1 }].map(
         options => refused(options),
       ),
     ).toStrictEqual([
       expect.stringMatching(/^walkGeometry: forms /u),
       expect.stringMatching(/^walkGeometry: forms /u),
-      expect.stringMatching(/^walkGeometry: annotations /u),
+      expect.stringMatching(/^walkGeometry: maxPathPoints /u),
       expect.stringMatching(/^walkGeometry: maxPathPoints /u),
       expect.stringMatching(/^walkGeometry: maxPathPoints /u),
       expect.stringMatching(/^walkGeometry: maxOperations /u),
     ]);
-    expect([refused({ forms: undefined, maxPathPoints: null }), refused({ maxPathPoints: 3 })]).toStrictEqual(['accepted', 'accepted']);
+    expect([refused({ forms: undefined, maxPathPoints: undefined }), refused({ maxPathPoints: 3 })]).toStrictEqual(['accepted', 'accepted']);
   });
 });
 
@@ -1564,7 +1564,7 @@ describe('full-tint alternates and alpha constants', () => {
   it('gives a Separation painted at tint 0.5 the alternate its tint transform gives at 1.0 (ISO 32000-1:2008, 8.6.6.4), one frozen object for the space', () => {
     const { paints } = walked(bytesOf({ content: '/S cs 0.5 scn 0 0 1 1 re f 0 0 2 2 re f', resources: SPOT_RESOURCES }, SPOT_OBJECTS));
     // The program gives 0.75 t², 0.5 t, 0 and 0.25: at 0.5 that is not half of what it gives at 1.0.
-    expect(paints.map(paint => [paint.mark === 'none' ? undefined : paint.colour?.alternate, paint.fullTintAlternate])).toStrictEqual([
+    expect(paints.map(paint => [paint.mark === 'none' ? undefined : paint.color?.alternate, paint.fullTintAlternate])).toStrictEqual([
       [cmyk([0.1875, 0.25, 0, 0.25]), cmyk([0.75, 0.5, 0, 0.25])],
       [cmyk([0.1875, 0.25, 0, 0.25]), cmyk([0.75, 0.5, 0, 0.25])],
     ]);
@@ -1706,7 +1706,7 @@ describe('full-tint alternates and alpha constants', () => {
     const colours: Array<ReadonlyArray<ReadonlyArray<number> | undefined>> = [];
     walkGeometry(document, 0, item => {
       if (isPaint(item)) {
-        colours.push([item.mark === 'none' ? undefined : item.colour?.alternate?.components, item.fullTintAlternate?.components]);
+        colours.push([item.mark === 'none' ? undefined : item.color?.alternate?.components, item.fullTintAlternate?.components]);
         if (colours.length === 1) {
           document.set(pdfReference(100, 0), document.get(pdfReference(102, 0)));
         }
@@ -1748,9 +1748,9 @@ describe('full-tint alternates and alpha constants', () => {
     expect(
       paints.map(paint => [paint.operation, paint.alphaConstant, paint.alpha, paint.transparencyGroups.map(({ alpha }) => alpha), paint.mark]),
     ).toStrictEqual([
-      ['fill', 0.3, 0.21, [0.7], 'colour'],
-      ['fill', 0.5, 0.5, [], 'colour'],
-      ['stroke', 0.25, 0.25, [], 'colour'],
+      ['fill', 0.3, 0.21, [0.7], 'color'],
+      ['fill', 0.5, 0.5, [], 'color'],
+      ['stroke', 0.25, 0.25, [], 'color'],
       ['fill', 0.4, 0, [0], 'none'],
     ]);
   });
@@ -1806,7 +1806,7 @@ describe('clips', () => {
     const content = '/OC /Off BDC 0 0 50 50 re W n EMC /OC /On BDC 0 0 10 10 re f EMC';
     const { items } = walked(bytesOf({ content, resources: '/Properties<</On 100 0 R/Off 101 0 R>>' }, LAYER_OBJECTS, LAYERS));
     expect(summary(items)).toStrictEqual(['clip 0 path', 'fill @ 0']);
-    expect(items.map(item => (item.operation === 'clip' ? item.hidden : item.mark))).toStrictEqual([true, 'colour']);
+    expect(items.map(item => (item.operation === 'clip' ? item.hidden : item.mark))).toStrictEqual([true, 'color']);
   });
 
   it('stops at a clip event its callback stops at', () => {

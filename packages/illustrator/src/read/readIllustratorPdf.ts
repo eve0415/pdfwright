@@ -8,6 +8,7 @@ import type { PdfDate } from '@pdfwright/core';
 import { InvalidArgumentError, ParseError, parsePdfDate } from '@pdfwright/core';
 
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
+import { limit } from '../error/optionChecks.ts';
 import { matchesArtboard } from '../model/artboardPages.ts';
 
 import { withPageColorantBytes } from './pageColorantNames.ts';
@@ -115,17 +116,21 @@ export const readIllustratorPdfParts = (
 export const readIllustratorPdf = (pdf: Uint8Array | ReadonlyArray<Uint8Array>, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
   const supplied: unknown = options;
   if (typeof supplied !== 'object' || supplied === null) {
-    throw new InvalidArgumentError('options must be an object');
+    throw new InvalidArgumentError('readIllustratorPdf: options must be an object', undefined, 'options');
   }
   if ('zstandard' in supplied && supplied.zstandard !== undefined && typeof supplied.zstandard !== 'function') {
-    throw new InvalidArgumentError('options.zstandard must be a Zstandard frame decoder');
+    throw new InvalidArgumentError('readIllustratorPdf: options.zstandard must be a Zstandard frame decoder', undefined, 'options.zstandard');
   }
   const unsupportedContent: unknown = 'unsupportedContent' in supplied ? supplied.unsupportedContent : undefined;
   if (unsupportedContent !== undefined && unsupportedContent !== 'skip' && unsupportedContent !== 'refuse') {
-    throw new InvalidArgumentError("options.unsupportedContent must be 'skip' or 'refuse'");
+    throw new InvalidArgumentError("readIllustratorPdf: options.unsupportedContent must be 'skip' or 'refuse'", undefined, 'options.unsupportedContent');
   }
   // Only these limits reach the load, so that no other load option an untyped caller passes changes how the PDF is read.
-  const { maxProcessedBytes, shouldStop, maxHeldBytes } = options;
+  const { shouldStop } = options;
+  const maxProcessedBytes = limit(options.maxProcessedBytes, 'maxProcessedBytes', 'readIllustratorPdf', 0);
+  // The load takes Infinity for a bound it does not hold what it reads to.
+  const maxHeldBytes =
+    options.maxHeldBytes === Number.POSITIVE_INFINITY ? options.maxHeldBytes : limit(options.maxHeldBytes, 'maxHeldBytes', 'readIllustratorPdf', 0);
   const load: ContainerLoadOptions = {
     ...(maxProcessedBytes === undefined ? null : { maxProcessedBytes }),
     ...(shouldStop === undefined ? null : { shouldStop }),

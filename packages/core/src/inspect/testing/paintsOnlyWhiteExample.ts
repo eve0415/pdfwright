@@ -1,9 +1,9 @@
-import type { PagePaint, PaintColour } from '@pdfwright/core/inspect';
+import type { PagePaint, PaintColor } from '@pdfwright/core/inspect';
 
 import { loadDocument } from '@pdfwright/core';
 import { walkPaints } from '@pdfwright/core/inspect';
 
-const isWhite = ({ space, components, alternate }: PaintColour): boolean => {
+const isWhite = ({ space, components, alternate }: PaintColor): boolean => {
   switch (space.family) {
     case 'DeviceGray':
     case 'DeviceRGB': {
@@ -22,7 +22,7 @@ const isWhite = ({ space, components, alternate }: PaintColour): boolean => {
   }
 };
 
-const leavesNoInk = (paint: PagePaint): boolean => paint.mark === 'none' || (paint.mark === 'colour' && isWhite(paint.colour));
+const leavesNoInk = (paint: PagePaint): boolean => paint.mark === 'none' || (paint.mark === 'color' && isWhite(paint.color));
 
 export const paintsOnlyWhite = (input: Uint8Array, pageIndex: number): boolean => {
   const walk = walkPaints(loadDocument(input), pageIndex, paint => (leavesNoInk(paint) ? undefined : 'stop'), { annotations: 'printable' });

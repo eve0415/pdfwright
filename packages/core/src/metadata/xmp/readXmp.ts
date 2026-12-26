@@ -1,7 +1,8 @@
 import type { WorkBudget } from '../../error/workBudget.ts';
 import type { XmlAttribute, XmlEncoding, XmlRefusal, XmlSpan, XmlToken } from './xmlTokenizer.ts';
 
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { requireBytes } from '../../bytes/requireBytes.ts';
+import { readLimit, refusedLimit } from '../../error/optionReader.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 import { DEFAULT_XML_LIMITS, decodeXml, visitXml } from './xmlTokenizer.ts';
@@ -111,7 +112,16 @@ export type ReadXmp = { readonly ok: true; readonly packet: ReadPacket } | { rea
  * - `multiple-rdf` — The packet has more than one rdf:RDF element.
  * - `not-xmp` — The RDF does not follow the XMP subset.
  */
-export type XmpRefusalReason = Exclude<XmpUnreadableReason, 'too-deep' | 'too-many-attributes' | 'too-many-tokens'>;
+export type XmpRefusalReason =
+  | 'doctype'
+  | 'undefined-entity'
+  | 'invalid-character'
+  | 'not-well-formed'
+  | 'undecodable'
+  | 'unbound-prefix'
+  | 'no-rdf'
+  | 'multiple-rdf'
+  | 'not-xmp';
 
 /** The packet `readXmp` read, or why it is not an XMP packet. */
 export type XmpReadResult = { readonly ok: true; readonly packet: XmpPacket } | { readonly ok: false; readonly reason: XmpRefusalReason };
@@ -129,22 +139,16 @@ const DEFAULT_XMP_BYTES = 16 * 1024 * 1024;
 const LONGEST_XMP_BYTES = 536_870_888;
 
 const xmpByteLimit = (options: ReadXmpOptions): number => {
-  // Only an absent limit takes the default; null is refused like any other value that is not a positive safe integer.
-  const limit = options.maxXmpBytes === undefined ? DEFAULT_XMP_BYTES : options.maxXmpBytes;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > LONGEST_XMP_BYTES) {
-    throw new InvalidArgumentError(`maxXmpBytes must be a positive safe integer of at most ${String(LONGEST_XMP_BYTES)}`);
+  const limit = readLimit('readXmp', 'maxXmpBytes', options.maxXmpBytes, 1) ?? DEFAULT_XMP_BYTES;
+  if (limit > LONGEST_XMP_BYTES) {
+    throw refusedLimit('readXmp', 'maxXmpBytes', limit, `at most ${String(LONGEST_XMP_BYTES)}`);
   }
   return limit;
 };
 
-/** The XMP token limit `options` give, the default when they give none; throws InvalidArgumentError unless it is a positive safe integer. */
-export const xmpTokenLimit = (options: ReadXmpOptions): number => {
-  const limit = options.maxXmpTokens === undefined ? DEFAULT_XML_LIMITS.maxTokens : options.maxXmpTokens;
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new InvalidArgumentError('maxXmpTokens must be a positive safe integer');
-  }
-  return limit;
-};
+/** The XMP token limit the options of the public function `call` give, the default when they give none; throws InvalidArgumentError unless it is a positive safe integer. */
+export const xmpTokenLimit = (call: string, options: Pick<ReadXmpOptions, 'maxXmpTokens'>): number =>
+  readLimit(call, 'maxXmpTokens', options.maxXmpTokens, 1) ?? DEFAULT_XML_LIMITS.maxTokens;
 
 interface Attribute extends XmlAttribute {
   readonly namespace: string | undefined;
@@ -746,10 +750,11 @@ const publicProperty = ({ namespace, localName, form, span, value }: ReadPropert
  * Values that are not simple text, a URI, an array or a structure (XMP Part 1 7.5–7.7), or that hold such a value, are reported as opaque and never interpreted, and no DOCTYPE or entity other than the five XML predefines is read.
  * A packet that is not XMP is returned with the reason; the work is linear in the length of `bytes`.
  * @throws ResourceLimitError with reason `max-xmp-bytes` past `maxXmpBytes` bytes, before decoding any, `max-xmp-tokens` past `maxXmpTokens` tokens, `xmp-depth` past 64 nested elements with start and end tags (an empty-element tag has no content and may sit one level deeper), or `xmp-attributes` past 256 attributes on one element.
- * @throws InvalidArgumentError when `maxXmpTokens` is not a positive safe integer, or `maxXmpBytes` is not one of at most 536,870,888.
+ * @throws InvalidArgumentError with reason `invalid-stream-data` when `bytes` is not a Uint8Array, and `invalid-limit` when `maxXmpTokens` is not a positive safe integer, or `maxXmpBytes` is not one of at most 536,870,888.
  */
 export const readXmp = (bytes: Uint8Array, options: ReadXmpOptions = {}): XmpReadResult => {
-  const maxTokens = xmpTokenLimit(options);
+  requireBytes('readXmp', bytes, 'bytes');
+  const maxTokens = xmpTokenLimit('readXmp', options);
   const maxBytes = xmpByteLimit(options);
   if (bytes.length > maxBytes) {
     throw new ResourceLimitError('max-xmp-bytes', `the XMP packet has more than maxXmpBytes (${String(maxBytes)}) bytes`);

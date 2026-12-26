@@ -1,12 +1,12 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { HeldCount } from '../error/heldCount.ts';
+import type { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { InspectWarning, InspectWarningReason } from './inspectWarning.ts';
 
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { shownValue } from '../error/shownValue.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { nameOf, presentValue, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { repeatsKey, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
@@ -608,13 +608,15 @@ export const selectedGroups = (value: unknown, refuse: SelectionRefusal): Select
   return { kind: 'selection', on: keys };
 };
 
-/** An inspection entry's `optionalContent` option, `default` when absent or null, with a selection checked and copied by `selectedGroups`; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the others. */
+/** An inspection entry's `optionalContent` option, `default` when absent, with a selection checked and copied by `selectedGroups`; any other mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the others. */
 export const optionalContentMode = (caller: string, value: unknown): 'ignore' | OptionalContentReading => {
-  const mode = value ?? 'default';
-  if (mode === 'default' || mode === 'ignore' || mode === 'print') {
-    return mode;
+  if (value === undefined) {
+    return 'default';
   }
-  return selectedGroups(mode, (path, shown, expected) => new InvalidArgumentError(`${caller}: ${path} ${shownValue(shown)} is not ${expected}`));
+  if (value === 'default' || value === 'ignore' || value === 'print') {
+    return value;
+  }
+  return selectedGroups(value, optionReader(caller, 'inspect-options').refused);
 };
 
 /**

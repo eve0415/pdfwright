@@ -31,6 +31,7 @@ export class EvaluationCharge {
   }
 }
 
+/** Converts `pixels` pixels of 8-bit or 16-bit interleaved components from one row buffer into another, each of which must hold them. */
 export interface RowConverters {
   readonly convertRow8: (input: Uint8Array, output: Uint8Array, pixels: number) => void;
   readonly convertRow16: (input: Uint16Array, output: Uint16Array, pixels: number) => void;

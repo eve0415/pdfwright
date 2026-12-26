@@ -1654,7 +1654,7 @@ describe('imageRows', () => {
       for (const value of [0, 1.5, '4', null]) {
         const options = Object.defineProperty({} satisfies ImageRowsOptions, 'maxScans', { value });
         expect(() => document.imageRows(reference, options)).toThrow(InvalidArgumentError);
-        expect(() => document.imageRows(reference, options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+        expect(() => document.imageRows(reference, options)).toThrow(expect.objectContaining({ reason: 'invalid-limit', argument: 'options.maxScans' }));
       }
     });
 
@@ -1942,33 +1942,33 @@ describe('imageRows', () => {
       expect(mustPropagate(error)).toBe(true);
     });
 
-    it.each<readonly [unknown, string]>([
-      [null, 'options'],
-      [false, 'options'],
-      [17, 'options'],
-      ['options', 'options'],
-      [{ maxRowBytes: -1 }, 'options.maxRowBytes'],
-      [{ maxRowBytes: 0.5 }, 'options.maxRowBytes'],
-      [{ maxRowBytes: '8' }, 'options.maxRowBytes'],
-      [{ maxProcessedBytes: -1 }, 'options.maxProcessedBytes'],
-      [{ maxFilterOutputBytes: -1 }, 'options.maxFilterOutputBytes'],
-      [{ maxCoefficientBytes: 0 }, 'options.maxCoefficientBytes'],
-      [{ maxCoefficientBytes: 1.5 }, 'options.maxCoefficientBytes'],
-      [{ maxCoefficientBytes: '8' }, 'options.maxCoefficientBytes'],
-      [{ maxScans: 0 }, 'options.maxScans'],
-      [{ maxHeldBytes: -1 }, 'options.maxHeldBytes'],
-      [{ predictorRows: 'none' }, 'options.predictorRows'],
-      [{ predictorRows: true }, 'options.predictorRows'],
-      [{ colorSpaceResources: 5 }, 'options.colorSpaceResources'],
-      [{ onIndirectRead: 17 }, 'options.onIndirectRead'],
-      [{ onWarning: 17 }, 'options.onWarning'],
-    ])('refuses the options %j with the argument %s', (options, argument) => {
+    it.each<readonly [unknown, string, string]>([
+      [null, 'options', 'stream-options'],
+      [false, 'options', 'stream-options'],
+      [17, 'options', 'stream-options'],
+      ['options', 'options', 'stream-options'],
+      [{ maxRowBytes: -1 }, 'options.maxRowBytes', 'invalid-limit'],
+      [{ maxRowBytes: 0.5 }, 'options.maxRowBytes', 'invalid-limit'],
+      [{ maxRowBytes: '8' }, 'options.maxRowBytes', 'invalid-limit'],
+      [{ maxProcessedBytes: -1 }, 'options.maxProcessedBytes', 'invalid-limit'],
+      [{ maxFilterOutputBytes: -1 }, 'options.maxFilterOutputBytes', 'invalid-limit'],
+      [{ maxCoefficientBytes: 0 }, 'options.maxCoefficientBytes', 'invalid-limit'],
+      [{ maxCoefficientBytes: 1.5 }, 'options.maxCoefficientBytes', 'invalid-limit'],
+      [{ maxCoefficientBytes: '8' }, 'options.maxCoefficientBytes', 'invalid-limit'],
+      [{ maxScans: 0 }, 'options.maxScans', 'invalid-limit'],
+      [{ maxHeldBytes: -1 }, 'options.maxHeldBytes', 'invalid-limit'],
+      [{ predictorRows: 'none' }, 'options.predictorRows', 'stream-options'],
+      [{ predictorRows: true }, 'options.predictorRows', 'stream-options'],
+      [{ colorSpaceResources: 5 }, 'options.colorSpaceResources', 'stream-options'],
+      [{ onIndirectRead: 17 }, 'options.onIndirectRead', 'stream-options'],
+      [{ onWarning: 17 }, 'options.onWarning', 'stream-options'],
+    ])('refuses the options %j with the argument %s', (options, argument, reason) => {
       const document = load();
       const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
       const objects = internalObjects(document);
       const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions(options)));
       expect(open).toThrow(InvalidArgumentError);
-      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options', argument }));
+      expect(open).toThrow(expect.objectContaining({ reason, argument }));
     });
   });
 
@@ -2270,7 +2270,7 @@ describe('imageRows', () => {
           // @ts-expect-error -- a caller without type checking can pass any value.
           const open = () => document.imageRows(reference, { maxProcessedBytes: value });
           expect(open).toThrow(InvalidArgumentError);
-          expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+          expect(open).toThrow(expect.objectContaining({ reason: 'invalid-limit' }));
         }
       },
     );
@@ -2390,7 +2390,7 @@ describe('imageRows', () => {
           // @ts-expect-error -- a caller without type checking can pass any value.
           const open = () => document.imageRows(target, { maxFilterOutputBytes: value });
           expect(open).toThrow(InvalidArgumentError);
-          expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+          expect(open).toThrow(expect.objectContaining({ reason: 'invalid-limit' }));
         }
       },
     );

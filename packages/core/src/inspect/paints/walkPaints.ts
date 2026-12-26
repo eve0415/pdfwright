@@ -1,12 +1,15 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning, InspectWarningCode } from '../../content/inspectWarning.ts';
 import type {
+  AnnotationSelection,
   ColorSpaceUse,
+  ContentLimits,
   ContentSource,
   DrawEvent,
   DrawnEvent,
   DrawShape,
   InterpretControl,
+  InterpreterLimits,
   InterpretOptions,
   MarkedContent,
   MissingAppearanceEvent,
@@ -25,7 +28,7 @@ import { sameBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes, withoutParameters } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
-  DEFAULT_MAX_GLYPHS,
+  inspectedAnnotations,
   INSPECTION_KEPT_CONTENT_LIMITS,
   interpretationHolders,
   interpretPage,
@@ -38,9 +41,10 @@ import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
-import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { heldBytesCap, processedBytesCap, requireInternals, requirePage, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { optionReader } from '../../error/optionReader.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
@@ -65,21 +69,15 @@ const MCID = pdfName('MCID').bytes;
 /** What each object number the walk reads is counted at under a held-bytes ledger with a bound, kept to check how the object is written once the walk ends: 80, above the 69.8 bytes a number, at most, that 4,097 to 262,145 numbers held in a set and in the arrays the check makes from it, on Node 26, measured as heap used plus ArrayBuffers after a forced collection, with 8 bytes more for the copy the sorted array is made from. */
 const READ_OBJECT_HELD_BYTES = 80;
 
-/** Selects which annotations are walked, how optional content is read, and the interpreter limits of the page; an option outside its type throws InvalidArgumentError. */
-export interface WalkPaintsOptions {
+/** Selects which annotations are walked, how optional content is read, and the limits on the page, which count a form's content at each draw that is walked (see `forms`); an option outside its type throws InvalidArgumentError. */
+export interface WalkPaintsOptions extends ContentLimits {
   /** Whose normal appearances are walked after the page content: those that print (ISO 32000-1:2008, 12.5.3, Table 165), all, or none, the default. Each annotation of an Annots array an edit set, written in a page dictionary an edit set or as an object an edit set or added, is charged 1,024 processed bytes before it is read, since no parse charges it. */
-  readonly annotations?: 'printable' | 'none' | 'all';
+  readonly annotations?: AnnotationSelection;
   /** `default` reads optional content under the document's default configuration, as a printing application does (8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every paint as visible, as a reader without optional content support draws it; an `OptionalContentSelection` turns on the listed groups whose references `on` holds and turns off every other, reading membership dictionaries, OC entries and the configuration's Intent as `default` does (8.11.4.3, Table 101); `ignore` is not every group on, since a membership dictionary with policy AllOff or a visibility expression `[/Not …]` hides its content when every group is on. Default `default`. */
   readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
-  /** The content operations the page may execute, counting a form's operations each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 10,000,000. */
-  readonly maxOperations?: number;
-  /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
-  readonly maxContentBytes?: number;
-  /** The glyphs the page's text may show, counting a form's glyphs each time it is drawn and walked (see `forms`) and a Type 3 glyph procedure's each time it runs; past it ResourceLimitError is thrown. Default 1,000,000. */
-  readonly maxGlyphs?: number;
   /**
    * The bytes the whole call may process, including the objects and streams it parses and decodes, the tint transforms it evaluates and, in `once-per-state` mode, the resource chains it builds past 4,096. Past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback, is inside the cap: a paint callback's own reads of the document count against the walk's cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback, is inside the cap: a paint callback's own reads of the document count against the walk's cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap.
    */
   readonly maxProcessedBytes?: number;
   /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs. */
@@ -93,7 +91,7 @@ export interface WalkPaintsOptions {
    */
   readonly forms?: 'every-draw' | 'once-per-state';
   /**
-   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and a bounded call made from `visit` or a `cmapProvider` counts what it holds of its own in this call's bound, which bounds it even without a bound of its own; what the document holds is counted once, in the outermost call (CWE-770).
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and a bounded call made from `visit` or a `cmapProvider` counts what it holds of its own in this call's bound, which bounds it even without a bound of its own; what the document holds is counted once, in the outermost call (CWE-770).
    * It counts the number of each object the walk reads, at 80 bytes, kept to check how each is written once the walk ends, and the object streams decoded again to read how objects are written, each buffer before it is allocated, the least recently read dropped for another; with `forms: 'once-per-state'`, each key of a form's state and each description keys share that the walk keeps, at 144 bytes beside two for each UTF-16 code unit, up to the 4,096 states and 1,048,576 characters above, and each resource name of more than 64 bytes kept for a read of content in the same way; the tint transforms kept, as the walk counts what they read and decode for its bound on them, and each stream a transform decodes as it decodes, each buffer before it is allocated, with 640 bytes for each evaluation kept and 16 for each number the evaluations hold; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups and a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The paints go to `visit` and are not kept. The figures are deterministic, not the heap.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
@@ -161,12 +159,12 @@ export type PaintColorSpace =
  * A colour a paint deposits, resolved: its components clamped to the space's ranges, after Default colour space substitution (ISO 32000-1:2008, 8.6.5.6) and an Indexed space's lookup (8.6.6.3).
  * For a Separation or DeviceN space, `alternate` is the colour its tint transform gives in the alternate space (8.6.6.4), which a device without the colorants paints; undefined in any other space.
  */
-export interface PaintColour {
+export interface PaintColor {
   readonly space: PaintColorSpace;
   readonly components: ReadonlyArray<number>;
   /** Whether a Default colour space replaced the device space the content gave. */
   readonly substituted: boolean;
-  readonly alternate: PaintColour | undefined;
+  readonly alternate: PaintColor | undefined;
 }
 
 /** A content stream a paint is in, outermost first: the page, a form, a tiling pattern's cell, a Type 3 glyph procedure with the name of its glyph and its first operator, d0 or d1 (Table 113), an annotation's appearance, or the group of a soft mask; a stream is named by its object number where it is an indirect object. */
@@ -182,7 +180,7 @@ export type PaintSource =
       /** The object number of the pattern's stream, undefined where it is not an indirect object. */
       readonly objectNumber: number | undefined;
       /** Whether the pattern is coloured (PaintType 1), not uncoloured (PaintType 2; 8.7.3.3). */
-      readonly coloured: boolean;
+      readonly colored: boolean;
     }
   | {
       readonly kind: 'type3-glyph';
@@ -234,28 +232,28 @@ export type NoMarkReason = 'optional-content' | 'alpha' | 'soft-mask-group' | 'e
  *
  * - `image-samples` — An image, whose samples are not read.
  * - `shading` — A shading, or a shading pattern.
- * - `colour-unresolved` — A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read.
+ * - `color-unresolved` — A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read.
  * - `none-colorant` — A Separation space whose colorant is None, or a DeviceN space whose colorants are all None. ISO 32000-1:2008, 8.6.6.4 requires no visible output, but MuPDF 1.25.1 paints the Separation space and Ghostscript 10.05.1 paints the DeviceN space in the alternate space.
  * - `no-appearance` — An annotation without a normal appearance to draw, or a widget whose appearance a reader constructs (12.7.2, NeedAppearances), which renderers draw differently.
- * - `default-colour-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. MuPDF 1.25.1 skips non-ICCBased replacements. Ghostscript 10.05.1 uses the nearest stream drawing the content that has a Default space, and Poppler 25.03 uses the stream that selected the colour.
+ * - `default-color-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. MuPDF 1.25.1 skips non-ICCBased replacements. Ghostscript 10.05.1 uses the nearest stream drawing the content that has a Default space, and Poppler 25.03 uses the stream that selected the colour.
  * - `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC. MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries differently. Poppler 25.03 reads an unknown policy differently.
  * - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
  * - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
  * - `geometry-not-finite` — The current transformation matrix at the paint, or at the paint that draws the tiling pattern whose cell it is in, is not finite, as products of finite `cm` operands can make it (ISO 32000-1:2008, 8.3.4), so the paint has no position and `renderPage` does not draw it; it is given in place of any other reason the colour is unknown.
- * - `type3-stroke-colour` — A paint of a `d1` Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text. ISO 32000-1:2008, 9.3.6 and Table 113 paint the glyph in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour.
+ * - `type3-stroke-color` — A paint of a `d1` Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text. ISO 32000-1:2008, 9.3.6 and Table 113 paint the glyph in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour.
  */
 export type UnknownReason =
   | 'image-samples'
   | 'shading'
-  | 'colour-unresolved'
+  | 'color-unresolved'
   | 'none-colorant'
   | 'no-appearance'
-  | 'default-colour-space'
+  | 'default-color-space'
   | 'optional-content'
   | 'blend-mode'
   | 'transfer-function'
   | 'geometry-not-finite'
-  | 'type3-stroke-colour';
+  | 'type3-stroke-color';
 
 /** What every paint carries. */
 export interface PaintCommon {
@@ -289,24 +287,24 @@ export interface PaintCommon {
 }
 
 /**
- * One painting operation of a page, and what it marks: `none` when it leaves no mark, `colour` when it deposits `colour` composited Normal with no transfer function, `unknown` when the walk cannot say what colour it leaves.
- * `none` is given before `unknown`, and `unknown` before `colour`; an `unknown` paint carries the colour where it is resolved.
+ * One painting operation of a page, and what it marks: `none` when it leaves no mark, `color` when it deposits `color` composited Normal with no transfer function, `unknown` when the walk cannot say what colour it leaves.
+ * `none` is given before `unknown`, and `unknown` before `color`; an `unknown` paint carries the colour where it is resolved.
  */
 export type PagePaint = PaintCommon &
   (
     | { readonly mark: 'none'; readonly noMarkBecause: NoMarkReason }
-    | { readonly mark: 'colour'; readonly colour: PaintColour }
-    | { readonly mark: 'unknown'; readonly unknownBecause: UnknownReason; readonly colour: PaintColour | undefined }
+    | { readonly mark: 'color'; readonly color: PaintColor }
+    | { readonly mark: 'unknown'; readonly unknownBecause: UnknownReason; readonly color: PaintColor | undefined }
   );
 
 // What a paint marks, apart from what every paint carries; frozen, and shared between paints.
 type Outcome =
   | { readonly mark: 'none'; readonly noMarkBecause: NoMarkReason }
-  | { readonly mark: 'colour'; readonly colour: PaintColour }
-  | { readonly mark: 'unknown'; readonly unknownBecause: UnknownReason; readonly colour: PaintColour | undefined };
+  | { readonly mark: 'color'; readonly color: PaintColor }
+  | { readonly mark: 'unknown'; readonly unknownBecause: UnknownReason; readonly color: PaintColor | undefined };
 
 const none = (noMarkBecause: NoMarkReason): Outcome => Object.freeze({ mark: 'none', noMarkBecause });
-const unknown = (unknownBecause: UnknownReason): Outcome => Object.freeze({ mark: 'unknown', unknownBecause, colour: undefined });
+const unknown = (unknownBecause: UnknownReason): Outcome => Object.freeze({ mark: 'unknown', unknownBecause, color: undefined });
 
 const NONE = {
   'optional-content': none('optional-content'),
@@ -315,8 +313,8 @@ const NONE = {
   'empty-pattern': none('empty-pattern'),
 } as const satisfies Record<NoMarkReason, Outcome>;
 
-const UNRESOLVED = Object.freeze({ mark: 'unknown', unknownBecause: 'colour-unresolved', colour: undefined } as const);
-const TYPE3_STROKE_COLOUR = unknown('type3-stroke-colour');
+const UNRESOLVED = Object.freeze({ mark: 'unknown', unknownBecause: 'color-unresolved', color: undefined } as const);
+const TYPE3_STROKE_COLOUR = unknown('type3-stroke-color');
 const IMAGE_SAMPLES = unknown('image-samples');
 const SHADING = unknown('shading');
 const NO_APPEARANCE = unknown('no-appearance');
@@ -327,8 +325,6 @@ const CELLS = Symbol('cells');
 const DEVICE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab'] as const;
 
 const deviceFamily = (family: string): (typeof DEVICE_FAMILIES)[number] | undefined => DEVICE_FAMILIES.find(name => name === family);
-
-const FORM_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['forms']>>(['every-draw', 'once-per-state']);
 
 const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ kind: 'page' })]);
 const NO_MARKED_CONTENT: ReadonlyArray<PaintMarkedContent> = Object.freeze([]);
@@ -389,7 +385,7 @@ const underDefaults = (
 };
 
 // The components and names are charged as they are compared (CWE-770).
-const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean => {
+const sameColour = (left: PaintColor | undefined, right: PaintColor | undefined): boolean => {
   if (left === undefined || right === undefined || left === right) {
     return left === right;
   }
@@ -413,7 +409,7 @@ const freezeSource = (source: ContentSource): PaintSource => {
       return Object.freeze({ kind: 'form', objectNumber: source.reference?.objectNumber });
     }
     case 'tiling-pattern': {
-      return Object.freeze({ kind: 'tiling-pattern', objectNumber: source.reference?.objectNumber, coloured: source.coloured });
+      return Object.freeze({ kind: 'tiling-pattern', objectNumber: source.reference?.objectNumber, colored: source.coloured });
     }
     case 'type3-glyph': {
       return Object.freeze({ kind: 'type3-glyph', objectNumber: source.reference?.objectNumber, glyphName: source.glyphName, described: source.described });
@@ -458,7 +454,7 @@ export interface PaintWalkHandle<E extends object> {
   /** A count named `holder` on the call's held-bytes ledger while it has a bound, counted at `multiplier`, undefined otherwise; what it holds when the walk ends, returns or throws, is given back then. */
   readonly account: (holder: string, multiplier?: HeldMultiplier) => HeldCount | undefined;
   /** With `PaintExtension.fullTints`, the alternate colour at tint 1.0 of the Separation colour the walk resolved for an event's space at `owner`, directly or as an Indexed space's base, resolved as a paint's `alternate` is; undefined where the walk resolved no alternate colour there, for any other space, for the colorants All and None, for an image and a shading, whose space the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is taken from what resolving the colour kept, so it reads nothing. */
-  readonly fullTintAlternate: (event: PaintEvent, owner: number) => PaintColour | undefined;
+  readonly fullTintAlternate: (event: PaintEvent, owner: number) => PaintColor | undefined;
   /** How the Default colour spaces around an image event replace the device space its samples are in, their Indexed space's base is or their Separation or DeviceN space's alternate is, judged as a paint's are: the space, `unknown` where renderers would take different ones, and undefined where nothing replaces it or the image has no such space. */
   readonly imageSubstitute: (event: PaintEvent) => PaintColorSpace | 'unknown' | undefined;
 }
@@ -528,11 +524,11 @@ class PaintWalker<G extends object, E extends object> {
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
   private readonly contested = new WeakMap<Outcome, Outcome>();
-  private readonly comparedColours = new WeakMap<PaintColour, WeakMap<PaintColour, boolean>>();
+  private readonly comparedColours = new WeakMap<PaintColor, WeakMap<PaintColor, boolean>>();
   // With `PaintExtension.fullTints`, the colour at tint 1.0 that goes with each colour `colourIn` resolved in a Separation space, the alternate the space's tint transform gives at 1.0, and with each alternate colour resolved beside one, the alternate space's colour at 1.0.
-  private readonly fullTintOf: WeakMap<PaintColour, PaintColour | undefined> | undefined;
+  private readonly fullTintOf: WeakMap<PaintColor, PaintColor | undefined> | undefined;
   // The alternate colour at tint 1.0 of each Separation space object under each resource chain, dropped at an edit, which can change the tint transform a kept one read.
-  private fullTints = new WeakMap<PdfObject, WeakMap<ResourceChain, PaintColour | undefined>>();
+  private fullTints = new WeakMap<PdfObject, WeakMap<ResourceChain, PaintColor | undefined>>();
   private fullTintRevision = 0;
   // What `imageSubstitute` gave for each resource chain, by the device family, dropped at an edit, which can change a Default space.
   private imageSubstitutes = new WeakMap<ResourceChain, Map<string, PaintColorSpace | 'unknown' | undefined>>();
@@ -947,12 +943,12 @@ class PaintWalker<G extends object, E extends object> {
     const substituted = space !== given;
     let doubted = !agreed || (substituted && described.family !== 'ICCBased');
     if (described.family !== 'Separation' && described.family !== 'DeviceN') {
-      const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate: undefined });
+      const colour: PaintColor = Object.freeze({ space: described, components: clamped, substituted, alternate: undefined });
       // `fullTint` holds the components the tint transform gives at 1.0 in this alternate space, read with the space and resources the colour at the painted tint read.
       if (fullTint !== undefined && fullTint.length === components.length) {
         this.fullTintOf?.set(colour, Object.freeze({ space: described, components: clamp(fullTint), substituted, alternate: undefined }));
       }
-      return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-colour-space', colour } : { mark: 'colour', colour });
+      return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-color-space', color: colour } : { mark: 'color', color: colour });
     }
     if (alternateSpace) {
       return UNRESOLVED;
@@ -964,17 +960,17 @@ class PaintWalker<G extends object, E extends object> {
         ? this.fullTintsUnder(space)
         : undefined;
     const known = fullTints?.has(chain) === true;
-    let alternate: PaintColour | undefined;
+    let alternate: PaintColor | undefined;
     if (evaluated !== undefined) {
       const full = fullTints === undefined || known ? undefined : this.tints.alternate(space, [1], space === given ? reference : undefined);
       // 8.6.5.6 replaces the alternate space by a Default space "only if the alternate colour space is actually selected", as it is where the alternate is painted.
       const resolved = this.colourIn(evaluated.space, evaluated.components, chain, true, undefined, full?.components);
-      if (resolved.mark === 'colour' || (resolved.mark === 'unknown' && resolved.unknownBecause === 'default-colour-space')) {
-        alternate = resolved.colour;
+      if (resolved.mark === 'color' || (resolved.mark === 'unknown' && resolved.unknownBecause === 'default-color-space')) {
+        alternate = resolved.color;
         doubted ||= resolved.mark === 'unknown';
       }
     }
-    const colour: PaintColour = Object.freeze({ space: described, components: clamped, substituted, alternate });
+    const colour: PaintColor = Object.freeze({ space: described, components: clamped, substituted, alternate });
     if (fullTints !== undefined && alternate !== undefined) {
       const fullAlternate = known ? fullTints.get(chain) : this.fullTintOf?.get(alternate);
       fullTints.set(chain, fullAlternate);
@@ -985,12 +981,12 @@ class PaintWalker<G extends object, E extends object> {
       (described.family === 'Separation' && described.colorant === 'None') ||
       (described.family === 'DeviceN' && described.colorants.every(name => name === 'None'))
     ) {
-      return Object.freeze({ mark: 'unknown', unknownBecause: 'none-colorant', colour });
+      return Object.freeze({ mark: 'unknown', unknownBecause: 'none-colorant', color: colour });
     }
     if (alternate === undefined) {
-      return Object.freeze({ mark: 'unknown', unknownBecause: 'colour-unresolved', colour });
+      return Object.freeze({ mark: 'unknown', unknownBecause: 'color-unresolved', color: colour });
     }
-    return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-colour-space', colour } : { mark: 'colour', colour });
+    return Object.freeze(doubted ? { mark: 'unknown', unknownBecause: 'default-color-space', color: colour } : { mark: 'color', color: colour });
   }
 
   // What a paint in a Pattern space marks; see `patternMark`.
@@ -1097,7 +1093,7 @@ class PaintWalker<G extends object, E extends object> {
     const extra = this.extension.fields(operation, event, shape, sequence, transform, owner);
     // A paint that marks has no position to mark under a matrix that is not finite.
     const marked: Outcome =
-      transform === undefined && outcome.mark !== 'none' ? { mark: 'unknown', unknownBecause: 'geometry-not-finite', colour: outcome.colour } : outcome;
+      transform === undefined && outcome.mark !== 'none' ? { mark: 'unknown', unknownBecause: 'geometry-not-finite', color: outcome.color } : outcome;
     return {
       sequence,
       operation,
@@ -1144,7 +1140,7 @@ class PaintWalker<G extends object, E extends object> {
     if (resolution === undefined) {
       return UNRESOLVED;
     }
-    if (resolution.mark !== 'colour') {
+    if (resolution.mark !== 'color') {
       return resolution;
     }
     const { state } = event;
@@ -1164,25 +1160,25 @@ class PaintWalker<G extends object, E extends object> {
     }
     let hidden = this.contested.get(outcome);
     if (hidden === undefined) {
-      hidden = Object.freeze({ mark: 'unknown', unknownBecause: 'optional-content', colour: outcome.colour });
+      hidden = Object.freeze({ mark: 'unknown', unknownBecause: 'optional-content', color: outcome.color });
       this.contested.set(outcome, hidden);
     }
     return hidden;
   }
 
   // A resolved colour that a blend mode or transfer function makes unknown, made once for each colour.
-  private qualified(resolution: Outcome & { readonly mark: 'colour' }, reason: 'blend-mode' | 'transfer-function'): Outcome {
+  private qualified(resolution: Outcome & { readonly mark: 'color' }, reason: 'blend-mode' | 'transfer-function'): Outcome {
     const cache = reason === 'blend-mode' ? this.blended : this.transferred;
     let outcome = cache.get(resolution);
     if (outcome === undefined) {
-      outcome = Object.freeze({ mark: 'unknown', unknownBecause: reason, colour: resolution.colour });
+      outcome = Object.freeze({ mark: 'unknown', unknownBecause: reason, color: resolution.color });
       cache.set(resolution, outcome);
     }
     return outcome;
   }
 
   // Whether two colours are the same, compared once however many paints of a run of text share them.
-  private sameColours(left: PaintColour, right: PaintColour): boolean {
+  private sameColours(left: PaintColor, right: PaintColor): boolean {
     let byRight = this.comparedColours.get(left);
     let same = byRight?.get(right);
     if (same === undefined) {
@@ -1197,7 +1193,7 @@ class PaintWalker<G extends object, E extends object> {
   }
 
   // The alternate colours at tint 1.0 kept for a Separation space object, by resource chain; an edit drops them all.
-  private fullTintsUnder(space: PdfObject): WeakMap<ResourceChain, PaintColour | undefined> {
+  private fullTintsUnder(space: PdfObject): WeakMap<ResourceChain, PaintColor | undefined> {
     if (this.fullTintRevision !== this.objects.objectRevision) {
       this.fullTintRevision = this.objects.objectRevision;
       this.fullTints = new WeakMap();
@@ -1211,14 +1207,14 @@ class PaintWalker<G extends object, E extends object> {
   }
 
   // See `PaintWalkHandle.fullTintAlternate`. Only a space `outcomeOf` resolved is looked up, from the resolution it kept: the walk builds an image or shading paint without resolving its space, and a Type 3 text paint in `flush`.
-  private fullTintAlternate(event: PaintEvent, owner: number): PaintColour | undefined {
+  private fullTintAlternate(event: PaintEvent, owner: number): PaintColor | undefined {
     const operation = this.operationOf(event, owner);
     const use = useOf(event, owner);
     if (this.fullTintOf === undefined || use === undefined || operation === 'image' || operation === 'shading' || isType3Text(event)) {
       return undefined;
     }
     const resolution = this.resolutions.get(use)?.get(event.resourceChain);
-    const colour = resolution === undefined || resolution === CELLS || resolution.mark === 'none' ? undefined : resolution.colour;
+    const colour = resolution === undefined || resolution === CELLS || resolution.mark === 'none' ? undefined : resolution.color;
     return colour === undefined ? undefined : this.fullTintOf.get(colour);
   }
 
@@ -1281,11 +1277,11 @@ class PaintWalker<G extends object, E extends object> {
       const operation = this.operationOf(event, owner);
       let outcome = this.outcomeOf(event, operation, owner, useOf(event, owner));
       // 9.3.6 has a d1 glyph painted in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour where the mode strokes; where the two differ, the colour is unknown.
-      if (d1 && outcome?.mark === 'colour' && STROKING_MODES.has(event.state.renderMode)) {
+      if (d1 && outcome?.mark === 'color' && STROKING_MODES.has(event.state.renderMode)) {
         const stroked = this.outcomeOf(event, operation, owner, event.state.stroke);
-        if (stroked?.mark !== 'colour') {
+        if (stroked?.mark !== 'color') {
           outcome = UNRESOLVED;
-        } else if (!this.sameColours(stroked.colour, outcome.colour)) {
+        } else if (!this.sameColours(stroked.color, outcome.color)) {
           outcome = TYPE3_STROKE_COLOUR;
         }
       }
@@ -1386,7 +1382,7 @@ class PaintWalker<G extends object, E extends object> {
 /**
  * Walks the paints of a zero-based page in content order, then those of the chosen annotations, calling `visit` with each until it returns `'stop'`: every fill, stroke, glyph fill or stroke, image, image mask and shading, in forms, tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, and each chosen annotation whose appearance is missing.
  * A fill and stroke (`B`) and text that fills and strokes give two paints, fill first. A tiling pattern's paint and a Type 3 glyph's text are not paints of their own: their cell's or procedure's paints follow. Paths that only clip and text in render modes that paint nothing are not paints.
- * Each paint says what it marks (`mark`): `none` with the reason it leaves no mark, `colour` with the colour it deposits, or `unknown` with the reason the walk cannot say, which a caller deciding what the page shows treats as anything.
+ * Each paint says what it marks (`mark`): `none` with the reason it leaves no mark, `color` with the colour it deposits, or `unknown` with the reason the walk cannot say, which a caller deciding what the page shows treats as anything.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
  * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. No `transform` or `alpha` given to `visit` holds NaN or infinity: a paint whose current transformation matrix is not finite, or that is in the cell of a tiling pattern drawn under such a matrix, is given with `transform: undefined`, a `bad-operands` warning and, unless it leaves no mark, `unknownBecause: 'geometry-not-finite'`, and one whose alpha is not finite with `alpha: undefined` and a `bad-operands` warning. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, which throws ResourceLimitError `max-held-bytes`. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
  */
@@ -1407,13 +1403,16 @@ export const walkPaintsHeld = (
   options: WalkPaintsOptions,
   ledger: HeldBytes | undefined,
 ): PaintWalk =>
-  runPaintWalk('walkPaints', document, pageIndex, visit, options, NO_EXTENSION, ledger, () => {
-    const forms = options.forms ?? 'every-draw';
-    if (!FORM_MODES.has(forms)) {
-      throw new InvalidArgumentError(`walkPaints: forms ${shownValue(forms)} is not one of every-draw, once-per-state`);
-    }
-    return forms;
-  });
+  runPaintWalk(
+    'walkPaints',
+    document,
+    pageIndex,
+    visit,
+    options,
+    NO_EXTENSION,
+    ledger,
+    () => optionReader('walkPaints', 'inspect-options').oneOf('forms', options.forms, ['every-draw', 'once-per-state']) ?? 'every-draw',
+  );
 
 /**
  * Runs a walk of a page's paints for `call`, which names the call in the errors it throws: checks the document, `visit` and the options walkPaints takes but `forms`, which `formsOf` reads and checks after the content limits, and walks with `extension`'s fields on each paint and its events beside them, under `ledger` in place of the ledger `maxHeldBytes` makes when it is given.
@@ -1429,21 +1428,24 @@ export const runPaintWalk = <G extends object, E extends object>(
   formsOf: () => NonNullable<WalkPaintsOptions['forms']>,
 ): PaintWalk =>
   withCappedDocumentOperation(document, processedBytesCap(call, options), () => {
-    const parts = inspectedInternals(document);
+    const parts = requireInternals(document, call);
+    requirePage(parts.pages, call, pageIndex);
     // A callback without type checking can be anything.
     const callback: unknown = visit;
     if (typeof callback !== 'function') {
-      throw new InvalidArgumentError(`${call}: visit is not a function`);
+      throw new InvalidArgumentError(`${call}: visit ${shownValue(callback)} is not a function`, 'inspect-options', 'visit');
     }
     const limits = interpreterLimits(call, options);
+    const annotations = inspectedAnnotations(call, options.annotations) ?? 'none';
     const mode = optionalContentMode(call, options.optionalContent);
     const forms = formsOf();
     const held = ledger ?? callLedger(call, heldBytesCap(call, options, parts));
-    return withHeldDocument(parts, held, holding => walk(parts, pageIndex, visit, options, { limits, mode, forms }, extension, holding));
+    return withHeldDocument(parts, held, holding => walk(parts, pageIndex, visit, options, { limits, annotations, mode, forms }, extension, holding));
   });
 
 interface WalkSettings {
-  readonly limits: ReturnType<typeof interpreterLimits>;
+  readonly limits: InterpreterLimits;
+  readonly annotations: AnnotationSelection;
   readonly mode: ReturnType<typeof optionalContentMode>;
   readonly forms: NonNullable<WalkPaintsOptions['forms']>;
 }
@@ -1458,7 +1460,7 @@ const walk = <G extends object, E extends object>(
   extension: PaintExtension<G, E>,
   holding: HeldBytes | undefined,
 ): PaintWalk => {
-  const { limits, mode, forms } = settings;
+  const { limits, annotations, mode, forms } = settings;
   const fonts = new FontCache(parts, options.cmapProvider, 'least-recently-used', 'all', {
     metrics: holding?.account('The font metrics lookups'),
     kept: holding?.account('The font cache', FONT_CACHE_HELD),
@@ -1486,8 +1488,7 @@ const walk = <G extends object, E extends object>(
           ...limits,
           ...INSPECTION_KEPT_CONTENT_LIMITS,
           ...(clips === undefined ? null : { maxClipPaths: clips.maxClipPaths, maxClipPathBytes: clips.maxClipPathBytes, lostTextClips: 'keep' }),
-          maxGlyphs: options.maxGlyphs ?? DEFAULT_MAX_GLYPHS,
-          annotations: options.annotations ?? 'none',
+          annotations,
           optionalContent: reader,
           // The groups each paint is under, which optional content ignored does not read.
           optionalContentRecording: reader === 'ignore' ? 'off' : 'record',

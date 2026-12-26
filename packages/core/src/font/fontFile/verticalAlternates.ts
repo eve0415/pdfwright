@@ -1,9 +1,8 @@
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { readLimit } from '../../error/optionReader.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { parsedOrError } from '../../error/unreadable.ts';
-
-import { positiveInteger } from './fontTables.ts';
 
 // The vertical alternates of a font: the single substitutions of the GSUB `vert` feature, read on first use and nothing else of GSUB.
 // Citations are to OpenType 1.9.1: "Common" is the OpenType Layout Common Table Formats chapter and "GSUB" the GSUB chapter.
@@ -34,11 +33,12 @@ const DEFAULT_MAX_VERTICAL_LOOKUPS = 256;
 const DEFAULT_MAX_COVERAGE_RECORDS = 16_384;
 const DEFAULT_MAX_VERTICAL_SUBSTITUTIONS = 131_072;
 
-/** The limits the options set, with the defaults for those they leave out; a limit that is not a positive integer throws InvalidArgumentError. */
+/** The limits the options of `parseOpenTypeFont` set, with the defaults for those they leave out; a limit that is not a positive safe integer throws InvalidArgumentError. */
 export const verticalLayoutLimits = (options: VerticalLayoutLimitOptions): VerticalLayoutLimits => ({
-  maxVerticalLookups: positiveInteger(options.maxVerticalLookups ?? DEFAULT_MAX_VERTICAL_LOOKUPS, 'maxVerticalLookups'),
-  maxCoverageRecords: positiveInteger(options.maxCoverageRecords ?? DEFAULT_MAX_COVERAGE_RECORDS, 'maxCoverageRecords'),
-  maxVerticalSubstitutions: positiveInteger(options.maxVerticalSubstitutions ?? DEFAULT_MAX_VERTICAL_SUBSTITUTIONS, 'maxVerticalSubstitutions'),
+  maxVerticalLookups: readLimit('parseOpenTypeFont', 'maxVerticalLookups', options.maxVerticalLookups, 1) ?? DEFAULT_MAX_VERTICAL_LOOKUPS,
+  maxCoverageRecords: readLimit('parseOpenTypeFont', 'maxCoverageRecords', options.maxCoverageRecords, 1) ?? DEFAULT_MAX_COVERAGE_RECORDS,
+  maxVerticalSubstitutions:
+    readLimit('parseOpenTypeFont', 'maxVerticalSubstitutions', options.maxVerticalSubstitutions, 1) ?? DEFAULT_MAX_VERTICAL_SUBSTITUTIONS,
 });
 
 // Tags are compared as the four bytes the table stores, packed into one number.

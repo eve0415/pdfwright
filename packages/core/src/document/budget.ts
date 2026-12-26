@@ -2,10 +2,11 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { absorbRejection, deferred } from '../operation/deferredResult.ts';
 import { isStopCallback, operationBudgets, stopCheck, withScope } from '../operation/operation.ts';
 
-import { internalsOf } from './documentInternals.ts';
+import { internalsOf, requireInternals } from './documentInternals.ts';
 
 /** The limits of a budget. Each defaults to, and is capped at, the smallest of the budget's documents' own limit of that name. */
 export interface BudgetOptions {
@@ -59,15 +60,7 @@ export interface Budget {
   run<T>(run: () => BudgetResult<T>): T;
 }
 
-const limit = (value: unknown, name: string): number => {
-  if (value === undefined) {
-    return Number.POSITIVE_INFINITY;
-  }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new InvalidArgumentError(`createBudget: ${name} must be a non-negative integer`, 'budget-options');
-  }
-  return value;
-};
+const reader = optionReader('createBudget', 'budget-options');
 
 // An ordinary object, made by a literal or with a null prototype, rather than an array, a date, a map or a class instance, whose properties would not be the options.
 const plain = (value: unknown): boolean => {
@@ -99,35 +92,31 @@ const use = (budget: WorkBudget): BudgetUse => ({ limit: budget.limit, spent: bu
  * Work is counted, not calls: a read served from a document's caches costs nothing. Work that a function taking no document does inside an entry and charges to the running operation, such as `createPdfFunction` joining segmented sample data, also counts against the budget. A call on a document not listed runs under its own budgets, as does `loadDocument` and anything that loads a document internally. A `toStream` stream of a streamed save, and any read of one outside an entry, has budgets of its own.
  * An entry made inside a running call or entry on any of its documents, of this budget or another, lies inside the nearest such call or entry on each of them: every charge counts against the budget and the outer one at once, so the entry never spends more than the outer has left, and an entry of this budget inside another entry of it charges the budget once.
  * Two promise chains that enter one budget share its allowance: whichever entry runs it out throws, and every later entry of either chain is refused.
- * Throws InvalidArgumentError with reason `budget-documents` for an empty list or a value `loadDocument` did not return, and `budget-options` for options that are not a plain object or a limit that is not a non-negative safe integer, `Infinity` aside for `maxSourceReadBytes`.
+ * Throws InvalidArgumentError with reason `budget-documents` for an empty list, `document-handle` for a value `loadDocument` did not return, `budget-options` for options that are not a plain object, and `invalid-limit` for a limit that is not a non-negative safe integer, `Infinity` aside for `maxSourceReadBytes`.
  */
 export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: BudgetOptions = {}): Budget => {
   const given: unknown = documents;
   if (!Array.isArray(given) || given.length === 0) {
-    throw new InvalidArgumentError('createBudget: documents must list at least one loaded document', 'budget-documents');
+    throw new InvalidArgumentError('createBudget: documents must list at least one loaded document', 'budget-documents', 'documents');
   }
   // A copy, so that a change to the caller's array cannot add or remove a document afterwards.
   const listed = [...documents];
   const settings: unknown = options;
   if (!plain(settings)) {
-    throw new InvalidArgumentError('createBudget: options must be a plain object', 'budget-options');
+    throw reader.refused('options', settings, 'a plain object');
   }
-  let maxProcessedBytes = limit(options.maxProcessedBytes, 'maxProcessedBytes');
-  let maxImageBytes = limit(options.maxImageBytes, 'maxImageBytes');
-  let maxSourceReadBytes =
-    options.maxSourceReadBytes === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : limit(options.maxSourceReadBytes, 'maxSourceReadBytes');
+  let maxProcessedBytes = reader.limit('maxProcessedBytes', options.maxProcessedBytes) ?? Number.POSITIVE_INFINITY;
+  let maxImageBytes = reader.limit('maxImageBytes', options.maxImageBytes) ?? Number.POSITIVE_INFINITY;
+  let maxSourceReadBytes = reader.unboundedLimit('maxSourceReadBytes', options.maxSourceReadBytes) ?? Number.POSITIVE_INFINITY;
   for (const document of listed) {
-    const parts = internalsOf(document);
-    if (parts === undefined) {
-      throw new InvalidArgumentError('createBudget: every document must be one loadDocument returned', 'budget-documents');
-    }
+    const parts = requireInternals(document, 'createBudget', 'documents');
     maxProcessedBytes = Math.min(maxProcessedBytes, parts.maxProcessedBytes);
     maxImageBytes = Math.min(maxImageBytes, parts.maxImageBytes);
     maxSourceReadBytes = Math.min(maxSourceReadBytes, parts.maxSourceReadBytes);
   }
   const shouldStop: unknown = options.shouldStop;
   if (shouldStop !== undefined && !isStopCallback(shouldStop)) {
-    throw new InvalidArgumentError('createBudget: shouldStop must be a function', 'budget-options');
+    throw reader.refused('shouldStop', shouldStop, 'a function');
   }
   // A document listed twice is asked once.
   const stops = [...new Set([...(shouldStop === undefined ? [] : [stopCheck(shouldStop)]), ...listed.flatMap(document => internalsOf(document)?.stops ?? [])])];

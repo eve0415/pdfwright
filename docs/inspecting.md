@@ -32,23 +32,26 @@ That entry also has `page: -1` and states the count in `reason`.
 
 They throw `InvalidArgumentError` for:
 
-- a page index that is not a page
-- a mode, limit or page list outside its type
+- a document `loadDocument` did not return, with reason `document-handle`
+- a page index that is not a page, with reason `page-index`
+- a limit that is not a non-negative safe integer, `null` included, with reason `invalid-limit`
+- a mode or page list outside its type, or options that are not an object, with reason `inspect-options`
+
+Its `argument` names what was refused, such as `pageIndex` or `options.maxOperations`.
 
 They throw `ResourceLimitError` past their limits.
-`groupGlyphs` and `orderGlyphs` throw `InvalidArgumentError` for a layout outside `GlyphLayout`.
+`groupGlyphs` and `orderGlyphs` throw `InvalidArgumentError` `inspect-options` for a layout outside `GlyphLayout`.
 
 ### Per-call options
 
-`extractText`, `listFonts`, `listColorants`, `listOptionalContent` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page.
-An absent or `null` option is the default.
+`extractText`, `listFonts`, `listColorants`, `listOptionalContent` and `walkPaints` take `maxOperations`, `maxContentBytes` and `maxGlyphs`, the `ContentLimits`, as options, a non-negative safe integer each, and apply them to each page.
+An absent or undefined option is the default.
 `listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
-`walkPaints` and `extractText` also take `maxGlyphs`; `listFonts`, `listColorants` and `listOptionalContent` take no `maxGlyphs` option and count the glyphs each page shows, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000, `listFonts` only when `shownOn` has it interpret the pages.
 
 The same five take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
 See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 
-`extractText`, `walkPaints`, `listColorants` and `listFonts` also take `maxHeldBytes`, which bounds what the call holds at once as its holders count it, the glyph records `extractText` returns, the inventory `listFonts` returns and the fonts `listColorants` and `listFonts` keep for the call included, under the document's own `LoadOptions.maxHeldBytes`; an absent or `null` option leaves the document's cap alone to bound it.
+`extractText`, `walkPaints`, `listColorants` and `listFonts` also take `maxHeldBytes`, which bounds what the call holds at once as its holders count it, the glyph records `extractText` returns, the inventory `listFonts` returns and the fonts `listColorants` and `listFonts` keep for the call included, under the document's own `LoadOptions.maxHeldBytes`; an absent option leaves the document's cap alone to bound it.
 See [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
 
 `listOptionalContent` takes `maxHeldBytes` too, and its `maxProcessedBytes` and `maxHeldBytes` bound the catalog read and every page walk together; with `pages: []` it reads no content stream.
@@ -151,7 +154,7 @@ The resource inventory also lists colorants reachable through a shading pattern'
 By default optional content is read under the document's default configuration, as [ISO 32000-1:2008, 8.11.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) has a printing application read it, and the result tells three things apart.
 
 - A mark is a paint that optional content does not hide, and only a mark is `painted`. A paint that hidden marked content or the object's own `OC` entry hides is declared `hidden-optional-content` instead, whichever of the two hides it.
-- An executed selection is a colour space set in hidden marked content, also inside a form drawn there. 8.11.3.1 has such content still set its graphics state, so with no mark the colorant is `selected: ['colour-space-only']`, and Ghostscript's `tiffsep` makes its plate, blank.
+- An executed selection is a colour space set in hidden marked content, also inside a form drawn there. 8.11.3.1 has such content still set its graphics state, so with no mark the colorant is `selected: ['color-space-only']`, and Ghostscript's `tiffsep` makes its plate, blank.
 - A skipped object is a form, image or annotation that its own `OC` entry hides, or a tiling cell or Type 3 glyph procedure that a hidden paint would draw. 8.11.3.1 lets a reader skip it, so what it selects is only declared, and Ghostscript makes no plate for it.
 
 So in Ghostscript's separations a plate is made for what is `painted` or `selected`, and only a `painted` colorant can leave ink on it, as tint and geometry decide.
@@ -234,7 +237,7 @@ Since each list is shared, a list read where it leads back to an array being rea
 ### Pages
 
 Unless `pages` is `[]`, the call walks the content of the pages `pages` selects, every page by default, as `listColorants` does, and fills three page fields with 0-based page indexes in ascending order.
-Each page's printable annotation appearances are walked too, as `listFonts` and `listColorants` read them, so a group that only a PrinterMark annotation's `OC` entry names (12.5.6.20) is still reported; `annotations: 'all'` walks every annotation and `'none'` none.
+Each page's printable annotation appearances are walked too, as `listFonts` and `listColorants` read them, so a group that only a PrinterMark annotation's `OC` entry names (12.5.6.20) is still reported; `annotations: 'view'` walks those `renderPage` draws by default, `'all'` every annotation and `'none'` none.
 `pages: []` reads the catalog alone, as `listFonts` with `shownOn: false` reads resources alone, and leaves every page field empty.
 
 | Field              | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -344,7 +347,7 @@ No mode matches one that hides some of it and draws the rest, as Ghostscript doe
 
 ### Annotations
 
-`extractText`'s `annotations` option reads the normal appearances of `'printable'` annotations or `'all'` of them after the page content, and none by default.
+`extractText`'s `annotations` option reads the normal appearances of the annotations it chooses after the page content, none by default: `'printable'` those that print, `'view'` those displayed on a screen, as `renderPage` draws by default, and `'all'` every one.
 
 ### CMaps
 

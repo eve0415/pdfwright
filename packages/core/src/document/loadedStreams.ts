@@ -6,11 +6,13 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { ReadonlyPdfObject } from '../object/publicObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { CallbackResult } from '../operation/deferredResult.ts';
+import type { HeldBytes } from '../operation/heldBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 import type { EditedObjects } from './editedObjects.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { copyFilters, decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
@@ -19,12 +21,14 @@ import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { chargeSourceCopy, memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { absorbRejection, deferred } from '../operation/deferredResult.ts';
-import { HeldBytes } from '../operation/heldBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { holdDocument, nestHeld } from './documentHeld.ts';
+import { callLedger, holdDocument, nestHeld } from './documentHeld.ts';
+import { heldBytesCap } from './documentInternals.ts';
 
-/** Options for a decoded stream read. An invalid value throws InvalidArgumentError with reason `stream-options`. */
+const reader = optionReader('decodeStream', 'stream-options');
+
+/** Options for a decoded stream read. An invalid value throws InvalidArgumentError with reason `invalid-limit` for a limit and `stream-options` for any other. */
 export interface DecodeStreamOptions {
   /**
    * Largest output of any filter and of the result, in bytes. Defaults to the document's maxDecodedBytes. Past it, the read throws ResourceLimitError with reason `max-decoded-bytes`.
@@ -232,29 +236,15 @@ export const readDecodedStream = (
   ledger?: HeldBytes,
 ): DecodedStream => {
   if (options === null || typeof options !== 'object') {
-    throw new InvalidArgumentError('stream decode options must be an object', 'stream-options');
+    throw reader.refused('options', options, 'an object');
   }
-  const byteLimit = 'maxDecodedBytes' in options ? options.maxDecodedBytes : undefined;
-  const filterLimit = 'maxFilterOutputBytes' in options ? options.maxFilterOutputBytes : undefined;
-  const imagePolicy = 'imageFilters' in options ? options.imageFilters : undefined;
   const observer = 'onIndirectRead' in options ? options.onIndirectRead : undefined;
-  const heldLimit = 'maxHeldBytes' in options ? options.maxHeldBytes : undefined;
-  const maxDecodedBytes = byteLimit === undefined ? defaultLimit : byteLimit;
-  const imageFilters = imagePolicy === undefined ? 'refuse' : imagePolicy;
-  if (typeof maxDecodedBytes !== 'number' || !Number.isSafeInteger(maxDecodedBytes) || maxDecodedBytes < 0) {
-    throw new InvalidArgumentError('maxDecodedBytes must be a non-negative integer', 'stream-options');
-  }
-  if (filterLimit !== undefined && (typeof filterLimit !== 'number' || !Number.isSafeInteger(filterLimit) || filterLimit < 0)) {
-    throw new InvalidArgumentError('maxFilterOutputBytes must be a non-negative safe integer', 'stream-options');
-  }
-  if (heldLimit !== undefined && (typeof heldLimit !== 'number' || !Number.isSafeInteger(heldLimit) || heldLimit < 0)) {
-    throw new InvalidArgumentError('maxHeldBytes must be a non-negative safe integer', 'stream-options');
-  }
-  if (imageFilters !== 'refuse' && imageFilters !== 'stop') {
-    throw new InvalidArgumentError("imageFilters must be 'refuse' or 'stop'", 'stream-options');
-  }
+  const maxDecodedBytes = reader.limit('maxDecodedBytes', 'maxDecodedBytes' in options ? options.maxDecodedBytes : undefined) ?? defaultLimit;
+  const filterLimit = reader.limit('maxFilterOutputBytes', 'maxFilterOutputBytes' in options ? options.maxFilterOutputBytes : undefined);
+  const heldLimit = reader.limit('maxHeldBytes', 'maxHeldBytes' in options ? options.maxHeldBytes : undefined);
+  const imageFilters = reader.oneOf('imageFilters', 'imageFilters' in options ? options.imageFilters : undefined, ['refuse', 'stop']) ?? 'refuse';
   if (observer !== undefined && !isIndirectReadObserver(observer)) {
-    throw new InvalidArgumentError('onIndirectRead must be a function', 'stream-options');
+    throw reader.refused('onIndirectRead', observer, 'a function');
   }
   const follow: Follow =
     observer === undefined
@@ -265,9 +255,7 @@ export const readDecodedStream = (
   if (parts === undefined) {
     return decode(undefined);
   }
-  const maxHeldBytes = Math.min(heldLimit ?? Number.POSITIVE_INFINITY, parts.maxHeldBytes);
-  const held =
-    ledger ?? new HeldBytes(maxHeldBytes === Number.POSITIVE_INFINITY ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'decodeStream' });
+  const held = ledger ?? callLedger('decodeStream', heldBytesCap('decodeStream', { maxHeldBytes: heldLimit }, parts));
   // The ledger is nested before the stream is resolved, so that a bounded call made from onIndirectRead counts in it.
   const unnest = nestHeld(parts, held);
   try {

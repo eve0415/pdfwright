@@ -304,33 +304,24 @@ describe('maxLoadHeldBytes', () => {
     ]);
   });
 
-  it('defaults to maxHeldBytes, and to Infinity when neither is set, reading null as absent', () => {
-    // @ts-expect-error -- a caller without type checking can pass null, which takes the default.
-    const nulled: LoadOptions = { maxLoadHeldBytes: null };
+  it('defaults to maxHeldBytes, and to Infinity when neither is set', () => {
     expect(
       [
         loadDocument(entries),
-        loadDocument(entries, nulled),
         loadDocument(entries, { maxHeldBytes: 13_056 }),
-        loadDocument(entries, { ...nulled, maxHeldBytes: 13_056 }),
         loadDocument(entries, { maxHeldBytes: 13_055, maxLoadHeldBytes: Number.POSITIVE_INFINITY }),
         loadDocument(entries, { maxHeldBytes: 0, maxLoadHeldBytes: 13_056 }),
       ].map(({ limits }) => [limits.maxHeldBytes, limits.maxLoadHeldBytes]),
     ).toStrictEqual([
       [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
-      [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
-      [13_056, 13_056],
       [13_056, 13_056],
       [13_055, Number.POSITIVE_INFINITY],
       [0, 13_056],
     ]);
-    expect([refusal(entries, { maxHeldBytes: 13_055 }), refusal(entries, { ...nulled, maxHeldBytes: 13_055 })]).toStrictEqual([
-      [true, 'max-held-bytes', 'The cross-reference entries'],
-      [true, 'max-held-bytes', 'The cross-reference entries'],
-    ]);
+    expect(refusal(entries, { maxHeldBytes: 13_055 })).toStrictEqual([true, 'max-held-bytes', 'The cross-reference entries']);
   });
 
-  it('refuses a value other than a non-negative safe integer, Infinity or null, naming the option', () => {
+  it('refuses a value other than a non-negative safe integer or Infinity, naming the option', () => {
     for (const maxLoadHeldBytes of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NEGATIVE_INFINITY, Number.NaN]) {
       expect(() => loadDocument(entries, { maxLoadHeldBytes })).toThrow(InvalidArgumentError);
       expect(() => loadDocument(entries, { maxLoadHeldBytes })).toThrow(/maxLoadHeldBytes/u);

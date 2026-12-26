@@ -30,6 +30,7 @@ import { replacePageContents } from './replacePageContents.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
+/** The form XObjects converted, and the copies made of forms that different content paints with different colours in force. */
 export interface FormConversionReport {
   readonly forms: number;
   readonly clones: number;

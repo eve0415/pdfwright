@@ -1,5 +1,5 @@
 import type { InspectWarningCode } from '../../content/inspectWarning.ts';
-import type { InterpreterLimits, InterpretOptions } from '../../content/interpreter.ts';
+import type { ContentLimits, InterpreterLimits, InterpretOptions } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
@@ -16,11 +16,10 @@ import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 import { hexText } from '../../bytes/hexText.ts';
 import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
-import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { heldBytesCap, processedBytesCap, requireInternals, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { TakenCount } from '../../error/heldCount.ts';
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { shownValue } from '../../error/shownValue.ts';
+import { optionReader } from '../../error/optionReader.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
@@ -132,23 +131,19 @@ export interface FontInventory {
   >;
 }
 
-/** Controls font inventory: `shownOn` defaults true, `cmapProvider` supplies non-Identity predefined CMaps when available under ISO 32000-1:2008, 9.7.5, and `maxOperations` and `maxContentBytes` bound the content read of each page for `shownOn`. No option sets the glyphs a page may show: `shownOn` counts them, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
-export interface ListFontsOptions {
+/** Controls font inventory: `shownOn` defaults true, `cmapProvider` supplies non-Identity predefined CMaps when available under ISO 32000-1:2008, 9.7.5, and `maxOperations`, `maxContentBytes` and `maxGlyphs` bound the content read of each page for `shownOn`; an option outside its type throws InvalidArgumentError. */
+export interface ListFontsOptions extends ContentLimits {
   /** Whether to interpret every page's content to fill `shownOn`; default true. False gives an inventory of resources alone. */
   readonly shownOn?: boolean;
   /** Supplies predefined CMaps other than Identity-H and Identity-V, so that their availability is reported. */
   readonly cmapProvider?: CMapProvider;
-  /** The content operations a page may execute when `shownOn` interprets it, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
-  readonly maxOperations?: number;
-  /** The decoded content bytes a page may lex when `shownOn` interprets it, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
-  readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, over every page it reads rather than for each page, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap.
    */
   readonly maxProcessedBytes?: number;
   /**
-   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and what the document holds is counted once, in the outermost call (CWE-770).
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and what the document holds is counted once, in the outermost call (CWE-770).
    * It counts the entries it returns and the reasons in `unreadable`; the fonts the call keeps for every page it reads, at 1.15 times what each counts (see `FontCache`), with the W and W2 lookups each built; the operands, shown strings, kept content, clipping paths and dropped fonts the content interpreter holds when `shownOn` has it interpret the pages; each Type 3 glyph procedure as it is decoded and read; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap.
    * When a reservation does not fit, a font's own included, the document's caches drop what they keep, least recently used first, and then the fonts, least recently read first, other than the one the reservation is for. A font dropped is charged its count as it is dropped and read again, charged what loading charges, when content next selects it, so the inventory is that of a call without a bound, and a bound that is not reached drops nothing and charges nothing more. A reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder.
    */
@@ -343,7 +338,7 @@ const buildEntry = ({ document, held }: Listing, model: FontModel, pageResources
     subset,
     encoding: model.encoding,
     toUnicode: model.toUnicode,
-    type3: glyphs === undefined ? undefined : { glyphs: glyphs.glyphs, procedures: glyphs.procedures, coloured: glyphs.coloured },
+    type3: glyphs === undefined ? undefined : { glyphs: glyphs.glyphs, procedures: glyphs.procedures, colored: glyphs.colored },
     pages,
     shownOn,
     problems,
@@ -707,7 +702,7 @@ const showPage = (listing: Listing, index: number): void => {
  * Lists every font dictionary the document's pages reach through their resources, and every one the AcroForm's default resources name, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
  * A font only the AcroForm names has empty `pages`.
  * When it interprets content, each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits or `maxProcessedBytes` and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, throw ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches and the call's fonts have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
+ * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits or `maxProcessedBytes` and content past `maxOperations`, `maxContentBytes`, `maxGlyphs` or the interpreter's fixed limits throw ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches and the call's fonts have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
 export const listFonts = (document: LoadedDocument, options: ListFontsOptions = {}): FontInventory => listFontsHeld(document, options, undefined);
 
@@ -716,10 +711,10 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
  */
 export const listFontsHeld = (document: LoadedDocument, options: ListFontsOptions, ledger: HeldBytes | undefined): FontInventory =>
   withCappedDocumentOperation(document, processedBytesCap('listFonts', options), () => {
-    const parts = inspectedInternals(document);
+    const parts = requireInternals(document, 'listFonts');
     // A value outside the type, as a caller without type checking can pass, is refused rather than read as true.
     if (options.shownOn !== undefined && typeof options.shownOn !== 'boolean') {
-      throw new InvalidArgumentError(`listFonts: shownOn ${shownValue(options.shownOn)} is not a boolean`);
+      throw optionReader('listFonts', 'inspect-options').refused('shownOn', options.shownOn, 'a boolean');
     }
     const limits = interpreterLimits('listFonts', options);
     const held = ledger ?? callLedger('listFonts', heldBytesCap('listFonts', options, parts));

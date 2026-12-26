@@ -4,6 +4,7 @@ export type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 export { attachIllustratorData } from './attachIllustratorData.ts';
 export type { AttachIllustratorDataOptions, AttachIllustratorDataResult } from './attachIllustratorData.ts';
 export { readIllustratorPdf } from './read/readIllustratorPdf.ts';
+export type { AffineMatrix } from './geometry/transform.ts';
 export { convertPageToItems } from './convert/convertPageToItems.ts';
 export type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convert/convertPageToItems.ts';
 export { outlineText } from './text/outlineText.ts';
@@ -40,9 +41,9 @@ export type {
   IllustratorDocument,
   Item,
   Layer,
+  LinearGradient,
   LineCap,
   LineJoin,
-  LinearGradient,
   ObjectTransparency,
   Paint,
   PathGeometry,
@@ -51,6 +52,7 @@ export type {
   ProcessSwatch,
   RadialGradient,
   RasterBounds,
+  RasterFields,
   RasterItem,
   RasterMatrix,
   RasterPlacement,

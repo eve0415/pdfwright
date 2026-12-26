@@ -603,13 +603,13 @@ describe('masks that fail as they begin', () => {
   });
 
   it("draws the paints unmasked, failing the mask for its group, when G's Subtype cannot be read", () => {
-    // The Subtype refers to object 150 at generation 5, where object 150 is the name Form at generation 0, so reading it throws a ParseError that carries no reason; read as Form, it would build the mask.
+    // The Subtype refers to object 150 at generation 5, where object 150 is the name Form at generation 0, so reading it throws a ParseError with reason `generation-mismatch`, which the warning takes; read as Form, it would build the mask.
     const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', [
       { number: 102, body: streamBody(`/Type/XObject/Subtype 150 5 R/BBox[0 0 6 1]${inSpace('/DeviceGray')}`, '0.6 g 0 0 6 1 re f') },
       { number: 150, body: '/Form' },
     ]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', 'soft-mask-group')]);
+    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', 'generation-mismatch')]);
   });
 
   it('masks the paints through a G with no Subtype, read as a form', () => {

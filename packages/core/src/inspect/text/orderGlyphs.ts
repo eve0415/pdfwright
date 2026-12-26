@@ -79,9 +79,12 @@ const LAYOUTS: ReadonlyArray<GlyphLayout> = ['content', 'rows', 'columns-rtl'];
  * A layout outside GlyphLayout throws InvalidArgumentError.
  * The layout is not detected: mixed layouts on one page, rotated pages and bidirectional text are not handled, and ruby set beside its base text becomes a row or column of its own; select the glyphs to order (by region, font or size) first.
  */
-export const groupGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<ReadonlyArray<PageGlyph>> => {
+export const groupGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<ReadonlyArray<PageGlyph>> =>
+  grouped('groupGlyphs', glyphs, layout);
+
+const grouped = (call: string, glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<ReadonlyArray<PageGlyph>> => {
   if (!LAYOUTS.includes(layout)) {
-    throw new InvalidArgumentError(`Glyph layout ${shownValue(layout)} is not one of ${LAYOUTS.join(', ')}`);
+    throw new InvalidArgumentError(`${call}: layout ${shownValue(layout)} is not one of ${LAYOUTS.join(', ')}`, 'inspect-options', 'layout');
   }
   if (layout === 'content') {
     return glyphs.length === 0 ? [] : [glyphs.toSorted((a, b) => a.index - b.index)];
@@ -98,4 +101,4 @@ export const groupGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayou
 };
 
 /** Orders glyphs for reading by flattening the groups returned by {@link groupGlyphs} for the given layout. */
-export const orderGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<PageGlyph> => groupGlyphs(glyphs, layout).flat();
+export const orderGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<PageGlyph> => grouped('orderGlyphs', glyphs, layout).flat();

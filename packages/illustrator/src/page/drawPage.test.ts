@@ -457,7 +457,7 @@ describe('visible Illustrator page', () => {
     it('paints each tint, 0 included, in the Separation of All with the overprint of its channel', () => {
       const paints: Array<unknown> = [];
       walkPaints(render(model([{ name: 'Art', items: registrationItems }])), 0, paint => {
-        const colour = paint.mark === 'colour' ? paint.colour : undefined;
+        const colour = paint.mark === 'color' ? paint.color : undefined;
         const space = colour?.space;
         paints.push({
           operation: paint.operation,

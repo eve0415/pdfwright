@@ -8,7 +8,7 @@ import type { MetadataFinding } from './metadataFinding.ts';
 import type { ScannedPackets } from './packetScan.ts';
 import type { ReadPacket, ReadXmp, XmpPacket } from './xmp/readXmp.ts';
 
-import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
+import { requireInternals, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -251,8 +251,8 @@ export interface MetadataState {
 }
 
 /** Info, the document packet and their mapping, read from the document as edited; the reader has their findings. */
-export const readMetadataState = (internals: DocumentInternals, options: ReadMetadataOptions = {}): MetadataState => {
-  const reader = new MetadataReader(internals, xmpTokenLimit(options));
+export const readMetadataState = (call: string, internals: DocumentInternals, options: ReadMetadataOptions = {}): MetadataState => {
+  const reader = new MetadataReader(internals, xmpTokenLimit(call, options));
   const info = reader.info();
   const root = internals.objects.trailer(internals.structure.trailer).get(ROOT);
   const catalogValue = internals.objects.deref(root);
@@ -270,7 +270,7 @@ const scopeOf = ({ scope = 'all' }: { readonly scope?: unknown }): MetadataScope
   if (scope === 'all' || scope === 'catalog') {
     return scope;
   }
-  throw new InvalidArgumentError("scope must be 'catalog' or 'all'");
+  throw new InvalidArgumentError("readMetadata: scope must be 'catalog' or 'all'", undefined, 'options.scope');
 };
 
 // The component and orphaned packets and the byte scan, which need every object reachable from the trailer and every object in use.
@@ -298,12 +298,9 @@ const walkPackets = (internals: DocumentInternals, { reader, catalog, xmp }: Met
  */
 export const readMetadata = (document: LoadedDocument, options: ReadMetadataOptions = {}): DocumentMetadata =>
   withDocumentOperation(document, () => {
-    const internals = internalsOf(document);
-    if (internals === undefined) {
-      throw new InvalidArgumentError('readMetadata needs a document from loadDocument');
-    }
+    const internals = requireInternals(document, 'readMetadata');
     const scope = scopeOf(options);
-    const state = readMetadataState(internals, options);
+    const state = readMetadataState('readMetadata', internals, options);
     const packets = scope === 'all' ? walkPackets(internals, state) : 'not-read';
     const { reader, info, xmp, mapping } = state;
     return {

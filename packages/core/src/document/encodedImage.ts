@@ -8,6 +8,7 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader, readLimit } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
@@ -48,7 +49,7 @@ export type ImageInput =
       decodeParms?: never;
     };
 
-/** Limits for validating encoded input in prepareFlateImage and prepareJpegImage; raw sample compression is unaffected. Byte limits must be non-negative safe integers; JPEG row, coefficient, scan and step limits must be positive safe integers. Every limit is checked whatever the input, and an invalid one throws InvalidArgumentError with reason `invalid-image-options`. An absent or null field takes its default, as in `LoadOptions`. */
+/** Limits for validating encoded input in prepareFlateImage and prepareJpegImage; raw sample compression is unaffected. Byte limits must be non-negative safe integers; JPEG row, coefficient, scan and step limits must be positive safe integers. Every limit is checked whatever the input, and an invalid one, `null` included, throws InvalidArgumentError with reason `invalid-limit`; an absent one takes its default. */
 export interface PrepareImageLimits extends Pick<DecodeJpegOptions, 'maxRowBytes' | 'maxCoefficientBytes' | 'maxScans' | 'maxDecodeSteps'> {
   /** Decode JPEG scans once to check entropy data, true by default. Set false only for trusted JPEGs; malformed entropy data can produce an unreadable PDF. Headers are always checked. */
   readonly validateJpeg?: boolean;
@@ -101,21 +102,10 @@ interface ImageDecodeContext {
   readonly limits: PrepareImageLimits;
 }
 
-const imageLimit = (value: number | undefined, fallback: number): number => {
-  const limit = value ?? fallback;
-  if (!Number.isSafeInteger(limit) || limit < 0) {
-    throw new InvalidArgumentError('image limits must be non-negative safe integers', 'invalid-image-options');
-  }
-  return limit;
-};
-
-// The JPEG decoder's limits are checked here for every input, so that an invalid one is refused with this function's reason even when no JPEG is validated; null takes the default, as it does in the decoder.
-const checkJpegLimits = (limits: PrepareImageLimits): void => {
-  for (const given of [limits.maxRowBytes, limits.maxCoefficientBytes, limits.maxScans, limits.maxDecodeSteps]) {
-    const limit = given ?? undefined;
-    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
-      throw new InvalidArgumentError('JPEG validation limits must be positive safe integers', 'invalid-image-options');
-    }
+// The JPEG decoder's limits are checked here for every input, so that an invalid one is refused even when no JPEG is validated.
+const checkJpegLimits = (call: string, limits: PrepareImageLimits): void => {
+  for (const name of ['maxRowBytes', 'maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const) {
+    readLimit(call, name, limits[name], 1);
   }
 };
 
@@ -253,16 +243,14 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
   }
 };
 
-const prepareEncodedImage = (options: ImagePreparation, limits: PrepareImageLimits): PreparedImage => {
-  // Null takes the default for every field, as LoadOptions and the decoder's limits read it.
-  const validateJpeg = limits.validateJpeg ?? undefined;
-  if (validateJpeg !== undefined && typeof validateJpeg !== 'boolean') {
-    throw new InvalidArgumentError('validateJpeg must be boolean', 'invalid-image-options');
+const prepareEncodedImage = (call: string, options: ImagePreparation, limits: PrepareImageLimits): PreparedImage => {
+  if (limits.validateJpeg !== undefined && typeof limits.validateJpeg !== 'boolean') {
+    throw optionReader(call, 'invalid-image-options').refused('validateJpeg', limits.validateJpeg, 'a boolean');
   }
-  checkJpegLimits(limits);
+  checkJpegLimits(call, limits);
   const context: ImageDecodeContext = {
-    maxDecodedBytes: imageLimit(limits.maxDecodedBytes, 16 * 1024 * 1024),
-    meter: processedBytesBudget(imageLimit(limits.maxProcessedBytes, defaultMaxProcessedBytes(0))),
+    maxDecodedBytes: readLimit(call, 'maxDecodedBytes', limits.maxDecodedBytes) ?? 16 * 1024 * 1024,
+    meter: processedBytesBudget(readLimit(call, 'maxProcessedBytes', limits.maxProcessedBytes) ?? defaultMaxProcessedBytes(0)),
     limits,
   };
   return createPreparedImage(encodeImage(options, (input, layout) => validateEncodedImage(input, layout, context)));
@@ -277,11 +265,11 @@ const checkEncodedFields = (options: PrepareFlateImageOptions | PrepareJpegImage
 /** Validates a zlib-encoded image and optional soft mask under the limits and prepares them once. The zlib stream is inflated once to check its wrapper, checksum, predictor and length, then copied unchanged. The frozen handle retains only encoded bytes for document.image({ source, colorSpace }). */
 export const prepareFlateImage = (options: PrepareFlateImageOptions, limits: PrepareImageLimits = {}): PreparedImage => {
   checkEncodedFields(options);
-  return prepareEncodedImage({ ...options, filter: 'FlateDecode' }, limits);
+  return prepareEncodedImage('prepareFlateImage', { ...options, filter: 'FlateDecode' }, limits);
 };
 
 /** Validates a JPEG image and optional soft mask under the limits and prepares them once. JPEG scans are decoded at eighth scale for sequential frames and full scale for progressive frames unless validateJpeg is false, then the JPEG is copied unchanged. The frozen handle retains only encoded bytes for document.image({ source, colorSpace }). */
 export const prepareJpegImage = (options: PrepareJpegImageOptions, limits: PrepareImageLimits = {}): PreparedImage => {
   checkEncodedFields(options);
-  return prepareEncodedImage({ ...options, filter: 'DCTDecode' }, limits);
+  return prepareEncodedImage('prepareJpegImage', { ...options, filter: 'DCTDecode' }, limits);
 };

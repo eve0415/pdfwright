@@ -19,7 +19,7 @@ import type { HeldBytes } from '../../operation/heldBytes.ts';
 import type {
   PagePaint,
   PaintColorSpace,
-  PaintColour,
+  PaintColor,
   PaintCommon,
   PaintExtension,
   PaintFields,
@@ -33,16 +33,17 @@ import type {
 
 import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
-import { inspectedInternals } from '../../document/documentInternals.ts';
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { requireInternals } from '../../document/documentInternals.ts';
+import { optionReader } from '../../error/optionReader.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { shownValue } from '../../error/shownValue.ts';
 import { FontProviderError } from '../../font/glyph/fontProvider.ts';
 import { GLYPH_OUTLINE_HELD } from '../../font/glyph/glyphOutlineCache.ts';
 import { GLYPH_SPACE, isFiniteMatrix, multiply, transformPoint } from '../../number/matrix.ts';
 
 import { DEFAULT_MAX_PATH_POINTS, PaintGlyphOutlines } from './paintGlyphOutlines.ts';
 import { runPaintWalk } from './walkPaints.ts';
+
+const reader = optionReader('walkGeometry', 'inspect-options');
 
 /**
  * What a held-bytes ledger with a bound counts for the walk's copy of each clipping path the content interpreter keeps, beside its count of the interpreter's own (InterpretOptions `kept.clipCopies`), from the node's clip event until Q or the end of its stream drops the node, and for the area node of each tiling pattern's paint, under `The tiling areas`, while a cell may still take it as its parent.
@@ -168,9 +169,9 @@ export interface PaintTransparencyGroup {
 /**
  * A paint with its geometry: `path` for a `fill` or `stroke`, undefined for every other operation, where a point of the path is not finite in page space, and, with no warning, where the painting operator has no current path to paint (ISO 32000-1:2008, 8.5.3); `line` for a `stroke` or `text-stroke`, undefined for every other operation; `clip`, the innermost node of the clip in force, undefined where nothing clips the paint.
  * `image`, for an `image` or `image-mask` paint, is the image XObject it draws, whose samples `LoadedDocument.imageRows` reads; undefined for an inline image (8.9.7) and for every other operation.
- * `imageSubstitute`, for an `image` paint, inline or not, is how the Default colour spaces of the resource dictionaries around it replace the device space its samples are in, or the one that is the base of their Indexed space or the alternate of their Separation or DeviceN space (8.6.5.6): the ICCBased space every dictionary gives; `unknown` where they give different ones, one that is not ICCBased or cannot be read, or a dictionary repeats a key, where a paint in that device space is `unknown` with `default-colour-space`; and undefined where nothing replaces it, for an image in another space, and for every other operation.
+ * `imageSubstitute`, for an `image` paint, inline or not, is how the Default colour spaces of the resource dictionaries around it replace the device space its samples are in, or the one that is the base of their Indexed space or the alternate of their Separation or DeviceN space (8.6.5.6): the ICCBased space every dictionary gives; `unknown` where they give different ones, one that is not ICCBased or cannot be read, or a dictionary repeats a key, where a paint in that device space is `unknown` with `default-color-space`; and undefined where nothing replaces it, for an image in another space, and for every other operation.
  * `transparencyGroups` holds the transparency groups the paint is drawn in, outermost first, empty outside any group; the paint's `alpha` is the product of its own alpha constant and theirs. A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints start with none. A tiling pattern's cell carries those of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and none of the groups the cell is drawn in has one other than Normal, even where a group the cell draws has one, since the cell is composited with them as an implicit non-isolated group that no entry gives (11.6.7). The arrays are frozen and shared by the paints drawn in the same draws.
- * `fullTintAlternate`, for a paint whose colour space is Separation, or Indexed over a Separation base (ISO 32000-1:2008, 8.6.6.3), is the colour the space's tint transform gives in its alternate space at tint 1.0 (8.6.6.4), resolved as `PaintColour.alternate` is, whatever tint the paint is painted at; undefined for every other space, for the colorants All and None, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an image and a shading, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is evaluated beside the first alternate colour resolved in the space under each resource chain, so that it reads nothing the walk does not, and the paints in that space share the frozen object.
+ * `fullTintAlternate`, for a paint whose colour space is Separation, or Indexed over a Separation base (ISO 32000-1:2008, 8.6.6.3), is the colour the space's tint transform gives in its alternate space at tint 1.0 (8.6.6.4), resolved as `PaintColor.alternate` is, whatever tint the paint is painted at; undefined for every other space, for the colorants All and None, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an image and a shading, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is evaluated beside the first alternate colour resolved in the space under each resource chain, so that it reads nothing the walk does not, and the paints in that space share the frozen object.
  * `alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as gs last set it (8.4.5, Table 58), 1 for an annotation without an appearance: `alpha` without the alphas of `transparencyGroups`. A tiling cell's paint's `alpha` also carries the alpha constant of the paint that draws the cell, which neither gives.
  * `glyphs`, for a `text-fill` or `text-stroke` paint, holds the glyphs the string draws, in the order it shows them, and is empty for a string its font could not split; undefined for text in a Type 3 font, whose glyph procedures give its paints (9.6.5), for every other operation, and where the matrix of a glyph is not finite.
  * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, and those of text in render mode 2 or 6 with the same `glyphs` array. Where one of them is in a tiling pattern's colour, its area is given as a `pattern-fill` or `pattern-stroke` clip node with that path object in its place.
@@ -182,7 +183,7 @@ export type GeometryPaint = PagePaint & {
   readonly image: PdfReference | undefined;
   readonly imageSubstitute: PaintColorSpace | 'unknown' | undefined;
   readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
-  readonly fullTintAlternate: PaintColour | undefined;
+  readonly fullTintAlternate: PaintColor | undefined;
   readonly alphaConstant: number;
   readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
 };
@@ -194,7 +195,7 @@ interface Geometry {
   readonly image: PdfReference | undefined;
   readonly imageSubstitute: PaintColorSpace | 'unknown' | undefined;
   readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
-  readonly fullTintAlternate: PaintColour | undefined;
+  readonly fullTintAlternate: PaintColor | undefined;
   readonly alphaConstant: number;
   readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
 }
@@ -647,43 +648,28 @@ export const walkGeometryHeld = (
   ledger: HeldBytes | undefined,
 ): PaintWalk => {
   // The memo of form draws keys a draw apart from the transformation matrix and the clip, so a skipped draw would lose its geometry.
-  // A caller without type checking can pass options that are not an object, which the walk reads as walkPaints reads them.
-  const given: unknown = options;
-  if ((typeof given === 'object' || typeof given === 'function') && given !== null && 'forms' in given && given.forms !== undefined) {
-    throw new InvalidArgumentError(`walkGeometry: forms ${shownValue(given.forms)} is not taken; every draw of a form is walked`);
+  reader.object(options);
+  if ('forms' in options && options.forms !== undefined) {
+    throw reader.refused('forms', options.forms, 'taken, since every draw of a form is walked');
   }
-  // The interpreter takes `view` from a caller with a draw handler, as this walk is.
-  const annotations: unknown = options.annotations;
-  if (annotations === 'view') {
-    throw new InvalidArgumentError('walkGeometry: annotations view is not one of printable, none, all');
-  }
-  const maxPathPoints: unknown = options.maxPathPoints ?? DEFAULT_MAX_PATH_POINTS;
-  if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
-    throw new InvalidArgumentError(`walkGeometry: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
-  }
-  const glyphOutlines: unknown = options.glyphOutlines ?? 'none';
-  if (glyphOutlines !== 'none' && glyphOutlines !== 'read') {
-    throw new InvalidArgumentError(`walkGeometry: glyphOutlines ${shownValue(glyphOutlines)} is not one of none, read`);
-  }
+  const maxPathPoints = reader.limit('maxPathPoints', options.maxPathPoints) ?? DEFAULT_MAX_PATH_POINTS;
+  const glyphOutlines = reader.oneOf('glyphOutlines', options.glyphOutlines, ['none', 'read']) ?? 'none';
   const fontProvider: unknown = options.fontProvider;
   if (fontProvider !== undefined && typeof fontProvider !== 'function') {
-    throw new InvalidArgumentError(`walkGeometry: fontProvider ${shownValue(fontProvider)} is not a function`);
+    throw reader.refused('fontProvider', fontProvider, 'a function');
   }
-  const maxFontBytes: unknown = options.maxFontBytes;
-  if (maxFontBytes !== undefined && (typeof maxFontBytes !== 'number' || !Number.isSafeInteger(maxFontBytes) || maxFontBytes < 0)) {
-    throw new InvalidArgumentError(`walkGeometry: maxFontBytes ${shownValue(maxFontBytes)} is not a non-negative safe integer`);
-  }
+  const maxFontBytes = reader.limit('maxFontBytes', options.maxFontBytes);
   // The outlines are read as renderPage reads them, the outline cache and the font programs counted at renderPage's multiples.
   const outlines =
     glyphOutlines === 'read'
       ? (walk: PaintWalkHandle<GeometryClip>): PaintGlyphOutlines => {
-          const parts = inspectedInternals(document);
+          const parts = requireInternals(document, 'walkGeometry');
           const cache = walk.account('The glyph outline cache', GLYPH_OUTLINE_HELD);
           const programs = walk.account('The glyph outline programs');
           return new PaintGlyphOutlines(
             parts,
             options.fontProvider,
-            options.maxFontBytes,
+            maxFontBytes,
             cache === undefined || programs === undefined ? undefined : { outlines: cache, programs },
           );
         }

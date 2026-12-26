@@ -8,6 +8,7 @@ import { applyMatrix } from './lutPipeline.ts';
 import { D50, xyzPoint } from './pcs.ts';
 import { invertMatrix3 } from './profilePipeline.ts';
 
+/** A CalRGB colour space as a colour source (ISO 32000-1:2008, 8.6.5.3). */
 export interface CalRgbSource {
   readonly kind: 'calRGB';
   readonly whitePoint: Xyz;
@@ -16,6 +17,7 @@ export interface CalRgbSource {
   readonly matrix: Matrix3;
 }
 
+/** A CalGray colour space as a colour source (ISO 32000-1:2008, 8.6.5.2). */
 export interface CalGraySource {
   readonly kind: 'calGray';
   readonly whitePoint: Xyz;

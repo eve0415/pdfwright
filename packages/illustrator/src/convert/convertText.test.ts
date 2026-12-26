@@ -338,7 +338,7 @@ describe('Type 3 text', () => {
   it('refuses a d1 glyph in a stroking mode whose stroke colour differs from its fill colour, and converts it where they agree', () => {
     // 9.3.6 paints a d1 glyph in the fill colour in every mode, but a renderer strokes it in the stroke colour, so the walk leaves its colour unknown.
     expect(refused(convert({ content: '0 0 1 0 k 1 0 0 0 K BT /D 10 Tf 2 Tr 20 20 Td (B) Tj ET' }))).toStrictEqual([
-      { construct: 'type3-stroke-colour', count: 1 },
+      { construct: 'type3-stroke-color', count: 1 },
     ]);
     expect(rounded(items(convert({ content: '0 0 1 0 k 0 0 1 0 K BT /D 10 Tf 2 Tr 20 20 Td (B) Tj ET' })))).toStrictEqual([
       { kind: 'path', geometry: rectangle(20, 20, 30, 30), fill: inks([0, 0, 1, 0]) },
@@ -525,7 +525,7 @@ const ROWS: ReadonlyArray<{
   },
   {
     case: 'a Type 3 glyph without a procedure, against one with a procedure in the same font',
-    construct: 'colour-unresolved',
+    construct: 'color-unresolved',
     converts: [{ content: '0 0 0 1 k BT /D 10 Tf 20 20 Td (A) Tj ET', objects: [...TRUE_TYPE, ...CFF, ...TYPE3_WITHOUT_C] }],
     refuses: [{ content: '0 0 0 1 k BT /D 10 Tf 20 20 Td (C) Tj ET', objects: [...TRUE_TYPE, ...CFF, ...TYPE3_WITHOUT_C] }],
   },

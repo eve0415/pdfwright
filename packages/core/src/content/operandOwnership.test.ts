@@ -36,7 +36,7 @@ describe('results kept after the next content operation', () => {
       {
         page: 0,
         colorants: [
-          { name: latin1Bytes('Gold'), kind: 'spot', painted: [], selected: ['colour-space-only'], declared: ['resources'], alternates },
+          { name: latin1Bytes('Gold'), kind: 'spot', painted: [], selected: ['color-space-only'], declared: ['resources'], alternates },
           { name: latin1Bytes('Silver'), kind: 'spot', painted: ['fill'], selected: [], declared: [], alternates },
         ],
         complete: true,
@@ -175,15 +175,15 @@ describe('results kept after the next content operation', () => {
       transform: [1, 0, 0, 1, 12, 8],
       sources: [{ kind: 'page' }],
       optionalContentGroups: [],
-      mark: 'colour',
+      mark: 'color',
     };
     const first = { tag: 'First', mcid: undefined, optionalContent: undefined, optionalContentGroups: [] };
     const second = { tag: 'Second', mcid: undefined, optionalContent: undefined, optionalContentGroups: [] };
     const colour = { space: { family: 'DeviceRGB' }, substituted: false, alternate: undefined };
     expect({ paints, walk }).toStrictEqual({
       paints: [
-        { ...common, sequence: 0, markedContent: [first, second], colour: { ...colour, components: [1, 0, 0] } },
-        { ...common, sequence: 1, markedContent: [first], colour: { ...colour, components: [0, 1, 0] } },
+        { ...common, sequence: 0, markedContent: [first, second], color: { ...colour, components: [1, 0, 0] } },
+        { ...common, sequence: 1, markedContent: [first], color: { ...colour, components: [0, 1, 0] } },
       ],
       walk: { page: 0, complete: true, stopped: false, operations, paints: 2, warnings: [] },
     });

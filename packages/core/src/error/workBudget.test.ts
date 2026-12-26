@@ -391,6 +391,13 @@ const propagatedLimits = {
 } as const satisfies Record<ResourceLimitReason, boolean>;
 
 const propagatedArguments = {
+  'document-handle': false,
+  'page-index': false,
+  'page-box-name': false,
+  'invalid-limit': false,
+  'load-options': false,
+  'inspect-options': false,
+  'place-options': false,
   'metadata-history': false,
   'signed-document': false,
   'color-conversion': false,
@@ -456,8 +463,6 @@ const propagatedArguments = {
   'source-read-result': true,
   'source-read-reentry': false,
   'should-stop-reentry': false,
-  'render-document': false,
-  'render-page-index': false,
   'render-options': false,
   'png-page': false,
   'png-options': false,
@@ -465,7 +470,6 @@ const propagatedArguments = {
   'resample-rows': false,
   'resample-options': false,
   'compare-options': false,
-  'page-box-name': false,
   'content-operation': false,
   'inline-image-data': false,
   'color-kind': false,

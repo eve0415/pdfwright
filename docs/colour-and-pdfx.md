@@ -304,8 +304,6 @@ Nothing checks that `outputProfile` characterizes the condition `outputCondition
 
 ## PDF/X-4 metadata and pages
 
-The optional `pdfx.version` accepts only `'PDF/X-4'` and does not change the output.
-
 ### Metadata
 
 With `pdfx`, the pass:

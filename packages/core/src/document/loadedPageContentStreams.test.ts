@@ -261,7 +261,7 @@ describe('a page’s decoded content streams', () => {
     const options = Object.defineProperty({ maxDecodedBytes: 0, maxHeldBytes: 0 }, name, { value });
     const call = () => page.contentStreams(options);
     expect(call).toThrow(InvalidArgumentError);
-    expect(call).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    expect(call).toThrow(expect.objectContaining({ reason: 'invalid-limit', argument: `options.${name}` }));
   });
 
   it('accepts limits of 0 for a page without content', () => {

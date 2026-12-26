@@ -1,5 +1,5 @@
 import type { InspectWarningCode, WarningSubject } from '../content/inspectWarning.ts';
-import type { InterpretOptions } from '../content/interpreter.ts';
+import type { AnnotationSelection, ContentLimits, InterpreterLimits, InterpretOptions } from '../content/interpreter.ts';
 import type { OptionalContentReading, OptionalContentSelection } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
@@ -17,22 +17,23 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
 import {
+  ANNOTATION_SELECTIONS,
   DEFAULT_KEPT_CONTENT_BYTES,
   DRAWN_CLIP_PATH_BYTES,
   DRAWN_CLIP_PATHS,
   interpretationHolders,
+  interpreterLimits,
   interpretPage,
   KEPT_GRAPHICS_STATES,
 } from '../content/interpreter.ts';
 import { OptionalContent, selectedGroups } from '../content/optionalContent.ts';
 import { callLedger, holdDocument, nestHeld } from '../document/documentHeld.ts';
-import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../document/documentInternals.ts';
-import { inherited } from '../document/loadedPage.ts';
+import { heldBytesCap, processedBytesCap, requireInternals, requirePage, withCappedDocumentOperation } from '../document/documentInternals.ts';
+import { inherited, requireBoxName } from '../document/loadedPage.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { shownValue } from '../error/shownValue.ts';
 import { FONT_CACHE_HELD } from '../font/boundedFonts.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { FontProviderError } from '../font/glyph/fontProvider.ts';
@@ -74,7 +75,7 @@ export type RenderBox = 'CropBox' | 'MediaBox' | 'BleedBox' | 'TrimBox' | 'ArtBo
 export type ColorantName = string | Uint8Array;
 
 /** Options for renderPage. */
-export interface RenderPageOptions {
+export interface RenderPageOptions extends ContentLimits {
   /** The size of the result, by default `{ kind: 'fit', width: 1024, height: 1024 }`. */
   readonly size?: RenderSize;
   /** The page boundary drawn, by default `CropBox`. */
@@ -82,9 +83,9 @@ export interface RenderPageOptions {
   /** `default` (the default) hides the optional content the document's default configuration turns off; `print` does so too, except that a group whose usage dictionary has a Print PrintState takes that state, as some renderers print it; `ignore` draws everything; an `OptionalContentSelection` turns on the listed groups whose references `on` holds and turns off every other, reading membership dictionaries, OC entries and the configuration's Intent as `default` does (ISO 32000-1:2008, 8.11.4.3, Table 101). `ignore` is not every group on, since a membership dictionary with policy AllOff or a visibility expression `[/Not …]` hides its content when every group is on. */
   readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
   /** Which annotations' normal appearances are drawn over the page: those displayed on a screen, neither Hidden nor NoView (`view`, the default), those that print (`printable`), or none. Each annotation of an Annots array an edit set, written in a page dictionary an edit set or as an object an edit set or added, is charged 1,024 processed bytes before it is read, since no parse charges it. */
-  readonly annotations?: 'view' | 'printable' | 'none';
-  /** `honour` (the default) converts device colours through the document's output intent profile; `ignore` reads none. */
-  readonly outputIntent?: 'honour' | 'ignore';
+  readonly annotations?: AnnotationSelection;
+  /** `honor` (the default) converts device colours through the document's output intent profile; `ignore` reads none. */
+  readonly outputIntent?: 'honor' | 'ignore';
   /** A CMYK ICC profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile. */
   readonly defaultCmykProfile?: Uint8Array;
   /** `paper` (the default) composites the page onto opaque white, as the page group is composited onto the paper (ISO 32000-1:2008, 11.4.7); `transparent` leaves it on transparent black. */
@@ -106,12 +107,6 @@ export interface RenderPageOptions {
   readonly maxHeldBytes?: number;
   /** The most bytes the call may process, capped by the document's own limit; beside the content and objects read and the drawing work, each warning of the content interpreter of a kind a render warning reports, repeats included, is charged one byte for each UTF-16 code unit of its detail. */
   readonly maxProcessedBytes?: number;
-  /** The content operations the page may execute, counting those of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, by default 10,000,000 as for `walkPaints`; past it ResourceLimitError `max-operations` ends the page. Lowering it bounds the time spent on content that draws little or nothing, such as operators the renderer ignores, which the processed-bytes meter charges only their bytes. */
-  readonly maxOperations?: number;
-  /** The decoded content bytes the page may lex, counting a form's, tiling pattern cell's, glyph procedure's, soft-mask group's or annotation appearance's content each time it is drawn, by default 268,435,456 (256 MiB) as for `walkPaints`; past it ResourceLimitError `max-content-bytes` ends the page. Lowering it bounds the content read, comments and other bytes that make no operation included. */
-  readonly maxContentBytes?: number;
-  /** The glyphs the page's text may show, counting text in a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, by default 1,000,000 as for `walkPaints`; past it ResourceLimitError `max-glyphs` ends the page. Lowering it bounds the glyphs drawn, and so the outlines read and filled for them. */
-  readonly maxGlyphs?: number;
   /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data, with a CFF program's charset and Font DICTs, and, as reading its glyphs parses or keeps them, its cmap subtable lookups, post names and refused glyphs and, for a TrueType program, 56 bytes for each unit of the component glyphs it keeps for reuse, at most 65,536 units (3,670,016 bytes); past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
   readonly maxFontBytes?: number;
   /**
@@ -125,7 +120,7 @@ export interface RenderPageOptions {
    */
   readonly predictorRows?: 'within-image-row' | 'any';
   /**
-   * The scale, in bytes, of the bounds on the state a call keeps across paints, by default 33,554,432 (32 MiB), a non-negative safe integer: it bounds nothing itself, and the byte bounds it scales add up to 36.5 MiB at the default; every bound it scales is multiplied by `keptStateScaleBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, soft-mask group and annotation appearance content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; the 4,096 graphics states `gs` read that are kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths, text clip glyphs and the fonts of those glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
+   * The scale, in bytes, of the bounds on the state a call keeps across paints, by default 33,554,432 (32 MiB), a non-negative safe integer: it bounds nothing itself, and the byte bounds it scales add up to 36.5 MiB at the default; every bound it scales is multiplied by `keptStateScaleBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `color-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, soft-mask group and annotation appearance content kept for later draws, which track at most 8,192 streams for keeping, each counted at 512 bytes of records; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; the 4,096 graphics states `gs` read that are kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths, text clip glyphs and the fonts of those glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
    * A lower value makes the caches drop and read again sooner, at their charge, and refuses a colour space, a shading's Functions or a transfer function that counts more than its scaled bound, and ends a page that keeps more clipping paths than their scaled bounds, as each does past its default, and can make the colour resolver, which keeps a space by its object but warns under the name the space was first met by (its resource name, the family name an inline image or a shading gives it, or none for a transparency group's colour space), warn again for a space it dropped and reads again under another name, and can make an image XObject that the document's parsed-object cache drops and parses again count against the document's `maxImageBytes` again, so that near that limit a page can end with `max-image-bytes` at one value and not at another; whether a colour space is drawn or refused never depends on the spaces resolved before it; at 0 every byte bound is 0, so that no colour space but a device space given as a name and replaced by no Default space, or the Pattern space given as a name, is drawn, no shading Function or transfer function is built, nothing is kept in the byte-bounded caches, and a page that keeps a clipping path, the BBox of a form drawn among them, ends with `clip-paths`.
    * A value above the default raises each bound in proportion, and the memory it holds with it, so that at the largest safe integer the state kept is bounded in practice only by `maxProcessedBytes`, `maxOperations` and the content; the colour resolver's 1,024 warnings, the page's warnings and the content interpreter's 16 MiB of fonts keep their bounds at every value.
    */
@@ -160,7 +155,6 @@ const renderInterpretation = (keptStateScaleBytes: number): RenderInterpretation
   maxKeptGraphicsStates: scaledCount(KEPT_GRAPHICS_STATES, keptStateScaleBytes),
 });
 
-const BOXES = ['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const satisfies Array<RenderBox>;
 // The coefficient bytes one JPEG image may hold while it is decoded, when the caller gives no maxCoefficientBytes.
 const DEFAULT_COEFFICIENT_BYTES = 41_943_040;
 
@@ -304,8 +298,8 @@ interface Checked {
   readonly size: RenderSize;
   readonly box: RenderBox;
   readonly optionalContent: 'ignore' | OptionalContentReading;
-  readonly annotations: 'view' | 'printable' | 'none';
-  readonly outputIntent: 'honour' | 'ignore';
+  readonly annotations: AnnotationSelection;
+  readonly outputIntent: 'honor' | 'ignore';
   readonly background: 'paper' | 'transparent';
   readonly defaultCmykProfile: IccProfile | undefined;
   readonly fontProvider: FontProvider | undefined;
@@ -316,34 +310,9 @@ interface Checked {
   readonly maxCoefficientBytes: number;
   readonly predictorRows: 'within-image-row' | 'any';
   readonly keptStateScaleBytes: number;
-  readonly content: ContentLimits;
+  readonly content: InterpreterLimits;
   readonly omitColorants: ReadonlyArray<Uint8Array> | undefined;
 }
-
-// The limits of the content interpretation a caller gave, each absent where the option is absent, so that the interpretation's default applies.
-type ContentLimits = Pick<InterpretOptions, 'maxOperations' | 'maxContentBytes' | 'maxGlyphs'>;
-
-const contentLimit = (options: RenderPageOptions, name: keyof ContentLimits): number | undefined => reader.nonNegative(name, options[name]);
-
-// ContentLimits as contentLimits builds it, one limit at a time.
-type GivenContentLimits = { -readonly [Name in keyof ContentLimits]: ContentLimits[Name] };
-
-const contentLimits = (options: RenderPageOptions): ContentLimits => {
-  const limits: GivenContentLimits = {};
-  const maxOperations = contentLimit(options, 'maxOperations');
-  if (maxOperations !== undefined) {
-    limits.maxOperations = maxOperations;
-  }
-  const maxContentBytes = contentLimit(options, 'maxContentBytes');
-  if (maxContentBytes !== undefined) {
-    limits.maxContentBytes = maxContentBytes;
-  }
-  const maxGlyphs = contentLimit(options, 'maxGlyphs');
-  if (maxGlyphs !== undefined) {
-    limits.maxGlyphs = maxGlyphs;
-  }
-  return limits;
-};
 
 // A selection is checked and copied before anything is drawn, as the inspectors do.
 const optionalContentOf = (value: unknown): 'ignore' | OptionalContentReading =>
@@ -366,21 +335,20 @@ const checked = (options: RenderPageOptions): Checked => {
   }
   const result: Checked = {
     size: sizeOf(options.size),
-    box: reader.oneOf('box', options.box, BOXES) ?? 'CropBox',
+    box: options.box === undefined ? 'CropBox' : requireBoxName('renderPage', options.box, 'options.box'),
     optionalContent: optionalContentOf(options.optionalContent),
-    annotations: reader.oneOf('annotations', options.annotations, ['view', 'printable', 'none']) ?? 'view',
-    outputIntent: reader.oneOf('outputIntent', options.outputIntent, ['honour', 'ignore']) ?? 'honour',
+    annotations: reader.oneOf('annotations', options.annotations, ANNOTATION_SELECTIONS) ?? 'view',
+    outputIntent: reader.oneOf('outputIntent', options.outputIntent, ['honor', 'ignore']) ?? 'honor',
     background: reader.oneOf('background', options.background, ['paper', 'transparent']) ?? 'paper',
     fontProvider: options.fontProvider,
-    maxPixels: reader.nonNegative('maxPixels', options.maxPixels),
-    maxRenderBytes: reader.nonNegative('maxRenderBytes', options.maxRenderBytes),
-    // heldBytesCap reads maxHeldBytes once the call starts, and would read a null as absent, so it is checked here in its turn.
-    maxHeldBytes: reader.nonNegative('maxHeldBytes', options.maxHeldBytes),
-    maxFontBytes: reader.nonNegative('maxFontBytes', options.maxFontBytes),
-    maxCoefficientBytes: reader.positive('maxCoefficientBytes', options.maxCoefficientBytes) ?? DEFAULT_COEFFICIENT_BYTES,
+    maxPixels: reader.limit('maxPixels', options.maxPixels),
+    maxRenderBytes: reader.limit('maxRenderBytes', options.maxRenderBytes),
+    maxHeldBytes: reader.limit('maxHeldBytes', options.maxHeldBytes),
+    maxFontBytes: reader.limit('maxFontBytes', options.maxFontBytes),
+    maxCoefficientBytes: reader.limit('maxCoefficientBytes', options.maxCoefficientBytes, 1) ?? DEFAULT_COEFFICIENT_BYTES,
     predictorRows: reader.oneOf('predictorRows', options.predictorRows, ['within-image-row', 'any']) ?? 'within-image-row',
-    keptStateScaleBytes: reader.nonNegative('keptStateScaleBytes', options.keptStateScaleBytes) ?? DEFAULT_KEPT_STATE_SCALE_BYTES,
-    content: contentLimits(options),
+    keptStateScaleBytes: reader.limit('keptStateScaleBytes', options.keptStateScaleBytes) ?? DEFAULT_KEPT_STATE_SCALE_BYTES,
+    content: interpreterLimits('renderPage', options),
     omitColorants: omittedNames(options.omitColorants),
     defaultCmykProfile: undefined,
   };
@@ -469,13 +437,7 @@ const render = (
   const settings = checked(options);
   const { keptStateScaleBytes } = settings;
   const interpretation = given ?? renderInterpretation(keptStateScaleBytes);
-  if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= parts.pages.length) {
-    throw new InvalidArgumentError(
-      `renderPage: pageIndex ${shownValue(pageIndex)} is not a page index from 0 to ${String(parts.pages.length - 1)}`,
-      'render-page-index',
-      'pageIndex',
-    );
-  }
+  requirePage(parts.pages, 'renderPage', pageIndex);
   const { maxPixels, maxRenderBytes } = settings;
   const maxHeldBytes = heldBytesCap('renderPage', options, parts);
   const held = ledger ?? callLedger('renderPage', maxHeldBytes);
@@ -635,7 +597,7 @@ const paintPage = (
  * Paints in the colorants `omitColorants` names are left out, as if the page did not paint them, except inside a soft mask's group (ISO 32000-1:2008, 11.7.3).
  * Paths, text and clips are drawn with anti-aliasing; paints and transparency groups are blended under their blend modes (ISO 32000-1:2008, 11.3.5) in sRGB, a transparency group below alpha 1, under a soft mask, under a blend mode other than Normal or isolated is composited as a unit, and soft masks a graphics state sets are applied (ISO 32000-1:2008, 11.4, 11.6), shadings are drawn point by point and tiling patterns from their cells (8.7.3, 8.7.4), while knockout groups are approximated, and so are patterns where they cannot be drawn so, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
  * Each page can hold at most 65,536 dash and colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, and `detached-input` for an `omitColorants` item whose buffer is detached or that is out of bounds of a shrunk resizable buffer, its `argument` naming the page index, the option or the item, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, `allocation-failed` for the page buffer `maxPixels` granted or a buffer `maxRenderBytes` granted that the engine refuses to allocate, `max-held-bytes` for a reservation other than a paint's drawing buffers that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, `maxHeldBytes` refusing its drawing buffers included, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` or `maxHeldBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
+ * Throws InvalidArgumentError with reason `document-handle` for a document this library did not load, `page-index` for a page index that is not a page, `page-box-name` for a `box` that is not a page boundary, `invalid-limit` for a limit outside its range, `null` among them, `render-options` for options that are not an object (an array included) and any other option outside its domain, and `detached-input` for an `omitColorants` item whose buffer is detached or that is out of bounds of a shrunk resizable buffer, its `argument` naming the page index, the option or the item, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, `allocation-failed` for the page buffer `maxPixels` granted or a buffer `maxRenderBytes` granted that the engine refuses to allocate, `max-held-bytes` for a reservation other than a paint's drawing buffers that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches have dropped what they keep, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, `maxHeldBytes` refusing its drawing buffers included, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` or `maxHeldBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
  */
 export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage =>
   renderPageObserved(document, pageIndex, options, () => undefined);
@@ -660,19 +622,10 @@ export const renderPageInterpreted = (
   interpretation: RenderInterpretation | undefined,
   held?: HeldBytes,
 ): RenderedPage => {
-  const given: unknown = options;
-  if (typeof given !== 'object' || given === null || Array.isArray(given)) {
-    throw refused('options', given, 'an object');
-  }
-  // An absent maxProcessedBytes takes the document's limit, as processedBytesCap reads it; every limit option refuses null, which is not an absent limit.
-  reader.nonNegative('maxProcessedBytes', options.maxProcessedBytes);
+  reader.object(options);
   try {
     return withCappedDocumentOperation(document, processedBytesCap('renderPage', options), () => {
-      const parts = internalsOf(document);
-      if (parts === undefined) {
-        throw new InvalidArgumentError('renderPage: the document was not loaded by loadDocument', 'render-document');
-      }
-      return render(parts, document, pageIndex, options, observe, interpretation, held);
+      return render(requireInternals(document, 'renderPage'), document, pageIndex, options, observe, interpretation, held);
     });
   } catch (error: unknown) {
     if (error instanceof FontProviderError) {

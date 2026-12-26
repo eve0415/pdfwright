@@ -21,7 +21,8 @@ export interface ShadingStop {
   readonly tint?: number;
 }
 
-interface ShadingCommon {
+/** What an axial and a radial shading have in common. */
+export interface ShadingCommon {
   /** At least two stops in the order of their offsets, all in one colour space; the colour runs in a straight line of that space from each stop to the next, and between an end and the nearest stop is that stop's. */
   readonly stops: ReadonlyArray<ShadingStop>;
   /** Whether the first and last colours go on past the start and past the end; neither does by default, and what lies there is not painted. */

@@ -9,6 +9,7 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -1309,13 +1310,8 @@ const checkFrameMarker = (marker: number): void => {
   }
 };
 
-const positiveInteger = (value: number | undefined, fallback: number, name: string): number => {
-  const resolved = value ?? fallback;
-  if (!Number.isSafeInteger(resolved) || resolved < 1) {
-    throw new InvalidArgumentError(`${name} must be a positive integer`);
-  }
-  return resolved;
-};
+const jpegLimit = (options: DecodeJpegOptions, name: 'maxRowBytes' | 'maxDecodedBytes' | 'maxCoefficientBytes' | 'maxScans' | 'maxDecodeSteps') =>
+  readLimit('decodeJpeg', name, options[name], 1);
 
 // The encoded bytes a caller passes, as the reader the decoder reads them through.
 const inputView = (input: MemoryStreamBytes): ByteView => {
@@ -1334,27 +1330,25 @@ const decodeWith = (data: ByteView, options: DecodeJpegOptions, tolerant: boolea
   }
   const requestedScale: unknown = options.scale;
   if (requestedScale !== undefined && requestedScale !== 'full' && requestedScale !== 'eighth') {
-    throw new InvalidArgumentError('JPEG scale must be full or eighth');
+    throw new InvalidArgumentError('decodeJpeg: scale must be full or eighth', undefined, 'options.scale');
   }
   let scale: JpegScale = requestedScale ?? 'full';
-  // Null takes the default, as it does for the other limits.
-  const requestedSteps = options.maxDecodeSteps ?? undefined;
   // The options are validated in the order the limits list them, so that an invalid maxRowBytes is named before an invalid maxDecodedBytes.
-  const maxRowBytes = positiveInteger(options.maxRowBytes, 4 * 1024 * 1024, 'maxRowBytes');
-  const maxDecodedBytes = positiveInteger(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes');
+  const maxRowBytes = jpegLimit(options, 'maxRowBytes') ?? 4 * 1024 * 1024;
+  const maxDecodedBytes = jpegLimit(options, 'maxDecodedBytes') ?? 16 * 1024 * 1024;
   const limits: Limits = {
     blockSize: scale === 'eighth' ? 1 : 8,
     maxRowBytes,
     maxDecodedBytes,
-    maxSampleBytes: tolerant && (options.maxDecodedBytes ?? undefined) === undefined ? Number.MAX_SAFE_INTEGER : maxDecodedBytes,
-    maxCoefficientBytes: positiveInteger(options.maxCoefficientBytes, 32 * 1024 * 1024, 'maxCoefficientBytes'),
-    maxScans: positiveInteger(options.maxScans, 500, 'maxScans'),
-    maxDecodeSteps: requestedSteps === undefined ? undefined : positiveInteger(requestedSteps, 0, 'maxDecodeSteps'),
+    maxSampleBytes: tolerant && options.maxDecodedBytes === undefined ? Number.MAX_SAFE_INTEGER : maxDecodedBytes,
+    maxCoefficientBytes: jpegLimit(options, 'maxCoefficientBytes') ?? 32 * 1024 * 1024,
+    maxScans: jpegLimit(options, 'maxScans') ?? 500,
+    maxDecodeSteps: jpegLimit(options, 'maxDecodeSteps'),
     tolerant,
   };
   const requestedTransform: unknown = options.colorTransform;
   if (requestedTransform !== undefined && requestedTransform !== 0 && requestedTransform !== 1) {
-    throw new InvalidArgumentError('JPEG colorTransform must be 0 or 1');
+    throw new InvalidArgumentError('decodeJpeg: colorTransform must be 0 or 1', undefined, 'options.colorTransform');
   }
   const state: ParserState = {
     quantization: [],

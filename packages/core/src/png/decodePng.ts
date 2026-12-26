@@ -3,8 +3,10 @@ import type { FlateWarning } from '../flate/inflate.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { requireBytes } from '../bytes/requireBytes.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -674,13 +676,8 @@ const checkIndices = (samples: Uint8Array | Uint16Array, palette: Uint8Array, of
   }
 };
 
-const maxBytesOption = (options: DecodePngOptions): number => {
-  const limit = options.maxDecodedBytes ?? DEFAULT_MAX_DECODED_BYTES;
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new InvalidArgumentError('maxDecodedBytes must be a positive integer');
-  }
-  return limit;
-};
+const maxBytesOption = (options: DecodePngOptions): number =>
+  readLimit('decodePng', 'maxDecodedBytes', options.maxDecodedBytes, 1) ?? DEFAULT_MAX_DECODED_BYTES;
 
 const decodeSamples = (input: {
   readonly data: Uint8Array;
@@ -714,9 +711,10 @@ const decodeSamples = (input: {
 /**
  * Decodes a PNG datastream (PNG Third Edition, W3C, which ISO/IEC 15948 standardises): every colour type and bit depth, PLTE and tRNS, Adam7 interlacing, CRC and Adler-32 verification, and the iCCP, sRGB, gAMA and cHRM chunks.
  * An ancillary chunk that is damaged or out of place and bytes after a zlib datastream leave the samples whole, so they are passed over and listed in `warnings`. Files malformed otherwise throw ParseError with an `image-*` reason; an unknown critical chunk throws UnsupportedFeatureError with reason `png-critical-chunk`; an image past `maxDecodedBytes` throws ResourceLimitError; unknown ancillary chunks and bytes after IEND are ignored.
- * An array within `maxDecodedBytes` that the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
+ * `data` that is not a Uint8Array throws InvalidArgumentError with reason `invalid-stream-data`. An array within `maxDecodedBytes` that the engine cannot allocate throws ResourceLimitError with reason `allocation-failed`.
  */
 export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): DecodedPng<ArrayBuffer> => {
+  requireBytes('decodePng', data, 'data');
   const maxBytes = maxBytesOption(options);
   if (data.length < SIGNATURE.length) {
     fail(0, 'signature is truncated', 'image-truncated');

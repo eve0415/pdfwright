@@ -232,11 +232,11 @@ describe('decodeStream maxHeldBytes', () => {
     expect(decode(predictedThenHex).result.data).toStrictEqual(payload);
   });
 
-  it.each([-1, 1.5, Number.POSITIVE_INFINITY, null, '1'])('refuses %s as maxHeldBytes with reason stream-options', value => {
+  it.each([-1, 1.5, Number.POSITIVE_INFINITY, null, '1'])('refuses %s as maxHeldBytes with reason invalid-limit', value => {
     const document = loadDocument(flateAlone);
     const options = Object.defineProperty({ maxHeldBytes: 0 } satisfies DecodeStreamOptions, 'maxHeldBytes', { value });
     const read = () => document.decodeStream(reference, options);
     expect(read).toThrow(InvalidArgumentError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    expect(read).toThrow(expect.objectContaining({ reason: 'invalid-limit' }));
   });
 });

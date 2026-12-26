@@ -1566,7 +1566,7 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
       state.swatches.set(swatch, colorDefinition(state, declaration));
     }
     if (swatch === undefined) {
-      unholdable ??= { skip: 'raster-colour', description: 'native raster in a named process colour' };
+      unholdable ??= { skip: 'raster-color', description: 'native raster in a named process colour' };
     }
   } else if (!gray && declaration.text !== '/DeviceCMYK XN') {
     throw unsupported(`unsupported raster colour ${declaration.text}`, declaration.offset);

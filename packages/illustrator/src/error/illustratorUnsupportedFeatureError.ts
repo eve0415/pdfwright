@@ -19,7 +19,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `native-object-transparency` — The Illustrator native object has unsupported transparency.
  * - `native-plugin-art` — The Illustrator native object is plugin art.
  * - `native-point-path` — The Illustrator native path has no segments.
- * - `native-raster-colour` — The Illustrator native raster has unsupported colour.
+ * - `native-raster-color` — The Illustrator native raster has unsupported colour.
  * - `native-raster-format` — The Illustrator native raster format cannot be sized, for example because it does not use eight bits per component.
  * - `native-raster-overprint` — The Illustrator native raster overprints.
  * - `native-raster-transform` — The Illustrator native raster has a placement without area.
@@ -44,7 +44,7 @@ export type IllustratorUnsupportedFeatureReason =
   | 'native-object-transparency'
   | 'native-plugin-art'
   | 'native-point-path'
-  | 'native-raster-colour'
+  | 'native-raster-color'
   | 'native-raster-format'
   | 'native-raster-overprint'
   | 'native-raster-transform'

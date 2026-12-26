@@ -33,6 +33,7 @@ import type { OptionalContentGroupOptions, OptionalContentOrder, PdfOptionalCont
 import { readPageContentStreams } from '../content/pageContent.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader, readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -80,7 +81,7 @@ import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 import { materializeFonts } from './appendContent.ts';
 import { isolationOf } from './contentScope.ts';
 import { createDocumentHandles } from './documentHandles.ts';
-import { internalsOf, registerInternals } from './documentInternals.ts';
+import { internalsOf, registerInternals, requirePage } from './documentInternals.ts';
 import { documentVersion } from './documentVersion.ts';
 import { dropAdded } from './dropAdded.ts';
 import { EditedObjects } from './editedObjects.ts';
@@ -89,7 +90,7 @@ import { registerFormRecords } from './formRecord.ts';
 import { SoftMasks } from './image.ts';
 import { imageRowsHeld, imageRowsMaxProcessedBytes, openImageRows, readImageRowsOptions } from './imageRows.ts';
 import { createdGroupVersion, listCreatedGroup, orderAwaits, orderLoadedGroups, separatedGroup } from './loadedLayers.ts';
-import { createInheritedCache, createLoadedPage, inherited, isBoxName } from './loadedPage.ts';
+import { createInheritedCache, createLoadedPage, inherited, requireBoxName } from './loadedPage.ts';
 import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
@@ -163,15 +164,15 @@ export interface LoadOptions {
    */
   maxSourceReadBytes?: number;
   /**
-   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage`, `extractText`, `walkPaints`, `listColorants`, `listFonts`, `decodeStream`, a page's `contentStreams` and `imageRows`, which checks it when the read opens, among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). Unbounded by default and when `null` or `Infinity`, the value `limits` reports for an unbounded cap.
+   * The most bytes every call on the document that takes a `maxHeldBytes` option may hold at once as its holders count them, a non-negative safe integer or `Infinity`: each such call, `renderPage`, `extractText`, `walkPaints`, `listColorants`, `listFonts`, `decodeStream`, a page's `contentStreams` and `imageRows`, which checks it when the read opens, among them, runs under the smaller of its own option and this cap, so that one value set here bounds them all (CWE-770). `placePage`, `compareDocuments`, `convertToCmyk`, the other functions of `@pdfwright/core/print`, the metadata functions and `save` take no such option, and the cap does not bound them; `maxProcessedBytes` and the options of `placePage` that bound a copy do. Unbounded by default and when `Infinity`, the value `limits` reports for an unbounded cap.
    * A bounded call made while another bounded call on the document runs, such as from a `fontProvider` callback, counts what it holds in its own bound and in the enclosing call's, so that the cap bounds what the calls hold together; what the document holds is counted once, in the outermost call. Any other value throws InvalidArgumentError naming the option.
    * It is the default of `maxLoadHeldBytes`, so that set alone it bounds loading too and the load can throw ResourceLimitError with reason `max-held-bytes`; `maxLoadHeldBytes: Infinity` leaves the load unbounded.
    */
   maxHeldBytes?: number;
   /**
-   * The most bytes loading may hold at once as its holders count them, a non-negative safe integer or `Infinity`; default `maxHeldBytes`, so unbounded when neither is set, and `null` reads as absent (CWE-770). It may be smaller or larger than `maxHeldBytes`, which still bounds every later call.
+   * The most bytes loading may hold at once as its holders count them, a non-negative safe integer or `Infinity`; default `maxHeldBytes`, so unbounded when neither is set (CWE-770). It may be smaller or larger than `maxHeldBytes`, which still bounds every later call.
    * It counts the pages a RandomAccessSource's cache keeps, the index of `endstream` keywords and the one a reconstruction keeps for its scan, at their live fill, each dropping what it keeps, least recently used first and an index all at once, before another holder is refused; the cross-reference entries of each section as they are packed, at 17 bytes an entry of the columns they fill, until the index is built from them; the cross-reference index at 16 bytes for each object number up to the highest, or at 20 for each object number with an entry where the numbering is sparse, as every later call counts it, beside 4 bytes for each entry while a sparse one is built; the rows of the copies a reconstruction finds, at 72 bytes a row of the table they fill, reserved before each growth, while the old rows are held beside the new; the warnings the load keeps, at 1,280 bytes each; and the strings of each parse in progress, at their decoded length, before each is allocated. Each is reserved before the allocation it counts.
-   * Past it, ResourceLimitError with reason `max-held-bytes`, whose detail names the holder. A value other than a non-negative safe integer, `Infinity` or `null` throws InvalidArgumentError naming the option. Absent, with `maxHeldBytes` absent too, nothing is counted.
+   * Past it, ResourceLimitError with reason `max-held-bytes`, whose detail names the holder. A value other than a non-negative safe integer or `Infinity` throws InvalidArgumentError naming the option. Absent, with `maxHeldBytes` absent too, nothing is counted.
    */
   maxLoadHeldBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
@@ -229,7 +230,7 @@ export interface DocumentLimits {
   readonly maxRecoveredObjects: number;
   /** `Infinity` when the option was absent, null or `Infinity`, which leaves the cap unbounded; the option accepts it back. */
   readonly maxHeldBytes: number;
-  /** `maxHeldBytes` when the option was absent or null, and `Infinity` when the load was unbounded; the option accepts it back. */
+  /** `maxHeldBytes` when the option was absent, and `Infinity` when the load was unbounded; the option accepts it back. */
   readonly maxLoadHeldBytes: number;
 }
 
@@ -335,7 +336,7 @@ export interface LoadedDocument extends DocumentHost {
   /**
    * Decodes a stream through its filters in order.
    * Returns the bytes produced across the filters and predictors that ran, optionally limited by maxFilterOutputBytes.
-   * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A mismatched generation in the source throws a ParseError with reason `generation-mismatch` under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    * Filtered data that is damaged or cut short throws ParseError with reason `stream-data`. Its offset counts bytes in the input of the filter that fails, except that an error in FlateDecode's deflate data counts from the byte after the 2-byte zlib header (RFC 1950, 2.2) and a PNG predictor's tag error counts in the predictor's input, the output of the filter whose DecodeParms it reads (ISO 32000-1:2008, 7.4.4.4).
    */
@@ -344,7 +345,7 @@ export interface LoadedDocument extends DocumentHost {
    * Reads a stream's encoded bytes and filter chain.
    * From a RandomAccessSource, data across pages is read into one new array per page, which is charged by its length before any of it is read, as `read` charges it.
    * The spans of an appended prepared image share memory with saves and with other documents that attach the same source. Keep the spans unchanged and their buffers attached.
-   * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A mismatched generation in the source throws a ParseError with reason `generation-mismatch` under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    */
   encodedStream: (reference: PdfReference) => EncodedStream;
@@ -382,36 +383,23 @@ const RESOURCES = pdfName('Resources').bytes;
 const LENGTH = pdfName('Length').bytes;
 const EXTERNAL_FILE = pdfName('F').bytes;
 
-const count = (value: number | undefined, fallback: number, name: string): number => {
-  const result = value ?? fallback;
-  if (!Number.isSafeInteger(result) || result < 0) {
-    throw new InvalidArgumentError(`${name} must be a non-negative integer`);
-  }
-  return result;
-};
+const reader = optionReader('loadDocument', 'load-options');
 
-// A limit that is unbounded when absent, null from an untyped caller, as a null leaves every other limit at its default, or the Infinity that `limits` reports for it.
-const unboundedCount = (value: number | undefined, name: string): number => {
-  const given: unknown = value;
-  return given === undefined || given === null || given === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : count(value, 0, name);
-};
+type LimitName = Exclude<keyof DocumentLimits, 'maxHeldBytes' | 'maxLoadHeldBytes' | 'maxObjectBytes' | 'maxSourceReadBytes'> | 'parsedObjectCacheBytes';
 
-const headerValidation = (value: unknown): 'all' | 'on-read' => {
-  if (value === undefined || value === 'all' || value === 'on-read') {
-    return value ?? 'all';
-  }
-  throw new InvalidArgumentError("headerValidation must be 'all' or 'on-read'", undefined, 'options.headerValidation');
-};
+const count = (options: LoadOptions, name: LimitName, fallback: number): number => reader.limit(name, options[name]) ?? fallback;
+
+// A limit that bounds nothing when it is absent or the Infinity that `limits` reports for it.
+const unboundedCount = (options: LoadOptions, name: 'maxHeldBytes' | 'maxObjectBytes' | 'maxSourceReadBytes'): number =>
+  reader.unboundedLimit(name, options[name]) ?? Number.POSITIVE_INFINITY;
+
+const readReader = optionReader('read', 'stream-options');
 
 const readStreamData = (options: unknown): 'memory' | 'omit' => {
   if (options === null || typeof options !== 'object') {
-    throw new InvalidArgumentError('read options must be an object', 'stream-options');
+    throw readReader.refused('options', options, 'an object');
   }
-  const streamData = 'streamData' in options ? options.streamData : undefined;
-  if (streamData === undefined || streamData === 'memory' || streamData === 'omit') {
-    return streamData ?? 'memory';
-  }
-  throw new InvalidArgumentError("streamData must be 'memory' or 'omit'", 'stream-options');
+  return readReader.oneOf('streamData', 'streamData' in options ? options.streamData : undefined, ['memory', 'omit']) ?? 'memory';
 };
 
 // The callback is declared to return nothing, which an async function satisfies, so the store checks whatever it returns.
@@ -422,7 +410,7 @@ const observer = (beforeRead: unknown): ((read: SourceRead) => CallbackResult) |
     return undefined;
   }
   if (!isObserver(beforeRead)) {
-    throw new InvalidArgumentError('beforeRead must be a function', 'read-observer-callback');
+    throw new InvalidArgumentError('loadDocument: beforeRead is not a function', 'read-observer-callback', 'options.beforeRead');
   }
   return beforeRead;
 };
@@ -433,7 +421,7 @@ const stopChecks = (shouldStop: unknown): ReadonlyArray<StopCheck> => {
     return [];
   }
   if (!isStopCallback(shouldStop)) {
-    throw new InvalidArgumentError('shouldStop must be a function', undefined, 'options.shouldStop');
+    throw reader.refused('shouldStop', shouldStop, 'a function');
   }
   return [stopCheck(shouldStop)];
 };
@@ -444,18 +432,18 @@ const DEFAULT_SOURCE_CACHE_BYTES = 16 * 1024 * 1024;
 const MIN_SOURCE_PAGE_BYTES = 4096;
 
 const sourcePaging = (options: LoadOptions, allowance: SourceAllowance): SourcePaging => {
-  const pageBytes = options.sourcePageBytes ?? DEFAULT_SOURCE_PAGE_BYTES;
+  const pageBytes = options.sourcePageBytes === undefined ? DEFAULT_SOURCE_PAGE_BYTES : options.sourcePageBytes;
   if (!Number.isSafeInteger(pageBytes) || pageBytes < MIN_SOURCE_PAGE_BYTES) {
     throw new InvalidArgumentError(
-      `sourcePageBytes ${shownValue(pageBytes)} is not a safe integer of at least 4,096`,
+      `loadDocument: sourcePageBytes ${shownValue(pageBytes)} is not a safe integer of at least 4,096`,
       'source-paging',
       'options.sourcePageBytes',
     );
   }
-  const cacheBytes = options.sourceCacheBytes ?? DEFAULT_SOURCE_CACHE_BYTES;
+  const cacheBytes = options.sourceCacheBytes === undefined ? DEFAULT_SOURCE_CACHE_BYTES : options.sourceCacheBytes;
   if (!Number.isSafeInteger(cacheBytes) || cacheBytes < 2 * pageBytes) {
     throw new InvalidArgumentError(
-      `sourceCacheBytes ${shownValue(cacheBytes)} is not a safe integer of at least twice sourcePageBytes`,
+      `loadDocument: sourceCacheBytes ${shownValue(cacheBytes)} is not a safe integer of at least twice sourcePageBytes`,
       'source-paging',
       'options.sourceCacheBytes',
     );
@@ -471,21 +459,21 @@ const sourcePaging = (options: LoadOptions, allowance: SourceAllowance): SourceP
 
 const sessionOptions = (options: LoadOptions, sourceLength: number): Omit<LoadSession['options'], 'endstreams'> => {
   const limits = {
-    maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
-    maxNesting: count(options.maxNesting, 256, 'maxNesting'),
-    maxObjectValues: count(options.maxObjectValues, DEFAULT_MAX_OBJECT_VALUES, 'maxObjectValues'),
-    maxTokenBytes: count(options.maxTokenBytes, DEFAULT_MAX_TOKEN_BYTES, 'maxTokenBytes'),
-    maxObjectBytes: unboundedCount(options.maxObjectBytes, 'maxObjectBytes'),
-    maxObjectStreamMembers: count(options.maxObjectStreamMembers, 100_000, 'maxObjectStreamMembers'),
-    parsedObjectCacheBytes: count(options.parsedObjectCacheBytes, 8 * 1024 * 1024, 'parsedObjectCacheBytes'),
-    generationMismatch: options.generationMismatch ?? 'error',
-    recovery: options.recovery ?? 'refuse-ambiguous',
-    maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
-    headerValidation: headerValidation(options.headerValidation),
+    maxDecodedBytes: count(options, 'maxDecodedBytes', 16 * 1024 * 1024),
+    maxNesting: count(options, 'maxNesting', 256),
+    maxObjectValues: count(options, 'maxObjectValues', DEFAULT_MAX_OBJECT_VALUES),
+    maxTokenBytes: count(options, 'maxTokenBytes', DEFAULT_MAX_TOKEN_BYTES),
+    maxObjectBytes: unboundedCount(options, 'maxObjectBytes'),
+    maxObjectStreamMembers: count(options, 'maxObjectStreamMembers', 100_000),
+    parsedObjectCacheBytes: count(options, 'parsedObjectCacheBytes', 8 * 1024 * 1024),
+    generationMismatch: reader.oneOf('generationMismatch', options.generationMismatch, ['error', 'null']) ?? 'error',
+    recovery: reader.oneOf('recovery', options.recovery, ['refuse-ambiguous', 'latest']) ?? 'refuse-ambiguous',
+    maxRecoveredObjects: count(options, 'maxRecoveredObjects', defaultMaxRecoveredObjects(sourceLength)),
+    headerValidation: reader.oneOf('headerValidation', options.headerValidation, ['all', 'on-read']) ?? 'all',
     beforeRead: observer(options.beforeRead),
   };
   const pinnedDefault = defaultMaxPinnedObjectStreamBytes(limits.maxDecodedBytes, limits.maxObjectStreamMembers);
-  return { ...limits, maxPinnedObjectStreamBytes: count(options.maxPinnedObjectStreamBytes, pinnedDefault, 'maxPinnedObjectStreamBytes') };
+  return { ...limits, maxPinnedObjectStreamBytes: count(options, 'maxPinnedObjectStreamBytes', pinnedDefault) };
 };
 
 const recoverySaveWarnings = (unreadableObjects: ReadonlyArray<number>): Array<SaveWarning> =>
@@ -751,11 +739,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   page(index: number): LoadedPage {
-    // A value that is not an integer is checked before it indexes the pages, which would convert it to a key.
-    const entry = Number.isSafeInteger(index) ? this.pages[index] : undefined;
-    if (entry === undefined) {
-      throw new InvalidArgumentError(`page index ${shownValue(index)} is outside 0 to ${String(this.pages.length - 1)}`);
-    }
+    const [, entry] = requirePage(this.pages, 'page', index, 'index');
     const page = createLoadedPage(
       {
         objects: this.objects,
@@ -778,25 +762,22 @@ class LoadedPdf implements LoadedDocument {
       index: page.index,
       reference: page.reference,
       boxes: () => this.operation(() => page.boxes()),
-      box: name => this.operation(() => page.box(name)),
+      box: name => {
+        const box = requireBoxName('box', name, 'name');
+        return this.operation(() => page.box(box));
+      },
       userUnit: () => this.operation(() => page.userUnit()),
-      // A caller without type checking can pass any value, and the page dictionary would answer for an arbitrary key.
-      geometry: (box: unknown = 'CropBox') => {
-        if (!isBoxName(box)) {
-          throw new InvalidArgumentError(
-            `geometry: box ${typeof box === 'string' ? JSON.stringify(box) : typeof box} is not one of MediaBox, CropBox, BleedBox, TrimBox, ArtBox`,
-            'page-box-name',
-            'box',
-          );
-        }
-        return this.operation(() => page.geometry(box));
+      geometry: (box = 'CropBox') => {
+        const name = requireBoxName('geometry', box);
+        return this.operation(() => page.geometry(name));
       },
       resources: () => this.operation(() => page.resources()),
       resourcesEntry: () => this.operation(() => page.resourcesEntry()),
       contentStreams: options => this.operation(() => readPageContentStreams(this.internals, entry, options)),
       setBox: (box, rect) => {
+        const name = requireBoxName('setBox', box);
         this.operation(() => {
-          page.setBox(box, rect);
+          page.setBox(name, rect);
         });
       },
       addResource: (category, value, options) => this.operation(() => page.addResource(category, value, options)),
@@ -1081,8 +1062,8 @@ class LoadedPdf implements LoadedDocument {
       structure: lowerVersion ? { ...this.sourceStructure, headerVersion: PDF_X4_VERSION_NAME } : this.sourceStructure,
       base: this.base,
       fractionDigits,
-      maxTableGapEntries: count(options.maxTableGapEntries, 100_000, 'maxTableGapEntries'),
-      maxGeneratedXrefEntries: count(options.maxGeneratedXrefEntries, 10_000_000, 'maxGeneratedXrefEntries'),
+      maxTableGapEntries: readLimit('save', 'maxTableGapEntries', options.maxTableGapEntries) ?? 100_000,
+      maxGeneratedXrefEntries: readLimit('save', 'maxGeneratedXrefEntries', options.maxGeneratedXrefEntries) ?? 10_000_000,
       fileIdentifier: options.fileIdentifier ?? 'derive',
       warnings,
       ...this.operationLimits,
@@ -1139,11 +1120,10 @@ export const loadDocumentHeld = (
   options: LoadOptions = {},
   held?: HeldBytes,
 ): LoadedDocument => {
-  const maxSourceReadBytes = unboundedCount(options.maxSourceReadBytes, 'maxSourceReadBytes');
-  const maxHeldBytes = unboundedCount(options.maxHeldBytes, 'maxHeldBytes');
-  // Absent or null, from an untyped caller, it takes maxHeldBytes, as maxLoadProcessedBytes takes maxProcessedBytes.
-  const givenLoadHeld: unknown = options.maxLoadHeldBytes;
-  const maxLoadHeldBytes = givenLoadHeld === undefined || givenLoadHeld === null ? maxHeldBytes : unboundedCount(options.maxLoadHeldBytes, 'maxLoadHeldBytes');
+  reader.object(options);
+  const maxSourceReadBytes = unboundedCount(options, 'maxSourceReadBytes');
+  const maxHeldBytes = unboundedCount(options, 'maxHeldBytes');
+  const maxLoadHeldBytes = reader.unboundedLimit('maxLoadHeldBytes', options.maxLoadHeldBytes) ?? maxHeldBytes;
   const loadHeld =
     held ??
     (maxLoadHeldBytes === Number.POSITIVE_INFINITY ? undefined : new HeldBytes({ maxBytes: maxLoadHeldBytes, reason: 'max-held-bytes', call: 'loadDocument' }));
@@ -1152,12 +1132,12 @@ export const loadDocumentHeld = (
   const source = new ByteSource(input, isOfferedSource(input) ? sourcePaging(options, allowance) : undefined);
   registerSourceOwner(source, allowance);
   const limits = {
-    maxProcessedBytes: count(options.maxProcessedBytes, defaultMaxProcessedBytes(source.length), 'maxProcessedBytes'),
-    maxImageBytes: count(options.maxImageBytes, defaultMaxImageBytes(source.length), 'maxImageBytes'),
+    maxProcessedBytes: count(options, 'maxProcessedBytes', defaultMaxProcessedBytes(source.length)),
+    maxImageBytes: count(options, 'maxImageBytes', defaultMaxImageBytes(source.length)),
     maxSourceReadBytes,
     stops: stopChecks(options.shouldStop),
   };
-  const maxLoadProcessedBytes = count(options.maxLoadProcessedBytes, limits.maxProcessedBytes, 'maxLoadProcessedBytes');
+  const maxLoadProcessedBytes = count(options, 'maxLoadProcessedBytes', limits.maxProcessedBytes);
   // The exhaustion message names the option that set the load's allowance, so it names maxProcessedBytes when maxLoadProcessedBytes defaulted to it.
   const processedBytesOption = options.maxLoadProcessedBytes === undefined ? 'maxProcessedBytes' : 'maxLoadProcessedBytes';
   // The source stands for the document until it exists, so a load made inside another document's operation has its own budget. The load spends its own allowance, and the document keeps `limits` for every later call.
@@ -1189,7 +1169,8 @@ const loadParts = (
     names: new Map(),
   };
   const { log } = session;
-  const maxPageTreeDepth = count(options.maxPageTreeDepth, 256, 'maxPageTreeDepth');
+  const pageCountMismatch = reader.oneOf('pageCountMismatch', options.pageCountMismatch, ['error', 'use-leaves']) ?? 'error';
+  const maxPageTreeDepth = count(options, 'maxPageTreeDepth', 256);
   const header = locateHeader(session.source);
   if (header !== undefined && header.offset > 0) {
     log.warn({ code: 'junk-before-header', detail: `${String(header.offset)} bytes precede the header`, offset: 0 });
@@ -1202,7 +1183,7 @@ const loadParts = (
       throw new ParseError('the document catalog is not a dictionary', 0);
     }
     const pages = enumeratePages(store, catalog.entries.get(PAGES), {
-      pageCountMismatch: options.pageCountMismatch ?? 'error',
+      pageCountMismatch,
       maxPageTreeDepth,
       warn,
     });

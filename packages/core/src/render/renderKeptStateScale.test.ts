@@ -144,7 +144,7 @@ describe('a colour space past the scaled bound', () => {
         rgba: [255, 255, 255, 255, 255, 255, 255, 255],
         warnings: [
           {
-            kind: 'colour-space-unreadable',
+            kind: 'color-space-unreadable',
             detail: "colour space /S, which has no object number, in the page's content: the colour space counts more than 262144 bytes",
             reason: 'color-space-bytes',
           },
@@ -694,7 +694,7 @@ describe('pages rendered under falling keptStateScaleBytes', () => {
     expect(table).toStrictEqual({
       device: ['', ...same, 'same'],
       // The Separation space counts more than the 0 bytes the colour resolver keeps at 0.
-      separation: ['', ...same, 'colour-space-unreadable color-space-bytes'],
+      separation: ['', ...same, 'color-space-unreadable color-space-bytes'],
       shading: ['', ...same.slice(1), 'paint-not-drawn shading-function-bytes', 'paint-not-drawn shading-function-bytes'],
       // At 0 the mask group's BBox is a clipping path of 69 bytes, past the 0 bytes the clips may count.
       'soft mask with TR': ['', ...same.slice(1), 'transparency-approximated shading-function-bytes', 'throws clip-paths'],

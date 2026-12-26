@@ -39,6 +39,7 @@ import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { sampledFunctions, writeCmykFunction } from './stitchCmykFunction.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
+/** The mesh shadings converted, and how far each approximation is from the colours it stands for. */
 export interface MeshConversionReport {
   readonly meshes: number;
   readonly approximations: ReadonlyArray<{

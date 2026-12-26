@@ -135,7 +135,7 @@ describe('painted colorants', () => {
       colorants('/Pattern cs /P3 scn 0 0 10 10 re f', fixture),
     ]).toStrictEqual([
       ['Base spot p= s= d=resources', 'Gold spot p= s= d=resources', 'Shade spot p=fill,pattern s= d=', 'Silver spot p= s= d=resources'],
-      ['Base spot p=fill,pattern s= d=', 'Gold spot p= s= d=resources', 'Shade spot p= s= d=resources', 'Silver spot p= s= d=resources,uncoloured-pattern'],
+      ['Base spot p=fill,pattern s= d=', 'Gold spot p= s= d=resources', 'Shade spot p= s= d=resources', 'Silver spot p= s= d=resources,uncolored-pattern'],
       ['Base spot p= s= d=resources', 'Gold spot p= s= d=resources', 'Shade spot p= s= d=resources', 'Silver spot p=fill,pattern s= d='],
     ]);
   });
@@ -182,7 +182,7 @@ describe('painted colorants', () => {
     ];
     const resources = '/Font<</T3 110 0 R>>/ExtGState<</NoStroke<</CA 0>>>>';
     // 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", so each mode but 3 paints the glyph as mode 0 does, with the fill colour and fill alpha.
-    const painted = ['Gold spot p=text,type3-glyph s= d=', 'Silver spot p= s=colour-space-only d=resources'];
+    const painted = ['Gold spot p=text,type3-glyph s= d=', 'Silver spot p= s=color-space-only d=resources'];
     expect(
       [0, 1, 2, 3, 4, 5, 6, 7].map(mode =>
         colorants(`/NoStroke gs BT /T3 12 Tf ${String(mode)} Tr /CS1 cs 1 scn /CS2 CS 1 SCN (a) Tj ET`, { resources, objects }),
@@ -191,7 +191,7 @@ describe('painted colorants', () => {
       painted,
       painted,
       painted,
-      ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s=colour-space-only d=resources'],
+      ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s=color-space-only d=resources'],
       painted,
       painted,
       painted,
@@ -199,8 +199,8 @@ describe('painted colorants', () => {
     ]);
   });
 
-  const GOLD_ONLY_SELECTED = 'Gold spot p= s=colour-space-only d=resources';
-  const SILVER_ONLY_SELECTED = 'Silver spot p= s=colour-space-only d=resources';
+  const GOLD_ONLY_SELECTED = 'Gold spot p= s=color-space-only d=resources';
+  const SILVER_ONLY_SELECTED = 'Silver spot p= s=color-space-only d=resources';
 
   // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape", which is painted in the colour of the text, its fill colour in every render mode but 3 (9.3.6), at the fill alpha, though Ghostscript 10.05.1 and MuPDF 1.25.1 paint it at the stroke alpha in mode 1; a d0 glyph's own operators paint it. Each row gives the colorants under ca 0 CA 1 in modes 0 and 1, then under ca 1 CA 0 in either mode.
   it.each([
@@ -391,7 +391,7 @@ describe('colorants in patterns', () => {
     ];
     const fixture = { resources: '/Pattern<</C 163 0 R/U 162 0 R>>', spaces: `/PU[${family} ${separation('Blue')}]`, objects };
     expect([colorants('/PU cs /C scn 0 0 10 10 re f', fixture)[0], colorants('/PU cs 1 /U scn 0 0 10 10 re f', fixture)[0]]).toStrictEqual([
-      'Blue spot p= s=colour-space-only d=resources',
+      'Blue spot p= s=color-space-only d=resources',
       'Blue spot p=fill,pattern s= d=',
     ]);
   });
@@ -415,7 +415,7 @@ describe('colorants in patterns', () => {
     // Table 113: the d0 glyph's procedure sets its own colour, so the text's colour Gold paints nothing.
     expect([inGlyphs, inPattern.find(line => line.startsWith('Red'))]).toStrictEqual([
       [
-        'Gold spot p= s=colour-space-only d=resources',
+        'Gold spot p= s=color-space-only d=resources',
         'Green spot p= s= d=resources',
         'Red spot p= s= d=resources',
         'Silver spot p= s=invisible-text d=resources',
@@ -435,7 +435,7 @@ describe('selected colorants', () => {
       colorants('/Negative gs BT /F1 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources: alpha }),
       colorants('/CS1 cs 0 0 10 10 re W n'),
     ]).toStrictEqual([
-      ['Gold spot p= s=colour-space-only d=resources', 'Silver spot p= s= d=resources'],
+      ['Gold spot p= s=color-space-only d=resources', 'Silver spot p= s= d=resources'],
       ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s= d=resources'],
       ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s= d=resources'],
       ['Gold spot p= s=invisible-text d=resources', 'Silver spot p= s= d=resources'],
@@ -465,7 +465,7 @@ describe('selected colorants', () => {
     ['text in a transparency group drawn at fill alpha 0', '/Clear gs /G1 Do', ['Gold spot p= s=invisible-text d=resources', SILVER_UNUSED]],
     ['text in a transparency group drawn at fill alpha 1', '/G1 Do', ['Gold spot p=text s= d=', SILVER_UNUSED]],
     ['text in render mode 7', 'BT /F1 12 Tf 7 Tr /CS1 cs 1 scn (a) Tj ET', ['Gold spot p= s=clip-only d=resources', SILVER_UNUSED]],
-    ['an empty string in render mode 3', 'BT /F1 12 Tf 3 Tr /CS1 cs 1 scn () Tj ET', ['Gold spot p= s=colour-space-only d=resources', SILVER_UNUSED]],
+    ['an empty string in render mode 3', 'BT /F1 12 Tf 3 Tr /CS1 cs 1 scn () Tj ET', ['Gold spot p= s=color-space-only d=resources', SILVER_UNUSED]],
   ])('tells painted from selected for %s', (_, content, expected) => {
     expect(colorants(content, fixture)).toStrictEqual(expected);
   });
@@ -601,8 +601,8 @@ describe('colorant names and kinds', () => {
   });
 
   it.each([
-    ['the Separation selected first', '/S cs /N cs', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s=colour-space-only d=resources'],
-    ['the NChannel space selected first', '/N cs /S cs', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s=colour-space-only d=resources'],
+    ['the Separation selected first', '/S cs /N cs', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s=color-space-only d=resources'],
+    ['the NChannel space selected first', '/N cs /S cs', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s=color-space-only d=resources'],
     ['neither selected, the Separation named first in the resources', '', `/S ${separation('R')}/N ${NCHANNEL}`, 'R spot p= s= d=resources'],
     ['neither selected, the NChannel space named first in the resources', '', `/N ${NCHANNEL}/S ${separation('R')}`, 'R spot p= s= d=resources'],
     [
@@ -1119,13 +1119,13 @@ describe('optional content', () => {
 
   // ISO 32000-1:2008, 8.11.3.1: hidden content "shall not be drawn", but its graphics state operations "shall still be applied", so a colour space it selects is selected; "Objects such as form XObjects and annotations that have been made optional may be skipped entirely", and what they select need not be.
   it.each([
-    ['a fill in hidden marked content', '/OC /Off BDC /CS1 cs 1 scn 0 0 10 10 re f EMC', 'p= s=colour-space-only d=resources,hidden-optional-content'],
+    ['a fill in hidden marked content', '/OC /Off BDC /CS1 cs 1 scn 0 0 10 10 re f EMC', 'p= s=color-space-only d=resources,hidden-optional-content'],
     [
       'a fill in hidden marked content after a visible selection',
       '/CS1 cs 1 scn /OC /Off BDC 0 0 10 10 re f EMC',
-      'p= s=colour-space-only d=resources,hidden-optional-content',
+      'p= s=color-space-only d=resources,hidden-optional-content',
     ],
-    ['a form drawn in hidden marked content', '/OC /Off BDC /Fm Do EMC', 'p= s=colour-space-only d=resources,hidden-optional-content'],
+    ['a form drawn in hidden marked content', '/OC /Off BDC /Fm Do EMC', 'p= s=color-space-only d=resources,hidden-optional-content'],
     ['a form its own OC entry hides', '/Fm Do', 'p= s= d=resources,hidden-optional-content', '/OC 151 0 R'],
     ['an image its own OC entry hides', '/Im Do', 'p= s= d=resources,hidden-optional-content', '/OC 151 0 R'],
     ['an image drawn in hidden marked content', '/OC /Off BDC /Im Do EMC', 'p= s= d=resources,hidden-optional-content'],
@@ -1133,7 +1133,7 @@ describe('optional content', () => {
     [
       'a path that only clips in hidden marked content',
       '/OC /Off BDC /CS1 cs 1 scn 0 0 10 10 re W n EMC',
-      'p= s=colour-space-only d=resources,hidden-optional-content',
+      'p= s=color-space-only d=resources,hidden-optional-content',
     ],
     ['the cell of a pattern a hidden fill paints', '/Pattern cs /P scn /OC /Off BDC 0 0 10 10 re f EMC', 'p= s= d=resources,hidden-optional-content'],
     ['the procedure of hidden Type 3 text', '/OC /Off BDC BT /T3 10 Tf (a) Tj ET EMC', 'p= s= d=resources,hidden-optional-content'],
@@ -1153,7 +1153,7 @@ describe('optional content', () => {
     expect([
       gold('/OC /Off BDC /CS1 cs 1 scn BT /F1 10 Tf 3 Tr (A) Tj ET EMC', { resources: FONT }),
       gold('/CS1 cs 1 scn BT /F1 10 Tf 3 Tr (A) Tj ET', { resources: FONT }),
-    ]).toStrictEqual(['Gold spot p= s=colour-space-only d=resources,hidden-optional-content', 'Gold spot p= s=invisible-text d=resources']);
+    ]).toStrictEqual(['Gold spot p= s=color-space-only d=resources,hidden-optional-content', 'Gold spot p= s=invisible-text d=resources']);
   });
 
   // 8.7.3.3: an uncoloured pattern paints its cell's shape in the base colour, and Table 113 a d1 glyph's shape in the colour of the text; where the cell or procedure paints only hidden content, neither colour reaches the page, and one that makes no paints hides nothing.
@@ -1163,7 +1163,7 @@ describe('optional content', () => {
       'Tile',
       '/CSp cs 1 /P2 scn 0 0 10 10 re f',
       '/OC /Off BDC 0 0 10 10 re f EMC',
-      'p= s=colour-space-only d=resources,hidden-optional-content',
+      'p= s=color-space-only d=resources,hidden-optional-content',
     ],
     [
       'an uncoloured tiling pattern whose cell paints',
@@ -1177,7 +1177,7 @@ describe('optional content', () => {
       'Gold',
       '/CS1 cs 1 scn BT /D1 10 Tf (a) Tj ET',
       '/OC /Off BDC 0 0 1000 1000 re f EMC',
-      'p= s=colour-space-only d=resources,hidden-optional-content',
+      'p= s=color-space-only d=resources,hidden-optional-content',
     ],
     [
       'a d1 glyph whose procedure paints',
@@ -1308,12 +1308,12 @@ describe('optional content', () => {
         'Bronze spot p=fill s= d=',
         'Copper spot p=fill s= d=',
         'Gold spot p=fill s= d=',
-        'Silver spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Silver spot p= s=color-space-only d=resources,hidden-optional-content',
       ],
       [
         'Bronze spot p=fill s= d=',
         'Copper spot p=fill s= d=',
-        'Gold spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Gold spot p= s=color-space-only d=resources,hidden-optional-content',
         'Silver spot p=fill s= d=',
       ],
     ]);
@@ -1351,17 +1351,17 @@ describe('optional content', () => {
     const [defaults, printed] = [page('default'), page('print')];
     expect([defaults?.colorants.map(use => describeUse(use)), printed?.colorants.map(use => describeUse(use))]).toStrictEqual([
       [
-        'Bronze spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Bronze spot p= s=color-space-only d=resources,hidden-optional-content',
         'Copper spot p=fill s= d=',
         'Gold spot p=fill s= d=',
-        'Silver spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Silver spot p= s=color-space-only d=resources,hidden-optional-content',
         'Tin spot p=fill s= d=',
       ],
       [
         'Bronze spot p=fill s= d=',
-        'Copper spot p= s=colour-space-only d=resources,hidden-optional-content',
-        'Gold spot p= s=colour-space-only d=resources,hidden-optional-content',
-        'Silver spot p= s=colour-space-only d=resources,hidden-optional-content',
+        'Copper spot p= s=color-space-only d=resources,hidden-optional-content',
+        'Gold spot p= s=color-space-only d=resources,hidden-optional-content',
+        'Silver spot p= s=color-space-only d=resources,hidden-optional-content',
         'Tin spot p=fill s= d=',
       ],
     ]);
@@ -1529,8 +1529,8 @@ describe('properties', () => {
     info: fc.constantFrom('', `/SeparationInfo<</Pages[3 0 R]/DeviceColorant/Gold/ColorSpace ${separation('Plate')}>>`),
   });
   const PAINTED = ['fill', 'stroke', 'text', 'image', 'image-mask', 'inline-image', 'shading', 'pattern', 'type3-glyph', 'annotation'];
-  const SELECTED = ['colour-space-only', 'invisible-text', 'clip-only'];
-  const DECLARED = ['resources', 'soft-mask', 'd1-glyph', 'uncoloured-pattern', 'annotation-not-printed', 'nchannel-colorants', 'separation-info'];
+  const SELECTED = ['color-space-only', 'invisible-text', 'clip-only'];
+  const DECLARED = ['resources', 'soft-mask', 'd1-glyph', 'uncolored-pattern', 'annotation-not-printed', 'nchannel-colorants', 'separation-info'];
 
   it('lists each colorant once in byte order, with consistent painted, selected and declared lists', async () => {
     await fc.assert(
@@ -1543,7 +1543,7 @@ describe('properties', () => {
         for (const { painted, selected, declared } of uses) {
           expect([painted, selected, declared]).toStrictEqual([inOrder(painted, PAINTED), inOrder(selected, SELECTED), inOrder(declared, DECLARED)]);
           expect(painted.length > 0 && declared.includes('resources')).toBe(false);
-          expect(selected.includes('colour-space-only') && (painted.length > 0 || selected.length > 1)).toBe(false);
+          expect(selected.includes('color-space-only') && (painted.length > 0 || selected.length > 1)).toBe(false);
         }
       }),
     );

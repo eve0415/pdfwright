@@ -15,7 +15,7 @@ import { clippedMessage } from './nativeMessage.ts';
  * - `'object-transparency'`: an unconfirmed blend code or unsupported transparency operands on an object, group or layer. Painted paths and rasters accept known blend modes, opacity and alpha as shape with zero third and fourth operands.
  * - `'plugin-art'`: plugin art, `(name) a b c XP` after `0 Ae`, with its source art commented out with `%_` as a group and the group of art it draws before it when it is kept with its source art; a clipping group whose clipping path that group holds is left out whole.
  * - `'point-path'`: a path, or a compound path with a member, whose subpath is a single point, a move with no segment.
- * - `'raster-colour'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`, that the model cannot hold as a tint of one plate.
+ * - `'raster-color'`: a raster in a named process colour, `1 [c m y k /DeviceCMYK (name) /Process] XC`, that the model cannot hold as a tint of one plate.
  * - `'raster-overprint'`: a spot raster drawn with overprint, after `1 O`.
  * - `'raster-transform'`: a raster whose placement has no area, for want of pixels or with its matrix singular as its tokens give it or as the matrix read would be written.
  * - `'text'`: a text object, `/AI11Text :`.
@@ -30,7 +30,7 @@ export type SkippedNativeKind =
   | 'object-transparency'
   | 'plugin-art'
   | 'point-path'
-  | 'raster-colour'
+  | 'raster-color'
   | 'raster-overprint'
   | 'raster-transform'
   | 'text'
@@ -59,7 +59,7 @@ const REFUSAL_REASONS = {
   'object-transparency': 'native-object-transparency',
   'plugin-art': 'native-plugin-art',
   'point-path': 'native-point-path',
-  'raster-colour': 'native-raster-colour',
+  'raster-color': 'native-raster-color',
   'raster-overprint': 'native-raster-overprint',
   'raster-transform': 'native-raster-transform',
   text: 'native-text',

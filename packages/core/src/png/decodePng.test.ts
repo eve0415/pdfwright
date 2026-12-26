@@ -367,7 +367,9 @@ describe('decoding PNG structure', () => {
     const max = Number.MAX_SAFE_INTEGER;
     expect(decodePng(png, { maxDecodedBytes: max }).samples).toStrictEqual(Uint8Array.of(13));
     expect(() => decodePng(png, { maxDecodedBytes: max + 1 })).toThrow(InvalidArgumentError);
-    expect(() => decodePng(png, { maxDecodedBytes: max + 1 })).toThrow(expect.objectContaining({ reason: undefined }));
+    expect(() => decodePng(png, { maxDecodedBytes: max + 1 })).toThrow(
+      expect.objectContaining({ reason: 'invalid-limit', argument: 'options.maxDecodedBytes' }),
+    );
   });
 
   it('refuses a PLTE in a greyscale image with alpha', () => {

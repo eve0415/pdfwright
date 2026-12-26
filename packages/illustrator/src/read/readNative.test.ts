@@ -3231,7 +3231,7 @@ describe('skipped content', () => {
       for (const bytes of [process, edited(process, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ 7 14 4 8 5 14 ] 1 1 3 Xh')]) {
         const read = readNative(bytes, date);
         expect(read.document).toStrictEqual(withoutDesignItem(2));
-        expect(read.skipped).toStrictEqual([{ kind: 'raster-colour', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
+        expect(read.skipped).toStrictEqual([{ kind: 'raster-color', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
       }
     });
 
@@ -3269,13 +3269,13 @@ describe('skipped content', () => {
         {
           case: 'a swatch at part tint',
           native: edited(edited(bytes, fill, fill.replace('1 (', '0.5 (')), declaration, declaration.replace('1 /D', '0.5 /D')),
-          kind: 'raster-colour',
+          kind: 'raster-color',
         },
-        { case: 'another fill in effect', native: edited(bytes, fill, fill.replace('0 0 0 1', '0 0 0 0.5')), kind: 'raster-colour' },
-        { case: 'a spot fill in effect', native: edited(bytes, fill, '0 O\r0 0 0 1 (Ｋ) 0 x\r0 1 0 0 0 Xy'), kind: 'raster-colour' },
-        { case: 'a fill that overprints', native: edited(bytes, fill, fill.replace('0 O', '1 O')), kind: 'raster-colour' },
-        { case: 'no fill set', native: edited(bytes, fill, '0 O\r0 1 0 0 0 Xy'), kind: 'raster-colour' },
-        { case: 'a name that is not UTF-8', native: edited(bytes, declaration, declaration.replace('Ｋ', String.raw`\202\152`)), kind: 'raster-colour' },
+        { case: 'another fill in effect', native: edited(bytes, fill, fill.replace('0 0 0 1', '0 0 0 0.5')), kind: 'raster-color' },
+        { case: 'a spot fill in effect', native: edited(bytes, fill, '0 O\r0 0 0 1 (Ｋ) 0 x\r0 1 0 0 0 Xy'), kind: 'raster-color' },
+        { case: 'a fill that overprints', native: edited(bytes, fill, fill.replace('0 O', '1 O')), kind: 'raster-color' },
+        { case: 'no fill set', native: edited(bytes, fill, '0 O\r0 1 0 0 0 Xy'), kind: 'raster-color' },
+        { case: 'a name that is not UTF-8', native: edited(bytes, declaration, declaration.replace('Ｋ', String.raw`\202\152`)), kind: 'raster-color' },
         { case: 'a placement without area', native: edited(bytes, '[ 3 0 0 4 1 6 ] 2 1 2 Xh', '[ 3 6 1.5 3 1 6 ] 2 1 2 Xh'), kind: 'raster-transform' },
       ] as const)('leaves out one with $case', ({ native, kind }) => {
         const read = readNative(native, date);
