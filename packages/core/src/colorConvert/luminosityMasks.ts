@@ -39,7 +39,7 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { chargeImage } from '../operation/operation.ts';
 
-import { selectedNames } from './carrierContents.ts';
+import { selections } from './carrierContents.ts';
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { grayImageRow, imageByteRows } from './imageRows.ts';
@@ -858,16 +858,17 @@ const visitContent = (scan: MaskScan, visited: CarrierContent): void => {
   const draws = scan.draws.get(owner.objectNumber) ?? new Set();
   scan.draws.set(owner.objectNumber, draws);
   // A state that the content selects again selects the same mask.
-  for (const { operator, name } of selectedNames(scan.internals, visited)) {
-    if (operator === 'Do' && xobjects?.kind === 'dictionary') {
-      const drawn = xobjects.entries.get(name);
-      if (drawn?.kind === 'reference') {
-        draws.add(drawn.objectNumber);
-      }
-    } else if (operator === 'gs' && states?.kind === 'dictionary') {
-      const state = scan.internals.objects.deref(states.entries.get(name));
-      if (state?.kind === 'dictionary') {
-        planMask(scan, state.entries, resources);
+  for (const selection of selections(scan.internals, visited)) {
+    for (const scope of selection.resources) {
+      for (const { operator, name } of selection.names) {
+        const named = dictionaryOf(scan.internals.objects.deref(scope.entries.get(operator === 'gs' ? EXT_G_STATE : XOBJECT)))?.get(name);
+        if (operator === 'Do' && named?.kind === 'reference') {
+          draws.add(named.objectNumber);
+        }
+        const state = operator === 'gs' ? scan.internals.objects.deref(named) : undefined;
+        if (state?.kind === 'dictionary') {
+          planMask(scan, state.entries, scope);
+        }
       }
     }
   }

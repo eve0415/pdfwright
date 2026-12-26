@@ -1,7 +1,10 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { SpaceComponents } from './inlineImageData.ts';
+import type { SpaceScopes } from './spaceScopes.ts';
 
 import { latin1 } from '../object/objectValues.ts';
+
+type Name = Extract<PdfDirectObject, { kind: 'name' }>;
 
 /** What a reading of the content gave. */
 interface Reading<Value> {
@@ -10,14 +13,14 @@ interface Reading<Value> {
 
 /** A space the readings asked the number of components of, and what follows for each number given. */
 interface Question<Value> {
-  readonly space: PdfDirectObject;
+  readonly space: Name;
   readonly answers: Map<number | undefined, Step<Value>>;
 }
 
 type Step<Value> = Reading<Value> | Question<Value>;
 
 interface Answer {
-  readonly space: PdfDirectObject;
+  readonly space: Name;
   readonly count: number | undefined;
 }
 
@@ -103,5 +106,30 @@ export class SpaceReadings<Value> {
     const value = read(reading.components);
     reading.keep(value);
     return value;
+  }
+
+  /** What the content gives with each of `scopes`: every reading once, those not kept made by `read`, with the scopes that give it. */
+  *each<Scope>(
+    scopes: SpaceScopes<Scope>,
+    read: (components: SpaceComponents) => Value,
+  ): Generator<{ readonly value: Value; readonly scopes: SpaceScopes<Scope> }> {
+    this.read(scopes.components, read);
+    const pending = [{ step: this.first, scopes }];
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const { step } = next;
+      if (step === undefined) {
+        continue;
+      }
+      if (!('answers' in step)) {
+        yield { value: step.value, scopes: next.scopes };
+        continue;
+      }
+      for (const [count, part] of [...next.scopes.by(step.space)].toReversed()) {
+        if (!step.answers.has(count)) {
+          this.read(part.components, read);
+        }
+        pending.push({ step: step.answers.get(count), scopes: part });
+      }
+    }
   }
 }

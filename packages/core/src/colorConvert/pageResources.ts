@@ -26,13 +26,18 @@ export interface PageResources extends PlacedResources {
 
 const RESOURCES = pdfName('Resources').bytes;
 
+/** The effective resource dictionary of the page `entry`, empty for a page without one. */
+export const resourcesOfPage = ({ objects }: DocumentInternals, entry: PageEntry): PlacedResources => {
+  const entries = effectiveResources(objects, entry) ?? new PdfDictionaryEntries();
+  const found = inherited(objects, entry, { key: RESOURCES });
+  return { entries, place: placeOf({ kind: 'object', reference: found?.from ?? entry.reference }, RESOURCES, found?.value) };
+};
+
 /** The pages of the document in order, each with its resources as they are when it is reached. */
 export const pageResources = function* (internals: DocumentInternals): Generator<PageResources> {
   const seen = new Set<string>();
   for (const [index, entry] of internals.pages.entries()) {
-    const entries = effectiveResources(internals.objects, entry) ?? new PdfDictionaryEntries();
-    const found = inherited(internals.objects, entry, { key: RESOURCES });
-    const place = placeOf({ kind: 'object', reference: found?.from ?? entry.reference }, RESOURCES, found?.value);
+    const { entries, place } = resourcesOfPage(internals, entry);
     const key = placeKey(place);
     const first = !seen.has(key);
     seen.add(key);

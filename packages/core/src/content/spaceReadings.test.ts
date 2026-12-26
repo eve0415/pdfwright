@@ -6,10 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { latin1, nameOf } from '../object/objectValues.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 
 import { readContentByteSpans } from './contentOperations.ts';
 import { SpaceReadings } from './spaceReadings.ts';
+import { SpaceScopes } from './spaceScopes.ts';
 
 // Resources whose spaces have the given numbers of components, and the names asked of them.
 const resources = (counts: Readonly<Record<string, number>>): { readonly components: SpaceComponents; readonly asked: Array<string> } => {
@@ -82,6 +84,36 @@ describe('SpaceReadings', () => {
     ]);
     const other = resources({ array: 1, Z: 4 });
     expect([read(other.components), other.asked]).toStrictEqual([[3, 4, 4], ['Z']]);
+  });
+
+  // The second image names /Y, which only a reading of one component a pixel in /Z meets.
+  it('gives each reading once with the scopes that give it, asking each scope for a space once however many contents name it', () => {
+    const inner = 'BI /W 1 /H 1 /BPC 8 /CS /Y ID a EI EI ';
+    const content = `BI /W 2 /H 1 /BPC 8 /CS /Z ID ab EI ${inner}EI S`;
+    const [Z, Y] = [(6 + inner.length) / 2, 4];
+    const counts = { a: { Z: 1, Y: 1 }, b: { Z, Y: 1 }, c: { Z: 1, Y }, d: { Z: 1, Y: 1 }, e: { Z, Y } };
+    const asked: Array<string> = [];
+    const scopes = new SpaceScopes<keyof typeof counts>(['a', 'b', 'c', 'd', 'e'], scope => space => {
+      const name = nameOf(space) ?? '';
+      asked.push(`${scope} ${name}`);
+      return name === 'Z' || name === 'Y' ? counts[scope][name] : undefined;
+    });
+    const read = (): ReadonlyArray<readonly [string, ReadonlyArray<string>]> => {
+      const readings = new SpaceReadings<string>();
+      return Array.from(
+        readings.each(scopes, components => operatorsOf(content, components)),
+        ({ value, scopes: { scopes: from } }) => [value, from] as const,
+      );
+    };
+    const expected = [
+      ['BI(ab) BI(a) EI EI S', ['a', 'd']],
+      ['BI(ab) BI(a EI) EI S', ['c']],
+      [`BI(ab EI ${inner}) S`, ['b', 'e']],
+    ];
+    expect([inOperation(read), asked.filter(each => each.startsWith('d'))]).toStrictEqual([expected, ['d Z', 'd Y']]);
+    // A second content is read with the first scope of each part alone.
+    asked.length = 0;
+    expect([inOperation(read), asked.filter(each => /^[de]/u.test(each))]).toStrictEqual([expected, []]);
   });
 
   it('keeps nothing of a reading that throws', () => {

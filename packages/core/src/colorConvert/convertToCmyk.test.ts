@@ -1000,6 +1000,24 @@ describe('forms drawn from converted pages', () => {
     expect([converted(pages), converted(pages.toReversed()).toReversed()]).toStrictEqual([alone, alone]);
   });
 
+  // Reading each form with the resources of every page would take more than the default maxProcessedBytes.
+  it('converts thousands of pages that each paint a form of their own without Resources', () => {
+    const count = 3000;
+    const document = loadDocument(
+      documentBytes(
+        Array.from({ length: count }, (_, page) => ({
+          resources: `/ColorSpace<</Z/DeviceRGB>>/XObject<</Fm ${String(10_000 + page)} 0 R>>`,
+          content: '/Fm Do',
+        })),
+        Array.from({ length: count }, (_, page) => ({
+          number: 10_000 + page,
+          body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcdefghijkl EI'),
+        })),
+      ),
+    );
+    expect(convertToCmyk(document, cmykOptions).forms.forms).toBe(count);
+  });
+
   it('converts a form, a pattern and d0 and d1 glyphs whose inline image holds an EI that a smaller space ends it at', () => {
     // Read from the first EI, what follows is a hexadecimal string with digits it cannot have.
     const image = 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI';

@@ -9,15 +9,15 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
-import { sameBytes } from '../bytes/compareBytes.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
+import { PageScopes } from '../content/pageScopes.ts';
 import { SpaceReadings } from '../content/spaceReadings.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
-import { createInheritedCache, effectiveResources, readPageRectangle, statedBox } from '../document/loadedPage.ts';
+import { effectiveResources, readPageRectangle, statedBox } from '../document/loadedPage.ts';
 import { referenceLabel } from '../document/pageTree.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
@@ -683,96 +683,60 @@ const readableEntries = (read: () => PdfDictionaryEntries | undefined): PdfDicti
   }
 };
 
-// Whether the object `target` names is reached from a page without going through another page or the page tree, so that content in it can be painted with the page's resources.
-const pageReaches = (context: Context, page: PageEntry, target: PdfDirectObject | undefined): boolean => {
-  const { objects, pages } = context.internals;
-  if (target?.kind !== 'reference') {
-    return true;
-  }
-  const seen = new Set(pages.map(({ reference }) => reference.objectNumber));
-  const parent = key('Parent');
-  const work: Array<PdfDirectObject> = [];
-  for (const [name, value] of dictionaryOf(objects.deref(page.reference))?.entries() ?? []) {
-    if (!sameBytes(name, parent)) {
-      work.push(value);
-    }
-  }
-  const resources = readableEntries(() => effectiveResources(objects, page));
-  if (resources !== undefined) {
-    work.push({ kind: 'dictionary', entries: resources });
-  }
-  for (let value = work.pop(); value !== undefined; value = work.pop()) {
-    if (value.kind === 'reference') {
-      if (value.objectNumber === target.objectNumber) {
-        return true;
-      }
-      if (seen.has(value.objectNumber)) {
-        continue;
-      }
-      seen.add(value.objectNumber);
-    }
-    visitValues(objects.deref(value), inner => {
-      chargeItems(1);
-      if (inner.kind === 'reference') {
-        work.push(inner);
-      }
-    });
-  }
-  return false;
-};
-
 /**
  * Finds whether content streams hold an inline image with an LZW filter, each read once for each size that the resources its names are looked up in give a space its inline images name (ISO 32000-1:2008, 8.9.7).
- * A stream that takes its resources from the page (7.8.3) is read with those of every page. Where they read it apart, a page that does not reach it decides nothing, and one that cannot read it decides only where none that reaches it can, since a page can name a form it does not paint.
+ * A stream that takes its resources from the page (7.8.3) is read as the pages that reach it read it, or one that none reaches as any page would. A page can name a form it does not paint, so an LZW filter that one of them finds counts first, and one that cannot read the stream counts only where none can.
  */
 const lzwReader = (context: Context): ((content: ContentStream) => LzwReading) => {
   const { internals } = context;
   const { objects, pages } = internals;
-  const cache = createInheritedCache();
   // By object number, since fonts with different Resources can share a glyph description.
   const known = new Map<number, SpaceReadings<LzwReading>>();
-  const reading = (stream: Stream, components: SpaceComponents): LzwReading => {
-    try {
-      const bytes = decodedBytes(internals, stream);
-      if (typeof bytes === 'string') {
-        return 'undecodable';
-      }
-      return inlineLzw(context, bytes, components) ? 'found' : 'none';
-    } catch (error: unknown) {
-      if (error instanceof PdfwrightError && !mustPropagate(error)) {
-        return error;
-      }
-      throw error;
-    }
-  };
+  let scopes: PageScopes | undefined;
   return ({ stream, reference, resources }) => {
-    const number = reference?.kind === 'reference' ? reference.objectNumber : undefined;
-    const readings = (number === undefined ? undefined : known.get(number)) ?? new SpaceReadings<LzwReading>();
-    if (number !== undefined) {
-      known.set(number, readings);
+    const target = reference?.kind === 'reference' ? reference : undefined;
+    const readings = (target === undefined ? undefined : known.get(target.objectNumber)) ?? new SpaceReadings<LzwReading>();
+    if (target !== undefined) {
+      known.set(target.objectNumber, readings);
     }
-    const readWith = (scope: () => PdfDictionaryEntries | undefined): LzwReading =>
-      readings.read(
-        inlineSpaceComponents(value => objects.deref(value), scope),
-        components => reading(stream, components),
-      );
+    const read = (components: SpaceComponents): LzwReading => {
+      try {
+        const bytes = decodedBytes(internals, stream);
+        if (typeof bytes === 'string') {
+          return 'undecodable';
+        }
+        return inlineLzw(context, bytes, components) ? 'found' : 'none';
+      } catch (error: unknown) {
+        if (error instanceof PdfwrightError && !mustPropagate(error)) {
+          return error;
+        }
+        throw error;
+      }
+    };
     const own = (): PdfDictionaryEntries | undefined => readableEntries(() => dictionaryOf(objects.deref(resources)));
     const [firstPage] = pages;
-    const first = readWith(() => own() ?? (firstPage === undefined ? undefined : effectiveResources(objects, firstPage, cache)));
+    const first = readings.read(
+      inlineSpaceComponents(
+        value => objects.deref(value),
+        () => own() ?? (firstPage === undefined ? undefined : effectiveResources(objects, firstPage)),
+      ),
+      read,
+    );
     if (!readings.dependent || own() !== undefined) {
       return first;
     }
-    chargeItems(pages.length);
-    const found = pages.map(page => readWith(() => effectiveResources(objects, page, cache)));
-    if (found.every(each => each === first)) {
-      return first;
+    scopes ??= new PageScopes(internals);
+    const reaching = (target === undefined ? undefined : scopes.of(target)) ?? scopes.every;
+    let found: LzwReading | undefined;
+    for (const { value } of reaching === undefined ? [] : readings.each(reaching, read)) {
+      if (value === 'found') {
+        return value;
+      }
+      if (found === undefined || value === 'none') {
+        found = value;
+      }
     }
-    const reaches = pages.map(page => {
-      let known: boolean | undefined;
-      return (): boolean => (known ??= pageReaches(context, page, reference));
-    });
-    const reached = (wanted: (each: LzwReading) => boolean): LzwReading | undefined => found.find((each, index) => wanted(each) && reaches[index]?.() === true);
-    return reached(each => each === 'found') ?? reached(each => each === 'none') ?? reached(() => true) ?? (found.includes('none') ? 'none' : first);
+    return found ?? first;
   };
 };
 

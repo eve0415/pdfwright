@@ -681,7 +681,7 @@ describe('transparency group conversion', () => {
     expect(report.blendingSpaceChanges.blendMode).toBe(1);
   });
 
-  // ISO 32000-1:2008, 7.8.3 and 8.9.7: form 5 takes the resources of the page that paints it, which name /Z a space of one component for one page and of three for the other. Of one, the data of its image ends at the first EI.
+  // ISO 32000-1:2008, 7.8.3 and 8.9.7: form 5 takes the resources of the page that paints it, which name /Z a space of one component for one page and of three for the other, and /GS a state that blends for the latter alone. Of one, the data of its image ends at the first EI.
   it.each([
     ['takes the gs after the image into a string', '(xxxx', '%)'],
     ['leaves what follows the image unreadable', '<ggg>', ''],
@@ -700,7 +700,7 @@ describe('transparency group conversion', () => {
               { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 100 100]>>' },
               ...spaces.map((space, index) => ({
                 number: 3 + index,
-                body: `<</Type/Page/Parent 2 0 R/Resources<</XObject 6 0 R/ExtGState<</GS<</BM/Multiply>>>>/ColorSpace<</Z/${space}>>>>>>`,
+                body: `<</Type/Page/Parent 2 0 R/Resources<</XObject 6 0 R/ExtGState<</GS<</BM/${space === 'DeviceRGB' ? 'Multiply' : 'Normal'}>>>>/ColorSpace<</Z/${space}>>>>>>`,
               })),
               { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceRGB/I true>>', content) },
               { number: 6, body: '<</Fm 5 0 R>>' },

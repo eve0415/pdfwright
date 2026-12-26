@@ -1,4 +1,7 @@
+import type { SpaceComponents } from '../content/inlineImageData.ts';
+import type { SpaceScopes } from '../content/spaceScopes.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
@@ -9,8 +12,8 @@ import type { Place, PlacedResources } from './resourcePlace.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { pageContent } from '../content/pageContent.ts';
+import { PageScopes } from '../content/pageScopes.ts';
 import { SpaceReadings } from '../content/spaceReadings.ts';
-import { effectiveResources } from '../document/loadedPage.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
@@ -20,7 +23,7 @@ import { chargeItems } from '../operation/itemWork.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { integerIn } from './indirectNumbers.ts';
-import { pageResources } from './pageResources.ts';
+import { pageResources, resourcesOfPage } from './pageResources.ts';
 import { placeKey, placeOf } from './resourcePlace.ts';
 
 /** The content of a page, form XObject, coloured or uncoloured tiling pattern, d0 Type 3 glyph or annotation appearance. */
@@ -31,9 +34,22 @@ export interface CarrierContent {
   readonly dictionary: PdfDictionaryEntries;
   /** The resources its names resolve in: its own, its font's for a glyph, or, without them, those of the first dictionary that names it. */
   readonly resources: PlacedResources;
-  /** Whether `resources` are those of what names it, so that other pages can give its names other values. */
-  readonly inherits: boolean;
+  /** The pages that reach content without resources of its own, whose own its names are looked up in (ISO 32000-1:2008, 7.8.3); undefined for other content, and where no page does. */
+  readonly pages: () => ReachingPages | undefined;
   readonly content: StreamBytes | ReadonlyArray<StreamBytes>;
+}
+
+/** The resources of several pages. */
+interface PagesResources {
+  readonly all: ReadonlyArray<PlacedResources>;
+  /** Those that differ in the dictionary that gs or Do looks a name up in, the first of each. */
+  readonly selecting: ReadonlyArray<PlacedResources>;
+}
+
+interface ReachingPages {
+  /** One page for each resource dictionary. */
+  readonly scopes: SpaceScopes<PageEntry>;
+  readonly resourcesOf: (scopes: SpaceScopes<PageEntry>) => PagesResources;
 }
 
 /** A name that content selects with gs or Do. */
@@ -42,50 +58,73 @@ interface NameUse {
   readonly name: Uint8Array;
 }
 
+/** The names that content selects, each once, in the order it first selects them. */
+export interface Selection {
+  readonly names: ReadonlyArray<NameUse>;
+  /** The resources to look the names up in. */
+  readonly resources: ReadonlyArray<PlacedResources>;
+  /** The resources of every page with which content without its own selects them, for what depends on more than the objects that the names select. */
+  readonly pages: () => ReadonlyArray<PlacedResources>;
+}
+
 /**
- * The names that content selects with gs and Do, each once, in the order it first selects them.
- * Content without resources of its own is visited once, with those of what first names it, while the size that the resources of the page painting it give a colour space decides where the data of an inline image naming the space ends (ISO 32000-1:2008, 7.8.3 and 8.9.7). Such content is read with those of every page as well, and what any of the readings selects counts; one that cannot be read counts only where none can, since a page that names the content need not paint it.
+ * What content selects with gs and Do.
+ * Content without resources of its own is visited once, with those of what first names it, while the size that the resources of the page painting it give a colour space decides where the data of an inline image naming the space ends (ISO 32000-1:2008, 7.8.3 and 8.9.7). Such content is read once more for each other size that a page reaching it gives the space; a page on which it cannot be read counts only where there is no other, since a page that names the content need not paint it.
  */
-export const selectedNames = (internals: DocumentInternals, { content, resources, inherits }: CarrierContent): Iterable<NameUse> => {
-  const { objects, maxNesting, pages } = internals;
-  const readings = new SpaceReadings<ReadonlyMap<string, NameUse> | ParseError>();
-  const readWith = (scope: () => PdfDictionaryEntries | undefined): ReadonlyMap<string, NameUse> | ParseError =>
-    readings.read(
-      inlineSpaceComponents(value => objects.deref(value), scope),
-      components => {
-        const names = new Map<string, NameUse>();
-        try {
-          for (const { operator, operands } of readContentByteSpans(content, maxNesting, undefined, components)) {
-            const [operand] = operands;
-            if ((operator === 'gs' || operator === 'Do') && operand?.kind === 'name') {
-              const key = `${operator} ${latin1(operand.bytes)}`;
-              if (!names.has(key)) {
-                names.set(key, { operator, name: operand.bytes });
-              }
-            }
+export const selections = function* (internals: DocumentInternals, { content, resources, pages }: CarrierContent): Generator<Selection> {
+  const readings = new SpaceReadings<ReadonlyArray<NameUse> | ParseError>();
+  const read = (components: SpaceComponents): ReadonlyArray<NameUse> | ParseError => {
+    const names = new Map<string, NameUse>();
+    try {
+      for (const { operator, operands } of readContentByteSpans(content, internals.maxNesting, undefined, components)) {
+        const [operand] = operands;
+        if ((operator === 'gs' || operator === 'Do') && operand?.kind === 'name') {
+          const key = `${operator} ${latin1(operand.bytes)}`;
+          if (!names.has(key)) {
+            names.set(key, { operator, name: operand.bytes });
           }
-        } catch (error: unknown) {
-          if (!(error instanceof ParseError)) {
-            throw error;
-          }
-          return error;
         }
-        return names;
-      },
-    );
-  const first = readWith(() => resources.entries);
-  const all = [first];
-  if (inherits && readings.dependent) {
-    chargeItems(pages.length);
-    for (const page of pages) {
-      all.push(readWith(() => effectiveResources(objects, page)));
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof ParseError)) {
+        throw error;
+      }
+      return error;
+    }
+    return [...names.values()];
+  };
+  const first = readings.read(
+    inlineSpaceComponents(
+      value => internals.objects.deref(value),
+      () => resources.entries,
+    ),
+    read,
+  );
+  let unread = first instanceof ParseError ? first : undefined;
+  if (!(first instanceof ParseError)) {
+    const everyPage = (): ReadonlyArray<PlacedResources> => {
+      const reaching = readings.dependent ? undefined : pages();
+      return reaching?.resourcesOf(reaching.scopes).all ?? [];
+    };
+    yield { names: first, resources: [resources], pages: everyPage };
+  }
+  const reaching = readings.dependent ? pages() : undefined;
+  if (reaching !== undefined) {
+    for (const { value, scopes } of readings.each(reaching.scopes, read)) {
+      if (value instanceof ParseError) {
+        continue;
+      }
+      unread = undefined;
+      if (value.length > 0) {
+        const { all, selecting } = reaching.resourcesOf(scopes);
+        chargeItems(value.length * selecting.length);
+        yield { names: value, resources: selecting, pages: () => all };
+      }
     }
   }
-  const read = all.flatMap(each => (each instanceof ParseError ? [] : [...each]));
-  if (first instanceof ParseError && all.every(each => each instanceof ParseError)) {
-    throw first;
+  if (unread !== undefined) {
+    throw unread;
   }
-  return new Map(read).values();
 };
 
 export interface CarrierVisitor {
@@ -130,6 +169,9 @@ class CarrierWalk {
   private readonly gone = new Set<string>();
   /** The resource dictionaries still to go through. */
   private readonly pending: Array<PlacedResources> = [];
+  /** Found only for content that is read apart with the resources of another page. */
+  private pageScopes: PageScopes | undefined;
+  private readonly pagesResources = new Map<SpaceScopes<PageEntry>, PagesResources>();
 
   constructor(internals: DocumentInternals, visitors: ReadonlyArray<CarrierVisitor>) {
     this.internals = internals;
@@ -156,10 +198,36 @@ class CarrierWalk {
     }
   }
 
-  private visit(content: CarrierContent): void {
+  private visit(content: Omit<CarrierContent, 'pages'>, inherits: boolean): void {
+    const pages = (): ReachingPages | undefined => {
+      if (!inherits) {
+        return undefined;
+      }
+      this.pageScopes ??= new PageScopes(this.internals);
+      const scopes = this.pageScopes.of(content.owner);
+      return scopes === undefined ? undefined : { scopes, resourcesOf: each => this.resourcesOf(each) };
+    };
     for (const visitor of this.visitors) {
-      visitor.content?.(content);
+      visitor.content?.({ ...content, pages });
     }
+  }
+
+  private resourcesOf(scopes: SpaceScopes<PageEntry>): PagesResources {
+    let resources = this.pagesResources.get(scopes);
+    if (resources === undefined) {
+      chargeItems(scopes.scopes.length);
+      const all = scopes.scopes.map(page => resourcesOfPage(this.internals, page));
+      const selecting = new Map<string, PlacedResources>();
+      for (const each of all) {
+        const key = [EXT_G_STATE, XOBJECT].map(category => placeKey(placeOf(each.place, category, each.entries.get(category)))).join(' ');
+        if (!selecting.has(key)) {
+          selecting.set(key, each);
+        }
+      }
+      resources = { all, selecting: [...selecting.values()] };
+      this.pagesResources.set(scopes, resources);
+    }
+    return resources;
   }
 
   private bytesOf(stream: PdfStream, what: string): StreamBytes {
@@ -199,7 +267,7 @@ class CarrierWalk {
       throw new ValidationError('page is not a dictionary', 'color-space');
     }
     const resources: PlacedResources = { entries, place };
-    this.visit({ kind: 'page', owner: entry.reference, dictionary: page.entries, resources, inherits: false, content: content.streams });
+    this.visit({ kind: 'page', owner: entry.reference, dictionary: page.entries, resources, content: content.streams }, false);
     this.resources(resources);
     this.appearances(page.entries, resources);
     for (let next = this.pending.pop(); next !== undefined; next = this.pending.pop()) {
@@ -259,7 +327,7 @@ class CarrierWalk {
       }
       const own = this.own({ kind: 'object', reference: value }, form.dictionary);
       const content = this.bytesOf(form, 'form');
-      this.visit({ kind: 'form', owner: value, dictionary: form.dictionary, resources: own ?? top.resources, inherits: own === undefined, content });
+      this.visit({ kind: 'form', owner: value, dictionary: form.dictionary, resources: own ?? top.resources, content }, own === undefined);
       if (own !== undefined) {
         this.pending.push(own);
         stack.push({ resources: own, entries: this.category(own, XOBJECT).entries, next: 0 });
@@ -276,7 +344,7 @@ class CarrierWalk {
     const own = this.own({ kind: 'object', reference }, stream.dictionary);
     const resources = own ?? fallback;
     const content = decoded ?? this.bytesOf(stream, 'carrier');
-    this.visit({ kind: 'carrier', owner: reference, dictionary: stream.dictionary, resources, inherits: own === undefined, content });
+    this.visit({ kind: 'carrier', owner: reference, dictionary: stream.dictionary, resources, content }, own === undefined);
     this.forms(resources);
     if (own !== undefined) {
       this.pending.push(own);

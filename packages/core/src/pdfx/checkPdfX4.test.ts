@@ -978,8 +978,47 @@ describe('pdfx structural checker', () => {
         ['content that only the page of one cannot read', '/XObject<</F 9 0 R>>', '', unreadable, 'not-checked'],
         ['content that only the page of one could not read', '', '/XObject<</F 9 0 R>>', unreadable, 'passed'],
         ['content that the page of one names and cannot read', '/XObject<</F 9 0 R>>', '/XObject<</F 9 0 R>>', unreadable, 'passed'],
+        ['an LZW image that no page can show and the page of three would', '/Properties<</F 9 0 R>>', '', hiding, 'violation'],
       ])('reads a form without Resources as the pages that reach it do, with %s', (_, first, second, content, status) => {
         expect(statusOf(pages(first, second, content), 'X4-LZW')).toBe(status);
+      });
+
+      // The page of three components reaches the glyph through the font with Resources alone, which give the space one.
+      it('reads a glyph description that fonts with and without Resources share as the pages with the latter do', () => {
+        const [own = '', inherited = ''] = [`/Resources<<${spaces('DeviceGray')}>>`, ''].map(
+          resources => `/Font<</F ${type3(resources).replace('7 0 R', '<</a 9 0 R>>')}>>`,
+        );
+        expect([statusOf(pages(inherited, own, `1 0 d0 ${hiding}`), 'X4-LZW'), statusOf(pages(own, inherited, `1 0 d0 ${hiding}`), 'X4-LZW')]).toStrictEqual([
+          'passed',
+          'violation',
+        ]);
+      });
+
+      // Reading each form with the resources of every page would take more than the default maxProcessedBytes.
+      it('checks thousands of pages that each paint a form of their own without Resources', () => {
+        const count = 3000;
+        const numbers = Array.from({ length: count }, (_, page) => 10 + 2 * page);
+        const lastOf = (last: string): LoadedDocument =>
+          loadDocument(
+            buildPdf([
+              {
+                xref: 'classic',
+                objects: [
+                  { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+                  {
+                    number: 2,
+                    body: `<</Type/Pages/Kids[${numbers.map(number => `${String(number)} 0 R`).join(' ')}]/Count ${String(count)}/MediaBox[0 0 9 9]>>`,
+                  },
+                  ...numbers.flatMap((number, page) => [
+                    { number, body: `<</Type/Page/Parent 2 0 R/Resources<<${spaces('DeviceRGB')}/XObject<</F ${String(number + 1)} 0 R>>>>>>` },
+                    { number: number + 1, body: streamBody(form, page === count - 1 ? last : 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcdefghijkl EI') },
+                  ]),
+                ],
+                trailer: '/Root 1 0 R',
+              },
+            ]).bytes,
+          );
+        expect([statusOf(lastOf('0 0 1 1 re f'), 'X4-LZW'), statusOf(lastOf(hiding), 'X4-LZW')]).toStrictEqual(['passed', 'violation']);
       });
     });
 

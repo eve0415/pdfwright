@@ -15,7 +15,7 @@ import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.t
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
-import { selectedNames, walkCarrierContents } from './carrierContents.ts';
+import { selections, walkCarrierContents } from './carrierContents.ts';
 import { luminosityScan } from './luminosityMasks.ts';
 import { patternSpaceScan } from './patternSpaces.ts';
 import { resolveSourceSpace, spaceCache } from './sourceSpace.ts';
@@ -58,20 +58,21 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 
 /** How the graphics states that the content selects composite. */
 const compositing = (scan: Scan, visited: CarrierContent): Compositing => {
-  const states = scan.internals.objects.deref(visited.resources.entries.get(EXT_G_STATE));
   let blendMode = false;
   let alpha = false;
   let softMask = false;
-  for (const { operator, name } of selectedNames(scan.internals, visited)) {
-    if (operator !== 'gs' || states?.kind !== 'dictionary') {
-      continue;
-    }
-    const state = scan.internals.objects.deref(states.entries.get(name));
-    if (state?.kind === 'dictionary') {
-      const flags = stateCompositing(state.entries, value => scan.internals.objects.deref(value));
-      blendMode ||= flags.blendMode;
-      alpha ||= flags.alpha;
-      softMask ||= flags.softMask;
+  for (const { names, resources } of selections(scan.internals, visited)) {
+    for (const { entries } of resources) {
+      const states = scan.internals.objects.deref(entries.get(EXT_G_STATE));
+      for (const { operator, name } of names) {
+        const state = operator === 'gs' && states?.kind === 'dictionary' ? scan.internals.objects.deref(states.entries.get(name)) : undefined;
+        if (state?.kind === 'dictionary') {
+          const flags = stateCompositing(state.entries, value => scan.internals.objects.deref(value));
+          blendMode ||= flags.blendMode;
+          alpha ||= flags.alpha;
+          softMask ||= flags.softMask;
+        }
+      }
     }
   }
   return { blendMode, alpha, softMask };

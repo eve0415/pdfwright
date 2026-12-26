@@ -375,6 +375,8 @@ On readable objects it checks for:
 - one print-area box per page within its MediaBox, BleedBox and CropBox
 - the absence of JavaScript actions, XFA and form fields, LZW filters in reachable streams and inline images, embedded files and file attachments, reference XObjects, alternate images, OPI entries and streams whose data is in another file
 
+Inline images are found in content without Resources of its own as the pages that reach it through their resources and annotations read it, or as any page would where none does.
+
 It reports the presence of `xmpMM:DocumentID`, `VersionID` and `RenditionClass` but does not check their PDF/X-4 requirement.
 
 ### What it reports as `not-checked`
