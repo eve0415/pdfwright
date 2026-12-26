@@ -1529,6 +1529,44 @@ describe('luminosity soft masks', () => {
     expect(error).toMatchObject({ code: 'invalid-argument', reason: undefined });
   });
 
+  // DeviceGray paint already is what the gray group needs, and an image mask paints with the current colour (ISO 32000-1:2008, 8.9.6.2), which the content conversion makes gray.
+  it.each([
+    {
+      name: 'a DeviceGray image',
+      resources: '/XObject<</Im 9 0 R>>',
+      content: '/Im Do',
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', 'A'),
+      written: '/Im Do',
+    },
+    {
+      name: 'an image mask',
+      resources: '/XObject<</Im 9 0 R>>',
+      content: '0 1 0 rg /Im Do',
+      body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1/ImageMask true', 'A'),
+      written: '0.59 g /Im Do',
+    },
+    {
+      name: 'a DeviceGray shading',
+      resources: '/Shading<</Sh1 9 0 R>>',
+      content: '/Sh1 sh',
+      body: `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 10 0]/Function${exponential('0', '1')}>>`,
+      written: '/Sh1 sh',
+    },
+    {
+      name: 'an inline image mask',
+      resources: '',
+      content: '0 1 0 rg BI/W 8/H 1/IM true ID A EI',
+      body: 'null',
+      written: '0.59 g BI/W 8/H 1/IM true ID A EI',
+    },
+  ])('keeps $name that an RGB luminosity mask paints as it is', ({ resources, content, body, written }) => {
+    const bytes = documentBytes([maskPage], [maskGroup(resources, content), { number: 9, body }]);
+    const document = loadDocument(bytes);
+    convertToCmyk(document, cmykOptions);
+    expect([maskGroupSpace(document), streamText(document, 6)]).toStrictEqual([pdfName('DeviceGray'), written]);
+    expect(document.get(pdfReference(9, 0))).toStrictEqual(loadDocument(bytes).get(pdfReference(9, 0)));
+  });
+
   it('keeps the soft mask of an RGB image the mask draws as gray when the image is not preblended', () => {
     const document = loadDocument(documentBytes([maskPage], softMasked('')));
     convertToCmyk(document, cmykOptions);

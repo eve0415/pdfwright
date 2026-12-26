@@ -435,6 +435,9 @@ const planGrayShadings = (
       checkGrayPaint(scan, 'shading');
       continue;
     }
+    if (space.kind === 'deviceGray') {
+      continue;
+    }
     if (space.kind !== 'rgb') {
       throw new UnsupportedFeatureError('luminosity shading colour space is unsupported');
     }
@@ -502,6 +505,11 @@ const planGrayImage = (
   input: { name: Uint8Array; image: PdfStream; resources: PdfDictionaryEntries; paintGray: (values: ReadonlyArray<number>) => number },
 ): GrayXObjectPlan | undefined => {
   const { name, image, resources, paintGray } = input;
+  // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space and paints with the current colour, which the content rewrite makes gray.
+  const mask = scan.internals.objects.deref(image.dictionary.get(IMAGE_MASK));
+  if (mask?.kind === 'boolean' && mask.value) {
+    return undefined;
+  }
   const color = image.dictionary.get(COLOR_SPACE_ENTRY);
   if (color === undefined) {
     throw new ValidationError('luminosity image ColorSpace is missing', 'color-space');
@@ -509,6 +517,9 @@ const planGrayImage = (
   const space = resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile });
   if (space.kind === 'gray') {
     checkGrayPaint(scan, 'image');
+    return undefined;
+  }
+  if (space.kind === 'deviceGray') {
     return undefined;
   }
   if (space.kind !== 'rgb') {

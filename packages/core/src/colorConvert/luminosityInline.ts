@@ -108,14 +108,15 @@ const graySamples = (config: {
   return output;
 };
 
-/** ISO 32000-1:2008, 8.9.7 Table 93 gives inline image entries the same meanings as image dictionary entries. */
+/** The gray inline image that replaces an RGB one, or null for one that stays as it is: a gray image, or an image mask, which has no colour space (8.9.6.2). ISO 32000-1:2008, 8.9.7 Table 93 gives inline image entries the same meanings as image dictionary entries. */
 export const grayInlineImage = (
   image: InlineImage<MemoryStreamBytes>,
   gray: (values: ReadonlyArray<number>) => number,
   maxDecodedBytes: number,
 ): Uint8Array | null => {
   const entries = parameters(image);
-  if (!isRgb(entries)) {
+  const mask = entries.get('IM') ?? entries.get('ImageMask');
+  if ((mask?.kind === 'boolean' && mask.value) || !isRgb(entries)) {
     return null;
   }
   const width = integer(entries.get('W') ?? entries.get('Width'), 'Width');
