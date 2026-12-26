@@ -110,7 +110,15 @@ class Comparison {
   private readonly sides: GraphContext;
   private readonly include: ReadonlySet<DifferenceArea>;
   readonly differences: DifferenceList;
-  private readonly pieces: DifferenceList;
+  // Takes the differences of page-piece data and of LastModified dates, which one comparison finds together. Those of an area not asked for are dropped before they count toward the limit.
+  private readonly pieces: Differences = {
+    push: difference => {
+      const area = difference.kind === 'last-modified' ? 'lastModified' : 'pieceInfo';
+      if (difference.kind === 'undecodable' || this.include.has(area)) {
+        this.differences.hold(difference);
+      }
+    },
+  };
   private readonly fonts = { a: new Map<string, FontIdentity>(), b: new Map<string, FontIdentity>() };
   private readonly documentFonts: { readonly a: DocumentFonts; readonly b: DocumentFonts };
   private readonly duplicatesWithin = { a: new Map<string, DuplicateKeys>(), b: new Map<string, DuplicateKeys>() };
@@ -118,7 +126,6 @@ class Comparison {
 
   constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
     this.differences = new DifferenceList(maxDifferences);
-    this.pieces = new DifferenceList(maxDifferences);
     this.sides = graphContext(sides.a, sides.b);
     this.documentFonts = { a: new DocumentFonts(sides.a, this.sides.texts.a), b: new DocumentFonts(sides.b, this.sides.texts.b) };
     this.include = include;
@@ -294,12 +301,7 @@ class Comparison {
       };
       comparePieceInfo(sides, catalog, this.pieces);
     }
-    for (const difference of this.pieces.items) {
-      const area = difference.kind === 'last-modified' ? 'lastModified' : 'pieceInfo';
-      if (difference.kind === 'undecodable' || include.has(area)) {
-        differences.push(difference);
-      }
-    }
+    differences.release();
     if (include.has('documentAttributes')) {
       compareDocumentAttributes(sides, differences);
       compareDuplicateKeys(sides, { where: rootPlace(['Root']), a: catalogReference(sides.a), b: catalogReference(sides.b) }, differences);

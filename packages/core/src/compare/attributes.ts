@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
-import type { DifferenceList, Differences } from './differenceList.ts';
+import type { Differences } from './differenceList.ts';
 import type { ValueSummary } from './pdfDifference.ts';
 import type { Owner } from './pieceInfo.ts';
 import type { GraphContext } from './valueGraph.ts';
@@ -158,9 +158,15 @@ const nameOf = (sides: GraphContext, value: PdfDirectObject | undefined): string
 export const compareFormPieces = (
   sides: GraphContext,
   { page, a, b }: { readonly page: number; readonly a: PdfDirectObject | undefined; readonly b: PdfDirectObject | undefined },
-  pieces: DifferenceList,
+  differences: Differences,
 ): void => {
-  const before = pieces.items.length;
+  let found = 0;
+  const pieces: Differences = {
+    push: difference => {
+      found++;
+      differences.push(difference);
+    },
+  };
   const onPage = rootPlace(['page', page]);
   const visited = new Set<string>();
   // Whether a pair of values has not been looked at for this page or found the same for an earlier one.
@@ -227,7 +233,7 @@ export const compareFormPieces = (
       pending.push({ a: formA.get(RESOURCES), b: formB.get(RESOURCES), place: linkPlace(place, 'Resources') });
     }
   }
-  if (pieces.items.length === before) {
+  if (found === 0) {
     for (const key of visited) {
       sides.sameForms.add(key);
     }

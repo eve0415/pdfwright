@@ -202,6 +202,23 @@ describe('page-piece data, LastModified and attribute comparison', () => {
     ]).toMatchObject([both, both]);
   });
 
+  // The second page has another date, page-piece data with another date and two more entries, and another Tabs entry.
+  it.each([
+    { include: ['pieceInfo'] as const, found: ['piece-info:value', 'piece-info:value'] },
+    { include: ['lastModified'] as const, found: ['last-modified', 'last-modified'] },
+    {
+      include: ['pageAttributes', 'pieceInfo', 'lastModified'] as const,
+      found: ['page-attribute', 'piece-info:value', 'piece-info:value', 'last-modified', 'last-modified'],
+    },
+  ])('counts only the differences of $include toward maxDifferences', ({ include, found }) => {
+    const changed = load(
+      objects([page(undefined, '/Tabs/R', undefined, '/LastModified(D:2025)'), { number: 9, body: '<</LastModified(D:2024)/Private 10 0 R/V 1/W 2>>' }]),
+    );
+    const compare = (maxDifferences: number) => compareDocuments(source, changed, { include, maxDifferences }).differences;
+    expect(kinds(compare(found.length))).toStrictEqual(found);
+    expect(() => compare(found.length - 1)).toThrow(expect.objectContaining({ reason: 'max-differences' }));
+  });
+
   it('compares the page-piece data and LastModified of the catalog', () => {
     const owner = { kind: 'catalog' };
     expect(compareDocuments(catalogData('x'), catalogData('y')).differences).toMatchObject([
