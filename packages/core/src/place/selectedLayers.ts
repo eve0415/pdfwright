@@ -3,8 +3,8 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PageCopy } from './copyPage.ts';
 import type { FilteredContent, FormVariant, LayerFilterBudget } from './layerPlan.ts';
-import type { Container } from './layerResources.ts';
 import type { CopiedObject } from './placementHost.ts';
+import type { Container } from './resourceCopies.ts';
 
 import { MAX_EXPRESSION_DEPTH, OptionalContent } from '../content/optionalContent.ts';
 import { unreadable } from '../error/unreadable.ts';
@@ -19,8 +19,9 @@ import { currentMeter } from '../operation/operation.ts';
 
 import { filterLayers } from './filterLayers.ts';
 import { LayerPlan } from './layerPlan.ts';
-import { containerOf, layerResources } from './layerResources.ts';
+import { layerResources } from './layerResources.ts';
 import { copiedValue } from './placementHost.ts';
+import { containerOf } from './resourceCopies.ts';
 
 const TYPE = pdfName('Type').bytes;
 const RESOURCES = pdfName('Resources').bytes;
