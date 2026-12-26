@@ -45,7 +45,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
 import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
-import { readDescriptor, verticalExtent } from './fontDescriptor.ts';
+import { ESTIMATED_EXTENT, readDescriptor, verticalExtent } from './fontDescriptor.ts';
 import { keepWrittenForm } from './fontValueComparison.ts';
 import { withoutSubsetTag } from './fontValues.ts';
 import { simpleGlyphNames, simpleWidths } from './simpleFont.ts';
@@ -1180,7 +1180,7 @@ export const loadFont = (
       baseFont: undefined,
       writingMode: 0,
       glyphMatrix: THOUSANDTH,
-      verticalExtent: { descent: -200, ascent: 800, estimated: true },
+      verticalExtent: ESTIMATED_EXTENT,
       toUnicode: 'absent',
       encoding: { kind: 'unreadable', reason },
       glyphEncoding: undefined,
