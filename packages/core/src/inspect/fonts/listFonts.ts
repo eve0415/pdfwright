@@ -8,6 +8,7 @@ import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { CidFontSubtype, FontEncodingSummary, FontModel, FontSubtype, FontWarningCode } from '../../font/fontModel.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { ResourceWalk, UnreadableObject } from '../../resourceGraph/walkResources.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
 import { hexText } from '../../bytes/hexText.ts';
@@ -23,7 +24,9 @@ import { STANDARD_14 } from '../../font/standard14.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
 import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { walkAcroFormResources, walkResources } from '../../resourceGraph/walkResources.ts';
+import { chargeItems } from '../../operation/itemWork.ts';
+import { walkAcroFormResources, walkAnnotationResources, walkPageResources } from '../../resourceGraph/walkResources.ts';
+import { sharedResourcesKey } from '../sharedResources.ts';
 
 import { readType3Glyphs } from './type3Glyphs.ts';
 
@@ -428,6 +431,12 @@ class UnreadableEntries {
   }
 }
 
+/** What a walk of resources reached. */
+interface WalkedFonts {
+  readonly fonts: ReadonlySet<Reached>;
+  readonly problems: ReadonlyArray<string>;
+}
+
 interface Listing {
   readonly document: DocumentInternals;
   readonly fonts: FontCache;
@@ -435,6 +444,10 @@ interface Listing {
   /** The interpreter limits applied to each page. */
   readonly limits: InterpreterLimits;
   readonly found: Map<string, Reached>;
+  /** What each resource dictionary that pages can share reaches, by `sharedResourcesKey`. */
+  readonly shared: Map<string, WalkedFonts>;
+  /** The indirect resource categories gone through, as `ResourceWalk.walked` holds them. */
+  readonly categories: Set<string>;
   /** Each page's resource dictionary, by page index. */
   readonly pageResources: Array<PdfDictionaryEntries | undefined>;
   /** Why each page's Resources cannot be used, in the words content interpretation reports it with, by page index. */
@@ -452,6 +465,40 @@ const reach = (listing: Listing, index: number, model: FontModel): Reached => {
     listing.found.set(model.key, font);
   }
   return font;
+};
+
+/** The fonts that `walk` reaches from page `index`, each made once for the listing, and why others cannot be read. */
+const walkedFonts = (
+  listing: Listing,
+  index: number,
+  walk: (handlers: Pick<ResourceWalk, 'font' | 'walked'>) => ReadonlyArray<UnreadableObject>,
+): WalkedFonts => {
+  const fonts = new Set<Reached>();
+  const problems: Array<string> = [];
+  const unread = walk({
+    walked: listing.categories,
+    font: visit => {
+      const key = fontKey(visit.value, visit.owner, visit.name);
+      try {
+        fonts.add(reach(listing, index, listing.fonts.font(visit.value, key)));
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+        problems.push(`font ${key} cannot be read: ${error.message}`);
+      }
+    },
+  });
+  return { fonts, problems: [...problems, ...unread.map(object => object.reason)] };
+};
+
+const mark = (listing: Listing, index: number, { fonts, problems }: WalkedFonts): void => {
+  for (const font of fonts) {
+    font.pages.add(index);
+  }
+  for (const problem of problems) {
+    listing.problems.add(index, problem);
+  }
 };
 
 const walkPage = (listing: Listing, index: number, page: PageEntry): void => {
@@ -473,23 +520,24 @@ const walkPage = (listing: Listing, index: number, page: PageEntry): void => {
   if (resourcesProblem !== undefined) {
     problems.add(index, resourcesProblem);
   }
-  const unread = walkResources(document, page, {
-    resources: resources?.value,
-    owner: pageResourcesOwner(resources, page),
-    font: visit => {
-      const key = fontKey(visit.value, visit.owner, visit.name);
-      try {
-        reach(listing, index, listing.fonts.font(visit.value, key)).pages.add(index);
-      } catch (error: unknown) {
-        if (!unreadable(error)) {
-          throw error;
-        }
-        problems.add(index, `font ${key} cannot be read: ${error.message}`);
-      }
-    },
-  });
-  for (const object of unread) {
-    problems.add(index, object.reason);
+  const owner = pageResourcesOwner(resources, page);
+  mark(
+    listing,
+    index,
+    walkedFonts(listing, index, handlers => walkAnnotationResources(document, page, { ...handlers, owner })),
+  );
+  // ISO 32000-1:2008, 7.7.3.4: any number of pages can name or inherit one resource dictionary, which reaches the same fonts from each.
+  const key = sharedResourcesKey(resources);
+  const known = key === undefined ? undefined : listing.shared.get(key);
+  if (known !== undefined) {
+    chargeItems(known.fonts.size);
+    mark(listing, index, known);
+    return;
+  }
+  const own = walkedFonts(listing, index, handlers => walkPageResources(document, { ...handlers, owner, resources: resources?.value }));
+  mark(listing, index, own);
+  if (key !== undefined) {
+    listing.shared.set(key, own);
   }
 };
 
@@ -564,6 +612,8 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
       cache: createInheritedCache(),
       limits,
       found: new Map(),
+      shared: new Map(),
+      categories: new Set(),
       pageResources: [],
       resourcesProblems: [],
       problems: new UnreadableEntries(),

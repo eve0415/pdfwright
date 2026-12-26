@@ -98,6 +98,8 @@ export interface ResourceWalk {
   readonly owner?: string;
   /** Called once per resource dictionary after the walk, in the order the walk read them. */
   readonly visit?: (visit: ResourceVisit) => void;
+  /** The indirect categories that walks given the same set went through, so that each one that a further walk goes through again is charged, as any number of pages and appearances can name it. */
+  readonly walked?: Set<string>;
   /** Report objects whose stream resolution nests too deeply as unreadable. */
   readonly tolerateStreamResolutionDepth?: boolean;
   /** Called once per font object; a ParseError it throws is reported as an unreadable object. */
@@ -474,6 +476,14 @@ class Walk {
   private category(resources: PdfDictionaryEntries, key: Uint8Array, visit: (name: Uint8Array, value: PdfDirectObject) => void): void {
     const category = resources.get(key);
     const entries = this.first(latin1(key), category) ? dictionaryOf(this.read(category)) : undefined;
+    const { walked } = this.handlers;
+    if (walked !== undefined && category?.kind === 'reference') {
+      const id = `${latin1(key)} ${String(category.objectNumber)} ${String(category.generation)}`;
+      if (walked.has(id)) {
+        chargeItems(entries?.size ?? 0);
+      }
+      walked.add(id);
+    }
     for (const [name, value] of entries?.entries() ?? []) {
       visit(name, value);
     }
@@ -499,6 +509,24 @@ class Walk {
 export const walkResources = (document: DocumentInternals, page: PageEntry, handlers: ResourceWalk): ReadonlyArray<UnreadableObject> => {
   const walk = new Walk(document, handlers);
   walk.page(handlers.resources);
+  walk.annotations(page);
+  return walk.run();
+};
+
+/** Walks what `walkResources` walks from the page's Resources alone, so that what it finds holds for every page that shares them. */
+export const walkPageResources = (document: DocumentInternals, handlers: ResourceWalk): ReadonlyArray<UnreadableObject> => {
+  const walk = new Walk(document, handlers);
+  walk.page(handlers.resources);
+  return walk.run();
+};
+
+/** Walks what `walkResources` walks from the appearances of the page's annotations alone. */
+export const walkAnnotationResources = (
+  document: DocumentInternals,
+  page: PageEntry,
+  handlers: Omit<ResourceWalk, 'resources'>,
+): ReadonlyArray<UnreadableObject> => {
+  const walk = new Walk(document, handlers);
   walk.annotations(page);
   return walk.run();
 };

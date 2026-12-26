@@ -15,6 +15,7 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
+import type { ResourceWalk, UnreadableObject } from '../../resourceGraph/walkResources.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { compareBytes } from '../../bytes/compareBytes.ts';
@@ -36,7 +37,9 @@ import { pageResourcesOwner } from '../../font/loadFont.ts';
 import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
-import { walkResources } from '../../resourceGraph/walkResources.ts';
+import { chargeItems } from '../../operation/itemWork.ts';
+import { walkAnnotationResources, walkPageResources } from '../../resourceGraph/walkResources.ts';
+import { sharedResourcesKey } from '../sharedResources.ts';
 
 import { colorSpaceColorants } from './colorSpaceColorants.ts';
 
@@ -173,6 +176,21 @@ interface Use {
   inResources: boolean;
 }
 
+/** What reading one colour space tells: the components that operations in it mark, the colorants that its Colorants dictionary only lists, and its warnings, each with whether it leaves the page incomplete. */
+interface ReadSpace {
+  readonly components: ReadonlyArray<SpaceColorant>;
+  readonly listed: ReadonlyArray<SpaceColorant>;
+  readonly warnings: ReadonlyArray<readonly [InspectWarning, boolean]>;
+}
+
+/** What the resource dictionaries that pages share declare on each of them. */
+interface DeclaredResources {
+  /** By name, kind and alternate definition. */
+  readonly components: Map<string, SpaceColorant>;
+  readonly listed: Map<string, SpaceColorant>;
+  readonly warnings: Array<readonly [InspectWarning, boolean]>;
+}
+
 /** Why a paint or selection does not count for the page: inside a soft mask, in an annotation that does not print, or hidden by optional content; none when it counts. */
 type Place = ReadonlyArray<'soft-mask' | 'annotation-not-printed' | 'hidden-optional-content'>;
 
@@ -188,6 +206,8 @@ const placeOf = ({ sources }: PaintContext, hidden: boolean): Place => {
 };
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+const colorantKey = ({ name, kind, alternate }: SpaceColorant): string => `${hex(name)} ${kind} ${alternate?.definition ?? ''}`;
 
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   const family = space?.kind === 'array' ? space.items[0] : space;
@@ -234,7 +254,9 @@ class PageScan {
   private readonly document: DocumentInternals;
   private readonly uses = new Map<string, Use>();
   /** The components of each colour space read, the colorants the operations in it mark. */
-  private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
+  private readonly spaces = new Map<PdfObject, ReadSpace>();
+  /** What is declared while `declaring` runs. */
+  private recording: DeclaredResources | undefined;
   private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
   private readonly defaults = new DefaultColorSpaces(value => this.read(value));
   readonly warnings: PageWarnings;
@@ -250,6 +272,7 @@ class PageScan {
 
   warn(warning: InspectWarning, incomplete: boolean): void {
     this.warnings.add(warning.code, warning.detail, this.warningPhase, warning.reason);
+    this.recording?.warnings.push([warning, incomplete]);
     if (incomplete) {
       this.complete = false;
     }
@@ -273,33 +296,41 @@ class PageScan {
       return [];
     }
     const known = this.spaces.get(space);
-    if (known !== undefined) {
-      return known;
-    }
-    let colorants: ReadonlyArray<SpaceColorant> = [];
-    try {
-      const result = colorSpaceColorants(this.document.objects, space, this.budget);
-      for (const warning of result.warnings) {
-        this.warn(warning, warning.code === 'colorspace-unreadable');
+    const read = known ?? this.readSpace(space);
+    if (known === undefined) {
+      this.spaces.set(space, read);
+      // Colorants a DeviceN space's Colorants dictionary only lists are declared as such once, when the space is first read, whatever the operation.
+      for (const colorant of read.listed) {
+        this.colorant(colorant).declared.add('nchannel-colorants');
       }
-      ({ colorants } = result);
+      for (const [warning, incomplete] of read.warnings) {
+        this.warn(warning, incomplete);
+      }
+    } else {
+      this.recording?.warnings.push(...known.warnings);
+    }
+    for (const colorant of this.recording === undefined ? [] : read.listed) {
+      this.recording?.listed.set(colorantKey(colorant), colorant);
+    }
+    return read.components;
+  }
+
+  private readSpace(space: PdfObject): ReadSpace {
+    const components: Array<SpaceColorant> = [];
+    const listed: Array<SpaceColorant> = [];
+    try {
+      const { colorants, warnings } = colorSpaceColorants(this.document.objects, space, this.budget);
+      for (const colorant of colorants) {
+        (colorant.component ? components : listed).push(colorant);
+      }
+      return { components, listed, warnings: warnings.map(warning => [warning, warning.code === 'colorspace-unreadable']) };
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
-      this.warn(inspectWarning('colorspace-unreadable', `a colour space cannot be read: ${error.message}`, error.reason), true);
+      const warning = inspectWarning('colorspace-unreadable', `a colour space cannot be read: ${error.message}`, error.reason);
+      return { components, listed, warnings: [[warning, true]] };
     }
-    // Colorants a DeviceN space's Colorants dictionary only lists are declared as such once, when the space is first read, whatever the operation.
-    const components: Array<SpaceColorant> = [];
-    for (const colorant of colorants) {
-      if (colorant.component) {
-        components.push(colorant);
-      } else {
-        this.colorant(colorant).declared.add('nchannel-colorants');
-      }
-    }
-    this.spaces.set(space, components);
-    return components;
   }
 
   private colorant({ name, kind, alternate }: SpaceColorant): Use {
@@ -462,9 +493,10 @@ class PageScan {
         return object === undefined ? [] : [object];
       });
     const declare = (space: PdfObject | undefined): void => {
-      this.each(space, use => {
-        use.inResources = true;
-      });
+      for (const colorant of this.colorantsOf(space)) {
+        this.colorant(colorant).inResources = true;
+        this.recording?.components.set(colorantKey(colorant), colorant);
+      }
     };
     for (const space of values(COLOR_SPACE)) {
       declare(space);
@@ -480,6 +512,32 @@ class PageScan {
     for (const pattern of values(PATTERN)) {
       const shading = dictionaryOf(this.read(dictionaryOf(pattern)?.get(SHADING)));
       declare(this.read(shading?.get(COLOR_SPACE)));
+    }
+  }
+
+  /** Runs `read`, which declares what resource dictionaries hold, and gives what it declared, for `declare` on another page that shares them. */
+  declaring(read: () => void): DeclaredResources {
+    const recording: DeclaredResources = { components: new Map(), listed: new Map(), warnings: [] };
+    this.recording = recording;
+    try {
+      read();
+    } finally {
+      this.recording = undefined;
+    }
+    return recording;
+  }
+
+  /** Declares what `declaring` found on a page before. */
+  declare({ components, listed, warnings }: DeclaredResources): void {
+    chargeItems(components.size + listed.size + warnings.length);
+    for (const colorant of listed.values()) {
+      this.colorant(colorant).declared.add('nchannel-colorants');
+    }
+    for (const colorant of components.values()) {
+      this.colorant(colorant).inResources = true;
+    }
+    for (const [warning, incomplete] of warnings) {
+      this.warn(warning, incomplete);
     }
   }
 
@@ -542,6 +600,10 @@ interface Scan {
   readonly document: DocumentInternals;
   readonly fonts: FontCache;
   readonly cache: InheritedCache;
+  /** What each resource dictionary that pages can share declares, by `sharedResourcesKey`. */
+  readonly shared: Map<string, DeclaredResources>;
+  /** The indirect resource categories gone through, as `ResourceWalk.walked` holds them. */
+  readonly categories: Set<string>;
   /** The interpreter limits applied to each page. */
   readonly limits: InterpreterLimits;
   /** The reader of the document's optional content, shared between the pages, or `ignore`. */
@@ -550,7 +612,7 @@ interface Scan {
   readonly held: Pick<InterpretOptions, 'held' | 'kept'>;
 }
 
-const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan): void => {
+const scanResources = ({ document, cache, shared, categories }: Scan, index: number, scan: PageScan): void => {
   const page = document.pages[index];
   if (page === undefined) {
     return;
@@ -573,9 +635,9 @@ const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan)
     }
     scan.warn(inspectWarning('content-unreadable', `the page cannot be read: ${error.message}`, error.reason), true);
   }
-  const unread = walkResources(document, page, {
-    resources: found?.value,
+  const handlers: Omit<ResourceWalk, 'resources'> = {
     owner: pageResourcesOwner(found, page),
+    walked: categories,
     visit: ({ resources }) => {
       try {
         scan.resources(resources);
@@ -586,9 +648,25 @@ const scanResources = ({ document, cache }: Scan, index: number, scan: PageScan)
         scan.warn(inspectWarning('content-unreadable', `a resource cannot be read: ${error.message}`, error.reason), true);
       }
     },
+  };
+  const report = (unread: ReadonlyArray<UnreadableObject>): void => {
+    for (const object of unread) {
+      scan.warn(inspectWarning('content-unreadable', object.reason, object.errorReason), true);
+    }
+  };
+  report(walkAnnotationResources(document, page, handlers));
+  // ISO 32000-1:2008, 7.7.3.4: any number of pages can name or inherit one resource dictionary, which declares the same colorants on each.
+  const key = sharedResourcesKey(found);
+  const known = key === undefined ? undefined : shared.get(key);
+  if (known !== undefined) {
+    scan.declare(known);
+    return;
+  }
+  const declared = scan.declaring(() => {
+    report(walkPageResources(document, { ...handlers, resources: found?.value }));
   });
-  for (const object of unread) {
-    scan.warn(inspectWarning('content-unreadable', object.reason, object.errorReason), true);
+  if (key !== undefined) {
+    shared.set(key, declared);
   }
 };
 
@@ -715,7 +793,7 @@ const scanPages = (
             fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
           },
         };
-  const context: Scan = { document: parts, fonts, cache: createInheritedCache(), limits, optionalContent, held };
+  const context: Scan = { document: parts, fonts, cache: createInheritedCache(), shared: new Map(), categories: new Set(), limits, optionalContent, held };
   try {
     let warningsLeft = MAX_INSPECT_WARNINGS;
     return pages.map(index => {
