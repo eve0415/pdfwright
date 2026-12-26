@@ -297,6 +297,10 @@ describe('paths', () => {
 
 const strokeAt = (y: number): string => `0 ${String(y)} m 19 ${String(y)} l S`;
 
+// The line parameters of a stroke after `setting` follows parameters that are not the initial ones.
+const linesAfter = (setting: string, resources: string): ReadonlyArray<unknown> =>
+  paints(drawRun({ content: `2 w 1 J 1 j 3 M [5] 1 d ${setting} 0 0 m 1 0 l S`, resources }).events).map(({ event }) => event.state.line);
+
 describe('stroke state', () => {
   it('reads each direct dash pattern once and shares it across saved states and resource aliases', () => {
     using entries = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
@@ -392,9 +396,9 @@ describe('stroke state', () => {
     const stroke = '0 0 m 16 0 l S';
     const { events, result } = drawRun(
       {
-        content: `/Good gs ${stroke} /Scalar gs ${stroke} /Lengths gs ${stroke} /Nonnumeric gs ${stroke} /Negative gs ${stroke} /Phase gs ${stroke} /OutOfRange gs ${stroke} /Extra gs ${stroke} /Both gs ${stroke} /Zero gs ${stroke} /Solid gs ${stroke} /Good gs ${stroke}`,
+        content: `/Good gs ${stroke} /Scalar gs ${stroke} /Lengths gs ${stroke} /Nonnumeric gs ${stroke} /Negative gs ${stroke} /Phase gs ${stroke} /Large gs ${stroke} /Extra gs ${stroke} /Both gs ${stroke} /Zero gs ${stroke} /Solid gs ${stroke} /Good gs ${stroke}`,
         resources:
-          '/ExtGState<</Good<</D[[2 5]1]>>/Scalar<</D 1>>/Lengths<</D[[-2 110 1 R]1]>>/Nonnumeric<</D[[3 /N]0]>>/Negative<</D[[3 -1]0]>>/Phase<</D[[2 5]/N]>>/OutOfRange<</D[[2 5]2147483648]>>/Extra<</D[[2 5]1 110 1 R]>>/Both<</D[300 1 R 301 1 R]>>/Zero<</D[[0 0]1]>>/Solid<</D[[]3]>>>>',
+          '/ExtGState<</Good<</D[[2 5]1]>>/Scalar<</D 1>>/Lengths<</D[[-2 110 1 R]1]>>/Nonnumeric<</D[[3 /N]0]>>/Negative<</D[[3 -1]0]>>/Phase<</D[[2 5]/N]>>/Large<</D[[2 5]2147483648]>>/Extra<</D[[2 5]1 110 1 R]>>/Both<</D[300 1 R 301 1 R]>>/Zero<</D[[0 0]1]>>/Solid<</D[[]3]>>>>',
       },
       [
         { number: 110, body: '4' },
@@ -405,7 +409,20 @@ describe('stroke state', () => {
     const lines = paints(events).map(({ event }) => event.state.line);
     const dashed = { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [2, 5], dashPhase: 1 };
     expect({ lines, result }).toStrictEqual({
-      lines: [dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, { ...dashed, dash: [], dashPhase: 3 }, dashed],
+      lines: [
+        dashed,
+        dashed,
+        dashed,
+        dashed,
+        dashed,
+        dashed,
+        { ...dashed, dashPhase: 2_147_483_648 },
+        { ...dashed, dashPhase: 2_147_483_648 },
+        { ...dashed, dashPhase: 2_147_483_648 },
+        { ...dashed, dashPhase: 2_147_483_648 },
+        { ...dashed, dash: [], dashPhase: 3 },
+        dashed,
+      ],
       result: {
         complete: false,
         warnings: [110, 110, 300, 301].map(number => ({
@@ -490,6 +507,29 @@ describe('stroke state', () => {
       { width: 0.25, cap: 2, join: 1, miterLimit: 2.5, dash: [2, 4, 6], dashPhase: 1.5 },
       { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
     ]);
+  });
+
+  it('takes in LW, LC, LJ, ML and D exactly the values w, J, j, M and d take', () => {
+    // Each row of values is given to the operators and to the entries of a graphics state parameter dictionary.
+    const cases = [
+      [4_000_000_000, 2, 2, 3_000_000_000, '[4000000000 1]', 2_147_483_648],
+      [0, 0, 0, 0.5, '[0 1]', -1],
+      [-1, 3, 3, 0, '[0 0]', 0],
+      ['/N', '1.0', -1, -1, '[1 -1]', 0],
+    ] as const;
+    const read = cases.map(([width, cap, join, miter, dash, phase]) => [
+      linesAfter(`${String(width)} w ${String(cap)} J ${String(join)} j ${String(miter)} M ${dash} ${String(phase)} d`, ''),
+      linesAfter('/L gs', `/ExtGState<</L<</LW ${String(width)}/LC ${String(cap)}/LJ ${String(join)}/ML ${String(miter)}/D[${dash}${String(phase)}]>>>>`),
+    ]);
+    const kept = { width: 2, cap: 1, join: 1, miterLimit: 3, dash: [5], dashPhase: 1 };
+    expect(read).toStrictEqual(
+      [
+        { width: 4_000_000_000, cap: 2, join: 2, miterLimit: 3_000_000_000, dash: [4_000_000_000, 1], dashPhase: 2_147_483_648 },
+        { width: 0, cap: 0, join: 0, miterLimit: 0.5, dash: [0, 1], dashPhase: -1 },
+        kept,
+        kept,
+      ].map(line => [[line], [line]]),
+    );
   });
 
   it('keeps the initial line parameters for inspection, which reads none of them', () => {

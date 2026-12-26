@@ -146,9 +146,13 @@ export class PathRecorder {
     this.current = this.start;
   }
 
-  /** re: Table 59 gives it as "x y m, x+width y l, x+width y+height l, x y+height l, h", a complete subpath. */
+  /** re: Table 59 gives it as "x y m, x+width y l, x+width y+height l, x y+height l, h", a complete subpath, whose m overrides one before it as any m does. */
   rectangle([x, y, width, height]: readonly [number, number, number, number]): void {
     this.open = false;
+    if (this.verbCount > 0 && this.verbs[this.verbCount - 1] === PATH_MOVE) {
+      this.verbCount--;
+      this.pointCount--;
+    }
     this.reserve(4);
     this.verb(PATH_MOVE);
     this.point(x, y);

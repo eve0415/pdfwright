@@ -1,6 +1,10 @@
 import type { Matrix } from './matrix.ts';
 
+import { vectorLength } from '../number/vectorLength.ts';
+import { currentMeter } from '../operation/operation.ts';
+
 import { transformPoint } from './matrix.ts';
+import { PATH_POINT_BYTES } from './rawPath.ts';
 
 export type Point = readonly [number, number];
 
@@ -40,7 +44,7 @@ export const rectangleOf = (polygon: ReadonlyArray<Point>): Rectangle | undefine
 // Whether the interiors of two rectangles meet; rectangles that only touch do not.
 const overlap = (a: Rectangle, b: Rectangle): boolean => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
-/** Collects a path's subpaths in page space as polygons, with the points, which ISO 32000-1:2008, 8.5.2.1, Table 59 gives in user space, transformed by the CTM in force when the path is built, and curves flattened. */
+/** Collects a path's subpaths in page space as polygons, with the points, which ISO 32000-1:2008, 8.5.2.1, Table 59 gives in user space, transformed by the CTM in force when the path is built, and curves flattened, each point of one charged PATH_POINT_BYTES to the running operation. */
 export class PathBuilder {
   private readonly matrix: Matrix;
   private readonly subpaths: Array<Array<Point>> = [];
@@ -76,6 +80,11 @@ export class PathBuilder {
   }
 
   private beginSubpath(x: number, y: number): Array<Point> {
+    // Table 59, m: "If the previous path construction operator in the current path was also m, the new m overrides it; no vestige of the previous m operation remains in the path", and re begins with an m. Only an m leaves an open subpath of one point.
+    if (this.current?.length === 1) {
+      this.subpaths.pop();
+      this.count--;
+    }
     const points: Array<Point> = [];
     this.keep(points, this.point(x, y));
     if (this.count <= MAX_CLIP_VERTICES + 1) {
@@ -104,12 +113,15 @@ export class PathBuilder {
     const end = this.point(x3, y3);
     const start = points.at(-1) ?? c1;
     // Wang's bound: n chords of a cubic Bézier curve stay within tolerance t of it when n ≥ √(3/4 × M / t), where M is the largest second difference of the control points.
-    const first = Math.hypot(start[0] - 2 * c1[0] + c2[0], start[1] - 2 * c1[1] + c2[1]);
-    const second = Math.max(first, Math.hypot(c1[0] - 2 * c2[0] + end[0], c1[1] - 2 * c2[1] + end[1]));
+    const first = vectorLength(start[0] - 2 * c1[0] + c2[0], start[1] - 2 * c1[1] + c2[1]);
+    const second = Math.max(first, vectorLength(c1[0] - 2 * c2[0] + end[0], c1[1] - 2 * c2[1] + end[1]));
     const needed = Math.ceil(Math.sqrt((0.75 * second) / FLATNESS));
-    const chords = Math.min(MAX_CHORDS, Math.max(1, needed));
+    // A second difference that overflows to NaN asks for as many chords as an infinite one.
+    const chords = needed < MAX_CHORDS ? Math.max(1, needed) : MAX_CHORDS;
     // Past the limit the points would not be kept, so they are only counted.
     const computed = this.count > MAX_CLIP_VERTICES ? 0 : chords;
+    // One curve of a few bytes can make thousands of points, each charged as a point the content writes out is.
+    currentMeter().charge(computed * PATH_POINT_BYTES);
     this.count += chords - computed;
     for (let step = 1; step <= computed; step++) {
       const t = step / chords;
@@ -146,8 +158,12 @@ export class PathBuilder {
     this.close();
   }
 
+  /**
+   * The subpaths of two or more points. One of a single point has no edge and encloses no area in page space: a trailing m "shall produce no output" (Table 59), and m h paints only "the single device pixel lying under that point", which is "device-dependent" (8.5.3.3.1), as is the clip it makes (8.5.4).
+   * A subpath of two points stays: its boundary is inside, as a filled region meets every pixel its boundary passes through "even if the interior of the filling region is empty" (10.6.4, NOTE 1).
+   */
   polygons(): ReadonlyArray<ReadonlyArray<Point>> {
-    return this.subpaths;
+    return this.subpaths.filter(points => points.length > 1);
   }
 
   /**
@@ -155,11 +171,12 @@ export class PathBuilder {
    * Rectangles that do not overlap are each filled entirely by both fill rules, while overlapping ones can cancel by the nonzero rule when drawn in opposite directions and leave a hole by the even-odd rule (ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3). A path of more than MAX_RECTANGLES subpaths gives undefined.
    */
   axisAlignedRectangles(): ReadonlyArray<Rectangle> | undefined {
-    if (this.subpaths.length === 0 || this.subpaths.length > MAX_RECTANGLES || this.count > MAX_CLIP_VERTICES) {
+    const polygons = this.polygons();
+    if (polygons.length === 0 || polygons.length > MAX_RECTANGLES || this.count > MAX_CLIP_VERTICES) {
       return undefined;
     }
     const rectangles: Array<Rectangle> = [];
-    for (const polygon of this.subpaths) {
+    for (const polygon of polygons) {
       const rectangle = rectangleOf(polygon);
       if (rectangle === undefined || rectangles.some(other => overlap(rectangle, other))) {
         return undefined;

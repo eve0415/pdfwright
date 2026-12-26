@@ -587,6 +587,31 @@ describe('coloured tiling patterns', () => {
     },
   );
 
+  it('converts a pattern that text after a Tr outside 0 to 7 fills with in the intent the text is painted in, as the rendering mode in force before it fills', () => {
+    // ISO 32000-1:2008, 9.3.6, Table 106.
+    const outcome = byIntent(
+      () =>
+        pdf(
+          [{ page: '/Resources<</XObject<</Fm 8 0 R>>>>', content: '/Perceptual ri /Fm Do' }],
+          [
+            {
+              number: 8,
+              body: streamBody(
+                `${FORM}/Resources<</Pattern<</P 9 0 R>>/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>`,
+                '/Pattern cs /P scn BT 9 Tr /F 12 Tf (A) Tj ET',
+              ),
+            },
+            PAINTED_PATTERN,
+          ],
+        ),
+      patternResult,
+      'perceptual',
+      'relativeColorimetric',
+    );
+    expect(outcome.document).toStrictEqual(outcome.intent);
+    expect(outcome.document).not.toStrictEqual(outcome.other);
+  });
+
   it('converts a pattern without Resources with the resources of the page that paints it as the Indexed pass leaves them', () => {
     // The Indexed pass replaces the page's resources, and with them the ColorSpace category object that the pattern's CS1 resolved in before.
     const paint = `/CS1 cs 0 sc 0 0 1 1 re f ${RED}`;
@@ -3045,11 +3070,32 @@ describe('repeated work of the carrier scan', () => {
     expect(getsOf('CS1', () => convertForms(fontSelectionsPdf(font, 1000), PASS))).toBe(getsOf('CS1', () => convertForms(fontSelectionsPdf(font, 2), PASS)));
   });
 
+  it('reads a form painted after 1,000 Type 3 fonts when it shows no text as often as after 2', () => {
+    const [many, two] = [1000, 2].map(count =>
+      getsOf('CS1', () =>
+        convertForms(
+          variationPdf(index => `/F${String(index)} 1 Tf`, count),
+          PASS,
+        ),
+      ),
+    );
+    expect(many).toBe(two);
+  });
+
   it.each([
-    { variation: 'text rendering modes that select no other painting', state: (index: number): string => `${String(index === 0 ? 0 : index + 8)} Tr` },
-    { variation: 'Type 3 fonts when it shows no text', state: (index: number): string => `/F${String(index)} 1 Tf` },
-  ])('reads a form painted after 1,000 $variation as often as after 2', ({ state }) => {
-    expect(getsOf('CS1', () => convertForms(variationPdf(state, 1000), PASS))).toBe(getsOf('CS1', () => convertForms(variationPdf(state, 2), PASS)));
+    // ISO 32000-1:2008, 9.3.6, Table 106: mode 4 fills as mode 0 does, and 6 fills and strokes as 2 does.
+    [0, 4],
+    [2, 6],
+  ])('reads a form painted after text rendering modes %i and %i, which select the same painting, as often as after the first alone', (first, second) => {
+    const [both, one] = [second, first].map(other =>
+      getsOf('CS1', () =>
+        convertForms(
+          variationPdf(index => `${String(index % 2 === 0 ? first : other)} Tr`, 4),
+          PASS,
+        ),
+      ),
+    );
+    expect(both).toBe(one);
   });
 
   it('decodes an Indexed lookup that pages name in colour space categories of their own as often for eight pages as for two', () => {

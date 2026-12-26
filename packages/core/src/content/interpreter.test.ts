@@ -25,7 +25,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { FontCache } from '../font/fontCache.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 import { UNREADABLE_CONTENT_WARNINGS, unreadableContentInternals } from '../testing/unreadableContent.ts';
@@ -247,11 +247,14 @@ describe('graphics state', () => {
 
   it.each([
     ['is not a stream', '<</Type/XObject/Subtype/Image>>', ['resource-missing']],
+    // ISO 32000-1:2008, 8.8.2: a PostScript XObject is not painted on a display, so nothing is missing.
     ['has the Subtype PS', streamBody('/Type/XObject/Subtype/PS', 'x'), []],
-    ['has no Subtype', streamBody('/Type/XObject', 'x'), []],
+    ['has no Subtype', streamBody('/Type/XObject', '0 0 1 1 re f'), ['resource-missing']],
+    ['has a Subtype of another name', streamBody('/Type/XObject/Subtype/Forms', '0 0 1 1 re f'), ['resource-missing']],
+    ['has a Subtype that is not a name', streamBody('/Type/XObject/Subtype(Form)', '0 0 1 1 re f'), ['resource-missing']],
   ])('paints nothing for an XObject that %s', (_, body, codes) => {
     const { paints, result } = run({ content: '/X Do', resources: '/XObject<</X 120 0 R>>' }, [{ number: 120, body }]);
-    expect([paints, result.warnings.map(warning => warning.code)]).toStrictEqual([[], codes]);
+    expect([paints, result.complete, result.warnings.map(warning => warning.code)]).toStrictEqual([[], codes.length === 0, codes]);
   });
 
   it('ignores a Q with no saved state to restore', () => {
@@ -296,6 +299,22 @@ describe('graphics state', () => {
 });
 
 describe('text state', () => {
+  it('sets the integers 0 to 7 as render modes, a real of such a value too, and reports any other number and keeps the mode in force', () => {
+    // 9.3.6, Table 106.
+    const shown = ['0', '7', '3.0', '8', '-1', '1.8'].map(mode => {
+      const { texts, result } = textRun(`BT /F1 10 Tf 2 Tr ${mode} Tr (A) Tj ET`);
+      return [texts[0]?.state.renderMode, result.complete, result.warnings.map(({ code }) => code)];
+    });
+    expect(shown).toStrictEqual([
+      [0, true, []],
+      [7, true, []],
+      [3, true, []],
+      [2, false, ['bad-operands']],
+      [2, false, ['bad-operands']],
+      [2, false, ['bad-operands']],
+    ]);
+  });
+
   it('advances by the glyph width and the character spacing', () => {
     // 9.4.4: tx = ((w0 − Tj/1000) × Tfs + Tc + Tw) × Th, so (0.667 × 10 + 2) × 1 = 8.67.
     expect(positions(textRun('BT /F1 10 Tf 2 Tc 100 200 Td (AA) Tj ET').texts)).toStrictEqual([
@@ -718,6 +737,27 @@ describe('transparency', () => {
     ]);
   });
 
+  it('flattens curves only for a cover handler', () => {
+    const further = [{ paint: () => undefined }, { text: () => undefined }, { draw: () => undefined }, { cover: () => undefined }].map(options => {
+      // The two pages are of one length; the curve of the first takes 4,096 chords, each charged 16 bytes, and that of the second 68.
+      const [far, near] = ['999999999', '000000100'].map(y => {
+        const document = textPdf({ pages: [{ content: `0 0 m 0 ${y} 0 -${y} 0 0 c f` }] });
+        return inOperation(() => {
+          interpretPageRaw(document, 0, options);
+          return currentMeter().used;
+        });
+      });
+      return (far ?? 0) - (near ?? 0);
+    });
+    expect(further).toStrictEqual([0, 0, 0, 4028 * 16]);
+  });
+
+  it('reports a filled rectangle with an m before or after it, which leaves no mark', () => {
+    // 8.5.2.1, Table 59: the m of re overrides the one before it, and a trailing m "shall produce no output".
+    const covers = ['0 0 5 5 re f', '9 9 m 0 0 5 5 re f', '0 0 5 5 re 9 9 m f'].map(content => textRun(content).covers.map(cover => cover.rectangle));
+    expect(covers).toStrictEqual([[[0, 0, 5, 5]], [[0, 0, 5, 5]], [[0, 0, 5, 5]]]);
+  });
+
   it('reports each rectangle of a fill of rectangles that do not overlap', () => {
     const { covers } = textRun('1 g 0 0 5 5 re 5 5 5 5 re f 20 0 5 5 re 20 0 5 5 re f');
     // Rectangles that touch do not overlap; a rectangle drawn twice does.
@@ -771,6 +811,39 @@ describe('transparency', () => {
       [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
     ]);
     expect(covers).toStrictEqual([]);
+  });
+
+  it.each([
+    // ISO 32000-1:2008, 11.7.4.5, Table 149: a fill of any process space paints every process colorant, but a DeviceCMYK component of 0 in overprint mode 1 (8.6.7).
+    ['0 0 0 0 k', 'one that leaves spots', 'no cover'],
+    ['0.1 0.1 0.1 0.1 k', 'one that leaves spots', 'one that leaves spots'],
+    ['0.1 0.1 0 0.1 k', 'one that leaves spots', 'no cover'],
+    // Table 74 allows a component from 0 to 1; Ghostscript 10.05.1 reads one below 0 as 0.
+    ['-1 0.1 0.1 0.1 k', 'one that leaves spots', 'no cover'],
+    ['1 g', 'one that leaves spots', 'one that leaves spots'],
+    ['1 1 1 rg', 'one that leaves spots', 'one that leaves spots'],
+    ['/Lab cs 100 0 0 sc', 'one that leaves spots', 'one that leaves spots'],
+    ['/Icc3 cs 1 1 1 sc', 'one that leaves spots', 'one that leaves spots'],
+    ['/Icc4 cs 0 0 0 0 sc', 'one that leaves spots', 'no cover'],
+    ['/IndexedRgb cs 0 sc', 'one that leaves spots', 'one that leaves spots'],
+    ['/IndexedCmyk cs 0 sc', 'one that leaves spots', 'no cover'],
+    ['/IndexedSpot cs 0 sc', 'no cover', 'no cover'],
+    ['/Spot cs 1 sc', 'no cover', 'no cover'],
+    ['/Mixed cs 1 1 sc', 'no cover', 'no cover'],
+  ])('reports an overprinting fill in %s as %s in overprint mode 0 and as %s in mode 1', (colour, mode0, mode1) => {
+    const resources =
+      '/ExtGState<</O0<</op true/OPM 0>>/O1<</OP true/OPM 1>>/Off<</OP true/op false/OPM 1>>>>/ColorSpace<</Lab[/Lab<</WhitePoint[1 1 1]>>]/Icc3[/ICCBased 112 0 R]/Icc4[/ICCBased 113 0 R]/IndexedRgb[/Indexed/DeviceRGB 0<ffffff>]/IndexedCmyk[/Indexed/DeviceCMYK 0<01010101>]/IndexedSpot[/Indexed 114 0 R 0<ff>]/Spot 114 0 R/Mixed[/DeviceN[/Cyan/Varnish]/DeviceCMYK 111 0 R]>>';
+    const objects = [
+      { number: 111, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>' },
+      { number: 112, body: streamBody('/N 3', '') },
+      { number: 113, body: streamBody('/N 4', '') },
+      { number: 114, body: '[/Separation/Varnish/DeviceCMYK 111 0 R]' },
+    ];
+    const reported = ['O0', 'O1', 'Off'].map(state => {
+      const [cover] = run({ content: `${colour} /${state} gs 0 0 10 10 re f`, resources }, objects).covers;
+      return cover === undefined ? 'no cover' : cover.leavesSpots ? 'one that leaves spots' : 'one that hides all';
+    });
+    expect(reported).toStrictEqual([mode0, mode1, 'one that hides all']);
   });
 
   it('does not report fills in spaces whose colorants are all None', () => {

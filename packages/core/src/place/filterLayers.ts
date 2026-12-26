@@ -13,7 +13,7 @@ import type { Pruning, ResourceCategory, UsedNames } from './resourceNames.ts';
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { readTransientContent } from '../content/contentOperations.ts';
 import { interpreterLimits } from '../content/interpreter.ts';
-import { checkOperands } from '../content/operands.ts';
+import { checkOperands, isTextRenderingMode } from '../content/operands.ts';
 import { allocate } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -54,7 +54,7 @@ export interface FormVariant {
   /** The source form, whose dictionary the variant copies without its OC entry. */
   readonly form: PdfReference;
   readonly scope: FormScope;
-  /** The render mode the form inherits from its caller, as one of 0 to 7 or 8 for any other value, or undefined when the variant draws alike in every mode because no hidden show reads it (ISO 32000-1:2008, 8.10.1, 9.3.6, Table 106). */
+  /** The render mode the form inherits from its caller, or undefined when the variant draws alike in every mode because no hidden show reads it (ISO 32000-1:2008, 8.10.1, 9.3.6, Table 106). */
   readonly renderMode: number | undefined;
   /** Whether the font the form inherits is a Type 3 font or one that cannot be resolved, or undefined when no hidden show reads it. */
   readonly type3: boolean | undefined;
@@ -169,9 +169,6 @@ interface TextState {
 
 // A page's content starts in render mode 0 with no font selected (9.3.1, Table 105).
 const INITIAL_TEXT: TextState = { mode: 0, spelling: '0', font: 'unresolved', inheritedMode: false, inheritedFont: false };
-
-// The render modes of Table 106 stand for themselves; any other value, which paints and clips nothing except in a Type 3 font, as 8 does, is written 8.
-const modeClass = (mode: number): number => (Number.isInteger(mode) && mode >= 0 && mode <= 7 ? mode : 8);
 
 /**
  * The render mode a hidden show is written in, so that it paints nothing while it still advances the text position and still adds to the clipping path, as hidden text does (ISO 32000-1:2008, 8.11.3.1, 9.3.6, Table 106); undefined when the show already paints nothing.
@@ -592,8 +589,11 @@ class Filter {
       this.run = undefined;
     }
     if (operator === 'Tr') {
-      // The interpreter takes any number as the render mode; one outside Table 106 paints and clips nothing, except in a Type 3 font.
-      this.text = { ...this.text, mode: numberOf(values[0]) ?? 0, spelling: numberSpelling(this.bytes, start, end), inheritedMode: false };
+      const mode = numberOf(values[0]) ?? 0;
+      // The interpreter ignores a Tr of any other number, which is copied and leaves the mode in force.
+      if (isTextRenderingMode(mode)) {
+        this.text = { ...this.text, mode, spelling: numberSpelling(this.bytes, start, end), inheritedMode: false };
+      }
     } else if (operator === 'Tf') {
       const [name] = values;
       if (name?.kind === 'name') {
@@ -722,7 +722,7 @@ class Filter {
       throw new ParseError(`the form ${key} draws itself`, offset, 'content-cycle');
     }
     const markedBase = this.start.markedBase + this.marked.length;
-    const mode = modeClass(this.text.mode);
+    const { mode } = this.text;
     const type3 = this.text.font !== 'other';
     const entryKey = `${key} ${scope}`;
     const entry = plan.entries.get(entryKey);

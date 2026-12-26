@@ -36,16 +36,17 @@ import { FontCache } from '../font/fontCache.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { holdsName } from '../object/longNameKeys.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { dictionaryOf, latin1, numberOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, numberOf, numbersOf } from '../object/objectValues.ts';
 import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView } from '../object/spanView.ts';
+import { chargeItems, operationMemo } from '../operation/itemWork.ts';
 import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
-import { colorSpaceFamily, componentCount, componentRanges } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, processComponents } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { GraphicsStateOperands } from './graphicsStateOperands.ts';
@@ -53,7 +54,7 @@ import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inlineImageKey, inlineImageParameters } from './inlineImageParameters.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
-import { checkOperands } from './operands.ts';
+import { checkOperands, isTextRenderingMode } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
@@ -150,6 +151,9 @@ export const DRAWN_CLIP_PATHS = 8192;
  * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200,000 nodes kept against the same content keeping none: 560, 576 and 608 bytes a node for paths of one, two and four points, which is 544 beside the 16 charged for each point. A text clip holds about 240 bytes beside CLIP_GLYPH_HEAP_BYTES for each glyph, against this and CLIP_GLYPH_BYTES for each glyph.
  */
 export const CLIP_PATH_BYTES = 544;
+
+// The processed bytes each tint of the initial colour of a DeviceN space is charged: the 8-byte number cs or CS makes for it (8.6.8, Table 74).
+const TINT_BYTES = 8;
 
 const ISOLATED = pdfName('I').bytes;
 const KNOCKOUT = pdfName('K').bytes;
@@ -296,7 +300,7 @@ export interface FoundFont {
 /** The graphics state parameters the interpreter keeps (ISO 32000-1:2008, 8.4.1), including the text state (9.3.1), which q and Q save and restore with the rest. */
 export interface GraphicsState {
   readonly ctm: Matrix;
-  /** The current clipping path in page space (8.5.4). Text render modes that add glyphs to the clip (4 to 7) do not change it, since glyph outlines are not read. */
+  /** The current clipping path in page space (8.5.4), with its curves flattened, evaluated only for a cover handler: for any other it stays the clip the content starts with, whatever W, W* or a form's BBox does. The glyphs that text render modes 4 to 7 add make it unknown, since glyph outlines are not read. */
   readonly clip: Clip;
   readonly fill: ColorSpaceUse;
   readonly stroke: ColorSpaceUse;
@@ -322,7 +326,7 @@ export interface GraphicsState {
   /** The current blend mode, a name from 11.3.5, Tables 136 and 137; Compatible reads as Normal. */
   readonly blendMode: string;
   readonly softMask: SoftMask | undefined;
-  /** OP, whether stroking overprints (ISO 32000-1:2008, 8.4.5, Table 58; 8.6.7). Like op and OPM, it is read only under `overprint: 'read'` and keeps its initial value otherwise. */
+  /** OP, whether stroking overprints (ISO 32000-1:2008, 8.4.5, Table 58; 8.6.7). Like op and OPM, it is read only under `overprint: 'read'` or for a cover handler and keeps its initial value otherwise. */
   readonly strokeOverprint: boolean;
   /** op, whether painting other than stroking overprints; an OP entry with no op entry beside it sets it as well (Table 58). */
   readonly fillOverprint: boolean;
@@ -564,13 +568,15 @@ export interface TextShowEvent {
 
 /**
  * An opaque fill of a rectangle with sides parallel to the page axes, alone or among up to MAX_RECTANGLES that do not overlap in one path, not wholly clipped away: alpha 1, blend mode Normal, no soft mask, a colour space that is not a Pattern or a None separation.
- * Whatever the page showed there before, where the clip lets the fill paint, is hidden. Fills of other shapes, images and shadings that hide content are not reported.
+ * Whatever the page showed there before, where the clip lets the fill paint, is hidden, except what `leavesSpots` says a fill leaves. Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that can leave process colorants as they were (8.6.7; 11.7.4.5, Table 149): one in a Separation or DeviceN space, which leaves every colorant it does not name, and one in overprint mode 1 in a space of four components, unless every component is known to be above 0, since that mode leaves the colorant of a component of 0.
  */
 export interface CoverEvent {
   /** [left bottom right top] in page space. */
   readonly rectangle: readonly [number, number, number, number];
   /** The clip the fill was painted under: only the part of the rectangle inside it covers anything. */
   readonly clip: Clip;
+  /** Whether the fill overprints, so that it hides what is painted in process colorants and leaves what spot colorants paint below it. */
+  readonly leavesSpots: boolean;
   readonly context: PaintContext;
   readonly sequence: number;
 }
@@ -784,7 +790,7 @@ export interface InterpretOptions extends InterpretHandlers {
    * `record` keeps which optional content each paint is under, whatever `optionalContent` says: the value the named property list of each BDC with the tag OC selects, on its `MarkedContent` with its `optionalContentDepth`, the OC entries of the annotation, forms and image drawing each paint, on the paint event's `optionalContentValues`, and the OC entry of an annotation whose appearance is missing, on its MissingAppearanceEvent, which OptionalContent `groupsOf` turns into groups; and it calls `optionalContentNamed` with each of those values where the content reaches it. It reads nothing more than the entries it keeps, and charges nothing. `off`, the default, keeps none of them and calls no `optionalContentNamed`. A draw `once-per-state` skips makes no events, so nothing is recorded for it, and `optionalContentNamed` is refused with `once-per-state`.
    */
   readonly optionalContentRecording?: 'off' | 'record';
-  /** `read` reads the overprint parameters OP, op and OPM of each graphics state parameter dictionary gs selects into the graphics state (ISO 32000-1:2008, 8.4.5, Table 58), and those of a shading pattern's ExtGState into the paint event's `shadingOverprint` (8.7.4.1, Table 76). `ignore`, the default, reads none of them and leaves the state's overprint parameters at their initial values. */
+  /** `read` reads the overprint parameters OP, op and OPM of each graphics state parameter dictionary gs selects into the graphics state (ISO 32000-1:2008, 8.4.5, Table 58), and those of a shading pattern's ExtGState into the paint event's `shadingOverprint` (8.7.4.1, Table 76). `ignore`, the default, reads none of them and leaves the state's overprint parameters at their initial values, unless a cover handler is given, which needs them. */
   readonly overprint?: 'ignore' | 'read';
   /**
    * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
@@ -1020,9 +1026,40 @@ const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 const CLOSING_PAINTS: ReadonlySet<string> = new Set(['s', 'b', 'b*']);
 const EVEN_ODD_PAINTS: ReadonlySet<string> = new Set(['f*', 'B*', 'b*']);
 
+// The line parameters the operators of 8.4.3 and a graphics state parameter dictionary (Table 58) both set, each undefined where the value is not one the parameter takes, which leaves the parameter as it is.
 // Table 54 and Table 55: a line cap or join style, 0 to 2.
-const style = (value: PdfObject | undefined): number | undefined =>
+const lineStyle = (value: PdfObject | undefined): number | undefined =>
   value?.kind === 'integer' && value.value >= 0 && value.value <= 2 ? value.value : undefined;
+
+// 8.4.3.2: a line width, not negative.
+const lineWidth = (value: PdfObject | undefined): number | undefined => {
+  const width = numberOf(value);
+  return width !== undefined && width >= 0 ? width : undefined;
+};
+
+// 8.4.3.5: a miter limit, positive.
+const miterLimit = (value: PdfObject | undefined): number | undefined => {
+  const limit = numberOf(value);
+  return limit !== undefined && limit > 0 ? limit : undefined;
+};
+
+// 8.4.3.6: whether the items of a dash array, read by `read`, are numbers not negative and not all 0; an empty array gives a solid line. Every item is read, even past one that is not allowed, so that each that cannot be read is reported.
+const allowedDash = (items: ReadonlyArray<PdfDirectObject>, read: (value: PdfDirectObject) => PdfObject | undefined): boolean => {
+  let valid = true;
+  let nonzero = items.length === 0;
+  for (const item of items) {
+    const length = numberOf(read(item));
+    valid &&= length !== undefined && length >= 0;
+    nonzero ||= length !== 0;
+  }
+  return valid && nonzero;
+};
+
+// 11.3.5: the blend mode a name gives, undefined for anything else.
+const blendModeOf = (value: PdfObject | undefined): string | undefined => {
+  const name = value?.kind === 'name' ? latin1(value.bytes) : undefined;
+  return name !== undefined && holdsName(BLEND_MODES, name) ? name : undefined;
+};
 
 // 8.4.3: the operators that set the line parameters.
 const LINE_OPERATORS: ReadonlySet<string> = new Set(['w', 'J', 'j', 'M', 'd']);
@@ -1058,7 +1095,8 @@ const enterGroup = (state: GraphicsState): GraphicsState => ({
   softMask: undefined,
 });
 
-const isNone = (value: PdfObject | undefined): boolean => value?.kind === 'name' && latin1(value.bytes) === 'None';
+// Whether every colorant of a DeviceN space is None, by its array of names, which every fill in the space asks.
+const paintsNone = operationMemo<boolean>(() => 0);
 
 const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}.${String(reference.generation)}`;
 
@@ -1098,25 +1136,19 @@ const isFunction = (value: PdfObject | undefined): boolean => {
 };
 const isNamed = (value: PdfObject | undefined, names: ReadonlyArray<string>): boolean => value?.kind === 'name' && names.includes(latin1(value.bytes));
 
-// ISO 32000-1:2008, 8.4.3.6, Tables 52 and 58. Read every value before judging the entry, even when an earlier value makes it invalid.
-const validDash = (value: Extract<PdfObject, { kind: 'array' }>, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean => {
-  const [array, offset] = value.items;
-  const lengths = read(array);
-  const phase = read(offset);
-  for (let index = 2; index < value.items.length; index++) {
-    read(value.items[index]);
-  }
-  if (lengths?.kind !== 'array') {
+// ISO 32000-1:2008, 8.4.3.6, Tables 52 and 58: whether a D entry is a dash array and a phase that d would take. Every value is read before the entry is judged, as allowedDash reads its items.
+const validDash = (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined): boolean => {
+  if (value?.kind !== 'array') {
     return false;
   }
-  let valid = true;
-  let nonzero = false;
-  for (const item of lengths.items) {
-    const length = numberOf(read(item));
-    valid &&= length !== undefined && length >= 0;
-    nonzero ||= length !== 0;
+  // An entry is read at each gs that selects a dictionary not kept, however long the entry or its dash array is.
+  chargeItems(value.items.length);
+  const [lengths, phase] = value.items.map(read);
+  if (lengths?.kind === 'array') {
+    chargeItems(lengths.items.length);
   }
-  return value.items.length === 2 && isNumber(phase) && valid && (lengths.items.length === 0 || nonzero);
+  const allowed = lengths?.kind === 'array' && allowedDash(lengths.items, read);
+  return allowed && value.items.length === 2 && numberOf(phase) !== undefined;
 };
 
 const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read: (value: PdfDirectObject | undefined) => PdfObject | undefined) => boolean> =
@@ -1126,20 +1158,23 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
     ['SM', isNumber],
     ['CA', isNumber],
     ['ca', isNumber],
-    ['ML', value => isNumber(value) && (numberOf(value) ?? 0) > 0],
+    ['ML', value => isNumber(value) && miterLimit(value) !== undefined],
     ['LC', value => value?.kind === 'integer'],
-    ['LJ', value => value?.kind === 'integer' && value.value >= 0 && value.value <= 2],
+    ['LJ', value => lineStyle(value) !== undefined],
     ['OPM', value => value?.kind === 'integer' && (value.value === 0 || value.value === 1)],
     ['OP', value => value?.kind === 'boolean'],
     ['op', value => value?.kind === 'boolean'],
     ['SA', value => value?.kind === 'boolean'],
     ['RI', value => value?.kind === 'name'],
-    ['D', (value, read) => value?.kind === 'array' && validDash(value, read)],
+    ['D', (value, read) => validDash(value, read) && value?.kind === 'array' && isNumber(read(value.items[1]))],
     [
       'Font',
       (value, read) => {
-        const [font, size, ...rest] = value?.kind === 'array' ? value.items : [];
-        return rest.length === 0 && dictionaryOf(read(font)) !== undefined && isNumber(read(size));
+        if (value?.kind !== 'array' || value.items.length > 2) {
+          return false;
+        }
+        const [font, size] = value.items;
+        return dictionaryOf(read(font)) !== undefined && isNumber(read(size));
       },
     ],
     ['BG', value => value !== undefined && value.kind !== 'null'],
@@ -1162,7 +1197,7 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
     ],
     ['HT', value => value !== undefined && value.kind !== 'null' && (value.kind !== 'name' || isNamed(value, ['Default']))],
     ['SMask', value => value?.kind !== 'name' || isNamed(value, ['None'])],
-    ['BM', value => value?.kind === 'array' || (value?.kind === 'name' && BLEND_MODES.has(latin1(value.bytes)))],
+    ['BM', value => value?.kind === 'array' || blendModeOf(value) !== undefined],
   ]);
 
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
@@ -1200,10 +1235,10 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
   ['k', values => values.every(value => unit(value))],
   ['K', values => values.every(value => unit(value))],
   ['Tr', integerIn(0, 7)],
-  ['J', integerIn(0, 2)],
-  ['j', integerIn(0, 2)],
-  ['w', ([value]) => (numberOf(value) ?? -1) >= 0],
-  ['M', ([value]) => (numberOf(value) ?? 0) > 0],
+  ['J', ([value]) => lineStyle(value) !== undefined],
+  ['j', ([value]) => lineStyle(value) !== undefined],
+  ['w', ([value]) => lineWidth(value) !== undefined],
+  ['M', ([value]) => miterLimit(value) !== undefined],
   [
     'i',
     ([value]) => {
@@ -1211,23 +1246,7 @@ const VALUE_RULES: ReadonlyMap<string, (values: ReadonlyArray<PdfDirectObject>) 
       return number !== undefined && number >= 0 && number <= 100;
     },
   ],
-  [
-    'd',
-    ([array]) => {
-      if (array?.kind !== 'array') {
-        return false;
-      }
-      let nonzero = false;
-      for (const item of array.items) {
-        const length = numberOf(item);
-        if (length === undefined || length < 0) {
-          return false;
-        }
-        nonzero ||= length !== 0;
-      }
-      return array.items.length === 0 || nonzero;
-    },
-  ],
+  ['d', ([array]) => array?.kind === 'array' && allowedDash(array.items, item => item)],
 ]);
 
 const COLOUR_OPERATORS: ReadonlySet<string> = new Set(['CS', 'cs', 'SC', 'SCN', 'sc', 'scn', 'G', 'g', 'RG', 'rg', 'K', 'k']);
@@ -1564,7 +1583,7 @@ class Interpreter {
     this.maxKeptStates = optionalLimit('maxKeptGraphicsStates', options.maxKeptGraphicsStates) ?? KEPT_GRAPHICS_STATES;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.recording = options.optionalContentRecording === 'record';
-    this.readsOverprint = options.overprint === 'read';
+    this.readsOverprint = options.overprint === 'read' || options.cover !== undefined;
     this.memo = options.forms === 'once-per-state' ? new FormMemo(FORM_MEMO_LIMITS, options.kept?.forms) : undefined;
     this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
@@ -2086,6 +2105,7 @@ class Interpreter {
     } else if (named || numbers.some(value => value.kind === 'name')) {
       return 'a name operand outside a Pattern space';
     }
+    // The ranges are made only for as many operands as the space has components, so that they cost no more than the operands.
     const ranges = componentCount(read, space) === numbers.length ? componentRanges(read, space) : undefined;
     const indexed = colorSpaceFamily(read, space) === 'Indexed';
     const accepted =
@@ -2851,7 +2871,7 @@ class Interpreter {
     const { base, source } = drawing;
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, base.ctm);
     const box = this.rectangleOf(stream.dictionary.get(BBOX));
-    const clip = box === undefined ? base.clip : base.clip.intersect(rectanglePath(box, ctm), 'nonzero');
+    const clip = box === undefined || this.handlers.cover === undefined ? base.clip : base.clip.intersect(rectanglePath(box, ctm), 'nonzero');
     const group = this.isTransparencyGroup(stream, where);
     let state: GraphicsState = group ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
     let boxClip: DrawClip | undefined;
@@ -3003,26 +3023,23 @@ class Interpreter {
     }
   }
 
-  // Table 58: LW, LC, LJ, ML and D set the line parameters as w, J, j, M and d do; a value Table 58 or Table 52 does not allow is ignored.
+  // Table 58: LW, LC, LJ, ML and D set the line parameters as w, J, j, M and d do; a value those operators would not take is ignored.
   private lineParameters(parameters: PdfDictionaryEntries, resource: PdfDirectObject | undefined): LineReading {
-    const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
-    const accepted = (key: Uint8Array, check: (value: PdfObject | undefined) => boolean): PdfObject | undefined => {
-      const value = read(parameters.get(key));
-      return value !== undefined && check(value) ? value : undefined;
+    const reading = {
+      width: lineWidth(this.deref(parameters.get(LINE_WIDTH))),
+      cap: lineStyle(this.deref(parameters.get(LINE_CAP))),
+      join: lineStyle(this.deref(parameters.get(LINE_JOIN))),
+      miterLimit: miterLimit(this.deref(parameters.get(MITER_LIMIT))),
+      dash: this.dashParameters(parameters, resource),
     };
-    const width = numberOf(accepted(LINE_WIDTH, value => isNumber(value) && (numberOf(value) ?? -1) >= 0));
-    const cap = style(accepted(LINE_CAP, value => style(value) !== undefined));
-    const join = style(accepted(LINE_JOIN, value => style(value) !== undefined));
-    const miterLimit = numberOf(accepted(MITER_LIMIT, value => PARAMETER_CHECKS.get('ML')?.(value, read) === true));
-    const reading = { width, cap, join, miterLimit, dash: this.dashParameters(parameters, resource) };
     this.applyLine(reading);
     return reading;
   }
 
-  private applyLine({ width, cap, join, miterLimit, dash }: LineReading): void {
+  private applyLine({ width, cap, join, miterLimit: limit, dash }: LineReading): void {
     let { line } = this.state;
-    if (width !== undefined || cap !== undefined || join !== undefined || miterLimit !== undefined) {
-      line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: miterLimit ?? line.miterLimit };
+    if (width !== undefined || cap !== undefined || join !== undefined || limit !== undefined) {
+      line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: limit ?? line.miterLimit };
     }
     if (dash !== undefined) {
       this.stateOperands.release(line.dash);
@@ -3106,7 +3123,11 @@ class Interpreter {
     } else if (operator === 'TL') {
       this.state = { ...this.state, leading: value };
     } else if (operator === 'Tr') {
-      this.state = { ...this.state, renderMode: value };
+      if (isTextRenderingMode(value)) {
+        this.state = { ...this.state, renderMode: value };
+      } else {
+        this.warn('bad-operands', `${step.where}: ${String(value)} is not a text rendering mode`, true);
+      }
     } else if (operator === 'Ts') {
       this.state = { ...this.state, rise: value };
     } else if (operator === 'Tf') {
@@ -3153,7 +3174,7 @@ class Interpreter {
   // A string that could not be read adds no glyph that is known, though its outlines would clip, so the clip is marked `lost`.
   private endText(scope: Scope): void {
     this.positionKnown = true;
-    if (this.textClip) {
+    if (this.textClip && this.handlers.cover !== undefined) {
       this.state = { ...this.state, clip: this.state.clip.intersectUnknown() };
     }
     const lost = this.textClipLost;
@@ -3450,8 +3471,15 @@ class Interpreter {
     const fillAlpha = numberOf(this.deref(parameters.get(FILL_ALPHA)));
     const strokeAlpha = numberOf(this.deref(parameters.get(STROKE_ALPHA)));
     const blend = this.deref(parameters.get(BLEND_MODE));
-    const names = blend?.kind === 'array' ? blend.items.map(item => this.deref(item)) : [blend];
-    const known = names.map(name => (name?.kind === 'name' ? latin1(name.bytes) : '')).find(name => BLEND_MODES.has(name));
+    let known = blendModeOf(blend);
+    // 11.6.3: a reader uses "the first blend mode in the array that it recognizes".
+    for (const item of blend?.kind === 'array' ? blend.items : []) {
+      chargeItems(1);
+      known = blendModeOf(this.deref(item));
+      if (known !== undefined) {
+        break;
+      }
+    }
     const unnamedBlend = blend !== undefined && known === undefined && blend.kind !== 'array';
     this.blendAmbiguity(step, unnamedBlend);
     const recognised = blend === undefined ? undefined : (known ?? 'Normal');
@@ -3953,8 +3981,7 @@ class Interpreter {
     const parameter = space?.kind === 'array' ? this.deref(space.items[1]) : undefined;
     if (name === 'DeviceN') {
       if (parameter?.kind === 'array') {
-        // The operator is charged for its bytes, which do not grow with the colorants it gives a tint.
-        currentMeter().charge(parameter.items.length);
+        currentMeter().charge(parameter.items.length * TINT_BYTES);
         return this.stateOperands.replace(previous, parameter.items.length, () => parameter.items.map(() => 1));
       }
       this.stateOperands.release(previous);
@@ -4115,13 +4142,17 @@ class Interpreter {
     if (!CONSTRUCTION.has(operator)) {
       return false;
     }
-    // The path takes the CTM when its first segment is added; cm may not appear inside a path object (8.2; Annex L, Figure 9).
-    this.path ??= new PathBuilder(this.state.ctm);
-    const { path } = this;
     const at = (index: number): number => number(values, index);
     if (this.draw !== undefined) {
       this.record(operator, at);
     }
+    // Only a cover handler is told of the path flattened, and of the clips made of such paths.
+    if (this.handlers.cover === undefined) {
+      return true;
+    }
+    // The path takes the CTM when its first segment is added; cm may not appear inside a path object (8.2; Annex L, Figure 9).
+    this.path ??= new PathBuilder(this.state.ctm);
+    const { path } = this;
     if (operator === 'm') {
       path.moveTo(at(0), at(1));
     } else if (operator === 'l') {
@@ -4195,8 +4226,10 @@ class Interpreter {
 
   // 8.5.4: "After the path has been painted, the clipping path in the graphics state shall be set to the intersection of the current clipping path and the newly constructed path."
   private endPath(scope: Scope): void {
-    if (this.pendingClip !== undefined && this.path !== undefined) {
-      this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
+    if (this.pendingClip !== undefined) {
+      if (this.path !== undefined) {
+        this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
+      }
       if (this.rawPath !== undefined) {
         this.addDrawClip(
           {
@@ -4347,11 +4380,19 @@ class Interpreter {
     const [family, second] = space.items;
     const familyName = family?.kind === 'name' ? latin1(family.bytes) : undefined;
     if (familyName === 'Separation') {
-      return !isNone(this.deref(second));
+      return !nameEquals(this.deref(second), 'None');
     }
     if (familyName === 'DeviceN') {
       const names = this.deref(second);
-      return !(names?.kind === 'array' && names.items.every(name => isNone(this.deref(name))));
+      if (names?.kind !== 'array') {
+        return true;
+      }
+      return !paintsNone(names, this.document.objects, () =>
+        names.items.every(name => {
+          chargeItems(1);
+          return nameEquals(this.deref(name), 'None');
+        }),
+      );
     }
     if (familyName === 'Indexed') {
       return this.opaque(this.deref(second), depth + 1);
@@ -4359,9 +4400,15 @@ class Interpreter {
     return familyName !== undefined && familyName !== 'Pattern';
   }
 
+  // 11.7.4.5, Table 149: whether an overprinting fill still paints every process colorant, and so hides what they showed. In overprint mode 1 a DeviceCMYK component of 0 leaves its colorant (8.6.7); renderers read an ICCBased space of four components in the same way or not, and an Indexed space gives no component here, so both count as leaving one unless every component is known to be above 0. Ghostscript 10.05.1 reads a component below 0, which 8.6.8, Table 74, does not allow, as 0.
+  private paintsProcess({ space, components }: ColorSpaceUse): boolean {
+    const count = processComponents(value => (value?.kind === 'stream' ? value : this.quietly(value)), space);
+    return count !== undefined && (count !== 4 || this.state.overprintMode === 0 || (components.length === 4 && components.every(component => component > 0)));
+  }
+
   // Only fills that mark the page count: not those in a pattern cell, a glyph procedure or a soft mask's group.
   private cover(scope: Scope): void {
-    const { fillAlpha, blendMode, softMask, fill, clip, group } = this.state;
+    const { fillAlpha, blendMode, softMask, fill, fillOverprint, clip, group } = this.state;
     if (fillAlpha !== 1 || blendMode !== 'Normal' || softMask !== undefined || !this.opaque(fill.space)) {
       return;
     }
@@ -4372,11 +4419,14 @@ class Interpreter {
     if (scope.context.sources.some(source => source.kind === 'tiling-pattern' || source.kind === 'type3-glyph' || source.kind === 'soft-mask')) {
       return;
     }
+    if (fillOverprint && !this.paintsProcess(fill)) {
+      return;
+    }
     for (const rectangle of this.path?.axisAlignedRectangles() ?? []) {
       const [left, bottom, right, top] = rectangle;
       const placed = clip.classifyQuad([left, bottom, right, bottom, right, top, left, top]);
       if (placed !== 'outside' && placed !== 'unknown') {
-        stopAt(this.handlers.cover({ rectangle, clip, context: scope.context, sequence: this.sequence++ }));
+        stopAt(this.handlers.cover({ rectangle, clip, leavesSpots: fillOverprint, context: scope.context, sequence: this.sequence++ }));
       }
     }
   }
@@ -4436,7 +4486,12 @@ class Interpreter {
     // Table 95 and Table 89: a form's Subtype is Form and an image's Image, compared by bytes so that a long name costs no more than a short one.
     const kind = subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Form') ? 'Form' : nameIs(subtype.bytes, 'Image') ? 'Image' : undefined;
     if (kind === undefined) {
-      this.ambiguity(`${where}: the XObject ${latin1(name)} is neither a form nor an image`);
+      const neither = `${where}: the XObject ${latin1(name)} is neither a form nor an image`;
+      this.ambiguity(neither);
+      // 8.8.2: a PostScript XObject is meant for a PostScript printer alone, so what it leaves out is not missing; Ghostscript 10.05.1 draws a form without a Subtype.
+      if (subtype?.kind !== 'name' || !nameIs(subtype.bytes, 'PS')) {
+        this.warn('resource-missing', neither, true);
+      }
       return;
     }
     // 8.11.3.3: a form's or image's visibility is that of its own OC entry "along with the current visibility state in the context in which the XObject is invoked"; 8.11.3.1 lets a reader skip one its own entry hides.

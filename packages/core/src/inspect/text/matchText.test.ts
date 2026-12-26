@@ -143,6 +143,24 @@ const summaryOf = (proof: Proof, intended: string, options: MatchTextOptions = {
 const statusOf = (proof: Proof, intended: string, options: MatchTextOptions = {}): TextMatch['status'] => match(proof, intended, options).status;
 
 describe('text matching', () => {
+  it('compares text under an overprinting fill that leaves it on its plate, and leaves out text such a fill still hides', () => {
+    // ISO 32000-1:2008, 8.6.7: 0 0 0 0 k in overprint mode 1 leaves every plate as it was, and 1 g paints them all white.
+    const covered = ['0 0 0 0 k', '1 g'].map(fill =>
+      match(
+        {
+          texts: ['H', 'V'],
+          content: `BT /T 10 Tf 100 700 Td ${show(1)} 0 -100 Td ${show(2)} ET /G gs ${fill} 0 550 200 100 re f`,
+          resources: '/ExtGState<</G<</op true/OP true/OPM 1>>>>',
+        },
+        'H',
+      ),
+    );
+    expect(covered.map(({ status, found }) => [status, found])).toStrictEqual([
+      ['mismatch', 'HV'],
+      ['match', 'H'],
+    ]);
+  });
+
   it('matches the intended text glyph for glyph, ignoring white space', () => {
     const result = match({ texts: ['山', '田', ' ', '太', '郎'], content: line(5) }, '山田 太郎');
     expect([...summary(result), result.fonts, result.glyphs, result.folds]).toStrictEqual(['match', '山田太郎', [], ['105.0'], [0, 1, 2, 3, 4], []]);

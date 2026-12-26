@@ -84,6 +84,9 @@ const expectedInputs = {
   dctImageRowsSource: 'be946f7135f6efd3e132af28b0078d84e2b68b52daf355a463f422fdc578d810',
   colorSpaceRangeImageSource: '20e409c2d75eaee8fdf8be259f937ebdb62db5fe1ecd4a4cff6359ab9309dc2e',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
+  operatorArraysSource: 'df326de804d2ceaaeb963394b4f1f96ee8608fce3fe6bb5f9e4f8d9b08e60e47',
+  narrowedClipsSource: 'f9b527cfae16ee98ae78fb5e73c3ae66df2212ad884790fb39356dfbe3eb9d46',
+  colorantTextSource: 'b09fdac1f9d2bd98306e8fd238e72a14a7706fe18cc1d1eb4f755d71ab8cc93f',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   keywordBlanksSource: 'b33f36574d9358c6867339c37f08dec8e3d08a6d42627eab3b4f9a5e945ceaa6',
   missingEndobjSource: 'dc32e5d0835793513a35a2dcd7c5d05d6c572e3c836fd8eb970f072b2eb462bf',
@@ -1192,6 +1195,36 @@ const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
   const content = `0 0 1 rg ${'0 0 1 1 re f\n'.repeat(300)}`;
   return onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n${content}\nendstream` }]);
 };
+
+// A page that selects twice a graphics state written directly in its resources, whose BM array names two modes no reader knows before Screen and whose dash array holds a reference, then twice a DeviceN space whose colorants are all None, filling in it.
+const operatorArraysSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/ExtGState<</G<</BM[/Nope/Nope2/Screen/Normal]/D[[3 1 20 0 R]0]>>>>/ColorSpace<</S[/DeviceN[/None/None/None]/DeviceGray 21 0 R]>>',
+    '/G gs 0 5 m 50 5 l S /G gs 0 15 m 50 15 l S /S cs 0 0 5 5 re f /S cs 0 0 5 5 re f',
+    [
+      { number: 20, body: '2' },
+      { number: 21, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1]', '{pop pop}') },
+    ],
+  );
+
+// A page that narrows its clip twenty times, each rectangle inside the last, filling one flush with its corner after each, then crosses that clip with another rectangle and narrows both at once.
+const narrowedClipsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '',
+    `${Array.from({ length: 20 }, (_, index) => `0 0 100 ${String(100 - index)} re W n 0 0 10 10 re f`).join(' ')} 5 -5 100 50 re W n 0 0 10 10 re f 6 6 20 20 re W n 6 6 10 10 re f`,
+    [],
+  );
+
+// A page that shows text three times in a DeviceN space that names Cyan, Black by reference and None, then once in one that names a varnish before Black.
+const colorantTextSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/ColorSpace<</P[/DeviceN[/Cyan 20 0 R/None]/DeviceGray 21 0 R]/V[/DeviceN[/Varnish/Black/None]/DeviceGray 21 0 R]>>',
+    'BT /F 10 Tf /P cs (A) Tj (A) Tj (A) Tj /V cs (A) Tj ET',
+    [
+      { number: 20, body: '/Black' },
+      { number: 21, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1]', '{pop pop}') },
+    ],
+  );
 
 // A page whose content stream says it is 5 bytes long, followed by object 5, a string of 3,000 bytes after the last endstream keyword, which the first search for that keyword reads backward from the end of the file.
 const afterLastEndstreamSource = (): Uint8Array<ArrayBuffer> =>
@@ -4006,6 +4039,9 @@ const inputs = {
   dctImageRowsSource: dctImageRowsSource(),
   colorSpaceRangeImageSource: colorSpaceRangeImageSource(),
   wrongLengthSource: wrongLengthSource(),
+  operatorArraysSource: operatorArraysSource(),
+  narrowedClipsSource: narrowedClipsSource(),
+  colorantTextSource: colorantTextSource(),
   blankRunSource: blankRunSource(),
   keywordBlanksSource: keywordBlanksSource(),
   missingEndobjSource: missingEndobjSource(),
@@ -5495,6 +5531,8 @@ const chargeMeasurements = () => {
       ),
     'walkPaints.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': () => charged(text, document => extractText(document, 0)),
+    'extractText.narrowedClips': () => charged(inputs.narrowedClipsSource, document => extractText(document, 0)),
+    'extractText.colorantText': () => charged(inputs.colorantTextSource, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.heldProgramRefusal': () =>
@@ -6124,6 +6162,7 @@ const chargeMeasurements = () => {
         const document = loadDocument(inputs.refusedReparsedShadingSource, { parsedObjectCacheBytes: 0 });
         return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 524_288 }) };
       }),
+    'renderPage.operatorArrays': () => rendered(inputs.operatorArraysSource),
     'renderPage.keptGraphicsStates': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.keptGraphicsStatesSource, { parsedObjectCacheBytes: 0 });

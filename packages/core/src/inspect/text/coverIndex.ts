@@ -150,7 +150,7 @@ export class CoverIndex {
     if (right < bounds.left - tolerance || left > bounds.right + tolerance || top < bounds.bottom - tolerance || bottom > bounds.top + tolerance) {
       return;
     }
-    const rectangleKey = cover.rectangle.join(',');
+    const rectangleKey = cover.rectangle.join(',') + (cover.leavesSpots ? ',spots' : '');
     const rectangles = this.seen.get(cover.clip);
     if (rectangles?.has(rectangleKey) === true) {
       return;
@@ -185,16 +185,16 @@ export class CoverIndex {
     this.held?.release();
   }
 
-  /** Whether a fill added so far paints over the point: the point lies in its rectangle and inside the clip it was painted under. */
-  hides(x: number, y: number): boolean {
+  /** Whether a fill added so far hides the point of a glyph: the point lies in its rectangle and inside the clip it was painted under, and for a glyph that `spot` says can paint spot colorants, the fill leaves none. */
+  hides(x: number, y: number, spot = false): boolean {
     const near = this.cells.get(this.row(y) * this.columns + this.column(x));
     const rows = this.rowBands.get(band(y, this.bounds.bottom, this.bounds.top));
     const columns = this.columnBands.get(band(x, this.bounds.left, this.bounds.right));
-    return this.paintsAny(near, x, y) || this.paintsAny(rows, x, y) || this.paintsAny(columns, x, y);
+    return this.hidesAny(near, x, y, spot) || this.hidesAny(rows, x, y, spot) || this.hidesAny(columns, x, y, spot);
   }
 
-  // Whether a fill of the list paints over the point, comparing them in order up to the first that does; each comparison counts towards MAX_COVER_COMPARISONS.
-  private paintsAny(covers: ReadonlyArray<CoverEvent> | undefined, x: number, y: number): boolean {
+  // Whether a fill of the list hides the point, comparing them in order up to the first that does; each comparison counts towards MAX_COVER_COMPARISONS.
+  private hidesAny(covers: ReadonlyArray<CoverEvent> | undefined, x: number, y: number, spot: boolean): boolean {
     if (covers === undefined) {
       return false;
     }
@@ -202,7 +202,7 @@ export class CoverIndex {
       if (++this.comparisons > MAX_COVER_COMPARISONS) {
         throw new ResourceLimitError('cover-comparisons', `cover queries exceed ${String(MAX_COVER_COMPARISONS)} comparisons`);
       }
-      if (insideRectangle(cover.rectangle, x, y) && cover.clip.classifyPoint(x, y) === 'inside') {
+      if (!(spot && cover.leavesSpots) && insideRectangle(cover.rectangle, x, y) && cover.clip.classifyPoint(x, y) === 'inside') {
         return true;
       }
     }

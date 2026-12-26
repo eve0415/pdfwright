@@ -14,6 +14,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
+import { isTextRenderingMode } from '../content/operands.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -458,7 +459,10 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
   }
   if (operator === 'Tr') {
     const mode = colorValues(operation.operands, 1)[0] ?? 0;
-    context.state = { ...context.state, textRenderMode: mode };
+    // A renderer keeps the mode in force at a Tr of any other number.
+    if (isTextRenderingMode(mode)) {
+      context.state = { ...context.state, textRenderMode: mode };
+    }
   }
 };
 
