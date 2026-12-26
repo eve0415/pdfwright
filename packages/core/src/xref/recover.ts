@@ -3,7 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
-import type { LexContext, LexLimits, LexWindow } from '../parse/lexer.ts';
+import type { LexContext, LexWindow } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 
@@ -17,10 +17,10 @@ import { dictionaryOf, latin1, nameOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { isRegular, isWhitespace } from '../parse/characterClass.ts';
+import { isDigit, isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { BLOCK_BYTES, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
-import { Lexer } from '../parse/lexer.ts';
+import { Lexer, quietLexContext } from '../parse/lexer.ts';
 import { HeldWarnings } from '../parse/loadWarning.ts';
 import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
@@ -222,19 +222,7 @@ const TRAILER = [0x74, 0x72, 0x61, 0x69, 0x6c, 0x65, 0x72];
 const TYPE = pdfName('Type').bytes;
 const PAGES = pdfName('Pages').bytes;
 
-// A context per use, so that interned names do not outlive it.
-const quiet = ({ maxTokenBytes, maxObjectBytes }: LexLimits): LexContext => ({
-  maxTokenBytes,
-  maxObjectBytes,
-  warn: (): void => {
-    // The scan only locates objects, and a replay reads again what the scan read; objects are parsed again, with warnings, when used.
-  },
-  names: new Map(),
-});
-
 const isBoundary = (byte: number | undefined): boolean => byte === undefined || !isRegular(byte);
-
-const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
 
 const skipDigitsForward = (source: ByteSource, start: number): number => {
   let position = start;
@@ -512,7 +500,7 @@ class Scanner {
    * Only the attempt that completes, or that fails other than by running out of its segment, is charged, as one parse over the whole file would be.
    */
   private parseWhole<T>(offset: number, parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T): T {
-    return this.source.parseAt(offset, quiet(this.context), currentMeter(), parse);
+    return this.source.parseAt(offset, quietLexContext(this.context), currentMeter(), parse);
   }
 
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
@@ -1002,7 +990,7 @@ class Scanner {
 
   /** The value of a member's span, parsed from its bytes alone as the scan parsed it. */
   parseSpan(bytes: Uint8Array): PdfObject {
-    const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet(this.context));
+    const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quietLexContext(this.context));
     try {
       return parseObject(lexer, this.context.maxNesting, fileValueLimit(this.context));
     } finally {
@@ -1016,7 +1004,7 @@ class Scanner {
   }
 
   private quietContext(): RecoveryContext {
-    return { ...this.context, ...quiet(this.context) };
+    return { ...this.context, ...quietLexContext(this.context) };
   }
 }
 

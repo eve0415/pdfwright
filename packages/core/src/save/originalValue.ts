@@ -1,9 +1,8 @@
 import type { ObjectStore } from '../document/objectStore.ts';
-import type { LexContext, LexLimits } from '../parse/lexer.ts';
 import type { FileParseLimits, SourceNode } from '../parse/parseObject.ts';
 
 import { currentMeter } from '../operation/operation.ts';
-import { Lexer } from '../parse/lexer.ts';
+import { Lexer, quietLexContext } from '../parse/lexer.ts';
 import { chargeLexer, fileValueLimit, parseAnnotated } from '../parse/parseObject.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 
@@ -13,19 +12,9 @@ export interface OriginalValue {
   readonly bytes: Uint8Array;
 }
 
-// A context per parse, so that interned names do not outlive it.
-const quiet = ({ maxTokenBytes, maxObjectBytes }: LexLimits): LexContext => ({
-  maxTokenBytes,
-  maxObjectBytes,
-  warn: (): void => {
-    // The object was parsed, with warnings, when it was loaded.
-  },
-  names: new Map(),
-});
-
 /** Annotates source syntax for verbatim copying or comparison under the limits used to load it. */
 export const annotateOriginal = (bytes: Uint8Array, limits: FileParseLimits): OriginalValue => {
-  const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet(limits));
+  const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quietLexContext(limits));
   try {
     return { node: parseAnnotated(lexer, limits.maxNesting, fileValueLimit(limits)), bytes };
   } finally {

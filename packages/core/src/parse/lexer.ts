@@ -12,7 +12,7 @@ import { HASHED_CHARACTERS } from '../object/longNameKeys.ts';
 import { latin1Bytes } from '../object/objectValues.ts';
 import { byteAt, SpanView } from '../object/spanView.ts';
 
-import { hexValue, isRegular, isWhitespace } from './characterClass.ts';
+import { hexValue, isDigit, isRegular, isWhitespace, startsNumber } from './characterClass.ts';
 import { REGULAR_NUMBER_LENGTH } from './numberSpelling.ts';
 import { WindowEndError } from './windowEndError.ts';
 
@@ -83,6 +83,16 @@ export interface LexContext {
    */
   readonly checkPending?: ((pending: number) => void) | undefined;
 }
+
+/** A context that reports no warning, for a parse that only looks for structure or reads again what another parse has read and reported. A new one is made for each use, so that the names it shares do not outlive it. */
+export const quietLexContext = ({ maxTokenBytes, maxObjectBytes }: LexLimits = DEFAULT_LEX_LIMITS): LexContext => ({
+  maxTokenBytes,
+  maxObjectBytes,
+  warn: (): void => {
+    // Another parse of the same bytes reports what it finds.
+  },
+  names: new Map(),
+});
 
 // What the count pass over a string found: the position after it, its decoded length, and whether its source holds a CARRIAGE RETURN.
 interface StringCount {
@@ -169,10 +179,6 @@ const copyBytes = (bytes: Uint8Array, from: number, to: number): Uint8Array => {
   }
   return copy;
 };
-
-const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
-
-const startsNumber = (byte: number): boolean => isDigit(byte) || byte === 0x2b || byte === 0x2d || byte === 0x2e;
 
 // Every power of ten up to 10^15 is an exact double, written out so that no engine rounds it.
 const POWERS_OF_TEN = [1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15] as const;

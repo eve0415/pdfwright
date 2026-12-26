@@ -21,6 +21,12 @@ export const isWhitespace = (byte: number): boolean => CLASSES[byte] === WHITESP
 // "All characters except the white-space characters and delimiters are referred to as regular characters."
 export const isRegular = (byte: number): boolean => CLASSES[byte] === REGULAR;
 
+/** Whether a byte, or a character's code, is that of a decimal digit. */
+export const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
+
+/** Whether a byte is one a numeric object starts with (ISO 32000-1:2008, 7.3.3): a digit, a sign or a period. */
+export const startsNumber = (byte: number | undefined): boolean => isDigit(byte) || byte === 0x2b || byte === 0x2d || byte === 0x2e;
+
 /** The value of the byte of a hexadecimal digit, either case, or -1 for any other byte and for none. */
 export const hexValue = (byte: number | undefined): number => {
   if (byte === undefined) {
