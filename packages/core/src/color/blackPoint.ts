@@ -1,5 +1,6 @@
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent, Xyz } from '../icc/iccStructure.ts';
+import type { Lut8LabEncoding } from './pcs.ts';
 import type { PcsValue } from './profilePipeline.ts';
 
 import { D50, XYZ_SCALE, labToXyz, xyzToLab } from './pcs.ts';
@@ -17,6 +18,13 @@ export interface BlackPointScaling {
 
 interface Scaling extends BlackPointScaling {
   readonly magnitude: number;
+}
+
+// What a black is measured for: a profile under a rendering intent, its lut8 Lab values scaled as given.
+interface Measured {
+  readonly profile: IccProfile;
+  readonly intent: RenderingIntent;
+  readonly lut8LabEncoding: Lut8LabEncoding;
 }
 
 const xyzArray = (point: Xyz): Array<number> => [point.x, point.y, point.z];
@@ -60,11 +68,10 @@ const usesMatrixTrc = (profile: IccProfile): boolean => {
 const forcedV4 = (profile: IccProfile, intent: RenderingIntent): boolean =>
   profile.header.version.major >= 4 && (intent === 'perceptual' || intent === 'saturation');
 
-const roundtrip = (profile: IccProfile, config: { intent: RenderingIntent; option: 'icc' | 'adobe' }): ((inputLab: ReadonlyArray<number>) => Array<number>) => {
-  const { intent, option } = config;
+const roundtrip = ({ profile, intent, lut8LabEncoding }: Measured): ((inputLab: ReadonlyArray<number>) => Array<number>) => {
   const perceptualScaling = scaling(ZERO, PERCEPTUAL_BLACK);
-  const toDevice = destinationEvaluator(profile, intent, option);
-  const fromDevice = sourceEvaluator(profile, 'relativeColorimetric', option);
+  const toDevice = destinationEvaluator(profile, intent, lut8LabEncoding);
+  const fromDevice = sourceEvaluator(profile, 'relativeColorimetric', lut8LabEncoding);
   return inputLab => {
     let input: PcsValue = { space: 'Lab', values: inputLab };
     if (forcedV4(profile, intent)) {
@@ -74,7 +81,7 @@ const roundtrip = (profile: IccProfile, config: { intent: RenderingIntent; optio
   };
 };
 
-const darkerColorant = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
+const darkerColorant = ({ profile, intent, lut8LabEncoding }: Measured): Xyz => {
   // LittleCMS 2.16 cmspcs.c, _cmsEndPointsBySpace: full ink is the darkest colorant of CMYK and CMY. It names none for an nCLR space, whose zeros here are no ink: white, which gives a zero black.
   let channels = [0, 0, 0];
   if (profile.header.colorSpace === 'CMYK') {
@@ -84,12 +91,13 @@ const darkerColorant = (profile: IccProfile, intent: RenderingIntent, option: 'i
   } else if (profile.header.colorSpace === 'Gray') {
     channels = [0];
   }
-  const result = toLab(sourceEvaluator(profile, intent, option)(channels));
+  const result = toLab(sourceEvaluator(profile, intent, lut8LabEncoding)(channels));
   const lightness = result[0] ?? 0;
   return neutral(lightness > 50 || lightness < 0 ? 0 : lightness);
 };
 
-const sourceBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
+const sourceBlack = (measured: Measured): Xyz => {
+  const { profile, intent } = measured;
   // LittleCMS 2.16 cmssamp.c:191–274: v4 perceptual/saturation has a reference black except for matrix-shaper profiles.
   if (forcedV4(profile, intent) && !usesMatrixTrc(profile)) {
     return PERCEPTUAL_BLACK;
@@ -99,10 +107,10 @@ const sourceBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc'
     if (profile.pcsToDevice[0] === undefined) {
       return ZERO;
     }
-    const lightness = roundtrip(profile, { intent: 'perceptual', option })([0, 0, 0])[0] ?? 0;
+    const lightness = roundtrip({ ...measured, intent: 'perceptual' })([0, 0, 0])[0] ?? 0;
     return neutral(Math.min(50, lightness));
   }
-  return darkerColorant(profile, forcedV4(profile, intent) ? 'relativeColorimetric' : intent, option);
+  return darkerColorant({ ...measured, intent: forcedV4(profile, intent) ? 'relativeColorimetric' : intent });
 };
 
 const quadraticMoments = (points: ReadonlyArray<readonly [number, number]>): Array<Array<number>> => {
@@ -207,13 +215,12 @@ interface LightnessRamp {
   readonly maximum: number;
 }
 
-const sampleRamp = (profile: IccProfile, config: { intent: RenderingIntent; option: 'icc' | 'adobe'; initialLab: ReadonlyArray<number> }): LightnessRamp => {
-  const { intent, option, initialLab } = config;
+const sampleRamp = (measured: Measured, initialLab: ReadonlyArray<number>): LightnessRamp => {
   const inputRamp: Array<number> = [];
   const outputRamp: Array<number> = [];
   const chromaA = Math.max(-50, Math.min(50, initialLab[1] ?? 0));
   const chromaB = Math.max(-50, Math.min(50, initialLab[2] ?? 0));
-  const evaluate = roundtrip(profile, { intent, option });
+  const evaluate = roundtrip(measured);
   for (let index = 0; index < 256; index++) {
     const lightness = (index * 100) / 255;
     inputRamp.push(lightness);
@@ -239,9 +246,10 @@ const shadowPoints = (ramp: LightnessRamp, intent: RenderingIntent): Array<[numb
   return points;
 };
 
-const fittedBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
-  const initialLab = intent === 'relativeColorimetric' ? xyzToLab(xyzArray(sourceBlack(profile, intent, option))) : [0, 0, 0];
-  const ramp = sampleRamp(profile, { intent, option, initialLab });
+const fittedBlack = (measured: Measured): Xyz => {
+  const { intent } = measured;
+  const initialLab = intent === 'relativeColorimetric' ? xyzToLab(xyzArray(sourceBlack(measured))) : [0, 0, 0];
+  const ramp = sampleRamp(measured, initialLab);
   const { minimum, maximum } = ramp;
   if (minimum >= maximum) {
     return ZERO;
@@ -259,31 +267,33 @@ const fittedBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc'
   return xyzPoint(labToXyz([solveQuadratic(points), initialLab[1] ?? 0, initialLab[2] ?? 0]));
 };
 
-const detectDestinationBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
+const detectDestinationBlack = (measured: Measured): Xyz => {
+  const { profile, intent } = measured;
   // LittleCMS 2.16 cmssamp.c:352–552: v4 perceptual is fixed; LUT destinations use a 256-step roundtrip and a shadow fit.
   if (forcedV4(profile, intent) && !usesMatrixTrc(profile)) {
     return PERCEPTUAL_BLACK;
   }
   const tag = profile.pcsToDevice[intentIndex(intent)] ?? profile.pcsToDevice[0];
   if (tag === undefined || ('clut' in tag && tag.clut === undefined)) {
-    return sourceBlack(profile, intent, option);
+    return sourceBlack(measured);
   }
-  return fittedBlack(profile, intent, option);
+  return fittedBlack(measured);
 };
 
 // The black points of each destination by intent and lut8 encoding, at most six for a profile object: a profile is read-only, and a black depends on nothing else, so every source converted into one destination shares its 256-step round trip.
 const destinationBlacks = new WeakMap<IccProfile, Map<string, Xyz>>();
 
-const destinationBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
+const destinationBlack = (measured: Measured): Xyz => {
+  const { profile, intent, lut8LabEncoding } = measured;
   let blacks = destinationBlacks.get(profile);
   if (blacks === undefined) {
     blacks = new Map();
     destinationBlacks.set(profile, blacks);
   }
-  const key = `${intent}:${option}`;
+  const key = `${intent}:${lut8LabEncoding}`;
   let black = blacks.get(key);
   if (black === undefined) {
-    black = detectDestinationBlack(profile, intent, option);
+    black = detectDestinationBlack(measured);
     blacks.set(key, black);
   }
   return black;
@@ -293,12 +303,12 @@ const destinationBlack = (profile: IccProfile, intent: RenderingIntent, option: 
 export const blackPointScaling = (
   source: IccProfile,
   destination: IccProfile,
-  config: { intent: RenderingIntent; requested: boolean; option: 'icc' | 'adobe' },
+  config: { intent: RenderingIntent; requested: boolean; lut8LabEncoding: Lut8LabEncoding },
 ): BlackPointScaling | undefined => {
-  const { intent, requested, option } = config;
+  const { intent, requested, lut8LabEncoding } = config;
   if (intent === 'absoluteColorimetric' || (!requested && !forcedV4(destination, intent))) {
     return undefined;
   }
-  const compensation = scaling(sourceBlack(source, intent, option), destinationBlack(destination, intent, option));
+  const compensation = scaling(sourceBlack({ profile: source, intent, lut8LabEncoding }), destinationBlack({ profile: destination, intent, lut8LabEncoding }));
   return compensation.magnitude < 0.002 ? undefined : compensation;
 };

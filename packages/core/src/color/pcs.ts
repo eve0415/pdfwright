@@ -46,11 +46,19 @@ export const labToXyz = (lab: Values): Array<number> => {
   return out;
 };
 
+/** How a lut8 tag's Lab a and b components are scaled: `icc` by 255, as ICC.1:2022, 6.3.4.2, Table 13 gives, or `adobe` by 256. */
+export type Lut8LabEncoding = 'icc' | 'adobe';
+
+interface LutEncoding {
+  readonly tag: LutTag;
+  readonly lut8LabEncoding: Lut8LabEncoding;
+}
+
 const clamp = (value: number): number => Math.min(1, Math.max(0, value));
-const adobeLut8 = (tag: LutTag, option: 'icc' | 'adobe'): boolean => tag.kind === 'lut8' && option === 'adobe';
+const adobeLut8 = ({ tag, lut8LabEncoding }: LutEncoding): boolean => tag.kind === 'lut8' && lut8LabEncoding === 'adobe';
 
 /** Writes the encoding of the PCS value `values` for `config.tag` into the three entries of `out`, which may be `values` itself. */
-export const encodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: { tag: LutTag; option: 'icc' | 'adobe' }, out: Float64Array): void => {
+export const encodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: LutEncoding, out: Float64Array): void => {
   // ICC.1:2022, 6.3.4.2 Tables 11–13 and 10.10: mft2 uses legacy PCSLAB (FFFF/FF00 conversion) even inside v4 profiles.
   const v0 = values[0] ?? 0;
   const v1 = values[1] ?? 0;
@@ -67,14 +75,14 @@ export const encodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: { tag:
     out[2] = clamp(((v2 + 128) * 256) / 65_535);
     return;
   }
-  const divisor = adobeLut8(config.tag, config.option) ? 256 : 255;
+  const divisor = adobeLut8(config) ? 256 : 255;
   out[0] = clamp(v0 / 100);
   out[1] = clamp((v1 + 128) / divisor);
   out[2] = clamp((v2 + 128) / divisor);
 };
 
 /** Writes the PCS value that `values`, as `config.tag` encodes it, stands for into the three entries of `out`, which may be `values` itself. */
-export const decodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: { tag: LutTag; option: 'icc' | 'adobe' }, out: Float64Array): void => {
+export const decodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: LutEncoding, out: Float64Array): void => {
   const v0 = values[0] ?? 0;
   const v1 = values[1] ?? 0;
   const v2 = values[2] ?? 0;
@@ -90,7 +98,7 @@ export const decodePcsInto = (values: Values, pcs: 'XYZ' | 'Lab', config: { tag:
     out[2] = (v2 * 65_535) / 256 - 128;
     return;
   }
-  const multiplier = adobeLut8(config.tag, config.option) ? 256 : 255;
+  const multiplier = adobeLut8(config) ? 256 : 255;
   out[0] = v0 * 100;
   out[1] = v1 * multiplier - 128;
   out[2] = v2 * multiplier - 128;

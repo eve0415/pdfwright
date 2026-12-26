@@ -1,4 +1,5 @@
 import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
+import type { Lut8LabEncoding } from '../color/pcs.ts';
 import type { ContentOperand, SpannedContentOperation } from '../content/contentOperations.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
@@ -37,7 +38,7 @@ export interface RewriteColorOptions {
   /** 'keep' by default: preserves DeviceGray. 'promote-to-cmyk' writes its gray values as K-only CMYK. */
   readonly deviceGray?: 'keep' | 'promote-to-cmyk';
   /** How lut8 Lab a and b components are scaled: 'icc' (the default) uses 255, and 'adobe' uses 256. */
-  readonly lut8LabEncoding?: 'icc' | 'adobe';
+  readonly lut8LabEncoding?: Lut8LabEncoding;
   /** 'preserve-appearance' by default: adds graphics states when converting a zero component under overprint mode 1 requires a mode change. 'refuse' throws ValidationError with reason 'overprint-mode-change' instead. */
   readonly overprintMode?: 'preserve-appearance' | 'refuse';
   /** 'keep-icc-tagged' by default: keeps RGB DCT and JPX image data with its colour space or a source-profile tag. 'refuse' rejects it; 'transcode' decodes supported RGB JPEGs and writes Flate CMYK, refusing JPEG 2000. */
