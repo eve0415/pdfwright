@@ -146,3 +146,9 @@ export const checkOperands = (operator: string, operands: ReadonlyArray<ContentO
   result.surplus = surplus;
   return result;
 };
+
+/**
+ * Whether a number is one of the text rendering modes, the integers 0 to 7 (ISO 32000-1:2008, 9.3.6, Table 106); a Tr with any other number leaves the mode in force.
+ * A real of such a value, as in 3.0, is read as that mode, as Ghostscript 10.05.1 and MuPDF 1.25.1 read it; Ghostscript keeps the mode in force at any other number, which the others read in different ways.
+ */
+export const isTextRenderingMode = (value: number): boolean => Number.isInteger(value) && value >= 0 && value <= 7;

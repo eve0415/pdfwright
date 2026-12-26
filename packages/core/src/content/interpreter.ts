@@ -51,7 +51,7 @@ import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
 import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
-import { checkOperands } from './operands.ts';
+import { checkOperands, isTextRenderingMode } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
@@ -3120,7 +3120,11 @@ class Interpreter {
     } else if (operator === 'TL') {
       this.state = { ...this.state, leading: value };
     } else if (operator === 'Tr') {
-      this.state = { ...this.state, renderMode: value };
+      if (isTextRenderingMode(value)) {
+        this.state = { ...this.state, renderMode: value };
+      } else {
+        this.warn('bad-operands', `${step.where}: ${String(value)} is not a text rendering mode`, true);
+      }
     } else if (operator === 'Ts') {
       this.state = { ...this.state, rise: value };
     } else if (operator === 'Tf') {
