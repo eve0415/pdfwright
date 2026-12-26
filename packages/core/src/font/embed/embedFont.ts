@@ -8,7 +8,6 @@ import type { FontProgram } from './fontObjects.ts';
 import type { GlyphCluster, GlyphPositionVector } from './glyphRun.ts';
 import type { VerticalSelections } from './verticalText.ts';
 
-import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { fontHostOf } from '../../document/fontRecord.ts';
 import { allocateBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -16,7 +15,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../../error/validationError.ts';
-import { listFonts } from '../../inspect/fonts/listFonts.ts';
+import { listSubsetTags } from '../../inspect/fonts/listSubsetTags.ts';
 import { hasUnitsPerEmScale } from '../cff/cffFontMatrix.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { tagOption } from '../fontFile/verticalAlternates.ts';
@@ -191,7 +190,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
  * Embedding the same font in the same document again with the same writing mode returns the same handle. A font's horizontal and vertical handles share one font record: their Type 0 fonts name one CIDFont, descriptor, program and ToUnicode CMap, so CIDs and every per-font limit are shared and the program holds the glyphs both drew; the vertical Type 0 font's CIDFont gains DW2 and W2 from the font's `vmtx` advance heights and vertical origins (9.7.4.3), and a document that uses only horizontal handles writes no vertical metrics.
  * A vertical handle reads the font's `GSUB` `vert` substitutions when it is made, for each script tag `show` can choose and the `language` option's language system, so that a malformed `GSUB` table or one past its limits throws here: ParseError reason `font-invalid` or `font-truncated`, or ResourceLimitError reason `max-vertical-lookups`, `max-coverage-records` or `max-vertical-substitutions`. It keeps eight selections over the substitutions the font's handle already keeps.
  * In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2 and CIDFontType0C) with a catalog Version of 1.4 and the warning `version-raised`.
- * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
+ * In a loaded document the first embedding reads the names of the file's fonts, those `listFonts` lists without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits, and `LoadOptions.maxHeldBytes` does not bound it.
  * Throws InvalidArgumentError for a document or font this library did not create or read or an unknown `writingMode`, with reason `layout-tag` for a `language` that is not an OpenType tag, and with reason `font-language` for a `language` with a horizontal handle or one other than that of the vertical handle already issued for the font; UnsupportedFeatureError reason `font-no-vertical-metrics` for a vertical handle of a font without `vhea` and `vmtx`; UnsupportedFeatureError reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its `head` unitsPerEm within a thousandth or translate them, and `font-no-subsetting` for a CFF font whose fsType forbids subsetting, whatever `embeddingRights` says; and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes. Nothing is recorded when it throws.
  */
 export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenTypeFont, options: EmbedFontOptions = {}): PdfFont => {
@@ -257,13 +256,9 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
   }
   // ISO 32000-1:2008, 9.6.4: "Different subsets in the same PDF file shall have different tags." A loaded file's own fonts are listed once, on the first embedding, before content can show any font of this writer, and their tags are kept out of the ones this writer chooses.
   if ('page' in document && host.fonts.length === 0) {
-    withDocumentOperation(document, () => {
-      for (const entry of listFonts(document, { shownOn: false }).fonts) {
-        if (entry.subset.state !== 'not-subset' && entry.subset.tag !== undefined) {
-          host.existingTags.add(entry.subset.tag);
-        }
-      }
-    });
+    for (const tag of listSubsetTags(document)) {
+      host.existingTags.add(tag);
+    }
   }
   let handles = existing;
   if (handles === undefined) {

@@ -135,5 +135,7 @@
  * They include `listColorants` of two pages that share a ColorSpace dictionary, whose entries each page charges, with two Separation spaces of one tint transform, whose definition is read and charged once, one of a sampled tint transform, and an NChannel DeviceN space whose names, process components and Colorants entries are charged as they are read and whose components are charged for each way the page paints in it, with the bytes of each name read, that of the colorant a SeparationInfo names included.
  * They include `walkPaints` of a page that selects twice a DeviceN space of 33 components that refer to one name, whose bytes are charged for each, compares the fill and stroke colours of a `d1` glyph once for its two paints, and fills with a tiling pattern in a Pattern space whose family name is indirect, whose cell it walks.
  * They include `walkPaints` under a `maxHeldBytes` that holds one of two object streams, which the check of how objects are written decodes again for each object it reads from them in turn.
+ * They include `listFonts` of six fonts of two subset tags that each name both of two font files, each file charged its stored length once, and `listFonts` under a `maxHeldBytes` that holds one of a page's fonts and not two, each charged its count as it is dropped for the next.
+ * They include the first `embedFont` in a loaded document and `placePage` of tagged fonts into it, over three Type 0 fonts whose names alone are read for the subset tags they hold, not the CMaps they share.
  */
-export const CHARGE_REVISION: number = 113;
+export const CHARGE_REVISION: number = 114;

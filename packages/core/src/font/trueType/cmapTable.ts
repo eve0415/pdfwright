@@ -15,8 +15,8 @@ export interface TrueTypeCmap {
   readonly format: 4 | 12;
   /** The glyph index the subtable maps a Unicode code point to, or undefined when it maps it to nothing or to glyph 0. */
   readonly glyph: (codePoint: number) => number | undefined;
-  /** Unicode code points in the chosen subtable that map to a glyph index, indexed once on the first reverse lookup. */
-  readonly characters: (glyphIndex: number) => ReadonlyArray<number>;
+  /** Whether the subtable maps some code point to a glyph index, false for glyph 0. The first call builds the set of the glyph indexes mapped, 8,192 bytes, which the cmap keeps. */
+  readonly mapsGlyph: (glyphIndex: number) => boolean;
   /** For a variation sequence of format 14: `default` when the base character's own glyph is used, the glyph index of a non-default variant, or undefined when the sequence is not listed. */
   readonly variant: (codePoint: number, selector: number) => number | 'default' | undefined;
 }
@@ -78,36 +78,47 @@ const disjoint = <T extends { readonly start: number; readonly end: number }>(ra
   return kept;
 };
 
-const reverseCharacters = <T extends { readonly start: number; readonly end: number }>(
-  ranges: ReadonlyArray<T>,
-  glyph: (range: T, codePoint: number) => number | undefined,
-): TrueTypeCmap['characters'] => {
-  let reverse: ReadonlyMap<number, ReadonlyArray<number>> | undefined;
-  return glyphIndex => {
-    if (reverse === undefined) {
-      const index = new Map<number, Array<number>>();
-      for (const range of ranges) {
-        for (let codePoint = range.start; codePoint <= range.end; codePoint++) {
-          const mapped = glyph(range, codePoint);
-          if (mapped === undefined) {
-            continue;
-          }
-          const characters = index.get(mapped);
-          if (characters === undefined) {
-            index.set(mapped, [codePoint]);
-          } else {
-            characters.push(codePoint);
-          }
-        }
-      }
-      reverse = index;
+// The last glyph index a PDF font can draw: a CID, and the entries of a CIDToGIDMap, have two bytes (ISO 32000-1:2008, 9.7.4.2 and Annex C, Table C.1).
+const LAST_GLYPH = 0xff_ff;
+
+/** Consecutive glyph indexes, both ends included. */
+type GlyphRun = readonly [first: number, last: number];
+
+// Sets the bits `first` to `last`, whole bytes at a time, so that a run of any length costs at most the bytes it covers.
+const setBits = (bits: Uint8Array, first: number, last: number): void => {
+  let index = first;
+  while (index <= last) {
+    const bytes = index % 8 === 0 ? Math.floor((last + 1 - index) / 8) : 0;
+    if (bytes > 0) {
+      bits.fill(0xff, index / 8, index / 8 + bytes);
+      index += 8 * bytes;
+    } else {
+      const at = Math.floor(index / 8);
+      bits[at] = (bits[at] ?? 0) | (1 << (index % 8));
+      index++;
     }
-    return reverse.get(glyphIndex) ?? [];
+  }
+};
+
+// A bit for each glyph index, of fixed size whatever the ranges span, since a format 12 group of 12 bytes can span every code point (CWE-770).
+const glyphSet = (runs: () => Iterable<GlyphRun>): TrueTypeCmap['mapsGlyph'] => {
+  let mapped: Uint8Array | undefined;
+  return glyphIndex => {
+    if (glyphIndex < 1 || glyphIndex > LAST_GLYPH) {
+      return false;
+    }
+    if (mapped === undefined) {
+      mapped = new Uint8Array((LAST_GLYPH + 1) / 8);
+      for (const [first, last] of runs()) {
+        setBits(mapped, Math.max(first, 1), Math.min(last, LAST_GLYPH));
+      }
+    }
+    return ((mapped[Math.floor(glyphIndex / 8)] ?? 0) & (1 << (glyphIndex % 8))) !== 0;
   };
 };
 
 // OpenType 1.9.1, cmap, Format 4: Segment mapping to delta values. A segment that starts after its end maps nothing.
-export const format4 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'characters'> => {
+export const format4 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'mapsGlyph'> => {
   const read = sfntReader(table);
   const length = Math.min(read.u16(2), table.length);
   const count = read.u16(6) / 2;
@@ -156,7 +167,23 @@ export const format4 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'charac
       const segment = bySearch(segments, codePoint);
       return segment === undefined ? undefined : glyph(segment, codePoint);
     },
-    characters: reverseCharacters(segments, glyph),
+    mapsGlyph: glyphSet(function* () {
+      for (const segment of segments) {
+        const { start, end, delta, glyphs } = segment;
+        if (glyphs === 0) {
+          // The glyphs of a segment that takes delta alone are consecutive modulo 65536.
+          yield [start + delta, end + delta];
+          yield [start + delta - 65_536, end + delta - 65_536];
+          continue;
+        }
+        for (let codePoint = start; codePoint <= end; codePoint++) {
+          const mapped = glyph(segment, codePoint);
+          if (mapped !== undefined) {
+            yield [mapped, mapped];
+          }
+        }
+      }
+    }),
   };
 };
 
@@ -167,7 +194,7 @@ interface Group {
 }
 
 // OpenType 1.9.1, cmap, Format 12: Segmented coverage. A group that starts after its end maps nothing.
-export const format12 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'characters'> => {
+export const format12 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'mapsGlyph'> => {
   const read = sfntReader(table);
   const count = read.u32(12);
   if (16 + 12 * count > Math.min(read.u32(4), table.length)) {
@@ -195,7 +222,11 @@ export const format12 = (table: Uint8Array): Pick<TrueTypeCmap, 'glyph' | 'chara
       const group = bySearch(groups, codePoint);
       return group === undefined ? undefined : glyph(group, codePoint);
     },
-    characters: reverseCharacters(groups, glyph),
+    mapsGlyph: glyphSet(function* () {
+      for (const group of groups) {
+        yield [group.glyph, group.glyph + (group.end - group.start)];
+      }
+    }),
   };
 };
 
@@ -335,7 +366,7 @@ export const readCmapTable = (table: Uint8Array, use: 'font-file' | 'embedded'):
     return { kind: 'absent' };
   }
   const body = table.subarray(chosen.offset);
-  const { glyph, characters } = chosen.format === 12 ? format12(body) : format4(body);
+  const { glyph, mapsGlyph } = chosen.format === 12 ? format12(body) : format4(body);
   const variations = subtables.find(subtable => subtable.platform === 0 && subtable.encoding === 5 && subtable.format === 14);
   const readSelectors = (): ReadonlyMap<number, Selector> => (variations === undefined ? new Map() : format14(table.subarray(variations.offset)));
   const selectors = use === 'font-file' ? readSelectors() : orNoSelectors(readSelectors);
@@ -346,7 +377,7 @@ export const readCmapTable = (table: Uint8Array, use: 'font-file' | 'embedded'):
       encoding: chosen.encoding,
       format: chosen.format === 12 ? 12 : 4,
       glyph,
-      characters,
+      mapsGlyph,
       variant: (codePoint: number, selector: number): number | 'default' | undefined => {
         const record = selectors.get(selector);
         if (record === undefined) {

@@ -758,9 +758,9 @@ describe('what a font model keeps of the dictionaries it was read from', () => {
     expect([
       weak.deref() === undefined,
       reading?.kind === 'cmap'
-        ? [reading.cmap.platform, reading.cmap.encoding, reading.cmap.format, [0x41, 0x30_42, 0x42].map(reading.cmap.glyph), reading.cmap.characters(2)]
+        ? [reading.cmap.platform, reading.cmap.encoding, reading.cmap.format, [0x41, 0x30_42, 0x42].map(reading.cmap.glyph), reading.cmap.mapsGlyph(2)]
         : reading?.kind,
-    ]).toStrictEqual([true, [3, 1, 4, [1, 2, undefined], [0x30_42]]]);
+    ]).toStrictEqual([true, [3, 1, 4, [1, 2, undefined], true]]);
   });
 
   it('holds the descriptors of the CIDFontType2 fonts extractText shows only while its font cache keeps them', async () => {

@@ -142,6 +142,27 @@ const summaryOf = (proof: Proof, intended: string, options: MatchTextOptions = {
 
 const statusOf = (proof: Proof, intended: string, options: MatchTextOptions = {}): TextMatch['status'] => match(proof, intended, options).status;
 
+/** Shows code 1 `repeats` times and then the codes, in one line at 1 point. */
+const repeated = (repeats: number, ...codes: ReadonlyArray<number>): string =>
+  `BT /T 1 Tf 0 700 Td ${show(...Array.from({ length: repeats }, () => 1), ...codes)} ET`;
+
+/** A tiling pattern whose cell of 600 by 800 points the body draws. */
+const patternCell = (body: string): TestObject => ({
+  number: 127,
+  body: streamBody(
+    '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2000 800]/XStep 600/YStep 800/Resources<</Font<</T 105 0 R>>/XObject<</X 128 0 R>>>>',
+    body,
+  ),
+});
+/** Shows codes 2 and 3 at 60 points, from the origin given. */
+const cellText = (at: string): string => `BT /T 60 Tf ${at} Td ${show(2, 3)} ET`;
+
+/** Shows code 1, then code 2 at (x, 200) under a clip that code 1 in render mode 7 makes. */
+const underTextClip = (x: number, after = ''): Proof => ({
+  texts: ['山', '中'],
+  content: `${line(1)} q BT /T 100 Tf 7 Tr 100 200 Td ${show(1)} ET BT /T 10 Tf 0 Tr ${String(x)} 200 Td ${show(2)} ET Q ${after}`,
+});
+
 describe('text matching', () => {
   it('compares text under an overprinting fill that leaves it on its plate, and leaves out text such a fill still hides', () => {
     // ISO 32000-1:2008, 8.6.7: 0 0 0 0 k in overprint mode 1 leaves every plate as it was, and 1 g paints them all white.
@@ -340,6 +361,76 @@ describe('text matching', () => {
     );
   });
 
+  describe('the bound on the text read', () => {
+    const FULL = 'A'.repeat(512);
+    const all: MatchTextOptions = { select: () => true, duplicates: 'keep' };
+
+    it.each<{ label: string; proof: (past: number) => Proof; intended: string; options?: MatchTextOptions; status: TextMatch['status'] }>([
+      {
+        // 128 glyphs of 511 units past one, and one of 128 past one.
+        label: 'the text of its glyphs',
+        proof: past => ({ texts: [FULL, 'A'.repeat(129 + past)], content: repeated(128, 2) }),
+        intended: 'A'.repeat(128 * 512 + 129),
+        status: 'match',
+      },
+      {
+        // 42 glyphs of 511 units past one that folding adds 1,024 to, one of 354 that folding adds 710 to, and one of 2.
+        label: 'the letters folding adds',
+        proof: past => ({ texts: ['ﬃ'.repeat(512), 'ﬃ'.repeat(355), 'A'.repeat(3 + past)], content: repeated(42, 2, 3) }),
+        intended: `${'ffi'.repeat(42 * 512 + 355)}AAA`,
+        status: 'match',
+      },
+      {
+        label: "a caller's equivalent",
+        proof: past => ({ texts: ['山', 'A'.repeat(1 + past)], content: repeated(1, 2) }),
+        intended: 'A'.repeat(65_538),
+        options: { equivalents: [['山', 'A'.repeat(65_537)]] },
+        status: 'match',
+      },
+      {
+        // Two spans of 32,770 and 32,768 units over two glyphs and one, whose glyphs' own text is compared.
+        label: 'the text of ActualText spans',
+        proof: past => ({
+          texts: ['A'],
+          content: `BT /T 1 Tf 0 700 Td ${span('A'.repeat(32_770), show(1, 1))} ${span('A'.repeat(32_769 + past), show(1))} ET`,
+        }),
+        intended: 'AAA',
+        status: 'unverified',
+      },
+      {
+        // A span of 129 units over 128 glyphs of 511 units past one and one of 128 past one.
+        label: 'the text of the glyphs in an ActualText span',
+        proof: past => ({
+          texts: [FULL, 'A'.repeat(129 + past)],
+          content: `BT /T 1 Tf 0 700 Td ${span('B'.repeat(129), show(...Array.from({ length: 128 }, () => 1), 2))} ET`,
+        }),
+        intended: 'A'.repeat(128 * 512 + 129),
+        status: 'unverified',
+      },
+      {
+        label: 'the text of a span none of whose glyphs is compared',
+        proof: past => ({
+          texts: ['A'],
+          content: `BT /T 1 Tf 0 700 Td ${show(1)} 3 Tr ${span('A'.repeat(65_538 + past), show(1, 1))} 0 Tr ${show(1)} ET`,
+        }),
+        intended: 'AA',
+        options: { select: glyph => glyph.visible },
+        status: 'unverified',
+      },
+    ])('counts $label, reading 65,536 units past one for each glyph and refusing one more', ({ proof, intended, options = {}, status }) => {
+      expect(statusOf(proof(0), intended, { ...all, ...options })).toBe(status);
+      const past = page(proof(1));
+      expect(() => matchText(past, intended, { ...all, ...options })).toThrow(ResourceLimitError);
+      expect(() => matchText(past, intended, { ...all, ...options })).toThrow(expect.objectContaining({ reason: 'matched-text' }));
+    });
+
+    it('counts nothing for glyphs of one unit each, however many, nor for the text of glyphs left out', () => {
+      const count = 70_000;
+      const proof = page({ texts: ['A', FULL], content: `${repeated(count)} BT /T 1 Tf 3 Tr 0 700 Td ${show(...Array.from({ length: 200 }, () => 2))} ET` });
+      expect(matchText(proof, 'A'.repeat(count), { ...all, select: glyph => glyph.visible }).status).toBe('match');
+    });
+  });
+
   it('leaves out glyphs outside the CropBox', () => {
     expect(statusOf({ texts: ['山', '田'], content: line(2), entries: '/CropBox[0 0 105 800]' }, '山')).toBe('match');
   });
@@ -478,6 +569,78 @@ describe('text matching', () => {
     it('rejects text after text shown to clip, whose outlines are not read', () => {
       // 9.3.6: at the end of a text object in render mode 7 the glyph outlines become the clip; a dot far from the name hides it.
       expect(statusOf({ texts: ['山', '田', '・'], content: `BT /T 10 Tf 7 Tr 400 100 Td ${show(3)} ET 0 Tr ${line(2)}` }, '山田')).toBe('mismatch');
+    });
+
+    describe('glyphs whose clip is unknown', () => {
+      const form: TestObject = {
+        number: 128,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 2000 800]/Resources<</Font<</T 105 0 R>>>>', cellText('700 200')),
+      };
+      const painted = '/Pattern cs /P scn 0 0 600 800 re f';
+      const watermarked = (body: string, after = ''): Proof => ({
+        texts: ['山', '中', ' '],
+        content: `${line(1)} ${painted} ${after}`,
+        resources: '/Pattern<</P 127 0 R>>',
+        objects: [patternCell(body), form],
+      });
+      const unverified = ['unverified', '山', [{ kind: 'clip-unknown', glyphs: [1] }]];
+      /** Draws code 1, then a form that shows codes 2 and 3 at x under a clip that code 1 in render mode 7 makes. */
+      const formUnderTextClip = (x: number, after = ''): Proof => ({
+        texts: ['山', '中', ' '],
+        content: `${line(1)} /X Do ${after}`,
+        resources: '/XObject<</X 128 0 R>>',
+        objects: [
+          {
+            number: 128,
+            body: streamBody(
+              '/Type/XObject/Subtype/Form/BBox[0 0 2000 800]/Resources<</Font<</T 105 0 R>>>>',
+              `BT /T 100 Tf 7 Tr 100 200 Td ${show(1)} ET 0 Tr ${cellText(`${String(x)} 200`)}`,
+            ),
+          },
+        ],
+      });
+      const nested: TestObject = {
+        number: 129,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 2000 800]/Resources<</XObject<</X 128 0 R>>>>', '/X Do'),
+      };
+
+      it.each<[string, Proof]>([
+        ['in a tiling pattern cell', watermarked(cellText('100 200'))],
+        ['in a cell at a place outside the CropBox, where the cell before it shows the glyph', watermarked(cellText('700 200'))],
+        ['in a form a cell draws', watermarked('/X Do')],
+        ['in a cell whose place a later rectangle covers', watermarked(cellText('100 200'), '1 g 90 180 90 90 re f')],
+      ])('leaves a match unverified beside a glyph %s, and not for a space there', (_, proof) => {
+        expect(summaryOf(proof, '山')).toStrictEqual(unverified);
+      });
+
+      it('leaves a match unverified beside a glyph under a clip made of text, unless a later rectangle or the CropBox hides it', () => {
+        // The first glyph after 山 is the invisible one that makes the clip.
+        expect(summaryOf(underTextClip(100), '山')).toStrictEqual(['unverified', '山', [{ kind: 'clip-unknown', glyphs: [2] }]]);
+        expect([statusOf(underTextClip(100, '1 g 90 180 90 90 re f'), '山'), statusOf(underTextClip(700), '山')]).toStrictEqual(['match', 'match']);
+      });
+
+      it('leaves a match beside a glyph of a form on the page that a later rectangle or the CropBox hides', () => {
+        expect(summaryOf(formUnderTextClip(100), '山')).toStrictEqual(['unverified', '山', [{ kind: 'clip-unknown', glyphs: [2] }]]);
+        expect([statusOf(formUnderTextClip(100, '1 g 90 150 200 200 re f'), '山'), statusOf(formUnderTextClip(700), '山')]).toStrictEqual(['match', 'match']);
+      });
+
+      it('leaves a match unverified beside a glyph of a form nested in a form a cell draws', () => {
+        const proof = watermarked('/Y Do');
+        const cell = streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2000 800]/XStep 600/YStep 800/Resources<</XObject<</Y 129 0 R>>>>', '/Y Do');
+        expect(summaryOf({ ...proof, objects: [{ number: 127, body: cell }, form, nested] }, '山')).toStrictEqual(unverified);
+      });
+
+      it('lists a glyph without text, and a space when white space is compared', () => {
+        const proof = watermarked(cellText('100 200'));
+        expect(summaryOf({ ...proof, texts: ['山', null, null] }, '山')).toStrictEqual(['unverified', '山', [{ kind: 'clip-unknown', glyphs: [1, 2] }]]);
+        expect(summaryOf(proof, '山', { whitespace: 'exact' })).toStrictEqual(['unverified', '山', [{ kind: 'clip-unknown', glyphs: [1, 2] }]]);
+        expect(summaryOf({ ...proof, texts: ['山', ' ', ' '] }, '山')).toStrictEqual(['match', '山', []]);
+      });
+
+      it('says nothing of them when the caller selects the glyphs or none of them is visible', () => {
+        expect(statusOf(watermarked(cellText('100 200')), '山', { select: glyph => glyph.source.kind === 'page' })).toBe('match');
+        expect(statusOf(watermarked(`3 Tr ${cellText('100 200')}`), '山')).toBe('match');
+      });
     });
 
     it('rejects a Type 3 glyph whose procedure paints nothing, but not an empty space glyph', () => {

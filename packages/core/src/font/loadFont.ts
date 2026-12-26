@@ -246,7 +246,7 @@ export const MAX_CACHED_CODES: number = 16_384;
 // The count includes an indirect TrueType descriptor, of which the model keeps only the FontFile2 reference.
 // A name value or dictionary key counts BYTES_OBJECT_BYTES and its length more when the document holds its byte array in neither its table of shared names, at most 4,096 names of at most 127 bytes in the order it first reads them, nor its edited objects (EditedObjects `sharesName`); BoundedFonts `revise` adds them once an edit stops holding an array.
 // The count also includes the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read.
-// A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
+// The 8,192 bytes in which a cmap keeps the set of the glyphs it maps, which only text matching builds, after the call, are not counted.
 //
 // Measured on Node 26 with the document's cache of parsed objects off, where a model holds its dictionaries alone, the bytes a model holds for each byte counted were at most:
 // - 1.01 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit in MAX_FONT_CACHE_BYTES, 1.00 with one glyph kept and 0.90 with 256;

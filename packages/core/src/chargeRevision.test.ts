@@ -11,7 +11,9 @@ import {
   ResourceLimitError,
   createBudget,
   createDocument,
+  embedFont,
   loadDocument,
+  parseOpenTypeFont,
   pdfArray,
   pdfDictionary,
   pdfInteger,
@@ -257,6 +259,7 @@ const expectedInputs = {
   restoredFontsSource: '022fba260031fda18fc70fe3526c7f123e6e9424bdd1de9a88a4c0c69c487ceb',
   sharedCMapProblemsSource: '9baac4661fa5dda8e69fabc915473ce2f6c434508595d8eebd763b962702e141',
   restoredNumberSource: '5d97d528d5f46c833d36fdef4b4175c20345d4d76f29b48955b4d003da5e3e61',
+  reusedTagsSource: '2e6b2632affadacd59f6b53827305ac8b4494ebcbd9f7ca8027fd5b1ff0c4eac',
   editedFontSource: 'a76415e9fcf74ab3b77525b572e4cd693b4e57b61f128be6e769d28ed30b1be1',
   recordAfterEditSource: '0be23c7a50f09d0d467727693740e2418651920dbc518b1bc6a1bc9e72d3b8e7',
   reusedRecordEditedSource: '6937602126f4c36f7f4558aedcac27de3e6b288ae77acfcb8acb1ba8eb1b7a29',
@@ -856,6 +859,21 @@ const sharedCMapProblemsSource = (): Uint8Array<ArrayBuffer> => {
     { number: 20, body: streamBody('', `${codespace} 1 begincidrange <00> <FF> 0 endcidrange 2000 begincidchar ${'<42> /x '.repeat(2000)}endcidchar`) },
     { number: 21, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Shared/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500>>' },
     { number: 22, body: streamBody('', `${codespace} 2001 beginbfchar <41> <0041> ${'<42> <D800> '.repeat(2000)}endbfchar`) },
+  ]);
+};
+
+// A page whose resources name six TrueType fonts, three with each of two subset tags, whose descriptors name two font files of 1,000 and 3,000 bytes: both tags name both files, which tell the subsets apart by their bytes.
+const reusedTagsSource = (): Uint8Array<ArrayBuffer> => {
+  const fonts = Array.from({ length: 6 }, (_, index) => ({ number: 10 + index, tag: index < 3 ? 'AAAAAA' : 'BBBBBB', descriptor: index % 2 === 0 ? 20 : 22 }));
+  return onePage(`/Font<<${fonts.map(({ number }) => `/F${String(number)} ${String(number)} 0 R`).join('')}>>`, '', [
+    ...fonts.map(({ number, tag, descriptor }) => ({
+      number,
+      body: `<</Type/Font/Subtype/TrueType/BaseFont/${tag}+Test/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor ${String(descriptor)} 0 R>>`,
+    })),
+    { number: 20, body: '<</Type/FontDescriptor/FontName/Test/Flags 32/FontFile2 21 0 R>>' },
+    { number: 21, body: streamBody('', 'a'.repeat(1000)) },
+    { number: 22, body: '<</Type/FontDescriptor/FontName/Test/Flags 32/FontFile2 23 0 R>>' },
+    { number: 23, body: streamBody('', 'b'.repeat(3000)) },
   ]);
 };
 
@@ -4500,6 +4518,7 @@ const inputs = {
   restoredFontsSource: restoredFontsSource(RESTORED_FONTS_CONTENT),
   restoredNumberSource: restoredFontsSource(RESTORED_NUMBER_CONTENT),
   sharedCMapProblemsSource: sharedCMapProblemsSource(),
+  reusedTagsSource: reusedTagsSource(),
   editedFontSource: editedFontSource(),
   recordAfterEditSource: recordAfterEditSource(),
   reusedRecordEditedSource: reusedRecordEditedSource(),
@@ -5855,6 +5874,14 @@ const chargeMeasurements = () => {
     'listFonts.sharedCategories': () => charged(inputs.sharedCategoriesSource, document => listFonts(document)),
     'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
     'listFonts.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listFonts(document)),
+    'listFonts.reusedTags': () => charged(inputs.reusedTagsSource, document => listFonts(document)),
+    // The page of reloadedFontSource under a maxHeldBytes that holds one of its fonts of 90,000 values and not two, so that each font is dropped for the next, charged its count, and read again when the content selects it.
+    'listFonts.heldFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document, { maxHeldBytes: 12_000_000 })),
+    // Reads the names of the three Type 0 fonts of the file for the subset tags they hold, and neither of the CMaps they share.
+    'embedFont.fontNames': () =>
+      charged(inputs.sharedCMapProblemsSource, document =>
+        embedFont(document, parseOpenTypeFont(syntheticTrueType({ name: 'Test', glyphs: [{ advance: 1000 }, { advance: 600 }], characters: [[65, 1]] }))),
+      ),
     'placePage.paints': () => charged(paints, document => placePage(createDocument(), document, 0)),
     'placePage.structureBytes': () => placedStructureBytes(paints),
     'placePage.parts': () => charged(inputs.placeSource, document => placePage(createDocument(), document, 0)),
@@ -5862,6 +5889,8 @@ const chargeMeasurements = () => {
     'placePage.arrayStructureBytes': () => placePage(createDocument(), loadDocument(inputs.indirectContentsSource), 0).placement.structureBytes,
     'placePage.segments': () => drawnPlacement(paintsSegments, inputs.objectsSource),
     'placePage.loadedTarget': () => drawnPlacement(inputs.placeSource, inputs.targetSource),
+    // The placed fonts carry subset tags, so the names of the target's three Type 0 fonts are read, and neither of the CMaps they share.
+    'placePage.fontNames': () => drawnPlacement(inputs.reusedTagsSource, inputs.sharedCMapProblemsSource),
     // The unreached group B is copied and the source Order read, then projected into the target's Order on the draw.
     'placePage.mergeAllLoadedTarget': () => drawnPlacement(inputs.mergeAllSource, inputs.targetSource, { optionalContent: 'merge-all' }),
     'placePage.mergeAllStructureBytes': () => placedStructureBytes(inputs.mergeAllSource, { optionalContent: 'merge-all' }),

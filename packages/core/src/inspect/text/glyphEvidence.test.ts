@@ -20,7 +20,7 @@ const VARIANTS: ReadonlyMap<string, number | 'default'> = new Map<string, number
 ]);
 const CMAP: EmbeddedCmap = {
   glyph: codePoint => GLYPHS.get(codePoint),
-  characters: glyph => [...GLYPHS].flatMap(([codePoint, mapped]) => (mapped === glyph ? [codePoint] : [])),
+  mapsGlyph: glyph => [...GLYPHS.values()].includes(glyph),
   variant: (codePoint, selector) => VARIANTS.get(`${codePoint.toString(16)} ${selector.toString(16)}`),
 };
 

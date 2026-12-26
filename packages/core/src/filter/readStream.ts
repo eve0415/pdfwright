@@ -56,9 +56,9 @@ export const decodedData = (source: StreamSource, stream: PdfStream, held?: Held
 export const decodedDataOrError = (source: StreamSource, stream: PdfStream, held?: HeldCount): Uint8Array | ParseError | UnsupportedFeatureError =>
   decode(source, stream, decodeStream, undefined, held);
 
-/** Decoded bytes for readers that can read an unfiltered stream directly from its spans; `meter`, the operation's by default, is charged the raw data and each filter's output, and the objects Filter and DecodeParms name are read under the operation's. */
-export const decodedBytes = (source: StreamSource, stream: PdfStream, meter?: WorkMeter): StreamBytes | string =>
-  messageOf(decode(source, stream, decodeStreamBytes, meter));
+/** Decoded bytes for readers that can read an unfiltered stream directly from its spans; `meter`, the operation's by default, is charged the raw data and each filter's output, and the objects Filter and DecodeParms name are read under the operation's. `held` takes what decodedData takes through it, and nothing for an unfiltered stream, whose data is the document's. */
+export const decodedBytes = (source: StreamSource, stream: PdfStream, meter?: WorkMeter, held?: HeldCount): StreamBytes | string =>
+  messageOf(decode(source, stream, decodeStreamBytes, meter, held));
 
 /** Decoded bytes as decodedBytes reads them, or the error that stopped the decoding, for a reader that reports the error's reason. */
 export const decodedBytesOrError = (source: StreamSource, stream: PdfStream, meter?: WorkMeter): StreamBytes | ParseError | UnsupportedFeatureError =>
