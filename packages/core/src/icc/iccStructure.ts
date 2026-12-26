@@ -5,6 +5,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
 import { iccIdentity } from './iccIdentity.ts';
 import { iccSignature } from './iccSignature.ts';
+import { s15Fixed16 } from './s15Fixed16.ts';
 
 /** The ICC profile device or abstract class decoded from the header signature under ICC.1:2022, 7.2.1. */
 export type ProfileClass = 'input' | 'display' | 'output' | 'deviceLink' | 'colorSpace' | 'abstract' | 'namedColor';
@@ -102,8 +103,6 @@ const space = (text: string, offset: number): DataColorSpace => {
   throw new InvalidProfileError(`unknown ICC colour space ${text}`, 'unknown-color-space', { offset });
 };
 
-const fixed = (view: DataView, offset: number): number => view.getInt32(offset) / 65_536;
-
 const readHeader = (bytes: Uint8Array, view: DataView): IccHeader<ArrayBuffer> => {
   // ICC.1:2022, 7.2.1 Table 17 fixes all header field positions and the 128-byte header length.
   const size = view.getUint32(0);
@@ -140,7 +139,7 @@ const readHeader = (bytes: Uint8Array, view: DataView): IccHeader<ArrayBuffer> =
     colorSpace,
     pcs,
     renderingIntent,
-    illuminant: { x: fixed(view, 68), y: fixed(view, 72), z: fixed(view, 76) },
+    illuminant: { x: s15Fixed16(view, 68), y: s15Fixed16(view, 72), z: s15Fixed16(view, 76) },
     profileId: bytes.slice(84, 100),
   };
 };

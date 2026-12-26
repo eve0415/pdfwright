@@ -6,6 +6,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { iccSignature } from './iccSignature.ts';
 import { readCurve, readUint16Table } from './iccTags.ts';
+import { s15Fixed16 } from './s15Fixed16.ts';
 
 /** An ICC lutAtoB or lutBtoA pipeline of curves, optional matrix and CLUT stages under ICC.1:2022, 10.12–10.13; malformed offsets raise InvalidProfileError reason `bad-tag-data`. */
 export interface MultiLut<Buffer extends ArrayBufferLike = ArrayBufferLike> {
@@ -95,7 +96,7 @@ const matrixPart = (view: DataView, config: { start: number; relative: number; e
   if (config.end - at < 48) {
     fail(at);
   }
-  const values = Array.from({ length: 12 }, (_, index) => view.getInt32(at + index * 4) / 65_536);
+  const values = Array.from({ length: 12 }, (_, index) => s15Fixed16(view, at + index * 4));
   // ICC.1:2022, 10.12.5 and 10.13.3: e1..e9 are the row-major 3 × 3 coefficients and e10..e12 the offsets added to each row.
   return {
     m: [values[0] ?? 0, values[1] ?? 0, values[2] ?? 0, values[3] ?? 0, values[4] ?? 0, values[5] ?? 0, values[6] ?? 0, values[7] ?? 0, values[8] ?? 0],

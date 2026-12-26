@@ -30,6 +30,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeImage, runningMeter } from '../operation/operation.ts';
+import { sampleAt } from '../resample/samples.ts';
 
 import { imageItems } from './categoryItems.ts';
 import { compressedFilter } from './compressedFilter.ts';
@@ -37,7 +38,7 @@ import { conversionTransform, noteAmbiguousJpeg } from './conversionTransforms.t
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { imageIntents } from './imageIntents.ts';
-import { convertImageRow, readImageSample } from './imageRows.ts';
+import { convertImageRow } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
@@ -224,7 +225,7 @@ export const stencilRow = (row: Uint8Array, config: { width: number; channels: n
   for (let pixel = 0; pixel < width; pixel++) {
     let keyed = true;
     for (let channel = 0; channel < channels; channel++) {
-      const value = readImageSample(row, pixel * channels + channel, bits);
+      const value = sampleAt(row, pixel * channels + channel, bits);
       if (value < (ranges[channel * 2] ?? 0) || value > (ranges[channel * 2 + 1] ?? -1)) {
         keyed = false;
       }
@@ -374,7 +375,7 @@ const alphaRow = (row: Uint8Array, matte: SoftMaskMatte): Float64Array => {
   // ISO 32000-1:2008, 8.9.5.2 and 11.6.5.3: soft-mask samples map through the mask's Decode array to alpha.
   const alpha = allocate(Float64Array, width, "a row of a soft mask's alpha");
   for (let pixel = 0; pixel < width; pixel++) {
-    alpha[pixel] = start + (readImageSample(row, pixel, bits) / maximum) * (end - start);
+    alpha[pixel] = start + (sampleAt(row, pixel, bits) / maximum) * (end - start);
   }
   return alpha;
 };

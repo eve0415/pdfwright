@@ -10,6 +10,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { clipUnit } from '../number/clipUnit.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -82,7 +83,7 @@ const sampleGray = (config: {
     // CWE-770: each sample evaluates the function and converts a colour, however few bytes describe the function.
     currentMeter().charge(VALUE_WEIGHT + evaluationBytes);
     const rgb = evaluate(input);
-    const luminance = Math.min(1, Math.max(0, gray(rgb)));
+    const luminance = clipUnit(gray(rgb));
     const sample = Math.round(luminance * 65_535);
     writer.writeByte(Math.floor(sample / 256));
     writer.writeByte(sample % 256);

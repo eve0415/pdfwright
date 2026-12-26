@@ -4,8 +4,10 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
+import { clipUnit } from '../number/clipUnit.ts';
 import { SpanCursor } from '../object/spanCursor.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
+import { sampleAt } from '../resample/samples.ts';
 
 /** The matte a row was preblended with and the decoded soft-mask alpha of each of its pixels. */
 export interface RowMatte {
@@ -22,18 +24,6 @@ export interface RowParameters {
   readonly matte?: RowMatte | undefined;
 }
 
-export const readImageSample = (row: Uint8Array, index: number, bits: number): number => {
-  if (bits === 8) {
-    return row[index] ?? 0;
-  }
-  if (bits === 16) {
-    return (row[index * 2] ?? 0) * 256 + (row[index * 2 + 1] ?? 0);
-  }
-  const bit = index * bits;
-  const shift = 8 - bits - (bit % 8);
-  return Math.floor((row[Math.floor(bit / 8)] ?? 0) / 2 ** shift) % 2 ** bits;
-};
-
 // ISO 32000-1:2008, 11.6.5.3: a preblended component is c' = m + alpha * (c - m), so c = m + (c' - m) / alpha. A pixel with alpha 0 is fully transparent and keeps its stored components.
 const unblendPixel = (components: Float64Array, matte: ReadonlyArray<number>, alpha: number): void => {
   if (alpha <= 0) {
@@ -41,7 +31,7 @@ const unblendPixel = (components: Float64Array, matte: ReadonlyArray<number>, al
   }
   for (let channel = 0; channel < components.length; channel++) {
     const background = matte[channel] ?? 0;
-    components[channel] = Math.min(1, Math.max(0, background + ((components[channel] ?? 0) - background) / alpha));
+    components[channel] = clipUnit(background + ((components[channel] ?? 0) - background) / alpha);
   }
 };
 
@@ -50,7 +40,7 @@ const convertRow16 = (input: Uint8Array, parameters: RowParameters, result: Uint
   const source = allocate(Uint16Array, width * channels, "a row of an image's 16-bit samples");
   const converted = allocate(Uint16Array, width * 4, "a row of an image's converted 16-bit samples");
   for (let index = 0; index < source.length; index++) {
-    source[index] = readImageSample(input, index, 16);
+    source[index] = sampleAt(input, index, 16);
   }
   transform.convertRow16(source, converted, width);
   for (let index = 0; index < converted.length; index++) {
@@ -66,7 +56,7 @@ const pixelDecoder = (parameters: Pick<RowParameters, 'channels' | 'bits' | 'dec
   const source = new Float64Array(channels);
   return (input, pixel) => {
     for (let channel = 0; channel < channels; channel++) {
-      const value = readImageSample(input, pixel * channels + channel, bits) / maximum;
+      const value = sampleAt(input, pixel * channels + channel, bits) / maximum;
       const start = decode?.[channel * 2] ?? 0;
       const end = decode?.[channel * 2 + 1] ?? 1;
       source[channel] = start + value * (end - start);
@@ -123,7 +113,7 @@ export const grayImageRow = (
     values[0] = first;
     values[1] = second;
     values[2] = third;
-    const sample = Math.round(Math.min(1, Math.max(0, gray(values))) * maximum);
+    const sample = Math.round(clipUnit(gray(values)) * maximum);
     if (bits === 16) {
       target[pixel * 2] = Math.floor(sample / 256);
       target[pixel * 2 + 1] = sample % 256;

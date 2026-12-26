@@ -4,6 +4,7 @@ import { allocate } from '../error/allocation.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 
 import { iccSignature } from './iccSignature.ts';
+import { s15Fixed16 } from './s15Fixed16.ts';
 
 /** A nine-coefficient row-major 3-by-3 ICC matrix under ICC.1:2022, 10.22 and 10.31. */
 export type Matrix3 = readonly [number, number, number, number, number, number, number, number, number];
@@ -19,8 +20,6 @@ export interface ReadCurve {
   readonly curve: Curve<ArrayBuffer>;
   readonly consumed: number;
 }
-
-const fixed = (view: DataView, offset: number): number => view.getInt32(offset) / 65_536;
 
 const check = (bytes: Uint8Array, offset: number, span: { limit: number; required: number }): void => {
   if (offset < 0 || span.limit > bytes.length || span.limit < offset || span.required > span.limit - offset) {
@@ -66,7 +65,7 @@ const readParametricCurve = (view: DataView, offset: number, limit: number): Rea
   if (functionType === undefined || count === undefined || limit - offset < 12 + count * 4) {
     throw new InvalidProfileError('invalid ICC parametric curve', 'bad-tag-data', { offset });
   }
-  const params = Array.from({ length: count }, (_, index) => fixed(view, offset + 12 + index * 4));
+  const params = Array.from({ length: count }, (_, index) => s15Fixed16(view, offset + 12 + index * 4));
   return { curve: { kind: 'parametric', functionType, params }, consumed: 12 + count * 4 };
 };
 
@@ -90,7 +89,7 @@ export const readXyz = (bytes: Uint8Array, offset: number, limit: number): Xyz =
     throw new InvalidProfileError('ICC tag must be XYZType', 'tag-type-mismatch', { offset });
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return { x: fixed(view, offset + 8), y: fixed(view, offset + 12), z: fixed(view, offset + 16) };
+  return { x: s15Fixed16(view, offset + 8), y: s15Fixed16(view, offset + 12), z: s15Fixed16(view, offset + 16) };
 };
 
 export const readSf32 = (bytes: Uint8Array, offset: number, limit: number): Matrix3 => {
@@ -101,14 +100,14 @@ export const readSf32 = (bytes: Uint8Array, offset: number, limit: number): Matr
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return [
-    fixed(view, offset + 8),
-    fixed(view, offset + 12),
-    fixed(view, offset + 16),
-    fixed(view, offset + 20),
-    fixed(view, offset + 24),
-    fixed(view, offset + 28),
-    fixed(view, offset + 32),
-    fixed(view, offset + 36),
-    fixed(view, offset + 40),
+    s15Fixed16(view, offset + 8),
+    s15Fixed16(view, offset + 12),
+    s15Fixed16(view, offset + 16),
+    s15Fixed16(view, offset + 20),
+    s15Fixed16(view, offset + 24),
+    s15Fixed16(view, offset + 28),
+    s15Fixed16(view, offset + 32),
+    s15Fixed16(view, offset + 36),
+    s15Fixed16(view, offset + 40),
   ];
 };

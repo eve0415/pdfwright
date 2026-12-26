@@ -5,6 +5,7 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import { deltaE2000 } from '../color/deltaE2000.ts';
 import { labEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
+import { clipUnit } from '../number/clipUnit.ts';
 import { vectorLength } from '../number/vectorLength.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
@@ -310,7 +311,7 @@ const segmentDistance = (place: Point, start: Point, end: Point): number => {
   const x = end.x - start.x;
   const y = end.y - start.y;
   const squared = x * x + y * y;
-  const along = squared === 0 ? 0 : Math.min(1, Math.max(0, ((place.x - start.x) * x + (place.y - start.y) * y) / squared));
+  const along = squared === 0 ? 0 : clipUnit(((place.x - start.x) * x + (place.y - start.y) * y) / squared);
   return distance(place, start.x + along * x, start.y + along * y);
 };
 
@@ -530,7 +531,7 @@ const encodeCoordinate = (value: number, bits: number, range: { low: number; hig
     return 0;
   }
   const fraction = (value - range.low) / (range.high - range.low);
-  return Math.round(Math.min(1, Math.max(0, fraction)) * (2 ** bits - 1));
+  return Math.round(clipUnit(fraction) * (2 ** bits - 1));
 };
 
 /** Refines each source triangle, in the order they are painted in, until converting its RGB edge midpoints agrees with interpolation of the CMYK vertices. */
@@ -554,8 +555,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
       writer.write(coordinateBits, encodeCoordinate(vertex.x, coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 }));
       writer.write(coordinateBits, encodeCoordinate(vertex.y, coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 }));
       for (const value of vertex.cmyk) {
-        const clipped = Math.min(1, Math.max(0, value));
-        writer.write(componentBits, Math.round(clipped * (2 ** componentBits - 1)));
+        writer.write(componentBits, Math.round(clipUnit(value) * (2 ** componentBits - 1)));
       }
       writer.alignByte();
     }

@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { codeOf, rowBytes, unpackRow } from './samples.ts';
+import { codeOf, rowBytes, sampleAt, unpackRow } from './samples.ts';
 
 // A sentinel in the bytes past what a call should write, so that a write past the window shows.
 const SENTINEL = 0xee;
@@ -18,6 +18,20 @@ describe('rowBytes', () => {
     [3, 2, 2, 2],
   ])('gives %i samples of %i components of %i bits a row of %i whole bytes (ISO 32000-1:2008, 8.9.3)', (width, channels, bits, bytes) => {
     expect(rowBytes(width, channels, bits)).toBe(bytes);
+  });
+});
+
+describe('sampleAt', () => {
+  // ISO 32000-1:2008, 8.9.3: samples occupy the high-order bits first, including both bytes of a 16-bit component.
+  it.each([
+    [1, [0xb2, 0x69], [1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1]],
+    [2, [0x1b, 0xe4], [0, 1, 2, 3, 3, 2, 1, 0]],
+    [4, [0x1e, 0xa3], [1, 14, 10, 3]],
+    [8, [17, 203, 5, 128], [17, 203, 5, 128]],
+    [16, [0x12, 0x34, 0xab, 0xcd, 0x00, 0xff], [0x12_34, 0xab_cd, 0x00_ff]],
+  ])('reads every %i-bit sample across byte boundaries', (bits, bytes, expected) => {
+    const row = Uint8Array.from(bytes);
+    expect(expected.map((_, index) => sampleAt(row, index, bits))).toStrictEqual(expected);
   });
 });
 

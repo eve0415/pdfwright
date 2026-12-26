@@ -25,13 +25,14 @@ import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
+import { sampleAt } from '../resample/samples.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { AC_EOB, dht, dqt, segment } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertImages as convertImagesRaw } from './convertImages.ts';
 import { convertToCmyk } from './convertToCmyk.ts';
-import { convertImageRow, readImageSample } from './imageRows.ts';
+import { convertImageRow } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { rewritePageColors as rewritePageColorsRaw } from './rewritePage.ts';
 
@@ -1094,7 +1095,7 @@ describe('properties', () => {
     await fc.assert(
       fc.property(packed, ({ bits, samples }) => {
         const row = packSamples(samples, bits);
-        expect(samples.map((_, index) => readImageSample(row, index, bits))).toStrictEqual(samples);
+        expect(samples.map((_, index) => sampleAt(row, index, bits))).toStrictEqual(samples);
       }),
     );
   });
