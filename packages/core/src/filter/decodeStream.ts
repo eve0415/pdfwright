@@ -18,7 +18,7 @@ import { knownFilterName } from '../object/filterName.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import {
-  contiguousStreamBytes,
+  chargedContiguousBytes,
   copyContiguousStreamBytes,
   decoderStreamBytes,
   heldContiguousBytes,
@@ -461,7 +461,7 @@ export const decodeOwnedStream = (
     context.held?.reserve(input.byteLength);
   }
   return {
-    data: generated === undefined ? copyContiguousStreamBytes(input, context.meter) : contiguousStreamBytes(generated, context.meter),
+    data: generated === undefined ? copyContiguousStreamBytes(input, context.meter) : chargedContiguousBytes(generated, context.meter),
     remainingFilters,
   };
 };
