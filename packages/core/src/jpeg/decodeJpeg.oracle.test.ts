@@ -10,6 +10,7 @@ import { magick, runChecked } from '../../../../scripts/readerOracle.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { AC_EOB, dht, dqt, entropyBytes, segment } from '../testing/jpegFixture.ts';
 
 import { decodeJpeg } from './decodeJpeg.ts';
 
@@ -88,15 +89,6 @@ const rowsWith = (jpeg: Uint8Array, colorTransform: 0 | 1): Uint8Array => {
   }
   return output;
 };
-
-// ITU-T T.81 (1992), B.1.1.4: a marker, then a two-byte length that counts itself, then the parameters.
-const jpegSegment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
-  255,
-  marker,
-  Math.floor((payload.length + 2) / 256),
-  (payload.length + 2) % 256,
-  ...payload,
-];
 
 const clamped = (value: number): number => Math.max(0, Math.min(255, Math.round(value)));
 
@@ -262,20 +254,18 @@ const djpegRgbFromStored = (cmyk: Uint8Array): Uint8Array =>
 
 const zrlJpeg = (nonzeroAc = 47, finalSymbol = 0xf0): Uint8Array => {
   const bits = `0${'001'.repeat(nonzeroAc)}01${finalSymbol === 0xf1 ? '1' : ''}`;
-  const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '1');
-  // ITU-T T.81 (1992), F.1.2.3: a 0xFF byte of entropy-coded data is followed by a stuffed 0x00.
-  const entropy = Array.from({ length: padded.length / 8 }, (_, index) => Number.parseInt(padded.slice(index * 8, index * 8 + 8), 2)).flatMap(value =>
-    value === 0xff ? [0xff, 0] : [value],
-  );
   return Uint8Array.from([
     255,
     0xd8,
-    ...jpegSegment(0xdb, [0, ...Array.from({ length: 64 }, () => 1)]),
-    ...jpegSegment(0xc4, [0, 1, ...Array.from({ length: 15 }, () => 0), 0]),
-    ...jpegSegment(0xc4, [0x10, 0, 2, ...Array.from({ length: 14 }, () => 0), 1, finalSymbol]),
-    ...jpegSegment(0xc0, [8, 0, 8, 0, 8, 1, 1, 0x11, 0]),
-    ...jpegSegment(0xda, [1, 1, 0, 0, 63, 0]),
-    ...entropy,
+    ...dqt(
+      0,
+      Array.from({ length: 64 }, () => 1),
+    ),
+    ...dht(0, [1], [0]),
+    ...dht(0x10, [0, 2], [1, finalSymbol]),
+    ...segment(0xc0, [8, 0, 8, 0, 8, 1, 1, 0x11, 0]),
+    ...segment(0xda, [1, 1, 0, 0, 63, 0]),
+    ...entropyBytes(bits),
     255,
     0xd9,
   ]);
@@ -757,20 +747,30 @@ const djpegStatus = async (jpeg: Uint8Array, options: ReadonlyArray<string>): Pr
   return 0;
 };
 
-// A grey 8 × 8 progression of one DC scan and then, for each AC position in turn, a first scan at Al 7 and its seven refinements: 505 scans, of which the first `count` are written. Every coefficient is 0, the DC table's only code 0 is category 0 and the AC table's only code 0 is EOB0 (symbol 0x00), so that the single byte 0x7f holds each scan's one coded bit.
+// A progressive scan of one data unit whose one coded bit is 0, padded with ones.
+const zeroScan = (start: number, end: number, high: number, low: number): Array<number> => [
+  ...segment(0xda, [1, 1, 0, start, end, high * 16 + low]),
+  ...entropyBytes('0'),
+];
+
+// A grey 8 × 8 progression of one DC scan and then, for each AC position in turn, a first scan at Al 7 and its seven refinements: 505 scans, of which the first `count` are written. Every coefficient is 0, the DC table's only code 0 is category 0 and the AC table's only code 0 is EOB0 (symbol 0x00), so that each scan codes one bit.
 const longProgression = (count: number): Uint8Array => {
-  const scan = (start: number, end: number, high: number, low: number): Array<number> => [...jpegSegment(0xda, [1, 1, 0, start, end, high * 16 + low]), 0x7f];
   const scans = [
-    scan(0, 0, 0, 0),
-    ...Array.from({ length: 63 }, (_, index) => Array.from({ length: 8 }, (_, step) => scan(index + 1, index + 1, step === 0 ? 0 : 8 - step, 7 - step))).flat(),
+    zeroScan(0, 0, 0, 0),
+    ...Array.from({ length: 63 }, (_, index) =>
+      Array.from({ length: 8 }, (_, step) => zeroScan(index + 1, index + 1, step === 0 ? 0 : 8 - step, 7 - step)),
+    ).flat(),
   ];
   return Uint8Array.from([
     255,
     0xd8,
-    ...jpegSegment(0xdb, [0, ...Array.from({ length: 64 }, () => 8)]),
-    ...jpegSegment(0xc4, [0x00, 1, ...Array.from({ length: 15 }, () => 0), 0x00]),
-    ...jpegSegment(0xc4, [0x10, 1, ...Array.from({ length: 15 }, () => 0), 0x00]),
-    ...jpegSegment(0xc2, [8, 0, 8, 0, 8, 1, 1, 0x11, 0]),
+    ...dqt(
+      0,
+      Array.from({ length: 64 }, () => 8),
+    ),
+    ...dht(0x00, [1], [0x00]),
+    ...AC_EOB,
+    ...segment(0xc2, [8, 0, 8, 0, 8, 1, 1, 0x11, 0]),
     ...scans.slice(0, count).flat(),
     255,
     0xd9,
