@@ -1119,7 +1119,11 @@ describe('stored block copies', () => {
         throw new Error('unexpected byte array access');
       },
     });
-    expect(inflateRaw(counted)).toStrictEqual(payload);
+    // The zlib wrapper around the counted data, whose own reads are not counted.
+    const countedZlib = new Proxy(zlib(raw, payload), {
+      get: (target, property) => (property === 'subarray' ? () => counted : property === 'length' ? target.length : target[Number(property)]),
+    });
+    expect(inflateZlibInto(countedZlib, new InflateOutput(payload.length, undefined)).data).toStrictEqual(payload);
     expect(indexedReads).toBe(8);
   });
 });

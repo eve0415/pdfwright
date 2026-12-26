@@ -3,6 +3,8 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
+import { isUint8Array, isUint8ClampedArray } from './isUint8Array.ts';
+
 const prototype = Reflect.getPrototypeOf(Uint8Array.prototype);
 // ECMA-262, 23.2.3.2: the typed array's buffer getter returns its backing buffer from an internal slot.
 const bufferOf: ((this: Uint8Array | Uint8ClampedArray) => ArrayBufferLike) | null | undefined =
@@ -39,13 +41,18 @@ const checkEmptyView = (bytes: Uint8Array | Uint8ClampedArray): void => {
   }
 };
 
-/** Makes a plain, fixed-length view of input bytes without consulting properties of the supplied view. */
+const unsupportedInput = (): InvalidArgumentError => new InvalidArgumentError('input must be a Uint8Array or Uint8ClampedArray', 'invalid-stream-data');
+
+/** Makes a plain, fixed-length view of input bytes without consulting properties of the supplied view. A value of any other type, another typed array included, throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const borrowBytes = (bytes: Uint8Array | Uint8ClampedArray): Uint8Array => {
+  if (!isUint8Array(bytes) && !isUint8ClampedArray(bytes)) {
+    throw unsupportedInput();
+  }
   const buffer = bufferOf?.call(bytes);
   const offset: unknown = offsetOf?.call(bytes);
   const length: unknown = lengthOf?.call(bytes);
   if (buffer === undefined || typeof offset !== 'number' || typeof length !== 'number') {
-    throw new InvalidArgumentError('input must be a Uint8Array or Uint8ClampedArray', 'invalid-stream-data');
+    throw unsupportedInput();
   }
   if (length === 0) {
     checkEmptyView(bytes);
