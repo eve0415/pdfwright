@@ -71,7 +71,7 @@ export const OUTLINE_STEP_BYTES = 16;
  * - `not-embedded`: the font descriptor holds no font program, as for the standard 14 fonts;
  * - `type1`: the program is a Type 1 program (FontFile), which is not read;
  * - `cff2`: the program has CFF2 outlines, which are not read;
- * - `unsupported-program`: the program is of another kind or uses a feature that is not read, such as a synthetic CFF font, the predefined Expert charsets or encoding, a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType, or a program read in place of a Type 0 font's that is not a CID-keyed CFF program;
+ * - `unsupported-program`: the program is of another kind or uses a feature that is not read, such as a synthetic CFF font, the predefined Expert charsets or encoding, a FontFile3 stream that starts as neither an sfnt nor CFF under a Subtype other than Type1C, CIDFontType0C and OpenType, a TrueType program with neither a cmap subtable that is read nor post names, or a program read in place of a Type 0 font's that is not a CID-keyed CFF program;
  * - `damaged`: the program, the object or stream that holds it, the cmap table a code that selects no glyph is looked up in, or the glyph's charstring or glyf entry cannot be read;
  * - `cid-unknown`: the code's CID depends on a predefined CMap that was not supplied.
  */
@@ -303,9 +303,14 @@ const tolerant = (read: () => Program): Program => {
 // The sfntVersion values of a TrueType or OpenType program (the OpenType specification's font file chapter): 0x00010000, 'true' and 'OTTO'.
 const SFNT_VERSIONS = new Set([0x00_01_00_00, 0x74_72_75_65, 0x4f_54_54_4f]);
 
-// A program given in place of the descriptor's, read as if the descriptor embedded it: an sfnt as a FontFile2 or FontFile3 OpenType program is read, anything else as bare CFF, FontFile3 Type1C.
-const replacementProgram = (data: Uint8Array): Program =>
-  tolerant(() => (SFNT_VERSIONS.has(sfntReader(data).u32(0)) ? sfntProgram(data) : { kind: 'cff', cff: readCffOutlines(data), tables: undefined }));
+const bareCff = (data: Uint8Array): Program => ({ kind: 'cff', cff: readCffOutlines(data), tables: undefined });
+
+// The major version a CFF program starts with (Adobe Technical Note #5176, 6), which no sfntVersion does.
+const CFF_MAJOR = 1;
+
+// The program in `data`, read by its first bytes as an sfnt or as bare CFF, whatever it is said to be, and through `otherwise` when it starts as neither.
+const programIn = (data: Uint8Array, otherwise: () => Program): Program =>
+  tolerant(() => (SFNT_VERSIONS.has(sfntReader(data).u32(0)) ? sfntProgram(data) : data[0] === CFF_MAJOR ? bareCff(data) : otherwise()));
 
 // For a Type 0 font only a CID-keyed CFF program is used, bare or as the `CFF ` table of an sfnt, since it maps CIDs to glyphs through its own charset; a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for, which no other TrueType program shares (ISO 32000-1:2008, 9.7.4.2).
 // The sfnt without CFF outlines is refused before the program is read; undefined when the program is to be read.
@@ -351,11 +356,11 @@ const descriptorEntries = (source: FontSource, font: OutlineFont): DescriptorEnt
   return { symbolic, nonsymbolic, fontFile, fontFile2, fontFile3, standardEncoding: embedsNone && knownStandardEncoding(font.subtype, baseFont, read) };
 };
 
-// Where a font's program is: the stream chosen, with its FontFile3 Subtype and the key a FontPrograms store keeps it under, or a program that cannot be drawn, found without decoding any stream.
-type ProgramLocation = { readonly kind: 'stream'; readonly key: string; readonly stream: PdfStream; readonly subtype: string } | Program;
+// Where a font's program is: the stream chosen, with the entry that names it and the key a FontPrograms store keeps it under, or a program that cannot be drawn, found without decoding any stream.
+type ProgramLocation = { readonly kind: 'stream'; readonly key: string; readonly stream: PdfStream; readonly entry: 'FontFile2' | 'FontFile3' } | Program;
 
-// ISO 32000-1:2008, Table 122 and Table 126: FontFile holds a Type 1 program, FontFile2 a TrueType program, and FontFile3 a program its Subtype names, Type1C and CIDFontType0C bare CFF and OpenType (PDF 1.6) an OpenType font.
-// The first of FontFile3 and FontFile2 that is a stream is read, FontFile only when neither is; an entry looked at whose object cannot be read, or a FontFile3 Subtype that cannot be read, makes the program one that cannot be read, `damaged`, with the reason of the first such read's error, such as `xref-entry-offset` for an object that is not at its cross-reference offset (7.5.4).
+// ISO 32000-1:2008, Table 122 and Table 126: FontFile holds a Type 1 program, FontFile2 a TrueType program, and FontFile3 a program its Subtype names, Type1C and CIDFontType0C bare CFF and OpenType (PDF 1.6) an OpenType font. What a FontFile2 or FontFile3 stream holds is told by its bytes (`programIn`).
+// The first of FontFile3 and FontFile2 that is a stream is read, FontFile only when neither is; an entry looked at whose object cannot be read makes the program one that cannot be read, `damaged`, with the reason of the first such read's error, such as `xref-entry-offset` for an object that is not at its cross-reference offset (7.5.4).
 // The key names the entry and the stream's reference under the document's object revision, so that every descriptor naming one stream shares it.
 const locateProgram = (source: FontSource, descriptor: DescriptorEntries): ProgramLocation => {
   // The first read that fails, by its error's message and reason.
@@ -378,23 +383,37 @@ const locateProgram = (source: FontSource, descriptor: DescriptorEntries): Progr
   const fontFile3 = stream(descriptor.fontFile3);
   const chosen = fontFile3 ?? stream(descriptor.fontFile2);
   const type1 = chosen === undefined && stream(descriptor.fontFile) !== undefined;
-  const subtype = fontFile3 === undefined ? 'FontFile2' : nameOf(read(fontFile3.stream.dictionary.get(SUBTYPE)));
   if (damage !== undefined) {
     return none('damaged', `the font program cannot be read: ${damage.message}`, undefined, damage.reason);
   }
   if (chosen === undefined) {
     return type1 ? none('type1', 'the font embeds a Type 1 program, which is not read') : none('not-embedded', 'the font embeds no program');
   }
-  if (subtype !== 'FontFile2' && subtype !== 'Type1C' && subtype !== 'CIDFontType0C' && subtype !== 'OpenType') {
-    return none('unsupported-program', `the FontFile3 Subtype ${subtype ?? '(none)'} is not read`);
-  }
   const entry = fontFile3 === undefined ? 'FontFile2' : 'FontFile3';
   return {
     kind: 'stream',
     key: `${String(source.objects.objectRevision)} ${entry} ${String(chosen.entry.objectNumber)} ${String(chosen.entry.generation)}`,
     stream: chosen.stream,
-    subtype,
+    entry,
   };
+};
+
+// The program of a located stream whose bytes start as neither an sfnt nor bare CFF, by what its entry says it is, so that the reason names the fault its reader finds; a FontFile3 without one of the Subtypes that are read is a kind of program that is not.
+const unrecognised = (source: FontSource, { stream, entry }: Extract<ProgramLocation, { readonly kind: 'stream' }>, data: Uint8Array): Program => {
+  let subtype: string | undefined;
+  try {
+    subtype = entry === 'FontFile3' ? nameOf(source.objects.deref(stream.dictionary.get(SUBTYPE))) : undefined;
+  } catch (error) {
+    if (!unreadable(error)) {
+      throw error;
+    }
+  }
+  if (subtype === 'Type1C' || subtype === 'CIDFontType0C') {
+    return bareCff(data);
+  }
+  return entry === 'FontFile2' || subtype === 'OpenType'
+    ? sfntProgram(data)
+    : none('unsupported-program', `the FontFile3 Subtype ${subtype ?? '(none)'} is not read, and the program is not an sfnt or CFF`);
 };
 
 // A program decoded from its stream, with the data it was read from.
@@ -405,7 +424,7 @@ interface DecodedProgram {
 
 // The decoded length a located stream states, when it is a direct positive integer: Length1 for a FontFile2 stream, the length of the whole TrueType program once decoded (ISO 32000-1:2008, 9.9, Table 127), else DL, the decoded length any stream may state as a hint (7.3.8.2, Table 5). It is a claim the decode does not check.
 const statedLength = (location: Extract<ProgramLocation, { readonly kind: 'stream' }>): number | undefined => {
-  const value = location.stream.dictionary.get(location.subtype === 'FontFile2' ? LENGTH_1 : DL);
+  const value = location.stream.dictionary.get(location.entry === 'FontFile2' ? LENGTH_1 : DL);
   return value?.kind === 'integer' && value.value > 0 ? value.value : undefined;
 };
 
@@ -436,11 +455,7 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
     return { program: none('damaged', `the font program stream cannot be decoded: ${data.message}`, undefined, data.reason), data: new Uint8Array(0) };
   }
   const bytes = data;
-  const { subtype } = location;
-  const program = tolerant(() =>
-    subtype === 'Type1C' || subtype === 'CIDFontType0C' ? { kind: 'cff', cff: readCffOutlines(bytes), tables: undefined } : sfntProgram(bytes),
-  );
-  return { program, data: bytes };
+  return { program: programIn(bytes, () => unrecognised(source, location, bytes)), data: bytes };
 };
 
 /** How a simple font's encoding gives a CFF glyph: by the glyph name the font's Encoding, or the built-in encoding Annex D gives a standard 14 font, gives every code, by the program's built-in encoding for every code, or by the name for the codes Differences lists and by the program's built-in encoding for the rest. */
@@ -557,7 +572,7 @@ const refusedResult = (glyph: FontGlyph, refusal: Refusal): GlyphOutlineResult =
 const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000, c * 1000, d * 1000, e * 1000, f * 1000];
 
 /**
- * The outlines of a font's glyphs, from the program its font descriptor embeds (the descendant CIDFont's for a Type 0 font): CFF (FontFile3 Type1C or CIDFontType0C, or an OpenType program with a `CFF ` table) or TrueType (FontFile2, or an OpenType program with glyf outlines).
+ * The outlines of a font's glyphs, from the program its font descriptor embeds (the descendant CIDFont's for a Type 0 font): CFF (FontFile3 Type1C or CIDFontType0C, or an OpenType program with a `CFF ` table) or TrueType (FontFile2, or an OpenType program with glyf outlines). A FontFile2 or FontFile3 stream is read as the kind of program its bytes start as, an sfnt or bare CFF, whatever its entry and Subtype say.
  * The glyph index is selected as ISO 32000-1:2008 says for each kind of font:
  * - a Type 0 font with a CIDFontType2 descendant uses the glyph index its CIDToGIDMap gives the CID (9.7.4.2, FontGlyph `gid`); with a CIDFontType0 descendant, a CID-keyed CFF program maps the CID to a glyph through its charset (Adobe Technical Note #5176, 13), and a name-keyed program, or a TrueType one, takes the CID as the glyph index;
  * - a simple font with a CFF program maps the code to a glyph name through the font's Encoding and Differences, the name to a glyph through the charset, and the code to a glyph through the program's built-in encoding where the Encoding defers to it (9.6.6.1, Table 114);
@@ -609,7 +624,7 @@ export const fontOutlines = (
     const unusable = (program: Program): boolean => font.subtype === 'Type0' && program.kind === 'cff' && program.cff.layout.keying !== 'cid';
     let kept = programs.get(data);
     if (kept === undefined) {
-      const program = replacementProgram(data);
+      const program = programIn(data, () => bareCff(data));
       if (program.kind === 'none' || program.kind === 'not-kept') {
         return remember(program, undefined);
       }

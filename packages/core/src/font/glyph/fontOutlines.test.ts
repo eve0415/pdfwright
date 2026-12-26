@@ -550,20 +550,20 @@ describe('a Type 3 font', () => {
   });
 });
 
-describe('cannot-draw', () => {
-  const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+const TYPE1 = latin1Bytes('%!PS-AdobeFont-1.0');
 
+describe('cannot-draw', () => {
   it.each([
     ['no embedded program', descriptor(32, ''), [], 'not-embedded', undefined],
-    ['a FontFile Type 1 program', descriptor(32, '/FontFile 12 0 R'), [program('', latin1Bytes('%!PS-AdobeFont-1.0'))], 'type1', undefined],
+    ['a FontFile Type 1 program', descriptor(32, '/FontFile 12 0 R'), [program('', TYPE1)], 'type1', undefined],
     [
-      'a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType',
+      'a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType over a program that is neither an sfnt nor CFF',
       descriptor(32, '/FontFile3 12 0 R'),
-      [program('/Subtype/Type1', named)],
+      [program('/Subtype/Type1', TYPE1)],
       'unsupported-program',
       undefined,
     ],
-    ['a FontFile3 without a Subtype', descriptor(32, '/FontFile3 12 0 R'), [program('', named)], 'unsupported-program', undefined],
+    ['such a FontFile3 without a Subtype', descriptor(32, '/FontFile3 12 0 R'), [program('', TYPE1)], 'unsupported-program', undefined],
     ['a bare CFF2 program', descriptor(32, '/FontFile3 12 0 R'), [program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2', 'font-cff2'],
     [
       'a synthetic CFF font',
@@ -843,6 +843,33 @@ describe('the program the descriptor embeds', () => {
     ).toStrictEqual([CFF_OUTLINES[1], CFF_OUTLINES[2], CFF_OUTLINES[3], CFF_OUTLINES[0]]);
   });
 
+  describe('is read by the bytes it starts with', () => {
+    const openTypeCff = syntheticCff({ name: 'Test', glyphs: NAMED_GLYPHS, characters: [], keying: { kind: 'name', encoding: ROTATED } });
+    const trueType = syntheticTrueType({
+      name: 'Test',
+      glyphs: TRUE_TYPE_GLYPHS,
+      characters: [
+        [0x41, 2],
+        [0x42, 3],
+      ],
+    });
+    const cffPair = [CFF_OUTLINES[1], CFF_OUTLINES[2]];
+
+    it.each([
+      ['an OpenType font with CFF outlines as Type1C', 'FontFile3', '/Subtype/Type1C', openTypeCff, cffPair],
+      ['an OpenType font with CFF outlines as CIDFontType0C', 'FontFile3', '/Subtype/CIDFontType0C', openTypeCff, cffPair],
+      ['a TrueType font as Type1C', 'FontFile3', '/Subtype/Type1C', trueType, [TRUE_TYPE_OUTLINES[2], TRUE_TYPE_OUTLINES[3]]],
+      ['bare CFF as OpenType', 'FontFile3', '/Subtype/OpenType', named, cffPair],
+      ['bare CFF without a Subtype', 'FontFile3', '', named, cffPair],
+      ['bare CFF under a Subtype that is not read', 'FontFile3', '/Subtype/Type1', named, cffPair],
+      ['bare CFF whose Subtype names an object that does not parse', 'FontFile3', '/Subtype 13 0 R', named, cffPair],
+      ['bare CFF as FontFile2', 'FontFile2', '', named, cffPair],
+    ] as const)('%s', (_, key, dictionary, bytes, expected) => {
+      const objects = [...embedded(32, key, dictionary, bytes), { number: 13, body: ') garbage (' }];
+      expect(outlinesOf(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), objects, 'AB')).toStrictEqual(expected);
+    });
+  });
+
   it('reads FontFile3 and not FontFile2, whose object does not parse, when the descriptor has both', () => {
     const cff: TestObject = { number: 14, body: streamBody('/Subtype/Type1C/Filter/ASCIIHexDecode', hex(named)) };
     const objects = [descriptor(32, '/FontFile2 12 0 R/FontFile3 14 0 R'), { number: 12, body: '<</Length 3>> ]]] ' }, cff];
@@ -1038,8 +1065,8 @@ describe('the program status', () => {
     ['a FontFile Type 1 program', [descriptor(32, '/FontFile 12 0 R'), program('', latin1Bytes('%!PS-AdobeFont-1.0'))], 'type1', undefined, undefined],
     ['a bare CFF2 program', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2', undefined, 'font-cff2'],
     [
-      'a FontFile3 Subtype that is not read',
-      [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1', named)],
+      'a FontFile3 Subtype that is not read, over a program that is neither an sfnt nor CFF',
+      [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1', TYPE1)],
       'unsupported-program',
       undefined,
       undefined,
@@ -1068,13 +1095,6 @@ describe('the program status', () => {
     ],
     ['a FontFile3 whose object does not parse', [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: ') garbage (' }], 'damaged', undefined, undefined],
     ['a FontFile whose object does not parse', [descriptor(32, '/FontFile 12 0 R'), { number: 12, body: '<</A <</B ' }], 'damaged', undefined, undefined],
-    [
-      'a FontFile3 whose Subtype names an object that does not parse',
-      [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype 13 0 R', named), { number: 13, body: ') garbage (' }],
-      'damaged',
-      undefined,
-      undefined,
-    ],
   ] as const)('reports %s as a program that cannot be drawn, with the reason of the error behind it', (_, objects, reason, offset, errorReason) => {
     // The Name INDEX of a program that cannot be read starts after its 4-byte header.
     expect(readingOf(simpleFont('Type1', WIDTHS), objects, 'A')).toStrictEqual({
@@ -1085,7 +1105,7 @@ describe('the program status', () => {
 
   it.each([
     ['FontFile2 object', [descriptor(32, '/FontFile2 12 0 R'), program('', syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [] }))], 12],
-    ['FontFile3 Subtype object', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype 13 0 R', named), { number: 13, body: '/Type1C' }], 13],
+    ['FontFile3 object', [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype/Type1C', named)], 12],
   ] as const)('reports a program whose %s is not at its cross-reference offset as damaged, with xref-entry-offset', (_, objects, misplaced) => {
     expect(readingOfLoaded(loadMisplacedFont(simpleFont('Type1', WIDTHS), objects, [misplaced]), 'A')).toStrictEqual({
       program: twice(refused('damaged', 'xref-entry-offset')),
