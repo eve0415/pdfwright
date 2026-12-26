@@ -1,3 +1,5 @@
+import { rangeTable } from '../../unicode/rangeTable.ts';
+
 import { GRAPHEME_BREAK_CLASSES } from './graphemeBreakProperties.ts';
 
 // The Grapheme_Cluster_Break values by the short aliases the generated table gives them, in the order of the indexes a class stores in its low four bits.
@@ -36,50 +38,17 @@ const FLAGS: ReadonlyMap<string, number> = new Map([
   ['ExtPict', PICTOGRAPHIC],
 ]);
 
-interface Table {
-  readonly firsts: ReadonlyArray<number>;
-  readonly lasts: ReadonlyArray<number>;
-  readonly classes: ReadonlyArray<number>;
-}
-
-const parsed = (): Table => {
-  const firsts: Array<number> = [];
-  const lasts: Array<number> = [];
-  const classes: Array<number> = [];
-  for (const line of GRAPHEME_BREAK_CLASSES.split('\n')) {
-    const [first = '', last = '', field = ''] = line.split(';');
-    const [name = '', ...flags] = field.split('_');
-    const index = BREAK_INDEXES.get(name);
-    if (index === undefined) {
-      throw new Error(`unknown grapheme break class ${field}`);
-    }
-    firsts.push(Number.parseInt(first, 16));
-    lasts.push(Number.parseInt(last, 16));
-    classes.push(flags.reduce((value, flag) => value | (FLAGS.get(flag) ?? 0), index));
+const breakClass = rangeTable(GRAPHEME_BREAK_CLASSES, field => {
+  const [name = '', ...flags] = field.split('_');
+  const index = BREAK_INDEXES.get(name);
+  if (index === undefined) {
+    throw new Error(`unknown grapheme break class ${field}`);
   }
-  return { firsts, lasts, classes };
-};
-
-// The table is read on the first call, so that importing the package does not parse it.
-let table: Table | undefined;
+  return flags.reduce((value, flag) => value | (FLAGS.get(flag) ?? 0), index);
+});
 
 // The class of a code point: Other, with no Indic_Conjunct_Break value and not Extended_Pictographic, unless the table lists it.
-const classOf = (codePoint: number): number => {
-  const { firsts, lasts, classes } = (table ??= parsed());
-  let low = 0;
-  let high = firsts.length - 1;
-  while (low <= high) {
-    const middle = (low + high) >> 1;
-    if (codePoint < (firsts[middle] ?? 0)) {
-      high = middle - 1;
-    } else if (codePoint > (lasts[middle] ?? 0)) {
-      low = middle + 1;
-    } else {
-      return classes[middle] ?? 0;
-    }
-  }
-  return 0;
-};
+const classOf = (codePoint: number): number => breakClass(codePoint) ?? 0;
 
 // The GB11 state of the code points read so far: they end in neither form, in `\p{Extended_Pictographic} Extend*`, or in `\p{Extended_Pictographic} Extend* ZWJ`.
 const NO_EMOJI = 0;
