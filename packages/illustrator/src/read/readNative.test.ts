@@ -1,5 +1,5 @@
 import type { ClipGroup, FillRule, IllustratorDocument, Item, LinearGradient, Paint, PathItem, RasterItem, Subpath } from '../model/illustratorDocument.ts';
-import type { NativeRecord } from './nativeTokenizer.ts';
+import type { NativeWorkLimits } from './nativeWork.ts';
 import type { SkippedNativeKind } from './skippedNativeContent.ts';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pdfDate } from '@pdfwright/core';
@@ -23,8 +23,8 @@ import {
 import { normalizeModel } from '../testing/normalizeModel.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
-import { tokenizeNative } from './nativeTokenizer.ts';
-import { layerSpans, readNative } from './readNative.ts';
+import { NativeWork } from './nativeWork.ts';
+import { readNative } from './readNative.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
 const geometry = {
@@ -393,38 +393,6 @@ const parseRows = [
   { name: 'a negative bleed', needle: '%_3 /Real (BleedTopValue) ,', replacement: '%_-3 /Real (BleedTopValue) ,', at: '%_-3 /Real (BleedTopValue) ,' },
   { name: 'a layer name whose closing parenthesis is escaped', needle: '(Design) Ln', replacement: String.raw`(Design\) Ln`, at: String.raw`(Design\) Ln` },
 ] as const;
-
-describe('layer spans', () => {
-  // Each record is reached through a getter that counts the read, so a scan that restarts from the first record for each layer reads far more records than the native data holds.
-  it('reads each record of a native copy with many layers a bounded number of times', () => {
-    const layers = Array.from({ length: 64 }, (_, index) => ({ name: `Layer ${String(index)}`, items: [] }));
-    const records = tokenizeNative(writeNative({ ...document, layers }).bytes);
-    let reads = 0;
-    const counted: ArrayLike<NativeRecord> = { length: records.length };
-    for (const [index, record] of records.entries()) {
-      Object.defineProperty(counted, index, {
-        get: () => {
-          reads += 1;
-          return record;
-        },
-      });
-    }
-    const spans = layerSpans(counted);
-    expect(spans.map(({ start, end }) => [records[start], records[end]].map(record => (record?.kind === 'line' ? record.text : undefined)))).toStrictEqual(
-      layers.map(() => ['%AI5_BeginLayer', '%AI5_EndLayer--']),
-    );
-    expect(reads).toBeLessThanOrEqual(records.length + layers.length);
-  });
-
-  it('ends a layer at the last record and refuses a layer that no record closes', () => {
-    const begin = { kind: 'line', text: '%AI5_BeginLayer', offset: 4 } as const;
-    const end = { kind: 'line', text: '%AI5_EndLayer--', offset: 20 } as const;
-    const other = { kind: 'line', text: '0 A', offset: 36 } as const;
-    expect(layerSpans([other, begin, other, end])).toStrictEqual([{ start: 1, end: 3 }]);
-    expect(() => layerSpans([other, begin, other])).toThrow(ParseError);
-    expect(() => layerSpans([other, begin, other])).toThrow(expect.objectContaining({ offset: 4 }));
-  });
-});
 
 describe('layer printing', () => {
   const hiddenLb = '0 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb';
@@ -4558,6 +4526,31 @@ describe('gradient fills', () => {
       const error = thrown(() => readNative(bytes, date, mode));
       expect(error).toBeInstanceOf(ParseError);
       expect(error).toMatchObject({ illustratorReason: 'native-spot-identity', offset: lineStart(bytes, stop) });
+    }
+  });
+});
+
+const readUnder = (native: Uint8Array, limits: Partial<NativeWorkLimits>) => () =>
+  readNative(
+    native,
+    date,
+    'skip',
+    new NativeWork({ maxProcessedBytes: Number.POSITIVE_INFINITY, maxHeldBytes: Number.POSITIVE_INFINITY, stop: undefined, ...limits }),
+  );
+
+// Recorded from the implementation: the least each limit may be for the read of the document above, with its spots, groups and rasters, and of the shaded artwork, a gradient of spots and an opaque path. They move when a charge or a held size of the native read, or a byte the writer writes for these models, does.
+describe('the limits of the native read', () => {
+  it.each([
+    { name: 'the document', native: nativeBytes, processed: 31_149, held: 27_672 },
+    { name: 'a gradient path', native: encoder.encode(shadedText), processed: 15_300, held: 19_129 },
+  ])('reads $name under $processed processed and $held held bytes and refuses one less of either', ({ native, processed, held }) => {
+    expect(readUnder(native, { maxProcessedBytes: processed, maxHeldBytes: held })()).toStrictEqual(readNative(native, date));
+    for (const [limits, reason] of [
+      [{ maxProcessedBytes: processed - 1 }, 'max-processed-bytes'],
+      [{ maxHeldBytes: held - 1 }, 'max-held-bytes'],
+    ] as const) {
+      expect(readUnder(native, limits)).toThrow(ResourceLimitError);
+      expect(readUnder(native, limits)).toThrow(expect.objectContaining({ reason }));
     }
   });
 });

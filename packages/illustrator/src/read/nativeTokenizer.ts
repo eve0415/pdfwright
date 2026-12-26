@@ -1,9 +1,13 @@
+import type { NativeWork } from './nativeWork.ts';
+
 import { ParseError } from '@pdfwright/core';
 import { allocateBytes } from '@pdfwright/core/codec';
 
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { isUtf8 } from '../native/nativeString.ts';
+
+import { unboundedWork } from './nativeWork.ts';
 
 /** One text line ended by CR or CR LF, which runs on past a line end that continues a literal string outside a comment and drops that continuation from its text. */
 export interface NativeLine {
@@ -13,18 +17,31 @@ export interface NativeLine {
   readonly offset: number;
 }
 
-/** A text line, or the binary colour and alpha planes of a raster, with the byte offset where they start in the native data; `alpha` is `undefined` for a raster without an alpha plane. */
-export type NativeRecord =
-  | NativeLine
-  | { readonly kind: 'rasterData'; readonly color: Uint8Array; readonly alpha: Uint8Array | undefined; readonly offset: number };
+/** The binary colour and alpha planes of a raster as views of the native data, with the byte offset where they start in it; `alpha` is `undefined` for a raster without an alpha plane. */
+export interface RasterPlanes {
+  readonly kind: 'rasterData';
+  readonly color: Uint8Array;
+  readonly alpha: Uint8Array | undefined;
+  readonly offset: number;
+}
+
+export type NativeRecord = NativeLine | RasterPlanes;
 
 /** The most bytes one native line may span, 32 MiB, far more than any line this package writes or files saved by Illustrator hold. A line rewritten with octal escapes is at most four times as long, which every engine holds in one string. */
 export const NATIVE_LINE_LIMIT = 33_554_432;
+
+// The charge of finding one line, beside its bytes.
+const LINE_WEIGHT = 16;
+// A line longer than this is checked against what the read may hold before it is decoded, at the bytes its rewritten copies and its text can take for each byte it spans.
+const LONG_LINE = 65_536;
+const LONG_LINE_WEIGHT = 12;
+const BACKSLASH_WINDOW = 4096;
 
 const decoder = new TextDecoder();
 // The raster size line: width and height, bits per component, component count and whether an alpha plane follows the colour plane, as observed in files saved by Illustrator 28 to 31 and in this package's output.
 const RASTER_SIZE = /^\[[^\]]*\]\s+0 0\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+(\d+)\s+\d+\s+([01])\s+/u;
 const BEGIN_DATA = /^%%BeginData: (\d+)$/u;
+const PERCENT = 37;
 
 const octalDigit = (code: number | undefined): number | undefined => (code !== undefined && code >= 48 && code <= 55 ? code - 48 : undefined);
 
@@ -198,33 +215,135 @@ const alphaLength = (sizeLine: { readonly text: string; readonly offset: number 
   return dimensions[4] === '1' ? pixels : undefined;
 };
 
-/** Reads records ended by CR or CR LF, joining a record whose literal string, outside a comment, a backslash continues past its line end, while treating the colour and alpha planes following `XI\n` as binary. */
-export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
-  const records: Array<NativeRecord> = [];
-  let position = 0;
+/**
+ * Reads the records of native data from one line's start to another, one at a time, holding only the record it stands on.
+ * Records end with CR or CR LF. One whose literal string, outside a comment, a backslash continues past its line end is joined, and the colour and alpha planes following `XI\n` are binary. Reading a range again gives the same records.
+ */
+export class NativeScanner {
+  /** Whether the record the scanner stands on is a raster's data, which has no text. */
+  binary = false;
+  /** The byte offset where the record starts. */
+  offset = 0;
+  /** The byte offset where the next record starts. */
+  position: number;
+
+  private readonly bytes: Uint8Array;
+  private readonly limit: number;
+  private readonly work: NativeWork;
+  private lineEnd = 0;
+  private decoded: string | undefined;
+  private data: RasterPlanes | undefined;
+  // The last backslash found, and where the search for the next one goes on: no other lies between them.
+  private backslash = -1;
+  private searched = 0;
   // Only the line just before %%BeginData sizes the data, so a raster never takes the size of an earlier raster or of a comment.
-  let previous: { readonly text: string; readonly offset: number } | undefined;
-  while (position < bytes.length) {
-    const start = position;
+  private previous = -1;
+  private previousEnd = -1;
+
+  constructor(bytes: Uint8Array, work: NativeWork, start = 0, end: number = bytes.length) {
+    this.bytes = bytes;
+    this.work = work;
+    this.position = start;
+    this.limit = end;
+  }
+
+  /** The text of the line the scanner stands on, decoded when first asked for. */
+  get text(): string {
+    this.decoded ??= this.textOf(this.offset, this.lineEnd);
+    return this.decoded;
+  }
+
+  /** Whether the line can end in a comma and white space, told from its bytes so that no other line is decoded to find out. */
+  get mayEndInComma(): boolean {
+    const last = this.bytes[this.lineEnd - 1] ?? 0;
+    return last === 44 || last <= 32 || last > 127;
+  }
+
+  /** The first byte of the line. */
+  get first(): number | undefined {
+    return this.bytes[this.offset];
+  }
+
+  // Text whose bytes are not UTF-8 is read again as continuedLine writes it.
+  private textOf(start: number, end: number): string {
+    if (end - start > LONG_LINE) {
+      this.work.checkRoom((end - start) * LONG_LINE_WEIGHT);
+    }
+    const text = decoder.decode(this.bytes.subarray(start, end));
+    return text.includes('\\') || text.includes('\uFFFD') ? continuedLine(this.bytes, start).text : text;
+  }
+
+  // Whether the line from `start` to `cr` holds a backslash. The search runs a short way past the line, for the lines after it, and no further, so that a scanner of a few lines does not search the rest of the data.
+  private holdsBackslash(start: number, cr: number): boolean {
+    while (this.backslash < start) {
+      const from = Math.max(this.searched, start);
+      if (from >= cr) {
+        return false;
+      }
+      const window = this.bytes.subarray(from, Math.max(cr, from + BACKSLASH_WINDOW));
+      const found = window.indexOf(92);
+      this.searched = from + (found === -1 ? window.length : found + 1);
+      this.backslash = found === -1 ? this.backslash : from + found;
+    }
+    return this.backslash < cr;
+  }
+
+  /** Moves to the next record and returns whether there is one. */
+  advance(): boolean {
+    const { bytes } = this;
+    const pending = this.data;
+    if (pending !== undefined && !this.binary) {
+      this.binary = true;
+      this.offset = pending.offset;
+      return true;
+    }
+    this.binary = false;
+    this.data = undefined;
+    const start = this.position;
+    if (start >= this.limit) {
+      return false;
+    }
     const cr = bytes.indexOf(13, start);
     if (cr === -1) {
       throw unclosedLine(start);
     }
     checkLineLength(cr - start, start);
-    const plain = bytes.subarray(start, cr);
-    const text = plain.includes(92) ? undefined : decoder.decode(plain);
-    const { text: line, end: lineEnd } = text === undefined || text.includes('\uFFFD') ? continuedLine(bytes, start) : { text, end: cr };
-    records.push({ kind: 'line', text: line, offset: start });
-    // Files saved by Illustrator on Windows end most lines with CR LF and some with CR alone.
-    const afterCr = lineEnd + 1;
-    position = bytes[afterCr] === 10 ? afterCr + 1 : afterCr;
-    const sizeLine = previous;
-    previous = { text: line, offset: start };
-    const begin = BEGIN_DATA.exec(line);
-    if (begin === null) {
-      continue;
+    let end = cr;
+    this.decoded = undefined;
+    if (this.holdsBackslash(start, cr)) {
+      if (cr - start > LONG_LINE) {
+        this.work.checkRoom((cr - start) * LONG_LINE_WEIGHT);
+      }
+      const line = continuedLine(bytes, start);
+      end = line.end;
+      this.decoded = line.text;
     }
-    const alphaPixels = alphaLength(sizeLine, start);
+    this.offset = start;
+    this.lineEnd = end;
+    // Files saved by Illustrator on Windows end most lines with CR LF and some with CR alone.
+    const afterCr = end + 1;
+    this.position = bytes[afterCr] === 10 ? afterCr + 1 : afterCr;
+    this.work.charge(this.position - start + LINE_WEIGHT);
+    // Only a line that starts with %%B can be %%BeginData.
+    const data = bytes[start] === PERCENT && bytes[start + 1] === PERCENT && bytes[start + 2] === 66 ? this.planesAfter(start, afterCr) : undefined;
+    this.previous = start;
+    this.previousEnd = end;
+    if (data !== undefined) {
+      this.data = data.record;
+      this.position = data.end;
+      this.previous = -1;
+    }
+    return true;
+  }
+
+  // Finds the planes that follow a %%BeginData line, which starts at `start` and whose CR ends at `afterCr`, and where they end; undefined for another line.
+  private planesAfter(start: number, afterCr: number): { readonly record: RasterPlanes; readonly end: number } | undefined {
+    const begin = BEGIN_DATA.exec(this.text);
+    if (begin === null) {
+      return undefined;
+    }
+    const { bytes, position, previous } = this;
+    const alphaPixels = alphaLength(previous === -1 ? undefined : { text: this.textOf(previous, this.previousEnd), offset: previous }, start);
     // The count runs from the byte after the CR, so after CR LF it covers the LF, and then XI LF and the colour plane.
     const count = Number(begin[1]);
     const colorStart = position + 3;
@@ -239,10 +358,25 @@ export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
     if (end > bytes.length) {
       throw new ParseError('truncated raster data', bytes.length);
     }
-    const alpha = alphaPixels === undefined ? undefined : bytes.slice(alphaStart, end);
-    records.push({ kind: 'rasterData', color: bytes.slice(colorStart, alphaStart), alpha, offset: position });
-    previous = undefined;
-    position = end;
+    const alpha = alphaPixels === undefined ? undefined : bytes.subarray(alphaStart, end);
+    return { record: { kind: 'rasterData', color: bytes.subarray(colorStart, alphaStart), alpha, offset: position }, end };
+  }
+
+  /** Moves to the next record and returns it, or undefined after the last. */
+  next(): NativeRecord | undefined {
+    if (!this.advance()) {
+      return undefined;
+    }
+    return this.binary && this.data !== undefined ? this.data : { kind: 'line', text: this.text, offset: this.offset };
+  }
+}
+
+/** Every record of the native data, as `NativeScanner` reads them. */
+export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
+  const scanner = new NativeScanner(bytes, unboundedWork());
+  const records: Array<NativeRecord> = [];
+  for (let record = scanner.next(); record !== undefined; record = scanner.next()) {
+    records.push(record);
   }
   return records;
 };

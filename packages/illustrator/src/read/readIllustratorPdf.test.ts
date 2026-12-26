@@ -742,7 +742,12 @@ const nestedForms = (name: string): Uint8Array => {
   }
   const page = document.page(0);
   const resource = decoder.decode(page.addResource('XObject', tree));
-  const drawn = document.object({ kind: 'stream', dictionary: new PdfDictionaryEntries(), data: encoder.encode(`/${resource} Do\n`) });
+  // A dash array of 2,000 lengths is more for the read of the page colorants to hold than the native data is for its own read.
+  const drawn = document.object({
+    kind: 'stream',
+    dictionary: new PdfDictionaryEntries(),
+    data: encoder.encode(`[${'1 '.repeat(2000)}] 0 d /${resource} Do\n`),
+  });
   const pageObject = document.get(page.reference);
   assert(pageObject.kind === 'dictionary');
   const contents = pageObject.entries.get(pdfName('Contents').bytes);
@@ -751,19 +756,18 @@ const nestedForms = (name: string): Uint8Array => {
   document.set(page.reference, pageObject);
   return document.save().toBytes();
 };
-const limited = (pdf: Uint8Array, limits: Omit<ReadIllustratorPdfOptions, 'zstandard'>) => (): IllustratorPdfContents =>
-  readIllustratorPdf(pdf, { ...options, ...limits });
+const limited = (pdf: Uint8Array, limits: ReadIllustratorPdfOptions) => (): IllustratorPdfContents => readIllustratorPdf(pdf, { ...options, ...limits });
 
 describe('read limits', () => {
   const fullWidth = nestedForms('Ｂｌｕｅ');
   const ascii = nestedForms('Blue');
 
   // Recorded from the implementation: the smallest caps under which the file with a full-width spot name reads, which move when core's charges or held figures or the Illustrator writer's bytes for this file change.
-  const processedLimit = 71_199;
-  const heldLimit = 4797;
-  // The same for the file with an ASCII spot name, which reads no page colorant, so its figures come from the load and the private-data block reads alone.
+  const processedLimit = 75_209;
+  const heldLimit = 193_368;
+  // The same for the file with an ASCII spot name, which reads no page colorant: the load processes the most, and the read of the native data holds the most.
   const asciiProcessedLimit = 21_254;
-  const asciiHeldLimit = 775;
+  const asciiHeldLimit = 17_707;
 
   it('reads under the smallest maxProcessedBytes the read of the page colorants needs and refuses one byte less', () => {
     expect(limited(fullWidth, { maxProcessedBytes: processedLimit })()).toStrictEqual(readIllustratorPdf(fullWidth, options));
@@ -775,7 +779,7 @@ describe('read limits', () => {
     expect(limited(ascii, { maxProcessedBytes: processedLimit - 1 })()).toStrictEqual(readIllustratorPdf(ascii, options));
   });
 
-  it('bounds the load and the private-data block reads by maxProcessedBytes and maxHeldBytes', () => {
+  it('bounds the load by maxProcessedBytes and the read of the native data by maxHeldBytes', () => {
     expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit })()).toStrictEqual(readIllustratorPdf(ascii, options));
     expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit - 1 })).toThrow(ResourceLimitError);
     expect(limited(ascii, { maxProcessedBytes: asciiProcessedLimit - 1 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
@@ -799,6 +803,52 @@ describe('read limits', () => {
     const asksWithoutColorants = asked;
     asked = 0;
     expect(limited(fullWidth, { shouldStop: () => ++asked > asksWithoutColorants })).toThrow(expect.objectContaining({ reason: 'stopped' }));
+  });
+
+  // The page and the private data of each file are small, so only the read of its native data can pass the limits.
+  const paints = ['0 O', '0 0 0 1 k', '0 1 0 0 0 Xy', '0 XR'];
+  const compressed = (native: Uint8Array): Uint8Array =>
+    illustratorShapedPdf({ streams: privateDataBlocks('AIPDFPrivateData', [zlibWrapped(native)]), pageDate: pdfDateString(date) });
+  const segments = compressed(savedNative([[...paints, '0 0 m', ...Array.from({ length: 20_000 }, () => '1 1 L'), 'f']], date));
+
+  it.each([
+    { name: 'inflating the native data by maxProcessedBytes', pdf: compressed(new Uint8Array(1_000_000)), limits: { maxProcessedBytes: 900_000 } },
+    { name: 'inflating the native data by maxHeldBytes', pdf: compressed(new Uint8Array(1_000_000)), limits: { maxHeldBytes: 900_000 } },
+    // A native line of no bytes is one CR, so a count of bytes alone would let these through.
+    { name: 'the lines of the native data by maxProcessedBytes', pdf: compressed(new Uint8Array(300_000).fill(13)), limits: { maxProcessedBytes: 5_000_000 } },
+    { name: 'the artwork read by maxProcessedBytes', pdf: segments, limits: { maxProcessedBytes: 2_500_000 } },
+    { name: 'the artwork held by maxHeldBytes', pdf: segments, limits: { maxHeldBytes: 2_500_000 } },
+  ])('bounds $name', ({ pdf, limits }) => {
+    expect(limited(pdf, limits)).toThrow(ResourceLimitError);
+    expect(limited(pdf, limits)).toThrow(expect.objectContaining({ reason: 'maxHeldBytes' in limits ? 'max-held-bytes' : 'max-processed-bytes' }));
+  });
+
+  it('counts what a Zstandard frame declares before calling the decoder', () => {
+    const frame = rawZstandardFrame(new Uint8Array(100_000), 0xa0);
+    const pdf = illustratorShapedPdf({ streams: privateDataBlocks('AIPDFPrivateData', [zstandardWrapped(frame)]), pageDate: pdfDateString(date) });
+    let calls = 0;
+    const zstandard = (bytes: Uint8Array): Uint8Array => {
+      calls++;
+      return decodeZstandard(bytes);
+    };
+    // The joined blocks and the decoded data are held together.
+    expect(limited(pdf, { zstandard, maxHeldBytes: 150_000 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect(calls).toBe(0);
+  });
+
+  it('asks shouldStop as the native data is read', () => {
+    let asked = 0;
+    const count = (pdf: Uint8Array): number => {
+      asked = 0;
+      limited(pdf, { shouldStop: () => (asked++, false) })();
+      return asked;
+    };
+    const outside = count(compressed(savedNative([[...paints, '0 0 m', '1 1 L', 'f']], date)));
+    // The 20,000 lines of six bytes are charged 6 to inflate, 22 to find and 134 to parse, 3,240,000 in all, or 49 times 65,536.
+    const during = count(segments);
+    expect(during - outside).toBeGreaterThanOrEqual(49);
+    asked = 0;
+    expect(limited(segments, { shouldStop: () => ++asked === during })).toThrow(expect.objectContaining({ reason: 'stopped' }));
   });
 
   it('forwards no other load option', () => {

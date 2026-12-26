@@ -23,12 +23,12 @@ export interface ReadIllustratorPdfOptions {
   /** What the reader does with native content `IllustratorDocument` cannot hold, such as text: `'skip'`, the default, leaves it out of `document` and counts it in `skipped`; `'refuse'` raises `IllustratorUnsupportedFeatureError` at the first such construct, with the reason `native-<kind>` that names its `SkippedNativeKind`. */
   readonly unsupportedContent?: UnsupportedNativeContent;
   /**
-   * The most bytes each call the read makes on the loaded document may process, as `LoadOptions.maxProcessedBytes` of `@pdfwright/core` counts them, not the read as a whole: the load, the reads of each private-data block (two for a filtered block, its encoded data and its decode) and the read of the page colorants are each capped on their own (CWE-400). Defaults to core's 1 GiB or 64 times the PDF's length, whichever is larger; the value is taken as given, so one above the default raises the cap. Past it, `ResourceLimitError` with reason `max-processed-bytes`. On Cloudflare Workers, where a clock does not advance during a call, this is the bound on the read's time that holds in every runtime.
+   * The most bytes each part of the read may process, not the read as a whole (CWE-400): the load, the reads of each private-data block (two for a filtered block, its encoded data and its decode) and the read of the page colorants, which count as `LoadOptions.maxProcessedBytes` of `@pdfwright/core` does, and the read of the native data, which counts the bytes it decompresses and the lines it parses, are each capped on their own. Defaults to core's 1 GiB or 64 times the PDF's length, whichever is larger; the value is taken as given, so one above the default raises the cap. Past it, `ResourceLimitError` with reason `max-processed-bytes`. On Cloudflare Workers, where a clock does not advance during a call, this is the bound on the read's time that holds in every runtime.
    */
   readonly maxProcessedBytes?: number;
-  /** Asked whether to stop, as `LoadOptions.shouldStop` of `@pdfwright/core` is asked, by the load and by every later read of the document, the read of the page colorants included; returning true stops the read with `ResourceLimitError` reason `stopped`. */
+  /** Asked whether to stop, as `LoadOptions.shouldStop` of `@pdfwright/core` is asked, by the load and by every later read of the document, the read of the page colorants included, and by the read of the native data each time it has processed another 65,536 bytes; returning true stops the read with `ResourceLimitError` reason `stopped`. */
   readonly shouldStop?: () => boolean;
-  /** The most bytes the load and each later read of the document that counts what it holds, the read of the page colorants among them, may hold at once, as `LoadOptions.maxHeldBytes` of `@pdfwright/core` counts them (CWE-770); unbounded by default. Past it, `ResourceLimitError` with reason `max-held-bytes`. */
+  /** The most bytes the load and each later read of the document that counts what it holds, the read of the page colorants among them, may hold at once, as `LoadOptions.maxHeldBytes` of `@pdfwright/core` counts them, and the most the read of the native data may hold in the joined blocks, the decompressed data and the document it builds, each object counted at a fixed size (CWE-770); unbounded by default. Past it, `ResourceLimitError` with reason `max-held-bytes`. */
   readonly maxHeldBytes?: number;
 }
 
@@ -97,7 +97,7 @@ export const readIllustratorPdfParts = (
   load?: ContainerLoadOptions,
 ): IllustratorPdfRead => {
   const facts = readIllustratorContainer(pdf, zstandard, maxNativeBytes, load);
-  const native = readNative(facts.native, pageDate(facts.pageDate), unsupportedContent);
+  const native = readNative(facts.native, pageDate(facts.pageDate), unsupportedContent, facts.work);
   checkPages(facts, native.document.artboards);
   // Artboard i is page i, so the colorants that can name a swatch are those of the artboards' pages; checkPages has found each of them.
   const artboardPages = native.document.artboards.map((_, index) => index);

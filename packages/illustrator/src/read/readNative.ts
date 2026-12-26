@@ -30,11 +30,14 @@ import type {
 import type { CodedBlendMode } from '../native/blendModeCodes.ts';
 import type { GradientRamp } from '../native/gradientRamp.ts';
 import type { NativeOrigin } from '../native/nativeOrigin.ts';
-import type { NativeRecord } from './nativeTokenizer.ts';
+import type { LayerSpan, LineRecord, NativeOutline } from './nativeOutline.ts';
+import type { NativeRecord, RasterPlanes } from './nativeTokenizer.ts';
+import type { NativeWork } from './nativeWork.ts';
 import type { RefusedNativeKind, SkipLog, SkippedNativeContent, UnsupportedNativeContent } from './skippedNativeContent.ts';
 import type { Length, PdfDate } from '@pdfwright/core';
 
 import { InvalidArgumentError, ParseError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
+import { allocateBytes } from '@pdfwright/core/codec';
 
 import { IllustratorParseError } from '../error/illustratorParseError.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
@@ -51,7 +54,9 @@ import { formatNativeNumber, nativeFractionDigits } from '../native/formatNative
 import { gradientRamp, canonicalLinear, radialRamp } from '../native/gradientRamp.ts';
 
 import { clippedMessage } from './nativeMessage.ts';
-import { matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes, tokenizeNative } from './nativeTokenizer.ts';
+import { ARRAY_KEY, POINT_KEY, outlineNative } from './nativeOutline.ts';
+import { NativeScanner, matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes } from './nativeTokenizer.ts';
+import { unboundedWork } from './nativeWork.ts';
 import { skipLog } from './skippedNativeContent.ts';
 
 export interface NativeReadResult {
@@ -62,17 +67,15 @@ export interface NativeReadResult {
   readonly skipped: ReadonlyArray<SkippedNativeContent>;
 }
 
-interface LineRecord {
-  readonly text: string;
-  readonly offset: number;
-}
-
 interface Cursor {
   peek: () => NativeRecord | undefined;
-  peekOffset: (offset: number) => NativeRecord | undefined;
+  /** The record `ahead` records past the next one, for a look-ahead of a fixed few. */
+  peekAhead: (ahead: number) => NativeRecord | undefined;
+  /** The next record, which must be a line, and the lines after it up to the first record that is not one, read again as they are asked for and not kept. */
+  linesAhead: () => Generator<LineRecord, void, undefined>;
   takeRecord: () => LineRecord;
   takeLine: () => string;
-  takeData: () => Extract<NativeRecord, { kind: 'rasterData' }>;
+  takeData: () => RasterPlanes;
   done: () => boolean;
   /** Byte offset of the next record, or of the last record once every record is taken. */
   at: () => number;
@@ -82,6 +85,13 @@ interface Cursor {
   modelY: (nativeY: number, offset: number) => number;
   /** The first artboard's lower-left corner in native coordinates, which a model coordinate is measured from. */
   readonly corner: readonly [x: number, y: number];
+  readonly work: NativeWork;
+}
+
+/** The native data and the count of what reading it does. */
+interface NativeSource {
+  readonly native: Uint8Array;
+  readonly work: NativeWork;
 }
 
 const unsupported = (message: string, offset: number): UnsupportedFeatureError =>
@@ -89,35 +99,71 @@ const unsupported = (message: string, offset: number): UnsupportedFeatureError =
 
 type ModelAxes = Pick<Cursor, 'modelX' | 'modelY' | 'corner'>;
 
-const cursorFrom = (records: ReadonlyArray<NativeRecord>, { modelX, modelY, corner }: ModelAxes): Cursor => {
-  let index = 0;
-  const at = (): number => records[index]?.offset ?? records.at(-1)?.offset ?? 0;
+// The charge of parsing one line of artwork, beside that of finding it: a line of a few numbers costs about as much as inflating a hundred bytes.
+const LAYER_LINE_WEIGHT = 112;
+
+// What the model keeps, in bytes as measured on V8 and rounded up: an object with its geometry, fill, stroke and place in the model, a line segment, a curve segment, and a spot definition or gradient stop with its place in the maps that compare them, beside its text.
+const OBJECT_BYTES = 768;
+const LINE_BYTES = 144;
+const CURVE_BYTES = 288;
+const SPOT_BYTES = 640;
+const IDENTITY_BYTES = 160;
+
+// Holds the next record and the few looked at past it, and no more, so that a layer of any number of lines is read in the same memory.
+const cursorFrom = ({ native, work }: NativeSource, { start, end }: LayerSpan, { modelX, modelY, corner }: ModelAxes): Cursor => {
+  const scanner = new NativeScanner(native, work, start, end);
+  const next: Array<NativeRecord> = [];
+  let last = start;
+  const peekAhead = (ahead: number): NativeRecord | undefined => {
+    while (next.length <= ahead) {
+      const record = scanner.next();
+      if (record === undefined) {
+        return undefined;
+      }
+      work.charge(LAYER_LINE_WEIGHT);
+      next.push(record);
+    }
+    return next[ahead];
+  };
+  const at = (): number => peekAhead(0)?.offset ?? last;
+  const take = (): NativeRecord | undefined => {
+    last = at();
+    return next.shift();
+  };
   const takeRecord = (): LineRecord => {
-    const offset = at();
-    const record = records[index++];
+    const record = take();
     if (record?.kind !== 'line') {
-      throw unsupported('expected a native text line', offset);
+      throw unsupported('expected a native text line', last);
     }
     return record;
   };
   return {
-    peek: () => records[index],
-    peekOffset: offset => records[index + offset],
+    peek: () => peekAhead(0),
+    peekAhead,
+    *linesAhead() {
+      if (peekAhead(0)?.kind !== 'line') {
+        return;
+      }
+      const ahead = new NativeScanner(native, work, at(), end);
+      for (let record = ahead.next(); record?.kind === 'line'; record = ahead.next()) {
+        yield record;
+      }
+    },
     takeRecord,
     takeLine: () => takeRecord().text,
     takeData: () => {
-      const offset = at();
-      const record = records[index++];
+      const record = take();
       if (record?.kind !== 'rasterData') {
-        throw unsupported('expected a raster payload', offset);
+        throw unsupported('expected a raster payload', last);
       }
       return record;
     },
-    done: () => index >= records.length,
+    done: () => peekAhead(0) === undefined,
     at,
     modelX,
     modelY,
     corner,
+    work,
   };
 };
 
@@ -168,7 +214,8 @@ const SEGMENT_OPERANDS = new Map([
 // Illustrator writes a curve whose first control point lies on the current point with v (V at a corner anchor) and one whose second control point lies on its end with y (Y), as the PDF operators v and y do; ISO 32000-1:2008, 8.5.2.1, Table 59.
 const parseSubpath = (cursor: Cursor): Subpath => {
   const first = cursor.takeRecord();
-  const firstTokens = first.text.split(' ');
+  // One token more than a line of this kind holds is enough to refuse a longer one, whose tokens would otherwise all be kept.
+  const firstTokens = first.text.split(' ', 4);
   if (firstTokens.length !== 3 || firstTokens.at(-1) !== 'm') {
     throw unsupported(`native path must start with m, got ${first.text}`, first.offset);
   }
@@ -182,16 +229,17 @@ const parseSubpath = (cursor: Cursor): Subpath => {
       break;
     }
     const offset = cursor.at();
-    const tokens = line.split(' ');
-    const operator = tokens.at(-1) ?? '';
+    const operator = line.slice(line.lastIndexOf(' ') + 1);
     const operands = SEGMENT_OPERANDS.get(operator);
     if (operands === undefined) {
       break;
     }
+    const tokens = line.split(' ', operands + 2);
     // A segment line holds its operands and its operator and nothing else, so a second operator on the line is never dropped.
     if (tokens.length !== operands + 1) {
       throw unsupported(`unsupported native path segment ${line}`, offset);
     }
+    cursor.work.hold(operands === 2 ? LINE_BYTES : CURVE_BYTES);
     const smooth = operator === operator.toLowerCase();
     let segment: Segment;
     if (operator === 'L' || operator === 'l') {
@@ -438,7 +486,6 @@ interface GradientLibrary {
   readonly allUsed: () => boolean;
 }
 
-const GRADIENT_BEGIN = [/^%AI5_BeginGradient: /u, /^$/u] as const;
 const GRADIENT_DEFINITION = [/^/u, /^ (\S+) (\S+) Bd$/u] as const;
 // A stop: its colour, the colour type (1 process, 3 a spot with its CMYK alternate), two operands that are 1 6 in the form written, and the midpoint and ramp point as percentages; the line ends in a comment, %_BS, and a twin commented out with %_ that ends in Bs follows it.
 const PROCESS_STOP = /^(\S+) (\S+) (\S+) (\S+) 1 (\S+) (\S+) (\S+) (\S+) %_BS$/u;
@@ -509,15 +556,18 @@ const readStop = (first: LineRecord, twin: LineRecord): StopRead => {
 };
 
 // Files saved by Illustrator 28 to 31 list type 0 stops backwards and type 1 stops from the centre out.
-const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: number, bytes: Uint8Array): GradientRead => {
-  let next = index + 1;
+// Reads the definition whose %AI5_BeginGradient line starts at `begin`; `last` is the offset of the native data's last record.
+const readGradientDefinition = ({ native, work }: NativeSource, begin: number, bytes: Uint8Array, last: number): GradientRead => {
+  const scanner = new NativeScanner(native, work, begin);
   const take = (): LineRecord => {
-    const record = records[next++];
+    work.charge(LAYER_LINE_WEIGHT);
+    const record = scanner.next();
     if (record?.kind !== 'line') {
-      throw unsupported('native gradient definition is unterminated', record?.offset ?? records.at(-1)?.offset ?? 0);
+      throw unsupported('native gradient definition is unterminated', record?.offset ?? last);
     }
     return record;
   };
+  take();
   const head = take();
   const definition = matchLiteralLine(head.text, ...GRADIENT_DEFINITION);
   if (definition === undefined || spotNameKey(parseNativeLiteralBytes(definition[1] ?? '', head.offset)) !== spotNameKey(bytes)) {
@@ -539,6 +589,7 @@ const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: num
     if (written.length === count) {
       throw unsupported(`native gradient holds more than its ${String(count)} stops`, line.offset);
     }
+    work.hold(SPOT_BYTES + 4 * line.text.length);
     written.push(readStop(line, take()));
   }
   if (written.length !== count) {
@@ -575,26 +626,7 @@ const readGradientDefinition = (records: ReadonlyArray<NativeRecord>, index: num
   return { kind, name, stops, spotOffsets };
 };
 
-const gradientLibrary = (records: ReadonlyArray<NativeRecord>): GradientLibrary => {
-  // The record index of each name's only definition, or 'several'.
-  const found = new Map<string, number | 'several'>();
-  let inSetup = false;
-  for (const [index, record] of records.entries()) {
-    if (record.kind !== 'line') {
-      continue;
-    }
-    if (record.text === '%%BeginSetup') {
-      inSetup = true;
-    } else if (record.text === '%%EndSetup') {
-      break;
-    } else if (inSetup) {
-      const begin = matchLiteralLine(record.text, ...GRADIENT_BEGIN);
-      if (begin !== undefined) {
-        const key = spotNameKey(parseNativeLiteralBytes(begin[1] ?? '', record.offset));
-        found.set(key, found.has(key) ? 'several' : index);
-      }
-    }
-  }
+const gradientLibrary = (source: NativeSource, { gradients: found, last }: NativeOutline): GradientLibrary => {
   const read = new Map<string, GradientRead>();
   return {
     definition: (bytes, offset) => {
@@ -603,11 +635,11 @@ const gradientLibrary = (records: ReadonlyArray<NativeRecord>): GradientLibrary 
       if (known !== undefined) {
         return known;
       }
-      const index = found.get(key);
-      if (index === undefined || index === 'several') {
-        throw unsupported(index === undefined ? 'native gradient has no definition' : 'native gradient has several definitions', offset);
+      const begin = found.get(key);
+      if (begin === undefined || begin === 'several') {
+        throw unsupported(begin === undefined ? 'native gradient has no definition' : 'native gradient has several definitions', offset);
       }
-      const definition = readGradientDefinition(records, index, bytes);
+      const definition = readGradientDefinition(source, begin, bytes, last);
       read.set(key, definition);
       return definition;
     },
@@ -752,9 +784,10 @@ interface LayerState {
   wrapsClip: boolean;
   /** The native opening offset of each group kept in the layer. */
   readonly groupOffsets: WeakMap<Item<Uint8Array>, number>;
+  readonly work: NativeWork;
 }
 
-const initialLayerState = (lock: boolean, registration: RegistrationNames, gradients: GradientLibrary): LayerState => ({
+const initialLayerState = (lock: boolean, registration: RegistrationNames, gradients: GradientLibrary, work: NativeWork): LayerState => ({
   graphic: {
     fill: undefined,
     stroke: undefined,
@@ -782,12 +815,14 @@ const initialLayerState = (lock: boolean, registration: RegistrationNames, gradi
   unusedTransparency: undefined,
   wrapsClip: false,
   groupOffsets: new WeakMap(),
+  work,
 });
 
 const tagged = <T>(state: LayerState, text: string, value: T): Tagged<T> => {
   const known = state.identities.get(text);
   const id = known ?? state.identities.size;
   if (known === undefined) {
+    state.work.hold(IDENTITY_BYTES + 2 * text.length);
     state.identities.set(text, id);
   }
   return { value, id };
@@ -871,18 +906,26 @@ const styleIndex = (value: Decimal, name: string, offset: number): 0 | 1 | 2 => 
 const dashOf = (lengths: string, phaseToken: string | undefined, offset: number): DashPattern => {
   decimalOf(phaseToken, offset);
   const phase = real(phaseToken, offset);
-  const trimmed = lengths.trim();
-  const tokens = trimmed === '' ? [] : trimmed.split(/\s+/u);
-  const decimals = tokens.map(token => decimalOf(token, offset));
-  if (decimals.some(length => length.negative) || (decimals.length > 0 && decimals.every(length => length.digits === ''))) {
+  const array: Array<number> = [];
+  let allZero = true;
+  // The tokens are read one at a time, so that a line of any number of them keeps only their values.
+  for (const [token] of lengths.matchAll(/\S+/gu)) {
+    const { negative, digits } = decimalOf(token, offset);
+    if (negative) {
+      throw new ParseError('native dash lengths are negative or all 0', offset);
+    }
+    allZero &&= digits === '';
+    array.push(real(token, offset));
+  }
+  if (allZero && array.length > 0) {
     throw new ParseError('native dash lengths are negative or all 0', offset);
   }
-  const array = tokens.map(token => real(token, offset));
   return array.length === 0 ? { array, phase: 0 } : { array, phase };
 };
 
 const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolean => {
-  const entries: Array<() => void> = [];
+  // An entry later on the line replaces an earlier one of its operator, so that a line of any number of them keeps one of each.
+  const entries = new Map<string, () => void>();
   STYLE_ENTRY.lastIndex = 0;
   while (STYLE_ENTRY.lastIndex < text.length) {
     const match = STYLE_ENTRY.exec(text);
@@ -892,7 +935,7 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
     const [, value, operator, lengths, phase] = match;
     if (operator === undefined) {
       const dash = dashOf(lengths ?? '', phase, offset);
-      entries.push(() => {
+      entries.set('d', () => {
         setGraphic(state, 'dash', tagged(state, `dash ${JSON.stringify(dash)}`, dash));
       });
       continue;
@@ -900,12 +943,12 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
     const decimal = decimalOf(value, offset);
     if (operator === 'J') {
       const cap = LINE_CAPS[styleIndex(decimal, 'cap', offset)];
-      entries.push(() => {
+      entries.set(operator, () => {
         setGraphic(state, 'cap', cap);
       });
     } else if (operator === 'j') {
       const join = LINE_JOINS[styleIndex(decimal, 'join', offset)];
-      entries.push(() => {
+      entries.set(operator, () => {
         setGraphic(state, 'join', join);
       });
     } else if (operator === 'M') {
@@ -914,20 +957,20 @@ const applyStyleLine = ({ text, offset }: LineRecord, state: LayerState): boolea
         throw new ParseError('native miter limit is below 1', offset);
       }
       const limit = real(value, offset);
-      entries.push(() => {
+      entries.set(operator, () => {
         setGraphic(state, 'miterLimit', limit);
       });
     } else {
       const width = notNegative(value, offset, 'stroke width');
-      entries.push(() => {
+      entries.set(operator, () => {
         setGraphic(state, 'strokeWidth', width);
       });
     }
   }
-  for (const apply of entries) {
+  for (const apply of entries.values()) {
     apply();
   }
-  return entries.length > 0;
+  return entries.size > 0;
 };
 
 // Files saved by Illustrator 28 to 31 use a decimal blend code from 0 through 15 (ISO 32000-1:2008, 11.3.5).
@@ -975,6 +1018,12 @@ const isNamedAppearance = (line: string): boolean => {
   const appearance = matchLiteralLine(line, ...NAMED_APPEARANCE);
   return appearance !== undefined && appearance[1] !== '()';
 };
+
+// The text a paint shares with every equal one. JSON gives each byte of nameBytes a key of its own, many characters long, so such a name, which its bytes determine, is given as text.
+const paintIdentity = (paint: Paint): string =>
+  paint.kind === 'spot' && paint.spot.nameBytes !== undefined
+    ? `bytes ${spotNameKey(paint.spot.nameBytes)} ${JSON.stringify([paint.spot.alternate, paint.tint])}`
+    : JSON.stringify(paint);
 
 // Reads one line that sets state and reports whether it did; any other line is left unread.
 const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
@@ -1027,11 +1076,12 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
       paint = parsePaint(record);
     }
     if (paint.kind === 'spot') {
+      state.work.hold(SPOT_BYTES + 4 * line.length);
       state.spotOffsets.set(paint.spot, record.offset);
     }
     // A paint is identified by its value, so that the same colour written two ways is one paint.
     const channel = FILL_PAINTS.has(operator) ? 'fill' : 'stroke';
-    setGraphic(state, channel, tagged(state, JSON.stringify(paint), paint));
+    setGraphic(state, channel, tagged(state, paintIdentity(paint), paint));
     return true;
   }
   if (TRANSPARENCY_LINE.test(line)) {
@@ -1312,7 +1362,7 @@ const readCompoundMembers = (
     if (consumeStateLine(cursor, state)) {
       continue;
     }
-    const opener = cursor.peekOffset(1);
+    const opener = cursor.peekAhead(1);
     if (line === '0 Ae' && opener?.kind === 'line' && opener.text === 'u') {
       const hidden = hiddenGroup || state.hidden;
       cursor.takeLine();
@@ -1325,6 +1375,7 @@ const readCompoundMembers = (
         cursor.takeLine();
       }
     } else if (isPathStart(line)) {
+      state.work.hold(OBJECT_BYTES);
       const hiddenBefore = state.hidden;
       const object = parsePathObject(cursor, state);
       if (object.gradient !== undefined) {
@@ -1416,6 +1467,12 @@ const matrixWithoutArea = (matrix: RasterMatrix, size: { readonly width: number;
     }
     throw error;
   }
+};
+
+const copyPlane = (plane: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const copy = allocateBytes(plane.length, 'a raster plane');
+  copy.set(plane);
+  return copy;
 };
 
 const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> | Unholdable => {
@@ -1533,6 +1590,10 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
   if (unholdable !== undefined) {
     return unholdable;
   }
+  // The planes are views of the native data until the raster is kept.
+  const planes = data.color.length + (data.alpha?.length ?? 0);
+  cursor.work.charge(planes);
+  cursor.work.hold(planes);
   const base = {
     kind: 'raster',
     ...objectState(transparency),
@@ -1540,13 +1601,13 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
     width,
     height,
     ...placement,
-    ...(data.alpha === undefined ? null : { alpha: data.alpha }),
+    ...(data.alpha === undefined ? null : { alpha: copyPlane(data.alpha) }),
   } as const;
   if (!tinted) {
-    return { ...base, color: { space: gray ? 'gray' : 'cmyk', samples: data.color } };
+    return { ...base, color: { space: gray ? 'gray' : 'cmyk', samples: copyPlane(data.color) } };
   }
   // Files saved by Illustrator at compatibility 17 store a one-component raster of kind 2 as 255 less the Separation samples the page draws, which are ink amounts (ISO 32000-1:2008, 8.6.6.4, NOTE 5); by default this package writes a spot raster as kind 3 with the page's samples.
-  const samples = matrix[9] === '2' ? invertedSamples(data.color) : data.color;
+  const samples = matrix[9] === '2' ? invertedSamples(data.color) : copyPlane(data.color);
   if (swatch !== undefined) {
     return { ...base, color: { space: 'process', swatch, samples, samplesAre: 'ink' } };
   }
@@ -1557,15 +1618,12 @@ const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8Array> 
 };
 
 const isWriterLayerTrailer = (cursor: Cursor): boolean => {
-  const next = cursor.peekOffset(1);
-  const appearance = cursor.peekOffset(2);
-  return (
-    LAYER_TRANSPARENCY.test(peekLine(cursor) ?? '') &&
-    next?.kind === 'line' &&
-    next.text === '0 0 Xd' &&
-    appearance?.kind === 'line' &&
-    appearance.text === '7 () XW'
-  );
+  if (!LAYER_TRANSPARENCY.test(peekLine(cursor) ?? '')) {
+    return false;
+  }
+  const next = cursor.peekAhead(1);
+  const appearance = cursor.peekAhead(2);
+  return next?.kind === 'line' && next.text === '0 0 Xd' && appearance?.kind === 'line' && appearance.text === '7 () XW';
 };
 
 interface Appearance {
@@ -1580,12 +1638,12 @@ const isObjectStart = (line: string): boolean =>
 
 // Whether no object stands between the cursor and the layer's LB. Each look-ahead stops at the next object, and the lines it looks at are read once more afterwards, so the read stays linear.
 const endsLayer = (cursor: Cursor): boolean => {
-  for (let ahead = 0; ; ahead++) {
-    const record = cursor.peekOffset(ahead);
-    if (record?.kind !== 'line' || record.text === 'LB' || isObjectStart(record.text)) {
-      return record?.kind === 'line' && record.text === 'LB';
+  for (const { text } of cursor.linesAhead()) {
+    if (text === 'LB' || isObjectStart(text)) {
+      return text === 'LB';
     }
   }
+  return false;
 };
 
 interface ItemScope {
@@ -1620,9 +1678,9 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     const record = cursor.peek();
     if (record?.kind === 'line' && TRANSPARENCY_LINE.test(record.text)) {
       // The writer puts Xy before the raster's stroke defaults, fill rule and source marker, even after a bare U.
-      const style = cursor.peekOffset(1);
-      const rule = cursor.peekOffset(2);
-      const source = cursor.peekOffset(3);
+      const style = cursor.peekAhead(1);
+      const rule = cursor.peekAhead(2);
+      const source = cursor.peekAhead(3);
       if (
         style?.kind === 'line' &&
         style.text === '0 J 0 j 1 w 10 M []0 d' &&
@@ -1748,19 +1806,22 @@ const checkPluginLine = (opening: LineRecord): void => {
 
 // Whether the cursor stands on plugin art's source art: a group commented out with %_, from %_0 Ae and %_u to %_U and %_9 () XW, that no named appearance follows. The look-ahead stops at the end of the commented lines, which are read once more afterwards, so the read stays linear.
 const isPluginSource = (cursor: Cursor): boolean => {
-  const commented = (ahead: number): string | undefined => {
-    const record = cursor.peekOffset(ahead);
-    return record?.kind === 'line' && record.text.startsWith('%_') ? record.text : undefined;
-  };
-  if (commented(0) !== '%_0 Ae' || commented(1) !== '%_u') {
+  const opener = cursor.peekAhead(1);
+  if (peekLine(cursor) !== '%_0 Ae' || opener?.kind !== 'line' || opener.text !== '%_u') {
     return false;
   }
-  let end = 2;
-  while (commented(end) !== undefined) {
-    end++;
+  let count = 0;
+  let [beforeLast, last]: [string, string] = ['', ''];
+  let after = '';
+  for (const { text } of cursor.linesAhead()) {
+    if (!text.startsWith('%_')) {
+      after = text;
+      break;
+    }
+    count++;
+    [beforeLast, last] = [last, text];
   }
-  const after = cursor.peekOffset(end);
-  return end >= 4 && commented(end - 2) === '%_U' && commented(end - 1) === '%_9 () XW' && !(after?.kind === 'line' && isNamedAppearance(after.text));
+  return count >= 4 && beforeLast === '%_U' && last === '%_9 () XW' && !isNamedAppearance(after);
 };
 
 /** One object as read: an item, a clipping path with the offset a misplaced one is refused at, or a construct the model cannot hold. */
@@ -1915,7 +1976,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
       while (/^[01] (?:A|Ap|Xw)$/u.test(peekLine(cursor) ?? '')) {
         consumeStateLine(cursor, state);
       }
-      const opener = cursor.peekOffset(1);
+      const opener = cursor.peekAhead(1);
       if (peekLine(cursor) !== '0 Ae' || opener?.kind !== 'line' || opener.text !== 'u') {
         throw unsupported(`unknown native layer operator ${line}`, offset);
       }
@@ -1967,6 +2028,7 @@ const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, log: Sk
     if (hidden && isObjectStart(line)) {
       log.refuse(HIDDEN.skip, offset, HIDDEN.description);
     }
+    state.work.hold(OBJECT_BYTES);
     const read = readObject(cursor, scope, state, log, previous === undefined);
     apart = state.loose;
     const { named } = state;
@@ -2117,18 +2179,10 @@ const keptRegistrationName = ({ first, painted, keptSpots, keptSwatches }: Regis
   return first.name === DEFAULT_REGISTRATION_NAME ? undefined : first.name;
 };
 
-const parseLayer = (
-  records: ReadonlyArray<NativeRecord>,
-  axes: ModelAxes,
-  log: SkipLog,
-  spots: SpotAlternates,
-  registration: RegistrationNames,
-  gradients: GradientLibrary,
-): Layer<Uint8Array> => {
-  const cursor = cursorFrom(records, axes);
+const parseLayer = (cursor: Cursor, log: SkipLog, spots: SpotAlternates, registration: RegistrationNames, gradients: GradientLibrary): Layer<Uint8Array> => {
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
-  const lb = lbLine.text.split(' ');
+  const lb = lbLine.text.split(' ', 16);
   // Adobe Illustrator File Format Specification (1998), 9.2: the first operands are visible, preview, enabled, printing, dimmed and hasMultiLayerMasks.
   if (
     lb.length !== 15 ||
@@ -2149,6 +2203,7 @@ const parseLayer = (
   if (!nameLine.text.endsWith(' Ln')) {
     throw unsupported('layer name is missing', nameLine.offset);
   }
+  cursor.work.hold(OBJECT_BYTES + 2 * nameLine.text.length);
   const name = parseNativeLiteral(nameLine.text.slice(0, -3), nameLine.offset);
   const activation = cursor.takeRecord();
   if (activation.text !== '0 AE' && activation.text !== '1 AE') {
@@ -2169,7 +2224,7 @@ const parseLayer = (
   if (!hidden || peekLine(cursor) !== 'LB') {
     expectLine(cursor, '0 Xw');
   }
-  const state = initialLayerState(itemLock, registration, gradients);
+  const state = initialLayerState(itemLock, registration, gradients, cursor.work);
   const mark = log.mark();
   const read = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
   let { items } = read;
@@ -2199,25 +2254,6 @@ const parseLayer = (
   checkKeptSpots(items, state, spots);
   noteKeptNames(items, state);
   return { name, visible: lb[0] === '1', printable: lb[3] === '1', locked: lb[2] === '0', opacity, color, items };
-};
-
-const parseHeader = (records: ReadonlyArray<NativeRecord>): Map<string, LineRecord> => {
-  const header = new Map<string, LineRecord>();
-  for (const record of records) {
-    if (record.kind !== 'line') {
-      continue;
-    }
-    if (record.text === '%%EndComments') {
-      break;
-    }
-    const colon = record.text.indexOf(':');
-    if (colon > 0) {
-      header.set(record.text.slice(0, colon), { text: record.text.slice(colon + 1).trimStart(), offset: record.offset });
-    } else if (record.text.startsWith('%AI5_FileFormat ')) {
-      header.set('%AI5_FileFormat', { text: record.text.slice('%AI5_FileFormat '.length), offset: record.offset });
-    }
-  }
-  return header;
 };
 
 // A number already at native precision can keep its shortest decimal form without exact decimal formatting.
@@ -2265,7 +2301,7 @@ const cropmarksOf = (header: ReadonlyMap<string, LineRecord>): NativeBox & { rea
   if (crop === undefined) {
     throw new UnsupportedFeatureError('native header has no %AI3_Cropmarks');
   }
-  const [left, bottom, right, top, ...rest] = numbers(crop.text.split(' '), crop.offset);
+  const [left, bottom, right, top, ...rest] = numbers(crop.text.split(' ', 5), crop.offset);
   if (left === undefined || bottom === undefined || right === undefined || top === undefined || rest.length > 0 || right <= left || top <= bottom) {
     throw unsupported(`unsupported artboard cropmarks ${crop.text}`, crop.offset);
   }
@@ -2281,59 +2317,103 @@ const ENTRY_DEFAULT_NAME = /^%_([01]) \/Bool \(IsArtboardDefaultName\) ,$/u;
 // The lines of the document data that open a structure, a dictionary, an array or binary data among them, and the lines that close one.
 const STRUCTURE_OPEN = /^%_\/(Document|Dictionary|XMLNode|Array|Binary) :(?: .*)?$/u;
 const STRUCTURE_CLOSE = /^%_;(?: .*)?$/u;
-// A line that names ArtboardArray, a position point or a bleed side as its key, its last word, however it is spaced; a name that merely spells one is no such line.
-const ARRAY_KEY = /\(ArtboardArray\)\s*,\s*$/u;
-const POINT_KEY = /\(PositionPoint[12]\)\s*,\s*$/u;
 const ENTRY_KEY = /\((?:PositionPoint[12]|Name|IsArtboardDefaultName)\)\s*,\s*$|RealPointRelToROrigin\s*$/u;
+// The bytes an open structure takes on the stack that follows them.
+const STRUCTURE_BYTES = 64;
+
+/** One artboard's dictionary, given its lines in turn and then asked for the artboard. */
+interface ArtboardReader {
+  readonly line: (line: LineRecord) => void;
+  readonly end: () => NativeBox;
+}
+
+const refusedEntry = ({ text, offset }: LineRecord): UnsupportedFeatureError => unsupported(`unsupported native artboard line ${text}`, offset);
 
 // Reads one artboard's dictionary, its lines in any order. PositionPoint1 is its top-left corner and PositionPoint2 its bottom-right one, IsArtboardDefaultName says whether its name is a default one, and Name is its name, needed unless that flag is 1; each is there exactly once, written exactly, and a line that names one of them in any other way is refused rather than passed over.
-const artboardOf = (lines: ReadonlyArray<LineRecord>, at: number): NativeBox => {
+const artboardReader = (at: number): ArtboardReader => {
   const points = new Map<string, readonly [number, number]>();
   let name: string | undefined;
   let defaultName: boolean | undefined;
-  for (let index = 0; index < lines.length; index++) {
-    const { text, offset } = lines[index] ?? { text: '', offset: at };
-    const point = ENTRY_POINT.exec(text);
-    const key = ENTRY_POINT_KEY.exec(lines[index + 1]?.text ?? '')?.[1];
-    if (point !== null && key !== undefined) {
-      if (points.has(key)) {
-        throw unsupported(`native artboard has a second ${key}`, offset);
+  // A point line, whose key is the next line.
+  let point: LineRecord | undefined;
+  return {
+    line: line => {
+      const { text, offset } = line;
+      if (point !== undefined) {
+        const key = ENTRY_POINT_KEY.exec(text)?.[1];
+        if (key === undefined) {
+          throw refusedEntry(point);
+        }
+        if (points.has(key)) {
+          throw unsupported(`native artboard has a second ${key}`, point.offset);
+        }
+        const [, x, y] = ENTRY_POINT.exec(point.text) ?? [];
+        points.set(key, [real(x, point.offset), real(y, point.offset)]);
+        point = undefined;
+        return;
       }
-      points.set(key, [real(point[1], offset), real(point[2], offset)]);
-      index++;
-      continue;
-    }
-    const named = ENTRY_NAME.exec(text);
-    const flag = ENTRY_DEFAULT_NAME.exec(text)?.[1];
-    if (named !== null && name === undefined) {
-      name = parseNativeLiteral(named[1] ?? '', offset);
-    } else if (flag !== undefined && defaultName === undefined) {
-      defaultName = flag === '1';
-    } else if (ENTRY_KEY.test(text)) {
-      throw unsupported(`unsupported native artboard line ${text}`, offset);
-    }
-  }
-  const topLeft = points.get('PositionPoint1');
-  const bottomRight = points.get('PositionPoint2');
-  if (topLeft === undefined || bottomRight === undefined || defaultName === undefined || (!defaultName && name === undefined)) {
-    throw unsupported('native artboard lacks a position point, its default-name flag or its name', at);
-  }
-  const [left, top] = topLeft;
-  const [right, bottom] = bottomRight;
-  if (right <= left || top <= bottom) {
-    throw unsupported('native artboard has no area', at);
-  }
-  return { left, bottom, right, top, name: defaultName ? undefined : name, offset: at };
+      if (ENTRY_POINT.test(text)) {
+        point = line;
+        return;
+      }
+      const named = ENTRY_NAME.exec(text);
+      const flag = ENTRY_DEFAULT_NAME.exec(text)?.[1];
+      if (named !== null && name === undefined) {
+        name = parseNativeLiteral(named[1] ?? '', offset);
+      } else if (flag !== undefined && defaultName === undefined) {
+        defaultName = flag === '1';
+      } else if (ENTRY_KEY.test(text)) {
+        throw refusedEntry(line);
+      }
+    },
+    end: () => {
+      if (point !== undefined) {
+        throw refusedEntry(point);
+      }
+      const topLeft = points.get('PositionPoint1');
+      const bottomRight = points.get('PositionPoint2');
+      if (topLeft === undefined || bottomRight === undefined || defaultName === undefined || (!defaultName && name === undefined)) {
+        throw unsupported('native artboard lacks a position point, its default-name flag or its name', at);
+      }
+      const [left, top] = topLeft;
+      const [right, bottom] = bottomRight;
+      if (right <= left || top <= bottom) {
+        throw unsupported('native artboard has no area', at);
+      }
+      return { left, bottom, right, top, name: defaultName ? undefined : name, offset: at };
+    },
+  };
 };
 
-// The artboard array is the array directly in the document data's root dictionary whose closing line is exactly `%_; (ArtboardArray) ,`. The document data's structures are followed in one pass; any other line that names ArtboardArray, a second such array, or a structure left open or closed twice is refused.
-const artboardArrayOf = (lines: ReadonlyArray<LineRecord>): { readonly open: number; readonly close: number } => {
-  const stack: Array<{ readonly kind: string; readonly index: number }> = [];
-  let found: { readonly open: number; readonly close: number } | undefined;
-  for (const [index, { text, offset }] of lines.entries()) {
+/** Byte offsets of the first line of a part of the native data and of the line after its last. */
+type LineRange = Pick<LayerSpan, 'start' | 'end'>;
+
+// The lines of a part of the native data, without the raster data between them.
+const linesOf = function* ({ native, work }: NativeSource, { start, end }: LineRange): Generator<LineRecord, void, undefined> {
+  const scanner = new NativeScanner(native, work, start, end);
+  for (let record = scanner.next(); record !== undefined; record = scanner.next()) {
+    if (record.kind === 'line') {
+      yield record;
+    }
+  }
+};
+
+// The artboard array is the array directly in the document data's root dictionary whose closing line is exactly `%_; (ArtboardArray) ,`. The document data's structures are followed in one pass; any other line that names ArtboardArray, a second such array, or a structure left open or closed twice is refused. The range returned starts with the line that opens the array and ends before the one that closes it.
+const artboardArrayOf = (source: NativeSource, data: LineRange): LineRange => {
+  const stack: Array<{ readonly kind: string; readonly offset: number }> = [];
+  let found: LineRange | undefined;
+  // The first position point of the document data, and the first after the array.
+  let firstPoint: number | undefined;
+  let laterPoint: number | undefined;
+  for (const { text, offset } of linesOf(source, data)) {
+    if (POINT_KEY.test(text)) {
+      firstPoint ??= offset;
+      laterPoint ??= found === undefined ? undefined : offset;
+    }
     const opened = STRUCTURE_OPEN.exec(text)?.[1];
     if (opened !== undefined) {
-      stack.push({ kind: opened, index });
+      source.work.hold(STRUCTURE_BYTES);
+      stack.push({ kind: opened, offset });
       continue;
     }
     if (STRUCTURE_CLOSE.test(text)) {
@@ -2341,13 +2421,14 @@ const artboardArrayOf = (lines: ReadonlyArray<LineRecord>): { readonly open: num
       if (closed === undefined) {
         throw unsupported('native document data closes a structure it never opened', offset);
       }
+      source.work.release(STRUCTURE_BYTES);
       if (ARRAY_KEY.test(text)) {
         const [document, root, ...deeper] = stack;
         const atRoot = document?.kind === 'Document' && root?.kind === 'Dictionary' && deeper.length === 0;
         if (text !== ARTBOARD_ARRAY_END || closed.kind !== 'Array' || !atRoot || found !== undefined) {
           throw unsupported(`unsupported native artboard array end ${text}`, offset);
         }
-        found = { open: closed.index, close: index };
+        found = { start: closed.offset, end: offset };
       }
       continue;
     }
@@ -2357,26 +2438,28 @@ const artboardArrayOf = (lines: ReadonlyArray<LineRecord>): { readonly open: num
   }
   const [open] = stack;
   if (open !== undefined) {
-    throw unsupported('native document data leaves a structure open', lines[open.index]?.offset ?? 0);
+    throw unsupported('native document data leaves a structure open', open.offset);
   }
   if (found === undefined) {
-    throw unsupported('native document data has no artboard array', lines[0]?.offset ?? 0);
+    throw unsupported('native document data has no artboard array', data.start);
   }
-  const { open: start, close: end } = found;
   // A position point outside the artboard array would place an artboard the array leaves out.
-  const stray = lines.find((line, index) => (index < start || index > end) && POINT_KEY.test(line.text));
+  const stray = firstPoint !== undefined && firstPoint < found.start ? firstPoint : laterPoint;
   if (stray !== undefined) {
-    throw unsupported('native artboard entry outside the artboard array', stray.offset);
+    throw unsupported('native artboard entry outside the artboard array', stray);
   }
   return found;
 };
 
 // Every artboard is a dictionary directly in the artboard array, opened by exactly `%_/Dictionary :` and closed by exactly `%_; ,`. The dictionaries are counted before any is read, so the 1001st is refused for the count whatever it holds; then any other line in the array, and a structure inside a dictionary, are refused. Both passes read each line once.
-const artboardEntries = (lines: ReadonlyArray<LineRecord>, { open, close }: { readonly open: number; readonly close: number }): Array<NativeBox> => {
+const artboardEntries = (source: NativeSource, array: LineRange): Array<NativeBox> => {
   let depth = 0;
   let count = 0;
-  for (let index = open + 1; index < close; index++) {
-    const text = lines[index]?.text ?? '';
+  for (const { text, offset } of linesOf(source, array)) {
+    // The line that opens the array.
+    if (offset === array.start) {
+      continue;
+    }
     if (STRUCTURE_OPEN.test(text)) {
       count += depth === 0 ? 1 : 0;
       if (count > ARTBOARD_LIMIT) {
@@ -2388,22 +2471,27 @@ const artboardEntries = (lines: ReadonlyArray<LineRecord>, { open, close }: { re
     }
   }
   if (count === 0) {
-    throw unsupported('native artboard array holds no artboard', lines[open]?.offset ?? 0);
+    throw unsupported('native artboard array holds no artboard', array.start);
   }
   const entries: Array<NativeBox> = [];
-  let start: number | undefined;
-  for (let index = open + 1; index < close; index++) {
-    const { text, offset } = lines[index] ?? { text: '', offset: 0 };
-    if (start === undefined) {
+  let reader: ArtboardReader | undefined;
+  for (const line of linesOf(source, array)) {
+    const { text, offset } = line;
+    if (offset === array.start) {
+      continue;
+    }
+    if (reader === undefined) {
       if (text !== '%_/Dictionary :') {
         throw unsupported(`native artboard array holds the line ${text}`, offset);
       }
-      start = index;
+      reader = artboardReader(offset);
     } else if (text === '%_; ,') {
-      entries.push(artboardOf(lines.slice(start + 1, index), lines[start]?.offset ?? 0));
-      start = undefined;
+      entries.push(reader.end());
+      reader = undefined;
     } else if (STRUCTURE_OPEN.test(text) || STRUCTURE_CLOSE.test(text)) {
       throw unsupported('native artboard dictionary holds a structure of its own', offset);
+    } else {
+      reader.line(line);
     }
   }
   return entries;
@@ -2421,51 +2509,43 @@ interface ArtboardsRead extends ModelAxes {
 }
 
 // The bleed on one side: its line written exactly, at most once, or none for 0; a line that names it in any other way is refused rather than passed over.
-const bleedOf = (lines: ReadonlyArray<LineRecord>, side: string): number => {
-  const key = `Bleed${side}Value`;
-  const exact = new RegExp(String.raw`^%_(\S+) /Real \(${key}\) ,$`, 'u');
-  const named = new RegExp(String.raw`\(${key}\)\s*,\s*$`, 'u');
-  let value: number | undefined;
-  for (const { text, offset } of lines) {
-    if (!named.test(text)) {
-      continue;
-    }
-    const match = exact.exec(text);
-    if (match === null || value !== undefined) {
-      throw unsupported(`unsupported native bleed line ${text}`, offset);
-    }
-    value = notNegative(match[1], offset, 'bleed');
+const bleedOf = (named: ReadonlyMap<string, ReadonlyArray<LineRecord>>, side: string): number => {
+  const [first, second] = named.get(side) ?? [];
+  if (first === undefined) {
+    return 0;
   }
-  return value ?? 0;
+  const exact = new RegExp(String.raw`^%_(\S+) /Real \(Bleed${side}Value\) ,$`, 'u').exec(first.text);
+  if (exact === null) {
+    throw unsupported(`unsupported native bleed line ${first.text}`, first.offset);
+  }
+  const value = notNegative(exact[1], first.offset, 'bleed');
+  if (second !== undefined) {
+    throw unsupported(`unsupported native bleed line ${second.text}`, second.offset);
+  }
+  return value;
 };
 
 // The difference of two native numbers from their exact decimals, rounded to native precision, so that an artboard far from the origin keeps its size to native precision.
 const exactDifference = (high: number, low: number, offset: number): number => nativePrecision(subtract(pt(high), pt(low)), offset);
 
-const parseArtboards = (records: ReadonlyArray<NativeRecord>, header: ReadonlyMap<string, LineRecord>): ArtboardsRead => {
+const parseArtboards = (source: NativeSource, { header, artboards: named }: NativeOutline): ArtboardsRead => {
   const crop = cropmarksOf(header);
-  const lines = records.flatMap(record => (record.kind === 'line' ? [record] : []));
   let boxes: Array<NativeBox> = [];
   // Native data that names no artboard array and no position point anywhere has one artboard, its cropmarks; otherwise the document data must hold exactly one artboard array, between exactly one begin line and the end line after it.
-  const artboardLine = lines.find(line => ARRAY_KEY.test(line.text) || POINT_KEY.test(line.text));
-  if (artboardLine !== undefined) {
-    if (!lines.some(line => ARRAY_KEY.test(line.text))) {
-      throw unsupported('native artboard entry outside an artboard array', artboardLine.offset);
+  if (named.firstKey !== undefined) {
+    if (!named.namesArray) {
+      throw unsupported('native artboard entry outside an artboard array', named.firstKey);
     }
-    const begins = lines.flatMap((line, index) => (line.text === '%AI9_BeginDocumentData' ? [index] : []));
-    const [begin, secondBegin] = begins;
-    const end = begin === undefined ? -1 : lines.findIndex((line, index) => index > begin && line.text.startsWith('%AI9_EndDocumentData'));
-    if (begin === undefined || secondBegin !== undefined || end === -1 || lines[end]?.text !== '%AI9_EndDocumentData') {
-      throw unsupported('native data has an artboard array outside document data it can read', lines[end]?.offset ?? lines[begin ?? 0]?.offset ?? 0);
+    const { documentData: data } = named;
+    if (data === undefined || data.repeated || data.end?.text !== '%AI9_EndDocumentData') {
+      throw unsupported('native data has an artboard array outside document data it can read', data?.end?.offset ?? data?.offset ?? 0);
     }
-    const data = lines.slice(begin + 1, end);
-    boxes = artboardEntries(data, artboardArrayOf(data));
+    boxes = artboardEntries(source, artboardArrayOf(source, { start: data.start, end: data.end.offset }));
   }
   // With one artboard the cropmarks place it and name the native origin, and its name is the first Name entry's unless an entry marks it a default one, as when the model held a single artboard; with several, each entry places and names its own, and the cropmarks must be one of them.
-  const nameLine = lines.find(line => line.text.endsWith('/UnicodeString (Name) ,'));
-  const nameMatch = ENTRY_NAME.exec(nameLine?.text ?? '');
-  const unnamed = lines.some(line => line.text === '%_1 /Bool (IsArtboardDefaultName) ,');
-  const cropName = nameMatch === null || unnamed ? undefined : parseNativeLiteral(nameMatch[1] ?? '', nameLine?.offset ?? 0);
+  const { firstName } = named;
+  const nameMatch = ENTRY_NAME.exec(firstName?.text ?? '');
+  const cropName = nameMatch === null || named.defaultName ? undefined : parseNativeLiteral(nameMatch[1] ?? '', firstName?.offset ?? 0);
   if (boxes.length < 2) {
     boxes = [{ ...crop, name: cropName }];
   } else if (!boxes.some(box => sameEdges(box, crop))) {
@@ -2485,7 +2565,7 @@ const parseArtboards = (records: ReadonlyArray<NativeRecord>, header: ReadonlyMa
     const artboard: Artboard = { x: measure(left, first.left, offset), y: measure(bottom, first.bottom, offset), width, height };
     return name === undefined ? artboard : { ...artboard, name };
   });
-  const [left, right, top, bottom] = ['Left', 'Right', 'Top', 'Bottom'].map(side => bleedOf(lines, side));
+  const [left, right, top, bottom] = ['Left', 'Right', 'Top', 'Bottom'].map(side => bleedOf(named.bleed, side));
   const origin = first.left !== 0 ? undefined : first.bottom === 0 ? 'artboard-bottom-left' : first.top === 0 ? 'artboard-top-left' : undefined;
   return {
     artboards,
@@ -2497,105 +2577,46 @@ const parseArtboards = (records: ReadonlyArray<NativeRecord>, header: ReadonlyMa
   };
 };
 
-// Gradient definitions are read only when a path uses them, so their marker is reported while any is unused.
-const unknownSetupBlocks = (records: ReadonlyArray<NativeRecord>, gradientsUsed: boolean): Array<string> => {
-  const blocks = new Set<string>();
-  let inSetup = false;
-  for (const record of records) {
-    if (record.kind !== 'line') {
-      continue;
-    }
-    if (record.text === '%%BeginSetup') {
-      inSetup = true;
-    } else if (record.text === '%%EndSetup') {
-      inSetup = false;
-    } else if (inSetup) {
-      const marker = /^%AI\d+_Begin\S*/u.exec(record.text)?.[0];
-      if (
-        marker !== undefined &&
-        marker !== '%AI5_BeginPalette' &&
-        marker !== '%AI9_BeginDocumentData' &&
-        (marker !== '%AI5_BeginGradient:' || !gradientsUsed)
-      ) {
-        blocks.add(marker);
-      }
-    }
-  }
-  return [...blocks];
-};
-
-/** The record index of a `%AI5_BeginLayer` and of the `%AI5_EndLayer--` that closes it. */
-export interface LayerSpan {
-  readonly start: number;
-  readonly end: number;
-}
-
-const isEndLayer = (record: NativeRecord | undefined): boolean => record?.kind === 'line' && record.text === '%AI5_EndLayer--';
-
-/** Finds the span of every top-level native layer. */
-export const layerSpans = (records: ArrayLike<NativeRecord>): Array<LayerSpan> => {
-  const spans: Array<LayerSpan> = [];
-  for (let index = 0; index < records.length; index++) {
-    const record = records[index];
-    if (record?.kind !== 'line' || record.text !== '%AI5_BeginLayer') {
-      continue;
-    }
-    // The search for the closing line starts after the opening one, so every record is read once and the scan is linear in the number of records.
-    let end = index + 1;
-    while (end < records.length && !isEndLayer(records[end])) {
-      end += 1;
-    }
-    if (end === records.length) {
-      throw new ParseError('native layer is unterminated', record.offset);
-    }
-    spans.push({ start: index, end });
-    index = end;
-  }
-  return spans;
-};
-
-const isLine = (record: NativeRecord | undefined, text: string): boolean => record?.kind === 'line' && record.text === text;
+// The setup section's markers of blocks the reader does not read. Gradient definitions are read only when a path uses them, so their marker is reported while any is unused.
+const unknownSetupBlocks = (markers: ReadonlySet<string>, gradientsUsed: boolean): Array<string> =>
+  [...markers].filter(marker => marker !== '%AI5_BeginPalette' && marker !== '%AI9_BeginDocumentData' && (marker !== '%AI5_BeginGradient:' || !gradientsUsed));
 
 // The page's artwork lies between %%EndSetup and %%PageTrailer, all of it in top-level layers, as in this package's output and as observed in files saved by Illustrator 28 to 31; a record there other than a comment would be artwork no layer holds, so it is refused rather than left out unreported.
-const refuseOutsideLayers = (records: ReadonlyArray<NativeRecord>, spans: ReadonlyArray<LayerSpan>): void => {
-  const setupEnd = records.findIndex(record => isLine(record, '%%EndSetup'));
-  const [first] = spans;
+const refuseOutsideLayers = ({ layers: [first], setupEnd, outsideLayers }: NativeOutline): void => {
   // Without %%EndSetup before the first layer nothing tells setup from artwork, so the data is refused rather than read with what lies before the layer unchecked.
-  if (setupEnd === -1 || (first !== undefined && setupEnd > first.start)) {
-    throw unsupported('native data has no %%EndSetup before its layers', records[first?.start ?? 0]?.offset ?? 0);
+  if (setupEnd === undefined || (first !== undefined && setupEnd > first.start)) {
+    throw unsupported('native data has no %%EndSetup before its layers', first?.start ?? 0);
   }
-  let index = setupEnd + 1;
-  for (const span of [...spans, { start: records.length, end: records.length }]) {
-    for (; index < span.start; index++) {
-      const record = records[index];
-      if (record === undefined || isLine(record, '%%PageTrailer')) {
-        return;
-      }
-      if (record.kind !== 'line' || !record.text.startsWith('%')) {
-        throw unsupported('native content outside a layer', record.offset);
-      }
-    }
-    index = span.end + 1;
+  if (outsideLayers !== undefined) {
+    throw unsupported('native content outside a layer', outsideLayers);
   }
 };
 
 /**
  * Reads the supported native layer grammar into model coordinates, measured from the first artboard's lower-left corner wherever the native data puts it; the full PDF page date supplies the seconds and zone the native header drops.
  *
- * Content the model cannot hold is left out and counted in `skipped` by kind, or raises `IllustratorUnsupportedFeatureError` with the reason that names its kind when `unsupportedContent` is `'refuse'`. Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, other grammar outside what the reader supports raises `UnsupportedFeatureError`, groups and clipping groups nested deeper than the writer allows, more than `ARTBOARD_LIMIT` artboards and a line longer than `NATIVE_LINE_LIMIT` raise `ResourceLimitError`.
+ * Content the model cannot hold is left out and counted in `skipped` by kind, or raises `IllustratorUnsupportedFeatureError` with the reason that names its kind when `unsupportedContent` is `'refuse'`. Malformed bytes, numbers and strings raise `ParseError` with their offset in the native data, other grammar outside what the reader supports raises `UnsupportedFeatureError`, groups and clipping groups nested deeper than the writer allows, more than `ARTBOARD_LIMIT` artboards and a line longer than `NATIVE_LINE_LIMIT` raise `ResourceLimitError`, as does a read past the limits of `work`, which counts the bytes and lines read and what the document read holds.
  */
-export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupportedContent: UnsupportedNativeContent = 'skip'): NativeReadResult => {
-  const records = tokenizeNative(native);
-  const header = parseHeader(records);
-  const frame = parseArtboards(records, header);
+export const readNative = (
+  native: Uint8Array,
+  lastModified: PdfDate,
+  unsupportedContent: UnsupportedNativeContent = 'skip',
+  work: NativeWork = unboundedWork(),
+): NativeReadResult => {
+  const source = { native, work };
+  const outline = outlineNative(native, work);
+  const { header } = outline;
+  const frame = parseArtboards(source, outline);
   const { artboards, bleed } = frame;
+  if (outline.openLayer !== undefined) {
+    throw new ParseError('native layer is unterminated', outline.openLayer);
+  }
+  refuseOutsideLayers(outline);
   const log = skipLog(unsupportedContent);
-  const spans = layerSpans(records);
-  refuseOutsideLayers(records, spans);
   const spots: SpotAlternates = new Map();
   const registration: RegistrationNames = { first: undefined, painted: false, keptSpots: new Map(), keptSwatches: new Map(), keptGradients: new Set() };
-  const gradients = gradientLibrary(records);
-  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots, registration, gradients));
+  const gradients = gradientLibrary(source, outline);
+  const layers = outline.layers.map(span => parseLayer(cursorFrom(source, span, frame), log, spots, registration, gradients));
   const title = header.get('%%Title');
   const registrationName = keptRegistrationName(registration);
   const read: IllustratorDocument<Uint8Array> = {
@@ -2607,5 +2628,11 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   };
   const document = registrationName === undefined ? read : { ...read, registrationName };
   const values = new Map([...header].map(([key, line]) => [key, line.text]));
-  return { document, nativeOrigin: frame.origin, header: values, unknownBlocks: unknownSetupBlocks(records, gradients.allUsed()), skipped: log.report() };
+  return {
+    document,
+    nativeOrigin: frame.origin,
+    header: values,
+    unknownBlocks: unknownSetupBlocks(outline.setupMarkers, gradients.allUsed()),
+    skipped: log.report(),
+  };
 };

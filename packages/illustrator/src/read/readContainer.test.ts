@@ -36,6 +36,7 @@ import { writeIllustratorPdfExample } from '../testing/writeIllustratorPdfExampl
 import { encodeRawFrame, encodeZstandardFrame } from '../zstd/frame.ts';
 
 import { IllustratorContainerError } from './illustratorContainerError.ts';
+import { NativeWork } from './nativeWork.ts';
 import { readIllustratorContainer, readPrivateStream } from './readContainer.ts';
 import { readIllustratorPdf } from './readIllustratorPdf.ts';
 
@@ -64,9 +65,10 @@ describe('Illustrator container reader', () => {
       illustratorShapedPdf({ streams: [metaStream, block], privateEntries: '/ContainerVersion 9 /NumBlock 1' }),
       decodeZstandard,
     );
-    const { pageTrimSize, pageSpotColorants, metaData: readMetaData, versions, ...data } = facts;
+    const { pageTrimSize, pageSpotColorants, metaData: readMetaData, versions, work, ...data } = facts;
     expect(pageTrimSize(0)).toStrictEqual([pt(200), pt(200)]);
     expect(pageSpotColorants([0])).toStrictEqual([]);
+    expect(work).toBeInstanceOf(NativeWork);
     expect(readMetaData()).toStrictEqual(metaData);
     expect(versions()).toStrictEqual({ containerVersion: 9, creatorVersion: undefined, roundtripStreamType: undefined, roundtripVersion: undefined });
     expect(data).toStrictEqual({
@@ -80,6 +82,7 @@ describe('Illustrator container reader', () => {
       pageDate: encoder.encode(SHAPED_DATE),
       applicationDate: encoder.encode(SHAPED_DATE),
       native,
+
       pageCount: 1,
     });
   });
