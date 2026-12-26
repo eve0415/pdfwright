@@ -83,6 +83,8 @@ const clip = (value: number, low: number, high: number): number => Math.min(high
 const interpolate = (value: number, source: readonly [number, number], target: readonly [number, number]): number =>
   source[0] === source[1] ? target[0] : target[0] + ((value - source[0]) * (target[1] - target[0])) / (source[1] - source[0]);
 
+const finite = (value: number): number => clip(value, -Number.MAX_VALUE, Number.MAX_VALUE);
+
 type Evaluate = (input: ReadonlyArray<number>) => Array<number>;
 
 interface FunctionEntries {
@@ -204,8 +206,11 @@ const evaluateExponential = (entries: FunctionEntries, domain: Array<number>): E
   if (exponent < 0 && low <= 0 && high >= 0) {
     throw new ParseError('exponential function with a negative N must not have 0 in its Domain', 0);
   }
-  return input =>
-    c0.map((start, index) => start + deterministicExp(clip(input[0] ?? 0, domain[0] ?? 0, domain[1] ?? 0), exponent) * ((c1[index] ?? 0) - start));
+  return input => {
+    // A power past the largest double is taken as that double, so that a component whose C0 equals its C1 keeps it whatever the power, and no output is NaN or infinite.
+    const power = finite(deterministicExp(clip(input[0] ?? 0, domain[0] ?? 0, domain[1] ?? 0), exponent));
+    return c0.map((start, index) => finite(start + power * finite((c1[index] ?? 0) - start)));
+  };
 };
 
 const evaluateStitched = (entries: FunctionEntries, domain: Array<number>, recurse: (item: PdfDirectObject) => PdfFunction): Evaluate => {

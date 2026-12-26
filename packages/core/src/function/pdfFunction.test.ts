@@ -407,6 +407,17 @@ describe('exponential functions', () => {
     expect([pair([0.5]), clipped([0.25]), clipped([1])]).toStrictEqual([[0.5, 1], [0.25], [0.5]]);
   });
 
+  // 1000^200 is past the largest double; the first output does not depend on it, and the others lie past the end of the Range on either side, or without a Range at the end of the doubles.
+  it('gives finite outputs where the power overflows', () => {
+    const entries = { Domain: numbers([0, 1000]), C0: numbers([0.25, 0, 1]), C1: numbers([0.25, 1, 0]), N: pdfInteger(200) };
+    const ranged = createPdfFunction(functionObject(2, { ...entries, Range: numbers([0, 1, 0, 1, 0, 1]) }));
+    const unranged = createPdfFunction(functionObject(2, entries));
+    expect([ranged([1000]), unranged([1000])]).toStrictEqual([
+      [0.25, 1, 0],
+      [0.25, Number.MAX_VALUE, -Number.MAX_VALUE],
+    ]);
+  });
+
   // ISO 32000-1:2008, 7.10.3, Table 40: the function has one input, C0 and C1 have one value per output, and N is required.
   it.each([
     ['C0 and C1 of different lengths', { C0: numbers([0, 0]), N: pdfInteger(1) }, /differ/],
