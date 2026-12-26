@@ -1170,6 +1170,16 @@ const fontListingSource = (values: number): Uint8Array =>
     { number: 11, body: '<</Type/Page/Parent 2 0 R/Resources<</Font<</F 20 0 R>>>>>>' },
     { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont/Other/Pad${pad(values)}>>` },
   ]);
+// A page of the named Properties whose catalog holds a Version, one optional content group, the output intents `intents` and `values` padding values.
+const versionedSource = (properties: string, intents: string, values: number): Uint8Array =>
+  makePdf(
+    `/Resources<</Properties<<${properties}>>>>`,
+    [{ number: 5, body: '<</Type/OCG/Name(L)>>' }, outputIntent(6, 'C')],
+    `/Version/1.7/OCProperties<</OCGs[5 0 R]/D<<>>>>/OutputIntents[${intents}]/Padding${pad(values)}`,
+  );
+// What 1,000 padding values more in the catalog cost: with no parsed object kept, each read of the catalog counts them.
+const versionedGrowth = (properties: string, intents: string): ReturnType<typeof growth> =>
+  growth(versionedSource(properties, intents, 10), versionedSource(properties, intents, 1010), { parsedObjectCacheBytes: 0 });
 // A classic file of the page and `objects` with `filler` written between the cross-reference offset of each object `padded` names and its header, the offset naming the filler's first byte.
 const fillerBeforeHeaders = (page: string, objects: ReadonlyArray<TestObject>, padded: ReadonlyArray<number>, filler: string): Uint8Array => {
   const pdf = buildPdf([
@@ -1442,6 +1452,12 @@ describe('placePage counts every read of an object it does not copy', () => {
   it("counts listing the document's fonts when the target is the source", () => {
     const { outcomes, charged, counted } = growth(fontListingSource(1), fontListingSource(20_000), {}, true);
     expect([outcomes, counted, charged > 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
+  });
+
+  it('reads the catalog no more often for a layer name and an output intent, whose text the catalog Version decodes', () => {
+    const neither = versionedGrowth('', '');
+    expect(neither.outcomes).toStrictEqual(['placed', 'placed']);
+    expect([versionedGrowth('/L 5 0 R', ''), versionedGrowth('', '6 0 R')]).toStrictEqual([neither, neither]);
   });
 
   it('counts a placement inside a capped walkPaints callback once against that cap', () => {

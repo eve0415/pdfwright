@@ -10,7 +10,7 @@ import type { PageCopy } from './copyPage.ts';
 import { checkOptionalContentEntries, readOptionalContentConfiguration } from '../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../content/optionalContentOrder.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
-import { documentVersion } from '../document/documentVersion.ts';
+import { versionWithCatalog } from '../document/documentVersion.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
@@ -666,14 +666,14 @@ export const prepareOptionalContent = (
   }
   const rules = reached.length === 0 || own ? undefined : sourceRules(objects, source);
   // A document placing itself reads the catalog Version only to decode a name marked as UTF-8, the only text strings the version changes (ISO 32000-2:2020, 7.9.2.2), as readTextString does.
-  let version = rules === undefined ? undefined : documentVersion(page.source);
+  let version = rules === undefined ? undefined : versionWithCatalog(page.source, catalog);
   // A name object that many groups share is decoded, and its text held, once.
   const nameTextOf = oncePerObject(read, object => {
     if (object?.kind !== 'string') {
       return '';
     }
     currentMeter().charge(object.bytes.length);
-    return decodeTextString(object.bytes, utf8Marked(object.bytes) ? (version ??= documentVersion(page.source)) : 0).text;
+    return decodeTextString(object.bytes, utf8Marked(object.bytes) ? (version ??= versionWithCatalog(page.source, catalog)) : 0).text;
   });
   const intentsOf = intentReader(read);
   const known = placementHostOf(target)?.optionalGroups;

@@ -14,7 +14,7 @@ import type { SelectedPlacement } from './selectedLayers.ts';
 
 import { selectedGroups } from '../content/optionalContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { documentVersion } from '../document/documentVersion.ts';
+import { versionWithCatalog } from '../document/documentVersion.ts';
 import { formRecordsOf } from '../document/formRecord.ts';
 import { createInheritedCache, inherited, readPlacementBoxes } from '../document/loadedPage.ts';
 import { pageGeometry } from '../document/pageGeometry.ts';
@@ -537,7 +537,7 @@ const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined
   if (array?.kind !== 'array') {
     return [];
   }
-  const version = documentVersion(page.source);
+  const version = versionWithCatalog(page.source, catalog);
   // An array can list one intent many times, and many intents can share the objects that hold their text.
   const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => objects.deref(value);
   const subtypeOf = oncePerObject(deref, chargedNameText);
