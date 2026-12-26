@@ -11,9 +11,9 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { chargedFunction } from '../colour/renderColour.ts';
+import { chargedFunction, isFunctionFailure } from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
-import { FUNCTION_LIMITS, KEPT_SHADING_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';
+import { KEPT_SHADING_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';
 
 /** The most transfer tables one renderPage call keeps at the default keptStateScaleBytes, which scales it. */
 export const KEPT_TRANSFER_TABLES = 256;
@@ -35,9 +35,6 @@ interface Kept {
 
 // The errors a function's build or evaluation fails with that mean the function cannot be used, whatever the call goes on to do.
 type FunctionFailure = ParseError | UnsupportedFeatureError | ResourceLimitError | InvalidArgumentError;
-
-const isFunctionFailure = (error: unknown): error is FunctionFailure =>
-  error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
 
 // The refusal of a function that failed with `error`: the error's class name and its reason, and nothing of its message or stack.
 const failed = (error: FunctionFailure): TransferReading => ({

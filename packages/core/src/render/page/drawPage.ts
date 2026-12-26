@@ -36,6 +36,7 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { blendModeOf } from '../blend.ts';
 import { luminosityByte } from '../composite.ts';
+import { FUNCTION_LIMITS } from '../functionBuild.ts';
 import { drawImage } from '../image/drawImage.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
 import { shadeBand } from '../shading/shadeBand.ts';
@@ -57,7 +58,7 @@ import { paintParts, paintRawPath } from './drawPath.ts';
 import { glyphSubpaths, shapePath } from './drawText.ts';
 import { GlyphUnion } from './glyphUnion.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
-import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
+import { paintStream } from './paintColour.ts';
 import { bufferLimitName } from './renderWarnings.ts';
 import { referenceSubject } from './warningSubject.ts';
 
