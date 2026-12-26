@@ -88,6 +88,8 @@ export interface CharstringVisitor {
   readonly call?: (call: SubroutineCall) => void;
   /** Given, the deprecated seac form of endchar (Adobe Technical Note #5177, Appendix C) ends the glyph and reports its four arguments, the accent's offset and the StandardEncoding codes of the base and accent characters, in place of a refusal. */
   readonly seac?: (adx: number, ady: number, bchar: number, achar: number) => void;
+  /** Called with the steps of the walk when it ends, however it ends, an error a callback of the visitor throws included; for a glyph walked again without reuse, called again with the steps of both walks. */
+  readonly steps?: (count: number) => void;
   /** Given true, the walk computes no bounds and reports them as `empty`, or `undetermined` for a glyph that uses random, for a caller that reads only the width, the steps, the hint masks and the calls. */
   readonly skipBounds?: boolean;
 }
@@ -901,58 +903,65 @@ const walkCharstring = (
   // The walk's flags change inside the closures above, which narrowing does not follow.
   const finished = (): boolean => ended;
   const determined = (): boolean => !undetermined;
-  enter({ kind: 'glyph', index: glyph }, glyphStart, glyphEnd, undefined);
-  while (!finished()) {
-    const frame = top();
-    if (frame.at >= frame.end && lenient) {
-      if (frames.length === 1) {
-        ended = true;
+  const run = (): void => {
+    enter({ kind: 'glyph', index: glyph }, glyphStart, glyphEnd, undefined);
+    while (!finished()) {
+      const frame = top();
+      if (frame.at >= frame.end && lenient) {
+        if (frames.length === 1) {
+          ended = true;
+        } else {
+          leave();
+        }
+        continue;
+      }
+      if (frame.at >= frame.end) {
+        throw invalid(frames.length === 1 ? 'a glyph charstring ends without endchar' : 'a subroutine ends without return or endchar', frame.end);
+      }
+      const at = frame.at;
+      const byte = table[at] ?? 0;
+      charge(1, at);
+      // Adobe Technical Note #5177, 3.2 and Table 1: numbers; 3.3: operators, 12 escaping a second byte.
+      if (byte >= 32 && byte <= 246) {
+        push(byte - 139, at, at, at + 1, frame.serial);
+        frame.at = at + 1;
+      } else if (byte >= 247 && byte <= 254) {
+        needNumber(2, at, frame.end);
+        const magnitude = (byte - (byte <= 250 ? 247 : 251)) * 256 + (table[at + 1] ?? 0) + 108;
+        push(byte <= 250 ? magnitude : -magnitude, at, at, at + 2, frame.serial);
+        frame.at = at + 2;
+      } else if (byte === 28) {
+        needNumber(3, at, frame.end);
+        const value = (table[at + 1] ?? 0) * 256 + (table[at + 2] ?? 0);
+        push(value >= 0x80_00 ? value - 0x1_00_00 : value, at, at, at + 3, frame.serial);
+        frame.at = at + 3;
+      } else if (byte === 255) {
+        needNumber(5, at, frame.end);
+        const value = (((table[at + 1] ?? 0) << 24) | ((table[at + 2] ?? 0) << 16) | ((table[at + 3] ?? 0) << 8) | (table[at + 4] ?? 0)) / 65_536;
+        // A Fixed is not written as a subroutine number: FreeType refuses a call whose number is one, so rewriting it as an integer would draw what the source does not.
+        push(value, at);
+        frame.at = at + 5;
+      } else if (byte === 12) {
+        needNumber(2, at, frame.end);
+        escapedOperator(table[at + 1] ?? 0, at);
+        frame.at = at + 2;
       } else {
-        leave();
-      }
-      continue;
-    }
-    if (frame.at >= frame.end) {
-      throw invalid(frames.length === 1 ? 'a glyph charstring ends without endchar' : 'a subroutine ends without return or endchar', frame.end);
-    }
-    const at = frame.at;
-    const byte = table[at] ?? 0;
-    charge(1, at);
-    // Adobe Technical Note #5177, 3.2 and Table 1: numbers; 3.3: operators, 12 escaping a second byte.
-    if (byte >= 32 && byte <= 246) {
-      push(byte - 139, at, at, at + 1, frame.serial);
-      frame.at = at + 1;
-    } else if (byte >= 247 && byte <= 254) {
-      needNumber(2, at, frame.end);
-      const magnitude = (byte - (byte <= 250 ? 247 : 251)) * 256 + (table[at + 1] ?? 0) + 108;
-      push(byte <= 250 ? magnitude : -magnitude, at, at, at + 2, frame.serial);
-      frame.at = at + 2;
-    } else if (byte === 28) {
-      needNumber(3, at, frame.end);
-      const value = (table[at + 1] ?? 0) * 256 + (table[at + 2] ?? 0);
-      push(value >= 0x80_00 ? value - 0x1_00_00 : value, at, at, at + 3, frame.serial);
-      frame.at = at + 3;
-    } else if (byte === 255) {
-      needNumber(5, at, frame.end);
-      const value = (((table[at + 1] ?? 0) << 24) | ((table[at + 2] ?? 0) << 16) | ((table[at + 3] ?? 0) << 8) | (table[at + 4] ?? 0)) / 65_536;
-      // A Fixed is not written as a subroutine number: FreeType refuses a call whose number is one, so rewriting it as an integer would draw what the source does not.
-      push(value, at);
-      frame.at = at + 5;
-    } else if (byte === 12) {
-      needNumber(2, at, frame.end);
-      escapedOperator(table[at + 1] ?? 0, at);
-      frame.at = at + 2;
-    } else {
-      // An operator may leave its frame (return) or enter another (a call), so the frame's position moves on first.
-      frame.at = at + 1;
-      const next = operator(byte, at, at + 1);
-      if (next >= 0) {
-        frame.at = next;
+        // An operator may leave its frame (return) or enter another (a call), so the frame's position moves on first.
+        frame.at = at + 1;
+        const next = operator(byte, at, at + 1);
+        if (next >= 0) {
+          frame.at = next;
+        }
       }
     }
-  }
-  while (frames.length > 0) {
-    leave();
+    while (frames.length > 0) {
+      leave();
+    }
+  };
+  try {
+    run();
+  } finally {
+    visitor.steps?.(steps);
   }
   return { width: width ?? defaultWidth, bounds: determined() ? (rootBox ?? 'empty') : 'undetermined', steps, reusable: summaries.size };
 };

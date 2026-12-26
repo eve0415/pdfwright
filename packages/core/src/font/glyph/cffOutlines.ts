@@ -1,6 +1,7 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { CffCharset, CffEncoding, CffPredefinedExpert } from '../cff/cffCharset.ts';
 import type { CffLayout, CffOperator } from '../cff/cffTable.ts';
+import type { CharstringVisitor } from '../cff/charstring.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { multiply } from '../../content/matrix.ts';
@@ -38,10 +39,11 @@ export interface CffOutlines {
   /**
    * The outline of a glyph from 0 to glyphCount − 1, walked by walkGlyph in its lenient mode, each moveto closing the contour before it.
    * The seac form of endchar in a name-keyed font draws the accent, the glyph StandardEncoding names by `achar`, moved by (adx, ady), and then the base glyph `bchar`, after the glyph's own path, as FreeType does.
-   * The points of the path are added to `work`.
+   * The points of the path and the steps of each charstring walked are added to `work`, the steps also when the glyph is refused.
+   * `budget`, no limit by default, caps the steps of those walks together, below the limit walkGlyph gives each; a glyph that passes it is refused with kind `steps` at the step past it.
    * Throws CharstringRefusalError for a glyph walkGlyph refuses, a seac in a CID-keyed font, inside a seac component or naming a character the font lacks, and ResourceLimitError past the outline limits of GlyphPathBuilder.
    */
-  readonly outline: (glyph: number, work?: OutlineWork) => CffGlyph;
+  readonly outline: (glyph: number, work?: OutlineWork, budget?: number) => CffGlyph;
 }
 
 /**
@@ -62,29 +64,34 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
   });
   let encoding: CffEncoding | CffPredefinedExpert | ParseError | undefined;
 
-  const walk = (glyph: number, builder: GlyphPathBuilder, dx: number, dy: number, inSeac: boolean): number => {
+  // What one outline is drawn into: its path, and the steps its walks have taken and may take together.
+  interface Drawing {
+    readonly builder: GlyphPathBuilder;
+    readonly budget: number;
+    steps: number;
+  }
+
+  const walk = (glyph: number, drawing: Drawing, dx: number, dy: number, inSeac: boolean): number => {
+    const { builder, steps: before } = drawing;
     let accented: readonly [number, number, number, number] | undefined;
-    const { width } = walkGlyph(
-      table,
-      layout,
-      glyph,
-      {
-        moveTo: (x, y) => {
-          builder.moveTo(x + dx, y + dy);
-        },
-        lineTo: (x, y) => {
-          builder.lineTo(x + dx, y + dy);
-        },
-        curveTo: (x1, y1, x2, y2, x3, y3) => {
-          builder.cubicTo(x1 + dx, y1 + dy, x2 + dx, y2 + dy, x3 + dx, y3 + dy);
-        },
-        seac: (adx, ady, bchar, achar) => {
-          accented = [adx, ady, bchar, achar];
-        },
+    const visitor: CharstringVisitor = {
+      moveTo: (x, y) => {
+        builder.moveTo(x + dx, y + dy);
       },
-      Number.POSITIVE_INFINITY,
-      'lenient',
-    );
+      lineTo: (x, y) => {
+        builder.lineTo(x + dx, y + dy);
+      },
+      curveTo: (x1, y1, x2, y2, x3, y3) => {
+        builder.cubicTo(x1 + dx, y1 + dy, x2 + dx, y2 + dy, x3 + dx, y3 + dy);
+      },
+      seac: (adx, ady, bchar, achar) => {
+        accented = [adx, ady, bchar, achar];
+      },
+      steps: count => {
+        drawing.steps = before + count;
+      },
+    };
+    const { width } = walkGlyph(table, layout, glyph, visitor, drawing.budget - before, 'lenient');
     builder.close();
     if (accented !== undefined) {
       const [adx, ady, bchar, achar] = accented;
@@ -99,8 +106,8 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
       };
       const accent = component(achar);
       const base = component(bchar);
-      walk(accent, builder, dx + adx, dy + ady, true);
-      walk(base, builder, dx, dy, true);
+      walk(accent, drawing, dx + adx, dy + ady, true);
+      walk(base, drawing, dx, dy, true);
     }
     return width;
   };
@@ -128,13 +135,18 @@ export const cffOutlinesOf = (table: Uint8Array, layout: CffLayout): CffOutlines
       }
       return encoding;
     },
-    outline: (glyph, work = { points: 0, components: 0 }) => {
+    outline: (glyph, work = { points: 0, components: 0, steps: 0 }, budget = Number.POSITIVE_INFINITY) => {
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
         throw new CharstringRefusalError('invalid', `glyph ${String(glyph)} is not one of the program's ${String(glyphCount)} glyphs`, 0, 0);
       }
-      const builder = new GlyphPathBuilder();
-      const advance = walk(glyph, builder, 0, 0, false);
-      const path = builder.build();
+      const drawing: Drawing = { builder: new GlyphPathBuilder(), budget, steps: 0 };
+      let advance: number;
+      try {
+        advance = walk(glyph, drawing, 0, 0, false);
+      } finally {
+        work.steps += drawing.steps;
+      }
+      const path = drawing.builder.build();
       work.points += path.points.length / 2;
       return { path, advance, matrix: matrices[fdIndexOf(table, layout, glyph)] ?? DEFAULT_FONT_MATRIX };
     },

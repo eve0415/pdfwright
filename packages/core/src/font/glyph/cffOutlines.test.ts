@@ -185,6 +185,55 @@ describe('seac', () => {
   });
 });
 
+describe('the steps of an outline', () => {
+  // Glyph 1 draws a line in 8 steps, its width, a rmoveto and a rlineto of two numbers each and an endchar; glyph 2 pushes and drops 1,000 numbers after the line, 2,007 steps; glyphs 3 and 4 are seacs of 5 steps of their own, of both and of a character the font lacks.
+  const line = charstring(0, 0, 'rmoveto', 100, 0, 'rlineto');
+  const cff = outlinesOf({
+    glyphs: [
+      NOTDEF,
+      { advance: 0, sid: 34, data: [...charstring(0), ...line, ...charstring('endchar')] },
+      { advance: 0, sid: 125, data: [...line, ...Array.from({ length: 1000 }, () => [139, 12, 18]).flat(), ...charstring('endchar')] },
+      { advance: 0, sid: 171, data: charstring(0, 0, 65, 194, 'endchar') },
+      { advance: 0, sid: 172, data: charstring(0, 0, 65, 200, 'endchar') },
+    ],
+  });
+  const stepsOf = (glyph: number, budget?: number): { readonly steps: number; readonly refused?: unknown } => {
+    const work = { points: 0, components: 0, steps: 0 };
+    try {
+      cff.outline(glyph, work, budget);
+      return { steps: work.steps };
+    } catch (error) {
+      return { steps: work.steps, refused: error instanceof CharstringRefusalError ? error.kind : error };
+    }
+  };
+
+  it('are added to the work, those of the glyphs a seac composes and of a glyph that is refused included', () => {
+    expect([1, 2, 3, 4].map(glyph => stepsOf(glyph))).toStrictEqual([{ steps: 8 }, { steps: 2007 }, { steps: 2020 }, { steps: 5, refused: 'seac' }]);
+  });
+
+  it('stop at the step past the budget, which the glyphs a seac composes share', () => {
+    expect([2020, 2019, 2012, 5, 4].map(budget => stepsOf(3, budget))).toStrictEqual([
+      { steps: 2020 },
+      { steps: 2020, refused: 'steps' },
+      { steps: 2013, refused: 'steps' },
+      { steps: 6, refused: 'steps' },
+      { steps: 5, refused: 'steps' },
+    ]);
+  });
+
+  it('are added when the path passes a limit of its own', () => {
+    // Each call draws 8 curves, 24 points, in 52 steps: the call's two, the 48 numbers, the rrcurveto and the return. After the moveto's point and 2,730 calls the path holds 65,521 points, and the sixth curve of the next call passes 65,536.
+    const curves = [...Array.from({ length: 48 }, () => 140), 8, 11];
+    const many = outlinesOf({
+      glyphs: [NOTDEF, { advance: 0, data: [...charstring(0, 0, 'rmoveto'), ...Array.from({ length: 3000 }, () => [32, 29]).flat(), 14] }],
+      globalSubrs: [curves],
+    });
+    const work = { points: 0, components: 0, steps: 0 };
+    expect(() => many.outline(1, work)).toThrow(expect.objectContaining({ reason: 'glyph-outline-points' }));
+    expect(work).toStrictEqual({ points: 0, components: 0, steps: 3 + 2730 * 52 + 51 });
+  });
+});
+
 describe('the built-in encoding', () => {
   it('maps each code of a name-keyed program to its glyph, supplements included, and reads it once', () => {
     const cff = outlinesOf({

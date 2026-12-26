@@ -24,11 +24,13 @@ export interface GlyphPath {
 
 /**
  * The work reading glyph outlines cost, added to as each outline is read, for a caller that charges for drawing, since a small glyph entry can produce many points.
- * `points` counts, for a TrueType glyph, each point read from a simple glyph's entry, each point copied into a composite and each point of the finished outline, and for a CFF glyph each point of the finished outline, the charstring walk being bounded by its step limit; `components` counts the component records walked.
+ * `points` counts, for a TrueType glyph, each point read from a simple glyph's entry, each point copied into a composite and each point of the finished outline, and for a CFF glyph each point of the finished outline; `components` counts the component records walked.
+ * `steps` counts the steps of the charstring walks of a CFF glyph and of the glyphs its seac composes (GlyphWalk `steps`), those of a walk that draws nothing or is refused included; a TrueType glyph adds none.
  */
 export interface OutlineWork {
   points: number;
   components: number;
+  steps: number;
 }
 
 /** The most points (end and control points) one glyph outline may hold, a TrueType glyph's components included: 65,536. */
