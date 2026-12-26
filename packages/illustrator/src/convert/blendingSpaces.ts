@@ -3,7 +3,7 @@ import type { PaintTransparencyGroup } from '@pdfwright/core/inspect';
 
 import { ParseError, UnsupportedFeatureError, pdfName } from '@pdfwright/core';
 
-import { itemsOf, nameOf, referenceKey, resolve } from './pageImages.ts';
+import { nameOf, plainFamily, referenceKey, resolve } from './pageImages.ts';
 
 const GROUP = pdfName('Group').bytes;
 const SUBTYPE = pdfName('S').bytes;
@@ -21,9 +21,7 @@ const convertsCmyk = (document: LoadedDocument, reference: PdfReference): boolea
   if (space === undefined || space.kind === 'null') {
     return false;
   }
-  // ISO 32000-1:2008, 8.6.3: a space without parameters is its family's name, or an array of that name alone.
-  const [first] = itemsOf(document, space);
-  return (nameOf(space) ?? nameOf(first)) !== 'DeviceCMYK';
+  return plainFamily(document, space) !== 'DeviceCMYK';
 };
 
 /** The colour spaces the transparency groups of a page composite in, each read once. */

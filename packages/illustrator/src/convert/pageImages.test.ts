@@ -1115,6 +1115,30 @@ describe('convertPageToItems images', () => {
       );
     });
 
+    // ISO 32000-1:2008, 8.6.3: a space without parameters may be written as an array of its family's name alone.
+    it.each(['[/DeviceCMYK]', '[/Indexed[/DeviceCMYK]255 7 0 R]'])('converts an image in %s as in the name, under a DefaultCMYK and without one', space => {
+      const image = (defaults: string): SourcePage =>
+        drawn(`${ONE_BY_ONE}/ColorSpace${space}`, space === '[/DeviceCMYK]' ? [0, 0, 0, 255] : [1], {
+          resources: defaults,
+          objects: [
+            { number: 7, body: streamBody('', latin1Text(Uint8Array.from({ length: 1024 }, (_, at) => (at === 7 ? 255 : 0)))) },
+            { number: 8, body: '[/ICCBased 9 0 R]' },
+            { number: 9, body: streamBody('/N 4', '') },
+          ],
+        });
+      expect([convert(image('')).placements, convert(image(DEFAULT_CMYK)).placements]).toStrictEqual([
+        placed([BLACK_RASTER]),
+        placed([BLACK_RASTER], [], [{ approximation: 'icc-profile-dropped', count: 1 }]),
+      ]);
+    });
+
+    it('converts a Separation image whose alternate, and one whose soft mask, is in a device space written as an array', () => {
+      const gold = (alternate: string) => convert(drawn(`${ONE_BY_ONE}/ColorSpace${separation('Gold', `${alternate} ${GOLD_FUNCTION}`)}`, [128])).placements;
+      expect(gold('[/DeviceCMYK]')).toStrictEqual(placed([raster({ space: 'spot', spot: GOLD, samples: Uint8Array.of(128) }, opaque(1), undefined, [1, 1])]));
+      const mask = imageObject(6, '/Width 2/Height 3/ColorSpace[/DeviceGray]/BitsPerComponent 8', alphaOf(PIXELS));
+      expect(convert(softMasked(mask)).placements).toStrictEqual(placed([cmykRaster(cmykOf(PIXELS), alphaOf(PIXELS))]));
+    });
+
     it('refuses a DeviceCMYK image and a fill as default-colour-space where the form gives a DefaultCMYK the page does not', () => {
       expect(convert(defaulted(false, true)).placements).toStrictEqual([
         { item: undefined, refused: [{ construct: 'default-colour-space', count: 2 }], approximated: [] },
