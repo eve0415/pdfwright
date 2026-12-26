@@ -1655,9 +1655,9 @@ class Interpreter {
   }
 
   // The clip of a form's or a tiling cell's BBox under the matrix that maps it to page space (8.10.1; 8.7.3.1, Table 75).
-  private boxClip([left, bottom, right, top]: readonly [number, number, number, number], ctm: Matrix, parent: DrawClip | undefined): DrawClip {
+  private boxClip(box: readonly [number, number, number, number], ctm: Matrix, parent: DrawClip | undefined): DrawClip {
     const recorder = new PathRecorder(ctm, this.maxPathPoints);
-    recorder.rectangle([left, bottom, right - left, top - bottom]);
+    recorder.box(box);
     return { kind: 'path', path: recorder.path(), rule: 'nonzero', origin: 'bbox', parent };
   }
 
@@ -4129,58 +4129,19 @@ class Interpreter {
       return false;
     }
     const at = (index: number): number => number(values, index);
+    // A draw handler is given the path as content builds it, with every segment and curve.
     if (this.draw !== undefined) {
-      this.record(operator, at);
+      this.rawPath ??= new PathRecorder(this.state.ctm, this.maxPathPoints);
+      this.recorded = undefined;
+      this.rawPath.operate(operator, at);
     }
     // Only a cover handler is told of the path flattened, and of the clips made of such paths.
-    if (this.handlers.cover === undefined) {
-      return true;
-    }
-    // The path takes the CTM when its first segment is added; cm may not appear inside a path object (8.2; Annex L, Figure 9).
-    this.path ??= new PathBuilder(this.state.ctm);
-    const { path } = this;
-    if (operator === 'm') {
-      path.moveTo(at(0), at(1));
-    } else if (operator === 'l') {
-      path.lineTo(at(0), at(1));
-    } else if (operator === 'c') {
-      path.curveTo([at(0), at(1), at(2), at(3), at(4), at(5)]);
-    } else if (operator === 'v') {
-      const [x, y] = path.currentPoint() ?? [at(0), at(1)];
-      path.curveTo([x, y, at(0), at(1), at(2), at(3)]);
-    } else if (operator === 'y') {
-      path.curveTo([at(0), at(1), at(2), at(3), at(2), at(3)]);
-    } else if (operator === 'h') {
-      path.close();
-    } else if (operator === 're') {
-      path.rectangle([at(0), at(1), at(2), at(3)]);
-    } else {
-      return false;
+    if (this.handlers.cover !== undefined) {
+      // The path takes the CTM when its first segment is added; cm may not appear inside a path object (8.2; Annex L, Figure 9).
+      this.path ??= new PathBuilder(this.state.ctm);
+      this.path.operate(operator, at);
     }
     return true;
-  }
-
-  // Table 59, as the recorder keeps it for a draw handler, with every segment and curve.
-  private record(operator: string, at: (index: number) => number): void {
-    this.rawPath ??= new PathRecorder(this.state.ctm, this.maxPathPoints);
-    const raw = this.rawPath;
-    this.recorded = undefined;
-    if (operator === 'm') {
-      raw.moveTo(at(0), at(1));
-    } else if (operator === 'l') {
-      raw.lineTo(at(0), at(1));
-    } else if (operator === 'c') {
-      raw.curveTo([at(0), at(1), at(2), at(3), at(4), at(5)]);
-    } else if (operator === 'v') {
-      const [x, y] = raw.currentPoint() ?? [at(0), at(1)];
-      raw.curveTo([x, y, at(0), at(1), at(2), at(3)]);
-    } else if (operator === 'y') {
-      raw.curveTo([at(0), at(1), at(2), at(3), at(2), at(3)]);
-    } else if (operator === 'h') {
-      raw.close();
-    } else {
-      raw.rectangle([at(0), at(1), at(2), at(3)]);
-    }
   }
 
   private recordedPath(raw: PathRecorder): RawPath {
