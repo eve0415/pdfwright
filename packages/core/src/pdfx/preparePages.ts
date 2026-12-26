@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { EffectiveBoxes } from '../document/loadedPage.ts';
+import type { EffectiveBoxes, LoadedPage } from '../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
@@ -580,23 +580,13 @@ class TransparencyScan {
 }
 
 interface PageScan {
-  readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   /** The indirect Annots arrays, by reference, that are opaque on every page, since nothing they show took its resources from the page. */
   readonly opaqueAnnots: Set<string>;
 }
 
-const pageUsesTransparency = ({ document, internals, opaqueAnnots }: PageScan, pageIndex: number): boolean => {
-  const page = document.page(pageIndex);
-  const object = document.get(page.reference);
-  if (object.kind !== 'dictionary') {
-    throw new ValidationError('page is not a dictionary', 'unreadable-resource');
-  }
-  const group = entriesOf(internals, object.entries.get(key('Group')));
-  const groupSubtype = internals.objects.deref(group?.get(key('S')));
-  if (nameOf(groupSubtype) === 'Transparency') {
-    return true;
-  }
+/** Whether a page without a Group entry uses transparency, in its content or its annotations' appearances. */
+const pageUsesTransparency = ({ internals, opaqueAnnots }: PageScan, page: LoadedPage, entries: PdfDictionaryEntries, pageIndex: number): boolean => {
   const entry = internals.pages[pageIndex];
   if (entry === undefined) {
     throw new ValidationError('page entry is missing', 'unreadable-resource');
@@ -610,7 +600,7 @@ const pageUsesTransparency = ({ document, internals, opaqueAnnots }: PageScan, p
   if (scan.operations(content.streams, resources)) {
     return true;
   }
-  const annots = object.entries.get(key('Annots'));
+  const annots = entries.get(key('Annots'));
   const shared = annots?.kind === 'reference' ? referenceKey(annots) : undefined;
   if (shared !== undefined && opaqueAnnots.has(shared)) {
     return false;
@@ -674,7 +664,7 @@ const preparePages = (document: LoadedDocument, internals: DocumentInternals, op
   const trim = new Map<number, readonly [number, number, number, number]>();
   const groups: Array<number> = [];
   // Every page is read before the first edit, so what one page finds of a shared Annots array holds for the next.
-  const scan: PageScan = { document, internals, opaqueAnnots: new Set() };
+  const scan: PageScan = { internals, opaqueAnnots: new Set() };
   for (let index = 0; index < document.pageCount; index++) {
     const page = document.page(index);
     const boxes = page.boxes();
@@ -688,7 +678,7 @@ const preparePages = (document: LoadedDocument, internals: DocumentInternals, op
     if (owner.kind !== 'dictionary') {
       throw new ValidationError('page is not a dictionary', 'unreadable-resource');
     }
-    if (!owner.entries.has(key('Group')) && pageUsesTransparency(scan, index)) {
+    if (!owner.entries.has(key('Group')) && pageUsesTransparency(scan, page, owner.entries, index)) {
       groups.push(index);
     }
   }
