@@ -35,7 +35,7 @@ import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
-import { jpxHasRgbColor } from './jpxColor.ts';
+import { jpxColorFamily } from './jpxColor.ts';
 import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
@@ -650,13 +650,20 @@ const transcodeJpegImage = (
 
 const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }): void => {
   const { reference, image } = target;
-  if (!jpxHasRgbColor(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
-    throw new UnsupportedFeatureError('JPX image has no classifiable RGB colour space', 'jpx-color-space');
+  if (scan.seen.has(reference.objectNumber)) {
+    return;
+  }
+  const family = jpxColorFamily(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES));
+  if (family === undefined) {
+    throw new UnsupportedFeatureError('JPX image has no classifiable colour space', 'jpx-color-space');
+  }
+  scan.seen.set(reference.objectNumber, 'jpx-colr');
+  if (family !== 'rgb') {
+    return;
   }
   if (scan.options.compressedRgbImages === 'refuse' || scan.options.compressedRgbImages === 'transcode') {
     throw new UnsupportedFeatureError('compressed RGB image conversion is unavailable', 'compressed-rgb-image');
   }
-  scan.seen.set(reference.objectNumber, 'jpx-colr');
   scan.plans.push({
     reference,
     image,

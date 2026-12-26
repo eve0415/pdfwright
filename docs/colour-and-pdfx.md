@@ -26,6 +26,8 @@ JPEG markers, metadata and scan data, and JPX colour boxes, are read directly ac
 
 JPEG 2000 samples are not decoded. Their final conversion depends on the receiving renderer.
 
+A `JPXDecode` image without a ColorSpace takes the colour space its `colr` box names ([ISO 32000-1:2008, 7.4.9](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). One in greyscale or CMYK, by enumerated space or ICC profile, needs no conversion and is left as it is, and one whose space is neither those nor sRGB nor an RGB profile throws `UnsupportedFeatureError` with reason `jpx-color-space`.
+
 `compressedRgbImages` accepts `'keep-icc-tagged'` by default, `'refuse'`, or `'transcode'`.
 
 ### JPEG transcoding

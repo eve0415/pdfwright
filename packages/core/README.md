@@ -1745,7 +1745,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `jpeg-components` — The JPEG frame has a component count other than 1, 3 or 4 (B.2.2).
 - `jpeg-lossless` — The JPEG uses a lossless process.
 - `jpeg-process` — The JPEG uses another unsupported process.
-- `jpx-color-space` — A JPEG 2000 image has no classifiable RGB colour space.
+- `jpx-color-space` — A JPEG 2000 image without a ColorSpace names none that can be classified as RGB, gray or CMYK.
 - `luminosity-compressed-rgb-image` — An RGB image in a luminosity mask uses unsupported compression.
 - `nchannel-process` — An NChannel Process uses an RGB colour space.
 - `optional-content` — Placement refuses to copy page artwork or resources with optional content.

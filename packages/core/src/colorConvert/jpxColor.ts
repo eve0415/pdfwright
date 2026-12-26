@@ -1,3 +1,4 @@
+import type { DataColorSpace } from '../icc/iccStructure.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
@@ -50,19 +51,43 @@ const boxAt = (bytes: ByteView, offset: number, boundary: number): Box | undefin
   return { type, content: offset + header, end: offset + length };
 };
 
-const rgbColr = (bytes: ByteView, box: Box, maxProfileBytes: number): boolean => {
+/** The family of the colours a JPX image holds. */
+export type JpxColorFamily = 'rgb' | 'gray' | 'cmyk';
+
+// ISO/IEC 15444-1, Table I.10: enumerated space 16 is sRGB and 17 is greyscale. ISO 32000-1:2008, 7.4.9 adds 12, which is CMYK.
+const enumeratedFamily = (space: number): JpxColorFamily | undefined => {
+  if (space === 16) {
+    return 'rgb';
+  }
+  if (space === 17) {
+    return 'gray';
+  }
+  return space === 12 ? 'cmyk' : undefined;
+};
+
+const profileFamily = (space: DataColorSpace): JpxColorFamily | undefined => {
+  if (space === 'RGB') {
+    return 'rgb';
+  }
+  if (space === 'Gray') {
+    return 'gray';
+  }
+  return space === 'CMYK' ? 'cmyk' : undefined;
+};
+
+const colrFamily = (bytes: ByteView, box: Box, maxProfileBytes: number): JpxColorFamily | undefined => {
   if (box.end - box.content < 3) {
-    return false;
+    return undefined;
   }
   const method = byteAt(bytes, box.content);
   if (method === 1) {
     if (box.end - box.content < 7) {
-      return false;
+      return undefined;
     }
-    return word(bytes, box.content + 3) === 16;
+    return enumeratedFamily(word(bytes, box.content + 3));
   }
   if (method !== 2) {
-    return false;
+    return undefined;
   }
   const size = box.end - box.content - 3;
   if (size > maxProfileBytes) {
@@ -72,48 +97,48 @@ const rgbColr = (bytes: ByteView, box: Box, maxProfileBytes: number): boolean =>
     const payload = byteRange(bytes, box.content + 3, box.end);
     const source = isUint8Array(payload) ? payload : heldContiguousBytes(payload, currentMeter());
     const profile = parseBorrowedIccProfile(source);
-    return profile.header.colorSpace === 'RGB';
+    return profileFamily(profile.header.colorSpace);
   } catch (error: unknown) {
     if (error instanceof InvalidProfileError || error instanceof UnsupportedFeatureError) {
-      return false;
+      return undefined;
     }
     throw error;
   }
 };
 
-const headerRgb = (bytes: ByteView, header: Box, maxProfileBytes: number): boolean => {
+const headerFamily = (bytes: ByteView, header: Box, maxProfileBytes: number): JpxColorFamily | undefined => {
   for (let offset = header.content; offset < header.end;) {
     const box = boxAt(bytes, offset, header.end);
     if (box === undefined) {
-      return false;
+      return undefined;
     }
     if (box.type === 'colr') {
-      return rgbColr(bytes, box, maxProfileBytes);
+      return colrFamily(bytes, box, maxProfileBytes);
     }
     offset = box.end;
   }
-  return false;
+  return undefined;
 };
 
-/** Reads the first JP2 colr box and accepts only an explicit sRGB enumeration or RGB ICC profile. ISO 32000-1:2008, 7.4.9 says JPX colour data is used when an image dictionary has no ColorSpace and may contain enumerated spaces or ICC profiles. */
-export const jpxHasRgbColor = (data: StreamBytes, maxProfileBytes: number): boolean => {
+/** The colour family that the first JP2 colr box names, by an enumerated space or an ICC profile, or undefined when it names another or cannot be read. ISO 32000-1:2008, 7.4.9 says JPX colour data is used when an image dictionary has no ColorSpace and may contain enumerated spaces or ICC profiles. */
+export const jpxColorFamily = (data: StreamBytes, maxProfileBytes: number): JpxColorFamily | undefined => {
   const bytes = byteView(data);
   const signature = boxAt(bytes, 0, bytes.length);
   if (signature?.type !== 'jP  ' || signature.end - signature.content !== 4) {
-    return false;
+    return undefined;
   }
   if ([0x0d, 0x0a, 0x87, 0x0a].some((byte, index) => byteAt(bytes, signature.content + index) !== byte)) {
-    return false;
+    return undefined;
   }
   for (let offset = signature.end; offset < bytes.length;) {
     const box = boxAt(bytes, offset, bytes.length);
     if (box === undefined) {
-      return false;
+      return undefined;
     }
     if (box.type === 'jp2h') {
-      return headerRgb(bytes, box, maxProfileBytes);
+      return headerFamily(bytes, box, maxProfileBytes);
     }
     offset = box.end;
   }
-  return false;
+  return undefined;
 };
