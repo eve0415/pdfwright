@@ -173,6 +173,30 @@ describe('maxImageBytes', () => {
   });
 });
 
+// The calls that converting makes to shouldStop for an image whose zlib stream begins with `empty` empty stored blocks (RFC 1951, 3.2.4) before the one block that holds its samples.
+const asked = (empty: number): number => {
+  const encoded = deflateZlib(Uint8Array.of(10, 20, 30));
+  const block = [0x00, 0x00, 0x00, 0xff, 0xff];
+  const data = Uint8Array.of(...encoded.subarray(0, 2), ...Array.from({ length: empty }, () => block).flat(), ...encoded.subarray(2));
+  let calls = 0;
+  const document = loadDocument(drawing('/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode', data), {
+    shouldStop: () => {
+      calls++;
+      return false;
+    },
+  });
+  calls = 0;
+  convertToCmyk(document, CONVERSION);
+  return calls;
+};
+
+describe('the stop checks of image conversion', () => {
+  it('asks after every 256 deflate blocks of an image, which conversion inflates once', () => {
+    const base = asked(254);
+    expect([asked(255) - base, asked(510) - base, asked(511) - base]).toStrictEqual([1, 1, 2]);
+  });
+});
+
 const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [0xff, marker, 0, payload.length + 2, ...payload];
 
 // ITU-T T.81 (1992), B.2: one 8 × 8 MCU with three components and one bit each for DC category zero and AC end-of-block, with an ICC profile segment.

@@ -23,12 +23,12 @@ import { ValidationError } from '../error/validationError.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
-import { inflateStreamChunks } from '../flate/inflate.ts';
+import { inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
-import { chargeImage } from '../operation/operation.ts';
+import { chargeImage, currentMeter } from '../operation/operation.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
@@ -416,7 +416,8 @@ class ImageChunkCursor {
 
 const flateImageChunks = function* (data: StreamBytes, expected: number): Generator<Uint8Array> {
   try {
-    yield* inflateStreamChunks(data, { maxOutputBytes: expected });
+    // The rows are charged by chargeImageRead, so the meter here only runs the stop checks.
+    yield* inflateStreamChunksOnce(data, { maxOutputBytes: expected, meter: undefined, stops: currentMeter() });
   } catch (error: unknown) {
     // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
     // Only the inflater's output limit means that; a failed or refused read of the source and a spent budget pass through.
