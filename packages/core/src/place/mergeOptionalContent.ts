@@ -196,14 +196,24 @@ interface ConfigApplication extends Application<PdfReference> {
 }
 
 // ISO 32000-1:2008, 8.11.4.4 and Table 103: an omitted OCGs array affects no group.
-const applications = (read: Read, values: ReadonlyArray<PdfDirectObject>, failed: () => never): Array<ConfigApplication> =>
-  values.flatMap((item, index) => {
+// An OCGs array that many applications name is read once, and of those with one signature only the first is returned, since the rest apply nothing more.
+const applications = (read: Read, values: ReadonlyArray<PdfDirectObject>, failed: () => never): Array<ConfigApplication> => {
+  const known = new Map<ReadonlyArray<PdfDirectObject>, { readonly groups: ReadonlyArray<PdfReference>; readonly signatures: Set<string> }>();
+  return values.flatMap((item, index) => {
     const entries = dictionaryOf(read(item));
     if (entries === undefined || repeatsKeys(entries)) {
       return failed();
     }
-    const members = items(read, entries.get(GROUPS), failed);
-    const groups = references(members);
+    const array = read(entries.get(GROUPS));
+    if (array === undefined) {
+      return [];
+    }
+    if (array.kind !== 'array') {
+      return failed();
+    }
+    const list = known.get(array.items) ?? { groups: references(items(read, array, failed)), signatures: new Set() };
+    known.set(array.items, list);
+    const { groups, signatures } = list;
     if (groups.length === 0) {
       return [];
     }
@@ -215,8 +225,14 @@ const applications = (read: Read, values: ReadonlyArray<PdfDirectObject>, failed
     if (event?.kind !== 'name' || !events.has(nameOf(event) ?? '') || named.length === 0) {
       return failed();
     }
-    return [{ index, entries, items: members, event, categories: named, signature: signature(event, named), groups }];
+    const applied = signature(event, named);
+    if (signatures.has(applied)) {
+      return [];
+    }
+    signatures.add(applied);
+    return [{ index, entries, items: array.items, event, categories: named, signature: applied, groups }];
   });
+};
 
 const targetFailure = (): never => conflict('the target optional content configuration cannot be merged');
 const defaultEntries = (read: Read, properties: PdfDictionaryEntries | undefined): PdfDictionaryEntries | undefined =>
@@ -532,18 +548,39 @@ const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rul
   return index;
 };
 
+// ISO 32000-1:2008, Table 101: the arrays of groups RBGroups lists, of which a later one with the members of an earlier one, or that array again, adds nothing and is left out.
+const sourceRadios = (objects: OptionalContentObjects, { read, defaults }: SourceIndex): Array<SourceRadio> => {
+  const arrays = new Set<ReadonlyArray<PdfDirectObject>>();
+  const identities = new Set<object>();
+  return items(read, defaults?.get(RADIO), refuse).flatMap((item, index) => {
+    const array = read(item);
+    if (array === undefined) {
+      return [];
+    }
+    if (array.kind !== 'array') {
+      return refuse();
+    }
+    if (arrays.has(array.items)) {
+      return [];
+    }
+    arrays.add(array.items);
+    const groups = references(items(read, array, refuse));
+    const identity = radioIdentity(objects, groups);
+    if (identities.has(identity)) {
+      return [];
+    }
+    identities.add(identity);
+    return [{ index, identity, groups }];
+  });
+};
+
 const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): SourceRules => {
   if (source.rules === undefined) {
     const { read, defaults } = source;
     source.rules = {
       locked: new Set(references(items(read, defaults?.get(LOCKED), refuse)).map(referenceKey)),
       applications: byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse)),
-      radios: byGroup(
-        items(read, defaults?.get(RADIO), refuse).map((item, index) => {
-          const groups = references(items(read, item, refuse));
-          return { index, identity: radioIdentity(objects, groups), groups };
-        }),
-      ),
+      radios: byGroup(sourceRadios(objects, source)),
     };
   }
   return source.rules;

@@ -368,6 +368,44 @@ it('extends a radio group across pages that reach distinct members', () => {
   expect([visible(target), properties(target), visible(saved), properties(saved)]).toStrictEqual(['A', expected, 'A', expected]);
 });
 
+const application = (event: string, groups: string): string => `<</Event/${event}/Category[/Print]/OCGs ${groups}>>`;
+
+it('writes one radio group for arrays with equal members, and one usage application for those of one signature that name one array', () => {
+  const source = pdf(
+    [basicPage],
+    [...layers, { number: 24, body: '[21 0 R 20 0 R]' }],
+    config(
+      `/RBGroups[24 0 R 24 0 R[21 0 R 20 0 R][20 0 R 21 0 R]]/AS[${application('Print', '24 0 R')}${application('Print', '24 0 R')}${application('Export', '24 0 R')}${application('Print', '[21 0 R]')}]`,
+    ),
+  );
+  expect(properties(placement(source).document)).toStrictEqual({
+    OCGs: ['A', 'B'],
+    D: {
+      ON: ['A', 'B'],
+      Order: ['A', 'B'],
+      RBGroups: [
+        ['B', 'A'],
+        ['A', 'B'],
+      ],
+      AS: [
+        { Event: 'Print', Category: ['Print'], OCGs: ['B', 'A'] },
+        { Event: 'Export', Category: ['Print'], OCGs: ['B', 'A'] },
+      ],
+    },
+  });
+});
+
+it.each([
+  ['RBGroups', '24 0 R'],
+  ['AS', application('Print', '24 0 R')],
+])('charges each group of an array that %s names once however often it is named', (entry, item) => {
+  const charged = (times: number, groups: number): number => {
+    const array = { number: 24, body: `[${'20 0 R '.repeat(groups)}]` };
+    return placePage(createDocument(), pdf([basicPage], [...layers, array], config(`/${entry}[${`${item} `.repeat(times)}]`)), 0).placement.structureBytes;
+  };
+  expect(charged(9, 140) - charged(9, 40)).toBe(charged(1, 140) - charged(1, 40));
+});
+
 it('uses the original layers when a document places itself', () => {
   const document = pdf([basicPage, { content: '', resources: '' }], layers, config('/OFF[21 0 R]'));
   const original = document.catalog().get(key('OCProperties'));
