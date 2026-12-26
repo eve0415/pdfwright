@@ -5,6 +5,7 @@ import type { FunctionResolver as PublicFunctionResolver, PdfFunctionReader as P
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deterministicExp } from '../number/deterministicMath.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
@@ -28,6 +29,21 @@ const direct = (value: PdfDirectObject | undefined, resolve: FunctionResolver): 
   // ISO 32000-1:2008, 7.3.10: any value may be an indirect reference; 7.3.7: a null value is the same as an absent entry.
   const object = value?.kind === 'reference' ? resolve(value) : value;
   return object?.kind === 'null' ? undefined : object;
+};
+
+/** The resolver of one reader, which charges the running operation, if there is one, for each item of an array the reader reached before: parsing charges an array once, but any number of functions can name it, and each reads all of it and keeps what it reads. */
+export const chargingRereads = (resolve: FunctionResolver): FunctionResolver => {
+  const reached = new WeakSet<PdfObject>();
+  return value => {
+    const object = resolve(value);
+    if (object.kind === 'array') {
+      if (reached.has(object)) {
+        optionalCurrentMeter()?.charge(object.items.length * VALUE_WEIGHT);
+      }
+      reached.add(object);
+    }
+    return object;
+  };
 };
 
 export const entryReader =
@@ -309,7 +325,8 @@ export type PdfFunctionReader = (value: PdfObject) => PdfFunction;
  * Creates a reader whose functions share every function object they reach, so a function graph costs one build per object.
  * A reader throws ResourceLimitError when its functions nest deeper than 16, refer to themselves, or need more than 65,536 function objects in all.
  */
-export const pdfFunctionReader = (resolve: FunctionResolver = value => value): PdfFunctionReader => {
+export const pdfFunctionReader = (resolver: FunctionResolver = value => value): PdfFunctionReader => {
+  const resolve = chargingRereads(resolver);
   const byReference = new Map<string, Built | typeof BUILDING>();
   const shared = new WeakMap<PdfObject, Built>();
   let count = 0;

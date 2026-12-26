@@ -823,7 +823,9 @@ describe('tint transforms', () => {
         { number: 160, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
       ];
       // 320,410 for reading the objects, 66 for the functions walked and 128 for the entries of the two Functions arrays, read once each, and the evaluation: 192, 16 and 320 for each of the two levels, 96 for the type 2 function, and three functions on bounds, and five for the lookup.
-      expect(firstCharge(objects, 400_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3 + 5);
+      // Besides, the function reader and the one on bounds each read again the 64 references 63 times, the 63 bounds 64 times and the 128 numbers of Encode 64 times, at 128 bytes an item.
+      const again = 2 * 128 * (64 * 63 + 63 * 64 + 128 * 64);
+      expect(firstCharge(objects, 5_000_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3 + 5 + again);
     });
   });
   describe('built transforms kept', () => {

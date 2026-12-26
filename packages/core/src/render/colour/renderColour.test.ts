@@ -2075,7 +2075,8 @@ describe('chargedFunction', () => {
       return { charged: currentMeter().used - before, outputs: [fn([0.25]), fn([0.75])] };
     });
     // 100 counts 2,951; 101 and 102 1,975 each, 2,135 less the 160 of the array C1 names; and 103, an array and its number, 320 each of the 2 times it is read; and 5 for the walk of the evaluation cost, for 100, its 2 subfunctions, 101 and 102.
-    expect(result).toStrictEqual({ charged: 2951 + 2 * 1975 + 2 * 320 + 5, outputs: [[0.5], [0.625]] });
+    // The function reader charges the second read of the one number of 103 besides, 128 bytes.
+    expect(result).toStrictEqual({ charged: 2951 + 2 * 1975 + 2 * 320 + 5 + 128, outputs: [[0.5], [0.625]] });
   });
 
   it('throws a ParseError for a function object it cannot read', () => {

@@ -426,11 +426,11 @@ Each evaluation of a tint transform counts against the processed bytes of the ca
 
 Further charges:
 
-| Work                              | Charge                                                               |
-| --------------------------------- | -------------------------------------------------------------------- |
-| each function evaluated on bounds | one byte                                                             |
-| an evaluation that fails          | 512 more                                                             |
-| building a transform              | one for each function and each entry of a `Functions` array it reads |
+| Work                              | Charge                                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| each function evaluated on bounds | one byte                                                                                                                                                                 |
+| an evaluation that fails          | 512 more                                                                                                                                                                 |
+| building a transform              | one for each function and each entry of a `Functions` array it reads, and 128 for each item of an indirect array each time it reads the array again for another function |
 
 A transform of many inputs therefore counts much more for each distinct set of tints than its length: a DeviceN space of eight colorants with a sampled transform of 2^8 samples counts about 50,000 bytes for each, so a page that paints 5,000 distinct tints in it counts about 250 MB, where a caller with a small `maxProcessedBytes` may see `max-processed-bytes`.
 
@@ -454,7 +454,7 @@ No transform counts less than 8,531 bytes, the count of a type 2 function with o
 
 When a build takes the count past the bound, the transforms used least recently are dropped, with their evaluations, until the count is within the bound again or only the transform just built is left; the evaluations dropped leave room for other transforms to keep theirs.
 A transform is built again only when a space that uses it is drawn after it was dropped, and the colours it gives are the same.
-A build again charges what any build charges: the decode of each stream it reads, which for a sampled table is at least its decoded size, the parse of each object it reads that `parsedObjectCacheBytes` did not keep, one byte for each function and `Functions` entry, and each evaluation it makes again.
+A build again charges what any build charges: the decode of each stream it reads, which for a sampled table is at least its decoded size, the parse of each object it reads that `parsedObjectCacheBytes` did not keep, one byte for each function and `Functions` entry, 128 for each item of an indirect array read again, and each evaluation it makes again.
 Since an object the cache kept is not parsed or charged again, a build again also charges one byte for each value of the objects it reads, which its functions read again; the first build of a transform does not, and each object is walked to count what it holds only the first time a transform reads it.
 A page whose tables all fit within the bound builds each transform once.
 A page that draws in turn from more table bytes than the bound builds a transform again at nearly every draw, and can reach `max-processed-bytes` at the default limits.
