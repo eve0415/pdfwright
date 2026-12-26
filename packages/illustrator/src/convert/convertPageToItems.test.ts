@@ -922,6 +922,8 @@ describe('convertPageToItems', () => {
       { case: 'a DeviceRGB page group', page: '/CS/DeviceRGB', form: undefined, count: 1 },
       { case: 'a DeviceGray page group', page: '/CS/DeviceGray', form: undefined, count: 1 },
       { case: 'a DeviceCMYK page group', page: '/CS/DeviceCMYK', form: undefined, count: 0 },
+      { case: 'a DeviceCMYK page group given as an array', page: '/CS[/DeviceCMYK]', form: undefined, count: 0 },
+      { case: 'a DeviceRGB page group given as an array', page: '/CS[/DeviceRGB]', form: undefined, count: 1 },
       { case: 'a page group without CS', page: '/I true', form: undefined, count: 0 },
       { case: 'an ICCBased page group of four components', page: '/CS 7 0 R', form: undefined, count: 0 },
       { case: 'an ICCBased page group of three components', page: '/CS 8 0 R', form: undefined, count: 1 },

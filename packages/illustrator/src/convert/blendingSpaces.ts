@@ -18,11 +18,16 @@ const convertsCmyk = (document: LoadedDocument, reference: PdfReference): boolea
     return false;
   }
   const space = resolve(document, group.entries.get(COLOR_SPACE));
-  if (space === undefined || space.kind === 'null' || nameOf(space) === 'DeviceCMYK') {
+  if (space === undefined || space.kind === 'null') {
     return false;
   }
-  const [family, stream] = itemsOf(document, space);
-  return !(nameOf(family) === 'ICCBased' && stream?.kind === 'stream' && numberOf(resolve(document, stream.dictionary.get(COMPONENT_COUNT))) === 4);
+  // ISO 32000-1:2008, 8.6.3: a space without parameters is its family's name, or an array of that name alone.
+  const [first, stream] = itemsOf(document, space);
+  const family = nameOf(space) ?? nameOf(first);
+  return (
+    family !== 'DeviceCMYK' &&
+    !(family === 'ICCBased' && stream?.kind === 'stream' && numberOf(resolve(document, stream.dictionary.get(COMPONENT_COUNT))) === 4)
+  );
 };
 
 /** The colour spaces the transparency groups of a page composite in, each read once. */
