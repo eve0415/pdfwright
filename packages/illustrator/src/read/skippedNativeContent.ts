@@ -2,6 +2,8 @@ import type { IllustratorUnsupportedFeatureReason } from '../error/illustratorUn
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 
+import { clippedMessage } from './nativeMessage.ts';
+
 /**
  * A kind of native content that `IllustratorDocument` cannot hold:
  *
@@ -90,7 +92,7 @@ export const skipLog = (unsupportedContent: UnsupportedNativeContent): SkipLog =
   const journal: Array<{ readonly kind: SkippedNativeKind; readonly previous: Tally | undefined }> = [];
   const refuse = (kind: RefusedNativeKind, offset: number, description: string): void => {
     if (unsupportedContent === 'refuse') {
-      throw new IllustratorUnsupportedFeatureError(`${description} at native byte ${String(offset)}`, REFUSAL_REASONS[kind]);
+      throw new IllustratorUnsupportedFeatureError(`${clippedMessage(description)} at native byte ${String(offset)}`, REFUSAL_REASONS[kind]);
     }
   };
   return {

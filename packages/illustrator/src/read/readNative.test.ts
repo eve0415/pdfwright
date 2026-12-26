@@ -490,6 +490,19 @@ describe('native grammar refusals', () => {
     expect(error).toMatchObject({ offset: offsetOf(text, at) });
   });
 
+  // The token alone is 40 times what a message may hold, so a message that quoted it whole would show.
+  const long = '0'.repeat(9999);
+  it.each([
+    { quoting: 'a line', needle: '10 0 L', replacement: `10 0 ${long}`, message: `unsupported native path operator 10 0 ${long}` },
+    { quoting: 'a coordinate', needle: '10 0 L', replacement: `10 0x${long} L`, message: `expected a native number, got 0x${long}` },
+    { quoting: 'a cap style', needle: '0 J 0 j 2 w', replacement: `0x${long} J 0 j 2 w`, message: `expected a finite native decimal number, got 0x${long}` },
+    { quoting: 'a refused transparency', needle: '0 0.5 0 0 0 Xy', replacement: `0 ${long} 3 0 0 Xy`, message: `native group transparency 0 ${long}` },
+  ])('cuts the message of a refusal quoting $quoting to 240 characters before its offset', ({ needle, replacement, message }) => {
+    const text = edited(nativeBytes, needle, replacement);
+    const error = thrown(() => readNative(text, date, 'refuse'));
+    expect(error?.message.replace(/ at native byte \d+$/u, '')).toBe(`${message.slice(0, 239)}…`);
+  });
+
   it.each([
     {
       where: 'after the last layer',

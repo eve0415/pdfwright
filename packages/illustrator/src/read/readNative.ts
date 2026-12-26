@@ -50,6 +50,7 @@ import { blendModeOfCode } from '../native/blendModeCodes.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
 import { gradientRamp, canonicalLinear, radialRamp } from '../native/gradientRamp.ts';
 
+import { clippedMessage } from './nativeMessage.ts';
 import { matchLiteralLine, parseNativeLiteral, parseNativeLiteralBytes, tokenizeNative } from './nativeTokenizer.ts';
 import { skipLog } from './skippedNativeContent.ts';
 
@@ -83,7 +84,8 @@ interface Cursor {
   readonly corner: readonly [x: number, y: number];
 }
 
-const unsupported = (message: string, offset: number): UnsupportedFeatureError => new UnsupportedFeatureError(`${message} at native byte ${String(offset)}`);
+const unsupported = (message: string, offset: number): UnsupportedFeatureError =>
+  new UnsupportedFeatureError(`${clippedMessage(message)} at native byte ${String(offset)}`);
 
 type ModelAxes = Pick<Cursor, 'modelX' | 'modelY' | 'corner'>;
 
@@ -137,7 +139,7 @@ const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/u;
 const real = (token: string | undefined, offset: number): number => {
   const value = Number(token);
   if (token === undefined || token === '' || !DECIMAL.test(token) || !Number.isFinite(value)) {
-    throw new ParseError(`expected a native number, got ${token ?? 'nothing'}`, offset);
+    throw new ParseError(clippedMessage(`expected a native number, got ${token ?? 'nothing'}`), offset);
   }
   return value === 0 ? 0 : value;
 };
@@ -245,7 +247,7 @@ const decimalOf = (token: string | undefined, offset: number, reason?: 'native-s
   const match = DECIMAL.exec(token ?? '');
   const [, sign = '', whole = '', fraction = '', exponent = '0'] = match ?? [];
   if (match === null || whole.length + fraction.length === 0 || !Number.isFinite(Number(token))) {
-    const message = `expected a finite native decimal number, got ${token ?? 'nothing'}`;
+    const message = clippedMessage(`expected a finite native decimal number, got ${token ?? 'nothing'}`);
     throw reason === undefined ? new ParseError(message, offset) : new IllustratorParseError(message, offset, reason);
   }
   const all = `${whole}${fraction}`;
