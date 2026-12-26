@@ -324,6 +324,9 @@ describe('embedFont', () => {
       '/Ascent 879.88281/Descent -217.77344/CapHeight 879.88281/',
     );
     expect(descriptorOf({ omit: ['OS/2'] })).toContain('/CapHeight 683.59375/StemV 80/');
+    // An H whose entry is one byte short of a header gives no top, and the font is still embedded while nothing shows it.
+    const shortH = OPTIONS.glyphs.map((glyph, index) => (index === 7 ? { advance: 1300, data: [0, 1, 0, 0, 0, 0, 0, 0, 0] } : glyph));
+    expect(descriptorOf({ os2: { version: 1 }, glyphs: shortH })).toContain('/CapHeight 879.88281/');
   });
 
   it('cuts the BaseFont to printable ASCII, and falls back to the family name', () => {

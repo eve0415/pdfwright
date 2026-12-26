@@ -2,7 +2,7 @@ import type { Rectangle } from '../fontModel.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 
-import { findTable, sfntReader } from './sfnt.ts';
+import { findTable, locaOffsets, sfntReader } from './sfnt.ts';
 
 // A glyph box wider or taller than this many ems is taken as damage rather than an outline.
 const MAX_GLYPH_EMS = 16;
@@ -36,9 +36,8 @@ export type TrueTypeGlyphHeader = { readonly offset: number; readonly contours: 
  * Throws ParseError with reason `font-invalid` for offsets past the `glyf` table or decreasing, and `font-truncated` for a nonempty entry shorter than its 10-byte header; the offset is in `glyf`, or in `loca` for a `loca` table too short to hold the entry.
  */
 export const glyphHeaders = (loca: Uint8Array, glyf: Uint8Array, long: boolean): ((glyph: number) => TrueTypeGlyphHeader) => {
-  const locations = sfntReader(loca);
+  const offset = locaOffsets(loca, long);
   const outlines = sfntReader(glyf);
-  const offset = (index: number): number => (long ? locations.u32(4 * index) : 2 * locations.u16(2 * index));
   return glyph => {
     const [start, end] = [offset(glyph), offset(glyph + 1)];
     if (start > glyf.length || end > glyf.length) {

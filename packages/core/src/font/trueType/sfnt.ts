@@ -25,6 +25,15 @@ export const sfntReader = (data: Uint8Array): SfntReader => {
 };
 
 /**
+ * Reads the offsets into `glyf` that a `loca` table holds, numGlyphs + 1 of them: Offset32 values when `long`, else Offset16 values holding half the offset (OpenType 1.9.1, loca).
+ * An offset the table is too short to hold throws ParseError with reason `font-truncated`.
+ */
+export const locaOffsets = (loca: Uint8Array, long: boolean): ((index: number) => number) => {
+  const read = sfntReader(loca);
+  return long ? (index): number => read.u32(4 * index) : (index): number => 2 * read.u16(2 * index);
+};
+
+/**
  * The bytes of a table of a TrueType or OpenType program, found in its table directory: sfntVersion, numTables, three search fields, then 16-byte records of tag, checksum, offset and length (the OpenType specification's font file chapter).
  * Undefined when the program has no such table; ParseError with reason `font-invalid` when the program is not a TrueType or OpenType font, and with reason `font-truncated` when the directory or the table runs past its end.
  */

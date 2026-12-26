@@ -2,6 +2,7 @@ import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts'
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { locaOffsets } from '../trueType/sfnt.ts';
 
 /** The deepest nesting of composite glyphs a subset follows: a safety bound, not a limit the OpenType specification sets. */
 export const MAX_COMPONENT_DEPTH = 32;
@@ -23,11 +24,8 @@ export interface GlyphLocations {
   readonly end: (glyph: number) => number;
 }
 
-// OpenType loca: numGlyphs + 1 offsets, Offset16 values holding half the offset or Offset32 values.
 export const glyphLocations = (internals: TrueTypeOutlineInternals): GlyphLocations => {
-  const loca = internals.tables.get('loca') ?? new Uint8Array();
-  const view = new DataView(loca.buffer, loca.byteOffset, loca.byteLength);
-  const offset = internals.longOffsets ? (index: number): number => view.getUint32(4 * index) : (index: number): number => 2 * view.getUint16(2 * index);
+  const offset = locaOffsets(internals.tables.get('loca') ?? new Uint8Array(), internals.longOffsets);
   return { start: offset, end: glyph => offset(glyph + 1) };
 };
 
@@ -59,7 +57,7 @@ interface Marks {
 /**
  * Walks from the roots and glyph 0 through every glyph their composite descriptions place, marking each in `marks`, and records in `touched` every glyph it marks.
  * The walk is depth first without recursion and expands each glyph once, so the work is linear in the glyph data it reads; a glyph already finished in `marks` is not read again.
- * Component records are read by their flags within the glyph's own `loca` range. A record or the instructions after the last one running past its glyph, a component glyph ID at or past numGlyphs, a composite that places itself, and a glyph shorter than its header throw ParseError reason `font-invalid` with the offset in `glyf`; nesting deeper than MAX_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
+ * Component records are read by their flags within the glyph's own `loca` range. A record or the instructions after the last one running past its glyph, a component glyph ID at or past numGlyphs and a composite that places itself throw ParseError reason `font-invalid`, and a glyph shorter than its header throws it with reason `font-truncated`, each with the offset in `glyf`; nesting deeper than MAX_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
  */
 const walk = (internals: TrueTypeOutlineInternals, glyphCount: number, roots: Iterable<number>, marks: Marks, touched: Array<number>): void => {
   const glyf = internals.tables.get('glyf') ?? new Uint8Array();
@@ -72,7 +70,7 @@ const walk = (internals: TrueTypeOutlineInternals, glyphCount: number, roots: It
     const start = locations.start(glyph);
     const end = locations.end(glyph);
     if (end > start && end - start < HEADER_BYTES) {
-      throw invalid(`glyph ${String(glyph)} has ${String(end - start)} bytes, fewer than its 10-byte header`, start);
+      throw new ParseError(`glyph ${String(glyph)} has ${String(end - start)} bytes, fewer than its 10-byte header`, start, 'font-truncated');
     }
     // OpenType glyf: "If the number of contours is greater than or equal to zero, this is a simple glyph. If negative, this is a composite glyph".
     touched.push(glyph);

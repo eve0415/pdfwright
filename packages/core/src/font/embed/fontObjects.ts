@@ -5,6 +5,7 @@ import type { CffOutlineInternals, TrueTypeOutlineInternals } from '../fontFile/
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 
+import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { formatNumber } from '../../number/formatNumber.ts';
@@ -13,11 +14,11 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
 import { objectAt } from '../cff/cffTable.ts';
 import { charstringRefusalError } from '../cff/charstring.ts';
-import { glyphBoxes } from '../trueType/glyphBounds.ts';
+import { glyphBoxes, glyphHeaders } from '../trueType/glyphBounds.ts';
 
 import { cidVerticalMetrics, cidWidths, glyphVerticalMetrics } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
-import { createGlyphCheck, glyphClosure, glyphLocations } from './glyphClosure.ts';
+import { createGlyphCheck, glyphClosure } from './glyphClosure.ts';
 import { subsetProgram, wholeProgram } from './subsetProgram.ts';
 import { toUnicodeCMap } from './toUnicodeCMap.ts';
 
@@ -59,15 +60,18 @@ const flateStream = (data: Uint8Array, entries: ReadonlyArray<readonly [string, 
   data: deflateZlib(data),
 });
 
-// The yMax in a glyph's header (OpenType glyf), or undefined for an empty glyph.
+// The yMax in a glyph's header (OpenType glyf), or undefined for an empty glyph and for an entry with no readable header: CapHeight does without a glyph that content may never show.
 const glyphTop = (internals: TrueTypeOutlineInternals, glyph: number): number | undefined => {
-  const glyf = internals.tables.get('glyf');
-  const locations = glyphLocations(internals);
-  const start = locations.start(glyph);
-  if (glyf === undefined || locations.end(glyph) - start < 10) {
-    return undefined;
+  const header = glyphHeaders(internals.tables.get('loca') ?? new Uint8Array(), internals.tables.get('glyf') ?? new Uint8Array(), internals.longOffsets);
+  try {
+    const read = header(glyph);
+    return read === 'empty' ? undefined : read.box[3];
+  } catch (error) {
+    if (error instanceof ParseError) {
+      return undefined;
+    }
+    throw error;
   }
-  return new DataView(glyf.buffer, glyf.byteOffset, glyf.byteLength).getInt16(start + 8);
 };
 
 // ISO 32000-1:2008, Table 122 requires StemV, which TrueType does not store: from usWeightClass as dvipdfmx and ReportLab estimate it, 88 at weight 400, or 80 without OS/2.

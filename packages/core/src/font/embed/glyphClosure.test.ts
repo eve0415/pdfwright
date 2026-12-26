@@ -144,6 +144,8 @@ describe('glyphClosure', () => {
   it('refuses a glyph shorter than its 10-byte header and accepts an empty one', () => {
     expect(closure([box(500), { advance: 0 }], [1])).toStrictEqual([0, 1]);
     const { internals, glyphCount, offsets } = read([box(500), { advance: 600, data: [0, 1, 0, 0, 0, 0, 0, 0, 0] }]);
-    expectInvalid(() => glyphClosure(internals, glyphCount, [1]), offsets[1]);
+    const short = (): Array<number> => glyphClosure(internals, glyphCount, [1]);
+    expect(short).toThrow(ParseError);
+    expect(short).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: offsets[1] }));
   });
 });

@@ -4,7 +4,7 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM } from '../trueType/glyphBounds.ts';
-import { sfntReader } from '../trueType/sfnt.ts';
+import { locaOffsets, sfntReader } from '../trueType/sfnt.ts';
 
 import { GlyphPathBuilder, MAX_OUTLINE_CONTOURS, MAX_OUTLINE_POINTS } from './glyphPath.ts';
 
@@ -120,9 +120,8 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
   if ((glyphCount + 1) * width > loca.length) {
     throw fail(`the loca table holds fewer than ${String(glyphCount + 1)} offsets`, loca.length, 'font-truncated');
   }
-  const locations = sfntReader(loca);
+  const location = locaOffsets(loca, locaFormat === 1);
   const data = sfntReader(glyf);
-  const location = (glyph: number): number => (width === 4 ? locations.u32(4 * glyph) : 2 * locations.u16(2 * glyph));
   const hhea = table('hhea');
   const hmtx = table('hmtx');
   const longMetrics = hhea === undefined || hhea.length < 36 ? 0 : sfntReader(hhea).u16(34);
