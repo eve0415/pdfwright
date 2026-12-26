@@ -32,7 +32,7 @@ import { documentHolders, ensureEnclosingHeld } from './documentHeld.ts';
 import { heldBytesCap } from './documentInternals.ts';
 import { FilterOutputMeter, isIndirectReadObserver, observedFollow, resolveStream } from './loadedStreams.ts';
 
-/** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`. */
+/** Options for reading an image's rows. An invalid value throws InvalidArgumentError with reason `stream-options`, whose `argument` names the option, such as `options.maxRowBytes`. */
 export interface ImageRowsOptions {
   /**
    * Largest image row, and largest row of each FlateDecode or LZWDecode predictor in the chain, in bytes; 4,194,304 (4 MiB) by default.

@@ -1925,26 +1925,33 @@ describe('imageRows', () => {
       expect(mustPropagate(error)).toBe(true);
     });
 
-    it.each([
-      null,
-      false,
-      17,
-      'options',
-      { maxRowBytes: -1 },
-      { maxRowBytes: 0.5 },
-      { maxRowBytes: '8' },
-      { predictorRows: 'none' },
-      { predictorRows: true },
-      { maxCoefficientBytes: 0 },
-      { maxCoefficientBytes: 1.5 },
-      { maxCoefficientBytes: '8' },
-    ])('refuses the options %j', options => {
+    it.each<readonly [unknown, string]>([
+      [null, 'options'],
+      [false, 'options'],
+      [17, 'options'],
+      ['options', 'options'],
+      [{ maxRowBytes: -1 }, 'options.maxRowBytes'],
+      [{ maxRowBytes: 0.5 }, 'options.maxRowBytes'],
+      [{ maxRowBytes: '8' }, 'options.maxRowBytes'],
+      [{ maxProcessedBytes: -1 }, 'options.maxProcessedBytes'],
+      [{ maxFilterOutputBytes: -1 }, 'options.maxFilterOutputBytes'],
+      [{ maxCoefficientBytes: 0 }, 'options.maxCoefficientBytes'],
+      [{ maxCoefficientBytes: 1.5 }, 'options.maxCoefficientBytes'],
+      [{ maxCoefficientBytes: '8' }, 'options.maxCoefficientBytes'],
+      [{ maxScans: 0 }, 'options.maxScans'],
+      [{ maxHeldBytes: -1 }, 'options.maxHeldBytes'],
+      [{ predictorRows: 'none' }, 'options.predictorRows'],
+      [{ predictorRows: true }, 'options.predictorRows'],
+      [{ colorSpaceResources: 5 }, 'options.colorSpaceResources'],
+      [{ onIndirectRead: 17 }, 'options.onIndirectRead'],
+      [{ onWarning: 17 }, 'options.onWarning'],
+    ])('refuses the options %j with the argument %s', (options, argument) => {
       const document = load();
       const reference = addImage(document, gray(1, 1), Uint8Array.of(1));
       const objects = internalObjects(document);
       const open = () => withDocumentOperation(document, () => openImageRows(objects, reference, Number.MAX_SAFE_INTEGER, readImageRowsOptions(options)));
       expect(open).toThrow(InvalidArgumentError);
-      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+      expect(open).toThrow(expect.objectContaining({ reason: 'stream-options', argument }));
     });
   });
 
