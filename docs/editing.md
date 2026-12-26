@@ -38,6 +38,8 @@ A save in any mode that would number an object above 2,147,483,647, the largest 
 
 A cross-reference table entry holds an offset of at most 9,999,999,999 in its ten digits (ISO 32000-1:2008, 7.5.4). A save that would write a table entry for a larger offset throws `InvalidArgumentError` `table-offset-limit`, which an incremental update after a table reaches once the source is that long. A full rewrite of a source longer than 9,999,999,999 bytes writes a cross-reference stream instead of a table, raising a header below 1.5 to 1.5 with a `version-raised` warning.
 
+The same clause gives 65,535 as the maximum generation number. A full rewrite of a file that holds an object of a higher generation keeps the generation and writes a cross-reference stream. The default mode chooses that rewrite when an edited object has such a generation and the update would be a table, and `mode: 'incremental'` then throws `InvalidArgumentError` `table-generation-limit`.
+
 ### Page box validation
 
 `save({ fractionDigits })` validates changed page boxes using the coordinates it will write. It throws `ValidationError` if a changed box has zero area or extends outside MediaBox. Unchanged input boxes are preserved without validation.

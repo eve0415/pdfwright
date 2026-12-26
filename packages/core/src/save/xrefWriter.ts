@@ -20,12 +20,21 @@ const pad = (value: number, width: number): string => String(value).padStart(wid
 /** The largest offset a cross-reference table entry holds in its ten digits (ISO 32000-1:2008, 7.5.4). */
 export const MAX_TABLE_OFFSET = 9_999_999_999;
 
+/** The largest generation a cross-reference table entry gives (ISO 32000-1:2008, 7.5.4: "The maximum generation number is 65,535"). */
+export const MAX_TABLE_GENERATION = 65_535;
+
 // ISO 32000-1:2008, 7.5.4: "nnnnnnnnnn ggggg n eol", each entry exactly 20 bytes; the end-of-line here is SP LF.
 const tableLine = (entry: Omit<Entry, 'objectNumber'>): string => {
   if (entry.field > MAX_TABLE_OFFSET) {
     throw new InvalidArgumentError(
       `the save would write a cross-reference table entry for offset ${String(entry.field)}, above ${String(MAX_TABLE_OFFSET)}, the largest its ten digits hold`,
       'table-offset-limit',
+    );
+  }
+  if (entry.generation > MAX_TABLE_GENERATION) {
+    throw new InvalidArgumentError(
+      `the save would write a cross-reference table entry for generation ${String(entry.generation)}, above ${String(MAX_TABLE_GENERATION)}, the largest a table gives; a full rewrite writes a cross-reference stream instead`,
+      'table-generation-limit',
     );
   }
   return `${pad(entry.field, 10)} ${pad(entry.generation, 5)} ${entry.type === 1 ? 'n' : 'f'} \n`;

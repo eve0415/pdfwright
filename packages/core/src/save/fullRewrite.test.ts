@@ -743,6 +743,31 @@ describe('full rewrite', () => {
     );
   });
 
+  // ISO 32000-1:2008, 7.5.4 gives 65,535 as the maximum generation number, so a table cannot hold the entry of an object read with a higher one.
+  it.each([
+    [65_535, 'kept', 'classic', '%PDF-1.4', []],
+    [65_535, 'edited', 'classic', '%PDF-1.4', []],
+    [65_536, 'kept', 'stream', '%PDF-1.5', ['version-raised']],
+    [65_536, 'edited', 'stream', '%PDF-1.5', ['version-raised']],
+  ] as const)('rewrites an object of generation %i, %s, with a %s section', (generation, use, kind, header, codes) => {
+    const reference = { kind: 'reference', objectNumber: 5, generation } as const;
+    const source = latin1Text(classic([catalog, pages, page, content, { number: 5, generation: 65_535, body: '(value)' }]));
+    const document = loadDocument(latin1Bytes(source.replace('5 65535 obj', `5 ${String(generation)} obj`).replace('65535 n', `${String(generation)} n`)));
+    if (use === 'edited') {
+      document.set(reference, pdfName('Edited'));
+    }
+    const saved = document.save({ mode: 'full' });
+    const reloaded = loadDocument(saved.chunks);
+    expect([
+      document.structure.status,
+      reloaded.structure.lastSectionKind,
+      reloaded.structure.status,
+      text(saved.toBytes()).slice(0, 8),
+      saved.warnings.map(warning => warning.code),
+      reloaded.get(reference),
+    ]).toStrictEqual(['intact', kind, 'intact', header, codes, document.get(reference)]);
+  });
+
   it('writes a PDF 1.7 header for a source whose header names no version', () => {
     const saved = loadDocument(
       buildPdf([{ xref: 'classic', objects: [catalog, pages, page, content], trailer: '/Root 1 0 R' }], { header: '%PDF-' }).bytes,

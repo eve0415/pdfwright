@@ -86,6 +86,16 @@ const entryLists = (types: fc.Arbitrary<0 | 1 | 2>, maxField: number): fc.Arbitr
       ),
     );
 
+// Writes one entry, of object 1, in a table of its own subsection and in a covering table.
+const eitherTable = (entry: Entry): ReadonlyArray<(writer: ByteWriter) => void> => [
+  writer => {
+    writeTable(writer, [entry]);
+  },
+  writer => {
+    writeCoveringTable(writer, new Map([[1, entry]]), 2);
+  },
+];
+
 describe('cross-reference writing', () => {
   it('preserves both file identifiers in trailer order', () => {
     // ISO 32000-1:2008, 14.4: the first identifier is permanent and the second identifies the latest update.
@@ -164,6 +174,20 @@ describe('cross-reference writing', () => {
     for (const write of writes) {
       expect(() => written(write)).toThrow(InvalidArgumentError);
       expect(() => written(write)).toThrow(expect.objectContaining({ reason: 'table-offset-limit' }));
+    }
+  });
+
+  // ISO 32000-1:2008, 7.5.4: "The maximum generation number is 65,535", in the entry's five digits.
+  it('writes a generation of 65,535 in either table and refuses 65,536', () => {
+    const fits = entryOf(1, 1, 7, 65_535);
+    const over = entryOf(1, 1, 7, 65_536);
+    expect(eitherTable(fits).map(write => written(write))).toStrictEqual([
+      'xref\n1 1\n0000000007 65535 n \n',
+      'xref\n0 2\n0000000000 65535 f \n0000000007 65535 n \n',
+    ]);
+    for (const write of eitherTable(over)) {
+      expect(() => written(write)).toThrow(InvalidArgumentError);
+      expect(() => written(write)).toThrow(expect.objectContaining({ reason: 'table-generation-limit' }));
     }
   });
 

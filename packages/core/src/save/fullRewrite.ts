@@ -33,7 +33,7 @@ import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandida
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
-import { idArray, MAX_TABLE_OFFSET, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
+import { idArray, MAX_TABLE_GENERATION, MAX_TABLE_OFFSET, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
 const LINEARIZED = pdfName('Linearized').bytes;
@@ -127,6 +127,8 @@ export class FullRewriter {
   private readonly candidates: Array<RewriteCandidate> | undefined;
   private readonly packingWarnings = new Map<number, Array<SaveWarning>>();
   private keptStreams = false;
+  // Whether an object written has a generation above the largest a cross-reference table gives.
+  private highGeneration = false;
   private version: string;
 
   constructor(input: SaveInput, generate: boolean) {
@@ -229,6 +231,7 @@ export class FullRewriter {
     if (typeOf(value) === 'XRef' || touched.has(number)) {
       return;
     }
+    this.highGeneration ||= generation > MAX_TABLE_GENERATION;
     if (source.kind === 'file' && source.clean) {
       this.clean.push({ objectNumber: number, generation, start: source.objectStart, end: source.objectEnd });
       if (this.candidates !== undefined && (value.kind === 'stream' || source.valueEnd - source.valueStart <= MAX_MEMBER_BYTES)) {
@@ -292,6 +295,7 @@ export class FullRewriter {
     }
     for (const [number, change] of changes) {
       if (!('deleted' in change)) {
+        this.highGeneration ||= change.generation > MAX_TABLE_GENERATION;
         this.rewritten.set(number, change);
         this.rewriteCandidate(number, change.generation, change.value, false);
       }
@@ -500,12 +504,13 @@ export class FullRewriter {
   }
 
   // ISO 32000-1:2008, 7.5.8.1: "Beginning with PDF 1.5, cross-reference information may be stored in a cross-reference stream"; kept object streams need its type 2 entries (7.5.8).
-  // A source longer than a table entry's ten digits reach (7.5.4) gets a stream too, decided from the input alone so that the header and the section agree; a shorter source whose output still outgrows them is refused by the table writer.
+  // An object read with a generation above the 65,535 a table gives (7.5.4) keeps it in a stream. A source longer than a table entry's ten digits reach (7.5.4) gets a stream too, decided from the input alone so that the header and the section agree; a shorter source whose output still outgrows them is refused by the table writer.
   private writesStream(generate: boolean): boolean {
     const { sections } = this.input.structure;
     return (
       generate ||
       this.keptStreams ||
+      this.highGeneration ||
       versionNumber(this.version) >= 15 ||
       sections.some(section => section.kind === 'stream' || section.hybridStream !== undefined) ||
       this.trailerKind() === 'stream' ||

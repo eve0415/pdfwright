@@ -69,6 +69,7 @@ import { fullRewrite } from '../save/fullRewrite.ts';
 import { incrementalSave, refuseObjectNumber } from '../save/incrementalSave.ts';
 import { readObjectStreamMode } from '../save/objectStreamWriter.ts';
 import { chargeProducedImages, numberStreams } from '../save/producedStream.ts';
+import { MAX_TABLE_GENERATION } from '../save/xrefWriter.ts';
 import { holdLoad } from '../xref/loadHeld.ts';
 import { locateHeader } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
@@ -230,9 +231,9 @@ export type SourceRead =
   | { readonly kind: 'object'; readonly objectNumber: number; readonly location: Extract<ObjectLocation, { readonly kind: 'file' | 'object-stream' }> }
   | { readonly kind: 'object-stream'; readonly objectNumber: number; readonly offset: number };
 
-/** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow, InvalidArgumentError reason `signed-document` for a protected full rewrite, and `color-conversion` for an incremental save after colour conversion under ISO 32000-1:2008, 7.5.6–7.5.8, reason `object-number-limit` for a save that would number an object above 2,147,483,647, and reason `table-offset-limit` for a save that would write a cross-reference table entry for an offset above 9,999,999,999. */
+/** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow, InvalidArgumentError reason `signed-document` for a protected full rewrite, and `color-conversion` for an incremental save after colour conversion under ISO 32000-1:2008, 7.5.6–7.5.8, reason `object-number-limit` for a save that would number an object above 2,147,483,647, reason `table-offset-limit` for a save that would write a cross-reference table entry for an offset above 9,999,999,999, and reason `table-generation-limit` for an incremental save that would write one for a generation above 65,535. */
 export interface SaveOptions {
-  /** 'auto' (the default) appends an update to an intact file and rewrites any other, any whose edits require it and any loaded with `headerValidation: 'on-read'` with an entry that does not hold its object; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
+  /** 'auto' (the default) appends an update to an intact file and rewrites any other, any whose edits require it or change an object whose generation the update's table cannot give, and any loaded with `headerValidation: 'on-read'` with an entry that does not hold its object; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
   mode?: 'auto' | 'incremental' | 'full';
   /** Defaults to 'preserve'. 'generate' packs eligible objects in a full rewrite, forces 'auto' to rewrite, and refuses 'incremental' with InvalidArgumentError reason 'object-streams-incremental'. A packed file whose highest object number exceeds one third of its byte length, rounded down, is written with 'preserve' and the warning 'object-streams-skipped'. */
   objectStreams?: ObjectStreamMode;
@@ -1004,6 +1005,14 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => this.write(options));
   }
 
+  // Whether an incremental update would write an edited object's generation into a cross-reference table that cannot give it (ISO 32000-1:2008, 7.5.4).
+  private outgrowsTable(): boolean {
+    return (
+      this.sourceStructure.lastSectionKind === 'classic' &&
+      [...this.objects.changes.values()].some(change => !('deleted' in change) && change.generation > MAX_TABLE_GENERATION)
+    );
+  }
+
   private write(options: SaveOptions): SavedPdf {
     let mode = readSaveMode(options);
     const generate = readObjectStreamMode(options) === 'generate';
@@ -1030,7 +1039,11 @@ class LoadedPdf implements LoadedDocument {
     }
     if (mode === 'auto') {
       mode =
-        !generate && this.sourceStructure.status === 'intact' && rewriteReason === undefined && this.objects.store.checkHeaders() === undefined
+        !generate &&
+        this.sourceStructure.status === 'intact' &&
+        rewriteReason === undefined &&
+        !this.outgrowsTable() &&
+        this.objects.store.checkHeaders() === undefined
           ? 'incremental'
           : 'full';
     }
