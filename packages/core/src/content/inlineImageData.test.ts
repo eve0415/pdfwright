@@ -346,6 +346,22 @@ describe('inline image data', () => {
     expect([twice < 2.1 * once, thrice < 3.1 * once]).toStrictEqual([true, true]);
   });
 
+  // 7.2.2, Table 2: a delimiter ends a token as white space does.
+  it.each(Array.from('()<>[]{}/%'))('ends data at an EI that the delimiter %s follows', delimiter => {
+    const after = `${delimiter}x Q z EI`;
+    expect([
+      read(`ID A EI B\nEI${after}`, gray(6, 1, 8)),
+      read(`ID A EI BEI${after}`, gray(6, 1, 8)),
+      read(`ID A\nEI${after}`, gray(6, 1, 8)),
+      read(`ID ${storedFlate('A EI B')}EI${after}`, filtered(pdfName('Fl'), 6)),
+    ]).toStrictEqual([
+      ['A EI B', after],
+      ['A EI B', after],
+      ['A', after],
+      [storedFlate('A EI B'), after],
+    ]);
+  });
+
   it('reads the content after an EI right after filtered data once, however many such images it holds', () => {
     const [once, twice, thrice] = [readsOfBareEnds(100), readsOfBareEnds(200), readsOfBareEnds(300)];
     expect(thrice - twice).toBe(twice - once);
@@ -472,6 +488,9 @@ describe('where every renderer ends inline image data', () => {
     ['an E that ends the data before white space and I', 'E I EI Q', 1, false],
     ['EI at the end of the stream', 'AB \n EI', 2, true],
     ['EI before another letter', 'A EIQ', 1, false],
+    ['EI before a name', 'A EI/G gs', 1, true],
+    ['EI before a hexadecimal string', 'A EI<41> Tj', 1, true],
+    ['EI before a literal string, where MuPDF reads on', 'A EI(a) Tj', 1, false],
     ['no EI', 'A Q', 1, false],
     ['no data', ' EI Q', 0, true],
   ])('reads data with %s', (_name, text, length, plain) => {

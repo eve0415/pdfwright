@@ -550,9 +550,23 @@ describe('writeContentOperations', () => {
       );
     });
 
-    // Source text as the reader meets it: inline images of the measured class, short and exact, of the JPEG class and of the first-EI class, ID and EI operators, strings holding white space and EI, and comments.
+    // Source text as the reader meets it: inline images of the measured class, short and exact, of the JPEG class and of the first-EI class, ID and EI operators, strings holding EI after white space or before a delimiter, and comments.
     const piece = fc.oneof(
-      fc.constantFrom('q', 'Q', 'ID', 'EI', '1 EI', '( EI ) Tj', '(a\nEI\nb) Tj', '% EI \n', '1 0 0 1 2 3 cm', '[ EI ] TJ'),
+      fc.constantFrom(
+        'q',
+        'Q',
+        'ID',
+        'EI',
+        '1 EI',
+        '( EI ) Tj',
+        '(a\nEI\nb) Tj',
+        '% EI \n',
+        '(EI) Tj',
+        '( EI/ ) Tj',
+        '[(EI)/EI] TJ',
+        '1 0 0 1 2 3 cm',
+        '[ EI ] TJ',
+      ),
       fc
         .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.oneof(fc.integer({ min: -3, max: 12 }), fc.integer({ min: 13, max: 120 })))
         .chain(([bytes, extra]) => fc.constantFrom('\n', '').map(space => `BI /W ${String(bytes.length + extra)} /H 1 /BPC 8 /CS /G ID ${bytes}${space}EI`)),

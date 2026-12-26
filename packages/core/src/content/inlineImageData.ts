@@ -13,7 +13,7 @@ import { deflateDataEnd } from '../flate/deflateEnd.ts';
 import { latin1, nameOf } from '../object/objectValues.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { byteAt } from '../object/spanView.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
+import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 
 import { inlineImageParameters } from './inlineImageParameters.ts';
 
@@ -282,24 +282,22 @@ export class InlineImageEnds {
     this.held.to(0);
   }
 
-  // Whether an EI that white space or the end of the stream follows is at `position`.
+  // Whether an EI token is at `position`: ISO 32000-1:2008, 7.2.2: a token ends at white space, a delimiter or the end of the stream.
   private isEi(position: number): boolean {
     const { bytes } = this;
     return (
-      byteAt(bytes, position) === 0x45 &&
-      byteAt(bytes, position + 1) === 0x49 &&
-      (position + 2 >= bytes.length || isWhitespace(byteAt(bytes, position + 2) ?? 0))
+      byteAt(bytes, position) === 0x45 && byteAt(bytes, position + 1) === 0x49 && (position + 2 >= bytes.length || !isRegular(byteAt(bytes, position + 2) ?? 0))
     );
   }
 
-  /** The position of the EI at `from` or after the white space that starts there, followed by white space or the end of the stream, or undefined when no such EI follows. */
+  /** The position of the EI token at `from` or after the white space that starts there, or undefined when none follows. */
   eiAfter(from: number): number | undefined {
     const end = this.whitespace.end(from);
     return this.isEi(end) ? end : undefined;
   }
 
   /**
-   * Where the data that starts at `start` ends by the first EI that ends it, followed by white space or the end of the stream: one that follows white space, or directly the end-of-data marker of `text`, `>` for hexadecimal data and `~>` for ASCII base-85 (7.4.2 and 7.4.3), or one that content follows.
+   * Where the data that starts at `start` ends by the first EI token that ends it: one that follows white space, or directly the end-of-data marker of `text`, `>` for hexadecimal data and `~>` for ASCII base-85 (7.4.2 and 7.4.3), or one that content follows.
    * Where the stream holds none, any other such EI ends it. In ASCII base-85 data, whose digits spell EI, neither that nor content after an EI ends it; undefined where that finds none.
    */
   first(start: number, text: 'hex' | 'ascii85' | undefined): FoundEnd | undefined {
@@ -505,7 +503,7 @@ export class InlineImageEnds {
 }
 
 /**
- * Whether the data of an inline image, `length` bytes from `start` in its stream, ends where every renderer ends it: no E followed by I lies in it, EI follows it, with or without white space between them, and white space or the end of the stream follows the EI.
+ * Whether the data of an inline image, `length` bytes from `start` in its stream, ends where every renderer ends it: no E followed by I lies in it, EI follows it, with or without white space between them, and white space, `/`, `<` or the end of the stream follows the EI; MuPDF does not end it at an EI before another delimiter.
  * 8.9.7 does not say how the end of the data is found. Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI, and paint what follows.
  * The bytes read are those of the data and of the white space after it, so that the images of a stream are read once between them.
  */
@@ -520,11 +518,11 @@ export const endsAtFirstEi = (stream: ByteView, start: number, length: number): 
   while (position < stream.length && isWhitespace(byteAt(stream, position) ?? 0)) {
     position++;
   }
-  return (
-    byteAt(stream, position) === 0x45 &&
-    byteAt(stream, position + 1) === 0x49 &&
-    (position + 2 >= stream.length || isWhitespace(byteAt(stream, position + 2) ?? 0))
-  );
+  if (byteAt(stream, position) !== 0x45 || byteAt(stream, position + 1) !== 0x49) {
+    return false;
+  }
+  const after = byteAt(stream, position + 2);
+  return after === undefined || isWhitespace(after) || after === 0x2f || after === 0x3c;
 };
 
 interface InlineImageExtent {

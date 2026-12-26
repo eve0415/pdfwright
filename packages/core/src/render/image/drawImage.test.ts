@@ -610,7 +610,7 @@ describe('an image whose loaded segment is detached', () => {
 
 describe('where the data of an inline image ends', () => {
   const RED: Rgba = [255, 0, 0, 255];
-  // 7.4.3 to 7.4.5 and 8.9.7: each image holds the EI that ends it only after its last sample, and Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 paint the pixel after it.
+  // 7.4.3 to 7.4.5, 7.2.2 and 8.9.7: each image holds the EI that ends it only after its last sample, and Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 paint the pixel after it.
   it.each([
     [
       'Flate data that stores EI and printable samples',
@@ -620,6 +620,7 @@ describe('where the data of an inline image ends', () => {
     ],
     ['run-length data that holds EI and printable samples', '/W 21 /CS /G /F /RL', '\u0014AEI ABCDEFGHIJKLMNOPQ\u0080\nEI Q', grey(0x41)],
     ['ASCII base-85 data with a line that is EI', '/W 4 /CS /G /F /A85', '!!! EI ~>\nEI Q', grey(0)],
+    ['samples before an EI that a name follows', '/W 1 /CS /RGB', '\u0011\u0022\u0033\nEI/AbsoluteColorimetric ri Q', [0x11, 0x22, 0x33, 255] as const],
   ])('draws %s and the paint after it', (_, parameters, rest, first) => {
     const page = renderImagePage({
       width: 2,

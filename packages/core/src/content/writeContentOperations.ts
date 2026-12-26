@@ -280,7 +280,7 @@ class Positions {
 /** The bytes of the operation written next, read by offset, and -1 past them: its head, and for an inline image one space, the data and its end. */
 type OperationBytes = (offset: number) => number;
 
-/** For each offset of an operation, whether EI and white space follow within the operation, there or after the white space that starts there, where a measured length ending at it would end the data (`InlineImageEnds.eiAfter`); the last byte, the line feed, is left to the next operation. */
+/** For each offset of an operation, whether an EI token and the byte that ends it follow within the operation, there or after the white space that starts there, where a measured length ending at it would end the data (`InlineImageEnds.eiAfter`); the last byte, the line feed, is left to the next operation. */
 const eiRuns = (bytes: OperationBytes, length: number): Uint8Array => {
   const runs = allocateBytes(length, 'the white-space runs of an operation');
   let next = length - 1;
@@ -288,7 +288,7 @@ const eiRuns = (bytes: OperationBytes, length: number): Uint8Array => {
     if (!isWhitespace(bytes(offset))) {
       next = offset;
     }
-    runs[offset] = bytes(next) === 0x45 && bytes(next + 1) === 0x49 && next + 2 < length && isWhitespace(bytes(next + 2)) ? 1 : 0;
+    runs[offset] = bytes(next) === 0x45 && bytes(next + 1) === 0x49 && next + 2 < length && !isRegular(bytes(next + 2)) ? 1 : 0;
   }
   return runs;
 };
@@ -328,7 +328,7 @@ const writeComment = (output: ByteWriter, positions: Positions, bytes: Operation
       shortest = Math.max(1, first - position + 1) + 1;
     }
   }
-  const startsWithEi = bytes(0) === 0x45 && bytes(1) === 0x49 && isWhitespace(bytes(2));
+  const startsWithEi = bytes(0) === 0x45 && bytes(1) === 0x49 && !isRegular(bytes(2));
   let runs: Uint8Array | undefined;
   const operationRuns = (): Uint8Array => (runs ??= eiRuns(bytes, length));
   let budget = SEARCH_FACTOR * (length + near.length);
