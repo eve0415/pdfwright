@@ -89,7 +89,7 @@ export interface CurrentGraphicsState extends TextStateKnowledge {
   overprintMode: 0 | 1 | 'inherited';
 }
 
-export type BlendingSpace = 'DeviceCMYK' | 'DeviceRGB' | 'DeviceGray' | 'inherited';
+export type BlendingSpace = DeviceColor['kind'] | 'inherited';
 
 // Whether one condition of an invisible white paint holds, or depends on the state the form inherits.
 export type WhiteCondition = boolean | 'inherited';

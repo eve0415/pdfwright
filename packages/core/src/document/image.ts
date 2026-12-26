@@ -1,4 +1,5 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { DeviceColor } from './color.ts';
 import type { ImageEncoding, ImageInput } from './encodedImage.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
 
@@ -14,7 +15,7 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../o
 import { separationObject } from './separation.ts';
 
 /** A device colour space or document-owned Separation for an image XObject under ISO 32000-1:2008, 8.9.5.1, Table 89. */
-export type ImageColorSpace = 'DeviceRGB' | 'DeviceCMYK' | 'DeviceGray' | Separation;
+export type ImageColorSpace = DeviceColor['kind'] | Separation;
 
 /** Interleaved 8-bit samples or packed 1-bit stencil rows. */
 export interface ImageSamples {
@@ -113,13 +114,13 @@ export interface SoftMaskRecord extends ImageEncoding {
 export interface ImageRecord extends ImageEncoding {
   readonly width: number;
   readonly height: number;
-  readonly colorSpace: 'DeviceRGB' | 'DeviceCMYK' | 'DeviceGray' | 'ImageMask' | SeparationRecord;
+  readonly components: 1 | 3 | 4;
+  readonly colorSpace: DeviceColor['kind'] | 'ImageMask' | SeparationRecord;
   readonly softMask: SoftMaskRecord | undefined;
 }
 
 /** Owned encoding and layout shared by prepared image attachments. */
 export interface PreparedImageRecord extends Omit<ImageRecord, 'colorSpace'> {
-  readonly components: 1 | 3 | 4;
   readonly bitsPerComponent: 1 | 8;
 }
 
@@ -358,11 +359,10 @@ export const imageObject = (image: ImageRecord, softMaskObjectNumber?: number): 
   }
   if (image.inverted === true) {
     // ISO 32000-1:2008, 8.9.5.2, Table 89: Decode [1 0] for each component maps a sample of 0 to 1, which reverses inverted samples, such as Adobe's inverted CMYK after DCT decoding (7.4.8).
-    const components = image.colorSpace === 'DeviceCMYK' ? 4 : image.colorSpace === 'DeviceRGB' ? 3 : 1;
     dictionary.set(
       pdfName('Decode').bytes,
       pdfArray(
-        Array.from({ length: components }, () => [1, 0])
+        Array.from({ length: image.components }, () => [1, 0])
           .flat()
           .map(pdfInteger),
       ),

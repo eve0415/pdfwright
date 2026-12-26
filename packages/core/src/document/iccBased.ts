@@ -1,5 +1,6 @@
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject } from '../object/publicObject.ts';
+import type { DeviceColor } from './color.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -43,7 +44,7 @@ export interface IccSpaceStream {
 }
 
 // ISO 32000-1:2008, 8.6.5.5, Table 66: the Alternate default for each N is DeviceGray, DeviceRGB or DeviceCMYK.
-const ALTERNATES = { 1: 'DeviceGray', 3: 'DeviceRGB', 4: 'DeviceCMYK' } as const satisfies Record<IccBased['components'], string>;
+const ALTERNATES = { 1: 'DeviceGray', 3: 'DeviceRGB', 4: 'DeviceCMYK' } as const satisfies Record<IccBased['components'], DeviceColor['kind']>;
 
 /** Checks a profile for drawing in an ICCBased space and builds the space's stream with the profile Flate-compressed. */
 export const iccSpaceStream = (options: IccBasedOptions): IccSpaceStream => {

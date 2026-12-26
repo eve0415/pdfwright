@@ -6,6 +6,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject, PdfVersion } from '../write/writeDocument.ts';
+import type { DeviceColor } from './color.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHost } from './documentHost.ts';
 import type { FontNumbers, FontRecord, WritingMode } from './fontRecord.ts';
@@ -89,7 +90,7 @@ export interface PageOptions {
   /** Optional artwork boundary. */
   artBox?: PdfRect;
   /** Page transparency group and its compositing colour space. */
-  group?: { colorSpace: 'DeviceCMYK' | 'DeviceRGB' | 'DeviceGray' };
+  group?: { colorSpace: DeviceColor['kind'] };
 }
 
 /** Creates pages, plates, images, groups, optional content, objects, and page-piece data, then saves buffered bytes under ISO 32000-1:2008, 7.7–8.11 and 14.5. */

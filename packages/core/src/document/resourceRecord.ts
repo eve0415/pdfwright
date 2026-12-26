@@ -15,6 +15,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 
+import { DEVICE_COMPONENTS } from './color.ts';
 import { dropAdded } from './dropAdded.ts';
 import { formRecord } from './formRecord.ts';
 import { colorantKey, separationObject } from './separation.ts';
@@ -230,8 +231,6 @@ export const groupRecord = (records: DocumentRecords, group: PdfGroup): GroupRec
   return record;
 };
 
-const COMPONENTS = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 } as const satisfies Record<NonNullable<GroupAttributes['colorSpace']>, number>;
-
 const checkedSoftMask = (records: DocumentRecords, mask: SoftMask): SoftMask => {
   // A caller without type checking can pass any value as the mask, its group or its kind.
   const given: unknown = mask;
@@ -254,8 +253,8 @@ const checkedSoftMask = (records: DocumentRecords, mask: SoftMask): SoftMask => 
   // Checked apart from the value, whose declared type a caller without type checking need not meet.
   const listed: boolean = Array.isArray(mask.backdrop);
   const backdrop = listed ? [...mask.backdrop] : [];
-  if (backdrop.length !== COMPONENTS[colorSpace] || !backdrop.every(component => typeof component === 'number' && component >= 0 && component <= 1)) {
-    throw new ValidationError(`the backdrop of a soft mask in ${colorSpace} needs ${String(COMPONENTS[colorSpace])} components in [0, 1]`, 'soft-mask');
+  if (backdrop.length !== DEVICE_COMPONENTS[colorSpace] || !backdrop.every(component => typeof component === 'number' && component >= 0 && component <= 1)) {
+    throw new ValidationError(`the backdrop of a soft mask in ${colorSpace} needs ${String(DEVICE_COMPONENTS[colorSpace])} components in [0, 1]`, 'soft-mask');
   }
   return { kind: 'luminosity', group, backdrop };
 };
