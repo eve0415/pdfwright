@@ -11,7 +11,7 @@ import { hexText } from '../bytes/hexText.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { nameEquals, nameOf, numberOf } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
@@ -122,11 +122,12 @@ const planGroup = (scan: Scan, visited: CarrierContent): void => {
   }
 };
 
-const applyGroup = (scan: Scan, plan: GroupPlan): void => {
+/** Converts the group of `plan`, in the object that holds it unless `kept` holds the `referenceKey` of that object. */
+const applyGroup = (scan: Scan, plan: GroupPlan, kept: ReadonlySet<string>): void => {
   const group = new Entries(plan.group.entries());
   // ISO 32000-1:2008, 11.4.7 and Table 147: an explicit group CS governs blending, so it follows the converted paints.
   group.set(COLOR_SPACE, pdfName('DeviceCMYK'));
-  if (plan.groupReference !== undefined) {
+  if (plan.groupReference !== undefined && !kept.has(referenceKey(plan.groupReference))) {
     scan.document.set(plan.groupReference, pdfDictionary(group));
     return;
   }
@@ -168,6 +169,14 @@ export const convertTransparencyGroups = (document: LoadedDocument, options: Rew
     findings.refusal = masks.refusal;
   }
   const plans = [...scan.plans.values()].filter(({ owner }) => !masks.groupNumbers.has(owner.objectNumber));
+  // ISO 32000-1:2008, 7.3.10: any number of owners can name one group object, so one that a mask group names keeps the blending space of that mask.
+  const kept = new Set(
+    [...masks.groupNumbers].flatMap(objectNumber => {
+      const mask = internals.objects.deref({ kind: 'reference', objectNumber, generation: internals.objects.generationOf(objectNumber) ?? 0 });
+      const group = dictionaryOf(mask)?.get(GROUP);
+      return group?.kind === 'reference' ? [referenceKey(group)] : [];
+    }),
+  );
   if (options.blendingSpace === 'refuse' && plans.some(({ flags }) => flags.blendMode || flags.alpha || flags.softMask)) {
     throw new ValidationError('RGB group compositing would change in DeviceCMYK', 'blend-space-change');
   }
@@ -176,7 +185,7 @@ export const convertTransparencyGroups = (document: LoadedDocument, options: Rew
     findings.patternSpace = patterns?.add();
   }
   for (const plan of plans) {
-    applyGroup(scan, plan);
+    applyGroup(scan, plan, kept);
   }
   masks.apply();
   if (plans.length > 0) {

@@ -1821,6 +1821,24 @@ describe('luminosity soft masks', () => {
     ]);
   });
 
+  it('leaves the group object that forms share with a kept mask to the mask', () => {
+    const page = {
+      resources: '/ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R/BC[0 0 0]>>>>>>/XObject<</A 7 0 R/B 8 0 R>>',
+      content: '/A Do /B Do /GS gs 0 0 10 10 re f',
+    };
+    const forms = [6, 7, 8].map(number => ({
+      number,
+      body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group 9 0 R/Resources<<>>', '1 0 0 rg 0 0 10 10 re f'),
+    }));
+    const group = { number: 9, body: '<</S/Transparency/CS[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/I true>>' };
+    const document = loadDocument(documentBytes([page], [...forms, group]));
+    const { groups } = convertToCmyk(document, cmykOptions);
+    expect([groups.groups, groups.keptLuminosityGroups]).toStrictEqual([2, 1]);
+    const spaces = [6, 7, 8].map(number => expanded(document, entryAt(document, pdfReference(number, 0), ['Group', 'CS'])));
+    expect(spaces).toStrictEqual([[pdfName('CalRGB'), expect.anything()], pdfName('DeviceCMYK'), pdfName('DeviceCMYK')]);
+    expect(entryAt(document, pdfReference(7, 0), ['Group', 'I'])).toStrictEqual({ kind: 'boolean', value: true });
+  });
+
   // Every form names the resource dictionary that names them all, so going through them must neither nest once for each nor go through that dictionary again for each.
   it.each([
     ['without Resources', ''],
