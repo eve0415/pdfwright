@@ -102,8 +102,6 @@ export interface LoadOptions {
    * Some operations still walk a value one call per level and can exhaust the runtime's call stack with a `RangeError` on values nested thousands of levels deep. These include `compareDocuments` on content operands, `placePage` with an optional content selection, `save` when an object holding such a value has changed or a page box nests that deep, and computing value digests during reconstruction.
    */
   maxNesting?: number;
-  /** Most steps of repeated work that `convertToCmyk` may spend on content that forms, patterns, annotation appearances and Type 3 glyphs paint; default 16,777,216. */
-  maxCarrierScanSteps?: number;
   /** Most page tree levels from the root through a page; default 256. */
   maxPageTreeDepth?: number;
   /** Most values and dictionary keys in one indirect object, object-stream member or trailer, including the root value; default 100,000. */
@@ -208,7 +206,6 @@ export interface LoadOptions {
 export interface DocumentLimits {
   readonly maxDecodedBytes: number;
   readonly maxNesting: number;
-  readonly maxCarrierScanSteps: number;
   readonly maxPageTreeDepth: number;
   readonly maxObjectValues: number;
   readonly maxTokenBytes: number;
@@ -499,7 +496,6 @@ interface LoadedParts {
   readonly maxNesting: number;
   readonly maxDecodedBytes: number;
   readonly limits: OperationLimits & { readonly maxSourceReadBytes: number };
-  readonly maxCarrierScanSteps: number;
   readonly asciiOnlyColorants: boolean;
   readonly documentLimits: DocumentLimits;
   readonly loadSpent: LoadedDocument['loadSpent'];
@@ -576,7 +572,6 @@ class LoadedPdf implements LoadedDocument {
       maxNesting: parts.maxNesting,
       maxHeldBytes: parts.maxHeldBytes,
       loadWarnings: parts.log.warnings.length,
-      maxCarrierScanSteps: parts.maxCarrierScanSteps,
       lowerPdfX4Version: catalogLowered => {
         this.pdfx4Version = true;
         this.pdfx4CatalogLowered ||= catalogLowered;
@@ -1277,7 +1272,6 @@ const loadParts = (
   if (status === 'intact' && log.tolerated) {
     status = 'tolerated';
   }
-  const maxCarrierScanSteps = count(options.maxCarrierScanSteps, 16 * 1024 * 1024, 'maxCarrierScanSteps');
   // Read once loading has done all its charged work, since constructing the document charges nothing.
   const loadSpent = Object.freeze(operationSpent());
   return new LoadedPdf({
@@ -1287,12 +1281,10 @@ const loadParts = (
     maxNesting: session.options.maxNesting,
     maxDecodedBytes: session.options.maxDecodedBytes,
     limits,
-    maxCarrierScanSteps,
     asciiOnlyColorants: options.colorantPolicy?.asciiOnly === true,
     documentLimits: Object.freeze({
       maxDecodedBytes: session.options.maxDecodedBytes,
       maxNesting: session.options.maxNesting,
-      maxCarrierScanSteps,
       maxPageTreeDepth,
       maxObjectValues: session.options.maxObjectValues,
       maxTokenBytes: session.options.maxTokenBytes,

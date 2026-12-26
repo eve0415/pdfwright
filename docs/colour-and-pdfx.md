@@ -170,7 +170,7 @@ Content is read once for each start state and set of resource values that conver
 - Walking a shared `Differences` array again costs its items and the bytes of its names.
 - Writing a further copy of one conversion costs the content it converts and writes.
 
-One conversion that takes more than `loadDocument`'s `maxCarrierScanSteps` such steps throws `ResourceLimitError`.
+One conversion that takes more than `convertToCmyk`'s `maxCarrierScanSteps` such steps throws `ResourceLimitError`.
 
 | Limit                                                                                              |            Value | Configurable by       | Error                |
 | -------------------------------------------------------------------------------------------------- | ---------------: | --------------------- | -------------------- |

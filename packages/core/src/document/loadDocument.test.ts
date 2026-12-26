@@ -1186,7 +1186,6 @@ describe('document limits', () => {
     const document = loadDocument(base.bytes, {
       maxDecodedBytes: 1001,
       maxNesting: 1002,
-      maxCarrierScanSteps: 1003,
       maxPageTreeDepth: 1004,
       maxObjectValues: 1005,
       maxTokenBytes: 1006,
@@ -1204,7 +1203,6 @@ describe('document limits', () => {
     expect(document.limits).toStrictEqual({
       maxDecodedBytes: 1001,
       maxNesting: 1002,
-      maxCarrierScanSteps: 1003,
       maxPageTreeDepth: 1004,
       maxObjectValues: 1005,
       maxTokenBytes: 1006,
@@ -1227,7 +1225,6 @@ describe('document limits', () => {
     expect(loadDocument(base.bytes).limits).toStrictEqual({
       maxDecodedBytes: 16_777_216,
       maxNesting: 256,
-      maxCarrierScanSteps: 16_777_216,
       maxPageTreeDepth: 256,
       maxObjectValues: 100_000,
       maxTokenBytes: 65_536,

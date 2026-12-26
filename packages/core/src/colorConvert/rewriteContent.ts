@@ -46,6 +46,8 @@ export interface RewriteColorOptions {
   readonly blendingSpace?: 'cmyk' | 'refuse';
   /** 'keep' by default: retains calibrated and ICCBased RGB luminosity groups. 'gray' converts those groups to gray; DeviceRGB luminosity groups are converted to gray in either mode. */
   readonly luminosityGroups?: 'keep' | 'gray';
+  /** Most steps of repeated work one conversion may spend on content that forms, patterns, annotation appearances and Type 3 glyphs paint; default 16,777,216. Past it, ResourceLimitError with reason `max-carrier-scan-steps`; a value other than a non-negative safe integer throws InvalidArgumentError. */
+  readonly maxCarrierScanSteps?: number;
 }
 
 export interface RewrittenContent<Data extends MemoryStreamBytes = Uint8Array> {

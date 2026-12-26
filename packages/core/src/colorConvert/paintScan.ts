@@ -18,6 +18,7 @@ import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -41,8 +42,13 @@ import { contentUses, DEFAULT_STATE, glyphStartState, REWRITE_MAX_NESTING, rewri
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
-export const carrierScanBudget = (limit: number): WorkBudget =>
-  new WorkBudget(limit, 'max-carrier-scan-steps', `repeated carrier work takes more than maxCarrierScanSteps (${String(limit)}) steps`);
+export const carrierScanBudget = (maxCarrierScanSteps?: number): WorkBudget => {
+  const limit = maxCarrierScanSteps ?? 16 * 1024 * 1024;
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new InvalidArgumentError('maxCarrierScanSteps must be a non-negative integer');
+  }
+  return new WorkBudget(limit, 'max-carrier-scan-steps', `repeated carrier work takes more than maxCarrierScanSteps (${String(limit)}) steps`);
+};
 
 /** What one conversion of a content stream writes. */
 export interface PlannedOutput {
@@ -3068,7 +3074,7 @@ class Planner {
 export const scanPaint = (
   document: LoadedDocument,
   options: RewriteColorOptions,
-  budget: WorkBudget = carrierScanBudget(internalsFor(document).maxCarrierScanSteps),
+  budget: WorkBudget = carrierScanBudget(options.maxCarrierScanSteps),
 ): PaintPlan => {
   const internals = internalsFor(document);
   const cache = spaceCache();
