@@ -1,7 +1,6 @@
 import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { WorkBudget } from '../error/workBudget.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
@@ -24,7 +23,7 @@ import { functionSources } from './functionSource.ts';
 import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { CategoriesSeen, pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
-import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
+import { shadingIntents, useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
@@ -432,24 +431,17 @@ const applyDirectCarriers = (writer: ShadingWriter, plans: ReadonlyArray<Carrier
 /**
  * Converts function, axial and radial shading functions while preserving geometry and stops. ISO 32000-1:2008, 8.7.4.5.2–4 and Tables 79–81 define their domains, coordinates and functions.
  * A direct shading is converted in page resources and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches, but not in a soft-mask group or what only it reaches.
- * With the `document` intent, a shading is sampled with the rendering intent in force where content paints it with sh, and a shading pattern with the intent its ExtGState selects or else the one the content in whose resources it is defined starts with (11.6.7), as `scanShadingIntents` finds them, so a glyph takes the intent of the text that shows it, a form the intent of the content that paints it, and a tiling pattern the intent of the content in whose resources it is defined; one shading painted with different intents throws ValidationError `color-space`.
- * Repeated work of that scan past `budget`, `maxCarrierScanSteps` steps when no budget is given, throws ResourceLimitError.
- * `inherited` names the forms to which the form pass gave Resources made from those of the content that paints them, so that a pattern defined in that content still starts in the state of its owner.
+ * With the `document` intent, a shading is sampled with the rendering intent in force where content paints it with sh, and a shading pattern with the intent its ExtGState selects or else the one the content in whose resources it is defined starts with (11.6.7), as `usage` holds them, so a glyph takes the intent of the text that shows it, a form the intent of the content that paints it, and a tiling pattern the intent of the content in whose resources it is defined; one shading painted with different intents throws ValidationError `color-space`.
  */
 export const convertShadings = (
   document: LoadedDocument,
   options: RewriteColorOptions,
-  budget?: WorkBudget,
-  inherited?: ReadonlySet<string>,
+  usage: ShadingIntents = shadingIntents(document, options),
 ): ShadingConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const usage: ShadingIntents =
-    options.intent === undefined || options.intent === 'document'
-      ? scanShadingIntents(document, options, budget ?? carrierScanBudget(options.maxCarrierScanSteps), inherited)
-      : { indirect: new Map(), direct: new Map(), patterns: new Map() };
   const plans = new Map<number, ShadingPlan>();
   const patternPlans = new Map<number, PatternShadingPlan>();
   const pageShadings: PageShadings = { plans: new Map(), names: new Map() };

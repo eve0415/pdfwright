@@ -1324,6 +1324,7 @@ const imageSitePdf = (content: string, image: string) => (): LoadedDocument =>
 const CMYK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceCMYK/BitsPerComponent 8/Filter/ASCIIHexDecode', '00800000>');
 const MASK_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', 'a');
 const RGB_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode', 'ff0000 00ff80>');
+const ONE_COLOR_IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace[/Indexed/DeviceRGB 0<ff8000>]/BitsPerComponent 8', '\u0000');
 
 /** Three pages that fill form 10 with a pattern; pages 1 and 3 share resource dictionary 40, in which the glyph that the form shows paints an image mask, and page 2's 41 gives it an image; only page 3 selects pattern 12, which paints RGB image 30 after an ri operator. */
 const thirdPagePatternPdf = (): LoadedDocument =>
@@ -1503,9 +1504,11 @@ describe('content that only a carrier paints', () => {
   it('converts once a form without Resources that a glyph paints under two intents when the image it paints keeps its samples, and refuses it when the image converts', () => {
     const document = glyphImageFormPdf(CMYK_IMAGE)();
     expect(convertToCmyk(document, FULL).forms).toStrictEqual({ forms: 1, clones: 0 });
-    const run = attempt(glyphImageFormPdf(RGB_IMAGE));
-    expect(run.convert).toThrow(expect.objectContaining(SHARED));
-    expect(run.unchanged()).toBe(true);
+    for (const converted of [RGB_IMAGE, ONE_COLOR_IMAGE]) {
+      const run = attempt(glyphImageFormPdf(converted));
+      expect(run.convert).toThrow(expect.objectContaining(SHARED));
+      expect(run.unchanged()).toBe(true);
+    }
   });
 
   // ISO 32000-1:2008, 8.6.5.8: the rendering intent applies to colours converted from a source space, which an image in DeviceCMYK, the output space, does not need, and an image mask paints with the fill colour rather than colours of its own (8.9.6.2).

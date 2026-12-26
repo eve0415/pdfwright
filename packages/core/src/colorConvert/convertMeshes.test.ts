@@ -1,4 +1,6 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { RenderingIntent } from '../icc/iccStructure.ts';
+import type { PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { MeshConversionReport } from './convertMeshes.ts';
 
@@ -7,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
 import { loadDocument } from '../document/loadDocument.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
@@ -17,6 +19,8 @@ const OPTIONS = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, output
 const CAL_GRAY = '[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]';
 // A triangle whose vertices are each a flag, x, y and one component, a byte each.
 const TRIANGLE = '\u0000\u0000\u0000\u0000\u0000\u0001\u0000\u0040\u0000\u0000\u0001\u0080';
+
+const MESH = '/ShadingType 4/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8';
 
 /** A page that paints mesh 5, whose vertices hold one component each, in `space` with the further `entries`. */
 const meshPage = (space: string, entries: string, objects: ReadonlyArray<TestObject> = [], content = '/Sh sh'): LoadedDocument =>
@@ -28,11 +32,11 @@ const meshPage = (space: string, entries: string, objects: ReadonlyArray<TestObj
         objects: [
           { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
           { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Shading<</Sh 5 0 R>>>>/Contents 4 0 R>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Shading<</Sh 5 0 R>>/Pattern<</P 9 0 R>>>>/Contents 4 0 R>>' },
           { number: 4, body: streamBody('', content) },
           {
             number: 5,
-            body: streamBody(`/ShadingType 4/ColorSpace${space}/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8${entries}`, TRIANGLE),
+            body: streamBody(`${MESH}/ColorSpace${space}${entries}`, TRIANGLE),
           },
           ...objects,
         ],
@@ -73,5 +77,49 @@ describe('the approximations that a report lists for meshes', () => {
     },
   ])('are $expected.length for $name', ({ space, entries, objects, expected }) => {
     expect(convertToCmyk(meshPage(space, entries, objects), OPTIONS).meshes).toStrictEqual({ meshes: 1, approximations: expected });
+  });
+});
+
+/** The data of converted mesh 5, and that of the function it names. */
+const converted = (document: LoadedDocument, intent: 'document' | RenderingIntent): ReadonlyArray<PdfObject | undefined> => {
+  convertToCmyk(document, { ...OPTIONS, intent });
+  const mesh = document.get(pdfReference(5, 0));
+  const reference = mesh.kind === 'stream' ? mesh.dictionary.get(pdfName('Function').bytes) : undefined;
+  return [mesh, reference?.kind === 'reference' ? document.get(reference) : reference];
+};
+
+// ISO 32000-1:2008, 8.6.5.8: the rendering intent is that in force where the shading is painted, and 11.6.7 gives a shading pattern that of its ExtGState.
+describe('the intent that a mesh is converted with', () => {
+  const pattern = { number: 9, body: '<</PatternType 2/Shading 5 0 R/ExtGState<</RI/AbsoluteColorimetric>>>>' };
+  const spaces = [
+    { colors: 'its vertices', space: CAL_GRAY, entries: '/Decode[0 1 0 1 0 1]' },
+    { colors: 'its function', space: '/DeviceRGB', entries: '/Decode[0 1 0 1 0 1]/Function<</FunctionType 2/Domain[0 1]/C0[1 .9 .8]/C1[.2 .4 .6]/N 1>>' },
+  ];
+
+  it.each(
+    spaces.flatMap(space => [
+      { ...space, painted: 'sh after ri', content: '/AbsoluteColorimetric ri /Sh sh' },
+      { ...space, painted: 'a shading pattern with an RI', content: '/Pattern cs /P scn 0 0 1 1 re f' },
+    ]),
+  )('is that of $painted for $colors', ({ space, entries, content }) => {
+    const build = (): LoadedDocument => meshPage(space, entries, [pattern], content);
+    const absolute = converted(build(), 'absoluteColorimetric');
+    expect(converted(build(), 'document')).toStrictEqual(absolute);
+    expect(converted(build(), 'relativeColorimetric')).not.toStrictEqual(absolute);
+  });
+
+  it('keeps a function apart for two meshes that are painted with different intents', () => {
+    const ramp = '/Function<</FunctionType 2/Domain[0 1]/C0[1 .9 .8]/C1[.2 .4 .6]/N 1>>';
+    const other = { number: 10, body: streamBody(`${MESH}/ColorSpace/DeviceRGB/Decode[0 1 0 1 0 1]${ramp}`, TRIANGLE) };
+    const second = { number: 9, body: '<</PatternType 2/Shading 10 0 R/ExtGState<</RI/AbsoluteColorimetric>>>>' };
+    const document = meshPage('/DeviceRGB', `/Decode[0 1 0 1 0 1]${ramp}`, [other, second], '/Sh sh /Pattern cs /P scn 0 0 1 1 re f');
+    convertToCmyk(document, OPTIONS);
+    const functions = [5, 10].map(number => {
+      const mesh = document.get(pdfReference(number, 0));
+      const reference = mesh.kind === 'stream' ? mesh.dictionary.get(pdfName('Function').bytes) : undefined;
+      return reference?.kind === 'reference' ? document.get(reference) : undefined;
+    });
+    expect(functions.map(object => object?.kind)).toStrictEqual(['stream', 'stream']);
+    expect(functions[0]).not.toStrictEqual(functions[1]);
   });
 });

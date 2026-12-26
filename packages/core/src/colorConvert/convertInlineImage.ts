@@ -24,9 +24,9 @@ import { chargeImage } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
-import { convertedIndexedSpace } from './convertIndexed.ts';
 import { chargedRows, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows } from './imageRows.ts';
+import { convertedIndexedSpace } from './indexedSpace.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { spaceKey } from './sourceSpace.ts';
 
@@ -158,7 +158,7 @@ const indexedImage = (
   values: ReadonlyMap<string, PdfDirectObject>,
   space: Extract<SourceSpace, { kind: 'indexed' }>,
 ): ConvertedInlineImage | undefined => {
-  const converted = convertedIndexedSpace(config.options, space);
+  const converted = convertedIndexedSpace(config.options, space, config.intent);
   if (converted === undefined) {
     return undefined;
   }

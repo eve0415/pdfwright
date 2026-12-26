@@ -251,7 +251,8 @@ const nameBytes = (operand: ContentOperand | undefined): Uint8Array => {
 
 const nameText = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
-const intentOf = (bytes: Uint8Array): RenderingIntent => {
+/** The rendering intent that a name in a file gives. */
+export const intentOf = (bytes: Uint8Array): RenderingIntent => {
   const name = nameText(bytes);
   if (name === 'Perceptual') {
     return 'perceptual';

@@ -162,13 +162,14 @@ Such a glyph whose conversion would need an overprint state or an image XObject 
 With the `document` intent:
 
 - a fill or stroke colour is converted with the intent in force where content paints with it, so one that is set before an `ri` or `RI` that changes the intent is set again after it, except that a colour that a form, pattern or glyph starts with keeps the intent in force where it was set
-- a shading is sampled with the intent in force where `sh` paints it
-- a shading pattern is sampled with its `ExtGState` `RI` or else the intent that the content in whose resources it is defined started with
+- a shading or mesh is converted with the intent in force where `sh` paints it
+- a shading pattern is converted with its `ExtGState` `RI` or else the intent that the content in whose resources it is defined started with
 - a shading painted with two intents throws `ValidationError` with reason `color-space`
 - a shading pattern selected only in content that nothing paints takes no intent from it
 - likewise, an image XObject without an `Intent` entry is converted with the intent in force where `Do` paints it in any content that pages and annotation appearances paint
-- such an image whose samples are converted that is painted with two intents throws the same error, `ValidationError` with reason `color-space`
+- such an image whose samples or Indexed lookup are converted that is painted with two intents throws the same error, `ValidationError` with reason `color-space`
 - an image mask, a CMYK image or a compressed image that is kept takes no intent
+- the spaces of the ColorSpace resources, whose Indexed lookups and tint transforms any content can use, are converted with the relative colorimetric intent
 
 ### Step costs
 

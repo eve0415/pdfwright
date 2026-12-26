@@ -4,13 +4,12 @@ import type { DeclaredImage, StreamProducer } from '../document/editedObjects.ts
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PredictorParameters } from '../filter/predictor.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
-import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
+import type { ImageIntents } from './imageIntents.ts';
 import type { RowMatte } from './imageRows.ts';
-import type { PaintPlan } from './paintScan.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
 
@@ -33,10 +32,10 @@ import { chargeImage, currentMeter } from '../operation/operation.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
+import { imageIntents } from './imageIntents.ts';
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
-import { scanPaint } from './paintScan.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 
 export interface ImageConversionReport {
@@ -74,8 +73,7 @@ interface ImageScan {
   readonly options: RewriteColorOptions;
   readonly plans: Array<ImagePlan>;
   readonly seen: Map<number, string>;
-  /** The intent in force where content paints each image without an Intent entry, by object number, or `conflict` for one painted under more than one. */
-  readonly uses: Map<number, RenderingIntent | 'conflict'>;
+  readonly intents: ImageIntents;
   readonly categories: CategoriesSeen;
   readonly survey: ResourceSurvey | undefined;
   /** The first resolved space of each colour source, by `spaceKey`, so that the images in one ICC profile hold one parsed copy of it. */
@@ -126,7 +124,6 @@ const TYPE = pdfName('Type').bytes;
 const BITS = pdfName('BitsPerComponent').bytes;
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
-const INTENT = pdfName('Intent').bytes;
 const N = pdfName('N').bytes;
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
 const MAX_IMAGE_WORKING_BYTES = 4 * 1024 * 1024;
@@ -202,38 +199,6 @@ const explicitDefaultRgb = (scan: ImageScan, resources: PdfDictionaryEntries): P
   }
   return invalid('DefaultRGB cannot be made explicit on an image');
 };
-
-const intentName = (value: PdfDirectObject | PdfStream | undefined): RenderingIntent | undefined => {
-  if (value?.kind !== 'name') {
-    return undefined;
-  }
-  const name = new TextDecoder('latin1').decode(value.bytes);
-  if (name === 'Perceptual') {
-    return 'perceptual';
-  }
-  if (name === 'Saturation') {
-    return 'saturation';
-  }
-  if (name === 'AbsoluteColorimetric') {
-    return 'absoluteColorimetric';
-  }
-  return 'relativeColorimetric';
-};
-
-// An image's samples are converted with one intent, so an image that content paints under two is refused here, where the conversion takes its intent; an image that keeps its samples takes none.
-const paintedIntent = (scan: ImageScan, reference: PdfReference): RenderingIntent | undefined => {
-  const intent = scan.uses.get(reference.objectNumber);
-  if (intent === 'conflict') {
-    throw new ValidationError('shared image is used under different rendering intents', 'color-space');
-  }
-  return intent;
-};
-
-/** The intent an image's samples are converted with. */
-const intentFor = (scan: ImageScan, image: PdfStream, reference: PdfReference): RenderingIntent =>
-  scan.options.intent === undefined || scan.options.intent === 'document'
-    ? (intentName(deref(scan, image.dictionary.get(INTENT))) ?? paintedIntent(scan, reference) ?? 'relativeColorimetric')
-    : scan.options.intent;
 
 const decodeArray = (scan: ImageScan, image: PdfStream, channels: number): Array<number> | undefined => {
   const value = deref(scan, image.dictionary.get(DECODE));
@@ -539,7 +504,7 @@ const convertPixels = (scan: ImageScan, image: PdfStream, target: { space: Sourc
   drainRows(rows);
   checkSoftMaskRows(scan, matte);
   const { options } = scan;
-  const intent = intentFor(scan, image, reference);
+  const intent = scan.intents(reference, image);
   // Built here so that a profile no transform can be made from is refused before anything is written.
   conversionTransform(options, source, intent);
   const decode = decodeArray(scan, image, channels);
@@ -623,7 +588,7 @@ const transcodeJpegImage = (
   checkSoftMaskRows(scan, matte);
   const { options } = scan;
   const { source } = space;
-  const intent = intentFor(scan, image, reference);
+  const intent = scan.intents(reference, image);
   // Built here so that a profile no transform can be made from is refused before anything is written.
   conversionTransform(options, source, intent);
   const decode = decodeArray(scan, image, 3);
@@ -819,29 +784,6 @@ const scanResources = (scan: ImageScan, visit: ResourceVisit): void => {
   }
 };
 
-// ISO 32000-1:2008, 8.6.5.8: an image without an Intent entry is painted with the rendering intent in force at its Do, which the paint plan records for every Do operator of the content it follows, in the resource dictionary the name resolves in.
-const collectImageIntents = (scan: ImageScan, plan: PaintPlan): void => {
-  for (const { resources, uses } of plan.painted) {
-    const category = deref(scan, resources.get(XOBJECT));
-    if (category?.kind !== 'dictionary') {
-      continue;
-    }
-    for (const use of uses) {
-      const value = category.entries.get(use.name);
-      const image = deref(scan, value);
-      if (image?.kind !== 'stream' || value?.kind !== 'reference' || image.dictionary.get(INTENT) !== undefined) {
-        continue;
-      }
-      const subtype = deref(scan, image.dictionary.get(SUBTYPE));
-      if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Image') {
-        continue;
-      }
-      const previous = scan.uses.get(value.objectNumber);
-      scan.uses.set(value.objectNumber, previous === undefined || previous === use.entry.intent ? use.entry.intent : 'conflict');
-    }
-  }
-};
-
 const addStencil = (scan: ImageScan, plan: ImagePlan): PdfReference | undefined => {
   if (plan.stencil === undefined) {
     return undefined;
@@ -935,8 +877,13 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
   return { converted, keptRgbImages };
 };
 
-/** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile; with the `document` intent, an image without Intent takes the intent in force where the content that `plan` follows paints it, and one whose samples it converts that is painted with two intents throws ValidationError `color-space`. Notes in `survey` what the resources it goes through hold. */
-export const convertImages = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan, survey?: ResourceSurvey): ImageConversionReport => {
+/** Converts bounded RGB and calibrated gray image data and tags compressed RGB images with their source profile; the samples of an image are converted with the intent that `intents` gives it. Notes in `survey` what the resources it goes through hold. */
+export const convertImages = (
+  document: LoadedDocument,
+  options: RewriteColorOptions,
+  intents: ImageIntents = imageIntents(document, options),
+  survey?: ResourceSurvey,
+): ImageConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
@@ -947,14 +894,11 @@ export const convertImages = (document: LoadedDocument, options: RewriteColorOpt
     options,
     plans: [],
     seen: new Map(),
-    uses: new Map(),
+    intents,
     categories: new CategoriesSeen(internals),
     survey,
     spaces: new Map(),
   };
-  if (options.intent === undefined || options.intent === 'document') {
-    collectImageIntents(scan, plan ?? scanPaint(document, options));
-  }
   const visit = (resource: ResourceVisit): void => {
     scanResources(scan, resource);
   };

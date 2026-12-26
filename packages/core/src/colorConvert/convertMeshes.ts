@@ -1,4 +1,4 @@
-import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
+import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
@@ -7,6 +7,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { FunctionSource } from './functionSource.ts';
 import type { MeshSampleOptions } from './meshSamples.ts';
+import type { ShadingIntents } from './paintScan.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
 import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFunction.ts';
@@ -27,6 +28,7 @@ import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { subdivideMesh } from './meshSubdivision.ts';
 import { CategoriesSeen, pageResources, pagesWalk } from './pageResources.ts';
+import { shadingIntents } from './paintScan.ts';
 import { DEFAULT_GRID, sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
@@ -50,6 +52,7 @@ interface MeshScan {
   /** The converted functions, by the text of the function and all that sampling it depends on, so that one that several meshes name is sampled and written once, each with the indirect objects of the one it replaces. */
   readonly functions: Map<string, { readonly converted: ConvertedCmykFunction; readonly discarded: ReadonlyArray<PdfReference> }>;
   readonly children: StitchedChildren;
+  readonly usage: ShadingIntents;
 }
 
 interface MeshPlan {
@@ -101,11 +104,6 @@ const integer = (internals: DocumentInternals, value: PdfDirectObject | undefine
 
 const arrayNumbers = (internals: DocumentInternals, value: PdfDirectObject | undefined, length: number): Array<number> =>
   numbersIn(internals, value, length) ?? invalid(`mesh array does not hold ${String(length)} numbers`);
-
-const colorTransform = (source: ColorSource, options: RewriteColorOptions): ColorTransform => {
-  const intent = options.intent === undefined || options.intent === 'document' ? 'relativeColorimetric' : options.intent;
-  return conversionTransform(options, source, intent);
-};
 
 const backgroundFor = (
   internals: DocumentInternals,
@@ -341,10 +339,13 @@ const meshPlan = (scan: MeshScan, target: { reference: PdfReference; shading: Pd
     return undefined;
   }
   const channels = sourceChannels(space.kind);
-  const transform = colorTransform(space.source, scan.options);
+  const { options, usage } = scan;
+  const intent =
+    options.intent === undefined || options.intent === 'document' ? (usage.indirect.get(reference.objectNumber) ?? 'relativeColorimetric') : options.intent;
+  const transform = conversionTransform(options, space.source, intent);
   const background = backgroundFor(internals, shading.dictionary.get(BACKGROUND), { channels, transform });
   if (shading.dictionary.get(FUNCTION) !== undefined) {
-    return functionMesh(scan, { reference, shading, color, channels, transform, key: spaceKey(space), background });
+    return functionMesh(scan, { reference, shading, color, channels, transform, key: `${intent}|${spaceKey(space)}`, background });
   }
   const converted = encodedMesh({ scan, shading, type, channels, transform });
   return {
@@ -396,8 +397,12 @@ const scanResources = (scan: MeshScan, visit: ResourceVisit): void => {
   }
 };
 
-/** Converts unfunctioned Type 4–7 meshes to adaptively refined CMYK triangles. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections. */
-export const convertMeshShadings = (document: LoadedDocument, options: RewriteColorOptions): MeshConversionReport => {
+/** Converts unfunctioned Type 4–7 meshes to adaptively refined CMYK triangles, with the `document` intent under the intent that `usage` holds for each. ISO 32000-1:2008, 8.7.4.5.5–8 and Tables 82–86 define their stream fields and patch connections. */
+export const convertMeshShadings = (
+  document: LoadedDocument,
+  options: RewriteColorOptions,
+  usage: ShadingIntents = shadingIntents(document, options),
+): MeshConversionReport => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -410,6 +415,7 @@ export const convertMeshShadings = (document: LoadedDocument, options: RewriteCo
     categories: new CategoriesSeen(internals),
     functions: new Map(),
     children: new Map(),
+    usage,
   };
   const visit = (resource: ResourceVisit): void => {
     scanResources(scan, resource);

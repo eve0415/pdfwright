@@ -39,7 +39,7 @@ import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { pageResources } from './pageResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
+import { contentUses, DEFAULT_STATE, drawsImageMask, glyphStartState, intentOf, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
@@ -761,6 +761,8 @@ const compositeParts = (
     ? { parts: value.items.map(item => ['', item] as const), steps: value.items.length, head: '[', tail: ']' }
     : { ...entryParts(value.entries), head: '<', tail: '>' };
 
+const isConvertible = ({ kind }: SourceSpace): boolean => kind === 'rgb' || kind === 'gray';
+
 class PaintScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
@@ -1011,9 +1013,10 @@ class PaintScan {
         cache: this.cache,
         lookUp: value => this.lookUp(value),
       });
-      // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them.
+      // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, and the Indexed pass converts the lookup of an image over RGB or calibrated gray.
       const compressed = this.filterNames(image.dictionary.get(FILTER)).some(name => name === 'DCTDecode' || name === 'JPXDecode');
-      const converted = (space.kind === 'rgb' || space.kind === 'gray') && (!compressed || this.options.compressedRgbImages === 'transcode');
+      const converted =
+        space.kind === 'indexed' ? isConvertible(space.base) : isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode');
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.
@@ -2647,21 +2650,6 @@ class PaintScan {
   }
 }
 
-const intentOf = (bytes: Uint8Array): RenderingIntent => {
-  const name = latin1(bytes);
-  if (name === 'Perceptual') {
-    return 'perceptual';
-  }
-  if (name === 'Saturation') {
-    return 'saturation';
-  }
-  if (name === 'AbsoluteColorimetric') {
-    return 'absoluteColorimetric';
-  }
-  // ISO 32000-1:2008, 8.6.5.8: an unrecognised intent defaults to RelativeColorimetric.
-  return 'relativeColorimetric';
-};
-
 const internalsFor = (document: LoadedDocument): DocumentInternals => {
   const internals = internalsOf(document);
   if (internals === undefined) {
@@ -2675,7 +2663,7 @@ const internalsFor = (document: LoadedDocument): DocumentInternals => {
  * A direct shading is recorded under the page or carrier key of the resource dictionary its sh resolves in, as the shading plans key it.
  * Throws ValidationError `color-space` when one shading is painted with different intents.
  */
-export const scanShadingIntents = (
+const scanShadingIntents = (
   document: LoadedDocument,
   options: RewriteColorOptions,
   budget: WorkBudget,
@@ -2737,6 +2725,12 @@ export const scanShadingIntents = (
   scan.rejectRecursion();
   return scan.intents;
 };
+
+/** The intents that `scanShadingIntents` finds for shadings, or none where the options give every shading one intent; within `maxCarrierScanSteps` steps when no budget is given. */
+export const shadingIntents = (document: LoadedDocument, options: RewriteColorOptions, budget?: WorkBudget, inherited?: ReadonlySet<string>): ShadingIntents =>
+  options.intent === undefined || options.intent === 'document'
+    ? scanShadingIntents(document, options, budget ?? carrierScanBudget(options.maxCarrierScanSteps), inherited)
+    : { indirect: new Map(), direct: new Map(), patterns: new Map() };
 
 /** Decides, from the outputs of the reaches the plan scan found, which converted forms to write and which conversion each carrier keeps. */
 class Planner {

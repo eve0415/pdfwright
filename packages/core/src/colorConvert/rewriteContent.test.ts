@@ -134,7 +134,7 @@ describe('image masks under overprint mode 1', () => {
 });
 
 // ISO 32000-1:2008, 8.6.5.8: the rendering intent is that in force when an object is painted.
-describe('colours set before the rendering intent they are painted with', () => {
+describe('the rendering intent that content is painted with', () => {
   const RESOURCES = '/ExtGState<</Abs<</RI/AbsoluteColorimetric>>/On<</OP true/op true/OPM 1>>>>/ColorSpace<</CS[/ICCBased 5 0 R]>>';
   const text = (content: string, options = {}): string => latin1Text(rewrite(content, RESOURCES, options).bytes);
   const absolute = (color: string): string => text(`/AbsoluteColorimetric ri ${color}`).slice('/AbsoluteColorimetric ri '.length);
@@ -145,10 +145,17 @@ describe('colours set before the rendering intent they are painted with', () => 
   it.each([
     { name: 'ri', change: '/AbsoluteColorimetric ri' },
     { name: 'the RI of a graphics state', change: '/Abs gs' },
-  ])('converts them again after $name', ({ change }) => {
+  ])('converts colours set before it again after $name', ({ change }) => {
     expect(absolute(FILL)).not.toBe(text(FILL));
     const stroke = absolute(STROKE).replace('/DeviceCMYK CS ', '');
     expect(text(`${FILL} ${STROKE} ${change} ${path}`)).toBe(`${text(FILL)} ${text(STROKE)} ${change}\n${absolute(FILL)}\n${stroke} ${path}`);
+  });
+
+  it('converts the lookup of an inline image with the one in force', () => {
+    const image = 'BI /W 1 /H 1 /BPC 8 /CS [/Indexed/DeviceRGB 0<E6E6FF>] ID \u0000 EI';
+    const converted = text(image, { intent: 'absoluteColorimetric' });
+    expect(converted).not.toBe(text(image));
+    expect(text(`/AbsoluteColorimetric ri ${image}`)).toBe(`/AbsoluteColorimetric ri ${converted}`);
   });
 
   it('keeps the colour and the intent that Q restores', () => {
