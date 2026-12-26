@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { cmyk } from '../document/color.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -33,6 +34,9 @@ const kinds = (differences: ReadonlyArray<PdfDifference>): Array<string> => diff
 const helvetica = { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>' };
 const courier = { number: 9, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' };
 const form = (data: string, filter = ''): TestObject => ({ number: 10, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]${filter}`, data) });
+
+// A page with one form of the given content, in a document with the given maxNesting.
+const nestedForm = (data: string, maxNesting: number): LoadedDocument => loadDocument(pdfBytes('<</XObject<</X1 10 0 R>>>>', [form(data)]), { maxNesting });
 
 const flate = (data: string): string => latin1Text(deflateZlib(latin1Bytes(data)));
 
@@ -73,11 +77,11 @@ const expectReplacedFont = (differences: ReadonlyArray<PdfDifference>, part: 'en
   ]);
 };
 
-// A Type 1 font whose descriptor embeds the given program data.
-const embedded = (data: string, filter = ''): LoadedDocument =>
+// A Type 1 font whose descriptor embeds the given program data under `key`.
+const embedded = (data: string, filter = '', key = 'FontFile'): LoadedDocument =>
   load('<</Font<</F1 6 0 R>>>>', [
     { number: 6, body: '<</Type/Font/Subtype/Type1/BaseFont/Custom/FontDescriptor 7 0 R>>' },
-    { number: 7, body: '<</Type/FontDescriptor/FontName/Custom/FontFile 11 0 R>>' },
+    { number: 7, body: `<</Type/FontDescriptor/FontName/Custom/${key} 11 0 R>>` },
     { number: 11, body: streamBody(filter, data) },
   ]);
 
@@ -223,6 +227,13 @@ describe('resource and font comparison', () => {
     ]);
   });
 
+  it.each(['a', 'b'] as const)('reads the content of a form in each document within the maxNesting of that document, refused by %s', side => {
+    const [deep, limited] = [nestedForm('[[[[[1]]]]] Tj', 8), nestedForm('[[[[[1]]]]] TJ', 4)];
+    const compare = () => (side === 'a' ? compareDocuments(limited, deep) : compareDocuments(deep, limited));
+    expect(compare).toThrow(ResourceLimitError);
+    expect(compare).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+  });
+
   it('treats a form recompressed or respaced as equal', () => {
     const plain = load('<</XObject<</X1 10 0 R>>>>', [form('0 0 m 1 1 l S')]);
     const deflated = latin1Text(deflateZlib(latin1Bytes('0  0 m\n1 1 l S')));
@@ -308,11 +319,18 @@ describe('resource and font comparison', () => {
     ]);
   });
 
-  // ISO 32000-1:2008, 9.9, Table 126: FontFile holds the embedded program, which compares by its decoded bytes.
-  it('identifies a font by its embedded program, however the program is compressed', () => {
+  // ISO 32000-1:2008, 9.9, Table 126: FontFile, FontFile2 and FontFile3 hold the embedded program, which compares by its decoded bytes.
+  it.each(['FontFile', 'FontFile2', 'FontFile3'])('identifies a font by the program embedded as %s, however the program is compressed', key => {
     const deflated = latin1Text(deflateZlib(latin1Bytes('AAAA')));
-    expect(compareDocuments(embedded('AAAA'), embedded(deflated, '/Filter/FlateDecode'), { include: ['fonts'] }).differences).toStrictEqual([]);
-    expectReplacedFont(compareDocuments(embedded('AAAA'), embedded('BBBB'), { include: ['fonts'] }).differences, 'program');
+    const plain = embedded('AAAA', '', key);
+    expect(compareDocuments(plain, embedded(deflated, '/Filter/FlateDecode', key), { include: ['fonts'] }).differences).toStrictEqual([]);
+    expectReplacedFont(compareDocuments(plain, embedded('BBBB', '', key), { include: ['fonts'] }).differences, 'program');
+  });
+
+  it('identifies a font whose embedded program cannot be decoded by its stored bytes', () => {
+    const [first, same, other] = [embedded('AAAA', '/Filter/Unknown'), embedded('AAAA', '/Filter/Unknown'), embedded('BBBB', '/Filter/Unknown')];
+    expect(compareDocuments(first, same, { include: ['fonts'] }).differences).toStrictEqual([]);
+    expectReplacedFont(compareDocuments(first, other, { include: ['fonts'] }).differences, 'program');
   });
 
   // ISO 32000-1:2008, 9.7.5 and 9.9: an embedded CMap compares by its decoded bytes, and a Type 0 font's program is embedded through the font descriptor of its descendant font.

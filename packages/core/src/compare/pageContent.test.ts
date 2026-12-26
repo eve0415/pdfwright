@@ -440,6 +440,12 @@ describe('page content comparison', () => {
     expect(() => compareDocuments(stream('[[[[[1]]]]] Tj', { maxNesting: 4 }), stream('0 0 m'))).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
   });
 
+  it('reads the content of each document within the maxNesting of that document', () => {
+    const [deep, limited] = [stream('[[[[[1]]]]] Tj', { maxNesting: 8 }), stream('[[[[[1]]]]] TJ', { maxNesting: 4 })];
+    expect(() => compareDocuments(deep, limited)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+    expect(() => compareDocuments(limited, deep)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+  });
+
   it('follows filter parameters through a chain of references of any length', () => {
     expect(content(compareDocuments(chained(1000), chained(1000)))).toStrictEqual([]);
   });
