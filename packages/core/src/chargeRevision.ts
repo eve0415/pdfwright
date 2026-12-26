@@ -105,5 +105,8 @@
  * They include `renderPage` of a curve 9 points wide with miter joins that turns gently, whose outline is offset along each side and whose vertices inside the curve connect there as a round join connects them.
  * They include `convertToCmyk` with an invalid `maxCarrierScanSteps`, which is refused before anything is charged.
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
+ * They include loading a file in which three sections name one cross-reference stream with XRefStm, which is read once, each entry it lists charged the 17 bytes it is held in.
+ * They include `listFonts` and `listColorants` of a page whose forms share its XObject and Font dictionaries and whose annotations share one dictionary of appearance states, each shared category walked once and each state charged for each annotation.
+ * They include a full save, read with `toBytes`, of a file of classic tables that leaves 4,996 object numbers unused, each charged for its entry.
  */
-export const CHARGE_REVISION: number = 95;
+export const CHARGE_REVISION: number = 96;

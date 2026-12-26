@@ -1,7 +1,7 @@
 import type { Budget, LoadOptions, LoadWarning, LoadedDocument, PdfDirectObject, PlacePageOptions, SaveOptions } from '@pdfwright/core';
 import type { PagePaint } from '@pdfwright/core/inspect';
 import type { RenderPageOptions } from '@pdfwright/core/render';
-import type { TestObject } from '@pdfwright/core/testing';
+import type { TestObject, TestSection } from '@pdfwright/core/testing';
 
 import {
   CHARGE_REVISION,
@@ -105,6 +105,9 @@ const expectedInputs = {
   pngRows: 'abd8690376e389eb5e1d5e334fa75779a82b543d435f47a4856870dd57ff73ef',
   recoverySource: '4fdba72f25a20b7cef8672debbcbc626707ea09ac8f7bcde412cee2a8ef5f0ac',
   recoverySharedSpansSource: '8c5dfc796187335a2d77b09c4c6442e0bc08f6ce3bcfb4ce24bf9373e8335d0b',
+  sharedHybridSource: '175ca9e402c463b9aafb0ca0169b19e37e38d09ddcbcb0055090a67b1f323338',
+  unusedTableSource: '0f11283c3ea64c8b55a1a996abc96d9a94f25cf8f6db13ee6dc1ad275b9ddb34',
+  sharedCategoriesSource: 'ec8f4f8c95646320b4513202e883d19f7ba98ee4e45488560074abac14bbd1d1',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
   longStringSource: '97659a6bac6736dbd0d45fee2df67c1b758734a2212d949e7ef448fe718eef97',
   heldLoadSource: 'd70a38d0ec9ebb569c54be675b10b83578cdcc9e9ae5b4525ccbc04ec09dfaa9',
@@ -1528,6 +1531,60 @@ const indirectVersionSource = (): Uint8Array<ArrayBuffer> =>
     ],
     { header: '%PDF-1.7' },
   ).bytes;
+
+const PLAIN_PAGE: ReadonlyArray<TestObject> = [
+  { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+  { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>' },
+  { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<<>>>>' },
+];
+
+// A hybrid section and two later classic sections whose XRefStm entries name the same cross-reference stream (ISO 32000-1:2008, 7.5.8.4).
+const sharedHybridSource = (): Uint8Array<ArrayBuffer> => {
+  const sections: ReadonlyArray<TestSection> = [
+    { xref: 'classic', trailer: '/Root 1 0 R', objects: PLAIN_PAGE },
+    { xref: 'hybrid', trailer: '/Root 1 0 R', objects: [], objectStreams: [{ number: 10, members: [{ number: 11, body: '(member)' }] }] },
+  ];
+  const stream = /\/XRefStm (\d+)/u.exec(buildPdf(sections).text)?.[1] ?? '';
+  const updates = [20, 21].map((number): TestSection => ({
+    xref: 'classic',
+    trailer: `/Root 1 0 R/XRefStm ${stream}`,
+    objects: [{ number, body: '(update)' }],
+  }));
+  return buildPdf([...sections, ...updates]).bytes;
+};
+
+// A PDF 1.4 file of classic tables whose update adds object 5000, so that a full save writes a table with entries for the unused numbers between.
+const unusedTableSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf(
+    [
+      { xref: 'classic', trailer: '/Root 1 0 R', objects: PLAIN_PAGE },
+      { xref: 'classic', trailer: '/Root 1 0 R', objects: [{ number: 5000, body: '(far)' }] },
+    ],
+    { header: '%PDF-1.4' },
+  ).bytes;
+
+// A page naming three forms whose own Resources share its XObject and Font dictionaries, with two annotations that share one dictionary of three appearance states.
+const sharedCategoriesSource = (): Uint8Array<ArrayBuffer> => {
+  const forms = [10, 11, 12].map((number): TestObject => ({
+    number,
+    body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject 8 0 R/Font 9 0 R>>', ''),
+  }));
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        ...PLAIN_PAGE.slice(0, 2),
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<</XObject 8 0 R/Font 9 0 R>>/Annots[6 0 R 7 0 R]>>' },
+        ...[6, 7].map(number => ({ number, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 1 1]/AS/A/AP<</N 13 0 R>>>>' })),
+        { number: 8, body: '<</A 10 0 R/B 11 0 R/C 12 0 R>>' },
+        { number: 9, body: '<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' },
+        ...forms,
+        { number: 13, body: '<</A 10 0 R/B 11 0 R/C 12 0 R>>' },
+      ],
+    },
+  ]).bytes;
+};
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -3797,6 +3854,9 @@ const inputs = {
   longNamesPastBoundSource: longNamesPastBoundSource(),
   unusedLongNamesSource: unusedLongNamesSource(),
   rangeSource: rangeSource(),
+  sharedHybridSource: sharedHybridSource(),
+  unusedTableSource: unusedTableSource(),
+  sharedCategoriesSource: sharedCategoriesSource(),
   xrefLengthSource: xrefLengthSource(),
   longStringSource: longStringSource(),
   heldLoadSource: heldLoadSource(),
@@ -4114,6 +4174,7 @@ const loads = new Map<string, readonly [Input, LoadOptions?]>([
   ['loadDocument.blankBeforeSection', [inputs.blankBeforeSectionSource]],
   ['loadDocument.correctedAcrossBlanks', [inputs.correctedAcrossBlanksSource]],
   ['loadDocument.segments', [segments]],
+  ['loadDocument.sharedHybridStream', [inputs.sharedHybridSource]],
   ['loadDocument.headersOnRead', [inputs.objectsSource, { headerValidation: 'on-read' }]],
 ]);
 const text = inputs.textSource;
@@ -5277,6 +5338,7 @@ const chargeMeasurements = () => {
         expect(glyphs.map(glyph => glyph.cid)).toStrictEqual([0x41]);
       }),
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
+    'listColorants.sharedCategories': () => charged(inputs.sharedCategoriesSource, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
     'listColorants.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listColorants(document)),
     // The page of heldCidToGidSource under a maxHeldBytes of 113,706, one short of the 657 bytes listColorants holds before the map with no parsed object kept and the 113,050 its decoder's buffer of 65,536 bytes beside the 32,768 it replaces counts at 1.15 times: refused growing that buffer, charged the 32,768 bytes it wrote.
@@ -5290,6 +5352,7 @@ const chargeMeasurements = () => {
         'The lookups must pass maxHeldBytes beside the decoded map.',
       ),
     'listFonts.text': () => charged(text, document => listFonts(document)),
+    'listFonts.sharedCategories': () => charged(inputs.sharedCategoriesSource, document => listFonts(document)),
     'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
     'listFonts.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listFonts(document)),
     'placePage.paints': () => charged(paints, document => placePage(createDocument(), document, 0)),
@@ -5369,6 +5432,7 @@ const chargeMeasurements = () => {
       convertedSave(inputs.convertedImageFallbackSource, { mode: 'full', objectStreams: 'generate' }, ['object-streams-skipped']),
     'save.full': () => charged(paints, document => edited(document).save({ mode: 'full' }).toBytes()),
     'save.fullPacked': () => charged(paints, document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
+    'save.unusedTableEntries': () => charged(inputs.unusedTableSource, document => document.save({ mode: 'full' }).toBytes()),
     'save.incremental': () => charged(paints, document => edited(document).save({ mode: 'incremental' }).toBytes()),
     'save.incrementalHeadersOnRead': () =>
       chargedOn(() => {

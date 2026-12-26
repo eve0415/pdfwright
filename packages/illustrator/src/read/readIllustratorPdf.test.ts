@@ -742,7 +742,7 @@ describe('read limits', () => {
   const ascii = nestedForms('Blue');
 
   // Recorded from the implementation: the smallest caps under which the file with a full-width spot name reads, which move when core's charges or held figures or the Illustrator writer's bytes for this file change.
-  const processedLimit = 71_199;
+  const processedLimit = 72_479;
   const heldLimit = 4797;
   // The same for the file with an ASCII spot name, which reads no page colorant, so its figures come from the load and the private-data block reads alone.
   const asciiProcessedLimit = 21_254;

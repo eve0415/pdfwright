@@ -1456,11 +1456,11 @@ const wideWidthsCharge = (): number => {
 
 describe('the fonts a document selects', () => {
   it('keeps every font it reads for the whole call, however much the fonts count, so that a font a later page selects again is not loaded again', () => {
-    expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_720_182, 245_744_350]);
+    expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_721_078, 245_746_142]);
   });
 
   it('reads the twelve fonts that thirty pages select once each, though they count more than the cache keeps for a page', () => {
-    expect(wideWidthsCharge()).toBe(23_442_544);
+    expect(wideWidthsCharge()).toBe(23_488_624);
   });
 });
 
