@@ -17,7 +17,9 @@ import type {
   FormUse,
   OverprintNames,
   RewriteColorOptions,
+  SelectedFont,
   SiteColor,
+  StartText,
   StartUse,
   TextFont,
 } from './rewriteContent.ts';
@@ -62,10 +64,12 @@ import {
   noteStartUse,
   REWRITE_MAX_NESTING,
   rewriteContentColors,
+  STARTED_TEXT,
   StartUses,
   TEXT_FILL,
   TEXT_SHOW,
   TEXT_STROKE,
+  textAfter,
   withoutColors,
 } from './rewriteContent.ts';
 import { convertsDefinition, convertsSamples, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
@@ -231,7 +235,13 @@ interface ShownFont {
   readonly id: string;
   /** `id` as a small integer, which keys contain in its place. */
   readonly uid: number;
-  readonly type3?: { readonly entries: PdfDictionaryEntries; readonly scope: Scope | undefined; readonly charProcs: PdfDictionaryEntries | undefined };
+  readonly type3?: ShownType3;
+}
+
+interface ShownType3 {
+  readonly entries: PdfDictionaryEntries;
+  readonly scope: Scope | undefined;
+  readonly charProcs: PdfDictionaryEntries | undefined;
 }
 
 const OTHER_FONT: ShownFont = { id: 'other', uid: -1 };
@@ -310,7 +320,7 @@ interface Facts {
   readonly shows: boolean;
   /** Whether an ri operator selects a rendering intent. */
   readonly selectsIntent: boolean;
-  /** In plan mode, the uses it makes of the colours it starts with, without the intents that its operators select. */
+  /** In plan mode, the uses it makes of the colours it starts with, without the intents that its operators select and the fonts that its graphics states do. */
   readonly startUses: ReadonlyArray<StartUse>;
   /** In plan mode, every name its operators look up in its resources, which Resources written for it from its scope must hold as that scope does. */
   readonly lookups: ReadonlyArray<Lookup>;
@@ -459,25 +469,34 @@ const pageStencil = (paint: StencilPaint, page: Scope, content: Scope): boolean 
 interface StartIntents {
   readonly fill: ReadonlySet<RenderingIntent | undefined>;
   readonly stroke: ReadonlySet<RenderingIntent | undefined>;
-  /** Whether a form it draws looks names up in the resources of the page, which another page can give other values. */
+  /** Whether a form that it draws or a glyph that it shows looks names up in the resources of the page, which another page can give other values. */
   readonly readsPage: boolean;
 }
 
-/** A form whose uses of the colours it starts with `startIntents` is following. */
+/** A form or glyph whose uses of the colours it starts with `startIntents` is following. */
 interface IntentNode {
   readonly invocation: Invocation;
-  /** The use that the form below it on the stack makes of it. */
+  /** The use that the content below it on the stack makes of it. */
   readonly use: StartUse | undefined;
   readonly uses: ReadonlyArray<StartUse>;
   /** The XObject category that the names it draws are looked up in. */
   readonly objects: PdfDictionaryEntries | undefined;
   next: number;
+  /** The forms that its uses before `next` draw and the glyphs that they show, still to be followed. */
+  readonly drawn: Array<{ readonly use: StartUse; readonly invocation: Invocation }>;
   readonly intents: { readonly fill: Set<RenderingIntent | undefined>; readonly stroke: Set<RenderingIntent | undefined> };
   readsPage: boolean;
 }
 
 /** What content that paints with both colours under no intent of its own makes of them. */
 const OWN_INTENT: StartIntents = { fill: new Set([undefined]), stroke: new Set([undefined]), readsPage: false };
+
+/** `found` for a glyph, which keeps the colours it starts with as they are where the text is shown, whatever intent it selects. */
+const inOneIntent = ({ fill, stroke, readsPage }: StartIntents): StartIntents => ({
+  fill: fill.size === 0 ? fill : OWN_INTENT.fill,
+  stroke: stroke.size === 0 ? stroke : OWN_INTENT.stroke,
+  readsPage,
+});
 
 /** Gives `node` the intents that `found` tells what its use `use` draws paints with, which starts with the intent in force there. */
 const joinIntents = (node: IntentNode | undefined, use: StartUse | undefined, found: StartIntents): void => {
@@ -492,8 +511,17 @@ const joinIntents = (node: IntentNode | undefined, use: StartUse | undefined, fo
   }
 };
 
-// A form without Resources that nothing paints looks its names up in the content that draws it, and one that is painted in the page's resources.
-const intentsKey = ({ id, scope, fallback }: Invocation): string => `${id}|${String(scope.uid)}|${fallback ? 'fallback' : ''}`;
+/** Gives `node` what its use `use` paints itself, of which `paints` tells whether it takes the fill and the stroke colour. */
+const joinPaints = (node: IntentNode, use: StartUse, paints: Paints): void => {
+  joinIntents(node, { ...use, fill: use.fill && paints.fill, stroke: use.stroke && paints.stroke }, OWN_INTENT);
+};
+
+// A form without Resources that nothing paints looks its names up in the content that draws it, and one that is painted in the page's resources; what text paints that a form or glyph shows before it selects a rendering mode and font depends on those it starts with.
+const intentsKey = ({ kind, id, scope, fallback, start }: Invocation): string =>
+  `${id}|${kind === 'glyph' ? 'glyph' : ''}|${String(scope.uid)}|${fallback ? 'fallback' : ''}|${String(start.state.textRenderMode)}|${String(start.font.uid)}`;
+
+/** Whether text with the character codes `codes` can paint anything in the text rendering mode `mode`: mode 3 is the only one that "shall have any effect on text displayed in a Type 3 font" (ISO 32000-1:2008, 9.3.6), and it paints no glyph of any font, nor does text without a code (9.4.3). */
+const paintsText = (mode: number, codes: Uint8Array): boolean => mode !== 3 && codes.some(byte => byte !== 0);
 
 const isPattern = (color: SiteColor): color is Uint8Array => color !== undefined && color !== 'inherited';
 
@@ -650,7 +678,8 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
   let selectsIntent = false;
   const startUses = new StartUses();
   let started = BOTH_PAINT;
-  const saved: Array<Paints> = [];
+  let text = STARTED_TEXT;
+  const saved: Array<{ readonly started: Paints; readonly text: StartText }> = [];
   for (const operation of readContentByteSpans(bytes, maxNesting)) {
     const { operator, operands } = operation;
     const [operand] = operands;
@@ -663,13 +692,15 @@ const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; max
     shows ||= TEXT_SHOW.has(operator);
     selectsIntent ||= operator === 'ri';
     if (operator === 'q') {
-      saved.push(started);
+      saved.push({ started, text });
     } else if (operator === 'Q') {
-      started = saved.pop() ?? started;
+      ({ started, text } = saved.pop() ?? { started, text });
+    } else if (operator === 'Tf' || operator === 'Tr') {
+      text = textAfter(text, operation);
     } else if (COLOR_OPERATORS.has(operator)) {
       started = operator === operator.toUpperCase() ? { ...started, stroke: false } : { ...started, fill: false };
     } else {
-      noteStartUse(startUses, operation, { started, intent: undefined });
+      noteStartUse(startUses, operation, { started, intent: undefined, text });
     }
     if (operator === 'Do') {
       lookupAdd(lookups, intern, XOBJECT, operand);
@@ -863,7 +894,7 @@ class PaintScan {
   private readonly facts = new Map<string, Facts | undefined>();
   /** What `startIntents` found for each form in each scope, by `intentsKey`, and also by the page's scope where a form it draws looks its names up there. */
   private readonly formIntents = new Map<string, StartIntents>();
-  /** The uses that content which selects rendering intents makes of the colours it starts with, by its facts and the intents its graphics states select. */
+  /** The uses that content which selects rendering intents, or fonts by a graphics state, makes of the colours it starts with, by its facts and what its graphics states select. */
   private readonly intentUses = new Map<string, ReadonlyArray<StartUse>>();
   private readonly interpretations = new Map<string, Interpretation>();
   private readonly reachKeys = new Map<string, Reach>();
@@ -1390,14 +1421,21 @@ class PaintScan {
     return value;
   }
 
+  /** The `referenceKey` of the font that graphics state `state` selects, which text after gs shows: its Font entry is an array whose first element is an indirect reference to one (ISO 32000-1:2008, 8.4.5, Table 58). */
+  private stateFont(state: PdfDictionaryEntries | undefined): string | undefined {
+    const font = this.lookUp(state?.get(FONT));
+    const [selected] = font?.kind === 'array' ? font.items : [];
+    return selected?.kind === 'reference' ? referenceKey(selected) : undefined;
+  }
+
   /** Whether the graphics state `name` of `scope` sets overprint mode 1 (ISO 32000-1:2008, 8.4.5, Table 58). */
   private setsOverprintMode(scope: Scope, name: Uint8Array): boolean {
     const state = this.dictionary(this.dictionary(scope.entries.get(EXT_G_STATE))?.get(name));
     return integerIs(this.lookUp(state?.get(OVERPRINT_MODE)), 1);
   }
 
-  /** What a Do operator of `invocation` draws with the colours in force there by a name for `reference`: a form, as an invocation from which only its content is read, an image mask, or nothing. */
-  private drawnObject(invocation: Invocation, reference: PdfDirectObject | undefined): Invocation | 'mask' | undefined {
+  /** What a Do operator of `invocation` draws with the colours in force there by a name for `reference` where the text state is `text`: a form, as an invocation from which only its content and text state are read, an image mask, or nothing. */
+  private drawnObject(invocation: Invocation, reference: PdfDirectObject | undefined, text: StartText): Invocation | 'mask' | undefined {
     const stream = this.lookUp(reference);
     if (reference?.kind !== 'reference' || stream?.kind !== 'stream') {
       return undefined;
@@ -1412,17 +1450,28 @@ class PaintScan {
     }
     const own = this.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(reference));
     const painted = { reference, stream, scope: own ?? (invocation.fallback ? invocation.scope : invocation.page.scope), ownResources: own !== undefined };
-    return this.child(invocation, { kind: 'form', ...painted, start: PAGE_START, owner: PAGE_START });
+    return this.child(invocation, { kind: 'form', ...painted, start: this.startingText(invocation, text), owner: PAGE_START });
   }
 
-  /** The uses that the content of `invocation` makes of the colours it starts with, read once for each set of intents that its graphics states select. */
+  /** The start of what `invocation` draws or shows where the text state is `text`, of which only the text state is read. */
+  private startingText({ start, scope }: Invocation, { mode, font }: StartText): Start {
+    return {
+      ...PAGE_START,
+      state: { ...DEFAULT_STATE, textRenderMode: mode === 'started' ? start.state.textRenderMode : mode },
+      font: font === 'started' ? start.font : this.selectedFont(scope, font),
+    };
+  }
+
+  /** The uses that the content of `invocation` makes of the colours it starts with, read once for each set of intents and fonts that its graphics states select. */
   private startUses(invocation: Invocation, facts: Facts): ReadonlyArray<StartUse> {
-    const states = this.dictionary(invocation.scope.entries.get(EXT_G_STATE));
-    const intents = facts.reads.flatMap(read => (read.kind === 'state' ? [this.lookUp(this.dictionary(states?.get(read.name))?.get(RENDERING_INTENT))] : []));
-    if (facts.startUses.length === 0 || (!facts.selectsIntent && intents.every(intent => intent?.kind !== 'name'))) {
+    const category = this.dictionary(invocation.scope.entries.get(EXT_G_STATE));
+    const states = facts.reads.flatMap(read => (read.kind === 'state' ? [this.dictionary(category?.get(read.name))] : []));
+    const intents = states.map(state => this.lookUp(state?.get(RENDERING_INTENT)));
+    const fonts = states.map(state => this.stateFont(state));
+    if (facts.startUses.length === 0 || (!facts.selectsIntent && intents.every(intent => intent?.kind !== 'name') && fonts.every(font => font === undefined))) {
       return facts.startUses;
     }
-    const key = `${String(facts.id)}|${intents.map(intent => hex(nameBytes(intent))).join(',')}`;
+    const key = `${String(facts.id)}|${intents.map(intent => hex(nameBytes(intent))).join(',')}|${fonts.map(font => font ?? '-').join(',')}`;
     let uses = this.intentUses.get(key);
     if (uses === undefined) {
       const content = facts.bytes ?? this.decodedAgain(invocation, facts);
@@ -1433,43 +1482,94 @@ class PaintScan {
     return uses;
   }
 
-  /** What `startIntents` found for `invocation` before, for every page or, where a form it draws looks its names up in the page's resources, for this one. */
+  /** What `startIntents` found for `invocation` before, for every page or, where a form it draws or a glyph it shows looks its names up in the page's resources, for this one. */
   private knownIntents(invocation: Invocation): StartIntents | undefined {
     const key = intentsKey(invocation);
     return this.formIntents.get(key) ?? this.formIntents.get(`${key}|${String(invocation.page.scope.uid)}`);
   }
 
+  /** Joins to `node` what its use `use` paints itself, and keeps the forms that it draws or the glyphs that it shows to be followed. */
+  private followUse(node: IntentNode, use: StartUse): void {
+    const { invocation } = node;
+    if (use.drawn !== undefined) {
+      const object = this.drawnObject(invocation, node.objects?.get(use.drawn), use.text);
+      if (object === 'mask') {
+        joinPaints(node, use, { fill: true, stroke: false });
+      } else if (object !== undefined) {
+        node.readsPage ||= looksUpInPage(object);
+        node.drawn.push({ use, invocation: object });
+      }
+      return;
+    }
+    if (use.codes === undefined) {
+      joinIntents(node, use, OWN_INTENT);
+      return;
+    }
+    const start = this.startingText(invocation, use.text);
+    if (!paintsText(start.state.textRenderMode, use.codes)) {
+      return;
+    }
+    const { paints, glyphs } = this.shownText(invocation, use.codes, start);
+    joinPaints(node, use, paints);
+    node.readsPage ||= paints.readsPage || glyphs.some(({ ownResources }) => !ownResources);
+    for (const glyph of glyphs) {
+      node.drawn.push({ use, invocation: glyph });
+    }
+  }
+
   /**
-   * The rendering intents under which the content of `root` and of the forms it draws at any depth paint with the fill and with the stroke colour that `root` starts with.
+   * The rendering intents under which the content of `root` and of the forms it draws at any depth paint with the fill and with the stroke colour that `root` starts with, text as its rendering mode, or in a Type 3 font its glyphs, paint.
    * What a pattern or glyph that it paints with selects does not count, as those keep the colours they start with.
    */
   private startIntents(root: Invocation): StartIntents {
-    // Forms nest as deep as content does, so they are followed from an explicit stack, which holds the forms that draw one another down to the one reached.
+    // Forms nest as deep as content does, so they are followed from an explicit stack, which holds the contents that draw one another down to the one reached.
     const stack: Array<IntentNode> = [];
     const active = new Set<string>();
-    const enter = (invocation: Invocation, use: StartUse | undefined): void => {
-      const facts = this.factsOf(invocation, undefined);
+    const enter = (invocation: Invocation, use: StartUse | undefined, uses: ReadonlyArray<StartUse>): void => {
       active.add(invocation.id);
       stack.push({
         invocation,
         use,
-        uses: facts === undefined ? [] : this.startUses(invocation, facts),
+        uses,
         objects: this.dictionary(invocation.scope.entries.get(XOBJECT)),
         next: 0,
+        drawn: [],
         intents: { fill: new Set(), stroke: new Set() },
         readsPage: false,
       });
     };
     let found = this.knownIntents(root);
     if (found === undefined) {
-      enter(root, undefined);
+      const facts = this.factsOf(root, undefined);
+      enter(root, undefined, facts === undefined ? [] : this.startUses(root, facts));
     }
     for (let node = stack.at(-1); node !== undefined; node = stack.at(-1)) {
+      const drawn = node.drawn.pop();
+      if (drawn !== undefined) {
+        const { invocation, use } = drawn;
+        // Content that paints itself is not found yet, so it counts as painting with both colours.
+        const known = active.has(invocation.id) ? OWN_INTENT : this.knownIntents(invocation);
+        const facts = known === undefined ? this.factsOf(invocation, undefined) : undefined;
+        const shape = known === undefined && facts === undefined ? this.shapes.get(invocation.id) : undefined;
+        if (facts !== undefined) {
+          enter(invocation, use, this.startUses(invocation, facts));
+        } else if (shape === undefined) {
+          joinIntents(node, use, known ?? OWN_INTENT);
+        } else {
+          const paints = this.shapePaint(invocation.id, shape, invocation.scope, invocation.page.scope);
+          joinPaints(node, use, paints);
+          node.readsPage ||= paints.readsPage;
+        }
+        continue;
+      }
       const use = node.uses[node.next];
       if (use === undefined) {
         stack.pop();
         active.delete(node.invocation.id);
         found = { ...node.intents, readsPage: node.readsPage };
+        if (node.invocation.kind === 'glyph') {
+          found = inOneIntent(found);
+        }
         const { scope, page } = node.invocation;
         this.formIntents.set(
           node.readsPage && scope.uid !== page.scope.uid ? `${intentsKey(node.invocation)}|${String(page.scope.uid)}` : intentsKey(node.invocation),
@@ -1479,22 +1579,7 @@ class PaintScan {
         continue;
       }
       node.next++;
-      const form = use.drawn === undefined ? 'itself' : this.drawnObject(node.invocation, node.objects?.get(use.drawn));
-      if (form === 'itself' || form === 'mask') {
-        joinIntents(node, form === 'mask' ? { ...use, stroke: false } : use, OWN_INTENT);
-        continue;
-      }
-      // A form that draws itself is refused where the scan meets it again.
-      if (form === undefined || active.has(form.id)) {
-        continue;
-      }
-      node.readsPage ||= looksUpInPage(form);
-      const known = this.knownIntents(form);
-      if (known === undefined) {
-        enter(form, use);
-      } else {
-        joinIntents(node, use, known);
-      }
+      this.followUse(node, use);
     }
     return found ?? invalid('intents of a form are missing');
   }
@@ -1541,11 +1626,7 @@ class PaintScan {
         }
         return found?.kind === 'boolean' || found?.kind === 'integer' ? String(found.value) : '-';
       };
-      // ISO 32000-1:2008, Table 58: Font is an array whose first element is an indirect reference to a font, which text after gs shows.
-      const font = this.lookUp(state.get(FONT));
-      const [selected] = font?.kind === 'array' ? font.items : [];
-      const fontPart = selected?.kind === 'reference' ? referenceKey(selected) : '-';
-      const text = [...(this.mode === 'intents' ? ['RI'] : ['RI', 'op', 'OP', 'OPM']).map(key => part(key)), fontPart].join(',');
+      const text = [...(this.mode === 'intents' ? ['RI'] : ['RI', 'op', 'OP', 'OPM']).map(key => part(key)), this.stateFont(state) ?? '-'].join(',');
       return { text, steps };
     }
     if (read.kind === 'image-mask') {
@@ -1706,18 +1787,20 @@ class PaintScan {
 
   /** The font that `font`, held by a use of `interpretation`, names for `invocation`: the font the invocation starts with, or one its content selects in its own scope. */
   private bind(invocation: Invocation, interpretation: Interpretation, font: TextFont | undefined): ShownFont {
-    if (font === interpretation.start.font) {
-      return invocation.start.font;
-    }
+    return font === interpretation.start.font ? invocation.start.font : this.selectedFont(invocation.scope, font);
+  }
+
+  /** The font that content whose names resolve in `scope` selects as `font`. */
+  private selectedFont(scope: Scope, font: SelectedFont | undefined): ShownFont {
     if (font === undefined) {
       return OTHER_FONT;
     }
     if (font.kind === 'state') {
-      return this.fontFor(font.font, { category: undefined, name: undefined, scope: invocation.scope });
+      return this.fontFor(font.font, { category: undefined, name: undefined, scope });
     }
     // Invocations that convert alike share one interpretation, so a font that Tf selects is looked up in the invocation's own scope.
-    const category = invocation.scope.entries.get(FONT);
-    return this.fontFor(this.dictionary(category)?.get(font.name), { category, name: font.name, scope: invocation.scope });
+    const category = scope.entries.get(FONT);
+    return this.fontFor(this.dictionary(category)?.get(font.name), { category, name: font.name, scope });
   }
 
   // ISO 32000-1:2008, Table 112: a Type 3 font's glyphs name the resources of its Resources; a font whose Resources is missing takes the page's.
@@ -1990,57 +2073,63 @@ class PaintScan {
     for (const [index, use] of textUses.entries()) {
       const site = formUses.length + index;
       charge(1);
-      // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", and it paints no glyph; and text that shows no character code paints nothing in any font (9.4.3).
-      if (use.entry.textRenderMode === 3 || use.codes.every(byte => byte === 0)) {
+      if (!paintsText(use.entry.textRenderMode, use.codes)) {
         continue;
       }
       charge(this.bindCost(interpretation, use.font));
-      const font = this.bind(invocation, interpretation, use.font);
-      const type3 = font.type3;
-      if (type3 === undefined) {
-        // Other text fills and strokes as its rendering mode selects.
-        sink.paints[site] = { fill: TEXT_FILL.has(use.entry.textRenderMode), stroke: TEXT_STROKE.has(use.entry.textRenderMode) };
-        continue;
-      }
-      if (type3.charProcs === undefined) {
-        continue;
-      }
-      const start: Start = {
+      const { paints, glyphs } = this.shownText(invocation, use.codes, {
         state: withoutColors(use.neutralised ? { ...use.entry, overprintMode: 0, modeReplaced: true } : use.entry),
-        font,
+        font: this.bind(invocation, interpretation, use.font),
         intentKnown: invocation.start.intentKnown || !use.inherited,
-      };
-      const scope = type3.scope ?? invocation.page.scope;
-      for (const value of this.glyphsShown(font, type3.entries, type3.charProcs, use.codes)) {
-        // A procedure already found to start with d1 is not looked up again.
-        const id = referenceKey(value);
-        const shape = this.shapes.get(id);
-        if (shape !== undefined) {
-          const paints = this.shapePaint(id, shape, scope, invocation.page.scope);
-          sink.paints[site] = { fill: (sink.paints[site]?.fill ?? false) || paints.fill, stroke: (sink.paints[site]?.stroke ?? false) || paints.stroke };
-          sink.pageDependent ||= pageStencil(paints, invocation.page.scope, invocation.scope);
-          continue;
-        }
-        const stream = this.lookUp(value);
-        if (stream?.kind !== 'stream') {
-          continue;
-        }
-        children.push({
-          edge: 'glyph',
-          site,
-          invocation: this.child(invocation, {
-            kind: 'glyph',
-            reference: value,
-            stream,
-            scope,
-            ownResources: type3.scope !== undefined,
-            start,
-            // A glyph of a font without Resources looks its names up in the page's resources, whose owner is the page.
-            owner: type3.scope === undefined ? PAGE_START : start,
-          }),
-        });
+      });
+      sink.paints[site] = paints;
+      sink.pageDependent ||= pageStencil(paints, invocation.page.scope, invocation.scope);
+      for (const glyph of glyphs) {
+        children.push({ edge: 'glyph', site, invocation: glyph });
       }
     }
+  }
+
+  /** What text of `invocation` with the character codes `codes`, shown in the state `start`, paints with its colours, itself or by the glyphs already found to start with d1, and its other glyphs. */
+  private shownText(invocation: Invocation, codes: Uint8Array, start: Start): { readonly paints: StencilPaint; readonly glyphs: ReadonlyArray<Invocation> } {
+    const { font, state } = start;
+    const { type3 } = font;
+    const glyphs: Array<Invocation> = [];
+    if (type3 === undefined) {
+      // Other text fills and strokes as its rendering mode selects.
+      return { paints: { fill: TEXT_FILL.has(state.textRenderMode), stroke: TEXT_STROKE.has(state.textRenderMode), readsPage: false }, glyphs };
+    }
+    let [fill, stroke, readsPage] = [false, false, false];
+    const scope = type3.scope ?? invocation.page.scope;
+    for (const value of type3.charProcs === undefined ? [] : this.glyphsShown(font, type3.entries, type3.charProcs, codes)) {
+      // A procedure already found to start with d1 is not looked up again.
+      const id = referenceKey(value);
+      const shape = this.shapes.get(id);
+      if (shape !== undefined) {
+        const paints = this.shapePaint(id, shape, scope, invocation.page.scope);
+        fill ||= paints.fill;
+        stroke ||= paints.stroke;
+        readsPage ||= paints.readsPage;
+        continue;
+      }
+      const stream = this.lookUp(value);
+      if (stream?.kind !== 'stream') {
+        continue;
+      }
+      glyphs.push(
+        this.child(invocation, {
+          kind: 'glyph',
+          reference: value,
+          stream,
+          scope,
+          ownResources: type3.scope !== undefined,
+          start,
+          // A glyph of a font without Resources looks its names up in the page's resources, whose owner is the page.
+          owner: type3.scope === undefined ? PAGE_START : start,
+        }),
+      );
+    }
+    return { paints: { fill, stroke, readsPage }, glyphs };
   }
 
   /** The distinct glyph procedures that the codes `codes` of `font` name, each code looked up in the font's Encoding and CharProcs once for the scan and each set of codes resolved once. */

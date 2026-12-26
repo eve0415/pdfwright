@@ -1022,6 +1022,64 @@ describe('forms drawn from converted pages', () => {
       expect([forms.clones, streamText(document, 5)]).toStrictEqual([0, padded]);
     });
 
+    describe('and show text under it', () => {
+      const names = '/XObject<</Fm 5 0 R/Mask 6 0 R/Line 7 0 R/Shows 8 0 R>>/Font<</H 9 0 R/T 10 0 R>>/ExtGState<</Font<</Font[10 0 R 1]>>>>';
+      // Whether places that differ in the fill, and in the stroke, colour alone take copies of the form, which convert it again.
+      const convertedAgain = (show: string, { glyph = '', before = '', entries = '' } = {}): string => {
+        const copied = (operator: string): boolean => {
+          const uses = ['.1', '.2'].map(red => `${red} .5 .7 ${operator} /Fm Do`).join(' ');
+          const document = loadDocument(
+            documentBytes(
+              [{ resources: names, content: `/AbsoluteColorimetric ri ${before} .3 .4 .5 rg .3 .4 .5 RG ${uses}` }],
+              [
+                { number: 5, body: streamBody(`${FORM}<<${names}>>`, `/Perceptual ri ${show}`) },
+                { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1/ImageMask true', 'A') },
+                { number: 7, body: streamBody(`${FORM}<<>>`, '0 0 10 10 re S') },
+                { number: 8, body: streamBody(`${FORM}<<>>`, '(A) Tj') },
+                { number: 9, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+                {
+                  number: 10,
+                  body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A 11 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]${entries}>>`,
+                },
+                { number: 11, body: streamBody('', glyph) },
+              ],
+            ),
+          );
+          return convertToCmyk(document, cmykOptions).forms.clones === 1;
+        };
+        return [copied('rg') ? 'fill' : '', copied('RG') ? 'stroke' : ''].join(' ').trim();
+      };
+      const modes = [0, 1, 2, 3, 4, 5, 6, 7];
+
+      // ISO 32000-1:2008, 9.3.6, Table 106: modes 4 to 7 paint as 0 to 3 do and add the text to the clipping path.
+      it.each([
+        { where: 'they select', shown: (mode: number) => convertedAgain(`${String(mode)} Tr /H 8 Tf (A) Tj`) },
+        { where: 'they start in', shown: (mode: number) => convertedAgain('/H 8 Tf (A) Tj', { before: `${String(mode)} Tr` }) },
+        { where: 'they start in through a form', shown: (mode: number) => convertedAgain('/H 8 Tf /Shows Do', { before: `${String(mode)} Tr` }) },
+        { where: 'Q restores', shown: (mode: number) => convertedAgain(`${String(mode)} Tr /H 8 Tf q 2 Tr /T 8 Tf Q (A) Tj`) },
+      ])('take again the colours that the text rendering mode $where paints with', ({ shown }) => {
+        expect(modes.map(mode => shown(mode))).toStrictEqual(['fill', 'stroke', 'fill stroke', '', 'fill', 'stroke', 'fill stroke', '']);
+      });
+
+      // 9.3.6: no mode but 3 has any effect on text in a Type 3 font, whose glyphs paint as their operators do (9.6.5).
+      it.each([
+        { name: 'a shape that fills', glyph: '1 0 0 0 1 1 d1 0 0 1 1 re f', paints: 'fill' },
+        { name: 'a shape that strokes', glyph: '1 0 0 0 1 1 d1 0 0 1 1 re S', paints: 'stroke' },
+        { name: 'a shape that draws an image mask', glyph: '1 0 0 0 1 1 d1 /Mask Do', paints: 'fill' },
+        { name: 'a glyph that fills under another intent', glyph: '1 0 d0 /Saturation ri 0 0 1 1 re f', paints: 'fill' },
+        { name: 'a glyph that draws a form that strokes', glyph: '1 0 d0 /Line Do', paints: 'stroke' },
+        { name: 'a glyph that shows stroked text', glyph: '1 0 d0 1 Tr /H 1 Tf (A) Tj', paints: 'stroke' },
+        { name: 'a glyph with colours of its own', glyph: '1 0 d0 0 g 0 G 0 0 1 1 re B', paints: '' },
+      ])('take again those that $name paints with, in every mode but 3', ({ glyph, paints }) => {
+        const shown = ['/T 1 Tf (A) Tj', '1 Tr /Font gs (A) Tj', '3 Tr /T 1 Tf (A) Tj'].map(show =>
+          convertedAgain(show, { glyph, entries: `/Resources<<${names}>>` }),
+        );
+        // A font without Resources takes the names of the page, and a form shows text in the font it starts with.
+        const started = convertedAgain('(A) Tj', { glyph, before: '/T 1 Tf' });
+        expect([...shown, started]).toStrictEqual([paints, paints, '', paints]);
+      });
+    });
+
     it('take no colour of one of the places that share them where a Do operator in them is renamed', () => {
       const drawing = `/Red Do /Saturation ri /Red Do /AbsoluteColorimetric ri ${paint}`;
       const document = loadDocument(

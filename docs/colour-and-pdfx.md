@@ -201,7 +201,7 @@ With the `document` intent:
 
 ### Step costs
 
-Content is read once for each start state and set of resource values that convert it differently. A converted colour that a form starts with is part of that state only where the form, or a form it draws, can paint with it under another intent than the one it starts with. Repeated work costs these steps:
+Content is read once for each start state and set of resource values that convert it differently. A converted colour that a form starts with is part of that state only where the form, or a form it draws, can paint with it under another intent than the one it starts with, text as its rendering mode fills and strokes, or in a Type 3 font as its glyphs do. Repeated work costs these steps:
 
 - Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode.
 - Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` and `Tf` operators select, since an image mask is converted there as a path is, and text in a Type 3 font as its glyphs are.

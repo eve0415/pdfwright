@@ -110,10 +110,11 @@ export interface ColorEntryState {
   readonly font?: TextFont | undefined;
 }
 
-/** A font the graphics state holds: the entry `name` of the Font category of `resources`, which Tf selected, or `font`, which a graphics state's Font entry names. */
-export type TextFont =
-  | { readonly kind: 'resource'; readonly name: Uint8Array; readonly resources: PdfDictionaryEntries }
-  | { readonly kind: 'state'; readonly font: PdfDirectObject };
+/** A font that content selects: the entry `name` of the Font category of its resources, which Tf names, or `font`, which a graphics state's Font entry does. */
+export type SelectedFont = { readonly kind: 'resource'; readonly name: Uint8Array } | { readonly kind: 'state'; readonly font: PdfDirectObject };
+
+/** A font the graphics state holds, with the resources that its name was selected from. */
+export type TextFont = Extract<SelectedFont, { kind: 'state' }> | (Extract<SelectedFont, { kind: 'resource' }> & { readonly resources: PdfDictionaryEntries });
 
 /** Text-showing operators that show glyphs of a selected font, with the graphics state they start in; consecutive operators in one graphics state are recorded as one use, and a font selected again is a use of its own. */
 export interface TextUse {
@@ -144,27 +145,74 @@ export interface InheritedPaint {
   readonly stroke: boolean;
 }
 
-/** A place where content paints, or lets what a Do operator draws paint, with the fill or the stroke colour it started with. */
+/** The text rendering mode and font in force in content, each `started` where it is the one the content started with. */
+export interface StartText {
+  readonly mode: number | 'started';
+  readonly font: SelectedFont | 'started' | undefined;
+}
+
+/** The text state that content starts with. */
+export const STARTED_TEXT: StartText = { mode: 'started', font: 'started' };
+
+/** A place where content paints, or lets what a Do operator draws or a text-showing operator shows paint, with the fill or the stroke colour it started with. */
 export interface StartUse extends InheritedPaint {
   /** The rendering intent in force there, or undefined for the one the content started with. */
   readonly intent: RenderingIntent | undefined;
-  /** The name that the Do operator selects, or undefined where the content paints itself. */
+  /** The name that the Do operator selects. */
   readonly drawn: Uint8Array | undefined;
+  /** The character codes that the text shows, as `TextUse` holds them; like `drawn` undefined where a path or image mask of the content paints. */
+  readonly codes: Uint8Array | undefined;
+  /** What the drawn object starts with, or the text is shown in. */
+  readonly text: StartText;
 }
+
+type TextStartUse = StartUse & { readonly codes: Uint8Array };
+
+const fontText = (font: StartText['font']): string => {
+  if (font === undefined || font === 'started') {
+    return font ?? 'none';
+  }
+  if (font.kind === 'resource') {
+    return `/${hexText(font.name)}`;
+  }
+  return font.font.kind === 'reference' ? referenceKey(font.font) : 'none';
+};
 
 /** The distinct uses that content makes of the colours it starts with. */
 export class StartUses {
-  private readonly found = new Map<string, StartUse>();
+  private readonly painted = new Map<string, StartUse>();
+  private readonly texts = new Map<string, TextStartUse>();
+  /** The one of `texts` that `addText` found last. */
+  private shown: TextStartUse | undefined;
 
-  add(use: StartUse): void {
-    if (use.fill || use.stroke) {
-      const key = `${use.intent ?? ''}|${String(use.fill)}|${String(use.stroke)}|${use.drawn === undefined ? '' : `/${hexText(use.drawn)}`}`;
-      this.found.set(key, this.found.get(key) ?? use);
+  add(use: Omit<StartUse, 'codes'>): void {
+    const { intent, fill, stroke, drawn, text } = use;
+    if (fill || stroke) {
+      const object = drawn === undefined ? '' : `/${hexText(drawn)}|${String(text.mode)}|${fontText(text.font)}`;
+      const key = `${intent ?? ''}|${String(fill)}|${String(stroke)}|${object}`;
+      this.painted.set(key, this.painted.get(key) ?? { ...use, codes: undefined });
     }
   }
 
+  /** Adds the use by an operator that shows `string`, its last operand. */
+  addText(use: Omit<StartUse, 'codes' | 'drawn'>, string: ContentOperand | undefined): void {
+    const { intent, fill, stroke, text } = use;
+    if (!fill && !stroke) {
+      return;
+    }
+    // Content shows one string after another in one text state, so the last text is compared before a key is made.
+    let { shown } = this;
+    if (shown === undefined || shown.text !== text || shown.intent !== intent || shown.fill !== fill || shown.stroke !== stroke) {
+      const key = `${intent ?? ''}|${String(fill)}|${String(stroke)}|${String(text.mode)}|${fontText(text.font)}`;
+      shown = this.texts.get(key) ?? { ...use, drawn: undefined, codes: new Uint8Array(32) };
+      this.texts.set(key, shown);
+      this.shown = shown;
+    }
+    markCodes(shown.codes, string);
+  }
+
   list(): ReadonlyArray<StartUse> {
-    return [...this.found.values()];
+    return [...this.painted.values(), ...this.texts.values()];
   }
 }
 
@@ -260,6 +308,8 @@ interface RewriteContext {
   /** The selections of a pattern that painted, which are recorded once. */
   readonly painted: Set<Uint8Array>;
   readonly inheritedPaint: { fill: boolean; stroke: boolean };
+  /** The text state in force, as far as the content selected it. */
+  text: StartText;
   /** Found only in `uses` mode. */
   readonly startUses: StartUses;
   /** Whether the text-showing operator read last is to be bracketed. */
@@ -271,6 +321,7 @@ interface RewriteContext {
     readonly state: ColorEntryState;
     readonly intentInherited: boolean;
     readonly colors: SiteColors;
+    readonly text: StartText;
   }>;
 }
 
@@ -534,10 +585,21 @@ const nextImageIndex = (context: RewriteContext): number => {
   return context.inlineNames(Math.max(context.inlineImages, context.lastImageName + 1));
 };
 
+/** The text state that `operation` leaves in force where `text` was, of which Tr sets the mode and Tf the font. */
+export const textAfter = (text: StartText, { operator, operands }: SpannedContentOperation<MemoryStreamBytes>): StartText => {
+  const [operand] = operands;
+  if (operator === 'Tf') {
+    return { ...text, font: operand?.kind === 'name' ? { kind: 'resource', name: copiedBytes(operand.bytes, 'the bytes of a name') } : undefined };
+  }
+  const mode = operator === 'Tr' && operand !== undefined ? numberValue(operand) : undefined;
+  // A renderer keeps the mode in force at a Tr of any other number.
+  return mode === undefined || !isTextRenderingMode(mode) ? text : { ...text, mode };
+};
+
 const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { operator } = operation;
   if (operator === 'q') {
-    context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors });
+    context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors, text: context.text });
     return;
   }
   if (operator === 'Q') {
@@ -548,7 +610,11 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
     context.state = saved.state;
     context.intentInherited = saved.intentInherited;
     context.colors = saved.colors;
+    context.text = saved.text;
     return;
+  }
+  if (context.mode === 'uses') {
+    context.text = textAfter(context.text, operation);
   }
   if (operator === 'ri') {
     setIntent(context, nameBytes(operation.operands[0]), operation.end);
@@ -565,7 +631,9 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
       const font = deref(context, entries.get(FONT));
       const [selected] = font?.kind === 'array' ? font.items : [];
       if (selected !== undefined) {
-        context.state = { ...context.state, font: { kind: 'state', font: selected } };
+        const held = { kind: 'state', font: selected } as const;
+        context.state = { ...context.state, font: held };
+        context.text = { ...context.text, font: held };
       }
       updateOverprint(context, entries);
     }
@@ -581,7 +649,7 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
   }
   if (operator === 'Tr') {
     const mode = colorValues(operation.operands, 1)[0] ?? 0;
-    // A renderer keeps the mode in force at a Tr of any other number.
+    // As `textAfter` does.
     if (isTextRenderingMode(mode)) {
       context.state = { ...context.state, textRenderMode: mode };
     }
@@ -718,20 +786,27 @@ const paintedColors = (operation: SpannedContentOperation<MemoryStreamBytes>): I
   };
 };
 
-/** Notes in `uses` what `operation` can paint with of the colours that `started` tells are those the content started with: what a Do operator draws or text shows can paint with either. */
+/** Notes in `uses` what `operation` can paint with of the colours that `started` tells are those the content started with: what a Do operator draws or text shows can paint with either, which a reader of the uses decides from the object, or from the text state and codes. */
 export const noteStartUse = (
   uses: StartUses,
   operation: SpannedContentOperation<MemoryStreamBytes>,
-  { started, intent }: { readonly started: InheritedPaint; readonly intent: RenderingIntent | undefined },
+  { started, intent, text }: { readonly started: InheritedPaint; readonly intent: RenderingIntent | undefined; readonly text: StartText },
 ): void => {
   const { operator, operands } = operation;
+  const [name] = operands;
   if (!started.fill && !started.stroke) {
     return;
   }
-  const { fill, stroke } = operator === 'Do' || TEXT_SHOW.has(operator) ? { fill: true, stroke: true } : paintedColors(operation);
-  const [name] = operands;
-  const drawn = operator === 'Do' && name?.kind === 'name' ? copiedBytes(name.bytes, 'the bytes of a name') : undefined;
-  uses.add({ fill: fill && started.fill, stroke: stroke && started.stroke, intent, drawn });
+  if (TEXT_SHOW.has(operator)) {
+    uses.addText({ ...started, intent, text }, operands.at(-1));
+  } else if (operator === 'Do') {
+    if (name?.kind === 'name') {
+      uses.add({ ...started, intent, drawn: copiedBytes(name.bytes, 'the bytes of a name'), text });
+    }
+  } else {
+    const { fill, stroke } = paintedColors(operation);
+    uses.add({ fill: fill && started.fill, stroke: stroke && started.stroke, intent, drawn: undefined, text });
+  }
 };
 
 // What an XObject or text paints with depends on what it paints, which a reader of the uses decides from the colours its Do or text-showing operator records.
@@ -741,6 +816,7 @@ const recordPatternPaint = (context: RewriteContext, operation: SpannedContentOp
     noteStartUse(context.startUses, operation, {
       started: { fill: filling === 'inherited', stroke: stroking === 'inherited' },
       intent: context.intentInherited ? undefined : context.state.intent,
+      text: context.text,
     });
   }
   const { fill, stroke } = paintedColors(operation);
@@ -1091,6 +1167,7 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pi
     colors: { fill: 'inherited', stroke: 'inherited' },
     painted: new Set(),
     inheritedPaint: { fill: false, stroke: false },
+    text: STARTED_TEXT,
     startUses: new StartUses(),
     textNeutralised: false,
     pageResources: config.pageResources ?? resourcesOf,
