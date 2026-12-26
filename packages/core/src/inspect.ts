@@ -12,7 +12,7 @@ export type {
   ValueSummary,
 } from './compare/pdfDifference.ts';
 export type { InspectWarning, InspectWarningCode } from './content/inspectWarning.ts';
-export type { AnnotationSelection } from './content/interpreter.ts';
+export type { AnnotationSelection } from './content/interpretOptions.ts';
 export type { ContentLimits } from './content/interpreterLimits.ts';
 export type { OptionalContentSelection } from './content/optionalContent.ts';
 export type { CMapProvider } from './font/cmap/cmapProvider.ts';

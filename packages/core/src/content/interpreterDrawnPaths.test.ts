@@ -1,4 +1,4 @@
-import type { InterpretOptions } from './interpreter.ts';
+import type { InterpretOptions } from './interpretOptions.ts';
 import type { RawPath } from './rawPath.ts';
 
 import { describe, expect, it } from 'vitest';

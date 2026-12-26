@@ -1,6 +1,6 @@
 import type { DrawEvent, DrawShape, PaintEvent } from '../../content/contentEvents.ts';
 import type { DrawClip, GraphicsState, LineStyle } from '../../content/graphicsState.ts';
-import type { InterpretControl } from '../../content/interpreter.ts';
+import type { InterpretControl } from '../../content/interpretOptions.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { DrawGlyph, DrawGlyphs } from '../../content/shownGlyphs.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';

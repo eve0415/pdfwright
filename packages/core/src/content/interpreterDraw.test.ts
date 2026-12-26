@@ -2,7 +2,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
 import type { DrawEvent, DrawShape, PaintEvent, TextShowEvent } from './contentEvents.ts';
 import type { DrawClip } from './graphicsState.ts';
-import type { InterpretOptions } from './interpreter.ts';
+import type { InterpretOptions } from './interpretOptions.ts';
 import type { RawPath } from './rawPath.ts';
 
 import { describe, expect, it, vi } from 'vitest';

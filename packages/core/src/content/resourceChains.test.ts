@@ -1,6 +1,6 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { PaintEvent } from './contentEvents.ts';
-import type { InterpretOptions } from './interpreter.ts';
+import type { InterpretOptions } from './interpretOptions.ts';
 import type { LoadedDocument } from '@pdfwright/core';
 
 import { createBudget, loadDocument } from '@pdfwright/core';

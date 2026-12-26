@@ -1,6 +1,6 @@
 import type { InspectWarningCode, WarningSubject } from '../content/inspectWarning.ts';
-import type { AnnotationSelection, InterpretOptions } from '../content/interpreter.ts';
 import type { ContentLimits, InterpreterLimits } from '../content/interpreterLimits.ts';
+import type { AnnotationSelection, InterpretOptions } from '../content/interpretOptions.ts';
 import type { OptionalContentReading, OptionalContentSelection } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
@@ -17,8 +17,9 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
-import { ANNOTATION_SELECTIONS, interpretationHolders, interpretPage } from '../content/interpreter.ts';
+import { interpretPage } from '../content/interpreter.ts';
 import { DEFAULT_KEPT_CONTENT_BYTES, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, interpreterLimits, KEPT_GRAPHICS_STATES } from '../content/interpreterLimits.ts';
+import { ANNOTATION_SELECTIONS, interpretationHolders } from '../content/interpretOptions.ts';
 import { OptionalContent, selectedGroups } from '../content/optionalContent.ts';
 import { callLedger, holdDocument, nestHeld } from '../document/documentHeld.ts';
 import { heldBytesCap, processedBytesCap, requireInternals, requirePage, withCappedDocumentOperation } from '../document/documentInternals.ts';

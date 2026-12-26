@@ -2,8 +2,8 @@ import type { ColorSelectEvent, DrawnEvent, PaintContext, PaintEvent, TextShowEv
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { InterpretOptions } from '../../content/interpreter.ts';
 import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
+import type { InterpretOptions } from '../../content/interpretOptions.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
@@ -18,8 +18,9 @@ import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } f
 import { compareBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
 import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../content/inspectWarning.ts';
-import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage } from '../../content/interpreter.ts';
+import { interpretPage } from '../../content/interpreter.ts';
 import { interpreterLimits } from '../../content/interpreterLimits.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders } from '../../content/interpretOptions.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
 import { heldBytesCap, pageIndexes, processedBytesCap, requireInternals, withCappedDocumentOperation } from '../../document/documentInternals.ts';

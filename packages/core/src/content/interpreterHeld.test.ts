@@ -1,6 +1,6 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { InterpretOptions } from './interpreter.ts';
+import type { InterpretOptions } from './interpretOptions.ts';
 
 import { describe, expect, it } from 'vitest';
 

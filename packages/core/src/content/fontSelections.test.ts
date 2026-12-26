@@ -1,7 +1,7 @@
 import type { FontModel } from '../font/fontModel.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { FontSelection } from './fontSelections.ts';
-import type { InterpretOptions } from './interpreter.ts';
+import type { InterpretOptions } from './interpretOptions.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 

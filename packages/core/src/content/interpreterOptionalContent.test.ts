@@ -3,7 +3,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
 import type { ColorSelectEvent, CoverEvent, GlyphDrawnEvent, PaintEvent, TextShowEvent } from './contentEvents.ts';
 import type { InspectWarning } from './inspectWarning.ts';
-import type { InterpretOptions, InterpretResult } from './interpreter.ts';
+import type { InterpretOptions, InterpretResult } from './interpretOptions.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
