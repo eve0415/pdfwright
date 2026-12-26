@@ -8,7 +8,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { resampleRows } from './resampleRows.ts';
-import { nearestSteps, subsampleRows } from './subsampleRows.ts';
+import { nearestIndex, subsampleRows } from './subsampleRows.ts';
 
 // The rows a call yields, each as plain numbers.
 const subsample = (rows: ReadonlyArray<ReadonlyArray<number>>, options: SubsampleRowsOptions): Array<Array<number>> =>
@@ -362,17 +362,15 @@ describe('subsampleRows', () => {
     });
   });
 
-  describe('nearestSteps', () => {
+  describe('nearestIndex', () => {
+    // 6361 × 69431 × 20394401 is 2^53 − 1.
     it.each([
-      // 2T − 1: the remainder carries on every step and reaches 4T − 3, just below 2^53.
-      ['2T − 1', 2 ** 51 - 1, 2 ** 52 - 3],
-      ['4T − 5', 2 ** 51 - 1, 2 ** 53 - 9],
-      ['T + 1', 2 ** 51 - 3, 2 ** 51 - 2],
-    ])('agrees with BigInt over the first steps at a target near 2^51, source %s', (_, target, source) => {
-      const steps = nearestSteps(source, target);
-      for (let index = 0; index < 4096; index++) {
-        expect(steps.next()).toBe(nearest(index, source, target));
-      }
+      [6361 * 69_431, 20_394_401],
+      [6361 * 20_394_401, 69_431],
+      [69_431 * 20_394_401, 6361],
+    ])('agrees with BigInt over the last indices of %i samples onto %i, whose product is 2^53 − 1', (source, target) => {
+      const indices = Array.from({ length: 4096 }, (_, back) => target - 1 - back);
+      expect(indices.map(index => nearestIndex(index, source, target))).toStrictEqual(indices.map(index => nearest(index, source, target)));
     });
   });
 
