@@ -129,10 +129,19 @@ export class HeldBytes {
     return this.roomFor(account.document) + elastic;
   }
 
+  // The ledgers a reservation counts in, walked with `nextCounted`: for one of the document's holders the outermost ledger and every ledger nested in it, and otherwise this one and every ledger it is nested in.
+  private firstCounted(document: boolean): HeldBytes {
+    return document ? this.root : this;
+  }
+
+  private nextCounted(ledger: HeldBytes, document: boolean): HeldBytes | undefined {
+    return document ? ledger.inner : ledger.outer;
+  }
+
   /** The room left for a reservation of the document's holders when `document`, which counts in the outermost ledger and every ledger nested in it, and otherwise for one of this ledger's own holders. */
   roomFor(document: boolean): number {
     let room = Number.POSITIVE_INFINITY;
-    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+    for (let ledger: HeldBytes | undefined = this.firstCounted(document); ledger !== undefined; ledger = this.nextCounted(ledger, document)) {
       if (ledger.limit !== undefined) {
         room = Math.min(room, ledger.limit.maxBytes - ledger.used);
       }
@@ -147,7 +156,7 @@ export class HeldBytes {
   ensure(bytes: number, holder: string, tier: HeldTier = 'call', requester?: HeldAccount): void {
     checkBytes(bytes);
     const document = requester?.document === true;
-    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+    for (let ledger: HeldBytes | undefined = this.firstCounted(document); ledger !== undefined; ledger = this.nextCounted(ledger, document)) {
       ledger.fit(bytes, holder, tier, requester);
     }
   }
@@ -176,7 +185,7 @@ export class HeldBytes {
   reserve(bytes: number, holder: string, tier: HeldTier = 'call', requester?: HeldAccount): void {
     this.ensure(bytes, holder, tier, requester);
     const document = requester?.document === true;
-    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+    for (let ledger: HeldBytes | undefined = this.firstCounted(document); ledger !== undefined; ledger = this.nextCounted(ledger, document)) {
       ledger.used += bytes;
       ledger.peak = Math.max(ledger.peak, ledger.used);
     }
@@ -199,12 +208,12 @@ export class HeldBytes {
   release(bytes: number, requester?: HeldAccount): void {
     checkBytes(bytes);
     const document = requester?.document === true;
-    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+    for (let ledger: HeldBytes | undefined = this.firstCounted(document); ledger !== undefined; ledger = this.nextCounted(ledger, document)) {
       if (bytes > ledger.used) {
         throw new RangeError('A held release exceeds the reserved bytes.');
       }
     }
-    for (let ledger: HeldBytes | undefined = document ? this.root : this; ledger !== undefined; ledger = document ? ledger.inner : ledger.outer) {
+    for (let ledger: HeldBytes | undefined = this.firstCounted(document); ledger !== undefined; ledger = this.nextCounted(ledger, document)) {
       ledger.used -= bytes;
     }
   }
