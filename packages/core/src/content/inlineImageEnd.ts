@@ -4,8 +4,7 @@ import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { InlineImageParameters } from './inlineImageParameters.ts';
 
-import { ParseError } from '../error/parseError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { decodeWithEnds, MAX_FILTER_ENTRIES } from '../filter/decodeStream.ts';
 import { knownFilterName } from '../object/filterName.ts';
 import { nameEquals, numberOf } from '../object/objectValues.ts';
@@ -229,7 +228,7 @@ export const endsWhereRenderersEnd = (
     // MuPDF and Poppler stop decoding once they have the samples the image needs and skip to the next E followed by I, which ends the data elsewhere than Ghostscript only where such a pair lies in it; so more samples than the image needs are refused only there.
     steps = decodeWithEnds({ kind: 'stream', dictionary, data: stored }, context, hasEi(encoded) ? found.length : undefined);
   } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    if (unreadable(error)) {
       return false;
     }
     throw error;

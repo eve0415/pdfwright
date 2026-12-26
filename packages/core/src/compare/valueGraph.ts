@@ -61,10 +61,6 @@ const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const CHAR_PROCS = 'CharProcs';
 
-// A view of the same bytes, as unchanged stream data is after a save that shares the source buffer, is equal without a byte comparison.
-const sameViewedBytes = (left: Uint8Array, right: Uint8Array): boolean =>
-  (left.length === right.length && left.buffer === right.buffer && left.byteOffset === right.byteOffset) || sameBytes(left, right);
-
 interface EncodedDigest {
   readonly length: number;
   readonly digest: Uint8Array;
@@ -99,7 +95,7 @@ const storedData = (
   }
   const digestA = encodedDigest(left.data, producedA, storedBytes);
   const digestB = encodedDigest(right.data, producedB, storedBytes);
-  const same = digestA.length === digestB.length && sameViewedBytes(digestA.digest, digestB.digest);
+  const same = digestA.length === digestB.length && sameBytes(digestA.digest, digestB.digest);
   return { produced: true, a: digestA.length, b: digestB.length, same };
 };
 
@@ -164,17 +160,10 @@ const isNull = (value: Value): value is Extract<Value, { kind: 'null' }> | undef
 
 // Scalars compare by value: numbers whether integer or real (ISO 32000-1:2008, 7.3.3, NOTE 2), names, strings and invalid tokens by bytes, strings in either form, and a null the same as an absent value.
 const scalarEqual = (left: Value, right: Value): boolean => {
-  const leftNumber = numberOf(left);
-  if (leftNumber !== undefined) {
-    return leftNumber === numberOf(right);
-  }
-  if (left?.kind === 'string' && right?.kind === 'string') {
-    return sameViewedBytes(left.bytes, right.bytes);
-  }
   if (isNull(left) || isNull(right)) {
     return isNull(left) && isNull(right);
   }
-  return deepEqual(left, right, 'strict');
+  return deepEqual(left, right, 'lenient');
 };
 
 /** A pair of values under comparison, or compared and found to differ. */

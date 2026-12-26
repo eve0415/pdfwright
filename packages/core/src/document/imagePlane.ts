@@ -4,9 +4,8 @@ import type { PreparedImage } from './image.ts';
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { adoptZlibRun, createFlateRunEncoder, joinFlateRuns, repeatedFlateRun } from '../flate/flateRun.ts';
 
@@ -178,7 +177,7 @@ export const imagePlaneFromFlate = (layout: ImagePlaneLayout, data: Uint8Array, 
     if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
       throw lengthMismatch();
     }
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    if (unreadable(error)) {
       throw new InvalidArgumentError('image plane zlib data is malformed or uses an unsupported encoding', 'invalid-image-data');
     }
     throw error;

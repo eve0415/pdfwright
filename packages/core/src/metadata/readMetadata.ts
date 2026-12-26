@@ -12,10 +12,9 @@ import { internalsOf, withDocumentOperation } from '../document/documentInternal
 import { documentVersion } from '../document/documentVersion.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
+import { unreadable } from '../error/unreadable.ts';
+import { decodedDataOrError } from '../filter/readStream.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { dictionaryOf, nameEquals, presentValue } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -78,10 +77,6 @@ const TYPE = pdfName('Type').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const FILTER = pdfName('Filter').bytes;
 
-const ignore = (): void => {
-  // Decoding warnings for a packet are reported by the packet's own findings.
-};
-
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
 /** The document packet as read: the packet with what an edit needs, or why it cannot be read, and the stream that holds it. */
@@ -141,20 +136,11 @@ export class MetadataReader {
       this.report('metadata-filtered', `the metadata stream ${String(reference.objectNumber)} is filtered`);
     }
     try {
-      return parseXmp(
-        decodeStream(value, {
-          maxDecodedBytes: this.document.maxDecodedBytes,
-          joinIdentity: this.document.objects.store.joinStream,
-          meter: currentMeter(),
-          warn: ignore,
-          deref: item => this.document.objects.deref(item),
-        }),
-        this.maxXmpTokens,
-        currentMeter(),
-      );
+      const decoded = decodedDataOrError(this.document, value);
+      return unreadable(decoded) ? { ok: false, reason: 'undecodable' } : parseXmp(decoded, this.maxXmpTokens, currentMeter());
     } catch (error: unknown) {
       // The operation's budget running out ends the operation rather than making this one stream undecodable.
-      if (!mustPropagate(error) && (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof ResourceLimitError)) {
+      if (!mustPropagate(error) && (unreadable(error) || error instanceof ResourceLimitError)) {
         return { ok: false, reason: 'undecodable' };
       }
       throw error;

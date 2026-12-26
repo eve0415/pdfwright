@@ -10,7 +10,7 @@ import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { STOP_POLL_BYTES, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { dictionaryOf, latin1, nameOf } from '../object/objectValues.ts';
@@ -635,7 +635,7 @@ class Scanner {
     try {
       return decodeObjectStream(object.objectNumber, object.value, this.context, currentMeter());
     } catch (error: unknown) {
-      if (!(error instanceof ParseError || error instanceof UnsupportedFeatureError)) {
+      if (!unreadable(error)) {
         throw error;
       }
       this.unreadable.add(object.objectNumber);
