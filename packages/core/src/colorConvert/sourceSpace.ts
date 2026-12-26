@@ -30,6 +30,9 @@ export type SourceSpace =
   | { readonly kind: 'deviceCmyk' }
   | { readonly kind: 'untouched' };
 
+/** The source a colour of an RGB or gray space is converted from, or undefined for a space of another kind. */
+export const colorSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
+
 /** Whether conversion turns the components of a colour in `space` into those of a DeviceCMYK colour, where `deviceGray` is the option of that name in `RewriteColorOptions`. */
 export const convertsToCmyk = (deviceGray: 'keep' | 'promote-to-cmyk' | undefined, space: SourceSpace): boolean =>
   space.kind === 'rgb' || space.kind === 'gray' || (space.kind === 'deviceGray' && deviceGray === 'promote-to-cmyk');

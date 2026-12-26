@@ -65,7 +65,8 @@ import { GraphicsStateOperands } from './graphicsStateOperands.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { inlineImageKey, inlineImageParameters } from './inlineImageParameters.ts';
 import { inspectWarning, InspectWarnings } from './inspectWarning.ts';
-import { IDENTITY, multiply, multiplyAt, transformPoint } from './matrix.ts';
+import { IDENTITY, isFiniteMatrix, multiply, multiplyAt, transformPoint } from './matrix.ts';
+import { NAMED_FAMILIES } from './nameUses.ts';
 import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
@@ -950,9 +951,6 @@ const INITIAL_STATE: GraphicsState = {
 // 11.3.5.2, Table 136: Compatible is Normal under an older name.
 const READ_BLEND_MODES: ReadonlyArray<string> = [...BLEND_MODES, 'Compatible'];
 
-// 8.6.5.1 and 8.6.6.1: these family names select a colour space directly; any other name is a ColorSpace resource.
-const FAMILIES = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
-
 // 8.6.8, Table 74: the initial colour CS and cs set in the families whose initial colour depends on nothing but the family. "In a Pattern colour space, the initial colour shall be a pattern object that causes nothing to be painted", which has no components.
 const INITIAL_COMPONENTS: ReadonlyMap<string, ReadonlyArray<number>> = new Map([
   ['DeviceGray', [0]],
@@ -1013,9 +1011,6 @@ const strokes = (kind: PaintKind, state: GraphicsState, index: number): boolean 
 const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => (strokes(kind, state, index) ? state.strokeAlpha : state.fillAlpha);
 
 const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number => ownAlpha(kind, state, index) * state.group.alpha;
-
-// Whether every entry of a matrix is finite: products of finite `cm` operands can overflow (ISO 32000-1:2008, 8.3.4).
-const finiteMatrix = (matrix: ReadonlyArray<number>): boolean => matrix.every(value => Number.isFinite(value));
 
 // Table 60: s, b and b* close the path before painting it, and f*, B* and b* fill by the even-odd rule.
 const CLOSING_PAINTS: ReadonlySet<string> = new Set(['s', 'b', 'b*']);
@@ -2339,7 +2334,7 @@ class Interpreter {
     }
     if (this.memo !== undefined) {
       this.shallowest = Math.min(this.shallowest ?? Infinity, scope.context.sources.length);
-      if (!finiteMatrix(state.ctm)) {
+      if (!isFiniteMatrix(state.ctm)) {
         this.unplacedPaints++;
       }
       // Table 113: the paints of a d1 glyph procedure are in the colour of the text, so a consumer reads the fill and stroke colours of the state rather than the operation's own spaces.
@@ -2455,7 +2450,7 @@ class Interpreter {
     const state = transfer === undefined ? this.frame.state : { ...this.frame.state, transfer };
     this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape, font, this.shadingOverprint(kind, overprints));
     // 8.7.3.1: a cell runs at the pattern matrix, so a cell replicated over an area under a matrix that is not finite is told apart from any other only here.
-    const unplaced = finiteMatrix(this.frame.state.ctm) ? 0 : 1;
+    const unplaced = isFiniteMatrix(this.frame.state.ctm) ? 0 : 1;
     for (const cell of cells) {
       this.unplacedCells += unplaced;
       try {
@@ -3907,7 +3902,7 @@ class Interpreter {
   // A colour space operand: a family name, or a ColorSpace resource (8.6.3).
   private colorSpace(step: Step, name: Uint8Array, previous: ReadonlyArray<number> | undefined): ColorSpaceUse {
     const family = latin1(name);
-    if (holdsName(FAMILIES, family)) {
+    if (holdsName(NAMED_FAMILIES, family)) {
       // Table 74: a family name is the space itself; Poppler 25.03 looks it up in the ColorSpace resources of the content and of every stream drawing it first.
       if (this.handlers.ambiguous !== undefined) {
         const { resourceChain, inherited } = step.scope;
@@ -4463,7 +4458,12 @@ class Interpreter {
 
   // The key of a draw of a form that can be skipped, or undefined for a form an edit set or added, whose data its caller may change without an edit, and for a draw under a current transformation matrix that is not finite or in a tiling cell a paint under one draws, whose paints a consumer reports as having no position, which the key, leaving out the matrix, cannot tell from a draw under a finite one. Its parts other than colours and sources are a few numbers each, and colours and sources are described once for each object, so a key costs a bounded amount whatever the content.
   private formKey({ scope }: Step, reference: PdfReference, hidden: Hiding, revision: number): string | undefined {
-    if (this.memo === undefined || this.document.objects.changes.has(reference.objectNumber) || !finiteMatrix(this.frame.state.ctm) || this.unplacedCells > 0) {
+    if (
+      this.memo === undefined ||
+      this.document.objects.changes.has(reference.objectNumber) ||
+      !isFiniteMatrix(this.frame.state.ctm) ||
+      this.unplacedCells > 0
+    ) {
       return undefined;
     }
     const key = this.memo.key({

@@ -38,6 +38,7 @@ import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView, SpanView } from '../object/spanView.ts';
 import { memoryStreamBytes, sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { currentMeter, mustPropagate } from '../operation/operation.ts';
+import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { CategoryWalk } from './categoryItems.ts';
@@ -170,7 +171,6 @@ const ANNOTS = pdfName('Annots').bytes;
 const AP = pdfName('AP').bytes;
 const SOFT_MASK = pdfName('SMask').bytes;
 const GROUP = pdfName('G').bytes;
-const APPEARANCE_STATES = ['N', 'R', 'D'].map(state => pdfName(state).bytes);
 const PAGE_OVERPRINT_NAMES = { off: 'PWOPM0', on: 'PWOPM1' } as const satisfies OverprintNames;
 // A converted glyph that needs overprint states is refused, so the names those states would take never reach its content.
 const GLYPH_OVERPRINT_NAMES = PAGE_OVERPRINT_NAMES;

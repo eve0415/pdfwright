@@ -32,7 +32,7 @@ import type {
 } from './walkPaints.ts';
 
 import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
-import { GLYPH_SPACE, multiply, transformPoint } from '../../content/matrix.ts';
+import { GLYPH_SPACE, isFiniteMatrix, multiply, transformPoint } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { inspectedInternals } from '../../document/documentInternals.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -200,8 +200,6 @@ interface Geometry {
 }
 
 const NO_TRANSPARENCY_GROUPS: ReadonlyArray<PaintTransparencyGroup> = Object.freeze([]);
-
-const finiteMatrix = (matrix: ReadonlyArray<number>): boolean => matrix.every(value => Number.isFinite(value));
 
 const CAPS = ['butt', 'round', 'projecting-square'] as const satisfies ReadonlyArray<PaintLine['cap']>;
 const JOINS = ['miter', 'round', 'bevel'] as const satisfies ReadonlyArray<PaintLine['join']>;
@@ -533,7 +531,7 @@ class GeometryProjection implements PaintFields<Geometry> {
       }
       const { font, glyph, matrix, positionKnown } = drawn;
       const [a, b, c, d, e, f] = multiply(GLYPH_SPACE, matrix);
-      if (!finiteMatrix([a, b, c, d, e, f])) {
+      if (!isFiniteMatrix([a, b, c, d, e, f])) {
         return undefined;
       }
       const outline = outlines?.outline(

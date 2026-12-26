@@ -1,4 +1,3 @@
-import type { ColorSource } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { DeclaredImage, StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
@@ -42,7 +41,7 @@ import { convertImageRow } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
-import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { colorSource, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface ImageConversionReport {
@@ -159,8 +158,6 @@ const imageNumber = (scan: ImageScan, image: PdfStream, key: Uint8Array): number
 
 const filterNames = (scan: ImageScan, image: PdfStream): ReadonlyArray<string> =>
   streamFilterNames(image.dictionary.get(FILTER), value => deref(scan, value)).map(name => name ?? invalid('image filter is not a name'));
-
-const colorSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
 
 const explicitDefaultRgb = (scan: ImageScan, resources: PdfDictionaryEntries): PdfDirectObject => {
   const category = deref(scan, resources.get(COLOR_SPACE));

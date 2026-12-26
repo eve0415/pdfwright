@@ -11,6 +11,7 @@ import { chargeItems } from '../operation/itemWork.ts';
 
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter, meshCeilingExceeded } from './meshBitWriter.ts';
+import { sampleValue } from './meshSamples.ts';
 
 const MAX_MESH_SUBDIVISION_DEPTH = 6;
 
@@ -88,8 +89,6 @@ export interface SubdividedMesh {
   readonly cappedTriangles: number;
 }
 
-const component = (raw: number, bits: number, range: { low: number; high: number }): number => range.low + (raw / (2 ** bits - 1)) * (range.high - range.low);
-
 // CWE-770: a mesh of a few bytes is refined into up to 4 MiB of triangles, each of which converts and compares colours, so each colour converted is charged as one value.
 const converted = (transform: Pick<ColorTransform, 'convert'>, rgb: ReadonlyArray<number>): ReadonlyArray<number> => {
   chargeItems(1);
@@ -100,10 +99,10 @@ const converted = (transform: Pick<ColorTransform, 'convert'>, rgb: ReadonlyArra
 
 const readVertex = (reader: MeshBitReader, options: MeshSubdivisionOptions): VertexRecord => {
   const flag = options.type === 4 ? reader.read(options.flagBits) % 4 : 0;
-  const x = component(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 });
-  const y = component(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 });
+  const x = sampleValue(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 });
+  const y = sampleValue(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 });
   const rgb = Array.from({ length: 3 }, (_, channel) =>
-    component(reader.read(options.componentBits), options.componentBits, {
+    sampleValue(reader.read(options.componentBits), options.componentBits, {
       low: options.decode[4 + channel * 2] ?? 0,
       high: options.decode[5 + channel * 2] ?? 1,
     }),
@@ -181,13 +180,13 @@ const freeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions, c
 };
 
 const point = (reader: MeshBitReader, options: MeshSubdivisionOptions): Point => ({
-  x: component(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 }),
-  y: component(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 }),
+  x: sampleValue(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 }),
+  y: sampleValue(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 }),
 });
 
 const patchColor = (reader: MeshBitReader, options: MeshSubdivisionOptions): ReadonlyArray<number> =>
   Array.from({ length: 3 }, (_, channel) =>
-    component(reader.read(options.componentBits), options.componentBits, {
+    sampleValue(reader.read(options.componentBits), options.componentBits, {
       low: options.decode[4 + channel * 2] ?? 0,
       high: options.decode[5 + channel * 2] ?? 1,
     }),

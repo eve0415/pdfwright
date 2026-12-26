@@ -14,7 +14,7 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
-import { FILLING_MODES, isTextRenderingMode, STROKING_MODES } from '../content/operands.ts';
+import { FILLING_MODES, isTextRenderingMode, STROKING_MODES, TEXT_SHOWING } from '../content/operands.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -720,7 +720,6 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
 const FILL_PATH = new Set(['f', 'F', 'f*']);
 const STROKE_PATH = new Set(['S', 's']);
 const BOTH_PATH = new Set(['B', 'B*', 'b', 'b*']);
-const TEXT_SHOW = new Set(['Tj', 'TJ', "'", '"']);
 
 const needsNeutralisation = (context: RewriteContext, fill: boolean, stroke: boolean): boolean => {
   const { state } = context;
@@ -774,7 +773,7 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
     return;
   }
   if (
-    TEXT_SHOW.has(operator) &&
+    TEXT_SHOWING.has(operator) &&
     needsNeutralisation(context, FILLING_MODES.has(context.state.textRenderMode), STROKING_MODES.has(context.state.textRenderMode))
   ) {
     neutralise(context, operation.start, operation.end);

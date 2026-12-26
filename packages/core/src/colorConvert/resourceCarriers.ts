@@ -10,6 +10,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
+import { APPEARANCE_STATES } from '../resourceGraph/annotationFlags.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 /** What holds a resource dictionary that a carrier is reached from: a page, or another carrier. */
@@ -94,7 +95,6 @@ const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const AP = pdfName('AP').bytes;
-const APPEARANCE_STATES = [pdfName('N').bytes, pdfName('R').bytes, pdfName('D').bytes] as const;
 
 // A reference that reads as null, such as one to another generation under `generationMismatch: 'null'`, names nothing, so the walk records no object number for it; recording one would hide a valid reference to the same object.
 // The answer is kept by the whole reference, so that a reference to another generation stays apart, and the walks of a pass read an object for it once, however large it is.

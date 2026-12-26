@@ -153,6 +153,9 @@ export const checkOperands = (operator: string, operands: ReadonlyArray<ContentO
  */
 export const isTextRenderingMode = (value: number): boolean => Number.isInteger(value) && value >= 0 && value <= 7;
 
+/** The text-showing operators of ISO 32000-1:2008, 9.4.3, Table 109. */
+export const TEXT_SHOWING: ReadonlySet<string> = new Set(['Tj', 'TJ', "'", '"']);
+
 /** ISO 32000-1:2008, 9.3.6, Table 106: text rendering modes 0, 2, 4 and 6 fill glyphs. */
 export const FILLING_MODES: ReadonlySet<number> = new Set([0, 2, 4, 6]);
 

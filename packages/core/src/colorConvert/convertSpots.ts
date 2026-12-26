@@ -1,4 +1,3 @@
-import type { ColorSource } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -36,7 +35,7 @@ import { imageIntents } from './imageIntents.ts';
 import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { DEFAULT_GRID, DEFAULT_TOLERANCE, sampleCmykFunction } from './sampleCmykFunction.ts';
-import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { colorSource, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 /** The spot spaces converted, those of a resource dictionary counted once however many pages share it. */
@@ -147,8 +146,6 @@ const invalid = (detail: string): never => {
 const checkedDimensions = (source: FunctionSource, dimensions: number): FunctionSource =>
   source.domain.length === dimensions * 2 ? source : invalid('tint function Domain has the wrong dimensions');
 
-const alternateSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
-
 /** The intent that the tint transform of a space planned with `context` is converted with; with the `document` intent that of a colour space definition where nothing alone uses the space. */
 const tintIntent = ({ options, painted }: SpotContext): RenderingIntent => conversionIntent(options, takesDocumentIntent(options) ? painted?.() : undefined);
 
@@ -157,7 +154,7 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
   if (dimensions > 4) {
     throw new UnsupportedFeatureError('DeviceN has more than four colourants', 'device-n-components');
   }
-  const source = alternateSource(space.alternate);
+  const source = colorSource(space.alternate);
   if (source === undefined) {
     return invalid('spot alternate is not a convertible RGB or gray space');
   }
@@ -254,7 +251,7 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   const { internals } = context;
   // Every name of one space reads its colorant names again.
   chargeItems(resolved.names.length);
-  const convertible = alternateSource(resolved.alternate) !== undefined;
+  const convertible = colorSource(resolved.alternate) !== undefined;
   const original = internals.objects.deref(value);
   if (original?.kind !== 'array') {
     return convertible ? invalid('spot colour space is not an array') : undefined;

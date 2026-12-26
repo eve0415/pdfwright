@@ -15,7 +15,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { MAX_CONTENT_DEPTH, MAX_STATE_DEPTH, PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../content/contentOperations.ts';
 import { interpreterLimits } from '../content/interpreter.ts';
 import { forEachNameUse } from '../content/nameUses.ts';
-import { checkOperands, isTextRenderingMode } from '../content/operands.ts';
+import { checkOperands, isTextRenderingMode, TEXT_SHOWING } from '../content/operands.ts';
 import { allocate } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -140,9 +140,6 @@ const CHAR_PROCS = pdfName('CharProcs').bytes;
 
 // 8.5.3, Table 60: path-painting operators that paint; n ends the path without painting.
 const PAINTING = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*']);
-
-// 9.4.3, Table 109: text-showing operators.
-const SHOWING = new Set(['Tj', 'TJ', "'", '"']);
 
 // Operators that end a run of hidden shows sharing one render-mode wrapper: those that set or save the render mode or the font, bound a text object, or draw a form, which inherits the render mode.
 const ENDS_HIDDEN_RUN = new Set(['Tr', 'Tf', 'gs', 'q', 'Q', 'BT', 'ET', 'Do']);
@@ -626,7 +623,7 @@ class Filter {
       if (name?.kind === 'name') {
         this.drawXObject(name.bytes, start, end);
       }
-    } else if (SHOWING.has(operator)) {
+    } else if (TEXT_SHOWING.has(operator)) {
       this.show(start, end);
     }
   }
