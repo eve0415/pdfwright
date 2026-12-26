@@ -1165,7 +1165,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     }
   }
   const holders = new Map<string, { readonly reference: PdfReference; readonly resources: PdfDictionaryEntries }>();
-  // The names streams copied unfiltered use, by the dictionary they are looked up in, each followed once.
+  // The names streams copied unfiltered use, by the dictionary they are looked up in, each queued once, so that `pending` grows with the names and not with the streams that use them.
   const reached = new Map<PdfDictionaryEntries, UsedNames>();
   const scanned = new Set<PdfDictionaryEntries | string>();
   // Reads a stream copied unfiltered, whose names `resources` resolves: its own or those of `holder` when `own` is set, and the page's otherwise.
@@ -1306,7 +1306,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     if (category === 'XObject' && !unfiltered) {
       continue;
     }
-    const key = `${category === 'XObject' ? '' : '-'}${category} ${name}`;
+    const key = `${category} ${name}`;
     const done = seen.get(resources) ?? new Set<string>();
     seen.set(resources, done);
     if (done.has(key)) {
