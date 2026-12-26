@@ -14,6 +14,7 @@ import type { OptionalContentSelection } from '../../content/optionalContent.ts'
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { Found, InheritedCache } from '../../document/loadedPage.ts';
+import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
@@ -110,13 +111,15 @@ export interface PageColorants {
 export interface ListColorantsOptions {
   /** 0-based indexes of the pages to inspect; all pages when absent. */
   readonly pages?: ReadonlyArray<number>;
+  /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs; without one, a font that names such a CMap gives a `cmap-unavailable` warning. */
+  readonly cmapProvider?: CMapProvider;
   /** The content operations a page may execute, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
   readonly maxOperations?: number;
   /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
   readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, over every page it inspects rather than for each page, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
    */
   readonly maxProcessedBytes?: number;
   /**
@@ -691,7 +694,7 @@ export const listColorantsHeld = (document: LoadedDocument, options: ListColoran
       const holding = held.limited ? held : undefined;
       const release = holding === undefined ? undefined : holdDocument(parts, holding);
       try {
-        return scanPages(parts, pages, { limits, mode }, holding);
+        return scanPages(parts, pages, { limits, mode, cmapProvider: options.cmapProvider }, holding);
       } finally {
         release?.();
       }
@@ -704,10 +707,14 @@ export const listColorantsHeld = (document: LoadedDocument, options: ListColoran
 const scanPages = (
   parts: DocumentInternals,
   pages: ReadonlyArray<number>,
-  { limits, mode }: { readonly limits: InterpreterLimits; readonly mode: ReturnType<typeof optionalContentMode> },
+  {
+    limits,
+    mode,
+    cmapProvider,
+  }: { readonly limits: InterpreterLimits; readonly mode: ReturnType<typeof optionalContentMode>; readonly cmapProvider: CMapProvider | undefined },
   holding: HeldBytes | undefined,
 ): ReadonlyArray<PageColorants> => {
-  const fonts = new FontCache(parts, undefined, 'whole-call');
+  const fonts = new FontCache(parts, cmapProvider, 'whole-call');
   const releaseFonts =
     holding === undefined
       ? undefined

@@ -1540,6 +1540,32 @@ const wideWidthsCharge = (): number => {
 };
 
 describe('the fonts a document selects', () => {
+  it('reads text in a predefined CMap the cmapProvider supplies, without the warnings that it is not available', () => {
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 200, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/90ms-RKSJ-H/DescendantFonts[201 0 R]>>' },
+      { number: 201, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 0>>/DW 1000>>' },
+    ];
+    const page = {
+      content: 'BT /T 10 Tf /S cs 1 scn <8E52> Tj ET',
+      resources: `/Font<</T 200 0 R>>/ColorSpace<</S ${separation('Gold')}>>`,
+    };
+    const cmaps = new Map([
+      ['90ms-RKSJ-H', 'begincmap 1 begincodespacerange <8140> <9FFC> endcodespacerange 1 begincidchar <8E52> 2115 endcidchar endcmap'],
+      ['Adobe-Japan1-UCS2', 'begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0843> <5C71> endbfchar endcmap'],
+    ]);
+    const cmapProvider = {
+      cmap: (name: string): Uint8Array | undefined => {
+        const text = cmaps.get(name);
+        return text === undefined ? undefined : latin1Bytes(text);
+      },
+    };
+    const [without, supplied] = [{}, { cmapProvider }].map(options =>
+      pagesOf([page], objects, options).map(({ colorants: uses, warnings }) => [uses.map(use => describeUse(use)), warnings.map(warning => warning.code)]),
+    );
+    const listed = ['Gold spot p=text s= d='];
+    expect([without, supplied]).toStrictEqual([[[listed, ['cmap-unavailable', 'cmap-unavailable']]], [[listed, []]]]);
+  });
+
   it('keeps every font it reads for the whole call, however much the fonts count, so that a font a later page selects again is not loaded again', () => {
     expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_720_182, 245_744_350]);
   });
