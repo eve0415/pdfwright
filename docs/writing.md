@@ -96,9 +96,9 @@ Two groups may share a name, but only while both are visible and unlocked: creat
 
 ## Object streams
 
-`save({ objectStreams: 'generate' })` packs eligible objects, such as pages and font dictionaries, and writes a compressed cross-reference stream in the PDF 1.7 file. Streams, the catalog and Info dictionary stay top-level, along with other values that cannot be packed.
+`save({ objectStreams: 'generate' })` packs eligible objects, such as pages and font dictionaries, and writes a compressed cross-reference stream. Streams, the catalog and Info dictionary stay top-level, along with other values that cannot be packed.
 
-The default `'preserve'` writes the same PDF 1.7 bytes as `save()` has always written, with every object top-level and a classic cross-reference table.
+The default `'preserve'` writes every object top-level and a classic cross-reference table.
 
 ## Reusing images
 
@@ -163,21 +163,21 @@ With harfbuzzjs, fill the buffer with `addText(source, start, end - start)` befo
 The example accepts records from harfbuzzjs 1.x `getGlyphInfosAndPositions()` or 0.x `json()`. Use the same font bytes for shaping and embedding, and shape at the font's units per em, the default scale in harfbuzzjs. Y measurements are positive upward.
 
 ```ts
-import type { ShapedGlyph, ShapingDirection } from '@pdfwright/core';
+import type { SavedPdf, ShapedGlyph, ShapingDirection } from '@pdfwright/core';
 
 import { createDocument, embedFont, glyphClustersFromShaping, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
 
-type GlyphRecord =
+export type GlyphRecord =
   | { g: number; cl: number; ax: number; ay: number; dx: number; dy: number }
   | { codepoint: number; cluster: number; xAdvance?: number; yAdvance?: number; xOffset?: number; yOffset?: number };
 
-function drawPositionedRun(
+export const drawPositionedRun = (
   fontBytes: Uint8Array,
   source: string,
   range: { start: number; end: number },
   direction: ShapingDirection,
   records: ReadonlyArray<GlyphRecord>,
-): Uint8Array {
+): SavedPdf => {
   const glyphs = records.map((record): ShapedGlyph => {
     if ('g' in record) {
       const { g, cl, ax, ay, dx, dy } = record;
@@ -199,8 +199,8 @@ function drawPositionedRun(
       text.drawGlyphs(font, clusters, { size: 12, matrix: [1, 0, 0, 1, 36, 72] });
     });
   });
-  return document.save().toBytes();
-}
+  return document.save();
+};
 ```
 
 Pass glyphs in run order. Distinct offsets increase for `ltr` and `ttb` and decrease for `rtl` and `btt`. Equal offsets group glyphs in painting order, including repositioned marks. Every offset must start at a code point, and a run with glyphs must include a cluster at the start of its range. The helper takes each cluster's text up to the next offset in source order or to the end of the range. For example, a single ligature glyph for `fi` maps to both letters. A run with no glyphs returns an empty array, such as when shaping removes the run’s only default-ignorable character. The text of that run is absent from extraction.
