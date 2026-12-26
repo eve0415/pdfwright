@@ -21,7 +21,7 @@ import { parseIccProfile } from '../icc/iccProfile.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/mapping.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals, nameOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
@@ -65,7 +65,6 @@ interface Context {
 }
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? new TextDecoder('latin1').decode(value.bytes) : undefined);
 const textOf = (value: PdfObject | undefined, version: number): string | undefined =>
   value?.kind === 'string' ? decodeTextString(value.bytes, version).text : undefined;
 const passed = (detail: string): Outcome => ({ status: 'passed', detail });
@@ -521,8 +520,8 @@ const embeddedFile: Forbidden = (value, name) => {
   );
 };
 
-const externalContent: Forbidden = value =>
-  value.kind === 'stream' && (value.dictionary.has(key('Ref')) || value.dictionary.has(key('Alternates')) || value.dictionary.has(key('OPI')));
+// ISO 32000-1:2008, 7.3.8.2, Table 5: F names "the file containing the stream data", which the file at hand then does not hold.
+const externalContent: Forbidden = value => value.kind === 'stream' && ['Ref', 'Alternates', 'OPI', 'F'].some(name => value.dictionary.has(key(name)));
 
 interface Walk {
   readonly javascript: () => Scan;
@@ -540,10 +539,13 @@ const walkReachable = (context: Context): Walk => {
   const actionTypeKey = key('S');
   const actionTypes: Array<PdfReference> = [];
   let javascriptAction = false;
-  const lzwFilter = search(context, (value, name) => value.kind === 'stream' && hasName(context, value.dictionary.get(key('Filter')), 'LZWDecode', name));
+  // ISO 32000-1:2008, 7.3.8.2, Table 5: FFilter names the filters of external stream data, as Filter does those of the stream's own. Each is searched by itself, so that one that cannot be read does not hide the other.
+  const lzwIn = (entry: string): Search =>
+    search(context, (value, name) => value.kind === 'stream' && hasName(context, value.dictionary.get(key(entry)), 'LZWDecode', name));
+  const lzwFilters = [lzwIn('Filter'), lzwIn('FFilter')];
   const embedded = search(context, embeddedFile);
   const external = search(context, externalContent);
-  const searches = [lzwFilter, embedded, external];
+  const searches = [...lzwFilters, embedded, external];
   const streams = contentStreams(context);
   let additionalActions = false;
   for (const [objectNumber, generation] of context.reachable) {
@@ -575,7 +577,10 @@ const walkReachable = (context: Context): Walk => {
       return javascript.scan();
     },
     additionalActions,
-    lzw: lzwFilter.scan(),
+    lzw: {
+      found: lzwFilters.some(filter => filter.scan().found),
+      unresolved: lzwFilters.reduce((count, filter) => count + filter.scan().unresolved, 0),
+    },
     embedded: embedded.scan(),
     external: external.scan(),
     contentStreams: streams.streams,
@@ -725,7 +730,7 @@ const checks: Readonly<Record<PdfX4RuleId, Check>> = {
   'X4-TRANSFER': () => needsClause('6.13 (whether TR2 /Default is permitted)'),
   'X4-LZW': lzw,
   'X4-EMBEDDED': context => globalCheck(context, walk => walk.embedded, 'embedded file or FileAttachment annotation'),
-  'X4-EXTERNAL': context => globalCheck(context, walk => walk.external, 'reference XObject, alternate image or OPI entry'),
+  'X4-EXTERNAL': context => globalCheck(context, walk => walk.external, 'reference XObject, alternate image, OPI entry or external stream data'),
   'X4-FONTS': () => needsClause('6.5 (font embedding exemptions, including invisible text)'),
   'X4-SPOT-ALTERNATE': () => needsClause('6.4 (what counts as the same spot alternate)'),
   'X4-PS': () => needsClause('6.14 (PostScript XObjects)'),

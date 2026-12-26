@@ -93,7 +93,8 @@ export const pdfX4Rules: ReadonlyArray<PdfX4Rule> = [
   { id: 'X4-EMBEDDED', source: 'PDF/X in a Nutshell, PDF Association (2017), Core principles', authority: 'industry-explainer' },
   {
     id: 'X4-EXTERNAL',
-    source: 'PDF/X in a Nutshell, PDF Association (2017), Core principles; CGATS Application Notes (2006), 3.1.2 and 3.1.3 for OPI',
+    source:
+      'PDF/X in a Nutshell, PDF Association (2017), Core principles; CGATS Application Notes (2006), 3.1.2 and 3.1.3 for OPI; ISO 32000-1:2008, 7.3.8.2, Table 5 for external stream data',
     authority: 'industry-explainer',
   },
   {

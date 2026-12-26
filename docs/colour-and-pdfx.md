@@ -324,7 +324,7 @@ On readable objects it checks for:
 - Info Trapped `True` or `False`
 - matching XMP `pdf:Trapped`, as a separate house-policy rule
 - one print-area box per page within its MediaBox, BleedBox and CropBox
-- the absence of JavaScript actions, XFA and form fields, LZW filters in reachable streams and inline images, embedded files and file attachments, reference XObjects, alternate images and OPI entries
+- the absence of JavaScript actions, XFA and form fields, LZW filters in reachable streams and inline images, embedded files and file attachments, reference XObjects, alternate images, OPI entries and streams whose data is in another file
 
 It reports the presence of `xmpMM:DocumentID`, `VersionID` and `RenditionClass` but does not check their PDF/X-4 requirement.
 
