@@ -16,7 +16,7 @@ import { compareBytes } from '../bytes/compareBytes.ts';
 import { isSoftMaskedImage, isTransparentState } from '../content/compositing.ts';
 import { selectedGroups } from '../content/optionalContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
-import { documentVersion } from '../document/documentVersion.ts';
+import { versionWithCatalog } from '../document/documentVersion.ts';
 import { formRecordsOf } from '../document/formRecord.ts';
 import { createInheritedCache, inherited, readPlacementBoxes } from '../document/loadedPage.ts';
 import { pageGeometry } from '../document/pageGeometry.ts';
@@ -34,16 +34,19 @@ import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { copyDictionaryWith, copyDirectWith } from '../object/cloneObject.ts';
 import { LongNameKeys } from '../object/longNameKeys.ts';
-import { dictionaryOf, latin1, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../object/valueWalk.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter, withinBudget } from '../operation/operation.ts';
+import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { preparePageCopy } from './copyPage.ts';
 import { layerFilterBudget } from './filterLayers.ts';
 import { listedGroups, prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
+import { chargedNameText, oncePerObject } from './oncePerObject.ts';
 import { placementHostFor, placementHostOf } from './placementHost.ts';
 import { placeSelection } from './selectedLayers.ts';
 
@@ -80,7 +83,7 @@ export interface PlacePageOptions extends CopyPageOptions {
    * 'merge' (default) carries the source default layer states of the groups the page reaches, and lists them flat in the target's layer order.
    * 'merge-all' carries every group the source configuration lists, reached or not, with the same states, locks, usage applications and radio groups, and the source default configuration's Order tree, with its labels and nesting, once for each group the target does not list yet. Reuse is per loaded source, so a caller that loads the source again for each placement gets every listed group and its tree once per load. A document placing itself keeps its own groups, copies none and reports the groups the page reaches, as with 'merge'.
    * 'refuse' rejects pages with optional content.
-   * An `OptionalContentSelection` draws exactly what the page draws with the groups `on` holds on and every other group off, as `renderPage` draws it with that selection, as artwork with no optional content: the form names no group, `placement.optionalContent.groups` is empty and `kept` lists the selected groups the page's content names. The selection is read once, before anything is copied; an item that is not a reference with a positive safe-integer object number and a generation from 0 to 65535, or more than 1,000,000 items, throws InvalidArgumentError. The strings 'default', 'print' and 'ignore' that the inspectors accept are refused here; to bake the default states, select the groups `listOptionalContent` reports with `defaultState` 'on'.
+   * An `OptionalContentSelection` draws exactly what the page draws with the groups `on` holds on and every other group off, as `renderPage` draws it with that selection, as artwork with no optional content: the form names no group, the images it draws are copied without alternate images, `placement.optionalContent.groups` is empty and `kept` lists the selected groups the page's content names. The selection is read once, before anything is copied; an item that is not a reference with a positive safe-integer object number and a generation from 0 to 65535, or more than 1,000,000 items, throws InvalidArgumentError. The strings 'default', 'print' and 'ignore' that the inspectors accept are refused here; to bake the default states, select the groups `listOptionalContent` reports with `defaultState` 'on'.
    */
   readonly optionalContent?: 'merge' | 'merge-all' | 'refuse' | OptionalContentSelection;
   /**
@@ -241,6 +244,9 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
   const pending: Array<PdfDirectObject | undefined> = [...roots];
   const visited = new Set<number>();
   const colorants = new Map<string, Uint8Array>();
+  // The names arrays and name objects read for colorants, and the answers for the BM arrays, each read once however many spaces or graphics states name it.
+  const namesRead = new Set<PdfDirectObject | ReadonlyArray<PdfDirectObject>>();
+  const blendArrays = new Map<ReadonlyArray<PdfDirectObject>, boolean>();
   let transparency = false;
   let overprint = false;
   let membership = false;
@@ -249,20 +255,21 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
   const resolve = (value: PdfDirectObject | undefined): PdfDirectObject | undefined => deref(page, value);
   const scan = (entries: PdfDictionaryEntries, isStream: boolean, id?: number): void => {
     const entry = (name: Uint8Array): PdfDirectObject | undefined => resolve(entries.get(name));
-    const type = nameOf(entry(TYPE));
-    membership ||= type === 'OCMD';
-    expression ||= type === 'OCMD' && entries.has(key('VE'));
-    if (type === 'OCG') {
+    const type = entry(TYPE);
+    const isMembership = nameEquals(type, 'OCMD');
+    membership ||= isMembership;
+    expression ||= isMembership && entries.has(key('VE'));
+    if (nameEquals(type, 'OCG')) {
       layers.add(id);
     }
     // ISO 32000-1:2008, Tables 58, 89, 95 and 147: graphics states, images and nested forms can introduce transparency.
     if (isStream) {
-      const subtype = nameOf(entry(SUBTYPE));
-      transparency ||= subtype === 'Image' && isSoftMaskedImage(entries, resolve);
+      const subtype = entry(SUBTYPE);
+      transparency ||= nameEquals(subtype, 'Image') && isSoftMaskedImage(entries, resolve);
       const group = entry(GROUP);
-      transparency ||= subtype === 'Form' && group?.kind === 'dictionary' && nameOf(deref(page, group.entries.get(S))) === 'Transparency';
+      transparency ||= nameEquals(subtype, 'Form') && group?.kind === 'dictionary' && nameEquals(deref(page, group.entries.get(S)), 'Transparency');
     } else {
-      transparency ||= isTransparentState(entries, resolve);
+      transparency ||= isTransparentState(entries, resolve, blendArrays);
       overprint ||= enabled(entry(key('OP'))) || enabled(entry(key('op')));
     }
     // Both indirect and direct resource dictionaries can carry these values.
@@ -273,7 +280,8 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
   const nameKeys = new LongNameKeys();
   const addColorant = (value: PdfDirectObject | undefined): void => {
     const name = deref(page, value);
-    if (name?.kind === 'name') {
+    if (name?.kind === 'name' && !namesRead.has(name)) {
+      namesRead.add(name);
       colorants.set(nameKeys.keyOf(latin1(name.bytes)), name.bytes);
     }
   };
@@ -300,12 +308,14 @@ const featuresOf = (page: Copies, roots: ReadonlyArray<PdfDirectObject | undefin
       scan(value.entries, false);
     } else if (value.kind === 'array') {
       // ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5: the second entry names the Separation or DeviceN colorants.
-      const kind = nameOf(deref(page, value.items[0]));
-      if (kind === 'Separation') {
+      const family = deref(page, value.items[0]);
+      if (nameEquals(family, 'Separation')) {
         addColorant(value.items[1]);
-      } else if (kind === 'DeviceN') {
+      } else if (nameEquals(family, 'DeviceN')) {
         const names = deref(page, value.items[1]);
-        if (names?.kind === 'array') {
+        if (names?.kind === 'array' && !namesRead.has(names.items)) {
+          namesRead.add(names.items);
+          chargeItems(names.items.length);
           for (const name of names.items) {
             addColorant(name);
           }
@@ -508,30 +518,37 @@ const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined
   if (array?.kind !== 'array') {
     return [];
   }
-  const version = documentVersion(page.source);
-  const result: Array<OutputIntents[number]> = [];
-  for (const item of array.items) {
-    currentMeter().charge(VALUE_WEIGHT);
-    const intent = dictionaryOf(objects.deref(item));
-    const subtype = nameOf(objects.deref(intent?.get(S)));
-    const identifier = objects.deref(intent?.get(key('OutputConditionIdentifier')));
-    if (subtype !== undefined && identifier?.kind === 'string') {
-      result.push({ subtype, outputConditionIdentifier: decodeTextString(identifier.bytes, version).text });
+  const version = versionWithCatalog(page.source, catalog);
+  // An array can list one intent many times, and many intents can share the objects that hold their text.
+  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => objects.deref(value);
+  const subtypeOf = oncePerObject(deref, chargedNameText);
+  const identifierOf = oncePerObject(deref, object => {
+    if (object?.kind !== 'string') {
+      return undefined;
     }
-  }
-  return result;
+    currentMeter().charge(object.bytes.length);
+    return decodeTextString(object.bytes, version).text;
+  });
+  const intentOf = oncePerObject(deref, (object): OutputIntents => {
+    const intent = dictionaryOf(object);
+    const subtype = subtypeOf(intent?.get(S));
+    const outputConditionIdentifier = identifierOf(intent?.get(key('OutputConditionIdentifier')));
+    return subtype === undefined || outputConditionIdentifier === undefined ? [] : [{ subtype, outputConditionIdentifier }];
+  });
+  return array.items.flatMap(item => {
+    currentMeter().charge(VALUE_WEIGHT);
+    return intentOf(item);
+  });
 };
 
 const printableAnnotations = (page: PageCopy): number => {
-  // ISO 32000-1:2008, Table 165: bit 3 of F enables printing and bit 2 hides the annotation everywhere.
   const { objects } = page.source;
   const annotations = objects.deref(page.page.get(key('Annots')));
   let count = 0;
   if (annotations?.kind === 'array') {
     for (const item of annotations.items) {
       currentMeter().charge(VALUE_WEIGHT);
-      const flags = numberOf(objects.deref(dictionaryOf(objects.deref(item))?.get(key('F')))) ?? 0;
-      if ((flags & 6) === 4) {
+      if (annotationFlags(objects.deref(dictionaryOf(objects.deref(item))?.get(key('F')))).printable) {
         count++;
       }
     }
@@ -687,7 +704,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     const { catalog } = page;
     const placed = typeof optionalContent === 'string' ? undefined : selected(page, optionalContent);
     const copies: Copies = placed ?? page;
-    const features = placed === undefined ? featuresOf(page, pageRoots(page)) : featuresOf(placed, [pdfDictionary(placed.resources), page.copy.group]);
+    const features = placed === undefined ? featuresOf(page, pageRoots(page)) : featuresOf(placed, [placed.resources, page.copy.group]);
     const { colorants, overprint, transparency } = features;
     const layers =
       typeof optionalContent === 'string'
@@ -727,11 +744,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       [key('Matrix'), pdfArray(matrix.map(pdfReal))],
       [
         RESOURCES,
-        placed !== undefined
-          ? pdfDictionary(placed.resources)
-          : resources?.kind === 'dictionary' && page.copy.resources !== undefined
-            ? page.copy.resources
-            : pdfDictionary(),
+        placed !== undefined ? placed.resources : resources?.kind === 'dictionary' && page.copy.resources !== undefined ? page.copy.resources : pdfDictionary(),
       ],
       ...contents.entries,
     ]);

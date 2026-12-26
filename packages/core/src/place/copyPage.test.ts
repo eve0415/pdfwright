@@ -575,6 +575,12 @@ describe('what a copy leaves behind', () => {
     expect(copyPage(target, source, 0).leftBehind).toStrictEqual({ severedReferences: 0, droppedEntries: 0, resourceless: 3 });
   });
 
+  it('counts a Type 3 font without Resources of its own that is written directly', () => {
+    const font = '/Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<>>/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]';
+    const source = load(`/Resources<</Font<</T<<${font}>>/U<<${font}/Resources<<>>>>/V<<${font}>>>>>>`, []);
+    expect(copyPage(createDocument(), source, 0).leftBehind).toStrictEqual({ severedReferences: 0, droppedEntries: 0, resourceless: 2 });
+  });
+
   it.each(['Btn', 'Tx', 'Ch', 'Sig'])('leaves a dictionary with field type %s behind', type => {
     const source = load('/Resources<</Properties<</Field 6 0 R/Keep 7 0 R>>>>', [
       { number: 6, body: `<</FT/${type}/T(field)/V(secret)>>` },

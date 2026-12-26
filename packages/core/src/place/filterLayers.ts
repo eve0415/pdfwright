@@ -29,11 +29,12 @@ import { entryNamed, PdfDictionaryEntries } from '../object/pdfDictionaryEntries
 import { pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter, pollStop } from '../operation/operation.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 
-import { addName, categoryKey, prunedResources } from './resourceNames.ts';
+import { addName, categoryKey, resourcePruner } from './resourceNames.ts';
 
 /** The operations and decoded content bytes a layer filter may read, with the bytes its render-mode wrappers add, as `renderPage`'s `maxOperations` and `maxContentBytes` bound what it interprets, with what the filter has read so far; one budget is shared by every stream a placement filters. */
 export interface LayerFilterBudget extends InterpreterLimits {
@@ -47,7 +48,7 @@ export type FormScope = 'in-kept-layer' | 'unlayered';
 /** What one content stream draws once filtered. */
 export interface FilteredContent {
   readonly bytes: Uint8Array<ArrayBuffer>;
-  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant it draws; the XObject resources of the resource dictionary the stream reads have no entry of that name, so one is added to them. A name is unique within one resource dictionary only, so it is added to that dictionary's own copy of its XObject resources, which another resource dictionary may share. */
+  /** The XObject names the renamed Do operators of `bytes` draw, each with the form variant it draws; the XObject resources of the resource dictionary the stream reads have no entry of that name, so one is added to a copy of them. A name is unique within one XObject dictionary only, whichever resource dictionaries name it. */
   readonly names: ReadonlyMap<string, FormVariant>;
 }
 
@@ -79,24 +80,24 @@ interface FormEntry {
   readonly variants: Map<string, FormVariant>;
 }
 
-// The names made for variants in one resource dictionary, and the number of the next.
+// The names made for variants in one XObject dictionary, and the number of the next.
 interface Names {
   readonly byVariant: Map<FormVariant, string>;
   next: number;
 }
 
-/** What filtering the streams of one placement makes beyond their bytes, shared by every stream it filters: the form variants and the images whose OC entry is dropped. */
+/** What filtering the streams of one placement makes beyond their bytes, shared by every stream it filters: the form variants and the images whose OC and Alternates entries are dropped. */
 export class LayerPlan {
   /** Every variant made, in the order of its first draw. */
   readonly variants: Array<FormVariant> = [];
-  /** The images drawn in kept content whose dictionary has an OC entry, by reference, which are copied without it (ISO 32000-1:2008, 8.11.3.3). */
+  /** The images drawn in kept content or by a stream copied unfiltered whose dictionary has an OC entry (ISO 32000-1:2008, 8.11.3.3) or alternate images (8.9.5.4), by reference, which are copied without either: an alternate, which can name a group of its own (Table 91), is for a reader to draw in place of the image, and the selection draws the image. */
   readonly images: Map<string, PdfReference> = new Map();
   /** The variants by form, scope and the inherited state they read. */
   readonly entries: Map<string, FormEntry> = new Map();
   /** The forms being filtered, by reference. */
   readonly active: Set<string> = new Set();
-  /** The names made in each resource dictionary, by its identity, so that the page and the forms without Resources, which read the page's, share them; resource dictionaries that share their XObject resources each number their own. */
-  readonly names: Map<PdfDictionaryEntries | undefined, Names> = new Map();
+  /** The names made in each XObject dictionary, by its reference or, for one written directly, its identity, so that the resource dictionaries that name one share them and one copy of it can hold them all. */
+  readonly names: Map<PdfDictionaryEntries | string | undefined, Names> = new Map();
   /** How many forms deep the pass is. */
   depth = 0;
   /** The resource names the operations each stream keeps look up, by the resource dictionary they are looked up in: the page's for the page and for a form without Resources (7.8.3), and a form's own otherwise. A form variant that keeps nothing adds none, since it is not drawn. */
@@ -135,6 +136,7 @@ const SUBTYPE = pdfName('Subtype').bytes;
 const FONT = pdfName('Font').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const OPTIONAL_CONTENT = pdfName('OC').bytes;
+const ALTERNATES = pdfName('Alternates').bytes;
 const SOFT_MASK = pdfName('SMask').bytes;
 const GROUP = pdfName('G').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
@@ -678,7 +680,7 @@ class Filter {
       }
       this.keep();
       this.drew = true;
-      if (entry !== undefined) {
+      if (entry !== undefined || object.dictionary.has(ALTERNATES)) {
         this.context.plan.images.set(referenceKey(value), value);
       }
       return;
@@ -696,18 +698,21 @@ class Filter {
     this.charge(text.length + 1);
   }
 
-  // The name the variant is drawn by in this stream's XObject resources, made once for each resource dictionary as one its XObject entries do not use, as colour conversion names its form copies.
+  // The name the variant is drawn by in this stream's XObject resources, made once for each XObject dictionary as one its entries do not use, as colour conversion names its form copies.
   private nameFor(variant: FormVariant): string {
     const { plan } = this.context;
-    let names = plan.names.get(this.resources);
+    const xObjects = this.named('XObject');
+    const value = this.resources?.get(categoryKey('XObject'));
+    const holder = value?.kind === 'reference' ? referenceKey(value) : xObjects;
+    let names = plan.names.get(holder);
     if (names === undefined) {
       names = { byVariant: new Map(), next: 0 };
-      plan.names.set(this.resources, names);
+      plan.names.set(holder, names);
     }
     let name = names.byVariant.get(variant);
     if (name === undefined) {
-      const xObjects = this.named('XObject');
       do {
+        chargeItems(1);
         name = `PWLAYER${String(names.next++)}`;
       } while (xObjects?.has(pdfName(name).bytes) === true);
       names.byVariant.set(variant, name);
@@ -1027,7 +1032,7 @@ const filterStream = (
  * Writes what one decoded content stream of a page draws under the visibility `filter.optionalContent` gives and nothing else, copying every kept operation byte for byte (ISO 32000-1:2008, 8.11.3.1).
  * Graphics state operators stay wherever they are. A hidden path object loses its construction and painting operators, or, with a pending clip, its painting operator becomes n (8.5.4). Hidden shadings, inline images and image XObjects are removed. Marked content with the tag OC is removed with its EMC, other marked content stays (14.6), and an EMC with no sequence open in the stream is removed. A q…Q group that keeps nothing is removed whole (8.4.2), unless it opens or closes inside a text object.
  * A hidden text show stays, so that it still moves the text position and `"` still sets the spacing (9.4.3, Table 109), and is wrapped as `<k> Tr <show> <restore> Tr`, `<restore>` being the Tr operand in force as written and consecutive hidden shows sharing one wrapper: `k` is 3 in modes 0 to 2 and 7 in modes 4 to 6, so that hidden clipping text still clips, and 3 in every mode for a Type 3 font or a font that cannot be resolved; a show in mode 3, or in mode 7 in another font, is not wrapped (9.3.6, Table 106). The stream starts in mode 0 with no font, and Tf or a graphics state's Font entry selects one (8.4.5, Table 58). A kept show, in any mode, is kept content of its group, and a hidden one is only outside a text object, where the text matrix it moves outlives Q.
- * A Do in hidden content, or of a form or image whose own OC entry hides it, is removed (8.11.3.1, 8.11.3.3); an image drawn is kept, and recorded in `filter.plan.images` when it has an OC entry. A form drawn is filtered by the same rules under the state it starts with (8.10.1): the marked content open where it is drawn, which gives its scope, in a group the selection keeps or outside any optional content, and the render mode and font in force. Each form has one variant for each scope and, where a hidden show reads them before the form sets its own, each inherited render mode and Type 3-ness of the inherited font; a hidden show restores the inherited mode as the variant records it, since q and Q cannot stand in for the restore inside a text object (8.2, Figure 9). The Do is renamed to a name of `PWLAYER` and a number that the resource dictionary the stream reads does not use, listed in the result's `names`, or removed when the variant keeps nothing. Variants are recorded in `filter.plan.variants`. A form drawn while it is filtered throws ParseError `content-cycle`, and a form whose data cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding. Soft-mask groups, tiling-pattern cells, shading patterns and Type 3 glyph procedures are not filtered; `layerResources` checks them.
+ * A Do in hidden content, or of a form or image whose own OC entry hides it, is removed (8.11.3.1, 8.11.3.3); an image drawn is kept, and recorded in `filter.plan.images` when it has an OC entry or alternate images. A form drawn is filtered by the same rules under the state it starts with (8.10.1): the marked content open where it is drawn, which gives its scope, in a group the selection keeps or outside any optional content, and the render mode and font in force. Each form has one variant for each scope and, where a hidden show reads them before the form sets its own, each inherited render mode and Type 3-ness of the inherited font; a hidden show restores the inherited mode as the variant records it, since q and Q cannot stand in for the restore inside a text object (8.2, Figure 9). The Do is renamed to a name of `PWLAYER` and a number that the resource dictionary the stream reads does not use, listed in the result's `names`, or removed when the variant keeps nothing. Variants are recorded in `filter.plan.variants`. A form drawn while it is filtered throws ParseError `content-cycle`, and a form whose data cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding. Soft-mask groups, tiling-pattern cells, shading patterns and Type 3 glyph procedures are not filtered; `layerResources` checks them.
  * The resource names the operations the result keeps look up are recorded in `filter.plan.used`, against the resource dictionary they are looked up in, for `layerResources` to prune the copied resources to.
  * Content that cannot be read, such as an unterminated string, throws the ParseError of the content reader rather than being cut short (ISO 32000-1:2008, 7.8.2).
  * A q…Q group holding whole text objects and no kept content is removed whole, so the text matrix they leave does not reach a later show outside any text object, which content conforming to 9.4.1 does not have.
@@ -1044,12 +1049,21 @@ export const filterLayers = (content: StreamBytes, resources: PdfDictionaryEntri
   return filtered;
 };
 
+/** The entries of a dictionary or the items of an array, by which a value is known when two wrappers hold it. */
+export type Container = PdfDictionaryEntries | ReadonlyArray<PdfDirectObject>;
+
+/** The container of a dictionary or array. */
+export const containerOf = (value: Extract<PdfDirectObject, { kind: 'dictionary' | 'array' }>): Container =>
+  value.kind === 'dictionary' ? value.entries : value.items;
+
 /** The resource dictionaries that the streams a plan filtered, and the streams they use that are copied unfiltered, read, each as its copy keeps it. */
 export interface LayerResources {
   /** Each resource dictionary read, by identity, with the copy that takes its place: the page's, a form's own and that of a stream copied unfiltered alike. */
   readonly dictionaries: ReadonlyMap<PdfDictionaryEntries, PdfDictionaryEntries>;
   /** The soft-mask groups, tiling patterns and forms copied unfiltered, and the Type 3 fonts held by reference whose glyph procedures are, whose own Resources are a dictionary whose copy differs from it, each with that dictionary, in the order they were reached. A Type 3 font written directly is no holder: the copy of the dictionary it is written in holds a copy of it with the copy of its Resources. */
   readonly holders: ReadonlyArray<{ readonly reference: PdfReference; readonly resources: PdfDictionaryEntries }>;
+  /** The dictionaries and arrays made anew that the copies hold more than once, such as a graphics state holding a Type 3 font that several names give, or a Font category holding one that several resource dictionaries name: each is to be written once, as an object of its own, or what is written grows with the names. Such a category can hold itself, through the Resources of a font in it. */
+  readonly shared: ReadonlySet<Container>;
 }
 
 // A resource name to follow to the streams it makes the content use: the dictionary it is looked up in, and whether a stream copied unfiltered names it, for which an XObject is drawn unfiltered.
@@ -1088,7 +1102,7 @@ const usesOptionalContent = (): UnsupportedFeatureError =>
  * Prunes the resource dictionaries that every stream filtered with `filter.plan` reads, `page` being the page's, to the names their kept operations look up, and checks the streams the content uses that are copied unfiltered. Call it once, after the last stream of the page is filtered.
  * A dictionary that a filtered stream reads keeps, of XObject, Font, ExtGState, ColorSpace, Pattern, Shading and Properties, only the entries the operations kept name (7.8.3, Table 33), the names of an inline image's ColorSpace entry included (8.9.7, Table 93), and the default colour spaces DefaultGray, DefaultRGB and DefaultCMYK, which apply without being named (8.6.5.6); a category left empty is left out, and every other key, ProcSet among them, is copied as it is. A renamed Do names a variant, not its source form, so the form's own entry goes unless a kept operation still names it. The names a form without Resources, and a stream copied unfiltered without them, look up count against the page's dictionary, where 7.8.3 and the content interpreter look them up. The Resources of a form whose kept operations name a resource absent from them keep every category whole but Properties, as qpdf's QPDFPageObjectHelper::removeUnreferencedResourcesHelper leaves such a dictionary unpruned, and Properties keeps only the entries the kept operations name, since a property list is reached only by a name that BDC or DP gives (14.6).
  * The streams copied unfiltered are those the kept names reach: the group of a graphics state's soft mask (11.6.5.2, Table 144), a tiling pattern's cell (8.7.3.1, Table 75), the ExtGState of a shading pattern (Table 76), the glyph procedures of a Type 3 font named by Tf or by a graphics state's Font entry (9.6.5, Table 112), and the forms those streams draw. Each is read once with the content reader. One that names a property list of its Properties resources in BDC with the tag OC (8.11.3.2), or draws an XObject that has an OC entry (8.11.3.3), throws UnsupportedFeatureError `optional-content`, since copying it would draw what the selection hides. Otherwise its bytes stay as they are and its own Resources keep every category whole but Properties, which keeps only the entries it names, so that a producer that copied a whole resource dictionary is not refused, whether or not it names a resource absent from them; a dictionary read both as such and by a filtered stream keeps the more of the two.
- * A Type 3 font written directly, in a Font category or in the Font array of a graphics state that the dictionary holds, as itself or as a shading pattern's ExtGState, is written in the copy of that dictionary as a copy of it whose Resources are their copy, the dictionaries and arrays on the way written directly too (7.3.8.1: only streams must be indirect); one whose Resources lead back to the dictionary it is written in, when that copy differs, throws UnsupportedFeatureError `optional-content`, since its copy would have to hold itself. Each copy is written directly as the Resources of an object's dictionary, at the second level of arrays and dictionaries, and one that holds such a font must nest, with every value written directly in it, no deeper than the document's maxNesting, so that the placed objects load under it as `loadDocument` reads a parsed value; one that would throws ResourceLimitError `max-nesting` before the copy goes deeper. A glyph procedure is read once for each Resources it is read with, since fonts that share it can name different property lists by one name.
+ * A Type 3 font written directly, in a Font category or in the Font array of a graphics state that the dictionary holds, as itself or as a shading pattern's ExtGState, is written in the copy of that dictionary as a copy of it whose Resources are their copy, the dictionaries and arrays on the way made anew too, each once however many names lead through it, and the category kept whole that holds the entry once however many resource dictionaries name it (7.3.8.1: only streams must be indirect); one whose Resources lead back to the dictionary it is written in, when that copy differs, throws UnsupportedFeatureError `optional-content`, since its copy would have to hold itself. Each copy counts as written directly as the Resources of an object's dictionary, at the second level of arrays and dictionaries, whether or not it or a value in it is written as an object of its own, except in a category that another copy holds too, of which it counts only the values made anew for it, and one that holds such a font must nest, with every value written directly in it, no deeper than the document's maxNesting, so that the placed objects load under it as `loadDocument` reads a parsed value; one that would throws ResourceLimitError `max-nesting` before the copy goes deeper. A glyph procedure is read once for each Resources it is read with, since fonts that share it can name different property lists by one name.
  * The operations and decoded bytes of the streams copied unfiltered count against `filter.budget` as the filtered ones do, and a stream that cannot be decoded throws the ParseError or UnsupportedFeatureError of its decoding.
  */
 export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries | undefined): LayerResources => {
@@ -1259,6 +1273,8 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     scanned.add(fontKey);
     const holder = value?.kind === 'reference' ? value : undefined;
     const read = own ?? page;
+    // Fonts can share one CharProcs dictionary.
+    chargeItems(charProcs.size);
     for (const [, procedure] of charProcs.entries()) {
       const stream = deref(procedure);
       if (procedure.kind !== 'reference' || stream?.kind !== 'stream') {
@@ -1327,13 +1343,22 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       const subtype = deref(object.dictionary.get(SUBTYPE));
       if (subtype?.kind === 'name' && nameIs(subtype.bytes, 'Form')) {
         scanStream(value);
+      } else if (value?.kind === 'reference' && object.dictionary.has(ALTERNATES)) {
+        plan.images.set(referenceKey(value), value);
       }
     }
   }
   // A dictionary whose copy differs from it: one its pruning changes, or one holding a font written directly whose Resources are such a dictionary.
+  const shared = new Set<Container>();
+  // The categories kept whole that the copies of several dictionaries hold, each of which can take a value holding it.
+  const sharedCategories = new Set<Container>();
+  const prune = resourcePruner(deref, category => {
+    shared.add(category);
+    sharedCategories.add(category);
+  });
   const changes = new Set<PdfDictionaryEntries>();
   for (const [resources, level] of pruning) {
-    if (prunedResources(resources, used.get(resources), level, deref) !== resources) {
+    if (prune(resources, used.get(resources), level) !== resources) {
       changes.add(resources);
     }
   }
@@ -1359,13 +1384,20 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
   }
   const dictionaries = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
   const building = new Set<PdfDictionaryEntries>();
-  // The levels of arrays and dictionaries in a value written directly, itself included, kept by the identity of each array and dictionary walked, so that a copy written in the copies holding it is walked once.
-  const heights = new Map<PdfDictionaryEntries | ReadonlyArray<PdfDirectObject>, number>();
+  // What `replacedAt` made of each object, by the length of the path from it to the font.
+  const replacements = new Map<PdfObject, Map<number, PdfDirectObject | undefined>>();
+  // The copies of Resources written in a font.
+  const embedded = new Set<PdfDictionaryEntries>();
+  // The levels of arrays and dictionaries in a value written directly, itself included, kept by the identity of each array and dictionary walked, so that a copy written in the copies holding it is walked once. A category that several copies hold is written as an object of its own, so it adds none.
+  const heights = new Map<Container, number>();
   const heightOf = (value: PdfDirectObject): number => {
     if (value.kind !== 'dictionary' && value.kind !== 'array') {
       return 0;
     }
-    const container = value.kind === 'dictionary' ? value.entries : value.items;
+    const container = containerOf(value);
+    if (sharedCategories.has(container)) {
+      return 0;
+    }
     const known = heights.get(container);
     if (known !== undefined) {
       return known;
@@ -1409,50 +1441,76 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
       }
       const copy = copyOf(font.resources, inner, fontDepth);
       const value = replacedAt(lookup(resources, font.category, font.name), font.path, entries => {
+        if (embedded.has(copy)) {
+          shared.add(copy);
+        }
+        embedded.add(copy);
+        chargeItems(entries.size);
         const written = new PdfDictionaryEntries(entries.entries());
         written.set(RESOURCES, { kind: 'dictionary', entries: copy });
         return { kind: 'dictionary', entries: written };
       });
       if (value !== undefined) {
+        // The value is at the third level of the copy, whether or not the category holding it is one another copy holds.
+        if (depth + 1 + heightOf(value) > document.maxNesting) {
+          throw tooDeepCopy();
+        }
         const names = replaced.get(font.category) ?? new Map<string, PdfDirectObject>();
         replaced.set(font.category, names);
         names.set(font.name, value);
       }
     }
     building.delete(resources);
-    const copy = prunedResources(resources, used.get(resources), level, deref, replaced);
+    const copy = prune(resources, used.get(resources), level, replaced);
     if (replaced.size > 0 && depth - 1 + heightOf({ kind: 'dictionary', entries: copy }) > document.maxNesting) {
       throw tooDeepCopy();
     }
     dictionaries.set(resources, copy);
     return copy;
   };
-  // `value` with the font dictionary that `path` leads to replaced by what `font` makes of it, every dictionary and array on the way a new direct one, or undefined when the path leads to no dictionary.
+  // `value` with the font dictionary that `path` leads to replaced by what `font` makes of it, every dictionary and array on the way a new one, or undefined when the path leads to no dictionary. Each object is replaced once, by its length of path, which tells the paths apart, so that all the names that lead to it hold the one replacement.
   const replacedAt = (
     value: PdfDirectObject | undefined,
     path: ReadonlyArray<Uint8Array | number>,
     font: (entries: PdfDictionaryEntries) => PdfDirectObject,
   ): PdfDirectObject | undefined => {
     const object = deref(value);
-    const [step, ...rest] = path;
-    if (step === undefined) {
-      return object?.kind === 'dictionary' ? font(object.entries) : undefined;
-    }
-    if (typeof step === 'number') {
-      const item = object?.kind === 'array' ? replacedAt(object.items[step], rest, font) : undefined;
-      return object?.kind !== 'array' || item === undefined ? undefined : { kind: 'array', items: object.items.with(step, item) };
-    }
-    const entry = object?.kind === 'dictionary' ? replacedAt(object.entries.get(step), rest, font) : undefined;
-    if (object?.kind !== 'dictionary' || entry === undefined) {
+    if (object?.kind !== 'dictionary' && object?.kind !== 'array') {
       return undefined;
     }
-    const entries = new PdfDictionaryEntries(object.entries.entries());
-    entries.set(step, entry);
-    return { kind: 'dictionary', entries };
+    const known = replacements.get(object) ?? new Map<number, PdfDirectObject | undefined>();
+    replacements.set(object, known);
+    let made = known.get(path.length);
+    if (known.has(path.length)) {
+      if (made?.kind === 'dictionary' || made?.kind === 'array') {
+        shared.add(containerOf(made));
+      }
+      return made;
+    }
+    const [step, ...rest] = path;
+    if (step === undefined) {
+      made = object.kind === 'dictionary' ? font(object.entries) : undefined;
+    } else if (typeof step === 'number') {
+      const item = object.kind === 'array' ? replacedAt(object.items[step], rest, font) : undefined;
+      if (object.kind === 'array' && item !== undefined) {
+        chargeItems(object.items.length);
+        made = { kind: 'array', items: object.items.with(step, item) };
+      }
+    } else {
+      const entry = object.kind === 'dictionary' ? replacedAt(object.entries.get(step), rest, font) : undefined;
+      if (object.kind === 'dictionary' && entry !== undefined) {
+        chargeItems(object.entries.size);
+        const entries = new PdfDictionaryEntries(object.entries.entries());
+        entries.set(step, entry);
+        made = { kind: 'dictionary', entries };
+      }
+    }
+    known.set(path.length, made);
+    return made;
   };
   // The copies are written as the Resources entry of a form, a form variant or a holder, each an object whose dictionary is the first level.
   for (const [resources, level] of pruning) {
     copyOf(resources, level, 2);
   }
-  return { dictionaries, holders: [...holders.values()].filter(({ resources }) => dictionaries.get(resources) !== resources) };
+  return { dictionaries, holders: [...holders.values()].filter(({ resources }) => dictionaries.get(resources) !== resources), shared };
 };

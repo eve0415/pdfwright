@@ -10,7 +10,7 @@ import type { PageCopy } from './copyPage.ts';
 import { checkOptionalContentEntries, readOptionalContentConfiguration } from '../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../content/optionalContentOrder.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
-import { documentVersion } from '../document/documentVersion.ts';
+import { versionWithCatalog } from '../document/documentVersion.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
@@ -18,10 +18,12 @@ import { decodeTextString, utf8Marked } from '../metadata/documentInfo.ts';
 import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { groupValue } from './groupValue.ts';
 import { layerArray, layerArrayLength } from './layerArray.ts';
+import { chargedNameText, oncePerObject } from './oncePerObject.ts';
 import { placementHostOf } from './placementHost.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
@@ -170,11 +172,18 @@ const checkSourceStates = (read: Read, defaults: PdfDictionaryEntries | undefine
 
 const applies = (group: ReadonlyArray<string>, configured: Intent): boolean => configured === 'all' || group.some(intent => configured.has(intent));
 
-// ISO 32000-1:2008, 8.11.2.3 and Table 98: a group is considered only when its intent matches the configuration's.
-const groupIntents = (read: Read, entries: PdfDictionaryEntries): Array<string> => {
-  const value = read(entries.get(INTENT));
-  const name = nameOf(value);
-  return name === undefined ? (value?.kind === 'array' ? items(read, value, refuse).flatMap(item => nameOf(read(item)) ?? []) : ['View']) : [name];
+// ISO 32000-1:2008, 8.11.2.3 and Table 98: a group is considered only when its intent matches the configuration's. The reader holds the text of each name object once, however many groups or configurations name it.
+const intentReader = (read: Read): ((entries: PdfDictionaryEntries) => Array<string>) => {
+  const textOf = oncePerObject(read, chargedNameText);
+  return entries => {
+    const intent = entries.get(INTENT);
+    const name = textOf(intent);
+    if (name !== undefined) {
+      return [name];
+    }
+    const value = read(intent);
+    return value?.kind === 'array' ? items(read, value, refuse).flatMap(item => textOf(item) ?? []) : ['View'];
+  };
 };
 
 const signature = (event: Name, categories: ReadonlyArray<Name>): string =>
@@ -187,14 +196,24 @@ interface ConfigApplication extends Application<PdfReference> {
 }
 
 // ISO 32000-1:2008, 8.11.4.4 and Table 103: an omitted OCGs array affects no group.
-const applications = (read: Read, values: ReadonlyArray<PdfDirectObject>, failed: () => never): Array<ConfigApplication> =>
-  values.flatMap((item, index) => {
+// An OCGs array that many applications name is read once, and of those with one signature only the first is returned, since the rest apply nothing more.
+const applications = (read: Read, values: ReadonlyArray<PdfDirectObject>, failed: () => never): Array<ConfigApplication> => {
+  const known = new Map<ReadonlyArray<PdfDirectObject>, { readonly groups: ReadonlyArray<PdfReference>; readonly signatures: Set<string> }>();
+  return values.flatMap((item, index) => {
     const entries = dictionaryOf(read(item));
     if (entries === undefined || repeatsKeys(entries)) {
       return failed();
     }
-    const members = items(read, entries.get(GROUPS), failed);
-    const groups = references(members);
+    const array = read(entries.get(GROUPS));
+    if (array === undefined) {
+      return [];
+    }
+    if (array.kind !== 'array') {
+      return failed();
+    }
+    const list = known.get(array.items) ?? { groups: references(items(read, array, failed)), signatures: new Set() };
+    known.set(array.items, list);
+    const { groups, signatures } = list;
     if (groups.length === 0) {
       return [];
     }
@@ -206,8 +225,14 @@ const applications = (read: Read, values: ReadonlyArray<PdfDirectObject>, failed
     if (event?.kind !== 'name' || !events.has(nameOf(event) ?? '') || named.length === 0) {
       return failed();
     }
-    return [{ index, entries, items: members, event, categories: named, signature: signature(event, named), groups }];
+    const applied = signature(event, named);
+    if (signatures.has(applied)) {
+      return [];
+    }
+    signatures.add(applied);
+    return [{ index, entries, items: array.items, event, categories: named, signature: applied, groups }];
   });
+};
 
 const targetFailure = (): never => conflict('the target optional content configuration cannot be merged');
 const defaultEntries = (read: Read, properties: PdfDictionaryEntries | undefined): PdfDictionaryEntries | undefined =>
@@ -308,12 +333,13 @@ const targetIndex = (objects: FormCatalogObjects, catalog: PdfDictionaryEntries,
     conflict('the target default configuration has an unknown optional content base state');
   }
   const intents: Array<Intent> = [config?.intents ?? view];
+  const intentsOf = intentReader(read);
   const alternates = items(read, properties?.get(CONFIGS), targetFailure).map(value => {
     const entries = dictionaryOf(read(value));
     if (entries === undefined || repeatsKeys(entries)) {
       return targetFailure();
     }
-    const names = groupIntents(read, entries);
+    const names = intentsOf(entries);
     intents.push(names.includes('All') ? 'all' : new Set(names));
     return entries;
   });
@@ -499,27 +525,61 @@ const sourceOrder = (source: SourceIndex): ReadonlyArray<OrderNode> | undefined 
   return source.tree.nodes;
 };
 
+// The place of a group in an array of groups, and the rules that name that array, in their order.
 interface RuleMember<T> {
-  readonly rule: T;
+  readonly rules: ReadonlyArray<T>;
   readonly position: number;
 }
 
+// The rules by the groups they name. An array that many rules name is walked, and listed under each of its groups, once.
 const byGroup = <T extends { readonly groups: ReadonlyArray<PdfReference> }>(rules: ReadonlyArray<T>): ReadonlyMap<string, ReadonlyArray<RuleMember<T>>> => {
   const index = new Map<string, Array<RuleMember<T>>>();
+  const naming = new Map<ReadonlyArray<PdfReference>, Array<T>>();
   for (const rule of rules) {
+    const known = naming.get(rule.groups) ?? [];
+    known.push(rule);
+    naming.set(rule.groups, known);
+  }
+  for (const [groups, members] of naming) {
     const seen = new Set<string>();
-    for (const [position, reference] of rule.groups.entries()) {
+    for (const [position, reference] of groups.entries()) {
       const key = referenceKey(reference);
       if (seen.has(key)) {
         continue;
       }
       seen.add(key);
       const known = index.get(key) ?? [];
-      known.push({ rule, position });
+      known.push({ rules: members, position });
       index.set(key, known);
     }
   }
   return index;
+};
+
+// ISO 32000-1:2008, Table 101: the arrays of groups RBGroups lists, of which a later one with the members of an earlier one, or that array again, adds nothing and is left out.
+const sourceRadios = (objects: OptionalContentObjects, { read, defaults }: SourceIndex): Array<SourceRadio> => {
+  const arrays = new Set<ReadonlyArray<PdfDirectObject>>();
+  const identities = new Set<object>();
+  return items(read, defaults?.get(RADIO), refuse).flatMap((item, index) => {
+    const array = read(item);
+    if (array === undefined) {
+      return [];
+    }
+    if (array.kind !== 'array') {
+      return refuse();
+    }
+    if (arrays.has(array.items)) {
+      return [];
+    }
+    arrays.add(array.items);
+    const groups = references(items(read, array, refuse));
+    const identity = radioIdentity(objects, groups);
+    if (identities.has(identity)) {
+      return [];
+    }
+    identities.add(identity);
+    return [{ index, identity, groups }];
+  });
 };
 
 const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): SourceRules => {
@@ -528,32 +588,31 @@ const sourceRules = (objects: OptionalContentObjects, source: SourceIndex): Sour
     source.rules = {
       locked: new Set(references(items(read, defaults?.get(LOCKED), refuse)).map(referenceKey)),
       applications: byGroup(applications(read, items(read, defaults?.get(AS), refuse), refuse)),
-      radios: byGroup(
-        items(read, defaults?.get(RADIO), refuse).map((item, index) => {
-          const groups = references(items(read, item, refuse));
-          return { index, identity: radioIdentity(objects, groups), groups };
-        }),
-      ),
+      radios: byGroup(sourceRadios(objects, source)),
     };
   }
   return source.rules;
 };
 
+// The rules that name a copied group, in their order, each with the copy ids of those it names, one list for all the rules that name one array.
 const selectRules = <T extends { readonly index: number }>(
   index: ReadonlyMap<string, ReadonlyArray<RuleMember<T>>>,
   copied: ReadonlyMap<string, number>,
 ): Array<readonly [T, ReadonlyArray<number>]> => {
-  const reached = new Map<T, Array<{ readonly id: number; readonly position: number }>>();
+  const reached = new Map<ReadonlyArray<T>, Array<{ readonly id: number; readonly position: number }>>();
   for (const [key, id] of copied) {
-    for (const { rule, position } of index.get(key) ?? []) {
-      const members = reached.get(rule) ?? [];
+    for (const { rules, position } of index.get(key) ?? []) {
+      const members = reached.get(rules) ?? [];
       members.push({ id, position });
-      reached.set(rule, members);
+      reached.set(rules, members);
     }
   }
   return [...reached]
-    .sort(([left], [right]) => left.index - right.index)
-    .map(([rule, members]) => [rule, members.sort((left, right) => left.position - right.position).map(({ id }) => id)]);
+    .flatMap(([rules, members]) => {
+      const ids = members.sort((left, right) => left.position - right.position).map(({ id }) => id);
+      return rules.map(rule => [rule, ids] as const);
+    })
+    .sort(([left], [right]) => left.index - right.index);
 };
 
 /** What the source reads beyond the groups the page reaches: whether to count the source's alternate configurations. */
@@ -606,9 +665,17 @@ export const prepareOptionalContent = (
     return refuse();
   }
   const rules = reached.length === 0 || own ? undefined : sourceRules(objects, source);
-  const sourceVersion = (): number => documentVersion(page.source);
   // A document placing itself reads the catalog Version only to decode a name marked as UTF-8, the only text strings the version changes (ISO 32000-2:2020, 7.9.2.2), as readTextString does.
-  let version = rules === undefined ? undefined : sourceVersion();
+  let version = rules === undefined ? undefined : versionWithCatalog(page.source, catalog);
+  // A name object that many groups share is decoded, and its text held, once.
+  const nameTextOf = oncePerObject(read, object => {
+    if (object?.kind !== 'string') {
+      return '';
+    }
+    currentMeter().charge(object.bytes.length);
+    return decodeTextString(object.bytes, utf8Marked(object.bytes) ? (version ??= versionWithCatalog(page.source, catalog)) : 0).text;
+  });
+  const intentsOf = intentReader(read);
   const known = placementHostOf(target)?.optionalGroups;
   const reported: Array<PlacedOptionalContent['reported'][number]> = [];
   for (const { reference, label, id, state } of reached.sort((left, right) => left.order - right.order)) {
@@ -618,11 +685,10 @@ export const prepareOptionalContent = (
       return refuse();
     }
     copied.set(label, id);
-    const intents = groupIntents(read, entries);
+    const intents = intentsOf(entries);
     const effective = applies(intents, config?.intents ?? view);
     hidden += Number(effective && state === 'off');
-    const labelValue = read(entries.get(NAME));
-    const name = labelValue?.kind === 'string' ? decodeTextString(labelValue.bytes, utf8Marked(labelValue.bytes) ? (version ??= sourceVersion()) : 0).text : '';
+    const name = nameTextOf(entries.get(NAME));
     const { objectNumber, generation } = reference;
     reported.push({ id, source: { kind: 'reference', objectNumber, generation }, name, state, added: !own && known?.has(id) !== true });
     if (own) {
@@ -663,6 +729,7 @@ export const prepareOptionalContent = (
   if (rules !== undefined) {
     for (const [{ event, categories, signature }, selected] of selectRules(rules.applications, copied)) {
       const app = byRule.get(signature) ?? { event, categories, signature, groups: new Set() };
+      chargeItems(selected.length);
       for (const id of selected) {
         app.groups.add(id);
       }
@@ -702,6 +769,8 @@ const writeStates = (read: Read, entries: PdfDictionaryEntries, on: ReadonlyArra
 const withUsage = (known: ReadonlyArray<Application<PdfReference>>): Map<string, Set<string>> => {
   const rules = new Map<string, Set<string>>();
   for (const app of known) {
+    // Applications of different signatures can name one array, and each adds its signature to every group of it.
+    chargeItems(app.groups.length);
     for (const group of app.groups) {
       const key = referenceKey(group);
       let groupRules = rules.get(key);

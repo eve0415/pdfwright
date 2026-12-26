@@ -968,6 +968,18 @@ const readCost = (bytes: Uint8Array, number: number): number => {
 };
 
 describe('placePage reads outside the copy', () => {
+  it.each([
+    ['4', 1],
+    ['-1', 0],
+    ['-3', 1],
+    ['6', 0],
+    ['4.0', 0],
+    ['4.5', 0],
+  ])('counts an annotation whose F is %s as printable %i times, as the flags of an annotation are read everywhere', (flags, count) => {
+    const { leftBehind } = placeFresh(makePdf('/Annots[6 0 R]', [{ number: 6, body: `<</Type/Annot/Subtype/Square/Rect[0 0 9 9]/F ${flags}>>` }])).placement;
+    expect(leftBehind.printableAnnotations).toBe(count);
+  });
+
   it('places with maxStructureBytes at the bytes it reports and refuses one byte less', () => {
     const { placement } = placeFresh(ordinarySource);
     expect([
@@ -1224,6 +1236,16 @@ const fontListingSource = (values: number): Uint8Array =>
     { number: 11, body: '<</Type/Page/Parent 2 0 R/Resources<</Font<</F 20 0 R>>>>>>' },
     { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont/Other/Pad${pad(values)}>>` },
   ]);
+// A page of the named Properties whose catalog holds a Version, one optional content group, the output intents `intents` and `values` padding values.
+const versionedSource = (properties: string, intents: string, values: number): Uint8Array =>
+  makePdf(
+    `/Resources<</Properties<<${properties}>>>>`,
+    [{ number: 5, body: '<</Type/OCG/Name(L)>>' }, outputIntent(6, 'C')],
+    `/Version/1.7/OCProperties<</OCGs[5 0 R]/D<<>>>>/OutputIntents[${intents}]/Padding${pad(values)}`,
+  );
+// What 1,000 padding values more in the catalog cost: with no parsed object kept, each read of the catalog counts them.
+const versionedGrowth = (properties: string, intents: string): ReturnType<typeof growth> =>
+  growth(versionedSource(properties, intents, 10), versionedSource(properties, intents, 1010), { parsedObjectCacheBytes: 0 });
 // A classic file of the page and `objects` with `filler` written between the cross-reference offset of each object `padded` names and its header, the offset naming the filler's first byte.
 const fillerBeforeHeaders = (page: string, objects: ReadonlyArray<TestObject>, padded: ReadonlyArray<number>, filler: string): Uint8Array => {
   const pdf = buildPdf([
@@ -1498,6 +1520,12 @@ describe('placePage counts every read of an object it does not copy', () => {
     expect([outcomes, counted, charged > 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
   });
 
+  it('reads the catalog no more often for a layer name and an output intent, whose text the catalog Version decodes', () => {
+    const neither = versionedGrowth('', '');
+    expect(neither.outcomes).toStrictEqual(['placed', 'placed']);
+    expect([versionedGrowth('/L 5 0 R', ''), versionedGrowth('', '6 0 R')]).toStrictEqual([neither, neither]);
+  });
+
   it('counts a placement inside a capped walkPaints callback once against that cap', () => {
     const bytes = makePdf('/Contents 4 0 R/Resources<</ExtGState<</G 5 0 R>>>>', [
       { number: 4, body: streamBody('', contents) },
@@ -1554,6 +1582,102 @@ describe('placePage counts every read of an object it does not copy', () => {
   });
 });
 
+// `holders` entries of a resource category, each naming the array of `members` through object 7. Every spelling a placement reads has a twin of the same length that it does not.
+const sharing = (category: string, entry: string, member: string, holders: number, members: number): Uint8Array =>
+  makePdf(`/Resources<</${category}<<${Array.from({ length: holders }, (_, index) => `/R${String(index)} ${entry}`).join('')}>>>>`, [
+    { number: 7, body: `[${`${member} `.repeat(members)}]` },
+    { number: 8, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/AAAAAA+F>>' },
+  ]);
+
+// `count` objects from 100 on, the category dictionary that names them /F100 on, and a content stream that gives each of those names to an operator.
+const numbered = (count: number, body: string): ReadonlyArray<TestObject> => Array.from({ length: count }, (_, index) => ({ number: 100 + index, body }));
+const listing = (count: number): string => `<<${Array.from({ length: count }, (_, index) => `/F${String(100 + index)} ${String(100 + index)} 0 R`).join('')}>>`;
+const using = (count: number, operator: string): string =>
+  streamBody('', Array.from({ length: count }, (_, index) => `/F${String(100 + index)} ${operator}`).join(' '));
+// Sources whose text a placement reports: the identifier of one output intent `count` times over, of `count` intents that share one object, the subtype they share, the name `count` groups share and the intent name they share.
+const sharedGroups = (count: number, body: string, shared: string): Uint8Array =>
+  makePdf(
+    `/Resources<</Properties${listing(count)}>>`,
+    [{ number: 7, body: shared }, ...numbered(count, body)],
+    `/OCProperties<</OCGs${intentList(count)}/D<<>>>>`,
+  );
+const sharedTexts: ReadonlyArray<readonly [string, number, (count: number, text: string) => Uint8Array]> = [
+  ['an output intent', 2, (count, text) => makePdf('', [outputIntent(7, text)], `/OutputIntents[${'7 0 R '.repeat(count)}]`)],
+  [
+    'an output condition identifier',
+    2,
+    (count, text) =>
+      makePdf(
+        '',
+        [{ number: 7, body: `(${text})` }, ...numbered(count, '<</S/GTS_PDFX/OutputConditionIdentifier 7 0 R>>')],
+        `/OutputIntents${intentList(count)}`,
+      ),
+  ],
+  [
+    'an output intent subtype',
+    2,
+    (count, text) =>
+      makePdf('', [{ number: 7, body: `/${text}` }, ...numbered(count, '<</S 7 0 R/OutputConditionIdentifier(C)>>')], `/OutputIntents${intentList(count)}`),
+  ],
+  ['a group name', 1, (count, text) => sharedGroups(count, '<</Type/OCG/Name 7 0 R>>', `(${text})`)],
+  ['a group intent', 1, (count, text) => sharedGroups(count, '<</Type/OCG/Name(A)/Intent[/View 7 0 R]>>', `/${text}`)],
+];
+
+describe('placePage reports text many objects share', () => {
+  // Parsing charges each byte of an object the copy leaves out, and decoding charges each byte of a string or name once more.
+  it.each(sharedTexts)('charges the bytes of %s once however often it is named', (_, charges, source) => {
+    const counted = (count: number): number => probe(source(count, 'x'.repeat(1100))).structureBytes - probe(source(count, 'x'.repeat(100))).structureBytes;
+    expect([counted(1), counted(9)]).toStrictEqual([1000 * charges, 1000 * charges]);
+  });
+
+  it('reports each output intent an array lists again with its text', () => {
+    const source = makePdf(
+      '',
+      [outputIntent(7, 'FOGRA39'), outputIntent(8, 'FOGRA51'), { number: 9, body: '<</S/GTS_PDFX>>' }],
+      '/OutputIntents[7 0 R 8 0 R 9 0 R 7 0 R]',
+    );
+    expect(placeFresh(source).placement.outputIntents).toStrictEqual(
+      ['FOGRA39', 'FOGRA51', 'FOGRA39'].map(outputConditionIdentifier => ({ subtype: 'GTS_PDFX', outputConditionIdentifier })),
+    );
+  });
+});
+
+describe('placePage reads an array many resources share', () => {
+  it.each([
+    ['BM', 'ExtGState', '<</BM 7 0 R>>', '<</XM 7 0 R>>', '/Normal'],
+    ['a DeviceN names array', 'ColorSpace', '[/DeviceN 7 0 R/DeviceCMYK null]', '[/DeviceX 7 0 R/DeviceCMYK null]', '/Gold'],
+    [
+      'DescendantFonts',
+      'Font',
+      '<</Type/Font/Subtype/Type0/BaseFont/F/DescendantFonts 7 0 R>>',
+      '<</Type/Font/Subtype/Type0/BaseFont/F/DescendantFontX 7 0 R>>',
+      '8 0 R',
+    ],
+  ])('charges each item of %s once however many entries name the array', (_, category, entry, twin, member) => {
+    const charged = (holders: number, members: number): number =>
+      probe(sharing(category, entry, member, holders, members)).charge - probe(sharing(category, twin, member, holders, members)).charge;
+    expect([charged(1, 40), charged(9, 40), charged(9, 100)]).toStrictEqual([128 * 40, 128 * 40, 128 * 100]);
+  });
+
+  it('gives the fonts that share an array of descendant fonts one subset tag', () => {
+    const source = loadDocument(
+      makePdf('/Resources<</Font<</A 5 0 R/B 6 0 R>>>>', [
+        { number: 5, body: '<</Type/Font/Subtype/Type0/BaseFont/AAAAAA+F/DescendantFonts 7 0 R>>' },
+        { number: 6, body: '<</Type/Font/Subtype/Type0/BaseFont/BBBBBB+F/DescendantFonts 7 0 R>>' },
+        { number: 7, body: '[8 0 R 9 0 R]' },
+        { number: 8, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/CCCCCC+F>>' },
+        { number: 9, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/DDDDDD+F>>' },
+      ]),
+    );
+    const saved = drawn(source)
+      .save()
+      .chunks.map(chunk => latin1Text(chunk))
+      .join('');
+    const names = Array.from(saved.matchAll(/\/BaseFont\/(\w+\+F)/gu), ([, name]) => name);
+    expect([names.length, new Set(names).size]).toStrictEqual([4, 1]);
+  });
+});
+
 // The number of channels two renderings of one size differ in.
 const differing = (left: Uint8ClampedArray, right: Uint8ClampedArray): number =>
   left.reduce((count, value, index) => count + (value === right[index] ? 0 : 1), 0);
@@ -1580,6 +1704,104 @@ const colorants = (content: string): Array<string> =>
 // The groups a placement that selects group 20 reports it keeps.
 const keptOfA = (document: LoadedDocument) =>
   placePage(createDocument(), document, 0, { optionalContent: { on: [pdfReference(20, 0)] } }).placement.optionalContent.kept;
+
+// The value `path` leads to from the Resources of the form that places a page, references read through but for the last, and the keys of the dictionary there.
+const at = (placed: LoadedDocument, path: ReadonlyArray<string>): PdfDirectObject | undefined =>
+  path.reduce<PdfDirectObject | undefined>((holder, name) => dictionaryOf(get(placed, holder))?.get(key(name)), formEntry(placed, 'Resources'));
+const keysAt = (placed: LoadedDocument, path: ReadonlyArray<string>): Array<string> =>
+  Array.from(dictionaryOf(get(placed, at(placed, path)))?.entries() ?? [], ([name]) => latin1Text(name));
+
+const formBox = '/Type/XObject/Subtype/Form/BBox[0 0 9 9]';
+const names = (count: number, name: (index: number) => string): string => Array.from({ length: count }, (_, index) => `/${name(index)} 8 0 R `).join('');
+// A page drawing `forms` forms whose Resources name one Font dictionary of `entries` entries, /K100 on; each form selects /K130 and then /K110, or /K111 for the second form and so on.
+const sharedFonts = (forms: number, entries: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</XObject${listing(forms)}>>`, [
+    { number: 4, body: using(forms, 'Do') },
+    { number: 7, body: `<<${names(entries, index => `K${String(100 + index)}`)}>>` },
+    { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ...Array.from({ length: forms }, (_, index) => ({
+      number: 100 + index,
+      body: streamBody(`${formBox}/Resources<</Font 7 0 R>>`, `/K130 1 Tf /K${String(110 + index)} 1 Tf 0 0 9 9 re f`),
+    })),
+  ]);
+// A page drawing `forms` forms that each draw a form through one XObject dictionary, in which `taken` names a placement would give a form it filters are taken.
+const sharedXObjects = (forms: number, taken: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</XObject${listing(forms)}>>`, [
+    { number: 4, body: using(forms, 'Do') },
+    { number: 7, body: `<</Fm 8 0 R ${names(taken, index => `PWLAYER${String(index)}`)}>>` },
+    { number: 8, body: streamBody(`${formBox}/Resources<<>>`, '0 0 9 9 re f') },
+    ...numbered(forms, streamBody(`${formBox}/Resources<</XObject 7 0 R>>`, '/Fm Do')),
+  ]);
+// A page selecting `fonts` Type 3 fonts that name one CharProcs dictionary of `procedures` procedures.
+const sharedProcedures = (fonts: number, procedures: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</Font${listing(fonts)}>>`, [
+    { number: 4, body: using(fonts, '1 Tf') },
+    { number: 7, body: `<<${names(procedures, index => `P${String(index)}`)}>>` },
+    { number: 8, body: streamBody('', '0 0 d0') },
+    ...numbered(
+      fonts,
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]/Resources<<>>/CharProcs 7 0 R>>',
+    ),
+  ]);
+
+// A page drawing `count` forms that read its resources, having no Resources of their own or naming the page's.
+const formsOnPageResources = (count: number, own: string): Uint8Array =>
+  makePdf('/Contents 4 0 R/Resources 7 0 R', [
+    { number: 4, body: using(count, 'Do') },
+    { number: 7, body: `<</XObject${listing(count)}>>` },
+    ...numbered(count, streamBody(`${formBox}${own}`, '0 0 9 9 re f')),
+  ]);
+// A page painting `count` tiling patterns, which are copied unfiltered, that name one resource dictionary holding a property list they do not use.
+const patternsOnOneDictionary = (count: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</Pattern${listing(count)}>>`, [
+    { number: 4, body: using(count, 'scn') },
+    { number: 7, body: '<</Font<</Kept 8 0 R>>/Properties<</Dropped<</MCID 0>>>>>>' },
+    { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ...numbered(count, streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources 7 0 R', '0 0 5 5 re f')),
+  ]);
+
+// A Type 3 font written directly, whose Resources, given or holding a property list its procedure does not use, change as they are pruned.
+const directFont = (resources = '<</Properties<</Dropped<</MCID 0>>>>>>', glyph = 9): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]/CharProcs<</P ${String(glyph)} 0 R>>/Resources ${resources}>>`;
+const procedure: TestObject = { number: 9, body: streamBody('', '0 0 d0') };
+// A page selecting `count` names of one graphics state of `entries` other entries that holds such a font.
+const namesOfOneState = (count: number, entries: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</ExtGState<<${Array.from({ length: count }, (_, index) => `/F${String(100 + index)} 7 0 R`).join('')}>>>>`, [
+    { number: 4, body: using(count, 'gs') },
+    { number: 7, body: `<</Font[${directFont()} 1]${names(entries, index => `E${String(100 + index)}`)}>>` },
+    { number: 8, body: 'null' },
+    procedure,
+  ]);
+// A tiling pattern, which is copied unfiltered.
+const tiling = (resources: string, content: string): string =>
+  streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<<${resources}>>`, content);
+// A page painting `patterns` tiling patterns whose Resources name one Font dictionary of `entries` entries besides nine such fonts, /T100 on, each pattern selecting one of its own.
+const patternsOnOneFontDictionary = (patterns: number, entries: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</Pattern${listing(patterns)}>>`, [
+    { number: 4, body: using(patterns, 'scn') },
+    {
+      number: 7,
+      body: `<<${Array.from({ length: 9 }, (_, index) => `/T${String(100 + index)}${directFont()}`).join('')}${names(entries, index => `K${String(100 + index)}`)}>>`,
+    },
+    { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    procedure,
+    ...Array.from({ length: patterns }, (_, index) => ({ number: 100 + index, body: tiling('/Font 7 0 R', `/T${String(100 + index)} 1 Tf`) })),
+  ]);
+// A page drawing `forms` forms that each draw one of their own through one XObject dictionary of `entries` entries besides those, /D200 on, and name a graphics state they lack, so that their copies keep that dictionary whole.
+const formsOnOneXObjectDictionary = (forms: number, entries: number): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</XObject${listing(forms)}>>`, [
+    { number: 4, body: using(forms, 'Do') },
+    {
+      number: 7,
+      body: `<<${Array.from({ length: 9 }, (_, index) => `/D${String(200 + index)} ${String(200 + index)} 0 R`).join('')}${names(entries, index => `K${String(100 + index)}`)}>>`,
+    },
+    { number: 8, body: streamBody(`${formBox}/Resources<<>>`, '0 0 1 1 re f') },
+    ...Array.from({ length: forms }, (_, index) => ({
+      number: 100 + index,
+      body: streamBody(`${formBox}/Resources<</XObject 7 0 R>>`, `/Missing gs /D${String(200 + index)} Do`),
+    })),
+    ...Array.from({ length: 9 }, (_, index) => ({ number: 200 + index, body: streamBody(`${formBox}/Resources<<>>`, `0 0 9 ${String(1 + index)} re f`) })),
+  ]);
 
 describe('placePage with an optional content selection', () => {
   // Groups A, B, C and D, the default configuration turning B off. The page fills red, draws an image in a White separation and shows text in A, fills blue and a Gold separation and draws an image whose own OC entry names B in B, fills green and shows text in C, and fills grey outside any optional content; D is listed in Properties but no content names it.
@@ -1964,5 +2186,220 @@ describe('placePage with an optional content selection', () => {
       outcome({ maxContentBytes: 140 }),
       outcome({ maxContentBytes: 139 }),
     ]).toStrictEqual(['placed', 'max-operations', 'placed', 'max-content-bytes']);
+  });
+
+  const NOTHING = { optionalContent: { on: [] } } as const;
+  // What one more entry in the dictionary that `holders` resources share adds to the charge of a placement.
+  const perEntry = (source: (holders: number, entries: number) => Uint8Array, holders: number): number =>
+    (probe(source(holders, 90), NOTHING).charge - probe(source(holders, 40), NOTHING).charge) / 50;
+
+  it.each([1, 9])('charges reading each entry of a Font dictionary that the Resources of %i forms name once', forms => {
+    // Each entry takes 12 bytes, its name and value are parsed, its value is copied, and it is read as the Resources are pruned.
+    expect(perEntry(sharedFonts, forms)).toBe(12 + 4 * 128);
+  });
+
+  it('charges each procedure of a CharProcs dictionary for each Type 3 font that names it', () => {
+    expect(perEntry(sharedProcedures, 5) - perEntry(sharedProcedures, 1)).toBe(4 * 128);
+  });
+
+  it.each([
+    ['name taken in an XObject dictionary once however many forms draw through it', sharedXObjects],
+    ['entry of a graphics state copied for the font in it once however many names give it', namesOfOneState],
+    ['entry of a Font dictionary copied for the fonts in it once however many patterns name it', patternsOnOneFontDictionary],
+    ['entry of an XObject dictionary copied for the forms drawn through it once however many forms name it', formsOnOneXObjectDictionary],
+  ])('charges each %s', (_, source) => {
+    expect(perEntry(source, 9)).toBe(perEntry(source, 1));
+  });
+
+  it('writes a Font dictionary that several patterns name once, with each font in it that one of them changes', () => {
+    const placed = drawn(loadDocument(patternsOnOneFontDictionary(3, 1)), NOTHING);
+    const categories = keysAt(placed, ['Pattern']).map(name => at(placed, ['Pattern', name, 'Resources', 'Font']));
+    const [first] = categories;
+    expect([first?.kind, categories]).toStrictEqual(['reference', [first, first, first]]);
+    const fonts = ['Pattern', 'F100', 'Resources', 'Font'];
+    const listed = Array.from({ length: 9 }, (_, index) => `T${String(100 + index)}`);
+    // T103 on are selected by no pattern, so they keep what they hold.
+    expect([keysAt(placed, fonts), listed.map(name => keysAt(placed, [...fonts, name, 'Resources']).length)]).toStrictEqual([
+      [...listed, 'K100'],
+      [0, 0, 0, 1, 1, 1, 1, 1, 1],
+    ]);
+  });
+
+  it('writes an XObject dictionary that several forms keep whole once, with the forms each of them draws', () => {
+    const placed = drawn(loadDocument(formsOnOneXObjectDictionary(3, 1)), NOTHING);
+    const categories = keysAt(placed, ['XObject']).map(name => at(placed, ['XObject', name, 'Resources', 'XObject']));
+    const [first] = categories;
+    expect([first?.kind, categories]).toStrictEqual(['reference', [first, first, first]]);
+    const drawnBy = (name: string): string => {
+      const form = at(placed, ['XObject', name]);
+      return form?.kind === 'reference' ? latin1Text(placed.decodeStream(form).data) : '';
+    };
+    const [named = ''] = keysAt(placed, ['XObject']);
+    const forms = ['XObject', named, 'Resources', 'XObject'];
+    const added = keysAt(placed, forms).filter(name => name.startsWith('PWLAYER'));
+    expect([keysAt(placed, forms).length, added, keysAt(placed, ['XObject']).map(drawnBy)]).toStrictEqual([
+      13,
+      ['PWLAYER0', 'PWLAYER1', 'PWLAYER2'],
+      ['PWLAYER0', 'PWLAYER1', 'PWLAYER2'].map(name => `/Missing gs /${name} Do`),
+    ]);
+  });
+
+  it('writes a Font dictionary that the Resources of a font in it name once, though it then holds itself', () => {
+    // The pattern selects A, whose procedure selects B through the same dictionary.
+    const placed = drawn(
+      loadDocument(
+        makePdf('/Contents 4 0 R/Resources<</Pattern<</P 6 0 R>>>>', [
+          { number: 4, body: streamBody('', '/P scn') },
+          { number: 6, body: tiling('/Font 7 0 R', '/A 1 Tf') },
+          { number: 7, body: `<</A${directFont('<</Font 7 0 R>>', 10)}/B${directFont()}>>` },
+          { number: 10, body: streamBody('', '0 0 d0 /B 1 Tf') },
+          procedure,
+        ]),
+      ),
+      NOTHING,
+    );
+    const fonts = ['Pattern', 'P', 'Resources', 'Font'];
+    const inner = [...fonts, 'A', 'Resources', 'Font'];
+    expect([at(placed, fonts)?.kind, at(placed, inner)]).toStrictEqual(['reference', at(placed, fonts)]);
+    expect([keysAt(placed, inner), keysAt(placed, [...inner, 'B', 'Resources'])]).toStrictEqual([['A', 'B'], []]);
+  });
+
+  it.each(['/P scn /Q scn', '/Q scn /P scn'])('counts the nesting of a font in a Font dictionary where each pattern holds it, painting %s', content => {
+    // P holds K at the third level of its Resources and Q through a font of its own, whose Resources nest three levels deeper, which puts the colour space array of K ten levels deep.
+    const source = makePdf('/Contents 4 0 R/Resources<</Pattern<</P 5 0 R/Q 6 0 R>>>>', [
+      { number: 4, body: streamBody('', content) },
+      { number: 5, body: tiling('/Font 7 0 R', '/K 1 Tf') },
+      { number: 6, body: tiling(`/Font<</T${directFont('<</Font 7 0 R>>', 10)}>>`, '/T 1 Tf') },
+      { number: 7, body: `<</K${directFont('<</ColorSpace<</C[/Indexed/DeviceRGB 0<000000>]>>/Properties<</Dropped<</MCID 0>>>>>>')}>>` },
+      { number: 10, body: streamBody('', '0 0 d0 /K 1 Tf') },
+      procedure,
+    ]);
+    const place = (maxNesting: number) => () => placePage(createDocument(), loadDocument(source, { maxNesting }), 0, NOTHING);
+    expect(place(10)).not.toThrow();
+    expect(place(9)).toThrow(ResourceLimitError);
+    expect(place(9)).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+  });
+
+  it.each([
+    ['forms without Resources', formsOnPageResources(3, ''), 'XObject', ['XObject'], ['PWLAYER0', 'PWLAYER1', 'PWLAYER2']],
+    ["forms that name the page's Resources", formsOnPageResources(3, '/Resources 7 0 R'), 'XObject', ['XObject'], ['PWLAYER0', 'PWLAYER1', 'PWLAYER2']],
+    ['tiling patterns that name one dictionary', patternsOnOneDictionary(3), 'Pattern', ['Font'], ['Kept']],
+  ])('writes the resources that %s share as one object', (_, bytes, category, categories, names) => {
+    const placed = drawn(loadDocument(bytes), NOTHING);
+    const holders = keysAt(placed, [category]);
+    const resources = holders.map(name => at(placed, [category, name, 'Resources']));
+    const [first] = resources;
+    expect([first?.kind, holders.length, resources]).toStrictEqual(['reference', 3, [first, first, first]]);
+    const shared = [category, holders[0] ?? '', 'Resources'];
+    expect([keysAt(placed, shared), keysAt(placed, [...shared, ...categories])]).toStrictEqual([categories, names]);
+  });
+
+  it.each([
+    ['a graphics state that several names give', namesOfOneState(3, 2), ['ExtGState'], []],
+    [
+      'a graphics state that several shading patterns name',
+      makePdf(`/Contents 4 0 R/Resources<</Pattern${listing(3)}>>`, [
+        { number: 4, body: using(3, 'scn') },
+        { number: 7, body: `<</Font[${directFont()} 1]>>` },
+        procedure,
+        ...numbered(3, '<</PatternType 2/Shading<<>>/ExtGState 7 0 R>>'),
+      ]),
+      ['Pattern'],
+      ['ExtGState'],
+    ],
+    [
+      'a Font array that several graphics states name',
+      makePdf(`/Contents 4 0 R/Resources<</ExtGState${listing(3)}>>`, [
+        { number: 4, body: using(3, 'gs') },
+        { number: 7, body: `[${directFont()} 1]` },
+        procedure,
+        ...numbered(3, '<</Font 7 0 R>>'),
+      ]),
+      ['ExtGState'],
+      ['Font'],
+    ],
+  ])('writes %s as one object when the font in it changes', (_, bytes, category, path) => {
+    const placed = drawn(loadDocument(bytes), NOTHING);
+    const values = keysAt(placed, category).map(name => at(placed, [...category, name, ...path]));
+    const [first] = values;
+    const saved = Array.from(placed.save().chunks, chunk => latin1Text(chunk)).join('');
+    expect([first?.kind, values, saved.split('/CharProcs').length - 1, saved.includes('Dropped')]).toStrictEqual([
+      'reference',
+      [first, first, first],
+      1,
+      false,
+    ]);
+  });
+
+  it('copies an image that the content or a tiling pattern draws without its alternate images, whose groups the selection does not read', () => {
+    // Group 21, off, holds the alternate of both images that is the default for printing.
+    const image = '/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode';
+    const alternates = '/Alternates[<</Image 9 0 R/DefaultForPrinting true/OC 21 0 R>>]';
+    const source = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</XObject<</Im 7 0 R>>/Pattern<</P 6 0 R>>>>',
+        [
+          { number: 4, body: streamBody('', '/Im Do /P scn') },
+          {
+            number: 6,
+            body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<</XObject<</In 8 0 R>>>>', '/In Do'),
+          },
+          { number: 7, body: streamBody(`${image}${alternates}`, '40>') },
+          { number: 8, body: streamBody(`${image}${alternates}`, '40>') },
+          { number: 9, body: streamBody(image, '80>') },
+          { number: 21, body: '<</Type/OCG/Name(Off)>>' },
+        ],
+        '/OCProperties<</OCGs[21 0 R]/D<<>>>>',
+      ),
+    );
+    const placed = drawn(source, NOTHING);
+    const merged = drawn(source);
+    const paths = [
+      ['XObject', 'Im'],
+      ['Pattern', 'P', 'Resources', 'XObject', 'In'],
+    ];
+    const has = (document: LoadedDocument): Array<boolean> => paths.map(path => at(document, [...path, 'Alternates']) !== undefined);
+    const saved = Array.from(placed.save().chunks, chunk => latin1Text(chunk)).join('');
+    expect([has(placed), has(merged), saved.includes('/OCG')]).toStrictEqual([[false, false], [true, true], false]);
+    expect(paths.map(path => at(placed, [...path, 'Width']))).toStrictEqual([pdfInteger(1), pdfInteger(1)]);
+  });
+
+  it('writes the Resources that fonts written directly and a tiling pattern share as one object for the fonts and in the pattern', () => {
+    const fonts = Array.from({ length: 3 }, (_, index) => `/F${String(100 + index)}${directFont('7 0 R')}`).join('');
+    const bytes = makePdf(`/Contents[4 0 R 5 0 R]/Resources<</Font<<${fonts}>>/Pattern<</P 6 0 R>>>>`, [
+      { number: 4, body: using(3, '1 Tf') },
+      { number: 5, body: streamBody('', '/P scn') },
+      { number: 6, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources 7 0 R', '0 0 5 5 re f') },
+      { number: 7, body: '<</Font<</Kept 8 0 R>>/Properties<</Dropped<</MCID 0>>>>>>' },
+      { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      procedure,
+    ]);
+    const placed = drawn(loadDocument(bytes), NOTHING);
+    const resources = keysAt(placed, ['Font']).map(name => at(placed, ['Font', name, 'Resources']));
+    const [first] = resources;
+    expect([first?.kind, resources]).toStrictEqual(['reference', [first, first, first]]);
+    expect(
+      [
+        ['Font', 'F100'],
+        ['Pattern', 'P'],
+      ].map(holder => [keysAt(placed, [...holder, 'Resources']), keysAt(placed, [...holder, 'Resources', 'Font'])]),
+    ).toStrictEqual([
+      [['Font'], ['Kept']],
+      [['Font'], ['Kept']],
+    ]);
+  });
+
+  it('charges linear work for forms without Resources', () => {
+    const [forty, eighty] = [40, 80].map(forms => probe(formsOnPageResources(forms, ''), NOTHING).charge);
+    expect(eighty).toBeLessThanOrEqual(2 * (forty ?? 0));
+  });
+
+  it('keeps the entries of a shared Font dictionary that each form uses, in the order the dictionary holds them', () => {
+    const placed = drawn(loadDocument(sharedFonts(2, 40)), NOTHING);
+    const kept = keysAt(placed, ['XObject']).map(name => keysAt(placed, ['XObject', name, 'Resources', 'Font']));
+    expect(kept).toStrictEqual([
+      ['K110', 'K130'],
+      ['K111', 'K130'],
+    ]);
   });
 });

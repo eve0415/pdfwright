@@ -2,8 +2,10 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
+import { currentMeter } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 
 import { isSoftMaskedImage, isTransparentState, stateCompositing } from './compositing.ts';
@@ -36,6 +38,23 @@ describe('the compositing of a graphics state', () => {
     expect(inOperation(() => [stateCompositing(entries(state), deref), isTransparentState(entries(state), deref)])).toStrictEqual([
       { blendMode: flag === 'blendMode', alpha: flag === 'alpha', softMask: flag === 'softMask' },
       flag !== undefined,
+    ]);
+  });
+
+  it.each([
+    ['Normal alone', ['Normal', 'Compatible'], false],
+    ['a blend mode', ['Normal', 'Multiply'], true],
+  ] as const)('reads a BM array of %s that two states name once when its answer is kept', (_, names, transparent) => {
+    const modes = pdfArray(names.map(name => pdfName(name)));
+    const states = [entries({ BM: modes }), entries({ BM: modes, LW: pdfInteger(1) })];
+    const charged = (known?: Map<ReadonlyArray<PdfDirectObject>, boolean>) =>
+      inOperation(() => {
+        const answers = states.map(state => isTransparentState(state, deref, known));
+        return [answers, currentMeter().used];
+      });
+    expect([charged(), charged(new Map())]).toStrictEqual([
+      [[transparent, transparent], 4 * VALUE_WEIGHT],
+      [[transparent, transparent], 2 * VALUE_WEIGHT],
     ]);
   });
 });

@@ -147,5 +147,9 @@
  * They include `readMetadata` of a catalog XMP packet and of a file one of whose objects does not parse and holds several packet headers, `setMetadata` of that packet with a derived and with a given InstanceID, and the save that derives the InstanceID again.
  * They include `preparePdfX4Pages` of two pages that share an `Annots` array, which the second page does not read again when nothing the array shows takes its resources from the page, with each annotation, appearance state and `BM` array item it reads.
  * They include `checkPdfX4` of a document with several GTS_PDFX output intents, which reads the first two, and `writeGtsPdfxOutputIntent` of a PDF 2.0 file, which reads every reachable object for text stored as UTF-8, decodes the text streams among them and rewrites that text.
+ * They include `placePage` of a page whose graphics states, fonts, groups, radio groups, usage applications and output intents share arrays and strings, each read and charged once.
+ * They include `placePage` under a selection of a page painting a tiling pattern whose Resources give one graphics state several names, the state holding a Type 3 font whose Resources change, which is copied once.
+ * They include `placePage` under a selection of a page painting two tiling patterns whose Resources name one Font dictionary and drawing two forms whose Resources name one XObject dictionary, each dictionary copied once.
+ * They include `placePage`, into a loaded target and drawn there, of a page whose groups three usage applications of different signatures name in one array, as three of the target do, each application charged for the groups it applies to.
  */
-export const CHARGE_REVISION: number = 119;
+export const CHARGE_REVISION: number = 120;

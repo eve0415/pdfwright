@@ -24,15 +24,23 @@ export interface Compositing {
 // ISO 32000-1:2008, 11.3.5.2, Table 136 makes Compatible the same as Normal.
 const isBlend = (name: PdfObject | undefined): boolean => name?.kind === 'name' && !nameEquals(name, 'Normal') && !nameEquals(name, 'Compatible');
 
+/** Whether each BM array read names a mode that blends, by its items. */
+type BlendArrays = Map<ReadonlyArray<PdfDirectObject>, boolean>;
+
 // ISO 32000-1:2008, Table 58, BM: a name or an array of names.
-const blends = (state: PdfDictionaryEntries, deref: Deref): boolean => {
+const blends = (state: PdfDictionaryEntries, deref: Deref, known?: BlendArrays): boolean => {
   const mode = deref(state.get(BLEND_MODE));
   if (mode?.kind !== 'array') {
     return isBlend(mode);
   }
-  // Content can select one state any number of times.
-  chargeItems(mode.items.length);
-  return mode.items.some(item => isBlend(deref(item)));
+  let answer = known?.get(mode.items);
+  if (answer === undefined) {
+    // Content can select one state any number of times, and any number of states can name one array.
+    chargeItems(mode.items.length);
+    answer = mode.items.some(item => isBlend(deref(item)));
+    known?.set(mode.items, answer);
+  }
+  return answer;
 };
 
 const translucent = (state: PdfDictionaryEntries, deref: Deref): boolean =>
@@ -50,9 +58,9 @@ export const stateCompositing = (state: PdfDictionaryEntries, deref: Deref): Com
   softMask: masked(state, deref),
 });
 
-/** Whether a graphics state parameter dictionary sets anything that `stateCompositing` reports, reading no further than the first it finds. */
-export const isTransparentState = (state: PdfDictionaryEntries, deref: Deref): boolean =>
-  translucent(state, deref) || masked(state, deref) || blends(state, deref);
+/** Whether a graphics state parameter dictionary sets anything that `stateCompositing` reports, reading no further than the first it finds. `known` keeps the answer for each BM array, so that a caller that reads many states through one `deref` reads, and is charged for, each array once. */
+export const isTransparentState = (state: PdfDictionaryEntries, deref: Deref, known?: BlendArrays): boolean =>
+  translucent(state, deref) || masked(state, deref) || blends(state, deref, known);
 
 /**
  * Whether an image XObject has a soft mask (ISO 32000-1:2008, 11.6.5.3): an SMask entry, or an SMaskInData of 1 or 2, for the opacity that its JPEG 2000 data holds (8.9.5.1, Table 89).
