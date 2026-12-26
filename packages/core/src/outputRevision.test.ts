@@ -47,6 +47,7 @@ const expectedInputs = {
   outputProfile: '1db7efd75e78a909fa8db44b5d61787c6d29ea75b9790e8bc9b555b99e563c11',
   placedSource: '692fe6f6df793b3b8759139143ad8e9273b71046d38e2360440aceac4d758ecd',
   sharedResourcesSource: '41f45682b3cdcab030d8fcbddafa63f61a2c5d45c67c10f36b30d11e8a858ba1',
+  sharedCategoriesSource: '1d33421a9ce9c420d912d7c0e60db208cd5e022db53434aa16adcbb59974d0de',
   classicSource: 'c668789e7622339851a58bad15d1e0ea6575182ce2e4a7118247c330a35be488',
   streamSource: 'ffcc3876ab8f62210c92463f852e3f7a04ead66c35f79932d33f0689bcbbb4b6',
   progressiveJpeg: 'e806106aafd5b4ec9ae4d83fb6b56b09184f6461c67115701a95c02d439708a0',
@@ -491,6 +492,33 @@ const sharedResourcesSource = () => {
   );
 };
 
+// A Type 3 font written directly whose A is the procedure `glyph` and whose Resources hold a property list the procedure does not use.
+const glyphFont = (glyph: number, resources: string) =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[.001 0 0 .001 0 0]/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]/CharProcs<</A ${String(glyph)} 0 R>>/Resources<<${resources}/Properties<</X<<>>>>>>>>`;
+
+// A page painting two tiling patterns, each showing text in one of the two Type 3 fonts of the Font dictionary both name, the first of which shows the second through it, and drawing two forms that draw a form each through one XObject dictionary and name a graphics state they lack.
+const sharedCategoriesSource = () => {
+  const tiling = '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 20 20]/XStep 20/YStep 20/Resources<</Font 7 0 R>>';
+  const form = '/Type/XObject/Subtype/Form/BBox[0 0 99 99]';
+  return sourcePage(
+    '/Pattern<</P 5 0 R/Q 6 0 R>>/XObject<</F 10 0 R/G 11 0 R>>',
+    '/Pattern cs /P scn 0 0 40 30 re f /Q scn 50 0 30 40 re f /F Do /G Do',
+    [
+      { number: 5, body: streamBody(tiling, 'BT /K 18 Tf 1 1 Td (A) Tj ET') },
+      { number: 6, body: streamBody(tiling, 'BT /L 12 Tf 1 1 Td (A) Tj ET') },
+      { number: 7, body: `<</K${glyphFont(8, '/Font 7 0 R')}/L${glyphFont(9, '')}>>` },
+      { number: 8, body: streamBody('', '1000 0 d0 0 0 900 200 re f BT /L 600 Tf 0 300 Td (A) Tj ET') },
+      { number: 9, body: streamBody('', '1000 0 d0 0 0 m 900 0 l 500 800 l f') },
+      { number: 10, body: streamBody(`${form}/Resources<</XObject 12 0 R>>`, '/Missing gs 0.2 g /D Do') },
+      { number: 11, body: streamBody(`${form}/Resources<</XObject 12 0 R>>`, '/Missing gs 0.4 g /E Do') },
+      { number: 12, body: '<</D 13 0 R/E 14 0 R>>' },
+      { number: 13, body: streamBody(`${form}/Resources<<>>`, '0 50 20 30 re f') },
+      { number: 14, body: streamBody(`${form}/Resources<<>>`, '50 60 30 20 re f') },
+    ],
+    { trailer: fileId },
+  );
+};
+
 const placedPage = (bytes: Uint8Array, options: PlacePageOptions = {}) => {
   const source = loadDocument(bytes, { maxNesting: 257 });
   const target = createDocument();
@@ -807,6 +835,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     outputProfile: Uint8Array.from(outputProfile()),
     placedSource: placedSource(),
     sharedResourcesSource: sharedResourcesSource(),
+    sharedCategoriesSource: sharedCategoriesSource(),
     classicSource: editedSource('classic'),
     streamSource: editedSource('stream'),
     progressiveJpeg: Uint8Array.from(imageJpeg(1, true)),
@@ -840,6 +869,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     placed: placedPage(inputs.placedSource),
     placedSelection: placedPage(inputs.placedSource, { optionalContent: { on: [pdfReference(8, 0)] } }),
     placedSharedResources: placedPage(inputs.sharedResourcesSource, { optionalContent: { on: [] } }),
+    placedSharedCategories: placedPage(inputs.sharedCategoriesSource, { optionalContent: { on: [] } }),
     edited: edited.save({ mode: 'full' }).toBytes(),
     editedPacked: edited.save({ mode: 'full', objectStreams: 'generate' }).toBytes(),
     preservedObjectStreams: loadDocument(inputs.streamSource).save({ mode: 'full', objectStreams: 'preserve' }).toBytes(),

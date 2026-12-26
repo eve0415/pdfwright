@@ -1,5 +1,5 @@
 {
-  "revision": 96,
+  "revision": 97,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -172,7 +172,9 @@
     "placePage.selectionFontChain": 1475785,
     "placePage.selectionDeepFontChain": 1399674,
     "placePage.selectionSharedState": 41885,
-    "placePage.sharedObjects": 21529,
+    "placePage.selectionSharedCategories": 92061,
+    "placePage.sharedObjects": 21785,
+    "placePage.sharedApplications": 20827,
     "placePage.pagedView": 11646,
     "placePage.pagedCopy": 21301,
     "placePage.pagedViewRenderRefused": 27536,

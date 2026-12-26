@@ -107,5 +107,7 @@
  * They include an incremental save, at a `parsedObjectCacheBytes` of 0, of a PDF 1.2 file given an ICCBased colour space and a gradient that nothing draws, which reads the catalog to raise its version.
  * They include `placePage` of a page whose graphics states, fonts, groups, radio groups, usage applications and output intents share arrays and strings, each read and charged once.
  * They include `placePage` under a selection of a page painting a tiling pattern whose Resources give one graphics state several names, the state holding a Type 3 font whose Resources change, which is copied once.
+ * They include `placePage` under a selection of a page painting two tiling patterns whose Resources name one Font dictionary and drawing two forms whose Resources name one XObject dictionary, each dictionary copied once.
+ * They include `placePage`, into a loaded target and drawn there, of a page whose groups three usage applications of different signatures name in one array, as three of the target do, each application charged for the groups it applies to.
  */
-export const CHARGE_REVISION: number = 96;
+export const CHARGE_REVISION: number = 97;

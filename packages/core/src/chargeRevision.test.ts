@@ -328,7 +328,9 @@ const expectedInputs = {
   selectionFontChainSource: 'd15b80ca4425d2d1a58e01643a89b072236db57a60a69123d8a0b81726d88983',
   selectionDeepFontChainSource: 'fc87ad46b0b2b79da723b7ed656e7971b051b2d7b383427a401a737a07ae6ea0',
   selectionSharedStateSource: '54b8e3740ae0990e6ccb7c4dc56d585fdd73280874544371076a15f0f2c2ebba',
+  selectionSharedCategoriesSource: 'a60672246f320c2cf0762d45f0785f063e12e3441156f74f951655bcb0dd9acf',
   sharedPlacementSource: '91f9924a636eaaf341129cd46e47cd0583d477e0f412b048c9ace5eefb38baf9',
+  sharedApplicationsSource: '2cca7a9891106c4803164fcf14aba279cd218b0456849757ff9b61e7023caff1',
   clipGroupsSource: '651d692c6786d3af6176994f5b6ed005e3243a7031bdebc624e33a80cc64ee88',
   lostTextClipSource: 'd6da984ec9ac9a73ba727cdf7e6b6d67b1fccbaedc4d8fe4fc919774c9469b3d',
   paintGroupsSource: '2faed7479db7eb822dd93e3601a3be0a0281310b5dc97599a2f6ee4d8a9c9b1a',
@@ -1378,6 +1380,59 @@ const selectionSharedStateSource = (): Uint8Array<ArrayBuffer> =>
         { number: 7, body: `<</LW 1/Font[${chainFont(0)} 1]>>` },
         { number: 9, body: streamBody('', '1000 0 d0') },
         { number: 100, body: '<</Properties<</X<<>>>>>>' },
+      ],
+    },
+  ]).bytes;
+
+// A page painting tiling patterns 5 and 6, copied unfiltered, whose Resources name one Font dictionary, 7, each selecting one of its two Type 3 fonts, which lose a property list, and drawing forms 20 and 21, which draw forms 23 and 24 through one XObject dictionary, 22, and name a graphics state they lack, for a placement under a selection.
+const selectionSharedCategoriesSource = (): Uint8Array<ArrayBuffer> => {
+  const tiling = '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<</Font 7 0 R>>';
+  const form = '/Type/XObject/Subtype/Form/BBox[0 0 200 200]';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Pattern<</P 5 0 R/Q 6 0 R>>/XObject<</F 20 0 R/G 21 0 R>>>>/Contents 4 0 R>>',
+        },
+        { number: 4, body: streamBody('', '/Pattern cs /P scn 0 0 90 90 re f /Q scn 0 100 90 90 re f /F Do /G Do') },
+        { number: 5, body: streamBody(tiling, '/K 1 Tf 0 0 5 5 re f') },
+        { number: 6, body: streamBody(tiling, '/L 1 Tf 0 0 7 7 re f') },
+        { number: 7, body: `<</K ${chainFont(0)}/L ${chainFont(1)}>>` },
+        { number: 9, body: streamBody('', '1000 0 d0') },
+        { number: 20, body: streamBody(`${form}/Resources<</XObject 22 0 R>>`, '/Missing gs /D Do') },
+        { number: 21, body: streamBody(`${form}/Resources<</XObject 22 0 R>>`, '/Missing gs /E Do') },
+        { number: 22, body: '<</D 23 0 R/E 24 0 R>>' },
+        { number: 23, body: streamBody(`${form}/Resources<<>>`, '100 0 30 40 re f') },
+        { number: 24, body: streamBody(`${form}/Resources<<>>`, '100 100 50 60 re f') },
+        { number: 100, body: '<</Properties<</X<<>>>>>>' },
+        { number: 101, body: '<</Properties<</X<<>>>>>>' },
+      ],
+    },
+  ]).bytes;
+};
+
+// A page that reaches groups A and B, whose three usage applications of different signatures name one array of both.
+const sharedApplicationsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        {
+          number: 1,
+          body: `<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[20 0 R 21 0 R]/D<</AS[${['View', 'Print', 'Export'].map(event => `<</Event/${event}/Category[/${event}]/OCGs 25 0 R>>`).join('')}]>>>>>>`,
+        },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Properties<</A 20 0 R/B 21 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', '/OC /A BDC 0 0 1 1 re f EMC') },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+        { number: 25, body: '[20 0 R 21 0 R]' },
       ],
     },
   ]).bytes;
@@ -4099,7 +4154,9 @@ const inputs = {
   selectionFontChainSource: fontChainSource(84),
   selectionDeepFontChainSource: fontChainSource(84, 'deepest'),
   selectionSharedStateSource: selectionSharedStateSource(),
+  selectionSharedCategoriesSource: selectionSharedCategoriesSource(),
   sharedPlacementSource: sharedPlacementSource(),
+  sharedApplicationsSource: sharedApplicationsSource(),
   clipGroupsSource: clipGroupsSource(),
   lostTextClipSource: lostTextClipSource(),
   paintGroupsSource: paintGroupsSource(),
@@ -5379,7 +5436,11 @@ const chargeMeasurements = () => {
     // What several names or objects share is read, and copied when the selection changes it, once.
     'placePage.selectionSharedState': () =>
       charged(inputs.selectionSharedStateSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
+    'placePage.selectionSharedCategories': () =>
+      charged(inputs.selectionSharedCategoriesSource, document => placePage(createDocument(), document, 0, { optionalContent: { on: [] } })),
     'placePage.sharedObjects': () => charged(inputs.sharedPlacementSource, document => placePage(createDocument(), document, 0)),
+    // Each application is charged for the groups it applies to, in the source, in the target and on the draw.
+    'placePage.sharedApplications': () => drawnPlacement(inputs.sharedApplicationsSource, inputs.sharedApplicationsSource),
     // The JPEG's data stays in the source and is read again for the read of the save; with 'copy' the placement reads it into the target a page at a time.
     'placePage.pagedView': () => placedPagedCharge('view'),
     'placePage.pagedCopy': () => placedPagedCharge('copy'),
