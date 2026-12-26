@@ -444,7 +444,7 @@ describe('appending page content', () => {
         builder.image(image, [10, 0, 0, 10, 0, 0]);
       });
     }
-    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 6 0 R>>>>/Contents[9 0 R 7 0 R 10 0 R 8 0 R]>>');
+    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 6 0 R>>>>/Contents[7 0 R 8 0 R]>>');
     expect([document.get(pdfReference(5, 0)).kind, object(document, 6).includes('/SMask 5 0 R')]).toStrictEqual(['stream', true]);
   });
 });
@@ -725,7 +725,7 @@ describe('appending built content', () => {
         builder.group(group, [1, 0, 0, 1, 0, 0]);
       });
     }
-    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Fm1 5 0 R>>>>/Contents[8 0 R 6 0 R 9 0 R 7 0 R]>>');
+    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Fm1 5 0 R>>>>/Contents[6 0 R 7 0 R]>>');
     expect([content(document, 6), content(document, 7)]).toStrictEqual(['q\nq\n1 0 0 1 0 0 cm\n/Fm1 Do\nQ\nQ\n', 'q\nq\n1 0 0 1 0 0 cm\n/Fm1 Do\nQ\nQ\n']);
   });
 
@@ -771,6 +771,12 @@ const inSquare = (index: number): boolean => {
   return column >= 10 && column < 15 && row >= 5 && row < 10;
 };
 
+const drawn =
+  (width: number) =>
+  (content: ContentBuilder): void => {
+    content.lineWidth(width);
+  };
+
 describe('isolating the page’s own content', () => {
   // ISO 32000-1:2008, 8.4.2: q and Q occur in balanced pairs; a path is outside the graphics state (8.4.1), a text object ends with ET (9.4.1), and a marked-content sequence begun in a text object ends in it (14.6.1).
   it.each([
@@ -791,6 +797,64 @@ describe('isolating the page’s own content', () => {
     const document = pageWith('q 2 0 0 2 0 0 cm', '\nQ q', '\n0 0 5 5 re');
     document.page(0).appendContent(latin1Bytes('n'));
     expect(pageContent(document, 0)).toBe('q\nq 2 0 0 2 0 0 cm\nQ q\n0 0 5 5 re\nn\nQ\nQ\nn');
+  });
+
+  // ISO 32000-1:2008, Annex C, Table C.1: at most 28 levels of q.
+  it('wraps the page’s own content once however often content is appended', () => {
+    const document = pageWith('1 w');
+    for (let width = 2; width <= 41; width++) {
+      document.page(0).appendContent(drawn(width));
+    }
+    const appended = Array.from({ length: 40 }, (_, index) => `q\n${String(index + 2)} w\nQ\n`);
+    expect(pageContent(document, 0)).toBe(`q\n1 w\nQ\n${appended.join('')}`);
+  });
+
+  // Raw content is written as given, so the next append isolates it, alone.
+  it('wraps raw content once each and drawn content never', () => {
+    const document = pageWith('1 w');
+    const add = document.page(0);
+    add.appendContent(latin1Bytes('2 w'));
+    add.appendContent(latin1Bytes('3 w'), { isolate: false });
+    add.appendContent(drawn(4), { isolate: false });
+    add.appendContent(latin1Bytes('5 w'));
+    add.appendContent(drawn(6));
+    add.appendContent(drawn(7), { isolate: false });
+    add.appendContent(drawn(8));
+    expect(pageContent(document, 0)).toBe('q\n1 w\nQ\nq\n2 w\n3 w\nq\n4 w\nQ\n\nQ\nq\n5 w\nQ\nq\n6 w\nQ\n\nq\n7 w\nQ\nq\n8 w\nQ\n');
+  });
+
+  it.each<[string, (document: LoadedDocument) => void, string]>([
+    [
+      'a stream it isolated is replaced',
+      document => {
+        document.replaceStreamData(pdfReference(4, 0), latin1Bytes('9 w q'), { filter: 'FlateDecode' });
+      },
+      'q\nq\n9 w q\nQ\nq\n2 w\nQ\n\nQ\nQ\nq\n3 w\nQ\n',
+    ],
+    [
+      'its Contents is cut short',
+      document => {
+        const value = document.get(pdfReference(3, 0));
+        if (value.kind === 'dictionary') {
+          value.entries.set(pdfName('Contents').bytes, pdfReference(4, 0));
+          document.set(pdfReference(3, 0), value);
+        }
+      },
+      'q\n1 w\nQ\nq\n3 w\nQ\n',
+    ],
+    [
+      'an unrelated object is added',
+      document => {
+        document.object(pdfName('Other'));
+      },
+      'q\n1 w\nQ\nq\n2 w\nQ\nq\n3 w\nQ\n',
+    ],
+  ])('reads the page’s content again only when an edit changed it, as when %s', (_, edit, expected) => {
+    const document = pageWith('1 w');
+    document.page(0).appendContent(drawn(2));
+    edit(document);
+    document.page(0).appendContent(drawn(3));
+    expect(pageContent(document, 0)).toBe(expected);
   });
 
   // ISO 32000-1:2008, Annex C, Table C.1: 28 levels, one of them the q every isolation writes.
@@ -893,7 +957,7 @@ describe('appending to malformed pages', () => {
       outcome(() => object(saved, 9)),
       outcome(() => objectText({ kind: 'dictionary', entries: saved.page(0).resources() })),
     ]).toStrictEqual([
-      'q\nq\n0 0 m 10 10 l S\nQ\n0 0 m 5 5 l S\nQ\nq\n0 0 0 1 k\n0 0 10 10 re\nf\nQ\n',
+      'q\n0 0 m 10 10 l S\nQ\nq\n0 0 m 5 5 l S\nQ\nq\n0 0 0 1 k\n0 0 10 10 re\nf\nQ\n',
       expect.stringMatching(/\/Resources 9 0 R>>$/u),
       outcome(() => object(loadDocument(bytes), 9)),
       'ParseError',
