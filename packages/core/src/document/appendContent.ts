@@ -50,16 +50,16 @@ export interface ContentFeatures {
 }
 
 export interface ContentContext extends ResourceContext {
-  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned' | 'changes' | 'objectRevision'>;
+  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned' | 'changes' | 'objectRevision' | 'generationOf'>;
   readonly handles: DocumentHandles;
   /** Objects already written for the document's images and groups. */
   readonly placed: ResourceNumbers;
   readonly fractionDigits: number;
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
   readonly features: ContentFeatures;
-  /** For each page appended to, by its object number, the leading streams of its Contents that together leave the graphics state the page starts with. */
-  readonly settledStreams: Map<number, ReadonlyArray<SettledStream>>;
-  /** What stands for each edit that `settledStreams` and `softMasks` name, so that a replaced edit is told apart without being kept: `settledStreams` holds no data of one. */
+  /** For each page appended to, by its object number, the leading streams of its Contents that together leave the overprint parameters the page starts with. */
+  readonly knownStreams: Map<number, ReadonlyArray<KnownStream>>;
+  /** What stands for each edit that `knownStreams` and `softMasks` name, so that a replaced edit is told apart without being kept: `knownStreams` holds no data of one. */
   readonly editKeys: WeakMap<ObjectChange, symbol>;
   /** The soft masks appends wrote, each by its object number and the key of the edit that wrote it, so that a mask edited or undone since is written again. The table keeps each mask's encoded data for comparison as long as the document lives, whether or not its object still stands, as `placed` keeps the images that use it. */
   readonly softMasks: SoftMasks<{ readonly number: number; readonly edit: symbol | undefined }>;
@@ -70,10 +70,12 @@ export interface ContentContext extends ResourceContext {
   readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly numbers: FontNumbers; readonly tag: string | undefined }>;
 }
 
-/** An item of a Contents array as it was when the streams up to it were found to leave nothing open: the object it names, and the key `editKeys` gives the edit that object had, which an edit since replaces. */
-export interface SettledStream {
+/** An item of a Contents array that leaves the overprint parameters as it finds them, as it was when that was known: the object it names, and the key `editKeys` gives the edit that object had, which an edit since replaces. */
+export interface KnownStream {
   readonly item: PdfDirectObject;
   readonly edit: symbol | undefined;
+  /** Whether it leaves the rest of the graphics state too, and nothing open, where every stream before it does. */
+  readonly settled: boolean;
 }
 
 export interface AppendRequest {
@@ -128,9 +130,10 @@ const NAMING: ReadonlyMap<string, ResourceCategory> = new Map([
 ]);
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
-// Raw content has no builder state, so what it leaves open would take in, or be ended by, whatever is appended after it: a path is not part of the graphics state (ISO 32000-1:2008, 8.4.1), so not even a later Q drops it. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
-const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
+// Raw content has no builder state, so what it leaves open would take in, or be ended by, whatever is appended after it: a path is not part of the graphics state (ISO 32000-1:2008, 8.4.1), so not even a later Q drops it. A resource graphics state or an overprint state it inherits, where `overprintInherited` says it can, can make a white paint invisible, so those paths need the builder instead.
+const checkRawContent = (data: Uint8Array, overprintInherited: () => boolean): void => {
   const scope = new ContentScope();
+  let inherited: boolean | undefined;
   try {
     for (const operation of readContentByteSpans(data, 256)) {
       const { operator, operands } = operation;
@@ -140,7 +143,7 @@ const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
       if (!scope.follow(operation)) {
         throw new ValidationError(`raw content operator ${operator} has nothing of the content's own to act on`, 'raw-content-unchecked');
       }
-      if (!isolate && PAINT.has(operator)) {
+      if (PAINT.has(operator) && (inherited ??= overprintInherited())) {
         throw new ValidationError(`raw content paint ${operator} can inherit overprint settings`, 'raw-content-unchecked');
       }
     }
@@ -509,7 +512,7 @@ const built = (
   context: ContentContext,
   page: PageEntry,
   render: (content: ContentBuilder) => void,
-  isolate: boolean,
+  overprintInherited: (() => boolean) | undefined,
   catalogEdits: Set<FormCatalogEdit>,
 ): (() => Uint8Array) => {
   const taken = new Map<ResourceCategory, TakenNames>();
@@ -559,7 +562,9 @@ const built = (
   });
   // As for created pages, the content is wrapped in q and Q, which counts as one level of the 28 that ISO 32000-1:2008, Annex C allows.
   hooks.maxDepth = 27;
-  hooks.followsContent = !isolate;
+  if (overprintInherited !== undefined) {
+    hooks.overprintInherited = overprintInherited;
+  }
   const session = createContentBuilder(context.fractionDigits, hooks);
   render(session.content);
   refuseUndone(context.handles.records, record);
@@ -623,9 +628,10 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
   throw new ParseError(`the Contents of page ${referenceLabel(page.reference)} is neither a stream nor an array`, 0);
 };
 
-const settledStream = (context: ContentContext, item: PdfDirectObject): SettledStream => ({
+const knownStream = (context: ContentContext, item: PdfDirectObject, settled: boolean): KnownStream => ({
   item,
   edit: item.kind === 'reference' ? editKey(context, item.objectNumber) : undefined,
+  settled,
 });
 
 const sameItem = (left: PdfDirectObject, right: PdfDirectObject): boolean =>
@@ -633,14 +639,38 @@ const sameItem = (left: PdfDirectObject, right: PdfDirectObject): boolean =>
     ? left.objectNumber === right.objectNumber && left.generation === right.generation
     : left.kind === 'null' && right.kind === 'null';
 
-// How many of the page's first streams earlier appends left settled: none once an edit changed one of them or the list they lead.
-const settledCount = (context: ContentContext, page: PageEntry, existing: ReadonlyArray<PdfDirectObject>): number => {
-  const settled = context.settledStreams.get(page.reference.objectNumber) ?? [];
-  const unchanged = settled.every(({ item, edit }, index) => {
+// ISO 32000-1:2008, 7.3.10: a reference to an object the file does not hold reads as null, which draws nothing.
+const absent = (context: ContentContext, item: PdfDirectObject): boolean =>
+  item.kind === 'null' || (item.kind === 'reference' && context.objects.generationOf(item.objectNumber) === undefined);
+
+// The page's first streams known to leave the overprint parameters as the page starts with them: those earlier appends recorded, unless an edit changed one of them or the list they lead since, and the items after them that name no object.
+const knownStreams = (context: ContentContext, page: PageEntry, existing: ReadonlyArray<PdfDirectObject>): Array<KnownStream> => {
+  const recorded = context.knownStreams.get(page.reference.objectNumber) ?? [];
+  const unchanged = recorded.every(({ item, edit }, index) => {
     const current = existing[index];
-    return current !== undefined && sameItem(current, item) && settledStream(context, current).edit === edit;
+    return current !== undefined && sameItem(current, item) && knownStream(context, current, false).edit === edit;
   });
-  return unchanged ? settled.length : 0;
+  const known = unchanged ? [...recorded] : [];
+  for (const item of existing.slice(known.length)) {
+    if (!absent(context, item)) {
+      break;
+    }
+    known.push(knownStream(context, item, false));
+  }
+  return known;
+};
+
+// Whether content appended to the page as it is now can inherit overprint parameters other than the initial ones, which only a reading of the content before it could tell; asked again without an edit in between, it answers from the last reading.
+const overprintInheritance = (context: ContentContext, page: PageEntry): (() => boolean) => {
+  let read: { readonly revision: number; readonly inherited: boolean } | undefined;
+  return () => {
+    const revision = context.objects.objectRevision;
+    if (read?.revision !== revision) {
+      const existing = existingContents(context, page);
+      read = { revision, inherited: knownStreams(context, page, existing).length < existing.length };
+    }
+    return read.inherited;
+  };
 };
 
 /**
@@ -651,8 +681,9 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   const catalogEdits = new Set<FormCatalogEdit>();
   let write: () => Uint8Array;
   const drawn = typeof request.content === 'function';
+  const overprintInherited = request.isolate ? undefined : overprintInheritance(context, page);
   if (typeof request.content === 'function') {
-    write = built(context, page, request.content, request.isolate, catalogEdits);
+    write = built(context, page, request.content, overprintInherited, catalogEdits);
   } else {
     // One copy, so the bytes written are the bytes checked; set reads indexed bytes and never calls the content's own iterator.
     const { length } = request.content;
@@ -661,13 +692,15 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
     }
     const raw = allocate(Uint8Array, length, 'the raw content');
     raw.set(request.content);
-    checkRawContent(raw, request.isolate);
+    checkRawContent(raw, overprintInherited ?? (() => false));
     write = () => raw;
   }
   // Read before anything the content uses is written, so that a page whose content is refused has cost no walk of the other pages' resources.
   const existing = existingContents(context, page);
   // Streams an earlier append isolated are not wrapped again, so that content appended many times nests no deeper than content appended once (ISO 32000-1:2008, Annex C, Table C.1: 28 levels).
-  const settled = existing.slice(0, settledCount(context, page, existing));
+  const known = knownStreams(context, page, existing);
+  const unsettled = known.findIndex(stream => !stream.settled);
+  const settled = existing.slice(0, unsettled === -1 ? known.length : unsettled);
   const following = existing.slice(settled.length);
   const isolation = request.isolate && following.length > 0 ? context.isolation(following) : undefined;
   const data = write();
@@ -687,12 +720,9 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   for (const update of catalogEdits) {
     context.updateCatalog(update);
   }
-  if (isolation !== undefined || following.length === 0) {
-    // Drawn content is a q and Q of its own, while raw content is written as given and can leave the state changed.
-    const settledNow = drawn ? streams : before;
-    context.settledStreams.set(
-      page.reference.objectNumber,
-      settledNow.map(item => settledStream(context, item)),
-    );
+  const knownBefore = isolation === undefined ? known : before.map(item => knownStream(context, item, true));
+  if (knownBefore.length === before.length) {
+    // Drawn content is a q and Q of its own, while raw content is written as given and can leave the state changed, though not the overprint parameters, which only the gs it is refused sets (ISO 32000-1:2008, 8.4.1, Table 53).
+    context.knownStreams.set(page.reference.objectNumber, [...knownBefore, knownStream(context, added, drawn)]);
   }
 };
