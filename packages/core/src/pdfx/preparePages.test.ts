@@ -367,9 +367,11 @@ describe('pdfx page preparation', () => {
   it.each<[string, string, Array<number>]>([
     ['a plain image', '', []],
     ['an image with SMask', '/SMask 6 0 R', [0]],
+    ['a JPEG 2000 image whose data holds opacity', '/Filter/JPXDecode/SMaskInData 1', [0]],
+    ['a JPEG 2000 image whose opacity is ignored', '/Filter/JPXDecode/SMaskInData 0', []],
     ['an image with Mask', '/Mask[0 0]', [0]],
   ])('reads %s', (_, mask, groups) => {
-    // ISO 32000-1:2008, 11.6.5.3: an SMask entry gives an image a soft mask; preparePdfX4Pages also counts a Mask entry (8.9.6) as needing a page group.
+    // ISO 32000-1:2008, 11.6.5.3 and Table 89: an SMask entry, or an SMaskInData of 1 or 2, gives an image a soft mask; preparePdfX4Pages also counts a Mask entry (8.9.6) as needing a page group.
     const document = single('<</XObject<</Im1 5 0 R>>>>', streamBody('', '/Im1 Do'), [
       { number: 5, body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8${mask}`, 'x') },
       { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'x') },

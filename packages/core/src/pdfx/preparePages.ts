@@ -2,9 +2,10 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { EffectiveBoxes } from '../document/loadedPage.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
+import { isSoftMaskedImage, isTransparentState } from '../content/compositing.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
@@ -13,7 +14,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { pt } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
-import { dictionaryOf, latin1, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
 /** Adds the default TrimBox when a page has neither TrimBox nor ArtBox by default; `refuse` instead raises ValidationError without a reason under ISO 32000-1:2008, 14.11.2 and Table 30. */
@@ -81,24 +82,6 @@ const directText = (value: PdfDirectObject, parts: Array<string>): void => {
       }
       parts.push('>');
   }
-};
-
-const transparentState = (internals: DocumentInternals, state: PdfDictionaryEntries): boolean => {
-  const { objects } = internals;
-  const fill = objects.deref(state.get(key('ca')));
-  const stroke = objects.deref(state.get(key('CA')));
-  const fillAlpha = numberOf(fill);
-  const strokeAlpha = numberOf(stroke);
-  if ((fillAlpha !== undefined && fillAlpha < 1) || (strokeAlpha !== undefined && strokeAlpha < 1)) {
-    return true;
-  }
-  const mask = objects.deref(state.get(key('SMask')));
-  if (mask !== undefined && nameOf(mask) !== 'None') {
-    return true;
-  }
-  const blend = objects.deref(state.get(key('BM')));
-  const modes = blend?.kind === 'array' ? blend.items.map(item => nameOf(objects.deref(item))) : [nameOf(blend)];
-  return modes.some(mode => mode !== undefined && mode !== 'Normal' && mode !== 'Compatible');
 };
 
 /** A resource name that content selects, with the operator that selects it. */
@@ -199,6 +182,7 @@ class TransparencyScan {
   private readonly glyphUses = new Map<string, ReadonlyMap<string, Use>>();
   private readonly charProcsUses = new Map<string, ReadonlyArray<Use>>();
   private readonly reading = new Set<string>();
+  private readonly deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.internals.objects.deref(value);
   private steps = 0;
   private depth = 0;
 
@@ -337,7 +321,8 @@ class TransparencyScan {
     const subtype = nameOf(subtypeValue);
     if (subtype === 'Image') {
       this.seen.add(text);
-      return object.dictionary.has(key('SMask')) || object.dictionary.has(key('Mask'));
+      // A Mask entry (ISO 32000-1:2008, 8.9.6) leaves an image opaque where it is painted, but gives the page a group too.
+      return isSoftMaskedImage(object.dictionary, this.deref) || object.dictionary.has(key('Mask'));
     }
     if (subtype !== 'Form' && !appearance) {
       this.skipped.add(text);
@@ -373,7 +358,7 @@ class TransparencyScan {
     }
     const entries = pattern.kind === 'stream' ? pattern.dictionary : pattern.entries;
     const state = entriesOf(this.internals, entries.get(key('ExtGState')));
-    if (state !== undefined && transparentState(this.internals, state)) {
+    if (state !== undefined && isTransparentState(state, this.deref)) {
       return true;
     }
     if (pattern.kind !== 'stream') {
@@ -556,7 +541,7 @@ class TransparencyScan {
         return this.pattern(lookup.patterns?.get(name));
       case 'gs': {
         const state = entriesOf(this.internals, lookup.states?.get(name));
-        if (state !== undefined && transparentState(this.internals, state)) {
+        if (state !== undefined && isTransparentState(state, this.deref)) {
           return true;
         }
         // ISO 32000-1:2008, 8.4.5, Table 58: a Font entry is an array of a font and a size, and gs selects that font as Tf does.

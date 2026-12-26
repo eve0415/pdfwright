@@ -289,6 +289,8 @@ On a page with neither TrimBox nor ArtBox, the default adds a TrimBox equal to t
 
 Pages whose content invokes transparency gain an isolated DeviceCMYK page group when they have no group already.
 
+An image invokes it with an `SMask` entry or with `SMaskInData` 1 or 2, which says that its JPEG 2000 data holds opacity (ISO 32000-1:2008, Table 89). An image with a `Mask` entry, a stencil or colour key mask, counts here too, although it paints opaquely.
+
 An annotation's normal appearance stream is read as a form XObject whatever its `Subtype`, unless that marks it as an image, because [ISO 32000-1:2008, 12.5.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) makes every appearance stream a form XObject. One whose content cannot be decoded is refused with `ValidationError` `unreadable-resource`, as a form is.
 
 A Type 3 glyph procedure is read for transparency with the Resources of each font that shows it.

@@ -1,3 +1,4 @@
+import type { Compositing } from '../content/compositing.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -6,12 +7,13 @@ import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
+import { stateCompositing } from '../content/compositing.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
-import { nameOf, numberOf } from '../object/objectValues.ts';
+import { nameOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
@@ -25,12 +27,6 @@ export interface GroupConversionReport {
   readonly blendingSpaceChanges: Readonly<Record<'blendMode' | 'alpha' | 'softMask', number>>;
   readonly keptLuminosityGroups: number;
   readonly approximateLuminosityGroups: number;
-}
-
-interface Compositing {
-  readonly blendMode: boolean;
-  readonly alpha: boolean;
-  readonly softMask: boolean;
 }
 
 interface GroupPlan {
@@ -73,21 +69,6 @@ const usedState = (scan: Scan, resources: PdfDictionaryEntries, name: Uint8Array
   return state?.kind === 'dictionary' ? state.entries : undefined;
 };
 
-const stateFlags = (scan: Scan, entries: PdfDictionaryEntries): Compositing => {
-  const blend = scan.internals.objects.deref(entries.get(pdfName('BM').bytes));
-  const modes = blend?.kind === 'array' ? blend.items.map(item => nameOf(scan.internals.objects.deref(item))) : [nameOf(blend)];
-  const fillValue = scan.internals.objects.deref(entries.get(pdfName('ca').bytes));
-  const strokeValue = scan.internals.objects.deref(entries.get(pdfName('CA').bytes));
-  const alpha = numberOf(fillValue);
-  const strokeAlpha = numberOf(strokeValue);
-  const mask = scan.internals.objects.deref(entries.get(pdfName('SMask').bytes));
-  return {
-    blendMode: modes.some(mode => mode !== undefined && mode !== 'Normal' && mode !== 'Compatible'),
-    alpha: (alpha !== undefined && alpha < 1) || (strokeAlpha !== undefined && strokeAlpha < 1),
-    softMask: mask !== undefined && nameOf(mask) !== 'None',
-  };
-};
-
 const compositing = (scan: Scan, bytes: StreamBytes | ReadonlyArray<StreamBytes>, resources: PdfDictionaryEntries): Compositing => {
   let blendMode = false;
   let alpha = false;
@@ -104,7 +85,7 @@ const compositing = (scan: Scan, bytes: StreamBytes | ReadonlyArray<StreamBytes>
     if (state === undefined) {
       continue;
     }
-    const flags = stateFlags(scan, state);
+    const flags = stateCompositing(state, value => scan.internals.objects.deref(value));
     blendMode ||= flags.blendMode;
     alpha ||= flags.alpha;
     softMask ||= flags.softMask;
