@@ -5,9 +5,10 @@ import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImage
 import { deflateZlib, inflateZlib, isUint8Array, joinFlateRuns, md5 } from '@pdfwright/core/codec';
 import { assert, describe, expect, it } from 'vitest';
 
+import { sampleBytes } from '../testing/sampleBytes.ts';
 import { storedBlockData } from '../testing/storedDeflate.ts';
 
-import { complementHasInk, createRasterPlaneStore, runIdentity, sampleBytes, sampleIdentity } from './rasterPlanes.ts';
+import { complementHasInk, createRasterPlaneStore, invertedPieces, runIdentity, sampleIdentity, samplePieces } from './rasterPlanes.ts';
 
 const samples = Uint8Array.of(0, 41, 203, 255, 7, 9);
 const layout = { width: 3, height: 2, components: 1 } as const;
@@ -23,11 +24,24 @@ const compressed = (
 // The MD5 digest of a checksum as 4 bytes and a length as 8 bytes, most significant first, written out byte by byte.
 const checksumDigest = (checksum: ReadonlyArray<number>, length: ReadonlyArray<number>): Uint8Array => md5(Uint8Array.from([...checksum, ...length]));
 
+const cut = (bytes: Uint8Array) => [bytes.slice(0, 65_536), bytes.slice(65_536)];
+
 describe('raster samples', () => {
   it('read the same from an array and from a compressed plane', () => {
-    expect([sampleBytes(samples), sampleBytes(compressed())]).toStrictEqual([samples, samples]);
+    expect([[...samplePieces(samples)], [...samplePieces(compressed())]]).toStrictEqual([[samples], [samples]]);
     const identity = { digest: md5(samples), checksum: false };
     expect([sampleIdentity(samples), sampleIdentity(compressed()), runIdentity(compressed().run)]).toStrictEqual([identity, identity, identity]);
+  });
+
+  it('come in order in pieces of at most 64 KiB, as they are or as 255 less each', () => {
+    // 90,000 samples of period 251, which divides no piece, so a piece lost, repeated or out of place changes the bytes.
+    const size = { width: 300, height: 300, components: 1 } as const;
+    const values = Uint8Array.from({ length: 90_000 }, (_, index) => index % 251);
+    const complement = values.map(sample => 255 - sample);
+    for (const given of [values, compressed(undefined, values, size)]) {
+      expect([...samplePieces(given)]).toStrictEqual(cut(values));
+      expect([...invertedPieces(given)]).toStrictEqual(cut(complement));
+    }
   });
 
   // The Adler-32 (RFC 1950, 2.2 and 9) of the ASCII bytes of "Wikipedia" is 0x11e60398, which zlib's adler32 returns too.

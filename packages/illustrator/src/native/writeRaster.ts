@@ -6,8 +6,7 @@ import type { NativePlane, NativeWriter } from './nativeWriter.ts';
 import { UnsupportedFeatureError } from '@pdfwright/core';
 
 import { coordinateNumber } from '../model/coordinateNumber.ts';
-import { invertedSamples } from '../model/invertedSamples.ts';
-import { checkPlaneLayout, createRasterPlaneStore, runIdentity, sampleBytes, sampleIdentity } from '../model/rasterPlanes.ts';
+import { checkPlaneLayout, createRasterPlaneStore, invertedPieces, runIdentity, sampleIdentity, samplePieces } from '../model/rasterPlanes.ts';
 
 import { objectLine } from './blendModeCodes.ts';
 import { formatNativeNumber } from './formatNativeNumber.ts';
@@ -162,7 +161,7 @@ export const writeRaster = (writer: NativeWriter, item: RasterItem, options: Nat
       plane: {
         byteLength: width * height * count,
         identity: digest,
-        bytes: () => (inverted ? invertedSamples(sampleBytes(values)) : sampleBytes(values)),
+        pieces: () => (inverted ? invertedPieces(values) : samplePieces(values)),
         run: () => (inverted ? planes.inverted(compressed()) : compressed().run),
       },
       role: checksum ? `${role}-adler32` : role,

@@ -115,7 +115,7 @@ export const writeNativeCopy = (
   return { writer, metaDataLength };
 };
 
-// The form of PDFs saved with editing capabilities digests the layers' bytes, rasters included. They are digested where the one array of the copy holds them, so that they are not joined in a second array and each plane is read once, and the identifiers, which stand before them, are then written over pending ones.
+// The form of PDFs saved with editing capabilities digests the layers' bytes, rasters included. They are digested where the one array of the copy holds them, so that they are not joined in a second array and no plane is decompressed again for the digest, and the identifiers, which stand before them, are then written over pending ones.
 const writeEditableCopy = (document: IllustratorDocument, options: WriteNativeOptions, prepared: PreparedDocument): NativeData => {
   const layers = writeLayers(document, options, prepared);
   const pending = document.artboards.map(() => PENDING_UUID);

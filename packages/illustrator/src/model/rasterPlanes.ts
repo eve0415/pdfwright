@@ -4,7 +4,7 @@ import type { ImagePlane, PreparedImage } from '@pdfwright/core';
 import type { DeflateOptions, FlateRun } from '@pdfwright/core/codec';
 
 import { contiguousStreamBytes, createImagePlaneEncoder, isImagePlane, prepareImagePlanes, uniformImagePlane } from '@pdfwright/core';
-import { allocateBytes, createFlateRunEncoder, inflateChunks, inflateZlib, joinFlateRuns, md5, isUint8Array } from '@pdfwright/core/codec';
+import { allocateBytes, createFlateRunEncoder, inflateChunks, joinFlateRuns, md5, isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 
@@ -19,9 +19,26 @@ export interface PlaneLayout {
 
 const zlibBytes = (plane: ImagePlane): Uint8Array => contiguousStreamBytes(joinFlateRuns([plane.run]));
 
-/** The samples in one array, decompressed when they are a plane. */
-export const sampleBytes = (samples: RasterSamples): Uint8Array =>
-  isUint8Array(samples) ? samples : inflateZlib(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength }).data;
+// The size of the chunks inflateChunks yields.
+const PIECE_BYTES = 65_536;
+
+/** The samples in order in pieces of at most 64 KiB: views of an array, or arrays a plane is decompressed into as they are read, so that no array holds the whole plane. */
+export const samplePieces = function* (samples: RasterSamples): Generator<Uint8Array> {
+  if (!isUint8Array(samples)) {
+    yield* inflateChunks(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength, copyInput: false });
+    return;
+  }
+  for (let offset = 0; offset < samples.length; offset += PIECE_BYTES) {
+    yield samples.subarray(offset, offset + PIECE_BYTES);
+  }
+};
+
+/** 255 less each of the samples, in pieces as `samplePieces` gives them, each a new array. */
+export const invertedPieces = function* (samples: RasterSamples): Generator<Uint8Array> {
+  for (const piece of samplePieces(samples)) {
+    yield invertedSamples(piece);
+  }
+};
 
 /** The MD5 digest a raster's identifiers are made from, and whether it is the digest of a checksum rather than of the samples. */
 export interface SampleIdentity {
@@ -56,8 +73,8 @@ export const complementHasInk = (samples: RasterSamples): boolean => {
   if (samples.nonzero[0] === false) {
     return true;
   }
-  for (const chunk of inflateChunks(zlibBytes(samples), { maxOutputBytes: samples.run.byteLength, copyInput: false })) {
-    if (chunk.some(sample => sample < 255)) {
+  for (const piece of samplePieces(samples)) {
+    if (piece.some(sample => sample < 255)) {
       return true;
     }
   }
@@ -82,8 +99,8 @@ export const checkPlaneLayout = (samples: RasterSamples, layout: PlaneLayout): v
 
 const invertedRun = (plane: ImagePlane, options: DeflateOptions): FlateRun => {
   const encoder = createFlateRunEncoder(options);
-  for (const chunk of inflateChunks(zlibBytes(plane), { maxOutputBytes: plane.run.byteLength, copyInput: false })) {
-    encoder.push(invertedSamples(chunk));
+  for (const piece of invertedPieces(plane)) {
+    encoder.push(piece);
   }
   return encoder.finish();
 };

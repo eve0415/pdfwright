@@ -7,12 +7,13 @@ import { escapeNativeString } from './nativeString.ts';
 
 export type NativeToken = string | { readonly utf8: string };
 
-/** A raster plane as the native copy stores it, made in an array or as a compressed run only when it is asked for. */
+/** A raster plane as the native copy stores it, made in pieces or as a compressed run only when it is asked for. */
 export interface NativePlane {
   readonly byteLength: number;
   /** The MD5 digest the plane's identifier is made from: of the samples the raster gives, which differ from the plane's bytes when they are stored inverted, or, for a plane made without a digest, of its Adler-32 checksum and byte length. */
   readonly identity: Uint8Array;
-  readonly bytes: () => Uint8Array;
+  /** The plane's bytes in order, `byteLength` of them, each piece made as it is read. */
+  readonly pieces: () => Iterable<Uint8Array>;
   readonly run: () => FlateRun;
 }
 
@@ -145,8 +146,10 @@ export const createNativeWriter = (): NativeWriter => {
     const output = allocateBytes(offset, 'the native data');
     let position = 0;
     for (const chunk of chunks) {
-      output.set(isUint8Array(chunk) ? chunk : chunk.bytes(), position);
-      position += chunk.byteLength;
+      for (const piece of isUint8Array(chunk) ? [chunk] : chunk.pieces()) {
+        output.set(piece, position);
+        position += piece.length;
+      }
     }
     return output;
   };

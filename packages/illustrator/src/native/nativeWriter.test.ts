@@ -34,7 +34,8 @@ const inverted = (samples: Uint8Array): NativePlane => {
   return {
     byteLength: bytes.length,
     identity: md5(samples),
-    bytes: () => bytes,
+    // One sample a piece, so that a writer that keeps only one of a plane's pieces, or puts them at one place, writes other bytes.
+    pieces: () => Array.from(bytes, byte => Uint8Array.of(byte)),
     run: () => {
       const run = createFlateRunEncoder();
       run.push(bytes);
