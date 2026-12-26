@@ -38,6 +38,14 @@ it('requires both SOI bytes before accepting a JPEG end marker', () => {
   }
 });
 
+// ITU-T T.81 (1992), B.1.1.2: "Any marker may optionally be preceded by any number of fill bytes, which are bytes assigned code X'FF'".
+it('reads a JPEG with a fill byte before a segment and before EOI to the end of EOI', () => {
+  const bytes = Uint8Array.of(0xff, 0xd8, 0xff, 0xff, 0xfe, 0, 2, 0xff, 0xff, 0xd9);
+  for (const input of [bytes, ...atEveryCut(bytes)]) {
+    expect(jpegEnd(byteView(input))).toBe(10);
+  }
+});
+
 const text = (bytes: Uint8Array): string => latin1Text(bytes);
 
 // Whether every renderer ends the data of the inline image of the content where this reads it, with the space given and a budget of `budget` bytes.

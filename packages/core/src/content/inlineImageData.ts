@@ -92,10 +92,10 @@ const firstFilter = (parameters: ReadonlyArray<PdfDirectObject>): FirstFilter | 
   return FIRST_FILTERS.get(nameOf(filter?.kind === 'array' ? filter.items[0] : filter) ?? '');
 };
 
-export const MARKER = 0xff;
+const MARKER = 0xff;
 
 // ITU-T T.81 (1992), B.1.1.3: RSTm (0xD0 to 0xD7), SOI, EOI and TEM stand alone; every other marker begins a segment with a length.
-export const isRestart = (code: number): boolean => code >= 0xd0 && code <= 0xd7;
+const isRestart = (code: number): boolean => code >= 0xd0 && code <= 0xd7;
 
 // Bytes per entry of the tables of run ends.
 const BLOCK = 64;
@@ -156,6 +156,50 @@ const whitespaceContinues = (bytes: ByteView, position: number): boolean => isWh
 // ITU-T T.81 (1992), B.1.1.5: entropy-coded data runs to the next marker that is not a stuffed 0xFF00 or an RSTm; the last byte of the stream cannot start a marker.
 export const scanContinues = (bytes: ByteView, position: number): boolean =>
   position + 1 < bytes.length && !(byteAt(bytes, position) === MARKER && byteAt(bytes, position + 1) !== 0 && !isRestart(byteAt(bytes, position + 1) ?? 0));
+
+/** Whether the SOI marker a JPEG starts with is at `position` (ITU-T T.81 (1992), B.1.1.3). */
+export const startsJpeg = (bytes: ByteView, position: number): boolean => byteAt(bytes, position) === MARKER && byteAt(bytes, position + 1) === 0xd8;
+
+/**
+ * The offset after the EOI marker that the markers of a JPEG from `from`, the position after its SOI, lead to, or undefined where they lead to none.
+ * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4), and the entropy-coded data after SOS up to the position `scanEnd` gives for its start (B.1.1.5).
+ * `enter` is asked at each position of a marker before it is read, and false ends the walk there.
+ */
+export const jpegEoiEnd = (
+  bytes: ByteView,
+  from: number,
+  scanEnd: (from: number) => number,
+  enter: (position: number) => boolean = () => true,
+): number | undefined => {
+  let position = from;
+  while (position + 1 < bytes.length && enter(position)) {
+    if (byteAt(bytes, position) !== MARKER) {
+      return undefined;
+    }
+    const code = byteAt(bytes, position + 1) ?? 0;
+    if (code === 0xd9) {
+      return position + 2;
+    }
+    // B.1.1.2: "Any marker may optionally be preceded by any number of fill bytes, which are bytes assigned code X'FF'".
+    if (code === MARKER) {
+      position++;
+      continue;
+    }
+    if (code === 0x01 || isRestart(code)) {
+      position += 2;
+      continue;
+    }
+    const length = (byteAt(bytes, position + 2) ?? 0) * 256 + (byteAt(bytes, position + 3) ?? 0);
+    if (position + 3 >= bytes.length || length < 2) {
+      return undefined;
+    }
+    position += 2 + length;
+    if (code === 0xda && position < bytes.length) {
+      position = scanEnd(position);
+    }
+  }
+  return undefined;
+};
 
 // How many bytes after an EI tell whether content follows it: compressed data almost never has so many printable or white-space bytes in a row.
 const CONTENT_BYTES = 16;
@@ -310,55 +354,37 @@ export class InlineImageEnds {
 
   /**
    * The position of the EI after the JPEG that starts at `start`, or undefined when the bytes are not a JPEG whose markers lead to an EOI that EI follows, with or without white space between them.
-   * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4) and entropy-coded data up to the next marker (B.1.1.5), so that bytes inside a COM segment or the scan data never end it.
+   * The markers are followed as `jpegEoiEnd` follows them, so that bytes inside a COM segment or the scan data never end it.
    */
   jpegEi(start: number): number | undefined {
-    const { bytes } = this;
-    if (byteAt(bytes, start) !== MARKER || byteAt(bytes, start + 1) !== 0xd8) {
+    if (!startsJpeg(this.bytes, start)) {
       return undefined;
     }
-    const found = this.walkMarkers(start + 2, false);
+    const found = this.eiAfterEoi(start + 2, false);
     if (found === undefined) {
       // The same walk again, which notes each position it passes: a list of them would hold a number for each fill byte or RSTm.
-      this.walkMarkers(start + 2, true);
+      this.eiAfterEoi(start + 2, true);
     }
     return found;
   }
 
   // Follows the markers from `from` to an EOI and the EI after it; undefined where they lead to none, or to a position an earlier walk failed from. With `failing`, each position passed is recorded as one a walk fails from.
-  private walkMarkers(from: number, failing: boolean): number | undefined {
-    const { bytes } = this;
-    let position = from;
-    while (position + 1 < bytes.length && !this.failedFrom(position)) {
-      if (failing) {
-        this.fail(position);
-      }
-      const code = byteAt(bytes, position + 1) ?? 0;
-      if (byteAt(bytes, position) !== MARKER) {
-        return undefined;
-      }
-      if (code === 0xd9) {
-        return this.eiAfter(position + 2);
-      }
-      // B.1.1.2: "Any marker may optionally be preceded by any number of fill bytes, which are bytes assigned code X'FF'".
-      if (code === MARKER) {
-        position++;
-        continue;
-      }
-      if (code === 0x01 || isRestart(code)) {
-        position += 2;
-        continue;
-      }
-      const length = (byteAt(bytes, position + 2) ?? 0) * 256 + (byteAt(bytes, position + 3) ?? 0);
-      if (position + 3 >= bytes.length || length < 2) {
-        return undefined;
-      }
-      position += 2 + length;
-      if (code === 0xda && position < bytes.length) {
-        position = this.scans.end(position);
-      }
-    }
-    return undefined;
+  private eiAfterEoi(from: number, failing: boolean): number | undefined {
+    const end = jpegEoiEnd(
+      this.bytes,
+      from,
+      scan => this.scans.end(scan),
+      position => {
+        if (this.failedFrom(position)) {
+          return false;
+        }
+        if (failing) {
+          this.fail(position);
+        }
+        return true;
+      },
+    );
+    return end === undefined ? undefined : this.eiAfter(end);
   }
 
   private failedFrom(position: number): boolean {

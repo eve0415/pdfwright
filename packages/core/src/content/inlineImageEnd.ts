@@ -13,7 +13,7 @@ import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView } from '../object/spanView.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-import { endsAtFirstEi, isRestart, MARKER, scanContinues } from './inlineImageData.ts';
+import { endsAtFirstEi, jpegEoiEnd, scanContinues, startsJpeg } from './inlineImageData.ts';
 import { inlineImageParameters } from './inlineImageParameters.ts';
 
 const hasEi = (bytes: ByteView): boolean => {
@@ -125,41 +125,18 @@ const INLINE_FILTERS: ReadonlyMap<string, string> = new Map([
 
 const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
-/**
- * The offset after the EOI marker of the JPEG at the start of `bytes`, or undefined when the bytes are not a JPEG whose markers lead to one.
- * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4) and entropy-coded data up to the next marker that is not a stuffed 0xFF00 or an RSTm (B.1.1.5), each byte read once.
- */
+/** The offset after the EOI marker of the JPEG at the start of `bytes`, or undefined when the bytes are not a JPEG whose markers lead to one (`jpegEoiEnd`), each byte read once. */
 export const jpegEnd = (bytes: ByteView): number | undefined => {
-  if (byteAt(bytes, 0) !== MARKER || byteAt(bytes, 1) !== 0xd8) {
+  if (!startsJpeg(bytes, 0)) {
     return undefined;
   }
-  let position = 2;
-  while (position + 1 < bytes.length && byteAt(bytes, position) === MARKER) {
-    const code = byteAt(bytes, position + 1) ?? 0;
-    if (code === 0xd9) {
-      return position + 2;
-    }
-    // B.1.1.2: "Any marker may optionally be preceded by any number of fill bytes".
-    if (code === MARKER) {
+  return jpegEoiEnd(bytes, 2, from => {
+    let position = from;
+    while (position < bytes.length && scanContinues(bytes, position)) {
       position++;
-      continue;
     }
-    if (code === 0x01 || isRestart(code)) {
-      position += 2;
-      continue;
-    }
-    const length = (byteAt(bytes, position + 2) ?? 0) * 256 + (byteAt(bytes, position + 3) ?? 0);
-    if (position + 3 >= bytes.length || length < 2) {
-      return undefined;
-    }
-    position += 2 + length;
-    if (code === 0xda) {
-      while (position < bytes.length && scanContinues(bytes, position)) {
-        position++;
-      }
-    }
-  }
-  return undefined;
+    return position;
+  });
 };
 
 /**
