@@ -3,18 +3,17 @@ import type { InspectWarning, InspectWarningCode } from '../../content/inspectWa
 import type {
   AnnotationSelection,
   ColorSpaceUse,
-  ContentLimits,
   ContentSource,
   DrawEvent,
   DrawnEvent,
   DrawShape,
   InterpretControl,
-  InterpreterLimits,
   InterpretOptions,
   MarkedContent,
   MissingAppearanceEvent,
   PaintEvent,
 } from '../../content/interpreter.ts';
+import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
@@ -32,11 +31,11 @@ import {
   INSPECTION_KEPT_CONTENT_LIMITS,
   interpretationHolders,
   interpretPage,
-  interpreterLimits,
   paintAlpha,
   paintOverprint,
   paintOverprintMode,
 } from '../../content/interpreter.ts';
+import { interpreterLimits } from '../../content/interpreterLimits.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';

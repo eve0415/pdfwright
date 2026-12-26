@@ -17,7 +17,8 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { CLIP_GLYPH_BYTES, drawGlyphAt, interpretPage, MAX_CLIP_GLYPHS, paintAlpha } from './interpreter.ts';
+import { drawGlyphAt, interpretPage, paintAlpha } from './interpreter.ts';
+import { CLIP_GLYPH_BYTES, MAX_CLIP_GLYPHS } from './interpreterLimits.ts';
 import { OptionalContent } from './optionalContent.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from './rawPath.ts';
 

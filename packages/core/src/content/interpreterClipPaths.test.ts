@@ -11,7 +11,8 @@ import { inOperation } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { CLIP_PATH_BYTES, interpretPage, MAX_CLIP_PATHS } from './interpreter.ts';
+import { interpretPage } from './interpreter.ts';
+import { CLIP_PATH_BYTES, MAX_CLIP_PATHS } from './interpreterLimits.ts';
 import { PATH_POINT_BYTES } from './rawPath.ts';
 
 const SIMPLE_FONT: TestObject = { number: 101, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[667]>>' };

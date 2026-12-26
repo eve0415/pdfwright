@@ -31,7 +31,8 @@ import type {
   WalkPaintsOptions,
 } from './walkPaints.ts';
 
-import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS, drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
+import { drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
+import { CLIP_COPY_GLYPH_POINTS, DRAWN_CLIP_PATH_BYTES, DRAWN_CLIP_PATHS } from '../../content/interpreterLimits.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE } from '../../content/rawPath.ts';
 import { requireInternals } from '../../document/documentInternals.ts';
 import { optionReader } from '../../error/optionReader.ts';

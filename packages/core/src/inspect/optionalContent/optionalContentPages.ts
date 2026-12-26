@@ -1,6 +1,7 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { AnnotationSelection, InterpreterLimits, MarkedContent, PaintEvent } from '../../content/interpreter.ts';
+import type { AnnotationSelection, MarkedContent, PaintEvent } from '../../content/interpreter.ts';
+import type { InterpreterLimits } from '../../content/interpreterLimits.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';

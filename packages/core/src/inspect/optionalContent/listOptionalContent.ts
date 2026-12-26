@@ -1,5 +1,6 @@
 import type { InspectWarning, InspectWarningReason } from '../../content/inspectWarning.ts';
-import type { AnnotationSelection, ContentLimits } from '../../content/interpreter.ts';
+import type { AnnotationSelection } from '../../content/interpreter.ts';
+import type { ContentLimits } from '../../content/interpreterLimits.ts';
 import type { OrderNode } from '../../content/optionalContentOrder.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
@@ -9,7 +10,8 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfReference } from '../../object/pdfObject.ts';
 
 import { inspectWarning, MAX_INSPECT_WARNINGS } from '../../content/inspectWarning.ts';
-import { inspectedAnnotations, interpreterLimits } from '../../content/interpreter.ts';
+import { inspectedAnnotations } from '../../content/interpreter.ts';
+import { interpreterLimits } from '../../content/interpreterLimits.ts';
 import { Reads, readConfiguration } from '../../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';

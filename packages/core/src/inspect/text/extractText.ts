@@ -3,15 +3,14 @@ import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type {
   AnnotationSelection,
-  ContentLimits,
   ContentSource,
   CoverEvent,
   GlyphDrawnEvent,
   GraphicsState,
-  InterpreterLimits,
   MarkedContent,
   TextShowEvent,
 } from '../../content/interpreter.ts';
+import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { ObjectEditHistory } from '../../document/editedObjects.ts';
@@ -31,7 +30,8 @@ import type { ActualTextSpan } from './textUnits.ts';
 import { Clip, KeptClips } from '../../content/clip.ts';
 import { colorSpaceFamily, processComponents } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { inspectedAnnotations, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { inspectedAnnotations, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage } from '../../content/interpreter.ts';
+import { interpreterLimits } from '../../content/interpreterLimits.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
