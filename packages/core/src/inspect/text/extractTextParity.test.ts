@@ -87,7 +87,7 @@ it.each([
     content: 'q 10 18 9 13 re W n BT /F 10 Tf 10 20 Td (ABC) Tj ET Q 9 17 8 14 re f /OC /Hidden BDC BT /F 12 Tf 30 60 Td (Hidden) Tj ET EMC Mystery',
     intended: 'BC',
     split: undefined,
-    expected: '302bb74e18515e118ddca75d522a9d57293d150085dc1cc3a8b4319489fa3f41',
+    expected: '1790ae1e92fec7272aa5e59aa659f6eb3e92970284e10c63a0c156030a11cb31',
   },
   {
     name: 'skewed and rotated vertical text with fractional offsets',

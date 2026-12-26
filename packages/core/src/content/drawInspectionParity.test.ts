@@ -157,7 +157,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints ed6d062d3d391d9e 8275 []',
       'walkPaints once-per-state c6b2f59c3383e720 8275 []',
-      'extractText 56fc39fd3a2925d9 7473 []',
+      'extractText 56fc39fd3a2925d9 10161 []',
       'listColorants d2bedfdc9404b29d 30268 []',
       'listFonts ba5560a2606995b9 31653 []',
     ],
@@ -167,7 +167,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints da105232f8e37236 8003 []',
       'walkPaints once-per-state 8569db8b690b9f54 8003 []',
-      'extractText 56fc39fd3a2925d9 7197 []',
+      'extractText 56fc39fd3a2925d9 8989 []',
       'listColorants d2bedfdc9404b29d 30244 []',
       'listFonts ba5560a2606995b9 31629 []',
     ],
@@ -177,7 +177,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints da74846fcc1a3cfd 5012 [content-unreadable]',
       'walkPaints once-per-state 9320816349d5098a 5012 [content-unreadable]',
-      'extractText 41b02166e0a3b3a8 4290 [content-unreadable]',
+      'extractText 41b02166e0a3b3a8 5186 [content-unreadable]',
       'listColorants 2e6c7c310a5a5275 30244 [content-unreadable]',
       'listFonts 569c48edb21887ec 31629 []',
     ],
@@ -187,7 +187,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints dc500d9101948174 4674 []',
       'walkPaints once-per-state ef3acfab480942c1 4674 []',
-      'extractText 56fc39fd3a2925d9 3993 []',
+      'extractText 56fc39fd3a2925d9 5785 []',
       'listColorants d2bedfdc9404b29d 30237 []',
       'listFonts ba5560a2606995b9 31622 []',
     ],
@@ -197,7 +197,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints 66e8606939794437 5042 [renderers-differ,renderers-differ]',
       'walkPaints once-per-state fad904260f5afc33 5042 [renderers-differ,renderers-differ]',
-      'extractText 0d415eb5eb9998f2 4325 []',
+      'extractText 0d415eb5eb9998f2 6117 []',
       'listColorants d2bedfdc9404b29d 30284 []',
       'listFonts f5fd3677a152fae7 31669 []',
     ],
@@ -207,7 +207,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints 0fb75f014fec7ea5 11820 []',
       'walkPaints once-per-state 1316c286517628ce 11820 []',
-      'extractText e141ec379cd89fcc 10910 []',
+      'extractText e141ec379cd89fcc 12702 []',
       'listColorants d2bedfdc9404b29d 31705 []',
       'listFonts 794b81475c6480ab 32665 []',
     ],
@@ -217,7 +217,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints 25307d5beb8630aa 7978 []',
       'walkPaints once-per-state b387090ab7fca3e4 7978 []',
-      'extractText 56fc39fd3a2925d9 7188 []',
+      'extractText 56fc39fd3a2925d9 8084 []',
       'listColorants d2bedfdc9404b29d 30251 []',
       'listFonts ba5560a2606995b9 31636 []',
     ],
@@ -227,7 +227,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints e03c3e219efa5e7e 8529 []',
       'walkPaints once-per-state 93687a46beb335e3 8529 []',
-      'extractText 3631e0cbd2451f6b 7682 []',
+      'extractText 3631e0cbd2451f6b 10370 []',
       'listColorants d2bedfdc9404b29d 30294 []',
       'listFonts f5fd3677a152fae7 31679 []',
     ],
@@ -247,7 +247,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints 305e7c39768c302c 5068 []',
       'walkPaints once-per-state 2d8b97af58661a99 5068 []',
-      'extractText 0d415eb5eb9998f2 4351 []',
+      'extractText 0d415eb5eb9998f2 6143 []',
       'listColorants d2bedfdc9404b29d 30310 []',
       'listFonts f5fd3677a152fae7 31695 []',
     ],
@@ -257,7 +257,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints e6d46b81cfff8dee 3841 [renderers-differ]',
       'walkPaints once-per-state 826054e94dea2b01 3841 [renderers-differ]',
-      'extractText 56fc39fd3a2925d9 3199 []',
+      'extractText 56fc39fd3a2925d9 4095 []',
       'listColorants d2bedfdc9404b29d 30399 []',
       'listFonts ba5560a2606995b9 31784 []',
     ],
@@ -267,7 +267,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints 67df7548249caf44 5076 []',
       'walkPaints once-per-state ef48e573de1cc3b1 5076 []',
-      'extractText 3631e0cbd2451f6b 4358 []',
+      'extractText 3631e0cbd2451f6b 6150 []',
       'listColorants d2bedfdc9404b29d 30317 []',
       'listFonts f5fd3677a152fae7 31702 []',
     ],
@@ -277,7 +277,7 @@ const RECORDED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
     [
       'walkPaints 80d809863d45c8a3 10887 []',
       'walkPaints once-per-state 6ba8950e947e7e56 5015 []',
-      'extractText 3631e0cbd2451f6b 4282 []',
+      'extractText 3631e0cbd2451f6b 5178 []',
       'listColorants d2bedfdc9404b29d 35903 []',
       'listFonts f5fd3677a152fae7 37288 []',
     ],
