@@ -42,6 +42,35 @@ describe('glyph names', () => {
     ]).toStrictEqual([[], [], [], []]);
   });
 
+  it("keeps at most 512 UTF-16 code units of a name's text, cutting before a pair that straddles the limit", () => {
+    const at = 'A'.repeat(511);
+    const letters = '_A'.repeat(511).slice(1);
+    const names = [
+      `uni${'0041'.repeat(511)}0042`,
+      `uni${'0041'.repeat(511)}00420043`,
+      `${letters}_B`,
+      `${letters}_B_C`,
+      `${letters}_u1F600`,
+      `${letters}_uni00420043`,
+      `${letters.slice(2)}_u1F600`,
+      `${letters.slice(2)}_u1F600_B`,
+    ];
+    expect(names.map(name => glyphNameText(name))).toStrictEqual([
+      `${at}B`,
+      `${at}B`,
+      `${at}B`,
+      `${at}B`,
+      at,
+      `${at}B`,
+      `${at.slice(1)}\u{1F600}`,
+      `${at.slice(1)}\u{1F600}`,
+    ]);
+  });
+
+  it('maps a uni name with a surrogate past the 512th group to nothing', () => {
+    expect(glyphNameText(`uni${'0041'.repeat(600)}D800`)).toBeUndefined();
+  });
+
   it('drops the suffix after the first period and joins the components between underscores', () => {
     const names = ['a.sc', 'f_f_i', 'f_f_i.liga', 'A_foo', 'uni0041.alt.2'];
     expect(names.map(name => glyphNameText(name))).toStrictEqual(['a', 'ffi', 'ffi', 'A', 'A']);
