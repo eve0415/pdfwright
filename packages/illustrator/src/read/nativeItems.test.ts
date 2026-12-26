@@ -48,6 +48,10 @@ const nestGroups = (count: number, lines: ReadonlyArray<string>): Array<string> 
   ...Array<string>(count).fill('U'),
 ];
 
+// The objects that end as a group does, without the line that ends them.
+const clipGroupOf = (ending: ReadonlyArray<string>): Array<string> => ['0 Ae', 'q', ...savedPath(second, ['f']), ...savedPath(fourth, ending), 'Q'];
+const pluginArt = ['0 Ae', '(Placeholder) 0 1 2 XP', ...artDictionary];
+
 const flaggedGroups = (flag: string): Array<string> => [
   ...blackFill,
   flag,
@@ -328,6 +332,9 @@ describe('skipped content', () => {
   // A state line after an object's end belongs to no object, so a named appearance after it has no object to belong to.
   it.each([
     { name: 'a group', object: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U'] },
+    { name: 'a clipping group', object: clipGroupOf(['h', 'W', 'n']) },
+    { name: 'a clipping group left out with its filled clipping path', object: clipGroupOf(['h', 'W', 'f']) },
+    { name: 'plugin art', object: pluginArt },
     { name: 'a text object', object: savedText },
     { name: 'a path', object: savedPath(second, ['f']) },
   ])('refuses a named appearance after a state line that follows $name', ({ object }) => {
@@ -341,12 +348,22 @@ describe('skipped content', () => {
   it.each([
     { name: 'a path', object: [...savedPath(second, ['f']), '6 (placeholder) XW'] },
     { name: 'a group', object: ['0 Ae', 'u', ...savedPath(second, ['f']), 'U', '0 0 Xd', '6 (placeholder) XW'] },
+    { name: 'a clipping group', object: [...clipGroupOf(['h', 'W', 'n']), '0 0 Xd', '6 (placeholder) XW'] },
+    { name: 'a clipping group left out with its filled clipping path', object: [...clipGroupOf(['h', 'W', 'f']), '0 0 Xd', '6 (placeholder) XW'] },
+    { name: 'plugin art', object: [...pluginArt, '0 0 Xd', '6 (placeholder) XW'] },
     { name: 'a text object', object: [...savedText.slice(0, -1), '6 (placeholder) XW'] },
   ])('refuses a second named appearance after the one $name has', ({ object }) => {
     const bytes = savedNative([[...blackFill, ...object, '6 (other) XW']], date);
     const error = thrown(() => readNative(bytes, date));
     expect(error).toBeInstanceOf(UnsupportedFeatureError);
     expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '6 (other) XW'))));
+  });
+
+  it('takes a named appearance after plugin art with source art as its own, whatever state line stands before the art', () => {
+    const plugin = savedPluginArtWithSource(savedPath(fourth, ['n']), savedPath(second, ['f']));
+    const { bytes, items, skipped } = readBody([...blackFill, ...savedPath(first, ['f']), '0 R', ...plugin, '6 (placeholder) XW']);
+    expect(items).toStrictEqual([kept]);
+    expect(skipped).toStrictEqual([{ kind: 'plugin-art', count: 1, firstOffset: startOf(bytes, '%_0 Ae') }]);
   });
 
   // Only a group that skips emptied is left out; one empty in the native data is read as written.
