@@ -5,6 +5,9 @@ import type { PdfDifference } from './pdfDifference.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { cmyk } from '../document/color.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ObjectStore } from '../document/objectStore.ts';
@@ -54,8 +57,29 @@ describe('document comparison: pages and boxes', () => {
     ]);
     expect(compareDocuments(loadDocument(twoPages), onePage, { include: ['pages', 'boxes'] }).differences).toStrictEqual([
       { kind: 'page-count', a: 2, b: 1 },
-      { kind: 'page-box', page: 0, box: 'Rotate', a: { value: 0, explicit: true }, b: { value: 180, explicit: true } },
+      { kind: 'page-setting', page: 0, entry: 'Rotate', a: 0, b: 180 },
     ]);
+  });
+
+  // Comparing a converted image reads it again, which charges the 192 bytes of samples its dictionary declares to the image budget, once for each document.
+  it.each(['a', 'b'] as const)('reads the images of both documents within the smaller maxImageBytes of the two, set on %s', side => {
+    const samples = streamBody('/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB', 'x'.repeat(192));
+    const bytes = pdf([
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]>>' },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<</XObject<</I1 4 0 R>>>>>>' },
+      { number: 4, body: samples },
+    ]);
+    const converted = (maxImageBytes: number): LoadedDocument => {
+      const document = loadDocument(bytes, { maxImageBytes });
+      convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
+      return document;
+    };
+    const compare = (limit: number): boolean => {
+      const [ample, limited] = [converted(1000), converted(limit)];
+      return side === 'a' ? compareDocuments(limited, ample).equal : compareDocuments(ample, limited).equal;
+    };
+    expect(compare(384)).toBe(true);
+    expect(() => compare(383)).toThrow(expect.objectContaining({ reason: 'max-image-bytes' }));
   });
 
   it('refuses values that are not loaded documents', () => {
@@ -356,13 +380,7 @@ const onePage = (page: string, pages = ''): Uint8Array =>
     { number: 5, body: streamBody('', '1 1 m S') },
   ]);
 
-const userUnit = (a: number, b: number): PdfDifference => ({
-  kind: 'page-box',
-  page: 0,
-  box: 'UserUnit',
-  a: { value: a, explicit: true },
-  b: { value: b, explicit: true },
-});
+const userUnit = (a: number, b: number): PdfDifference => ({ kind: 'page-setting', page: 0, entry: 'UserUnit', a, b });
 
 const font = (body: string): Uint8Array =>
   pdf([
@@ -533,13 +551,14 @@ describe('document comparison: results and areas', () => {
     expect(() => compare(100)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
-  it('identifies a font by what its encoding unfolds to, however the objects of a cycle in it are shared', () => {
+  // An encoding dictionary selects glyphs by its BaseEncoding and Differences (ISO 32000-1:2008, 9.6.6.1, Table 114), so another entry tells no fonts apart, while the resources that hold it still differ.
+  it('compares another entry of an encoding dictionary as a resource, by what it unfolds to, and not as part of the font', () => {
     const shared = withEncoding(['[21 0 R 21 0 R]', '<</Y 20 0 R>>']);
     expect([
       compareDocuments(shared, withEncoding(['[<</Y 20 0 R>> <</Y 20 0 R>>]'])).differences,
       compareDocuments(shared, withEncoding(['[21 0 R 22 0 R]', '<</Y 20 0 R>>', '<</Y 20 0 R>>'])).differences,
       compareDocuments(shared, withEncoding(['[21 0 R 21 0 R]', '<</Y 21 0 R>>'])).differences.map(difference => difference.kind),
-    ]).toStrictEqual([[], [], ['page-resources', 'font-set', 'font-set']]);
+    ]).toStrictEqual([[], [], ['page-resources']]);
   });
 });
 
@@ -634,6 +653,9 @@ const swapped = (difference: PdfDifference): PdfDifference => {
       return { ...difference, a: difference.b, b: difference.a };
     }
     case 'page-box': {
+      return { ...difference, a: difference.b, b: difference.a };
+    }
+    case 'page-setting': {
       return { ...difference, a: difference.b, b: difference.a };
     }
     case 'page-resources': {

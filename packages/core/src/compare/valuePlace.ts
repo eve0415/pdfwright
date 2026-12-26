@@ -1,4 +1,4 @@
-import type { ValuePath, ValueSummary } from './pdfDifference.ts';
+import type { PdfDifference, ValuePath, ValueSummary } from './pdfDifference.ts';
 
 /** Where a comparison started, by its path from the page or document. */
 interface RootPlace {
@@ -28,11 +28,15 @@ export interface PairPlace {
   component: Component | undefined;
 }
 
+/** A value that cannot be read, or a key that a dictionary holds more than once in one document and not in the other, at a place in the compared values. */
+export type GraphFinding =
+  | { readonly kind: 'undecodable'; readonly place: Place; readonly document: 'a' | 'b'; readonly reason: string }
+  | { readonly kind: 'ambiguous-duplicate-key'; readonly place: Place; readonly document: 'a' | 'b'; readonly key: Uint8Array };
+
 /** What a component's values lead to that differs: a difference, or a pair of another component that differs. */
 export type Found =
   | { readonly kind: 'mismatch'; readonly place: Place; readonly a: ValueSummary; readonly b: ValueSummary }
-  | { readonly kind: 'undecodable'; readonly place: Place; readonly side: 'a' | 'b'; readonly reason: string }
-  | { readonly kind: 'duplicate-key'; readonly place: Place; readonly key: Uint8Array; readonly side: 'a' | 'b' }
+  | GraphFinding
   | { readonly kind: 'pair'; readonly place: Place; readonly to: PairPlace };
 
 /** Pairs that lead to each other and differ, a strongly connected component of the graph of pairs: whatever one of them leads to, all of them do. */
@@ -163,4 +167,12 @@ export const withPath = <const Fields extends object>(fields: Fields, place: Pla
 export const withWhere = <const Fields extends object>(fields: Fields, place: Place): Fields & Spelled<'where'> => {
   spell(fields, 'where', place);
   return fields;
+};
+
+/** The difference that a finding of a walk is, where the walk started at `within`. */
+export const findingDifference = (found: GraphFinding, within: Place): PdfDifference => {
+  const where = belowPlace(within, found.place);
+  return found.kind === 'undecodable'
+    ? withWhere({ kind: 'undecodable', document: found.document, reason: found.reason }, where)
+    : withWhere({ kind: 'ambiguous-duplicate-key', key: found.key, document: found.document }, where);
 };

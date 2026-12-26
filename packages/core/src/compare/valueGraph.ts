@@ -5,7 +5,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
-import type { Found, LinkPlace, PairPlace, Place } from './valuePlace.ts';
+import type { Found, GraphFinding, LinkPlace, PairPlace, Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
@@ -24,9 +24,9 @@ import { currentMeter } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { OperationWalk, sameOperations } from './contentTokens.ts';
+import { decodeToImageData } from './decodedStream.ts';
 import { duplicateKeys, NO_DUPLICATES, visitUnsharedDuplicates } from './duplicateKeys.ts';
-import { decodeToImageData } from './pageContent.ts';
-import { ResolvedTexts, sameText } from './resolvedText.ts';
+import { followReferences } from './followReferences.ts';
 import { linkPlace, rootPlace } from './valuePlace.ts';
 
 export interface Mismatch {
@@ -37,9 +37,7 @@ export interface Mismatch {
 
 export interface GraphReport {
   readonly mismatch: (mismatch: Mismatch) => void;
-  readonly undecodable: (place: Place, side: 'a' | 'b', reason: string) => void;
-  /** A key that a dictionary holds more than once in one document and not in the other. */
-  readonly duplicateKey: (place: Place, key: Uint8Array, side: 'a' | 'b') => void;
+  readonly found: (found: GraphFinding) => void;
 }
 
 type Value = PdfObject | PdfDirectObject | undefined;
@@ -55,7 +53,10 @@ const pageNumbers = (document: DocumentInternals): Map<string, number> => new Ma
 
 const NONE_SKIPPED: ReadonlySet<string> = new Set<string>();
 const STREAM_KEYS = new Set(['Length', 'Filter', 'DecodeParms', 'DL']);
+const LENGTH_KEY = new Set(['Length']);
 const DATA_COMPARED_ELSEWHERE = new Set(['LastModified']);
+const FILTER = pdfName('Filter').bytes;
+const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const CHAR_PROCS = 'CharProcs';
@@ -83,20 +84,23 @@ const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined, 
   return { length, digest: hash.digest() };
 };
 
-const producedData = (
-  sides: Pick<GraphContext, 'a' | 'b' | 'storedBytes'>,
-  values: readonly [StreamObject, StreamObject],
-  sameEncoding: boolean,
-): { readonly a: EncodedDigest; readonly b: EncodedDigest; readonly equal: boolean } | undefined => {
-  const [left, right] = values;
-  const producedA = sides.a.objects.producerFor(left);
-  const producedB = sides.b.objects.producerFor(right);
+// The stored data of two streams, or what a document will write for one that it produces on save.
+const storedData = (
+  { a, b, storedBytes }: Pick<GraphContext, 'a' | 'b' | 'storedBytes'>,
+  [left, right]: readonly [StreamObject, StreamObject],
+): { readonly produced: boolean; readonly a: number; readonly b: number; readonly same: boolean } => {
+  const producedA = a.objects.producerFor(left);
+  const producedB = b.objects.producerFor(right);
   if (producedA === undefined && producedB === undefined) {
-    return undefined;
+    if (left.data !== right.data && left.data.byteLength === right.data.byteLength) {
+      storedBytes.read(left.data.byteLength);
+    }
+    return { produced: false, a: left.data.byteLength, b: right.data.byteLength, same: sameStreamBytes(left.data, right.data) };
   }
-  const a = encodedDigest(left.data, producedA, sides.storedBytes);
-  const b = encodedDigest(right.data, producedB, sides.storedBytes);
-  return { a, b, equal: sameEncoding && a.length === b.length && sameViewedBytes(a.digest, b.digest) };
+  const digestA = encodedDigest(left.data, producedA, storedBytes);
+  const digestB = encodedDigest(right.data, producedB, storedBytes);
+  const same = digestA.length === digestB.length && sameViewedBytes(digestA.digest, digestB.digest);
+  return { produced: true, a: digestA.length, b: digestB.length, same };
 };
 
 // The characters a summary shows of a longer text, and the longest text it shows whole.
@@ -190,6 +194,17 @@ const EQUAL: unique symbol = Symbol('equal');
 
 type Pairs = Map<string, Pair | typeof EQUAL>;
 
+/**
+ * What a walk asks of two values:
+ * - `value`: whether they mean the same, with stream data compared decoded and page references by position.
+ * - `raw`: only whether the data of each stream they lead to, other than through a page, is stored the same, as private application data must survive byte for byte; data is never decoded.
+ * - `exact`: whether they are the same in every value they lead to, pages included, as what names a stream's filters must be: each stream by all of its dictionary but Length and by its stored data.
+ */
+type GraphMode = 'value' | 'raw' | 'exact';
+
+// What a chain of references that comes back to where it started reads as in the `exact` mode: unlike null, which an absent filter also reads as, it names nothing a decoder can apply. No file holds an invalid token of no bytes.
+const LOOP: PdfObject = { kind: 'invalid', bytes: new Uint8Array(), reason: 'unknown-keyword' };
+
 /** Names for the values that no object number names, which last as long as the comparison. */
 class SiteNames {
   private readonly byValue: WeakMap<object, string> = new WeakMap<object, string>();
@@ -227,7 +242,7 @@ class SiteNames {
 /**
  * Charges the bytes of strings, names, dictionary keys and stream data compared or hashed as stored, past an allowance of `free` bytes that the length of both files gives: comparing every one of them once costs less than reading the files did, but any number of pairs can hold the same one (CWE-770).
  */
-class StoredBytes {
+export class StoredBytes {
   private free: number;
 
   constructor(free: number) {
@@ -249,12 +264,10 @@ export interface GraphContext {
   readonly b: DocumentInternals;
   readonly pagesA: ReadonlyMap<string, number>;
   readonly pagesB: ReadonlyMap<string, number>;
-  /** The pairs compared so far, by value and by stored bytes, so that an object many pages share is compared once. */
-  readonly pairs: { readonly value: Pairs; readonly raw: Pairs };
+  /** The pairs compared so far in each mode, so that an object many pages share is compared once. */
+  readonly pairs: Readonly<Record<GraphMode, Pairs>>;
   readonly sites: SiteNames;
   readonly storedBytes: StoredBytes;
-  /** Resolved texts of each document's objects, worked out once per comparison. */
-  readonly texts: { readonly a: ResolvedTexts; readonly b: ResolvedTexts };
 }
 
 export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphContext => ({
@@ -262,10 +275,9 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   b,
   pagesA: pageNumbers(a),
   pagesB: pageNumbers(b),
-  pairs: { value: new Map(), raw: new Map() },
+  pairs: { value: new Map(), raw: new Map(), exact: new Map() },
   sites: new SiteNames(),
   storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
-  texts: { a: new ResolvedTexts(a), b: new ResolvedTexts(b) },
 });
 
 type StreamObject = Extract<PdfObject, { kind: 'stream' }>;
@@ -292,16 +304,6 @@ const UNREADABLE = Symbol('unreadable');
 // The entries of a dictionary that a walk goes through, null ones included.
 const entryCount = (entries: PdfDictionaryEntries): number => entries.size + nullEntriesOf(entries);
 
-// The text of a chain of filters, by the resolved values of their parameters.
-const filtersText = (texts: ResolvedTexts, filters: ReadonlyArray<StreamFilter>): string | undefined =>
-  texts.value({
-    kind: 'array',
-    items: filters.flatMap(({ name, parameters }): Array<PdfDirectObject> => [
-      pdfName(name),
-      parameters === undefined ? { kind: 'null' } : { kind: 'dictionary', entries: parameters },
-    ]),
-  });
-
 const isContainer = (value: Value): value is Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }> =>
   value?.kind === 'array' || value?.kind === 'dictionary';
 
@@ -322,7 +324,7 @@ interface Visit {
 export class ValueGraph {
   private readonly context: GraphContext;
   private readonly report: GraphReport;
-  private readonly raw: boolean;
+  private readonly mode: GraphMode;
   private readonly pairs: Pairs;
   private readonly tasks: Array<Task> = [];
   /** The pairs being compared, innermost last. */
@@ -337,11 +339,10 @@ export class ValueGraph {
   /** What names the values this walk started from. */
   private start: readonly [string, string] = ['', ''];
 
-  /** With `raw`, only stream data is compared, by its stored bytes and never decoded, as private application data must survive byte for byte. */
-  constructor(context: GraphContext, report: GraphReport, raw = false) {
+  constructor(context: GraphContext, report: GraphReport, mode: GraphMode = 'value') {
     this.context = context;
-    this.raw = raw;
-    this.pairs = raw ? context.pairs.raw : context.pairs.value;
+    this.mode = mode;
+    this.pairs = context.pairs[mode];
     this.report = report;
   }
 
@@ -413,7 +414,7 @@ export class ValueGraph {
   }
 
   private mismatch(mismatch: Mismatch): void {
-    if (!this.raw) {
+    if (this.mode !== 'raw') {
       this.find({ kind: 'mismatch', ...mismatch });
     }
   }
@@ -429,10 +430,8 @@ export class ValueGraph {
   private tell(found: Exclude<Found, { kind: 'pair' }>, place: Place): void {
     if (found.kind === 'mismatch') {
       this.report.mismatch({ place, a: found.a, b: found.b });
-    } else if (found.kind === 'undecodable') {
-      this.report.undecodable(place, found.side, found.reason);
     } else {
-      this.report.duplicateKey(place, found.key, found.side);
+      this.report.found({ ...found, place });
     }
   }
 
@@ -588,34 +587,22 @@ export class ValueGraph {
       return value;
     }
     try {
-      // An object whose value is itself a reference is followed to what that names; a chain that returns to itself names nothing.
-      let resolved: Value = value;
-      const followed = new Set<string>();
-      while (resolved?.kind === 'reference') {
-        const key = referenceKey(resolved);
-        if (followed.has(key)) {
-          return undefined;
-        }
-        // The object is parsed once, but many values can lead through one chain of references.
-        chargeItems(followed.size === 0 ? 0 : 1);
-        followed.add(key);
-        resolved = this.context[side].objects.deref(resolved);
-      }
+      const resolved = followReferences(this.context[side].objects, value, this.mode === 'exact' ? LOOP : undefined);
       return resolved?.kind === 'null' ? undefined : resolved;
     } catch (error: unknown) {
       if (!isUnreadableObject(error)) {
         throw error;
       }
       // The comparison by value reports it; the comparison by stored bytes walks the same objects.
-      if (!this.raw) {
-        this.find({ kind: 'undecodable', place, side, reason: error.message });
+      if (this.mode !== 'raw') {
+        this.find({ kind: 'undecodable', place, document: side, reason: error.message });
       }
       return UNREADABLE;
     }
   }
 
   private step([left, right]: readonly [Value, Value], at: Place, role: Role | undefined): void {
-    if (this.samePage(left, right, at)) {
+    if (this.mode !== 'exact' && this.samePage(left, right, at)) {
       return;
     }
     const place = this.enter([left, right], at, role);
@@ -627,7 +614,7 @@ export class ValueGraph {
     if (a === UNREADABLE || b === UNREADABLE) {
       return;
     }
-    if (!this.raw) {
+    if (this.mode === 'value') {
       this.duplicates(left, right, place);
     }
     if (a?.kind === 'dictionary' && b?.kind === 'dictionary') {
@@ -636,9 +623,9 @@ export class ValueGraph {
     } else if (a?.kind === 'array' && b?.kind === 'array') {
       this.items([a.items, b.items], place);
     } else if (a?.kind === 'stream' && b?.kind === 'stream') {
-      // Streams compare by dictionary, apart from the keys that describe the encoding, then by data.
+      // Streams compare by dictionary, apart from the keys that describe the encoding unless the mode asks for them, then by data.
       this.tasks.push({ kind: 'data', left: a, right: b, place, role });
-      this.pushEntries({ left: a.dictionary, right: b.dictionary, place, skip: STREAM_KEYS });
+      this.pushEntries({ left: a.dictionary, right: b.dictionary, place, skip: this.mode === 'exact' ? LENGTH_KEY : STREAM_KEYS });
     } else if (!this.sameScalar(a, b)) {
       this.mismatch({ place, a: summarize(a), b: summarize(b) });
     }
@@ -688,8 +675,8 @@ export class ValueGraph {
     const held = (document: DocumentInternals, value: Value): DuplicateKeys =>
       value?.kind === 'reference' ? duplicateKeys(document, value.objectNumber) : NO_DUPLICATES;
     const duplicates = [held(this.context.a, left), held(this.context.b, right)] as const;
-    visitUnsharedDuplicates(place, duplicates, (at, key, side) => {
-      this.find({ kind: 'duplicate-key', place: at, key, side });
+    visitUnsharedDuplicates(place, duplicates, (at, key, document) => {
+      this.find({ kind: 'ambiguous-duplicate-key', place: at, key, document });
     });
   }
 
@@ -711,7 +698,7 @@ export class ValueGraph {
 
   // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes, or operation by operation where both are content streams.
   private data([left, right]: readonly [StreamObject, StreamObject], place: Place, role: Role | undefined): void {
-    const { a, b, texts, storedBytes } = this.context;
+    const { a, b } = this.context;
     const mismatch = (lengthA: number, lengthB: number, bytes: string): void => {
       this.find({
         kind: 'mismatch',
@@ -720,24 +707,17 @@ export class ValueGraph {
         b: { kind: 'stream', text: `${String(lengthB)} ${bytes}` },
       });
     };
-    const undecodable = (side: 'a' | 'b', reason: string): void => {
-      this.find({ kind: 'undecodable', place, side, reason });
+    const undecodable = (document: 'a' | 'b', reason: string): void => {
+      this.find({ kind: 'undecodable', place, document, reason });
     };
-    const produced = producedData(this.context, [left, right], sameText(texts.a.encoding(left), texts.b.encoding(right)));
-    if (produced !== undefined) {
-      if (!produced.equal) {
-        mismatch(produced.a.length, produced.b.length, 'stored bytes');
-      }
+    const stored = storedData(this.context, [left, right]);
+    // In the `exact` mode the filters are entries of the dictionaries, compared with them: asking `sameEncoding` here would take a call for each stream nested in another's parameters.
+    if (stored.same && (this.mode === 'exact' || sameEncoding(this.context, [left, right]))) {
       return;
     }
-    if (left.data !== right.data && left.data.byteLength === right.data.byteLength) {
-      storedBytes.read(left.data.byteLength);
-    }
-    if (sameStreamBytes(left.data, right.data) && sameText(texts.a.encoding(left), texts.b.encoding(right))) {
-      return;
-    }
-    if (this.raw) {
-      mismatch(left.data.byteLength, right.data.byteLength, 'stored bytes');
+    // Data a document produces on save has no decoded form to compare.
+    if (this.mode !== 'value' || stored.produced) {
+      mismatch(stored.a, stored.b, 'stored bytes');
       return;
     }
     const decodedA = decodeToImageData(a, left);
@@ -754,10 +734,7 @@ export class ValueGraph {
     const [imageA] = decodedA.remainingFilters;
     const [imageB] = decodedB.remainingFilters;
     // Image data that is still encoded the same way in both documents compares as encoded; encoded otherwise, it may still be the same image, which only decoding it could tell.
-    if (
-      (imageA !== undefined || imageB !== undefined) &&
-      !sameText(filtersText(texts.a, decodedA.remainingFilters), filtersText(texts.b, decodedB.remainingFilters))
-    ) {
+    if ((imageA !== undefined || imageB !== undefined) && !sameFilters(this.context, [decodedA.remainingFilters, decodedB.remainingFilters])) {
       if (imageA !== undefined) {
         undecodable('a', unsupportedFilter(imageA.name).message);
       }
@@ -786,3 +763,34 @@ export class ValueGraph {
     mismatch(decodedA.data.byteLength, decodedB.data.byteLength, imageA === undefined ? 'decoded bytes' : 'encoded bytes');
   }
 }
+
+/** Whether each pair of values is the same in every value it leads to, however the documents number, order or spell them: numbers by value, names and strings by bytes, dictionaries by key with null entries absent, and streams by all of their dictionary but Length and by their stored data. A value that leads to an object that cannot be read is not the same as any. */
+export const sameValues = (context: GraphContext, pairs: ReadonlyArray<readonly [Value, Value]>): boolean => {
+  let same = true;
+  const differ = (): void => {
+    same = false;
+  };
+  const graph = new ValueGraph(context, { mismatch: differ, found: differ }, 'exact');
+  for (const [left, right] of pairs) {
+    graph.compare(left, right, []);
+  }
+  return same;
+};
+
+/** Whether two streams' data is encoded with the same filters and parameters (ISO 32000-1:2008, 7.3.8.2, Table 5). */
+export const sameEncoding = (context: GraphContext, [left, right]: readonly [StreamObject, StreamObject]): boolean =>
+  sameValues(context, [
+    [left.dictionary.get(FILTER), right.dictionary.get(FILTER)],
+    [left.dictionary.get(DECODE_PARMS), right.dictionary.get(DECODE_PARMS)],
+  ]);
+
+const parametersValue = (parameters: PdfDictionaryEntries | undefined): PdfDirectObject | undefined =>
+  parameters === undefined ? undefined : { kind: 'dictionary', entries: parameters };
+
+const sameFilters = (context: GraphContext, [left, right]: readonly [ReadonlyArray<StreamFilter>, ReadonlyArray<StreamFilter>]): boolean =>
+  left.length === right.length &&
+  left.every((filter, index) => filter.name === right[index]?.name) &&
+  sameValues(
+    context,
+    left.map((filter, index) => [parametersValue(filter.parameters), parametersValue(right[index]?.parameters)]),
+  );

@@ -29,7 +29,7 @@ import { FormPieces } from './formPieces.ts';
 import { comparePageContent } from './pageContent.ts';
 import { pieceDifference, PieceInfos } from './pieceInfo.ts';
 import { ValueGraph, graphContext } from './valueGraph.ts';
-import { belowPlace, rootPlace, withPath, withWhere } from './valuePlace.ts';
+import { findingDifference, rootPlace, withPath } from './valuePlace.ts';
 
 const AREAS: ReadonlyArray<DifferenceArea> = [
   'pages',
@@ -103,10 +103,10 @@ const compareBoxes = (page: number, [left, right]: readonly [EffectiveBoxes, Eff
     }
   }
   if (left.rotate !== right.rotate) {
-    differences.push({ kind: 'page-box', page, box: 'Rotate', a: { value: left.rotate, explicit: true }, b: { value: right.rotate, explicit: true } });
+    differences.push({ kind: 'page-setting', page, entry: 'Rotate', a: left.rotate, b: right.rotate });
   }
   if (left.userUnit !== right.userUnit) {
-    differences.push({ kind: 'page-box', page, box: 'UserUnit', a: { value: left.userUnit, explicit: true }, b: { value: right.userUnit, explicit: true } });
+    differences.push({ kind: 'page-setting', page, entry: 'UserUnit', a: left.userUnit, b: right.userUnit });
   }
 };
 
@@ -137,7 +137,8 @@ class Comparison {
   constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
     this.differences = new DifferenceList(maxDifferences);
     this.sides = graphContext(sides.a, sides.b);
-    this.documentFonts = { a: new DocumentFonts(sides.a, this.sides.texts.a), b: new DocumentFonts(sides.b, this.sides.texts.b) };
+    const { storedBytes } = this.sides;
+    this.documentFonts = { a: new DocumentFonts(sides.a, storedBytes), b: new DocumentFonts(sides.b, storedBytes) };
     this.include = include;
     this.pieces = new PieceInfos(this.sides, include);
     this.formPieces = new FormPieces(this.sides, this.pieces, difference => {
@@ -221,11 +222,8 @@ class Comparison {
       mismatch: ({ place, a, b }) => {
         differences.push(withPath({ kind: 'page-resources', page, a, b }, place));
       },
-      undecodable: (place, document, reason) => {
-        differences.push(withWhere({ kind: 'undecodable', document, reason }, belowPlace(rootPlace(['page', page]), place)));
-      },
-      duplicateKey: (place, key, document) => {
-        differences.push(withWhere({ kind: 'ambiguous-duplicate-key', key, document }, belowPlace(rootPlace(['page', page]), place)));
+      found: found => {
+        differences.push(findingDifference(found, rootPlace(['page', page])));
       },
     }).compare(resourcesA, resourcesB, ['Resources']);
   }

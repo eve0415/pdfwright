@@ -143,5 +143,6 @@
  * They include `extractText` of a page with a font whose descriptor gives its CapHeight as a reference, which is read with the font.
  * They include `compareDocuments` of two three-page files whose pages name one PieceInfo with a changed date and inherit one Resources that holds a font, a changed array, repeated keys, a color space behind a reference to a reference and a form that draws a form with changed page-piece data, which the first page compares and the later pages report again.
  * They include `compareDocuments` of two two-page files whose first pages pair each of four strings and four streams of one document with each of the other's, longer together than both files, and a stream with one the second document produces, so that every key, name and date compared on the second pages is charged by its length.
+ * They include `compareDocuments` of two one-page files whose content stream names a filter with parameters, whose font's encoding names one glyph of 2,000 bytes eight times through a reference to a reference and whose image data differs ahead of a DCTDecode filter with parameters.
  */
-export const CHARGE_REVISION: number = 116;
+export const CHARGE_REVISION: number = 117;
