@@ -26,6 +26,7 @@ import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { inflateStreamChunks } from '../flate/inflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
@@ -896,8 +897,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
     }
     dictionary.set(COLOR_SPACE, pdfName('DeviceCMYK'));
     dictionary.set(BITS, pdfInteger(plan.outputBits));
-    dictionary.set(FILTER, pdfName('FlateDecode'));
-    dictionary.delete(DECODE_PARMS);
+    setFlateEncoded(dictionary);
     dictionary.delete(DECODE);
     const stencil = addStencil(scan, plan);
     if (stencil !== undefined) {

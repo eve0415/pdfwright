@@ -12,6 +12,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -63,8 +64,6 @@ interface Scan {
 const RESOURCES = pdfName('Resources').bytes;
 const EXT_G_STATE = pdfName('ExtGState').bytes;
 const XOBJECT = pdfName('XObject').bytes;
-const FILTER = pdfName('Filter').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const MK = pdfName('MK').bytes;
 
@@ -254,8 +253,7 @@ const apply = (scan: Scan): OtherCarrierReport => {
   const discarded: Array<PdfReference> = [];
   for (const plan of scan.streams) {
     const dictionary = new PdfDictionaryEntries(plan.stream.dictionary.entries());
-    dictionary.set(FILTER, pdfName('FlateDecode'));
-    dictionary.delete(DECODE_PARMS);
+    setFlateEncoded(dictionary);
     if (plan.overprintAdjustments > 0 || plan.inlineImages.length > 0) {
       const resources = new PdfDictionaryEntries(plan.resources.entries());
       if (plan.overprintAdjustments > 0) {

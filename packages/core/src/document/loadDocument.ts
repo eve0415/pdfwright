@@ -40,6 +40,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { signatureProtection } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
+import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -374,8 +375,6 @@ export interface LoadedDocument extends DocumentHost {
 const ROOT = pdfName('Root').bytes;
 const PAGES = pdfName('Pages').bytes;
 const RESOURCES = pdfName('Resources').bytes;
-const FILTER = pdfName('Filter').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const LENGTH = pdfName('Length').bytes;
 const EXTERNAL_FILE = pdfName('F').bytes;
 
@@ -912,13 +911,13 @@ class LoadedPdf implements LoadedDocument {
     });
   }
 
-  replaceStreamData(reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }): void {
+  replaceStreamData(reference: PdfReference, data: Uint8Array): void {
     this.operation(() => {
-      this.replaceData(reference, data, options);
+      this.replaceData(reference, data);
     });
   }
 
-  private replaceData(reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }): void {
+  private replaceData(reference: PdfReference, data: Uint8Array): void {
     const stream = this.objects.resolve(reference.objectNumber, reference.generation);
     if (stream.kind !== 'stream') {
       throw new InvalidArgumentError('replaceStreamData requires a stream object');
@@ -931,8 +930,7 @@ class LoadedPdf implements LoadedDocument {
     }
     const compressed = deflateZlib(data);
     const dictionary = cloneDictionaryShallow(stream.dictionary);
-    dictionary.set(FILTER, pdfName(options.filter));
-    dictionary.delete(DECODE_PARMS);
+    setFlateEncoded(dictionary);
     dictionary.set(LENGTH, pdfInteger(compressed.length));
     this.objects.set(reference, { kind: 'stream', dictionary, data: compressed });
   }

@@ -15,7 +15,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { ownedCopy } from '../object/publicObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
@@ -31,6 +31,7 @@ import { segmentReads } from '../testing/segmentReads.ts';
 
 import { createBudget } from './budget.ts';
 import { internalsOf } from './documentInternals.ts';
+import { objectText } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
 
@@ -1451,6 +1452,22 @@ describe('copies handed out', () => {
     const [section] = document.structure.sections;
     Reflect.set(section ?? {}, 'offset', 1);
     expect(document.structure.sections).toStrictEqual([{ kind: 'classic', offset: base.sections[0] }]);
+  });
+});
+
+describe('replacing the data of a stream', () => {
+  // ISO 32000-1:2008, 7.3.8.2, Table 5: Filter, DecodeParms, Length and DL describe the data.
+  it('keeps the entries of its dictionary that do not describe the data', () => {
+    const body = streamBody('/Filter/ASCIIHexDecode/DecodeParms null/DL 3/Kept(value)', '616263>');
+    const document = loadDocument(buildPdf([{ xref: 'classic', objects: [catalog, pages, { number: 5, body }], trailer: '/Root 1 0 R' }]).bytes);
+    const reference = pdfReference(5, 0);
+    document.replaceStreamData(reference, latin1Bytes('new data'), { filter: 'FlateDecode' });
+    const reloaded = loadDocument(document.save().toBytes());
+    const stream = reloaded.encodedStream(reference);
+    expect([latin1Text(reloaded.decodeStream(reference).data), objectText(pdfDictionary(stream.dictionary))]).toStrictEqual([
+      'new data',
+      `<</Filter/FlateDecode/Kept(value)/Length ${String(stream.data.byteLength)}>>`,
+    ]);
   });
 });
 

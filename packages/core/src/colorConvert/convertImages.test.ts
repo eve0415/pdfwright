@@ -10,7 +10,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { streamDescriptorBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -69,6 +69,27 @@ const conversionCharges = (bytes: Uint8Array): readonly [number, number] => {
   );
   return [conversion, charged(document, () => document.save())];
 };
+
+it('drops the decoded length stated for data it replaces', () => {
+  const objects = [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+    { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Resources<</XObject<</Im 5 0 R/Fm 6 0 R>>>>/Contents 4 0 R>>' },
+    { number: 4, body: streamBody('/DL 25', '1 0 0 rg 0 0 1 1 re f /Im Do /Fm Do') },
+    { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/DL 3', 'abc') },
+    { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/DL 23', '0 1 0 rg 0 0 1 1 re f') },
+  ];
+  const document = loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes);
+  convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' } });
+  const contents = document.get(pdfReference(3, 0));
+  const content = contents.kind === 'dictionary' ? contents.entries.get(pdfName('Contents').bytes) : undefined;
+  const written = [content, pdfReference(5, 0), pdfReference(6, 0)].map(reference => {
+    const stream = reference?.kind === 'reference' ? document.read(reference, { streamData: 'omit' }) : undefined;
+    return stream?.kind === 'stream' ? ['Filter', 'DL'].map(key => stream.dictionary.get(pdfName(key).bytes)) : undefined;
+  });
+  const flate = [pdfName('FlateDecode'), undefined];
+  expect(written).toStrictEqual([flate, flate, flate]);
+});
 
 describe('the processed bytes of image conversion', () => {
   // Two images that differ only in height, whose encoded data have lengths of the same number of digits, so that every other charge is equal and the difference is what the image rows charge.
