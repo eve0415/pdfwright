@@ -33,7 +33,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `function-cycle` — A PDF function refers to itself, directly or through other functions.
  * - `function-depth` — Nesting depth of PDF function objects.
  * - `function-objects` — Function objects built by one PDF function reader.
- * - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32. A subset copies glyph data for a reader to draw, so a font nested 17 to 32 levels, past the limit of `glyph-outline-depth`, is embedded, though `renderPage` draws a box for a glyph nested past them and `glyphOutline` throws.
+ * - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, counting the composite glyph itself, at most 32. A subset copies glyph data for a reader to draw, and `glyph-outline-depth` allows at most 16 levels below a glyph, so a glyph of 18 to 32 levels is embedded, though `renderPage` draws a box for it and `glyphOutline` throws.
  * - `glyph-outline-components` — Component records one TrueType glyph outline places, those of nested composite glyphs included, at most 4,096.
  * - `glyph-outline-contours` — Contours of one glyph outline read from an embedded font program or by `glyphOutline`, a TrueType glyph's components included, at most 16,384.
  * - `glyph-outline-depth` — Levels of composite glyphs nested below one TrueType glyph outline, at most 16.
