@@ -1,14 +1,21 @@
+import type { ContentOperation } from '../content/contentOperations.ts';
+import type { InlineImageKey } from '../content/inlineImageParameters.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import srgbBytes from '../../../../tests/fixtures/icc/sRGB2014.icc?icc-bytes';
+import { directValues, readContent } from '../content/contentOperations.ts';
+import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { pdfName, pdfReference } from '../object/pdfObject.ts';
-import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
 
@@ -16,8 +23,8 @@ const OPTIONS = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, output
 const TINT = '<</FunctionType 2/Domain[0 1]/C0[.9 .9 1]/C1[.2 .4 .6]/N 1>>';
 const SEPARATION = `[/Separation/Ink/DeviceRGB ${TINT}]`;
 
-/** A page with `content` whose resources hold image 5 in `space`, with the further `entries`, and that space. */
-const imagePage = (space: string, content: string, entries = ''): LoadedDocument =>
+/** A page with `content` whose resources hold image 5 in `space`, with the further `entries`, that space and font 6, and the further `objects`. */
+const imagePage = (space: string, content: string, entries = '', objects: ReadonlyArray<TestObject> = []): LoadedDocument =>
   loadDocument(
     buildPdf([
       {
@@ -28,13 +35,14 @@ const imagePage = (space: string, content: string, entries = ''): LoadedDocument
           { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
           {
             number: 3,
-            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</Im 5 0 R>>/ColorSpace<</C ${space}>>>>/Contents 4 0 R>>`,
+            body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</Im 5 0 R>>/ColorSpace<</C ${space}>>/Font<</F 6 0 R>>>>/Contents 4 0 R>>`,
           },
           { number: 4, body: streamBody('', content) },
           {
             number: 5,
             body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace ${space}${entries}`, '\u0000'),
           },
+          ...objects,
         ],
       },
     ]).bytes,
@@ -98,6 +106,117 @@ describe.each([
       expect.objectContaining({ name: 'ValidationError', reason: 'color-space' }),
     );
   });
+});
+
+/** The operations of the converted page content that paint an image. */
+const imageOperations = (document: LoadedDocument): ReadonlyArray<ContentOperation> => {
+  const contents = document.get(document.page(0).reference);
+  const reference = contents.kind === 'dictionary' ? contents.entries.get(pdfName('Contents').bytes) : undefined;
+  if (reference?.kind !== 'reference') {
+    throw new Error('the page has no single content stream');
+  }
+  return [...readContent(document.decodeStream(reference).data, 32)].filter(({ operator }) => operator === 'BI' || operator === 'Do');
+};
+
+/** The image that the converted page paints with its first image operator: the parameters of an inline one, or the image XObject that Do names. */
+const paintedImage = (
+  document: LoadedDocument,
+): { readonly inline: boolean; readonly value: (key: InlineImageKey) => PdfDirectObject | undefined; readonly data: Uint8Array } => {
+  const [operation] = imageOperations(document);
+  if (operation?.inlineImage !== undefined) {
+    const parameters = inlineImageParameters(directValues(operation.inlineImage.parameters));
+    return { inline: true, value: key => parameters.get(key), data: Uint8Array.from(operation.inlineImage.data) };
+  }
+  const [name] = operation?.operands ?? [];
+  const images = document.page(0).resources().get(pdfName('XObject').bytes);
+  const reference = images?.kind === 'dictionary' && name?.kind === 'name' ? images.entries.get(name.bytes) : undefined;
+  const image = reference?.kind === 'reference' ? document.get(reference) : undefined;
+  if (reference?.kind !== 'reference' || image?.kind !== 'stream') {
+    throw new Error('the page paints no image');
+  }
+  return { inline: false, value: key => image.dictionary.get(pdfName(key).bytes), data: document.decodeStream(reference).data };
+};
+
+const inlineImage = (color: string, entries = ''): string => `BI /W 1 /H 1 /BPC 8 /CS ${color}${entries} ID \u0000 EI`;
+
+// ISO 32000-1:2008, 8.9.7: an inline image can name any space of the ColorSpace resources, which other content paints with too, and is painted with its Intent entry or else the intent in force there as an image XObject is.
+describe.each([
+  { name: 'an Indexed space', space: '[/Indexed/DeviceRGB 0<E6E6FF>]', color: '/C', inline: true },
+  { name: 'a Separation', space: SEPARATION, color: '/C', inline: false },
+  { name: 'an Indexed space over a Separation', space: `[/Indexed ${SEPARATION} 0<80>]`, color: '/C', inline: false },
+  { name: 'an Indexed space of its own over a named Separation', space: SEPARATION, color: '[/I /C 0<80>]', inline: false },
+  { name: 'a DeviceN', space: `[/DeviceN[/Ink]/DeviceRGB ${TINT}]`, color: '/C', inline: false },
+])('an inline image that names $name of the resources', ({ space, color, inline }) => {
+  const own = color === '/C' ? space : `[/Indexed ${space} 0<80>]`;
+  const expected = converted(imagePage(own, '/Im Do'), 'absoluteColorimetric');
+  const { resource } = converted(imagePage(space, '/Im Do'));
+
+  it.each([
+    { by: 'its Intent entry', content: inlineImage(color, ' /Intent /AbsoluteColorimetric') },
+    { by: 'the intent in force', content: `/AbsoluteColorimetric ri ${inlineImage(color)}` },
+  ])('is converted with $by, while the space of the resources is converted as a definition', ({ content }) => {
+    const document = imagePage(space, content);
+    expect(converted(document).resource).toStrictEqual(resource);
+    const image = paintedImage(document);
+    expect([image.inline, heldBy(document, image.value('ColorSpace')), image.data]).toStrictEqual([inline, expected.image, Uint8Array.of(0)]);
+    // One painted with the intent of a definition, which its Intent entry gives before the one in force, keeps the name.
+    const kept = imagePage(space, `/AbsoluteColorimetric ri ${inlineImage(color, ' /Intent /RelativeColorimetric')}`);
+    convertToCmyk(kept, OPTIONS);
+    expect(heldBy(kept, paintedImage(kept).value('ColorSpace'))).toContainEqual(pdfName('C'));
+  });
+});
+
+// ISO 32000-1:2008, 8.9.5, Table 89, and 8.9.7, Tables 93 and 94: the image XObject keeps all that says how the samples are read and painted.
+it.each([
+  { encoding: 'without a filter', filter: '', parms: '', data: 'ab', expected: { Filter: pdfName('FlateDecode'), DecodeParms: undefined } },
+  {
+    encoding: 'behind a chain of filters',
+    filter: '/F [/AHx /Fl]',
+    parms: '/DP [null <</Predictor 1>>]',
+    data: `${[...deflateZlib(latin1Bytes('ab'))].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`,
+    expected: {
+      Filter: pdfArray([pdfName('ASCIIHexDecode'), pdfName('FlateDecode')]),
+      DecodeParms: pdfArray([{ kind: 'null' }, pdfDictionary(new PdfDictionaryEntries([[pdfName('Predictor').bytes, pdfInteger(1)]]))]),
+    },
+  },
+])('moves an inline image in a named Separation $encoding to an image XObject that reads and paints its samples alike', ({ filter, parms, data, expected }) => {
+  const document = imagePage(SEPARATION, `BI /W 2 /H 1 /BPC 8 /CS /C /D [1 0] /I true /Intent /Saturation ${filter} ${parms} ID ${data} EI`);
+  convertToCmyk(document, OPTIONS);
+  const { inline, value, data: samples } = paintedImage(document);
+  expect(inline).toBe(false);
+  expect({
+    Width: value('Width'),
+    Height: value('Height'),
+    BitsPerComponent: value('BitsPerComponent'),
+    Decode: value('Decode'),
+    Interpolate: value('Interpolate'),
+    Intent: value('Intent'),
+    Filter: value('Filter'),
+    DecodeParms: value('DecodeParms'),
+  }).toStrictEqual({
+    Width: pdfInteger(2),
+    Height: pdfInteger(1),
+    BitsPerComponent: pdfInteger(8),
+    Decode: pdfArray([pdfInteger(1), pdfInteger(0)]),
+    Interpolate: { kind: 'boolean', value: true },
+    Intent: pdfName('Saturation'),
+    ...expected,
+  });
+  expect(samples).toStrictEqual(latin1Bytes('ab'));
+});
+
+// ISO 32000-1:2008, Table 112: a glyph looks names up in the resources of its font or page, to which conversion adds none.
+it('leaves an inline image in a named Separation in the glyph that paints it under another intent', () => {
+  const glyph = `1 0 d0 ${inlineImage('/C', ' /Intent /AbsoluteColorimetric')}`;
+  const document = imagePage(SEPARATION, 'BT /F 1 Tf (A) Tj ET', '', [
+    {
+      number: 6,
+      body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A 7 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]>>`,
+    },
+    { number: 7, body: streamBody('', glyph) },
+  ]);
+  convertToCmyk(document, OPTIONS);
+  expect(document.decodeStream(pdfReference(7, 0)).data).toStrictEqual(latin1Bytes(glyph));
 });
 
 // ISO 32000-1:2008, 8.6.6.5, Table 71: Colorants describes each colorant by itself, and the image paints through the alternate space of the DeviceN.

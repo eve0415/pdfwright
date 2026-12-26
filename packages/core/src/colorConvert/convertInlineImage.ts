@@ -19,6 +19,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { knownFilterName } from '../filter/decodeStream.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream, deflateZlib } from '../flate/deflate.ts';
+import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { latin1, nameEquals } from '../object/objectValues.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
@@ -33,7 +34,7 @@ import { convertedIndexedSpace } from './indexedSpace.ts';
 import { INLINE_FLATE_FILTER, encodeAscii85 } from './inlineAscii85.ts';
 import { inlineEntries, interpolateText } from './inlineImageEntries.ts';
 import { namedIntent } from './namedIntent.ts';
-import { bareSpace, spaceKey } from './sourceSpace.ts';
+import { bareSpace, convertsDefinition, convertsSamples, DEFINITION_INTENT, spaceKey } from './sourceSpace.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 /** An entry of an inline image that has the same meaning in an image dictionary (ISO 32000-1:2008, 8.9.7, Table 93). */
@@ -52,6 +53,8 @@ export interface ConvertedInlineImage {
   readonly ambiguousTransform?: boolean;
   /** The profile that tags the image XObject of a compressed image that is kept. */
   readonly keptProfile?: IccProfile;
+  /** The colour space of the image XObject of an image whose samples stay, which the passes over images convert there. */
+  readonly keptSpace?: PdfDirectObject;
   readonly keptFilter?: PdfDirectObject | undefined;
   /** The other entries that an image XObject it moves to takes from it, since how its samples are read or drawn depends on them. */
   readonly carried?: ReadonlyArray<CarriedEntry>;
@@ -66,6 +69,10 @@ interface InlineConfig {
   readonly image: InlineImage<MemoryStreamBytes>;
   /** Resolves a colour space, or the name of one, against the resources of the content (ISO 32000-1:2008, 8.9.7). */
   readonly resolve: (value: PdfDirectObject) => SourceSpace;
+  /** A colour space with the names of the resources of the content written out, as `writtenOut` gives it. */
+  readonly writtenOut: (value: PdfDirectObject) => PdfDirectObject;
+  /** Whether the resources of the content can be given an image XObject, which those of a glyph cannot. */
+  readonly moves: boolean;
   readonly options: RewriteColorOptions;
   readonly intent: RenderingIntent;
 }
@@ -223,13 +230,59 @@ const filterItems = (entries: InlineEntries): ReadonlyArray<PdfDirectObject> => 
   return filter === undefined ? [] : [filter];
 };
 
+/** An image XObject that takes the place of an inline image with its samples as they are encoded, and so with all that says how they are read, and with the Intent entry `intent`. */
+const movedImage = (
+  { image }: InlineConfig,
+  entries: InlineEntries,
+  { filters, intent }: { readonly filters: ReadonlyArray<PdfDirectObject>; readonly intent: PdfDirectObject | undefined },
+): ConvertedInlineImage => {
+  const width = entries.size('Width');
+  const height = entries.size('Height');
+  const bits = entries.size('BitsPerComponent');
+  const painted: ReadonlyArray<CarriedEntry> = [...(intent === undefined ? [] : [['Intent', intent] as const]), ...carriedEntries(entries, ['Interpolate'])];
+  if (filters.length === 0) {
+    // Samples without a filter are deflated, which is the filter of an image XObject that names no other.
+    const data = deflateStreamBytes(image.data);
+    return { replacement: undefined, width, height, bits, data, carried: [...carriedEntries(entries, ['Decode']), ...painted] };
+  }
+  // The XObject's Filter writes the abbreviations of Table 94 out.
+  const expanded = filters.map(item => {
+    if (item.kind !== 'name') {
+      return invalid('inline image Filter must contain names');
+    }
+    const full = knownFilterName(item.bytes);
+    return full === undefined ? item : pdfName(full);
+  });
+  const keptFilter = expanded.length === 1 ? expanded[0] : pdfArray(expanded);
+  const carried = [...carriedEntries(entries, ['Decode', 'DecodeParms']), ...painted];
+  return { replacement: undefined, width, height, bits, data: image.data, keptFilter, carried };
+};
+
+/**
+ * Converts an image in an Indexed, Separation or DeviceN space, whose samples stay, where the lookup or tint transform it is painted through takes another intent than the space among the resources that it names, which the passes over the resources convert as a definition.
+ * ISO 32000-1:2008, 8.9.7: an inline image can hold an Indexed space over a device space and only name any other, so one in a spot space moves to an image XObject; undefined for one that the converted resource serves, and for one that could only move and cannot.
+ */
+const definedImage = (config: InlineConfig, entries: InlineEntries, color: PdfDirectObject, space: SourceSpace): ConvertedInlineImage | undefined => {
+  const intent = imageIntent(config, entries);
+  const { options } = config;
+  const definition = options.intent === undefined || options.intent === 'document' ? DEFINITION_INTENT : options.intent;
+  if (space.kind === 'indexed' && convertsSamples(space.base)) {
+    return color.kind === 'array' || intent !== definition ? indexedImage(config, entries, space) : undefined;
+  }
+  if (!config.moves || intent === definition || !convertsDefinition(space)) {
+    return undefined;
+  }
+  const named = pdfName(`${intent.slice(0, 1).toUpperCase()}${intent.slice(1)}`);
+  return { ...movedImage(config, entries, { filters: filterItems(entries), intent: named }), keptSpace: config.writtenOut(color) };
+};
+
 /** Keeps, transcodes or refuses an image that `compressed`, one of its `filters`, encodes, as the options ask; undefined for one left as it is. */
 const compressedImage = (
   config: InlineConfig,
   entries: InlineEntries,
   encoding: { readonly filters: ReadonlyArray<PdfDirectObject>; readonly compressed: string; readonly space: ConvertedSpace; readonly device: boolean },
 ): ConvertedInlineImage | undefined => {
-  const { image, options } = config;
+  const { options } = config;
   const { filters, compressed, space, device } = encoding;
   if (options.compressedRgbImages === 'refuse') {
     throw new UnsupportedFeatureError('compressed RGB inline image conversion is unavailable', 'compressed-rgb-image');
@@ -247,32 +300,10 @@ const compressedImage = (
     }
     throw new UnsupportedFeatureError('compressed RGB inline image has no ICC profile to keep', 'compressed-rgb-image');
   }
-  const width = entries.size('Width');
-  const height = entries.size('Height');
-  const bits = entries.size('BitsPerComponent');
-  // The XObject's Filter writes the abbreviations of Table 94 out.
-  const expanded = filters.map(item => {
-    if (item.kind !== 'name') {
-      return invalid('compressed inline image Filter must contain names');
-    }
-    const full = knownFilterName(item.bytes);
-    return full === undefined ? item : pdfName(full);
-  });
-  const keptFilter = expanded.length === 1 ? expanded[0] : pdfArray(expanded);
-  return {
-    replacement: undefined,
-    width,
-    height,
-    bits,
-    data: image.data,
-    keptProfile: space.source.profile,
-    keptFilter,
-    // The samples stay as they are encoded, so all that says how they are read stays too.
-    carried: carriedEntries(entries, ['Decode', 'DecodeParms', 'Intent', 'Interpolate']),
-  };
+  return { ...movedImage(config, entries, { filters, intent: entries.value('Intent') }), keptProfile: space.source.profile };
 };
 
-/** Converts an inline image using its current graphics-state intent and the same row evaluator as image XObjects; undefined for one that needs no conversion, or whose colour space is an Indexed one in the resources, which another pass converts there. */
+/** Converts an inline image using its current graphics-state intent and the same row evaluator as image XObjects; undefined for one that needs no conversion, or whose colour space another pass converts among the resources. */
 export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage | undefined => {
   const { internals, image, options } = config;
   const entries = inlineEntries(image, 'inline image');
@@ -285,8 +316,8 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
   }
   // ISO 32000-1:2008, 8.9.7: the value is a device space, an Indexed array or the name of a space in the ColorSpace resources.
   const space = config.resolve(color);
-  if (space.kind === 'indexed') {
-    return color.kind === 'array' ? indexedImage(config, entries, space) : undefined;
+  if (space.kind === 'indexed' || space.kind === 'separation' || space.kind === 'deviceN') {
+    return definedImage(config, entries, color, space);
   }
   const name = bareSpace(color, item => item);
   const device = nameEquals(name, 'RGB') || nameEquals(name, 'DeviceRGB');

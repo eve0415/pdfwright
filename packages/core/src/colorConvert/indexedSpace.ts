@@ -7,6 +7,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { pdfArray, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
+import { DEFINITION_INTENT } from './sourceSpace.ts';
 
 type IndexedSpace = Extract<SourceSpace, { kind: 'indexed' }>;
 
@@ -32,7 +33,7 @@ const lookupFor = (options: RewriteColorOptions, indexed: IndexedSpace, painted:
 export const convertedIndexedSpace = (
   options: RewriteColorOptions,
   space: IndexedSpace,
-  painted: RenderingIntent = 'relativeColorimetric',
+  painted: RenderingIntent = DEFINITION_INTENT,
 ): PdfDirectObject | undefined => {
   const lookup = lookupFor(options, space, painted);
   return lookup === undefined ? undefined : pdfArray([pdfName('Indexed'), pdfName('DeviceCMYK'), pdfInteger(space.hival), pdfString(lookup, 'hex')]);

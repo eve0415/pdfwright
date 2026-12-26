@@ -35,7 +35,7 @@ import { imageIntents } from './imageIntents.ts';
 import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { DEFAULT_GRID, DEFAULT_TOLERANCE, sampleCmykFunction } from './sampleCmykFunction.ts';
-import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { DEFINITION_INTENT, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, sampledFunctions, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 /** The spot spaces converted, those of a resource dictionary counted once however many pages share it. */
@@ -150,7 +150,7 @@ const alternateSource = (space: SourceSpace): ColorSource | undefined => (space.
 
 /** The intent that the tint transform of a space planned with `context` is converted with; with the `document` intent that of a colour space definition where nothing alone uses the space. */
 const tintIntent = ({ options, painted }: SpotContext): RenderingIntent =>
-  options.intent === undefined || options.intent === 'document' ? (painted?.() ?? 'relativeColorimetric') : options.intent;
+  options.intent === undefined || options.intent === 'document' ? (painted?.() ?? DEFINITION_INTENT) : options.intent;
 
 const sampleFunction = (
   context: SpotContext,

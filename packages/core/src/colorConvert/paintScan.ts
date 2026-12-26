@@ -55,7 +55,7 @@ import {
   TEXT_STROKE,
   withoutColors,
 } from './rewriteContent.ts';
-import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { convertsDefinition, convertsSamples, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { glyphProcedure, NO_DESCRIPTOR, shapeOf, type3Font } from './type3Glyphs.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
@@ -759,16 +759,6 @@ const compositeParts = (
     ? { parts: value.items.map(item => ['', item] as const), steps: value.items.length, head: '[', tail: ']' }
     : { ...entryParts(value.entries), head: '<', tail: '>' };
 
-const isConvertible = ({ kind }: SourceSpace): boolean => kind === 'rgb' || kind === 'gray';
-
-/** Whether conversion gives an image in `space` another lookup or tint transform, which takes the intent that the image is painted with. */
-const convertsDefinition = (space: SourceSpace): boolean => {
-  if (space.kind === 'indexed') {
-    return isConvertible(space.base) || convertsDefinition(space.base);
-  }
-  return (space.kind === 'separation' || space.kind === 'deviceN') && isConvertible(space.alternate);
-};
-
 class PaintScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
@@ -1025,7 +1015,7 @@ class PaintScan {
       const space = this.definitionIn(scope, color);
       // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, while the Indexed and spot passes convert the lookup or tint transform of an image over either.
       const compressed = this.filterNames(image.dictionary.get(FILTER)).some(name => name === 'DCTDecode' || name === 'JPXDecode');
-      const converted = convertsDefinition(space) || (isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode'));
+      const converted = convertsDefinition(space) || (convertsSamples(space) && (!compressed || this.options.compressedRgbImages === 'transcode'));
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.
@@ -1539,6 +1529,7 @@ class PaintScan {
         overprintNames: names,
         patternSpace: this.patternSpace,
         inlineNames: start => this.imageNamesIn(scope).free(start),
+        movesImages: invocation.kind !== 'glyph',
         lookUp,
         cache: this.cache,
       });

@@ -34,7 +34,7 @@ import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
 import { inlineNamesOf } from './inlineResources.ts';
 import { namedIntent } from './namedIntent.ts';
-import { convertsToCmyk, resolveSourceSpace, spaceKey } from './sourceSpace.ts';
+import { convertsToCmyk, resolveSourceSpace, spaceKey, writtenOut } from './sourceSpace.ts';
 import { glyphProcedure, shapeOf, type3Font, type3GlyphNames } from './type3Glyphs.ts';
 
 export interface RewriteColorOptions {
@@ -213,6 +213,7 @@ interface RewriteContext {
   readonly newInlineImages: Array<ConvertedInlineImage & { readonly name: string }>;
   readonly overprintNames: OverprintNames | undefined;
   readonly patternSpace: PdfName | undefined;
+  readonly movesImages: boolean;
   /** Found when the first image that moves to an image XObject needs a name, unless the caller gave it. */
   inlineNames: InlineNames | undefined;
   /** The index of the last name an image XObject that this content's inline images move to took, or -1. */
@@ -633,6 +634,8 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
       internals: context.internals,
       image: operation.inlineImage,
       resolve: value => sourceFor(context, value),
+      writtenOut: value => writtenOut(value, context),
+      moves: context.movesImages,
       options: context.options,
       intent: context.state.intent,
     });
@@ -935,6 +938,8 @@ interface ContextConfig {
   readonly skipInlineImages?: boolean;
   /** Finds the names of the image XObjects that inline images move to in an index of the XObject category that the caller shares between contents; without it, the index `inlineNamesOf` keeps. */
   readonly inlineNames?: InlineNames | undefined;
+  /** Whether an inline image that only an image XObject could paint as it is painted moves to one, as it does by default, or stays as it is, for a glyph, whose font cannot name one. */
+  readonly movesImages?: boolean;
   readonly initialState?: ColorEntryState | undefined;
   /** Looks up the objects that content names; the document's own lookup when absent. */
   readonly lookUp?: LookUp | undefined;
@@ -970,6 +975,7 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pi
   newInlineImages: [],
   overprintNames: config.overprintNames,
   patternSpace: config.patternSpace,
+  movesImages: config.movesImages ?? true,
   inlineNames: config.inlineNames,
   lastImageName: -1,
   kOnly: 0,

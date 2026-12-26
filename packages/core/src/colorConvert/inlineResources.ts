@@ -82,7 +82,7 @@ export const inlineNamesOf = (objects: RevisedObjects, category: PdfDictionaryEn
         return inlineNameIndex(category);
       });
 
-/** The dictionary, with `colorSpace` as its ColorSpace, of the image XObject that an inline image moves to. */
+/** The dictionary of the image XObject that an inline image moves to, with `colorSpace` as its ColorSpace unless it keeps its own. */
 export const movedImageEntries = (image: ConvertedInlineImage, colorSpace: PdfDirectObject): PdfDictionaryEntries =>
   new PdfDictionaryEntries([
     [pdfName('Type').bytes, pdfName('XObject')],
@@ -90,7 +90,7 @@ export const movedImageEntries = (image: ConvertedInlineImage, colorSpace: PdfDi
     [pdfName('Width').bytes, pdfInteger(image.width)],
     [pdfName('Height').bytes, pdfInteger(image.height)],
     [pdfName('BitsPerComponent').bytes, pdfInteger(image.bits)],
-    [pdfName('ColorSpace').bytes, colorSpace],
+    [pdfName('ColorSpace').bytes, image.keptSpace ?? colorSpace],
     [pdfName('Filter').bytes, image.keptFilter ?? pdfName('FlateDecode')],
     ...(image.carried ?? []).map(([key, value]) => [pdfName(key).bytes, value] as const),
   ]);

@@ -1,7 +1,7 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
-import type { Xyz } from '../icc/iccStructure.ts';
+import type { RenderingIntent, Xyz } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfName, PdfObject } from '../object/pdfObject.ts';
 
@@ -14,7 +14,7 @@ import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 import { latin1, numberOf } from '../object/objectValues.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 /** How deep colour spaces may nest within one another, in conversion to CMYK and in rendering. */
@@ -52,6 +52,20 @@ interface Colorant {
 /** Whether conversion turns the components of a colour in `space` into those of a DeviceCMYK colour, where `deviceGray` is the option of that name in `RewriteColorOptions`. */
 export const convertsToCmyk = (deviceGray: 'keep' | 'promote-to-cmyk' | undefined, space: SourceSpace): boolean =>
   space.kind === 'rgb' || space.kind === 'gray' || (space.kind === 'deviceGray' && deviceGray === 'promote-to-cmyk');
+
+/** Whether conversion gives an image in `space` other samples. */
+export const convertsSamples = ({ kind }: SourceSpace): boolean => kind === 'rgb' || kind === 'gray';
+
+/** Whether conversion gives an image in `space` another lookup or tint transform, which takes the intent that the image is painted with. */
+export const convertsDefinition = (space: SourceSpace): boolean => {
+  if (space.kind === 'indexed') {
+    return convertsSamples(space.base) || convertsDefinition(space.base);
+  }
+  return (space.kind === 'separation' || space.kind === 'deviceN') && convertsSamples(space.alternate);
+};
+
+/** The intent of a colour space definition that any content can use, where the options ask for the `document` intent. */
+export const DEFINITION_INTENT: RenderingIntent = 'relativeColorimetric';
 
 export interface SourceSpaceOptions {
   readonly iccGray?: 'convert' | 'keep';
@@ -426,6 +440,30 @@ export const resolveSourceSpace = (
     },
     value,
   );
+
+/**
+ * The colour space `value` written so that it takes no ColorSpace resource by its name but in the definitions it holds: a name that is one of `resources` as what that names, and an Indexed space over such a name as one over what that names.
+ * A value whose names cannot be followed is given as it is.
+ */
+export const writtenOut = (
+  value: PdfDirectObject,
+  place: { readonly resources: PdfDictionaryEntries; readonly lookUp: (value: PdfDirectObject | undefined) => PdfObject | undefined },
+  depth = 0,
+): PdfDirectObject => {
+  const found = place.lookUp(value);
+  if (found?.kind === 'name') {
+    const spaces = place.lookUp(place.resources.get(COLOR_SPACE));
+    const followed = depth < MAX_SPACE_DEPTH && !NAMED_FAMILIES.has(latin1(found.bytes));
+    const named = spaces?.kind === 'dictionary' && followed ? spaces.entries.get(found.bytes) : undefined;
+    return named === undefined ? value : writtenOut(named, place, depth + 1);
+  }
+  const [family, base, ...rest] = found?.kind === 'array' ? found.items : [];
+  const holder = place.lookUp(family);
+  if (base === undefined || holder?.kind !== 'name' || !['Indexed', 'I'].includes(latin1(holder.bytes))) {
+    return value;
+  }
+  return pdfArray([pdfName('Indexed'), writtenOut(base, place, depth + 1), ...rest]);
+};
 
 const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
