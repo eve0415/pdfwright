@@ -183,24 +183,25 @@ const scalarEqual = (left: Value, right: Value): boolean => {
   return deepEqual(left, right, 'strict');
 };
 
-/** A pair of values under comparison, or compared and found to differ. */
+// The outcome of a pair whose whole graph compared equal.
+const EQUAL: unique symbol = Symbol('equal');
+
+/** The outcomes of pairs compared since the last edit, by what names their values. One that differs is kept as its place, whose component tells how. */
+type Outcomes = Map<string, PairPlace | typeof EQUAL>;
+
+/** A pair of values under comparison. */
 interface Pair {
   readonly key: string;
   readonly place: PairPlace;
   /** Its position in the order the walk opened pairs. */
   readonly index: number;
-  /** The pairs it was opened among, which an edit made since has put out of use. */
-  readonly among: Pairs;
+  /** The outcomes that were in use when each of its values was read, which an edit made since has put out of use. */
+  readonly read: readonly [Outcomes, Outcomes];
   /** How many findings of unfinished components came before it. */
   readonly foundBefore: number;
   /** The lowest index of an unfinished pair that it leads back to. */
   lowest: number;
 }
-
-// The outcome of a pair whose whole graph compared equal.
-const EQUAL: unique symbol = Symbol('equal');
-
-type Pairs = Map<string, Pair | typeof EQUAL>;
 
 /**
  * What a walk asks of two values:
@@ -272,8 +273,8 @@ export interface GraphContext {
   readonly b: DocumentInternals;
   readonly pagesA: ReadonlyMap<string, number>;
   readonly pagesB: ReadonlyMap<string, number>;
-  /** The pairs compared in each mode since either document was last edited, so that an object many pages share is compared once. */
-  readonly pairs: () => Readonly<Record<GraphMode, Pairs>>;
+  /** The outcomes in each mode of the pairs compared since either document was last edited, so that an object many pages share is compared once. */
+  readonly outcomes: () => Readonly<Record<GraphMode, Outcomes>>;
   /** The pairs of content streams found stored the same since either document was last edited, by the references to them, so that a stream many pages share is compared once. */
   readonly storedContent: () => Set<string>;
   readonly sites: SiteNames;
@@ -286,7 +287,7 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   b,
   pagesA: pageNumbers(a),
   pagesB: pageNumbers(b),
-  pairs: untilEdited([a.objects, b.objects], () => ({ value: new Map(), raw: new Map(), exact: new Map() })),
+  outcomes: untilEdited([a.objects, b.objects], () => ({ value: new Map(), raw: new Map(), exact: new Map() })),
   storedContent: untilEdited([a.objects, b.objects], () => new Set<string>()),
   sites: new SiteNames(),
   storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
@@ -337,12 +338,13 @@ export class ValueGraph {
   private readonly context: GraphContext;
   private readonly report: GraphReport;
   private readonly mode: GraphMode;
-  private pairs: Pairs;
   private readonly tasks: Array<Task> = [];
   /** The pairs being compared, innermost last. */
   private readonly open: Array<Pair> = [];
   /** The pairs of components not finished, in the order they were opened. */
   private readonly unfinished: Array<Pair> = [];
+  /** The unfinished pairs by their keys, whatever has been edited since they were opened, so that a cycle ends. */
+  private readonly unfinishedByKey = new Map<string, Pair>();
   /** What the unfinished pairs lead to that differs. */
   private readonly found: Array<Found> = [];
   /** The components whose findings this walk has reported. */
@@ -354,7 +356,6 @@ export class ValueGraph {
   constructor(context: GraphContext, report: GraphReport, mode: GraphMode = 'value') {
     this.context = context;
     this.mode = mode;
-    this.pairs = context.pairs()[mode];
     this.report = report;
   }
 
@@ -480,26 +481,15 @@ export class ValueGraph {
     if (left?.kind !== 'reference' && right?.kind !== 'reference' && place.kind !== 'root') {
       return undefined;
     }
-    // A direct value was read with the innermost open pair, and its name says only where it is written. Once an edit has been made since, another value may be written there, so this one goes without a name and nothing found in it is kept under one.
-    const holder = this.open.at(-1);
-    if ((left?.kind !== 'reference' || right?.kind !== 'reference') && holder !== undefined && holder.among !== this.known()) {
-      return undefined;
-    }
     const a = this.site(0, left, place);
     const b = this.site(1, right, place);
     return a === undefined || b === undefined ? undefined : [a, b];
   }
 
-  // The pairs compared so far. After an edit they are other ones, among which the pairs this walk has not finished are still known, so that a cycle ends.
-  private known(): Pairs {
-    const pairs = this.context.pairs()[this.mode];
-    if (pairs !== this.pairs) {
-      for (const pair of this.unfinished) {
-        pairs.set(pair.key, pair);
-      }
-      this.pairs = pairs;
-    }
-    return pairs;
+  // The outcomes in use when each of two values met now was read: what a reference names is read only now, and a direct value was read with the innermost open pair. One that no open pair holds is named after a value the walk started from, by the identity of that value, so no edit changes what its name means.
+  private readWith([left, right]: readonly [Value, Value], outcomes: Outcomes): Pair['read'] {
+    const [leftHolder, rightHolder] = this.open.at(-1)?.read ?? [outcomes, outcomes];
+    return [left?.kind === 'reference' ? outcomes : leftHolder, right?.kind === 'reference' ? outcomes : rightHolder];
   }
 
   // The place from which to compare a pair, or undefined when it needs no comparing; a pair that many places can lead to is opened, and closed once everything it leads to has been compared.
@@ -508,10 +498,17 @@ export class ValueGraph {
     if (sites === undefined) {
       return place;
     }
+    const outcomes = this.context.outcomes()[this.mode];
+    const read = this.readWith([left, right], outcomes);
+    // The name of a direct value says only where it is written, so a value read there before an edit is told from the one there now.
     // A stream is compared as content in one role and by its bytes in another, and a dictionary with its LastModified or without it.
-    const key = [...sites, role].join('|');
-    const pairs = this.known();
-    const known = pairs.get(key);
+    const key = [...sites.map((site, side) => (read[side] === outcomes ? site : `~${site}`)), role].join('|');
+    const unfinished = this.unfinishedByKey.get(key);
+    if (unfinished !== undefined) {
+      this.leadsBack(place, unfinished, unfinished.index);
+      return undefined;
+    }
+    const known = outcomes.get(key);
     if (known === EQUAL) {
       return undefined;
     }
@@ -523,28 +520,24 @@ export class ValueGraph {
       key,
       place: { kind: 'pair', from: place, sites, up: undefined, component: undefined },
       index: this.opened,
-      among: pairs,
+      read,
       foundBefore: this.found.length,
       lowest: this.opened,
     };
     this.opened++;
-    pairs.set(key, pair);
     this.open.push(pair);
     this.unfinished.push(pair);
+    this.unfinishedByKey.set(key, pair);
     this.tasks.push({ kind: 'close' });
     return pair.place;
   }
 
-  // A pair compared already and found to differ, or not finished.
-  private meet(pair: Pair, place: Place): void {
-    if (pair.place.component === undefined) {
-      this.leadsBack(place, pair, pair.index);
-      return;
-    }
+  // A pair compared already and found to differ.
+  private meet(pair: PairPlace, place: Place): void {
     if (this.open.length > 0) {
-      this.found.push({ kind: 'pair', place, to: pair.place });
+      this.found.push({ kind: 'pair', place, to: pair });
     }
-    this.again(pair.place, place);
+    this.again(pair, place);
   }
 
   // Notes that the innermost open pair leads, by a place within it, to a pair that leads back to the unfinished one opened as `lowest`.
@@ -596,18 +589,16 @@ export class ValueGraph {
     // The pairs opened since the first pair of the component that are not finished yet are the component.
     const component = { found: this.found.splice(pair.foundBefore) };
     const equal = component.found.length === 0;
-    const pairs = this.known();
-    // Every other pair of the component was opened after this one.
-    const edited = pair.among !== pairs;
+    const outcomes = this.context.outcomes()[this.mode];
+    // What was read before an edit says nothing about the values now, so its pairs are compared again where they are next met. Every other pair of the component was opened within this one, so none of its values was read before both of this one's.
+    const current = pair.read.every(kept => kept === outcomes);
     for (let member = this.unfinished.pop(); member !== undefined; member = member === pair ? undefined : this.unfinished.pop()) {
-      if (edited) {
-        // What was read before the edit says nothing about the values now, so the pair is compared again where it is next met.
-        pairs.delete(member.key);
-      } else if (equal) {
-        pairs.set(member.key, EQUAL);
-      }
+      this.unfinishedByKey.delete(member.key);
       if (!equal) {
         member.place.component = component;
+      }
+      if (current) {
+        outcomes.set(member.key, equal ? EQUAL : member.place);
       }
     }
     if (equal) {
