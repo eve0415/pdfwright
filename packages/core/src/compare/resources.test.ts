@@ -104,6 +104,18 @@ const cyclicEncodings = (order: string, second = 'b'): LoadedDocument =>
     { number: 21, body: `<</Type/Encoding/Differences[32/${second}]/X 20 0 R>>` },
   ]);
 
+// A page of 40 fonts that share an encoding dictionary, whose 1,000 Differences items are charged 128,000 each time they are read, so that reading them for each font would pass the limit twice over.
+const sharedEncoding = (): LoadedDocument => {
+  const names = Array.from({ length: 40 }, (_, index) => `/F${String(index)} ${String(20 + index)} 0 R`);
+  const fonts = names.map((_, index): TestObject => ({
+    number: 20 + index,
+    body: `<</Type/Font/Subtype/Type1/BaseFont/F${String(index)}/Encoding 9 0 R>>`,
+  }));
+  return loadDocument(pdfBytes(`<</Font<<${names.join('')}>>>>`, [{ number: 9, body: `<</Differences[0${'/a'.repeat(999)}]>>` }, ...fonts]), {
+    maxProcessedBytes: 2_500_000,
+  });
+};
+
 describe('resource and font comparison', () => {
   it('compares resources as values, whether direct or indirect and however numbered', () => {
     const direct = load('<</Font<</F1 8 0 R>>/ExtGState<</GS1<</CA 1>>>>>>', [helvetica]);
@@ -170,9 +182,22 @@ describe('resource and font comparison', () => {
   it('identifies a font encoding by value, however ordered or numbered', () => {
     const one = encoded('<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[32/space/a#00b]>>');
     const two = encoded('<</Differences 12 0 R/BaseEncoding/WinAnsiEncoding/Type/Encoding>>', [{ number: 12, body: '[32/space/a#00b]' }]);
-    const other = encoded('<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[32/space/b]>>');
     expect(compareDocuments(one, two, { include: ['fonts'] }).differences).toStrictEqual([]);
-    expectReplacedFont(compareDocuments(one, other, { include: ['fonts'] }).differences, 'encoding');
+  });
+
+  // ISO 32000-1:2008, 9.6.6.1, Table 114.
+  it.each([
+    { name: 'glyph name', other: '<</BaseEncoding/WinAnsiEncoding/Differences[32/space/b]>>' },
+    { name: 'character code', other: '<</BaseEncoding/WinAnsiEncoding/Differences[33/space/a]>>' },
+    { name: 'BaseEncoding', other: '<</BaseEncoding/MacRomanEncoding/Differences[32/space/a]>>' },
+  ])('tells apart fonts whose encoding dictionaries differ in one $name', ({ other }) => {
+    const one = encoded('<</BaseEncoding/WinAnsiEncoding/Differences[32/space/a]>>');
+    expect(kinds(compareDocuments(encoded(other), one, { include: ['fonts'] }).differences)).toStrictEqual(['font-set', 'font-set']);
+    expectReplacedFont(compareDocuments(one, encoded(other), { include: ['fonts'] }).differences, 'encoding');
+  });
+
+  it('reads an encoding dictionary once however many fonts share it', () => {
+    expect(compareDocuments(sharedEncoding(), sharedEncoding(), { include: ['fonts'] }).differences).toStrictEqual([]);
   });
 
   // ISO 32000-1:2008, 7.3.7: the order of dictionary entries carries no meaning.
