@@ -28,7 +28,7 @@ const started = async <T>(command: string, run: Promise<T>): Promise<T> => {
     return await run;
   } catch (error: unknown) {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
-      throw new Error(`${command} is not installed or not on PATH; the devcontainer and the CI oracle job install every tool the oracle tests run`, {
+      throw new Error(`${command} is not installed or not on PATH; scripts/installOracleTools.sh installs every tool the oracle tests run`, {
         cause: error,
       });
     }
