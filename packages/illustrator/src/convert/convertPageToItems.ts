@@ -1,5 +1,5 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
-import type { ClipGroup, Item, PathGeometry, PathItem, Point, RasterBounds, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Item, PathGeometry, PathItem, RasterItem, SpotColor } from '../model/illustratorDocument.ts';
 import type { Chain, Container, Surroundings } from './clipChains.ts';
 import type { ConvertedPaint } from './colours.ts';
 import type { ConvertSettings } from './convertOptions.ts';
@@ -22,24 +22,22 @@ import { createBudget } from '@pdfwright/core';
 import { walkGeometry } from '@pdfwright/core/inspect';
 
 import { requireLoaded, requirePageIndex } from '../error/optionChecks.ts';
-import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { ItemPoints } from '../geometry/itemPoints.ts';
 import { areaOf, strokeGeometryOf } from '../geometry/pathGeometry.ts';
-import { ACCURACY, compose, singularValues } from '../geometry/transform.ts';
-import { ARTBOARD_SIZE_LIMIT } from '../model/documentLimits.ts';
+import { compose } from '../geometry/transform.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { canvasRange, vanishesOnPage } from '../model/validateDocument.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
-import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
 import { BlendingSpaces } from './blendingSpaces.ts';
 import { ClipChains, containersOf } from './clipChains.ts';
 import { TINT_TOLERANCE, convertColour } from './colours.ts';
 import { convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphPoints, glyphRefusal } from './convertText.ts';
+import { leavesBox, onCanvas } from './outlineBounds.ts';
 import { geometriesOf, sameShape, shapeHasSegment, shapeOf } from './pageDraws.ts';
-import { ImageReads, orientation, readPageImage, referenceKey } from './pageImages.ts';
+import { ImageReads, readPageImage, referenceKey } from './pageImages.ts';
+import { boundsOutline, rasterOf } from './placedRaster.ts';
 import { penUnder, strokeOf } from './strokePen.ts';
 
 /** One placement of the page: where its artwork goes in model coordinates and the outline that clips it there. */
@@ -598,107 +596,9 @@ const overprintedGroups = (draws: ReadonlyArray<PageDraw>): ReadonlySet<PaintTra
   return overprinted;
 };
 
-// The canvas window narrows from below as the artboard grows and from above as it shrinks, so the largest artboard gives the lowest coordinate every artboard admits and the smallest the highest; every size up to 1 point gives the same window as 0.
-const [CANVAS_LOWEST] = canvasRange(ARTBOARD_SIZE_LIMIT);
-const [, CANVAS_HIGHEST] = canvasRange(0);
-
-// Whether every control point of a geometry passes `test`.
-const everyPoint = (geometry: PathGeometry, test: (point: Point) => boolean): boolean =>
-  geometry.subpaths.every(
-    subpath =>
-      test(subpath.start) &&
-      subpath.segments.every(segment =>
-        segment.kind === 'line'
-          ? test(segment.to)
-          : segment.kind === 'curve'
-            ? test(segment.control1) && test(segment.control2) && test(segment.to)
-            : test(segment.control) && test(segment.to),
-      ),
-  );
-
-const onCanvas = (geometry: PathGeometry): boolean =>
-  everyPoint(geometry, ([x, y]) => {
-    const u = coordinateNumber(x);
-    const v = coordinateNumber(y);
-    return u >= CANVAS_LOWEST && u <= CANVAS_HIGHEST && v >= CANVAS_LOWEST && v <= CANVAS_HIGHEST;
-  });
-
-// Whether a control point of the outline lies outside the box mapped by the placement by more than 0.01 pt: a step of t = 0.01 / (2·σ1) along both axes of the box's space moves a point by at most σ1·t·√2, less than 0.01, so a point within t of the box is taken as inside.
-const leavesBox = (clip: PathGeometry, [a, b, c, d, e, f]: AffineMatrix, width: number, height: number): boolean => {
-  const determinant = a * d - b * c;
-  const { sum, difference } = singularValues([a, b, c, d, e, f]);
-  const tolerance = ACCURACY / (sum + difference);
-  return !everyPoint(clip, ([x, y]) => {
-    const u = coordinateNumber(x) - e;
-    const v = coordinateNumber(y) - f;
-    const boxX = (d * u - c * v) / determinant;
-    const boxY = (a * v - b * u) / determinant;
-    return boxX >= -tolerance && boxX <= width + tolerance && boxY >= -tolerance && boxY <= height + tolerance;
-  });
-};
-
 // The area of a clip node, which a chain holds only with a path or glyphs enclosing some area.
 const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry =>
   (node.glyphs !== undefined ? glyphClip(node.glyphs, matrix) : node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
-
-// The rectangle of a raster's bounds, whose corners the canvas must hold.
-const boundsOutline = ({ x, y, width, height }: RasterBounds): PathGeometry => ({
-  subpaths: [
-    {
-      start: [x, y],
-      segments: [
-        { kind: 'line', to: [coordinateNumber(x) + coordinateNumber(width), y] },
-        { kind: 'line', to: [coordinateNumber(x) + coordinateNumber(width), coordinateNumber(y) + coordinateNumber(height)] },
-        { kind: 'line', to: [x, coordinateNumber(y) + coordinateNumber(height)] },
-      ],
-    },
-  ],
-});
-
-const roundsToZero = (scale: number): boolean => scale < 1 && formatNativeNumber(scale) === '0';
-
-// Where a raster lies, and the raster itself, whose samples are permuted only once it is asked for.
-interface PlacedRaster {
-  readonly bounds: RasterBounds;
-  readonly item: () => RasterItem;
-}
-
-// The raster an image draw gives under `matrix`, or `image-transform` where the composed matrix [a b c d e f] does not draw the unit square upright, turned by a quarter turn or mirrored. ISO 32000-1:2008, 8.9.4: the image's first row is drawn at the top of the unit square, along v = 1, and its first column along u = 0. With b and c 0, u runs along x by a and v along y by d; with a and d 0, u runs along y by b and v along x by c, the image's rows becoming the raster's columns. The other terms move the corner (1, 1) furthest, by √(b² + c²) or √(a² + d²), which must be 0.01 pt at most.
-const rasterOf = (draw: PageRaster, matrix: AffineMatrix): PlacedRaster | 'image-transform' => {
-  const [a, b, c, d, e, f] = compose(draw.transform, matrix);
-  const limit = ACCURACY * ACCURACY;
-  const upright = b * b + c * c <= limit;
-  if (!upright && a * a + d * d > limit) {
-    return 'image-transform';
-  }
-  const [across, down] = upright ? [a, d] : [c, b];
-  const { image } = draw;
-  const width = upright ? image.width : image.height;
-  const height = upright ? image.height : image.width;
-  const bounds = { x: e + Math.min(across, 0), y: f + Math.min(down, 0), width: Math.abs(across), height: Math.abs(down) };
-  // The writer refuses a raster whose scale the native copy writes as 0, or whose side the page does. A scale of 1 or more cannot round to 0 and may pass the digits the native copy writes, which leaves it to the canvas check.
-  if (roundsToZero(bounds.width / width) || roundsToZero(bounds.height / height) || vanishesOnPage(bounds.width) || vanishesOnPage(bounds.height)) {
-    return 'image-transform';
-  }
-  // Upright, the raster's columns run with u, reversed where a < 0, and its rows, top first, against v, reversed where d < 0. Turned, its columns run with v, so against the image's rows where c > 0, and its rows against u where b > 0.
-  const turn = upright ? orientation(false, a < 0, d < 0) : orientation(true, c > 0, b > 0);
-  const { mask } = draw;
-  const item = (): RasterItem => {
-    const planes = image.oriented(turn);
-    const color: RasterItem['color'] =
-      mask?.space === 'cmyk'
-        ? mask
-        : mask !== undefined
-          ? mask.samples === undefined
-            ? { space: 'spot', spot: mask.spot }
-            : { space: 'spot', spot: mask.spot, samples: mask.samples }
-          : image.colour.kind === 'spot'
-            ? { space: 'spot', spot: image.colour.spot, samples: planes.samples }
-            : { space: 'cmyk', samples: planes.samples };
-    return { kind: 'raster', width, height, bounds, color, alpha: planes.alpha };
-  };
-  return { bounds, item };
-};
 
 // What one paint adds to a placement, built in steps so that nothing is mapped, scaled or permuted for a paint that is then refused.
 interface Paints {
