@@ -651,6 +651,7 @@ const withoutGeometry = ({
   line: _line,
   clip: _clip,
   image: _image,
+  imageSubstitute: _imageSubstitute,
   transparencyGroups: _groups,
   fullTintAlternate: _fullTint,
   alphaConstant: _alphaConstant,
@@ -715,6 +716,24 @@ const SPOT_RESOURCES = '/ColorSpace<</S[/Separation/Spot/DeviceCMYK 100 0 R]>>';
 const SPOT_OBJECTS: ReadonlyArray<TestObject> = [
   { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', '{ dup dup mul 0.75 mul exch 0.5 mul 0 0.25 }') },
 ];
+
+// The Default spaces image 200 meets: object 201 is an ICCBased space of four components, 202 another, 203 one of three and 204 no ICCBased space.
+const DEFAULT_SPACES: ReadonlyArray<TestObject> = [
+  { number: 201, body: '[/ICCBased 211 0 R]' },
+  { number: 202, body: '[/ICCBased 212 0 R]' },
+  { number: 203, body: '[/ICCBased 213 0 R]' },
+  { number: 204, body: '[/CalGray<</WhitePoint[1 1 1]>>]' },
+  { number: 211, body: streamBody('/N 4', '') },
+  { number: 212, body: streamBody('/N 4', '') },
+  { number: 213, body: streamBody('/N 3', '') },
+];
+const deviceImage = (colorSpace: string): TestObject => ({
+  number: 200,
+  body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace ${colorSpace}`, '\u0080\u0080\u0080\u0080'),
+});
+const defaultsOf = (entries: string) => `/ColorSpace<<${entries}>>`;
+const DEFAULT_TINT = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.5 0.25 0 0]/N 1>>';
+const iccSpace = (components: number) => ({ family: 'ICCBased', components });
 
 const PARITY_PAGES: ReadonlyArray<ParityPage> = [
   [
@@ -999,6 +1018,15 @@ describe('parity with walkPaints', () => {
   });
 
   // Each page meets object 11, misplaced so that it fails where it is read, only through a colour space; the space names in its resources are S, I and the Default space, and the image Im and shading Sh.
+  it('gives an image whose device space has a Default space that cannot be read an unknown one, with no warning', () => {
+    const substitutes: Array<unknown> = [];
+    const walk = walkGeometry(misplacedSpacePage('/Sd Do', '/ColorSpace<</DefaultCMYK 11 0 R>>'), 0, item => {
+      substitutes.push(isPaint(item) ? item.imageSubstitute : item);
+      return undefined;
+    });
+    expect([substitutes, walk.complete, walk.warnings]).toStrictEqual([['unknown'], true, []]);
+  });
+
   it.each(MISPLACED_SPACES)('gives the paints, warnings and result of walkPaints where %s cannot be read', (_name, content, resources, expected) => {
     const load = () => misplacedSpacePage(content, resources);
     const painted: Array<PagePaint> = [];
@@ -1559,6 +1587,74 @@ describe('full-tint alternates and alpha constants', () => {
       ['fill', cmyk([0.5, 0.75, 0.125, 1])],
       ['fill', cmyk([0.5, 0.75, 0.125, 1])],
       ['image', undefined],
+    ]);
+  });
+
+  // An image drawn twice by the page and once by a form, each with the Default space its resource dictionary gives.
+  it.each<[string, string, string, string, ReadonlyArray<unknown>]>([
+    ['no Default space', '/DeviceCMYK', '', '', [undefined, undefined]],
+    ['a Default space of another family', '/DeviceCMYK', defaultsOf('/DefaultRGB 201 0 R'), '', [undefined, undefined]],
+    ['one the page gives, which a form without it leaves in doubt', '/DeviceCMYK', defaultsOf('/DefaultCMYK 201 0 R'), '', [iccSpace(4), 'unknown']],
+    ['one both give', '/DeviceCMYK', defaultsOf('/DefaultCMYK 201 0 R'), defaultsOf('/DefaultCMYK 201 0 R'), [iccSpace(4), iccSpace(4)]],
+    ['two that differ', '/DeviceCMYK', defaultsOf('/DefaultCMYK 201 0 R'), defaultsOf('/DefaultCMYK 202 0 R'), [iccSpace(4), 'unknown']],
+    ['one the form alone gives', '/DeviceCMYK', '', defaultsOf('/DefaultCMYK 201 0 R'), [undefined, 'unknown']],
+    ['one of three components', '/DeviceRGB', defaultsOf('/DefaultRGB 203 0 R'), defaultsOf('/DefaultRGB 203 0 R'), [iccSpace(3), iccSpace(3)]],
+    ['one that is not ICCBased', '/DeviceGray', defaultsOf('/DefaultGray 204 0 R'), defaultsOf('/DefaultGray 204 0 R'), ['unknown', 'unknown']],
+    ['a key given twice', '/DeviceCMYK', defaultsOf('/DefaultCMYK 201 0 R/DefaultCMYK 201 0 R'), defaultsOf('/DefaultCMYK 201 0 R'), ['unknown', 'unknown']],
+    ['one that is null', '/DeviceCMYK', defaultsOf('/DefaultCMYK 299 0 R'), '', [undefined, undefined]],
+    [
+      'the base of an Indexed space',
+      '[/Indexed/DeviceCMYK 0<00000000>]',
+      defaultsOf('/DefaultCMYK 201 0 R'),
+      defaultsOf('/DefaultCMYK 201 0 R'),
+      [iccSpace(4), iccSpace(4)],
+    ],
+    [
+      'a Separation alternate',
+      `[/Separation/A/DeviceCMYK ${DEFAULT_TINT}]`,
+      defaultsOf('/DefaultCMYK 201 0 R'),
+      defaultsOf('/DefaultCMYK 201 0 R'),
+      [iccSpace(4), iccSpace(4)],
+    ],
+    [
+      'a DeviceN alternate',
+      `[/DeviceN[/A]/DeviceCMYK ${DEFAULT_TINT}]`,
+      defaultsOf('/DefaultCMYK 201 0 R'),
+      defaultsOf('/DefaultCMYK 201 0 R'),
+      [iccSpace(4), iccSpace(4)],
+    ],
+    ['a space that is no device space', '[/ICCBased 212 0 R]', defaultsOf('/DefaultCMYK 201 0 R'), defaultsOf('/DefaultCMYK 201 0 R'), [undefined, undefined]],
+  ])('gives an image the space that replaces its device space (8.6.5.6), under %s', (_name, space, page, form, expected) => {
+    const { paints } = walked(
+      bytesOf({ content: '/Im Do /Im Do /F Do', resources: `/XObject<</Im 200 0 R/F 210 0 R>>${page}` }, [
+        ...DEFAULT_SPACES,
+        deviceImage(space),
+        { number: 210, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</Im 200 0 R>>${form}>>`, '/Im Do') },
+      ]),
+    );
+    expect(paints.map(({ imageSubstitute }) => imageSubstitute)).toStrictEqual([expected[0], expected[0], expected[1]]);
+  });
+
+  it('gives an image of a glyph procedure the Default space the font gives, and a fill or an image mask none', () => {
+    const font: ReadonlyArray<TestObject> = [
+      {
+        number: 110,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 111 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]/Resources<</XObject<</Im 200 0 R/M 141 0 R>>/ColorSpace<</DefaultCMYK 202 0 R>>>>>>',
+      },
+      { number: 111, body: streamBody('', '1 0 d0 /Im Do 0 0 0 1 k 0 0 1 1 re f /M Do') },
+    ];
+    const { paints } = walked(
+      bytesOf({ content: 'BT /T3 1 Tf (a) Tj ET', resources: '/Font<</T3 110 0 R>>/ColorSpace<</DefaultCMYK 202 0 R>>' }, [
+        ...DEFAULT_SPACES,
+        ...IMAGE_OBJECTS,
+        deviceImage('/DeviceCMYK'),
+        ...font,
+      ]),
+    );
+    expect(paints.map(({ operation, imageSubstitute }) => [operation, imageSubstitute])).toStrictEqual([
+      ['image', iccSpace(4)],
+      ['fill', undefined],
+      ['image-mask', undefined],
     ]);
   });
 

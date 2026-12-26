@@ -21,7 +21,7 @@ import type { HeldAccount } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
-import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
 import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import {
@@ -344,6 +344,26 @@ const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke
 
 type ResourceChain = PaintEvent['resourceChain'];
 
+// The space a paint in `given` uses under a chain of resource dictionaries, with whether every renderer takes that one.
+const underDefaults = (
+  read: ObjectReader,
+  defaults: DefaultColorSpaces,
+  given: PdfObject | undefined,
+  chain: ResourceChain,
+): { readonly space: PdfObject | undefined; readonly agreed: boolean } => {
+  // 8.6.5.6: the Default space of "the current resource dictionary", which renderers read from other streams drawing the content too.
+  const space = defaults.device(given, chain.at(-1));
+  // Ghostscript 10.05.1 reads the first of a repeated Default key, the others the last.
+  const agreed =
+    chain.every(resources => defaults.device(given, resources) === space) &&
+    (given?.kind !== 'name' ||
+      !chain.some(resources => {
+        const category = dictionaryOf(read(resources?.get(COLOR_SPACE)));
+        return category !== undefined && repeatsKeys(category);
+      }));
+  return { space, agreed };
+};
+
 const sameColour = (left: PaintColour | undefined, right: PaintColour | undefined): boolean =>
   left === right ||
   (left !== undefined &&
@@ -409,6 +429,8 @@ export interface PaintWalkHandle<E extends object> {
   readonly account: (holder: string, multiplier?: HeldMultiplier) => HeldCount | undefined;
   /** With `PaintExtension.fullTints`, the alternate colour at tint 1.0 of the Separation colour the walk resolved for an event's space at `owner`, directly or as an Indexed space's base, resolved as a paint's `alternate` is; undefined where the walk resolved no alternate colour there, for any other space, for the colorants All and None, for an image and a shading, whose space the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is taken from what resolving the colour kept, so it reads nothing. */
   readonly fullTintAlternate: (event: PaintEvent, owner: number) => PaintColour | undefined;
+  /** How the Default colour spaces around an image event replace the device space its samples are in, their Indexed space's base is or their Separation or DeviceN space's alternate is, judged as a paint's are: the space, `unknown` where renderers would take different ones, and undefined where nothing replaces it or the image has no such space. */
+  readonly imageSubstitute: (event: PaintEvent) => PaintColorSpace | 'unknown' | undefined;
 }
 
 /** What an extension does in a walk. */
@@ -477,6 +499,9 @@ class PaintWalker<G extends object, E extends object> {
   // The alternate colour at tint 1.0 of each Separation space object under each resource chain, dropped at an edit, which can change the tint transform a kept one read.
   private fullTints = new WeakMap<PdfObject, WeakMap<ResourceChain, PaintColour | undefined>>();
   private fullTintRevision = 0;
+  // What `imageSubstitute` gave for each resource chain, by the device family, dropped at an edit, which can change a Default space.
+  private imageSubstitutes = new WeakMap<ResourceChain, Map<string, PaintColorSpace | 'unknown' | undefined>>();
+  private imageSubstituteRevision = 0;
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
   private pending: PaintEvent | undefined = undefined;
   // The number of sources of a paint that draws a tiling pattern under a current transformation matrix that is not finite, while its cell's paints, one source deeper, follow: the area the cell is replicated over has no position (ISO 32000-1:2008, 8.7.3.1), so they are reported without a transform.
@@ -536,6 +561,7 @@ class PaintWalker<G extends object, E extends object> {
         return account;
       },
       fullTintAlternate: (event, owner) => this.fullTintAlternate(event, owner),
+      imageSubstitute: event => this.imageSubstitute(event),
     });
   }
 
@@ -759,6 +785,59 @@ class PaintWalker<G extends object, E extends object> {
     return undefined;
   }
 
+  // See `PaintWalkHandle.imageSubstitute`. Kept by the device family and the resource chain, which images share, so that an image drawn again reads no dictionary again.
+  // `walkPaints` reads none of this for an image, so what cannot be read here gives no warning and the objects read do not count among those `written` judges.
+  private imageSubstitute(event: PaintEvent): PaintColorSpace | 'unknown' | undefined {
+    return this.objects.store.watch(
+      () => undefined,
+      () => {
+        const unread: Array<unknown> = [];
+        const read: ObjectReader = value => {
+          try {
+            return value?.kind === 'stream' ? value : this.objects.deref(value);
+          } catch (error: unknown) {
+            if (!unreadable(error)) {
+              throw error;
+            }
+            unread.push(error);
+            return undefined;
+          }
+        };
+        const space = event.colorSpaces[0]?.space;
+        const family = colorSpaceFamily(read, space);
+        // 8.6.6.3 and 8.6.6.4: the base of an Indexed space is its second item, and the alternate of a Separation or DeviceN space its third.
+        const at = family === 'Indexed' ? 1 : family === 'Separation' || family === 'DeviceN' ? 2 : undefined;
+        const given = space?.kind === 'array' && at !== undefined ? read(space.items[at]) : space;
+        if (given?.kind !== 'name') {
+          return undefined;
+        }
+        const device = latin1(given.bytes);
+        if (this.imageSubstituteRevision !== this.objects.objectRevision) {
+          this.imageSubstituteRevision = this.objects.objectRevision;
+          this.imageSubstitutes = new WeakMap();
+        }
+        let byDevice = this.imageSubstitutes.get(event.resourceChain);
+        if (byDevice === undefined) {
+          byDevice = new Map();
+          this.imageSubstitutes.set(event.resourceChain, byDevice);
+        }
+        if (byDevice.has(device)) {
+          return byDevice.get(device);
+        }
+        const under = underDefaults(read, new DefaultColorSpaces(read), given, event.resourceChain);
+        const components = colorSpaceFamily(read, under.space) === 'ICCBased' ? componentCount(read, under.space) : undefined;
+        const substitute =
+          under.agreed && under.space === given && unread.length === 0
+            ? undefined
+            : under.agreed && components !== undefined
+              ? Object.freeze({ family: 'ICCBased' as const, components })
+              : 'unknown';
+        byDevice.set(device, substitute);
+        return substitute;
+      },
+    );
+  }
+
   // A colour in a space that is not Indexed or Pattern: a device space replaced by its Default space, components clamped to the space's ranges, and a spot space's alternate colour; `alternate` is set for the alternate space itself, which 8.6.6.4 says "may be any device or CIE-based colour space but may not be another special colour space".
   // `reference` is the indirect object `given` was read from, when it was one.
   private colourIn(
@@ -769,16 +848,7 @@ class PaintWalker<G extends object, E extends object> {
     reference?: PdfReference,
     fullTint?: ReadonlyArray<number>,
   ): Outcome {
-    // 8.6.5.6: the Default space of "the current resource dictionary", which renderers read from other streams drawing the content too.
-    const space = this.defaults.device(given, chain.at(-1));
-    // Ghostscript 10.05.1 reads the first of a repeated Default key, the others the last.
-    const agreed =
-      chain.every(resources => this.defaults.device(given, resources) === space) &&
-      (given?.kind !== 'name' ||
-        !chain.some(resources => {
-          const category = dictionaryOf(this.read(resources?.get(COLOR_SPACE)));
-          return category !== undefined && repeatsKeys(category);
-        }));
+    const { space, agreed } = underDefaults(this.read, this.defaults, given, chain);
     const described = this.describe(space);
     const ranges = componentRanges(this.read, space);
     if (described === undefined || ranges === undefined || ranges.length !== components.length * 2) {
