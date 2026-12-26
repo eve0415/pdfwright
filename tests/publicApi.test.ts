@@ -470,7 +470,7 @@ describe('borrowed loaded objects', () => {
     expect(borrowed.data).toStrictEqual(latin1Bytes('abc'));
     expect(document.warnings).toStrictEqual([]);
     expect(() => document.encodedStream(reference)).toThrow(ParseError);
-    expect(() => document.encodedStream(reference)).toThrow(expect.objectContaining({ name: 'GenerationMismatchError', offset: 0 }));
+    expect(() => document.encodedStream(reference)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'generation-mismatch', offset: 0 }));
   });
 
   it('reads absent, free and deleted references as null and borrows edits', () => {
@@ -498,7 +498,7 @@ describe('borrowed loaded objects', () => {
     expect(document.read(reference)).toBe(borrowed);
     const wrong = pdfReference(11, 1);
     expect(() => document.read(wrong)).toThrow(ParseError);
-    expect(() => document.read(wrong)).toThrow(expect.objectContaining({ name: 'GenerationMismatchError', offset: 0 }));
+    expect(() => document.read(wrong)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'generation-mismatch', offset: 0 }));
     expect(loadDocument(file.bytes, { generationMismatch: 'null' }).read(wrong)).toStrictEqual({ kind: 'null' });
   });
 

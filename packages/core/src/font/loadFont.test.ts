@@ -12,6 +12,7 @@ import { EditedObjects } from '../document/editedObjects.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { RecencyMap } from '../document/recencyMap.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -2110,13 +2111,13 @@ describe('what the font cache counts', () => {
           read(cache, 20);
           return [currentMeter().used - before, 'read'];
         } catch (error: unknown) {
-          return [currentMeter().used - before, error instanceof Error ? error.name : String(error)];
+          return [currentMeter().used - before, error instanceof ParseError ? String(error.reason) : String(error)];
         }
       });
     // The second read is charged the two W entries again, 144 bytes each; the first also resolves Identity-H and parses the font.
     expect([attempt(), attempt()]).toStrictEqual([
-      [4888, 'GenerationMismatchError'],
-      [2 * 144, 'GenerationMismatchError'],
+      [4888, 'generation-mismatch'],
+      [2 * 144, 'generation-mismatch'],
     ]);
   });
 

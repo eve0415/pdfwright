@@ -335,7 +335,7 @@ export interface LoadedDocument extends DocumentHost {
   /**
    * Decodes a stream through its filters in order.
    * Returns the bytes produced across the filters and predictors that ran, optionally limited by maxFilterOutputBytes.
-   * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A mismatched generation in the source throws a ParseError with reason `generation-mismatch` under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    * Filtered data that is damaged or cut short throws ParseError with reason `stream-data`. Its offset counts bytes in the input of the filter that fails, except that an error in FlateDecode's deflate data counts from the byte after the 2-byte zlib header (RFC 1950, 2.2) and a PNG predictor's tag error counts in the predictor's input, the output of the filter whose DecodeParms it reads (ISO 32000-1:2008, 7.4.4.4).
    */
@@ -344,7 +344,7 @@ export interface LoadedDocument extends DocumentHost {
    * Reads a stream's encoded bytes and filter chain.
    * From a RandomAccessSource, data across pages is read into one new array per page, which is charged by its length before any of it is read, as `read` charges it.
    * The spans of an appended prepared image share memory with saves and with other documents that attach the same source. Keep the spans unchanged and their buffers attached.
-   * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A mismatched generation in the source throws a ParseError with reason `generation-mismatch` under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    */
   encodedStream: (reference: PdfReference) => EncodedStream;

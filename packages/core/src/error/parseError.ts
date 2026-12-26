@@ -29,6 +29,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `stream-data` — A filter's or predictor's encoded data, or deflate data given to an inflate function, is damaged or cut short so that it cannot be decoded (ISO 32000-1:2008, 7.4; RFC 1950; RFC 1951).
  * - `stream-filter` — A stream's filter chain or its decoder parameters are malformed (ISO 32000-1:2008, 7.3.8.2, Table 5), including a Crypt filter after the first filter.
  * - `xref-entry-offset` — In a document loaded with `headerValidation: 'on-read'`, the offset an object's cross-reference entry gives does not hold that object's header (ISO 32000-1:2008, 7.3.10 and 7.5.4); `offset` is the entry's offset.
+ * - `generation-mismatch` — A reference names another generation than the in-use entry of its object (ISO 32000-1:2008, 7.3.10), and `generationMismatch` is not `'null'`; `offset` is the entry's offset, or 0 for an object in an object stream.
  */
 export type ParseReason =
   | 'image-truncated'
@@ -56,7 +57,8 @@ export type ParseReason =
   | 'page-rotate'
   | 'stream-data'
   | 'stream-filter'
-  | 'xref-entry-offset';
+  | 'xref-entry-offset'
+  | 'generation-mismatch';
 
 /** PDF, image, font or compressed data could not be parsed at the reported offset. */
 export class ParseError extends PdfwrightError {

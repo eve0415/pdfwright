@@ -428,6 +428,7 @@ describe('stroke state', () => {
         warnings: [110, 110, 300, 301].map(number => ({
           code: 'content-unreadable',
           detail: `an object cannot be read: reference ${String(number)} 1 R names generation 1, but the in-use entry has generation 0`,
+          reason: 'generation-mismatch',
         })),
         operations: 48,
         stopped: false,
