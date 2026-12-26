@@ -962,6 +962,18 @@ const pageWith = (...streams: ReadonlyArray<string>): LoadedDocument =>
     ...streams.map((stream, index) => ({ number: 4 + index, body: streamBody('', stream) })),
   ]);
 
+// An inline image of four samples in the space /Z, whose 12 bytes hold an EI after the fourth, where one component a sample ends them.
+const namedImage = (samples: string): string => `BI /W 4 /H 1 /BPC 8 /CS /Z ID ${samples}\nEI`;
+
+// A page with the content given, whose resources name `space` /Z.
+const pageInSpace = (space: string, content: string): LoadedDocument =>
+  load([
+    { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 20 20]>>' },
+    { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<</ColorSpace<</Z 5 0 R>>>>/Contents 4 0 R>>' },
+    { number: 4, body: streamBody('', content) },
+    { number: 5, body: space },
+  ]);
+
 // The reason an append that draws nothing is refused on a page with these streams, or the page's content after it.
 const contentAfter = (...existing: ReadonlyArray<string>): string => {
   const document = pageWith(...existing);
@@ -1011,6 +1023,38 @@ describe('isolating the page’s own content', () => {
     ['an inline image with an operator before any ID', ['BI /W 1 1 w EI'], 'ValidationError page-content-unchecked'],
   ])('isolates content with %s or refuses it', (_, streams, expected) => {
     expect(contentAfter(...streams)).toBe(expected);
+  });
+
+  describe('with inline images whose space the page’s resources name', () => {
+    const misread = namedImage('abcd EI<ggg>');
+
+    // ISO 32000-1:2008, 8.9.7: the image's CS names a space of the page's ColorSpace resources, whose components measure its data.
+    it('reads content and raw appended content by the components of the space', () => {
+      const calibrated = pageInSpace('[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]', misread);
+      expect(builtOutcome(calibrated, () => undefined)).toBe('accepted');
+      expect(pageContent(calibrated, 0)).toBe(`q\n${misread}\nQ\nq\nQ\n`);
+      expect(rawAppend(pageInSpace('/DeviceRGB', 'n'), `q ${misread} Q`, true)).toBe('accepted');
+      // A q among the samples is no save, and one after them is.
+      const save = namedImage('abcd EI q xx');
+      expect(['/DeviceRGB', '/DeviceGray'].map(space => rawAppend(pageInSpace(space, 'n'), save, true))).toStrictEqual([
+        'accepted',
+        'ValidationError raw-content-unchecked',
+      ]);
+    });
+
+    it('reads content it isolated again once an edit gives the space another number of components', () => {
+      const content = namedImage('abcd EI q xx');
+      const after = (space: string): string => {
+        const document = pageInSpace('/DeviceRGB', content);
+        document.page(0).appendContent(drawn(2));
+        document.set(pdfReference(5, 0), pdfName(space));
+        document.page(0).appendContent(drawn(3));
+        return pageContent(document, 0);
+      };
+      const [isolated, two, three] = [`q\n${content}\nQ\n`, 'q\n2 w\nQ\n', 'q\n3 w\nQ\n'];
+      // Of one component, the content leaves the q after its image open.
+      expect(['CalRGB', 'DeviceGray'].map(space => after(space))).toStrictEqual([`${isolated}${two}${three}`, `q\n${isolated}${two}\nQ\nQ\n${three}`]);
+    });
   });
 
   it('follows the content across the streams of the page', () => {

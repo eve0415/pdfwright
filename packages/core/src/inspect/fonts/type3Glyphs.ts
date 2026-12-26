@@ -7,6 +7,7 @@ import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
 
 import { readMeteredContent } from '../../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../../content/defaultColorSpace.ts';
 import { forEachNameUse } from '../../content/nameUses.ts';
 import { TakenCount } from '../../error/heldCount.ts';
 import { unreadable } from '../../error/unreadable.ts';
@@ -81,7 +82,11 @@ const readProcedure = (
     names++;
   };
   let first = true;
-  for (const operation of readMeteredContent(data, document.maxNesting, currentMeter(), held)) {
+  const components = inlineSpaceComponents(
+    space => document.objects.deref(space),
+    () => resources,
+  );
+  for (const operation of readMeteredContent(data, document.maxNesting, currentMeter(), held, components)) {
     // 9.6.5: a glyph description begins with d0, which sets its own colours, or d1.
     if (first) {
       coloured = operation.operator === 'd0';

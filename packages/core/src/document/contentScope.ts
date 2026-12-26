@@ -1,4 +1,5 @@
 import type { SpannedContentOperation } from '../content/contentOperations.ts';
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { ResourceLimitReason } from '../error/resourceLimitError.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
@@ -128,9 +129,10 @@ const unchecked = (detail: string): ValidationError =>
 
 /**
  * The isolation of the content that items of a page's Contents array name (ISO 32000-1:2008, 8.4.2): one q and Q, a q more for each Q the content has no q for, which that Q takes in place of the first, and the operators that end the path, text object, marked-content sequences and saves the content leaves open.
+ * `components` gives the number of components of the space an inline image names in the page's resources, which measures its data (8.9.7).
  * Throws ValidationError with reason `page-content-unchecked` when an item cannot be read, when an operation cannot be, one past `maxNesting` or another limit on its operands included, when the content leaves an inline image open, which no operator is sure to end, or when it needs more saves before it than Table C.1 allows.
  */
-export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<PdfDirectObject>): Isolation => {
+export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<PdfDirectObject>, components: SpaceComponents): Isolation => {
   const { streams, problems } = decodeContentItems(document, items);
   const [problem] = problems;
   if (problem !== undefined) {
@@ -140,7 +142,7 @@ export const isolationOf = (document: DocumentInternals, items: ReadonlyArray<Pd
   let operations = 0;
   try {
     // The bytes read are charged as they are decoded, and reading them once is work in proportion.
-    for (const operation of readTransientContent(streams, document.maxNesting)) {
+    for (const operation of readTransientContent(streams, document.maxNesting, undefined, undefined, undefined, components)) {
       scope.follow(operation);
       // Reading charges nothing as it runs, so it asks a caller's shouldStop as often as the content interpreter does.
       if (++operations % STOP_POLL_OPERATIONS === 0) {

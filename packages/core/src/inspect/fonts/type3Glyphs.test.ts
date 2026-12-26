@@ -52,6 +52,15 @@ describe('glyph procedures of Type 3 fonts', () => {
     ]);
   });
 
+  // Twelve bytes of four RGB samples, which one component a sample ends at the first EI, leaving a hexadecimal string that cannot be read.
+  it.each([
+    ['the font', '/Resources<</ColorSpace<</Z/DeviceRGB>>>>', '/ColorSpace<</Z/DeviceGray>>'],
+    ['the page of a font without Resources', '', '/ColorSpace<</Z/DeviceRGB>>'],
+  ])('reads an inline image by the components of the space that the resources of %s name', (_, resources, pageResources) => {
+    const procedure = streamBody('', '1000 0 d0 BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI');
+    expect(type3([procedure], resources, pageResources).type3).toStrictEqual({ glyphs: 'image', procedures: 1, coloured: 1 });
+  });
+
   it('classifies a font with both kinds of procedure as mixed', () => {
     expect(type3([VECTOR, IMAGE_DO], '/Resources<</XObject<</Im0 120 0 R>>>>').type3).toStrictEqual({ glyphs: 'mixed', procedures: 2, coloured: 1 });
   });

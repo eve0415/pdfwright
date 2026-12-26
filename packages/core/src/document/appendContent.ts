@@ -1,3 +1,4 @@
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
 import type { Isolation } from './contentScope.ts';
@@ -12,7 +13,9 @@ import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecor
 import type { ResourceCategory } from './resourceSharing.ts';
 
 import { readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { checkOperands } from '../content/operands.ts';
+import { SpaceReadings } from '../content/spaceReadings.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -31,7 +34,7 @@ import { ContentScope } from './contentScope.ts';
 import { numberFonts } from './fontRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
-import { addPageResources, takenNames } from './pageResources.ts';
+import { addPageResources, pageResources, takenNames } from './pageResources.ts';
 import { pageDictionary, referenceLabel } from './pageTree.ts';
 import {
   colorSpaceValue,
@@ -57,13 +60,13 @@ export interface ContentContext extends ResourceContext {
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
   readonly features: ContentFeatures;
   /** For each page appended to, by its object number, the leading streams of its Contents that together leave the graphics state the page starts with. */
-  readonly settledStreams: Map<number, ReadonlyArray<SettledStream>>;
+  readonly settledStreams: Map<number, SettledStreams>;
   /** What stands for each edit that `settledStreams` and `softMasks` name, so that a replaced edit is told apart without being kept: `settledStreams` holds no data of one. */
   readonly editKeys: WeakMap<ObjectChange, symbol>;
   /** The soft masks appends wrote, each by its object number and the key of the edit that wrote it, so that a mask edited or undone since is written again. The table keeps each mask's encoded data for comparison as long as the document lives, whether or not its object still stands, as `placed` keeps the images that use it. */
   readonly softMasks: SoftMasks<{ readonly number: number; readonly edit: symbol | undefined }>;
-  /** The operators that isolate the content the given items of a page's Contents array name from content after it. */
-  readonly isolation: (items: ReadonlyArray<PdfDirectObject>) => Isolation;
+  /** The operators that isolate the content the given items of a page's Contents array name from content after it, read with the spaces of the page's resources. */
+  readonly isolation: (items: ReadonlyArray<PdfDirectObject>, components: SpaceComponents) => Isolation;
   readonly updateCatalog: (update: FormCatalogEdit) => void;
   /** The unit count, object numbers and subset tag each written font's objects were last built with. */
   readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly numbers: FontNumbers; readonly tag: string | undefined }>;
@@ -73,6 +76,12 @@ export interface ContentContext extends ResourceContext {
 export interface SettledStream {
   readonly item: PdfDirectObject;
   readonly edit: symbol | undefined;
+}
+
+/** Streams found to leave nothing open, and the readings that found it, of those whose inline images name spaces in the page's resources, which an edit since can make read otherwise. */
+export interface SettledStreams {
+  readonly streams: ReadonlyArray<SettledStream>;
+  readonly readings: ReadonlyArray<SpaceReadings<Isolation>>;
 }
 
 export interface AppendRequest {
@@ -108,10 +117,10 @@ const EXISTING = {
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
 // Raw content has no builder state, so what it leaves open would take in, or be ended by, whatever is appended after it: a path is not part of the graphics state (ISO 32000-1:2008, 8.4.1), so not even a later Q drops it. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
-const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
+const checkRawContent = (data: Uint8Array, isolate: boolean, components: SpaceComponents): void => {
   const scope = new ContentScope();
   try {
-    for (const operation of readContentByteSpans(data, 256)) {
+    for (const operation of readContentByteSpans(data, 256, undefined, components)) {
       const { operator, operands } = operation;
       if (checkOperands(operator, operands).kind !== 'known' || operator === 'gs' || operator === 'Do' || operator === 'sh') {
         throw new ValidationError(`raw content operator ${operator} cannot be checked for invisible overprint`, 'raw-content-unchecked');
@@ -554,14 +563,20 @@ const sameItem = (left: PdfDirectObject, right: PdfDirectObject): boolean =>
     ? left.objectNumber === right.objectNumber && left.generation === right.generation
     : left.kind === 'null' && right.kind === 'null';
 
-// How many of the page's first streams earlier appends left settled: none once an edit changed one of them or the list they lead.
-const settledCount = (context: ContentContext, page: PageEntry, existing: ReadonlyArray<PdfDirectObject>): number => {
-  const settled = context.settledStreams.get(page.reference.objectNumber) ?? [];
-  const unchanged = settled.every(({ item, edit }, index) => {
+const NOTHING_SETTLED: SettledStreams = { streams: [], readings: [] };
+
+// The page's first streams that earlier appends left settled: none once an edit changed one of them, the list they lead or the size of a space their inline images name.
+const settledStreams = (
+  context: ContentContext,
+  page: PageEntry,
+  { existing, components }: { readonly existing: ReadonlyArray<PdfDirectObject>; readonly components: SpaceComponents },
+): SettledStreams => {
+  const settled = context.settledStreams.get(page.reference.objectNumber) ?? NOTHING_SETTLED;
+  const unchanged = settled.streams.every(({ item, edit }, index) => {
     const current = existing[index];
     return current !== undefined && sameItem(current, item) && settledStream(context, current).edit === edit;
   });
-  return unchanged ? settled.length : 0;
+  return unchanged && settled.readings.every(reading => reading.kept(components) !== undefined) ? settled : NOTHING_SETTLED;
 };
 
 /**
@@ -572,6 +587,11 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   const catalogEdits = new Set<FormCatalogEdit>();
   let data: Uint8Array;
   let write: (() => void) | undefined;
+  // The page's resources are read only at an inline image that names a space in them (ISO 32000-1:2008, 8.9.7), and one that cannot be read tells nothing of its size.
+  const components = inlineSpaceComponents(
+    value => context.objects.deref(value),
+    () => pageResources(context.objects, page),
+  );
   if (typeof request.content === 'function') {
     ({ data, write } = built(context, page, request.content, request.isolate, catalogEdits));
   } else {
@@ -582,14 +602,16 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
     }
     data = allocate(Uint8Array, length, 'the raw content');
     data.set(request.content);
-    checkRawContent(data, request.isolate);
+    checkRawContent(data, request.isolate, components);
   }
   // Read before anything the content uses is written, so that a page whose content is refused has cost no walk of the other pages' resources.
   const existing = existingContents(context, page);
   // Streams an earlier append isolated are not wrapped again, so that content appended many times nests no deeper than content appended once (ISO 32000-1:2008, Annex C, Table C.1: 28 levels).
-  const settled = existing.slice(0, settledCount(context, page, existing));
+  const earlier = settledStreams(context, page, { existing, components });
+  const settled = existing.slice(0, earlier.streams.length);
   const following = existing.slice(settled.length);
-  const isolation = request.isolate && following.length > 0 ? context.isolation(following) : undefined;
+  const reading = new SpaceReadings<Isolation>();
+  const isolation = request.isolate && following.length > 0 ? reading.read(components, asked => context.isolation(following, asked)) : undefined;
   write?.();
   const appended = existing.length > 0 && !request.isolate ? allocate(Uint8Array, data.length + 1, 'the appended content') : data;
   if (appended !== data) {
@@ -610,9 +632,9 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   if (isolation !== undefined || following.length === 0) {
     // Drawn content is a q and Q of its own, while raw content is written as given and can leave the state changed.
     const settledNow = write === undefined ? before : streams;
-    context.settledStreams.set(
-      page.reference.objectNumber,
-      settledNow.map(item => settledStream(context, item)),
-    );
+    context.settledStreams.set(page.reference.objectNumber, {
+      streams: settledNow.map(item => settledStream(context, item)),
+      readings: reading.dependent ? [...earlier.readings, reading] : earlier.readings,
+    });
   }
 };

@@ -13,6 +13,7 @@ import type { Pruning, UsedNames } from './resourceNames.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { MAX_CONTENT_DEPTH, MAX_STATE_DEPTH, PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { interpreterLimits } from '../content/interpreter.ts';
 import { forEachNameUse } from '../content/nameUses.ts';
 import { checkOperands, isTextRenderingMode } from '../content/operands.ts';
@@ -987,6 +988,19 @@ const writeEdited = (bytes: ReturnType<typeof byteView>, length: number, edits: 
   return result;
 };
 
+// The operations of one decoded content stream whose names `resources` resolves, the spaces that measure its inline images among them (8.9.7).
+const transientOperations = (
+  { objects, maxNesting }: LayerFilter['document'],
+  content: StreamBytes,
+  resources: PdfDictionaryEntries | undefined,
+): ReturnType<typeof readTransientContent> => {
+  const components = inlineSpaceComponents(
+    value => objects.deref(value),
+    () => resources,
+  );
+  return readTransientContent([content], maxNesting, undefined, undefined, undefined, components);
+};
+
 // Filters one decoded content stream from `start`, counting against the filter's budget.
 const filterStream = (
   content: StreamBytes,
@@ -1001,7 +1015,7 @@ const filterStream = (
   }
   const bytes = byteView(content);
   const filtering = new Filter(filter, resources, bytes, start, !isSourceStreamBytes(content));
-  for (const operation of readTransientContent([content], filter.document.maxNesting)) {
+  for (const operation of transientOperations(filter.document, content, resources)) {
     if (++budget.operations > budget.maxOperations) {
       throw tooManyOperations(budget.maxOperations);
     }
@@ -1175,7 +1189,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     const useName = (category: ResourceCategory, name: Uint8Array): void => {
       addName(names, category, latin1(name));
     };
-    for (const operation of readTransientContent([decoded], document.maxNesting)) {
+    for (const operation of transientOperations(document, decoded, resources)) {
       if (++budget.operations > budget.maxOperations) {
         throw tooManyOperations(budget.maxOperations);
       }

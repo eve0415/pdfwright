@@ -1340,6 +1340,31 @@ describe('filterLayers', () => {
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
     });
 
+    // Twelve bytes of four RGB samples, which one component a sample ends at the first EI, leaving a hexadecimal string that cannot be read.
+    it('reads inline images by the components of the space each stream’s resources name, filtered or copied unfiltered', () => {
+      const image = 'q 8 0 0 8 4 4 cm BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI Q';
+      const hidden = '/OC /A BDC 0 0 64 64 re f EMC';
+      const own = '/Resources<</ColorSpace<</Z/DeviceRGB>>/Properties<</A 10 0 R>>>>';
+      const fixture = withResources('/ColorSpace<</Z/DeviceRGB>>/Properties<</A 10 0 R>>/XObject<</Own 310 0 R/Page 311 0 R>>/Pattern<</P 312 0 R>>', [
+        form(310, own, `${image} ${hidden}`),
+        form(311, '', `1 0 0 1 16 0 cm ${image} ${hidden}`),
+        {
+          number: 312,
+          body: streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 16 16]/XStep 16/YStep 16/Resources<</ColorSpace<</Z/DeviceRGB>>>>`, image),
+        },
+      ]);
+      const content = `/Own Do /Page Do ${hidden} /Pattern cs /P scn 32 32 32 32 re f 1 0 0 1 48 0 cm ${image}`;
+      const filtered = filterPage(content, 'keep', {}, fixture);
+      expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
+        content.replace(`${hidden} `, '').replace('/Own', '/PWLAYER0').replace('/Page', '/PWLAYER1'),
+        [
+          [310, 'unlayered', undefined, undefined, `${image} `],
+          [311, 'unlayered', undefined, undefined, `1 0 0 1 16 0 cm ${image} `],
+        ],
+      ]);
+      expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
+    });
+
     it("keeps in the page's resources the names a form without Resources uses", () => {
       const fixture = withResources(
         '/Properties<</A 10 0 R/B 11 0 R>>/XObject<</NoRes 301 0 R/Spare 20 0 R/Im 20 0 R>>/ExtGState<</GX<</CA 1>>/GP<</CA 1>>/GU<</CA 1>>>>',
