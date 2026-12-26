@@ -8,17 +8,14 @@ import type { CarrierContent } from './carrierContents.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SpaceCache } from './sourceSpace.ts';
 
-import { hexText } from '../bytes/hexText.ts';
 import { stateCompositing } from '../content/compositing.ts';
-import { readContentByteSpans } from '../content/contentOperations.ts';
-import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
-import { walkCarrierContents } from './carrierContents.ts';
+import { selectedNames, walkCarrierContents } from './carrierContents.ts';
 import { luminosityScan } from './luminosityMasks.ts';
 import { patternSpaceScan } from './patternSpaces.ts';
 import { resolveSourceSpace, spaceCache } from './sourceSpace.ts';
@@ -60,23 +57,16 @@ const GROUP_SUBTYPE = pdfName('S').bytes;
 const EXT_G_STATE = pdfName('ExtGState').bytes;
 
 /** How the graphics states that the content selects composite. */
-const compositing = (scan: Scan, { content, resources }: CarrierContent): Compositing => {
-  const states = scan.internals.objects.deref(resources.entries.get(EXT_G_STATE));
-  const selected = new Set<string>();
+const compositing = (scan: Scan, visited: CarrierContent): Compositing => {
+  const states = scan.internals.objects.deref(visited.resources.entries.get(EXT_G_STATE));
   let blendMode = false;
   let alpha = false;
   let softMask = false;
-  const components = inlineSpaceComponents(
-    value => scan.internals.objects.deref(value),
-    () => resources.entries,
-  );
-  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting, undefined, components)) {
-    const [operand] = operands;
-    if (operator !== 'gs' || operand?.kind !== 'name' || states?.kind !== 'dictionary' || selected.has(hexText(operand.bytes))) {
+  for (const { operator, name } of selectedNames(scan.internals, visited)) {
+    if (operator !== 'gs' || states?.kind !== 'dictionary') {
       continue;
     }
-    selected.add(hexText(operand.bytes));
-    const state = scan.internals.objects.deref(states.entries.get(operand.bytes));
+    const state = scan.internals.objects.deref(states.entries.get(name));
     if (state?.kind === 'dictionary') {
       const flags = stateCompositing(state.entries, value => scan.internals.objects.deref(value));
       blendMode ||= flags.blendMode;

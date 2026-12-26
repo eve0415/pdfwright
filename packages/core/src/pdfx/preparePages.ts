@@ -10,6 +10,7 @@ import { isSoftMaskedImage, isTransparentState } from '../content/compositing.ts
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { pageContent } from '../content/pageContent.ts';
+import { SpaceReadings } from '../content/spaceReadings.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { effectiveResources } from '../document/loadedPage.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -185,7 +186,8 @@ class TransparencyScan {
   private readonly fonts = new Set<PdfDictionaryEntries>();
   private readonly directResources = new Map<string, number>();
   // A glyph procedure is tokenised once per scan, and a CharProcs dictionary is walked once; the names they select are kept, and a font with other Resources looks only those names up.
-  private readonly glyphUses = new Map<string, ReadonlyMap<string, Use>>();
+  // What follows an inline image that names a colour space depends on the size the Resources give the space (ISO 32000-1:2008, 8.9.7), so a glyph with one is tokenised once for each size, and a CharProcs dictionary that holds it is walked for each font.
+  private readonly glyphUses = new Map<string, SpaceReadings<ReadonlyMap<string, Use>>>();
   private readonly charProcsUses = new Map<string, ReadonlyArray<Use>>();
   private readonly reading = new Set<string>();
   private readonly deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.internals.objects.deref(value);
@@ -231,20 +233,24 @@ class TransparencyScan {
     }
   }
 
+  private components(resources: PdfDictionaryEntries): SpaceComponents {
+    return inlineSpaceComponents(
+      value => this.internals.objects.deref(value),
+      () => resources,
+    );
+  }
+
   private content(
     bytes: StreamBytes | ReadonlyArray<StreamBytes>,
     resources: PdfDictionaryEntries,
     nests: boolean,
     record?: Map<string, Use>,
     done?: () => void,
+    components = this.components(resources),
   ): void {
     if (nests) {
       this.enter();
     }
-    const components = inlineSpaceComponents(
-      value => this.internals.objects.deref(value),
-      () => resources,
-    );
     this.stack.push({ kind: 'content', uses: usesOf(bytes, this.internals.maxNesting, components), lookup: this.lookup(resources), record, nests, done });
   }
 
@@ -477,7 +483,10 @@ class TransparencyScan {
   /** Reads one glyph procedure of a CharProcs walk with the walk's Resources, adding the names it selects to the walk's once they are all known. */
   private glyph(procedure: PdfReference, walk: CharProcsFrame): void {
     const glyphKey = referenceKey(procedure);
-    const known = this.glyphUses.get(glyphKey);
+    const earlier = this.glyphUses.get(glyphKey);
+    const components = this.components(walk.resources);
+    const known = earlier?.kept(components)?.value;
+    walk.complete &&= earlier?.dependent !== true;
     if (known !== undefined) {
       this.replay(known.values(), walk.resources, () => {
         merge(walk, known);
@@ -500,13 +509,21 @@ class TransparencyScan {
       });
       return;
     }
+    if (earlier !== undefined) {
+      this.step(bytes.byteLength);
+    }
     this.reading.add(glyphKey);
     const uses = new Map<string, Use>();
-    this.content(bytes, walk.resources, true, uses, () => {
+    const readings = earlier ?? new SpaceReadings<ReadonlyMap<string, Use>>();
+    const reading = readings.begin(components);
+    const done = (): void => {
       this.reading.delete(glyphKey);
-      this.glyphUses.set(glyphKey, uses);
+      reading.keep(uses);
+      this.glyphUses.set(glyphKey, readings);
+      walk.complete &&= !readings.dependent;
       merge(walk, uses);
-    });
+    };
+    this.content(bytes, walk.resources, true, uses, done, reading.components);
   }
 
   private appearance(value: PdfDirectObject | undefined): boolean {
@@ -652,7 +669,7 @@ const defaultTrim = (boxes: EffectiveBoxes, index: number): readonly [number, nu
   return [left, bottom, right, top];
 };
 
-/** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), removes the ArtBox of each page that sets both, since PDF/X gives a page one of the two (CGATS Application Notes (2006), 2.10), and adds an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. An annotation's normal appearance stream is read as a form XObject whatever its Subtype, unless that marks it as an image (12.5.5), and one whose content cannot be decoded throws ValidationError `unreadable-resource`, as a form does. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends, and one for each name that the glyph procedure of an entry selects and that is looked up again when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again, up to the first that uses transparency; and one for each byte of a glyph procedure read again before its first read ends. */
+/** Adds a TrimBox equal to the CropBox, reduced to the MediaBox and to an explicit BleedBox, to each page that sets neither TrimBox nor ArtBox (ISO 32000-1:2008, Table 30), removes the ArtBox of each page that sets both, since PDF/X gives a page one of the two (CGATS Application Notes (2006), 2.10), and adds an isolated DeviceCMYK transparency group (11.4.7; 11.6.6, Table 147) to each page without a Group entry whose content uses transparency. An annotation's normal appearance stream is read as a form XObject whatever its Subtype, unless that marks it as an image (12.5.5), and one whose content cannot be decoded throws ValidationError `unreadable-resource`, as a form does. A Type 3 font that the content selects, with Tf or a graphics state Font entry, uses transparency when any of its glyph procedures does, whichever glyphs are shown, and one that cannot be decoded throws ValidationError `unreadable-resource`. A selected font, or its CharProcs, glyph procedure or Resources, that the loader refuses to read, such as a reference to another generation without `generationMismatch: 'null'`, throws the loader's error, as a form, pattern or graphics state does. Forms, patterns, glyph procedures and annotation appearance subdictionaries nested more than the document's maxNesting levels deep throw ResourceLimitError. A glyph procedure is read with the Resources of each font that shows it, and ResourceLimitError is also thrown when that takes a page more than maxDecodedBytes steps: one for each entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends or holds an inline image that names a colour space, and one for each name that the glyph procedure of an entry selects and that is looked up again when that glyph was read before; one for each later font that reads a walked CharProcs dictionary with other Resources, and one for each resource name that font looks up again, up to the first that uses transparency; and one for each byte of a glyph procedure read again before its first read ends, or with Resources that give a colour space its inline images name another number of components. */
 export const preparePdfX4Pages = (document: LoadedDocument, options: PdfX4PageOptions = {}): PdfX4PageChange =>
   withDocumentOperation(document, () => {
     const internals = internalsOf(document);

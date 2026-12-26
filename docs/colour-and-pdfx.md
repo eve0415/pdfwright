@@ -200,8 +200,8 @@ With the `document` intent:
 
 Content is read once for each start state and set of resource values that convert it differently. Repeated work costs these steps:
 
-- Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode.
-- Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` operators select, since an image mask is converted there as a path is.
+- Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode. It is read again, too, where the resources give a colour space its inline images name another number of components, since that decides where their data ends.
+- Reaching it again costs a step, one for each colour space its inline images name and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` operators select, since an image mask is converted there as a path is.
 - Resolving such a name again in another resource dictionary costs a step for each colour space it reaches and the bytes of their colorant names and lookup data.
 - Searching there for the free overprint state or image names costs a step for each pair of state names or each XObject entry it examines.
 - Looking up again in another resource dictionary the objects that content without Resources of its own names costs a step for each name it looks up and each tiling pattern without Resources it paints.
@@ -348,10 +348,10 @@ A selected font, or its CharProcs, glyph procedure or Resources, that the loader
 
 A page whose glyph reads take more than `maxDecodedBytes` steps throws `ResourceLimitError`. Each of these counts one step:
 
-- an entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends
+- an entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends or holds an inline image that names a colour space
 - a name that the glyph procedure of an entry selects and that is looked up again, when that glyph was read before
 - a later font that reads a walked CharProcs dictionary with other Resources, and each resource name that font looks up again, up to the first that uses transparency
-- a byte of a glyph procedure read again before its first read ends
+- a byte of a glyph procedure read again before its first read ends, or with Resources that give a colour space its inline images name another number of components
 
 Page boxes and transparency group entries follow [ISO 32000-1:2008, Table 30 and 14.11.2 for page boxes, and 11.4.7 and 11.6.6, Table 147, for the page group](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf).
 

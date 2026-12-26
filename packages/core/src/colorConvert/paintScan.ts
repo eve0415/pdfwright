@@ -20,6 +20,7 @@ import { directValues, readContentByteSpans } from '../content/contentOperations
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
+import { SpaceReadings } from '../content/spaceReadings.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { effectiveResources, inherited } from '../document/loadedPage.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -399,11 +400,20 @@ interface Shape {
 }
 
 // ISO 32000-1:2008, Table 113: a d1 glyph "specifies only shape", which its paths, image masks and anything it paints draw in the colours of the text that shows it; what text in it paints is not followed, so it counts as painting with both.
+// An inline image that names a colour space is no mask, which a d1 glyph alone may paint, and where its data ends depends on the resources the name is looked up in, so content that holds one counts as painting with both whatever resources it is read with.
 const shapeOf = (bytes: StreamBytes, maxNesting: number): Shape => {
   let fill = false;
   let stroke = false;
+  let spaces = 0;
   const names = new Map<string, Uint8Array>();
-  for (const { operator, operands } of readContentByteSpans(bytes, maxNesting)) {
+  const components: SpaceComponents = space => {
+    spaces += space.kind === 'name' ? 1 : 0;
+    return undefined;
+  };
+  for (const { operator, operands } of readContentByteSpans(bytes, maxNesting, undefined, components)) {
+    if (spaces > 0) {
+      return { paints: BOTH_PAINT, names: [] };
+    }
     fill ||= SHAPE_FILL.has(operator);
     stroke ||= SHAPE_STROKE.has(operator);
     const [name] = operands;
@@ -592,13 +602,17 @@ interface StreamReads {
  * The names whose values in its scope a stream's conversion depends on, taken from the operators that resolve them: the colour spaces cs, CS and inline images name, DefaultRGB where content reaches DeviceRGB, the graphics states gs selects, and, for content whose conversion adds overprint states or image XObjects, the names those take.
  * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all; the names that Do selects are given apart, because under overprint mode 1 an image mask, which paints with the nonstroking colour, is converted as a path is.
  * In plan mode it also gives every name the operators look up in the stream's resources, those reads and the names Do, Tf, scn, SCN, sh, BDC and DP look up (ISO 32000-1:2008, Table 33), which Resources written for the stream from its scope must hold.
+ * `components` gives the sizes of the spaces inline images name in its scope, which decide what is read as operators after them (8.9.7).
  */
-const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): StreamReads => {
-  const { mode, kind, maxNesting, intern } = config;
+const readsOf = (
+  bytes: StreamBytes,
+  config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern; components: SpaceComponents },
+): StreamReads => {
+  const { mode, kind, maxNesting, intern, components } = config;
   const reads = new Map<string, Read>();
   const masks = new Map<string, Read>();
   const lookups = new Map<string, Lookup>();
-  for (const operation of readContentByteSpans(bytes, maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, maxNesting, undefined, components)) {
     const { operator, operands } = operation;
     const [operand] = operands;
     if (operator === 'gs' && operand?.kind === 'name') {
@@ -799,7 +813,10 @@ class PaintScan {
   /** The forms whose names `stencil` has looked up. */
   private readonly formsResolved = new Set<string>();
   private readonly objects = new Map<string, PdfObject | undefined>();
-  private readonly facts = new Map<string, Facts | undefined>();
+  /** What reading each stream told, by `factsKey`, once for each size its scopes give the spaces its inline images name. */
+  private readonly facts = new Map<string, SpaceReadings<Facts>>();
+  /** The decoded length of each stream read, by `factsKey`. */
+  private readonly lengths = new Map<string, number>();
   private readonly interpretations = new Map<string, Interpretation>();
   private readonly reachKeys = new Map<string, Reach>();
   /** The value each read takes in each category, as the small integer of its text. */
@@ -1252,7 +1269,7 @@ class PaintScan {
       pending.pop();
       active.delete(top.reach);
       const { invocation, inheriting } = top.reach;
-      const facts = this.facts.get(factsKey(invocation));
+      const facts = this.facts.get(factsKey(invocation))?.kept(this.components(invocation.scope))?.value;
       const lookups = facts?.lookups ?? [];
       if (facts?.footprinted === true) {
         this.budget.charge(lookups.length + inheriting.length);
@@ -1387,11 +1404,31 @@ class PaintScan {
     return { text: held.join(','), steps };
   }
 
-  /** What reading `invocation`'s stream once tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow. */
+  /** The sizes of the spaces that inline images name in `scope`. */
+  private components(scope: Scope): SpaceComponents {
+    return inlineSpaceComponents(
+      value => this.lookUp(value),
+      () => scope.entries,
+    );
+  }
+
+  /**
+   * What reading `invocation`'s stream tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow.
+   * A stream is read once, and once more for each other size that a scope gives a space its inline images name, which costs its encoded and its decoded length; finding the reading for a scope costs a step for each such space.
+   */
   private factsOf(invocation: Invocation, bytes: StreamBytes | undefined): Facts | undefined {
+    if (invocation.kind === 'glyph' && this.shapes.has(invocation.id)) {
+      return undefined;
+    }
     const key = factsKey(invocation);
-    if (this.facts.has(key)) {
-      return this.facts.get(key);
+    const components = this.components(invocation.scope);
+    const known = this.facts.get(key);
+    const kept = known?.kept(space => {
+      this.budget.charge(1);
+      return components(space);
+    });
+    if (kept !== undefined) {
+      return kept.value;
     }
     let data = bytes;
     if (data === undefined) {
@@ -1405,28 +1442,40 @@ class PaintScan {
       }
       data = read;
     }
+    if (known !== undefined) {
+      this.budget.charge((invocation.stream?.data.byteLength ?? 0) + data.byteLength);
+    }
     const [first] = readContentByteSpans(data, this.internals.maxNesting);
     if (invocation.kind === 'glyph' && first?.operator !== 'd0') {
       // A glyph that starts with d1 describes only a shape and its colour operators are ignored, so it is read once and not kept.
-      this.facts.set(key, undefined);
       this.shapes.set(invocation.id, shapeOf(data, this.internals.maxNesting));
       if (invocation.reference !== undefined) {
         this.objects.delete(referenceKey(invocation.reference));
       }
       return undefined;
     }
+    const readings = known ?? new SpaceReadings<Facts>();
+    const reading = readings.begin(components);
     const facts: Facts = {
-      id: this.intern(`facts ${key}`),
+      id: this.nextNumber++,
       encoded: invocation.stream?.data.byteLength ?? data.byteLength,
       decoded: data.byteLength,
       ...(invocation.kind === 'page'
         ? { reads: [], masks: [], lookups: [] }
-        : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.intern(text) })),
+        : readsOf(data, {
+            mode: this.mode,
+            kind: invocation.kind,
+            maxNesting: this.internals.maxNesting,
+            intern: text => this.intern(text),
+            components: reading.components,
+          })),
       bytes: data,
       reached: false,
       footprinted: false,
     };
-    this.facts.set(key, facts);
+    reading.keep(facts);
+    this.facts.set(key, readings);
+    this.lengths.set(key, data.byteLength);
     return facts;
   }
 
@@ -2476,7 +2525,7 @@ class PaintScan {
 
   /** The decoded length of the stream with id `id`, as its first read found it. */
   lengthOf(id: string): number {
-    return this.facts.get(`${id}\u0001content`)?.decoded ?? 0;
+    return this.lengths.get(`${id}\u0001content`) ?? 0;
   }
 
   fallbackScope(entries: PdfDictionaryEntries): Scope {

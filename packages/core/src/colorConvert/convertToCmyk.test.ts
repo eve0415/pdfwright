@@ -977,6 +977,52 @@ describe('forms drawn from converted pages', () => {
     expect(named).toStrictEqual(device);
   });
 
+  // ISO 32000-1:2008, 7.8.3 and 8.9.7: a form without Resources names spaces in those of the page, and the size of one decides where an inline image's data ends, and so what follows it.
+  it('converts a form for each page that gives a space its inline image names another size, or what follows the image other colours', () => {
+    // Of one component a sample, the image ends at the first EI, and a string runs from there to the end.
+    const form = 'q 40 0 0 40 10 50 cm BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI(xxxx\nEI Q /C cs 0.6 0.3 0.1 sc 0 0 50 40 re f %)';
+    const converted = (resources: ReadonlyArray<string>): Array<Uint8ClampedArray> => {
+      const document = loadDocument(
+        documentBytes(
+          resources.map(each => ({ resources: `${each}/XObject<</Fm 5 0 R>>`, content: '/Fm Do' })),
+          [{ number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', form) }],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      return resources.map((_, page) => renderPage(document, page).rgba);
+    };
+    const pages = (['DeviceGray 1', 'DeviceRGB 1', 'DeviceRGB 2.2'] as const).map(each => {
+      const [device, gamma] = each.split(' ');
+      return `/ColorSpace<</Z/${String(device)}/C[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${String(gamma)} ${String(gamma)} ${String(gamma)}]>>]>>`;
+    });
+    const alone = pages.flatMap(page => converted([page]));
+    expect(new Set(alone.map(rgba => rgba.join())).size).toBe(3);
+    expect([converted(pages), converted(pages.toReversed()).toReversed()]).toStrictEqual([alone, alone]);
+  });
+
+  it('converts a form, a pattern and d0 and d1 glyphs whose inline image holds an EI that a smaller space ends it at', () => {
+    // Read from the first EI, what follows is a hexadecimal string with digits it cannot have.
+    const image = 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI';
+    const spaces = '/Resources<</ColorSpace<</Z/DeviceRGB>>>>';
+    const type3 =
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 10 10]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 8 0 R/b 9 0 R>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[10 10]';
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/XObject<</Fm 5 0 R>>/Pattern<</P 6 0 R>>/Font<</T 7 0 R>>', content: '/Fm Do /Pattern cs /P scn 0 0 9 9 re f BT /T 1 Tf (ab) Tj ET' }],
+        [
+          { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]${spaces}`, `${image} 1 0 0 rg`) },
+          { number: 6, body: streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9${spaces}`, `${image} 1 0 0 rg`) },
+          { number: 7, body: `${type3}${spaces}>>` },
+          { number: 8, body: streamBody('', `10 0 d0 ${image} 1 0 0 rg`) },
+          { number: 9, body: streamBody('', `10 0 0 0 10 10 d1 ${image}`) },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    expect([5, 6, 8].map(number => streamText(document, number).trimEnd().endsWith(' k'))).toStrictEqual([true, true, true]);
+    expect(streamText(document, 9)).toBe(`10 0 0 0 10 10 d1 ${image}`);
+  });
+
   it('gives forms without Resources that paint one copy of a form one Resources object that names it', () => {
     const form = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]';
     const document = loadDocument(

@@ -7,7 +7,10 @@ import type { PageResources } from './pageResources.ts';
 import type { Place, PlacedResources } from './resourcePlace.ts';
 
 import { readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { pageContent } from '../content/pageContent.ts';
+import { SpaceReadings } from '../content/spaceReadings.ts';
+import { effectiveResources } from '../document/loadedPage.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
@@ -28,8 +31,62 @@ export interface CarrierContent {
   readonly dictionary: PdfDictionaryEntries;
   /** The resources its names resolve in: its own, its font's for a glyph, or, without them, those of the first dictionary that names it. */
   readonly resources: PlacedResources;
+  /** Whether `resources` are those of what names it, so that other pages can give its names other values. */
+  readonly inherits: boolean;
   readonly content: StreamBytes | ReadonlyArray<StreamBytes>;
 }
+
+/** A name that content selects with gs or Do. */
+interface NameUse {
+  readonly operator: 'gs' | 'Do';
+  readonly name: Uint8Array;
+}
+
+/**
+ * The names that content selects with gs and Do, each once, in the order it first selects them.
+ * Content without resources of its own is visited once, with those of what first names it, while the size that the resources of the page painting it give a colour space decides where the data of an inline image naming the space ends (ISO 32000-1:2008, 7.8.3 and 8.9.7). Such content is read with those of every page as well, and what any of the readings selects counts; one that cannot be read counts only where none can, since a page that names the content need not paint it.
+ */
+export const selectedNames = (internals: DocumentInternals, { content, resources, inherits }: CarrierContent): Iterable<NameUse> => {
+  const { objects, maxNesting, pages } = internals;
+  const readings = new SpaceReadings<ReadonlyMap<string, NameUse> | ParseError>();
+  const readWith = (scope: () => PdfDictionaryEntries | undefined): ReadonlyMap<string, NameUse> | ParseError =>
+    readings.read(
+      inlineSpaceComponents(value => objects.deref(value), scope),
+      components => {
+        const names = new Map<string, NameUse>();
+        try {
+          for (const { operator, operands } of readContentByteSpans(content, maxNesting, undefined, components)) {
+            const [operand] = operands;
+            if ((operator === 'gs' || operator === 'Do') && operand?.kind === 'name') {
+              const key = `${operator} ${latin1(operand.bytes)}`;
+              if (!names.has(key)) {
+                names.set(key, { operator, name: operand.bytes });
+              }
+            }
+          }
+        } catch (error: unknown) {
+          if (!(error instanceof ParseError)) {
+            throw error;
+          }
+          return error;
+        }
+        return names;
+      },
+    );
+  const first = readWith(() => resources.entries);
+  const all = [first];
+  if (inherits && readings.dependent) {
+    chargeItems(pages.length);
+    for (const page of pages) {
+      all.push(readWith(() => effectiveResources(objects, page)));
+    }
+  }
+  const read = all.flatMap(each => (each instanceof ParseError ? [] : [...each]));
+  if (first instanceof ParseError && all.every(each => each instanceof ParseError)) {
+    throw first;
+  }
+  return new Map(read).values();
+};
 
 export interface CarrierVisitor {
   /** Called once for each page and stream. */
@@ -142,7 +199,7 @@ class CarrierWalk {
       throw new ValidationError('page is not a dictionary', 'color-space');
     }
     const resources: PlacedResources = { entries, place };
-    this.visit({ kind: 'page', owner: entry.reference, dictionary: page.entries, resources, content: content.streams });
+    this.visit({ kind: 'page', owner: entry.reference, dictionary: page.entries, resources, inherits: false, content: content.streams });
     this.resources(resources);
     this.appearances(page.entries, resources);
     for (let next = this.pending.pop(); next !== undefined; next = this.pending.pop()) {
@@ -202,7 +259,7 @@ class CarrierWalk {
       }
       const own = this.own({ kind: 'object', reference: value }, form.dictionary);
       const content = this.bytesOf(form, 'form');
-      this.visit({ kind: 'form', owner: value, dictionary: form.dictionary, resources: own ?? top.resources, content });
+      this.visit({ kind: 'form', owner: value, dictionary: form.dictionary, resources: own ?? top.resources, inherits: own === undefined, content });
       if (own !== undefined) {
         this.pending.push(own);
         stack.push({ resources: own, entries: this.category(own, XOBJECT).entries, next: 0 });
@@ -218,7 +275,8 @@ class CarrierWalk {
     }
     const own = this.own({ kind: 'object', reference }, stream.dictionary);
     const resources = own ?? fallback;
-    this.visit({ kind: 'carrier', owner: reference, dictionary: stream.dictionary, resources, content: decoded ?? this.bytesOf(stream, 'carrier') });
+    const content = decoded ?? this.bytesOf(stream, 'carrier');
+    this.visit({ kind: 'carrier', owner: reference, dictionary: stream.dictionary, resources, inherits: own === undefined, content });
     this.forms(resources);
     if (own !== undefined) {
       this.pending.push(own);

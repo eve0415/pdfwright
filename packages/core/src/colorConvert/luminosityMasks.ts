@@ -39,6 +39,7 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { chargeImage } from '../operation/operation.ts';
 
+import { selectedNames } from './carrierContents.ts';
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { grayImageRow, imageByteRows } from './imageRows.ts';
@@ -842,7 +843,8 @@ const planMask = (scan: MaskScan, state: PdfDictionaryEntries, resources: Placed
   }
 };
 
-const visitContent = (scan: MaskScan, { kind, owner, resources, content }: CarrierContent): void => {
+const visitContent = (scan: MaskScan, visited: CarrierContent): void => {
+  const { kind, owner, resources } = visited;
   if (kind === 'page') {
     scan.pages.push(owner.objectNumber);
   } else if (kind === 'carrier') {
@@ -856,20 +858,14 @@ const visitContent = (scan: MaskScan, { kind, owner, resources, content }: Carri
   const draws = scan.draws.get(owner.objectNumber) ?? new Set();
   scan.draws.set(owner.objectNumber, draws);
   // A state that the content selects again selects the same mask.
-  const selected = new Set<string>();
-  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting, undefined, spaceComponents(scan, resources.entries))) {
-    const [operand] = operands;
-    if (operand?.kind !== 'name') {
-      continue;
-    }
+  for (const { operator, name } of selectedNames(scan.internals, visited)) {
     if (operator === 'Do' && xobjects?.kind === 'dictionary') {
-      const drawn = xobjects.entries.get(operand.bytes);
+      const drawn = xobjects.entries.get(name);
       if (drawn?.kind === 'reference') {
         draws.add(drawn.objectNumber);
       }
-    } else if (operator === 'gs' && states?.kind === 'dictionary' && !selected.has(hexText(operand.bytes))) {
-      selected.add(hexText(operand.bytes));
-      const state = scan.internals.objects.deref(states.entries.get(operand.bytes));
+    } else if (operator === 'gs' && states?.kind === 'dictionary') {
+      const state = scan.internals.objects.deref(states.entries.get(name));
       if (state?.kind === 'dictionary') {
         planMask(scan, state.entries, resources);
       }
