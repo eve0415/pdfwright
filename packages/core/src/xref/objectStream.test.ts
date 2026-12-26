@@ -6,10 +6,12 @@ import type { DecodedObjectStream } from './objectStream.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { hexText } from '../bytes/hexText.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
@@ -73,6 +75,26 @@ describe('object streams', () => {
       { objectNumber: 13, start: 34, end: 40 },
     ]);
     expect([member(stream, 11, 0), member(stream, 12, 1), member(stream, 13, 2), warnings]).toStrictEqual(['<</A 1 0 R>>', '(abc)', '[1 2]', []]);
+  });
+
+  it('takes the decoded data, and 64 bytes for each member its header has room for, before reading the header', () => {
+    // A header of 15 bytes for three members and 16 bytes of members, as hexadecimal digits.
+    const digits = hexText(latin1Bytes('11 0 12 5 13 9 (abc)(de)(fghi) '));
+    const encoded = (count: number): PdfObject =>
+      rawStream(
+        [
+          ['Type', pdfName('ObjStm')],
+          ['N', pdfInteger(count)],
+          ['First', pdfInteger(15)],
+          ['Filter', pdfName('ASCIIHexDecode')],
+        ],
+        `${digits}>`,
+      );
+    const [read, damaged] = [new HeldBytes(), new HeldBytes()];
+    decodeObjectStream(12, encoded(3), { ...context([]), held: read.account('The decode') }, unlimited());
+    // 15 bytes hold at most four pairs of integers, however many the stream declares.
+    expect(() => decodeObjectStream(12, encoded(100), { ...context([]), held: damaged.account('The decode') }, unlimited())).toThrow(ParseError);
+    expect([read.usedBytes, damaged.usedBytes]).toStrictEqual([31 + 3 * 64, 31 + 4 * 64]);
   });
 
   it('derives member spans from sorted offsets when the header is unsorted', () => {

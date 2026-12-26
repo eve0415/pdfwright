@@ -1,4 +1,4 @@
-import type { ElasticCount } from '../error/heldCount.ts';
+import type { ElasticCount, HeldCount } from '../error/heldCount.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SegmentedStreamBytes, SourceStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { CallbackResult } from '../operation/deferredResult.ts';
@@ -15,7 +15,7 @@ import type { CallOutcome } from './loadLog.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
-import { ElasticHolding } from '../error/heldCount.ts';
+import { ElasticHolding, TakenCount } from '../error/heldCount.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -29,7 +29,7 @@ import { Lexer } from '../parse/lexer.ts';
 import { MAX_LOAD_WARNINGS } from '../parse/loadWarning.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 import { ABSENT, COMPRESSED, IN_FILE, headerMatches } from '../xref/objectIndex.ts';
-import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
+import { decodeObjectStream, OBJECT_STREAM_MEMBER_BYTES, parseMember } from '../xref/objectStream.ts';
 
 import { RecencyMap } from './recencyMap.ts';
 
@@ -93,12 +93,11 @@ const objectCost = (object: StoredObject, source: ByteSource): number => {
 
 /** Where reads of how objects are written (`ObjectStore.spelling`) keep the object streams they decode for the reads after them. `cost` is the bytes the store counts a decoded stream as holding. A Map keeps them all. */
 export interface DecodedStreams {
+  /** Takes what a decode writes and the member table before each is allocated, and gets it all back when the decode ends, before `set` takes `cost`. */
+  readonly decoding?: HeldCount | undefined;
   get(streamNumber: number): DecodedObjectStream | undefined;
   set(streamNumber: number, stream: DecodedObjectStream, cost: number): void;
 }
-
-// Heap bytes per member of a decoded object stream, for its member table; 56 were measured.
-const BYTES_PER_MEMBER = 64;
 
 // Heap bytes per spare decoded object stream, for the stream and its entry in the pool whatever its data and members; 292 were measured.
 const BYTES_PER_STREAM = 320;
@@ -111,7 +110,7 @@ const PINNED_STREAMS = 4;
 
 /** The default of `maxPinnedObjectStreamBytes`: four object streams of `maxDecodedBytes` of data and `maxObjectStreamMembers` members each, which keeps the four used last whatever their size, capped at the largest safe integer. */
 export const defaultMaxPinnedObjectStreamBytes = (maxDecodedBytes: number, maxObjectStreamMembers: number): number =>
-  Math.min(PINNED_STREAMS * (BYTES_PER_STREAM + maxDecodedBytes + BYTES_PER_MEMBER * maxObjectStreamMembers), Number.MAX_SAFE_INTEGER);
+  Math.min(PINNED_STREAMS * (BYTES_PER_STREAM + maxDecodedBytes + OBJECT_STREAM_MEMBER_BYTES * maxObjectStreamMembers), Number.MAX_SAFE_INTEGER);
 
 // House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
 const MAX_RESOLUTION_DEPTH = 32;
@@ -542,7 +541,7 @@ export class ObjectStore {
   // Decoded data is free while it is a view of a file held in memory, as stream data is; data a source read in pages read for the decode is memory of the pool's own and counts, as decoded data does. Each member costs its entry in the member table, and the stream its own entry, so that no stream is free.
   private decodedCost(stream: DecodedObjectStream): number {
     const data = this.source.pages === undefined && this.source.holds(stream.data) ? 0 : stream.data.byteLength;
-    return BYTES_PER_STREAM + data + BYTES_PER_MEMBER * stream.members.length;
+    return BYTES_PER_STREAM + data + OBJECT_STREAM_MEMBER_BYTES * stream.members.length;
   }
 
   // Counts one more parse or decode nested in those in progress, refusing it past MAX_RESOLUTION_DEPTH. Every caller decrements the count in a finally block entered right after.
@@ -1150,7 +1149,13 @@ export class ObjectStore {
       return this.keptObject(item.objectNumber)?.value ?? this.leaf(item.objectNumber).value;
     };
     this.announceStream(streamNumber);
-    const stream = decodeObjectStream(streamNumber, value, { ...this.context, warn: quietly, deref }, currentMeter());
+    const held = decoded.decoding === undefined ? undefined : new TakenCount(decoded.decoding);
+    let stream: DecodedObjectStream;
+    try {
+      stream = decodeObjectStream(streamNumber, value, { ...this.context, warn: quietly, deref, held }, currentMeter());
+    } finally {
+      held?.release(held.bytes);
+    }
     decoded.set(streamNumber, stream, this.decodedCost(stream));
     return stream;
   }

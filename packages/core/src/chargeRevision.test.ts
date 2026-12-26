@@ -6334,7 +6334,7 @@ const chargeMeasurements = () => {
         return {
           documents: [document],
           call: () => {
-            walkPaints(document, 0, () => undefined, { maxHeldBytes: 70_000 });
+            walkPaints(document, 0, () => undefined, { maxHeldBytes: 120_000 });
           },
         };
       }),

@@ -1,3 +1,4 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { DecodeContext } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
@@ -37,7 +38,12 @@ export interface ObjectStreamContext extends LexContext, FileParseLimits {
   /** Follows an indirect Filter or DecodeParms of the object stream. */
   readonly deref?: (value: PdfDirectObject | undefined) => PdfObject | undefined;
   readonly joinIdentity?: DecodeContext['joinIdentity'];
+  /** Takes the decoded data as `DecodeContext.held` takes it, and OBJECT_STREAM_MEMBER_BYTES for each member before the member table is made, until the caller gives it all back, also when the decode fails. */
+  readonly held?: HeldCount | undefined;
 }
+
+/** Heap bytes per member of a decoded object stream, for its member table; 56 were measured. */
+export const OBJECT_STREAM_MEMBER_BYTES = 64;
 
 const TYPE = pdfName('Type').bytes;
 const N = pdfName('N').bytes;
@@ -117,12 +123,14 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
       `object stream ${String(objectNumber)} declares ${String(count)} members, more than maxObjectStreamMembers (${String(context.maxObjectStreamMembers)})`,
     );
   }
-  const { maxDecodedBytes, warn, deref, joinIdentity } = context;
-  const decode: DecodeContext = { maxDecodedBytes, meter, warn, joinIdentity };
+  const { maxDecodedBytes, warn, deref, joinIdentity, held } = context;
+  const decode: DecodeContext = { maxDecodedBytes, meter, warn, joinIdentity, held };
   const data = decodeStream(stream, deref === undefined ? decode : { ...decode, deref });
   if (first > data.length) {
     throw new ParseError(`object stream ${String(objectNumber)} has First beyond its data`, 0);
   }
+  // A pair of integers takes at least four bytes but the last, which takes three, so a header that declares more members than it holds takes only what reading it can make.
+  held?.reserve(OBJECT_STREAM_MEMBER_BYTES * Math.min(count, Math.floor((first + 1) / 4)));
   const pairs = readHeader(data.subarray(0, first), count, context, meter);
   // "A conforming reader shall rely on the First entry in the stream dictionary to locate the first object." and "The offsets shall be in increasing order."
   const starts: Array<number> = [];
