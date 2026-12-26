@@ -141,9 +141,12 @@ describe('PathRecorder', () => {
       recorder.curveTo([3, 3, 4, 4, 5, 5]);
       recorder.close();
       recorder.rectangle([0, 0, 1, 1]);
+      // re begins with a move, which takes the place of the one before it.
+      recorder.moveTo(6, 6);
+      recorder.rectangle([0, 0, 1, 1]);
     });
-    // 1 + 1 + 3 + 4 points.
-    expect(charged).toBe(9 * 16);
+    // 1 + 1 + 3 + 4 points, then 1 for the overridden move and 3 more for the lines of re.
+    expect(charged).toBe(13 * 16);
   });
 
   it('keeps maxPoints points and throws ResourceLimitError path-points at one more', () => {

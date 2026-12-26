@@ -35,7 +35,7 @@ import { TakenCount } from '../error/heldCount.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedData } from '../filter/readStream.ts';
-import { dictionaryOf, latin1, nameOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, dottedReferenceKey, latin1, nameOf, numbersOf } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf, parsedDictionaryEntries, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -90,8 +90,6 @@ const codeBytes = (code: CMapCode): Uint8Array => {
   return bytes;
 };
 
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)}.${String(reference.generation)}`;
-
 const subtypeOf = (name: string | undefined): FontSubtype =>
   name === 'Type0' || name === 'Type1' || name === 'MMType1' || name === 'TrueType' || name === 'Type3' ? name : 'other';
 
@@ -99,13 +97,13 @@ const subtypeOf = (name: string | undefined): FontSubtype =>
  * The key a font is cached and reported under: `objectNumber.generation` for an indirect font; for a font dictionary written directly in a resource dictionary, `direct:` followed by the caller's name for the resource dictionary's owner and the resource name in hexadecimal.
  */
 export const fontKey = (value: PdfDirectObject, owner: string, name: Uint8Array): string =>
-  value.kind === 'reference' ? referenceKey(value) : `direct:${owner}:${hex(name)}`;
+  value.kind === 'reference' ? dottedReferenceKey(value) : `direct:${owner}:${hex(name)}`;
 
 /**
  * The owner that names direct fonts in a page's resource dictionary (see `fontKey`): the dictionary's own reference, else the page or page tree node it is written in, as `inherited` in `document/loadedPage.ts` found it.
  */
 export const pageResourcesOwner = (found: Found | undefined, page: PageEntry): string =>
-  found?.value.kind === 'reference' ? referenceKey(found.value) : referenceKey(found?.from ?? page.reference);
+  found?.value.kind === 'reference' ? dottedReferenceKey(found.value) : dottedReferenceKey(found?.from ?? page.reference);
 
 /** The owner and name that key a direct font (see `fontKey`). */
 export interface FontOwner {
@@ -120,7 +118,7 @@ const NO_NAME = new Uint8Array();
  * Keying by the nearest indirect holder gives a font dictionary one key however many resource dictionaries share its holder.
  */
 export const fontResourceOwner = (category: PdfDirectObject | undefined, owner: string, name: Uint8Array): FontOwner => ({
-  owner: category?.kind === 'reference' ? referenceKey(category) : owner,
+  owner: category?.kind === 'reference' ? dottedReferenceKey(category) : owner,
   name,
 });
 
@@ -133,9 +131,9 @@ export const graphicsStateFontOwner = (
   name: Uint8Array,
 ): FontOwner => {
   if (state?.kind === 'reference') {
-    return { owner: `${referenceKey(state)}:ExtGState`, name: NO_NAME };
+    return { owner: `${dottedReferenceKey(state)}:ExtGState`, name: NO_NAME };
   }
-  return { owner: `${category?.kind === 'reference' ? referenceKey(category) : owner}:ExtGState`, name };
+  return { owner: `${category?.kind === 'reference' ? dottedReferenceKey(category) : owner}:ExtGState`, name };
 };
 
 // The warnings of a CMap the font uses, read from the CMap's problems whenever the model's warnings are read, so that fonts sharing a CMap share what it keeps of its damage.

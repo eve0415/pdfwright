@@ -30,9 +30,9 @@ const INDEX_EDGE_BYTES = 40;
 const INDEX_HELD_BYTES = 640;
 
 /** A rectangle [llx lly urx ury] transformed into page space as a closed path, such as a form's BBox (8.10.1). */
-export const rectanglePath = ([left, bottom, right, top]: readonly [number, number, number, number], matrix: Matrix): PathBuilder => {
+export const rectanglePath = (rectangle: readonly [number, number, number, number], matrix: Matrix): PathBuilder => {
   const path = new PathBuilder(matrix);
-  path.rectangle([left, bottom, right - left, top - bottom]);
+  path.box(rectangle);
   return path;
 };
 

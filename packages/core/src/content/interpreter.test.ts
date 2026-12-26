@@ -176,6 +176,8 @@ describe('graphics state', () => {
     ['Lab whose Range ends at 0', '/LZ', [0, 0, 0]],
     ['ICCBased', '/I', [0]],
     ['ICCBased whose Range excludes 0', '/IR', [0.25, -0.5, 0]],
+    // 8.6.5.5: the parameter is a profile stream, so a dictionary is not one, whatever N it holds.
+    ['ICCBased of a dictionary that is not a stream', '/ID', []],
     ['Indexed', '/X', [0]],
     ['Separation', '/S', [1]],
     ['DeviceN of three colorants', '/N', [1, 1, 1]],
@@ -187,7 +189,7 @@ describe('graphics state', () => {
     const { selects } = run(
       {
         content: `${name} cs ${name} CS`,
-        resources: `/ColorSpace<</C/DeviceCMYK/G[/CalGray<</WhitePoint[0.9505 1 1.089]>>]/R[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/L[/Lab<</WhitePoint[0.9505 1 1.089]>>]/LR[/Lab<</WhitePoint[0.9505 1 1.089]/Range[10 20 -30 -5]>>]/LZ[/Lab<</WhitePoint[0.9505 1 1.089]/Range[0 20 -30 0]>>]/I[/ICCBased 120 0 R]/IR[/ICCBased 121 0 R]/X[/Indexed/DeviceRGB 1<000000FFFFFF>]/S[/Separation/Spot/DeviceCMYK ${tint}]/N[/DeviceN[/A/B/C]/DeviceCMYK 122 0 R]/P[/Pattern/DeviceRGB]>>`,
+        resources: `/ColorSpace<</C/DeviceCMYK/G[/CalGray<</WhitePoint[0.9505 1 1.089]>>]/R[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/L[/Lab<</WhitePoint[0.9505 1 1.089]>>]/LR[/Lab<</WhitePoint[0.9505 1 1.089]/Range[10 20 -30 -5]>>]/LZ[/Lab<</WhitePoint[0.9505 1 1.089]/Range[0 20 -30 0]>>]/I[/ICCBased 120 0 R]/IR[/ICCBased 121 0 R]/ID[/ICCBased<</N 3>>]/X[/Indexed/DeviceRGB 1<000000FFFFFF>]/S[/Separation/Spot/DeviceCMYK ${tint}]/N[/DeviceN[/A/B/C]/DeviceCMYK 122 0 R]/P[/Pattern/DeviceRGB]>>`,
       },
       [
         { number: 120, body: streamBody('/N 1', '') },
@@ -789,6 +791,14 @@ describe('transparency', () => {
       { number: 131, body: streamBody('', '1000 0 d0 0 0 500 500 re f') },
     ]);
     // Only the fill that follows, of 0…10 on the page, covers.
+    expect(covers.map(cover => cover.rectangle)).toStrictEqual([[0, 0, 10, 10]]);
+  });
+
+  it('applies the glyphs a text object adds to the clip to its own stream, not to a form drawn inside it', () => {
+    // 9.3.6 applies them at the ET of their text object, which the ET of the form, with no BT before it, does not end.
+    const { covers } = run({ content: 'BT /F1 10 Tf 7 Tr (A) Tj /Fm Do ET', resources: '/Font<</F1 101 0 R>>/XObject<</Fm 140 0 R>>' }, [
+      form(140, '/BBox[0 0 100 100]', 'ET 0 0 10 10 re f'),
+    ]);
     expect(covers.map(cover => cover.rectangle)).toStrictEqual([[0, 0, 10, 10]]);
   });
 
@@ -1844,6 +1854,22 @@ describe('annotations and soft masks', () => {
       annotations: 'all',
     });
     expect([texts.map(text => text.markedContent), result.warnings.map(warning => warning.code)]).toStrictEqual([[[]], ['marked-content-unbalanced']]);
+  });
+
+  it('starts an appearance at the initial text position, wherever the page content leaves it', () => {
+    // The page shows a string with no font, after which its text position is unknown, and leaves the text object open; the appearance shows its text with no BT, which would set the matrices to the identity matrix (ISO 32000-1:2008, 9.4.1).
+    const { texts } = run(
+      { content: 'BT 50 40 Td (A) Tj', entries: '/Annots[120 0 R]' },
+      [annotation(120, '/F 4/AP<</N 130 0 R>>'), form(130, `/BBox[0 0 10 5]/Resources<<${FONT_RESOURCES}>>`, '/F1 1 Tf (A) Tj 2 3 Td (A) Tj')],
+      { annotations: 'all' },
+    );
+    expect([positions(texts), texts.flatMap(text => [...text.shown.positionKnown])]).toStrictEqual([
+      [
+        [0, 0],
+        [2, 3],
+      ],
+      [1, 1],
+    ]);
   });
 
   it('draws a soft-mask group as its own context when a graphics state sets it', () => {

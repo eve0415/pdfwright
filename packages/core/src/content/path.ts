@@ -1,9 +1,11 @@
 import type { Matrix } from './matrix.ts';
+import type { CurveOperands } from './pathConstruction.ts';
 
 import { vectorLength } from '../number/vectorLength.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { transformPoint } from './matrix.ts';
+import { PathConstruction } from './pathConstruction.ts';
 import { PATH_POINT_BYTES } from './rawPath.ts';
 
 export type Point = readonly [number, number];
@@ -45,16 +47,15 @@ export const rectangleOf = (polygon: ReadonlyArray<Point>): Rectangle | undefine
 const overlap = (a: Rectangle, b: Rectangle): boolean => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
 /** Collects a path's subpaths in page space as polygons, with the points, which ISO 32000-1:2008, 8.5.2.1, Table 59 gives in user space, transformed by the CTM in force when the path is built, and curves flattened, each point of one charged PATH_POINT_BYTES to the running operation. */
-export class PathBuilder {
+export class PathBuilder extends PathConstruction {
   private readonly matrix: Matrix;
   private readonly subpaths: Array<Array<Point>> = [];
   private count = 0;
-  private current: Array<Point> | undefined = undefined;
-  // The current point in user space, which v uses as a control point (Table 59: "using the current point and (x2 , y2 ) as the Bézier control points"), and the start of the current subpath, which h returns to.
-  private user: Point | undefined = undefined;
-  private start: Point = [0, 0];
+  // The subpath segments are added to; `subpaths` holds it only when it began within the vertex limit.
+  private subpath: Array<Point> = [];
 
   constructor(matrix: Matrix) {
+    super();
     this.matrix = matrix;
   }
 
@@ -75,14 +76,11 @@ export class PathBuilder {
     return this.count;
   }
 
-  moveTo(x: number, y: number): void {
-    this.beginSubpath(x, y);
-  }
-
-  private beginSubpath(x: number, y: number): Array<Point> {
-    // Table 59, m: "If the previous path construction operator in the current path was also m, the new m overrides it; no vestige of the previous m operation remains in the path", and re begins with an m. Only an m leaves an open subpath of one point.
-    if (this.current?.length === 1) {
-      this.subpaths.pop();
+  protected addMove(x: number, y: number, replaces: boolean): void {
+    if (replaces) {
+      if (this.subpaths.at(-1) === this.subpath) {
+        this.subpaths.pop();
+      }
       this.count--;
     }
     const points: Array<Point> = [];
@@ -90,24 +88,15 @@ export class PathBuilder {
     if (this.count <= MAX_CLIP_VERTICES + 1) {
       this.subpaths.push(points);
     }
-    this.current = points;
-    this.user = this.start = [x, y];
-    return points;
+    this.subpath = points;
   }
 
-  // The subpath a segment extends: after h, Table 59 says "Appending another segment to the current path shall begin a new subpath", at the closed subpath's start; with no current point at all, the segment's own first point starts one.
-  private extended(x: number, y: number): Array<Point> {
-    return this.current ?? this.beginSubpath(this.user?.[0] ?? x, this.user?.[1] ?? y);
+  protected addLine(x: number, y: number): void {
+    this.keep(this.subpath, this.point(x, y));
   }
 
-  lineTo(x: number, y: number): void {
-    this.keep(this.extended(x, y), this.point(x, y));
-    this.user = [x, y];
-  }
-
-  /** The c operator's operands x1 y1 x2 y2 x3 y3; v and y pass the current point or the end point as the control point they omit. */
-  curveTo([x1, y1, x2, y2, x3, y3]: readonly [number, number, number, number, number, number]): void {
-    const points = this.extended(x1, y1);
+  protected addCurve([x1, y1, x2, y2, x3, y3]: CurveOperands): void {
+    const points = this.subpath;
     const c1 = this.point(x1, y1);
     const c2 = this.point(x2, y2);
     const end = this.point(x3, y3);
@@ -132,30 +121,11 @@ export class PathBuilder {
       const d = t * t * t;
       this.keep(points, [a * start[0] + b * c1[0] + c * c2[0] + d * end[0], a * start[1] + b * c1[1] + c * c2[1] + d * end[1]]);
     }
-    this.user = [x3, y3];
   }
 
-  /** The current point in user space, or undefined before the first segment. */
-  currentPoint(): Point | undefined {
-    return this.user;
-  }
-
-  /** h: closes the current subpath. Its polygon is closed implicitly, so no point is added. */
-  close(): void {
-    if (this.current === undefined) {
-      return;
-    }
-    this.current = undefined;
-    this.user = this.start;
-  }
-
-  /** re appends "a rectangle to the current path as a complete subpath" (Table 59). */
-  rectangle([x, y, width, height]: readonly [number, number, number, number]): void {
-    const points = this.beginSubpath(x, y);
-    this.keep(points, this.point(x + width, y));
-    this.keep(points, this.point(x + width, y + height));
-    this.keep(points, this.point(x, y + height));
-    this.close();
+  // A subpath's polygon is closed implicitly, so h adds no point.
+  protected addClose(): void {
+    this.subpath = [];
   }
 
   /**

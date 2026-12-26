@@ -86,6 +86,8 @@ const expectedInputs = {
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
   operatorArraysSource: 'df326de804d2ceaaeb963394b4f1f96ee8608fce3fe6bb5f9e4f8d9b08e60e47',
   narrowedClipsSource: 'f9b527cfae16ee98ae78fb5e73c3ae66df2212ad884790fb39356dfbe3eb9d46',
+  overriddenMoveSource: '37577244f842ef22382d8119da76029e299063af036c0fcd6d7180299e940cec',
+  lineWithoutPointSource: '0ff3cca279d68cfebb521fb8e8805e316eb0ad4b9d6fd87b605026108c78ded4',
   colorantTextSource: 'b09fdac1f9d2bd98306e8fd238e72a14a7706fe18cc1d1eb4f755d71ab8cc93f',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   keywordBlanksSource: 'b33f36574d9358c6867339c37f08dec8e3d08a6d42627eab3b4f9a5e945ceaa6',
@@ -1214,6 +1216,12 @@ const narrowedClipsSource = (): Uint8Array<ArrayBuffer> =>
     `${Array.from({ length: 20 }, (_, index) => `0 0 100 ${String(100 - index)} re W n 0 0 10 10 re f`).join(' ')} 5 -5 100 50 re W n 0 0 10 10 re f 6 6 20 20 re W n 6 6 10 10 re f`,
     [],
   );
+
+// A page that begins a path with a move that re overrides.
+const overriddenMoveSource = (): Uint8Array<ArrayBuffer> => onePage('', '5 5 m 0 0 10 10 re f', []);
+
+// A page that begins a clipping path with a line that has no current point, then fills inside the clip.
+const lineWithoutPointSource = (): Uint8Array<ArrayBuffer> => onePage('', '5 5 l 0 0 100 100 re W n 0 0 10 10 re f', []);
 
 // A page that shows text three times in a DeviceN space that names Cyan, Black by reference and None, then once in one that names a varnish before Black.
 const colorantTextSource = (): Uint8Array<ArrayBuffer> =>
@@ -4041,6 +4049,8 @@ const inputs = {
   wrongLengthSource: wrongLengthSource(),
   operatorArraysSource: operatorArraysSource(),
   narrowedClipsSource: narrowedClipsSource(),
+  overriddenMoveSource: overriddenMoveSource(),
+  lineWithoutPointSource: lineWithoutPointSource(),
   colorantTextSource: colorantTextSource(),
   blankRunSource: blankRunSource(),
   keywordBlanksSource: keywordBlanksSource(),
@@ -5532,6 +5542,7 @@ const chargeMeasurements = () => {
     'walkPaints.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': () => charged(text, document => extractText(document, 0)),
     'extractText.narrowedClips': () => charged(inputs.narrowedClipsSource, document => extractText(document, 0)),
+    'extractText.lineWithoutCurrentPoint': () => charged(inputs.lineWithoutPointSource, document => extractText(document, 0)),
     'extractText.colorantText': () => charged(inputs.colorantTextSource, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
@@ -6163,6 +6174,7 @@ const chargeMeasurements = () => {
         return { documents: [document], call: () => renderPage(document, 0, { size: PPI_72, keptStateScaleBytes: 524_288 }) };
       }),
     'renderPage.operatorArrays': () => rendered(inputs.operatorArraysSource),
+    'renderPage.overriddenMove': () => rendered(inputs.overriddenMoveSource),
     'renderPage.keptGraphicsStates': () =>
       chargedOn(() => {
         const document = loadDocument(inputs.keptGraphicsStatesSource, { parsedObjectCacheBytes: 0 });
