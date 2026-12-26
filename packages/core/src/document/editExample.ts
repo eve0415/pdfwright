@@ -1,6 +1,8 @@
-import type { PdfDifference, SavedPdf } from '@pdfwright/core';
+import type { SavedPdf } from '@pdfwright/core';
+import type { PdfDifference } from '@pdfwright/core/inspect';
 
-import { cmyk, compareDocuments, loadDocument, mm, rect } from '@pdfwright/core';
+import { cmyk, loadDocument, mm, rect } from '@pdfwright/core';
+import { compareDocuments } from '@pdfwright/core/inspect';
 
 export interface VarnishEdit {
   readonly saved: SavedPdf;

@@ -1,9 +1,11 @@
-import type { PagePaint, SegmentedStreamBytes } from '../index.ts';
+import type { SegmentedStreamBytes } from '../index.ts';
+import type { PagePaint } from '../inspect.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { InvalidArgumentError, loadDocument, PdfDictionaryEntries, pdfReference, readContentOperations, walkPaints } from '../index.ts';
+import { InvalidArgumentError, loadDocument, PdfDictionaryEntries, pdfReference, readContentOperations } from '../index.ts';
+import { walkPaints } from '../inspect.ts';
 import { hostileSpan, spanCuts, spanKinds } from '../testing/hostileSpans.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { atCuts } from '../testing/streamCuts.ts';

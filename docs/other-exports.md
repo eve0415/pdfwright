@@ -1,10 +1,10 @@
 # Other exports
 
 - `createColorTransform` and `parseIccProfile` evaluate and inspect ICC colour profiles, and `srgbColorSource` and `srgbProfileBytes` supply the bundled sRGB profile.
-- `writeGtsPdfxOutputIntent`, `writePdfX4Metadata`, `preparePdfX4Pages`, `registeredPrintingConditions` and `pdfX4Rules` expose the individual PDF/X-4 preparation and checking steps.
+- `writeGtsPdfxOutputIntent`, `writePdfX4Metadata`, `preparePdfX4Pages`, `registeredPrintingConditions` and `pdfX4Rules` of the subpath `@pdfwright/core/print` expose the individual PDF/X-4 preparation and checking steps.
 - `PdfDocument` also exposes image placement, transparency groups and page-piece data for new documents.
 - `createPdfFunction` and `createPdfFunctionReader` evaluate supported PDF function objects, as [PDF functions](#pdf-functions) describes.
-- The subpath `@pdfwright/core/codec` exports the low-level functions of the next three items; every other name here is an export of `@pdfwright/core`.
+- The subpath `@pdfwright/core/codec` exports the low-level functions of the next three items; every name here without a subpath is an export of `@pdfwright/core`.
 - `createDeflateStream`, `createFlateRunEncoder`, `deflateRaw`, `deflateZlib`, `inflateChunks`, `inflateRaw`, `inflateZlib`, `joinFlateRuns`, `md5`, `createMd5` and `adler32` expose compression and digest helpers.
 - `decodeJpeg`, `decodePng` and `pngToRgba8` decode JPEG and PNG files with their ICC profiles, Exif orientation and PNG colour chunks.
 - `isUint8Array` tells a `Uint8Array` of any realm, and `allocateBytes` makes one and reports a refusal of the engine as `ResourceLimitError` with reason `allocation-failed`.
@@ -17,7 +17,7 @@
 - `parsePdfDate`, `pdfDate`, `pdfDateFromDate` and `pdfDateString` handle PDF date values.
 - `readTextString` decodes the bytes of a text string of a loaded document, as [Metadata](metadata.md#how-info-text-strings-are-decoded) describes.
 - `deterministicAtanDegrees` gives the angle of a direction in degrees, in [0, 360), with the same value in every runtime.
-- `CORE_BOX_TOLERANCE` is the glyph-cover tolerance in ems.
+- `CORE_BOX_TOLERANCE` of the subpath `@pdfwright/core/inspect` is the glyph-cover tolerance in ems.
 
 ## PDF functions
 

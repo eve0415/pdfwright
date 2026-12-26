@@ -5,7 +5,6 @@ import {
   OUTPUT_REVISION,
   PdfDictionaryEntries,
   cmyk,
-  convertToCmyk,
   createDocument,
   createImagePlaneEncoder,
   embedFont,
@@ -26,6 +25,7 @@ import {
   setMetadata,
   srgbProfileBytes,
 } from '@pdfwright/core';
+import { convertToCmyk } from '@pdfwright/core/print';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 

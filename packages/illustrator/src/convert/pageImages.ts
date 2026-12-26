@@ -4,7 +4,6 @@ import type {
   ImageRows,
   ImageRowsOptions,
   LoadedDocument,
-  PaintSource,
   PdfDirectObject,
   PdfFunction,
   PdfFunctionReader,
@@ -14,6 +13,7 @@ import type {
   ReadonlyPdfDirectObject,
   ReadonlyPdfObjectWithoutData,
 } from '@pdfwright/core';
+import type { PaintSource } from '@pdfwright/core/inspect';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunctionReader, ownedCopy, pdfName } from '@pdfwright/core';
 import { allocateBytes } from '@pdfwright/core/codec';

@@ -1,6 +1,6 @@
 # Rendering pages
 
-`@pdfwright/core/render` exports `renderPage`, `encodePng` and `RENDER_REVISION`, with the types `RenderPageOptions`, `ColorantName`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `RenderWarningReason`, `FontProvider`, `MissingFont`, `MissingFontReason` and `EncodePngOptions`.
+`@pdfwright/core/render` exports `renderPage`, `encodePng` and `RENDER_REVISION`, with the types `RenderPageOptions`, `ColorantName`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `RenderWarningReason`, `CMapProvider`, `FontProvider`, `MissingFont`, `MissingFontReason` and `EncodePngOptions`.
 
 `renderPage(document, pageIndex, options?)` draws one page of a document `loadDocument` loaded and returns `{ width, height, pageWidth, pageHeight, rgba, warnings }`: `width` by `height` pixels of 8-bit sRGB with straight alpha, four bytes a pixel, rows top to bottom, the size of the rotated box drawn in points, multiplied by the UserUnit, as `LoadedPage.geometry` gives it, and what was drawn otherwise than the page describes. It is synchronous and runs inside one document operation, as `extractText` does. `encodePng(page, options?)` encodes such pixels as a PNG.
 

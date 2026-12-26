@@ -12,6 +12,17 @@ Type-checking against this package’s declarations requires TypeScript 5.7 or n
 
 See the [repository README](https://github.com/eve0415/pdfwright#readme) for usage and API details.
 
+## Entries
+
+| Import from               | For                                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `@pdfwright/core`         | Creating, loading, editing and saving documents, fonts, images, page placement, metadata, ICC profiles, budgets and the error classes |
+| `@pdfwright/core/inspect` | Listing fonts, colorants and optional content, walking paints, extracting and matching text, and comparing documents                  |
+| `@pdfwright/core/print`   | Conversion to CMYK, output intents, and preparing and checking PDF/X-4                                                                |
+| `@pdfwright/core/render`  | Drawing pages to pixels, PNG encoding and resampling image rows                                                                       |
+| `@pdfwright/core/codec`   | DEFLATE and zlib, Adler-32, MD5, and decoding JPEG and PNG                                                                            |
+| `@pdfwright/core/testing` | Building small PDFs for tests                                                                                                         |
+
 ## Text reading order
 
 Pass glyphs from `extractText` to `groupGlyphs(glyphs, layout)` to get one group per row or right-to-left column, or one group in content order. Empty input returns no groups. `orderGlyphs(glyphs, layout)` flattens those groups. See [Text](https://github.com/eve0415/pdfwright/blob/main/docs/inspecting.md#text) for the layout rules.
@@ -496,7 +507,7 @@ Tokens are separated by one space and each operation ends with a line feed. Real
 
 ## Rendering pages
 
-The subpath `@pdfwright/core/render` exports `renderPage(document, pageIndex, options?)`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, `encodePng(page, options?)`, which encodes them as a PNG, `resampleRows(rows, options)`, which reduces rows of image samples with the box filter `renderPage` reduces images with, `subsampleRows(rows, options)`, which reduces them by nearest selection and keeps their packing, for indices and masks that cannot be averaged, and `RENDER_REVISION`, with the types `RenderPageOptions`, `ColorantName`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `RenderWarningReason`, `FontProvider`, `MissingFont`, `MissingFontReason`, `EncodePngOptions`, `ResampleRowsOptions` and `SubsampleRowsOptions`. `renderPage` runs inside one document operation and is bounded by `maxPixels`, `maxRenderBytes`, `maxProcessedBytes`, `maxFontBytes`, `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxCoefficientBytes` and `keptStateScaleBytes`, which scales the fixed bounds of the renderer's state kept across paints, though not the content interpreter's fonts, and, when it or the document's `LoadOptions.maxHeldBytes` is given, by the smaller of the two, which bounds what the call holds at once as its holders count it, the document's caches dropping what they keep before it refuses, and the document's `maxImageBytes` and `maxDecodedBytes` bound the images it draws and its `maxSourceReadBytes` the bytes it asks a `RandomAccessSource` for; [Rendering pages](https://github.com/eve0415/pdfwright/blob/main/docs/rendering.md) gives what it draws and approximates, its options, limits, charges and warnings.
+The subpath `@pdfwright/core/render` exports `renderPage(document, pageIndex, options?)`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, `encodePng(page, options?)`, which encodes them as a PNG, `resampleRows(rows, options)`, which reduces rows of image samples with the box filter `renderPage` reduces images with, `subsampleRows(rows, options)`, which reduces them by nearest selection and keeps their packing, for indices and masks that cannot be averaged, and `RENDER_REVISION`, with the types `RenderPageOptions`, `ColorantName`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `RenderWarningReason`, `CMapProvider`, `FontProvider`, `MissingFont`, `MissingFontReason`, `EncodePngOptions`, `ResampleRowsOptions` and `SubsampleRowsOptions`. `renderPage` runs inside one document operation and is bounded by `maxPixels`, `maxRenderBytes`, `maxProcessedBytes`, `maxFontBytes`, `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxCoefficientBytes` and `keptStateScaleBytes`, which scales the fixed bounds of the renderer's state kept across paints, though not the content interpreter's fonts, and, when it or the document's `LoadOptions.maxHeldBytes` is given, by the smaller of the two, which bounds what the call holds at once as its holders count it, the document's caches dropping what they keep before it refuses, and the document's `maxImageBytes` and `maxDecodedBytes` bound the images it draws and its `maxSourceReadBytes` the bytes it asks a `RandomAccessSource` for; [Rendering pages](https://github.com/eve0415/pdfwright/blob/main/docs/rendering.md) gives what it draws and approximates, its options, limits, charges and warnings.
 
 The content interpreter that `renderPage`, `walkPaints`, `extractText`, `listColorants` and `listFonts` (with `shownOn`, the default) run keeps in its graphics states the colour components that colour operators and colour space selections set, and under `renderPage` also the dash arrays `d` sets. A page holds at most 65,536 of these values at once in arrays of more than 4 values, across the current and saved graphics states of all open streams, an array that several states share counted once; a `Q`, a replacement or the end of a stream releases an array no state holds any longer. The operator whose array would pass the bound throws `ResourceLimitError` with reason `graphics-state-operands` before the array is built. Arrays of 4 values or fewer, such as device colours and short dash patterns, are not counted: the 65 content streams a page may nest, each with its current state and 64 saved ones and 2 ignored colour selections, hold at most 51,220 such values. Dash arrays from an ExtGState's `D` entry are kept with the ExtGState and not counted.
 
@@ -581,7 +592,8 @@ The reads of a `RandomAccessSource`'s pages are not reported: `beforeRead` repor
 `walkPaints`, `extractText`, `listFonts` and `listColorants` take `maxProcessedBytes`, a non-negative safe integer that caps the bytes the whole call processes, counted as the document's `maxProcessedBytes` counts them. An absent or `null` option leaves the call under the document's budget as before. A walk can then run as a cheap, tightly capped check on a document that is placed and saved under a larger budget, without loading a second copy:
 
 ```ts
-import { loadDocument, walkPaints } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { walkPaints } from '@pdfwright/core/inspect';
 
 declare const bytes: Uint8Array;
 
@@ -599,9 +611,11 @@ const walk = walkPaints(document, 0, () => undefined, { maxProcessedBytes: 16 * 
 `createBudget(documents, options)` makes a budget over the listed loaded documents, and its `run(fn)` runs `fn` with every call on them charged to the budget. The budget outlives each run, so that a job of several calls, such as reading a page's resources, decoding its content and placing it, cannot process more than the caller allows in total, even when the job awaits something between calls:
 
 ```ts
-import type { PaintWalk, PdfDocument } from '@pdfwright/core';
+import type { PdfDocument } from '@pdfwright/core';
+import type { PaintWalk } from '@pdfwright/core/inspect';
 
-import { createBudget, loadDocument, placePage, walkPaints } from '@pdfwright/core';
+import { createBudget, loadDocument, placePage } from '@pdfwright/core';
+import { walkPaints } from '@pdfwright/core/inspect';
 
 declare const bytes: Uint8Array;
 declare const sheet: PdfDocument;
@@ -1856,7 +1870,7 @@ Why `readXmp` cannot read a packet (XMP Part 1, 7.4).
 
 ### `MissingFontReason`
 
-Why `renderPage` cannot draw a font from its own program, as `MissingFont.reason` gives it to `fontProvider`; `@pdfwright/core` and `@pdfwright/core/render` export the type.
+Why `renderPage` cannot draw a font from its own program, as `MissingFont.reason` gives it to `fontProvider`; `@pdfwright/core/inspect` and `@pdfwright/core/render` export the type.
 
 - `not-embedded` — The font descriptor holds no font program, as for the standard 14 fonts.
 - `type1` — The program is a Type 1 program (FontFile), which is not read.

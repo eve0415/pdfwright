@@ -2,7 +2,8 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { InterpretOptions, PaintEvent } from './interpreter.ts';
 import type { LoadedDocument } from '@pdfwright/core';
 
-import { createBudget, extractText, listColorants, listFonts, loadDocument } from '@pdfwright/core';
+import { createBudget, loadDocument } from '@pdfwright/core';
+import { extractText, listColorants, listFonts } from '@pdfwright/core/inspect';
 import { renderPage } from '@pdfwright/core/render';
 import { describe, expect, it } from 'vitest';
 

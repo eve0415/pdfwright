@@ -2,14 +2,10 @@ import type {
   CreatedSaveOptions,
   DocumentLimits,
   EncodedStream,
-  FontInventory,
-  FontProvider as MainFontProvider,
   ImageRows,
   ImageRowsJpegLayout,
   ImageRowsLayout,
   ImageRowsOptions,
-  MissingFont as MainMissingFont,
-  MissingFontReason as MainMissingFontReason,
   ObjectStreamMode,
   PdfDirectObject,
   PdfName,
@@ -25,6 +21,12 @@ import type {
   StreamBytes,
 } from '@pdfwright/core';
 import type { DecodedPng, PngIccProfile } from '@pdfwright/core/codec';
+import type {
+  FontInventory,
+  FontProvider as MainFontProvider,
+  MissingFont as MainMissingFont,
+  MissingFontReason as MainMissingFontReason,
+} from '@pdfwright/core/inspect';
 import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
 import type { PathGeometry, SpotColor } from '@pdfwright/illustrator';
 
@@ -39,18 +41,13 @@ import {
   contiguousStreamBytes,
   createBudget,
   createDocument,
-  createGlyphOutlineReader,
   deterministicAtanDegrees,
   embedFont,
-  extractText,
   glyphClustersFromShaping,
   imagePlaneFromFlate,
   isImagePlane,
   lineBreaks,
-  listColorants,
   listFontFaces,
-  listFonts,
-  listOptionalContent,
   loadDocument,
   mustPropagate,
   ownedCopy,
@@ -61,7 +58,6 @@ import {
   pdfLiteralString,
   pdfReference,
   pt,
-  readColorantName,
   readContentOperations,
   readMetadata,
   readTextString,
@@ -69,12 +65,21 @@ import {
   rect,
   ResourceLimitError,
   UnsupportedFeatureError,
-  walkGeometry,
-  walkPaints,
   wrapText,
   writeContentOperations,
 } from '@pdfwright/core';
 import { allocateBytes, isUint8Array, createMd5, decodePng, deflateZlib, inflateZlib, joinFlateRuns, md5, pngToRgba8 } from '@pdfwright/core/codec';
+import {
+  createGlyphOutlineReader,
+  extractText,
+  listColorants,
+  listFonts,
+  listOptionalContent,
+  readColorantName,
+  walkGeometry,
+  walkPaints,
+} from '@pdfwright/core/inspect';
+import { preparePdfX4Pages } from '@pdfwright/core/print';
 import { encodePng, renderPage, resampleRows, subsampleRows } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { attachIllustratorData, convertPageToItems, outlineText, readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -88,6 +93,8 @@ import { readManifest } from '../scripts/packageManifest.ts';
 const entries = {
   '@pdfwright/core': await import('@pdfwright/core'),
   '@pdfwright/core/codec': await import('@pdfwright/core/codec'),
+  '@pdfwright/core/inspect': await import('@pdfwright/core/inspect'),
+  '@pdfwright/core/print': await import('@pdfwright/core/print'),
   '@pdfwright/core/render': await import('@pdfwright/core/render'),
   '@pdfwright/core/testing': await import('@pdfwright/core/testing'),
   '@pdfwright/illustrator': await import('@pdfwright/illustrator'),
@@ -135,7 +142,6 @@ describe('public API', () => {
     expect(Object.fromEntries(Object.entries(entries).map(([name, entry]) => [name, Object.keys(entry).toSorted()]))).toStrictEqual({
       '@pdfwright/core': [
         'CHARGE_REVISION',
-        'CORE_BOX_TOLERANCE',
         'DEFAULT_FRACTION_DIGITS',
         'EncryptedDocumentError',
         'InvalidArgumentError',
@@ -150,44 +156,33 @@ describe('public API', () => {
         'ValidationError',
         'VerticalTextError',
         'add',
-        'checkPdfX4',
         'cmyk',
         'compare',
-        'compareDocuments',
         'contiguousStreamBytes',
-        'convertToCmyk',
         'createBudget',
         'createColorTransform',
         'createDocument',
-        'createGlyphOutlineReader',
         'createImagePlaneEncoder',
         'createPdfFunction',
         'createPdfFunctionReader',
         'deterministicAtanDegrees',
         'embedFont',
         'equals',
-        'extractText',
         'formatInteger',
         'formatLength',
         'formatNumber',
         'glyphClustersFromShaping',
         'gray',
-        'groupGlyphs',
         'imagePlaneFromFlate',
         'inch',
         'isImagePlane',
         'lineBreaks',
-        'listColorants',
         'listFontFaces',
-        'listFonts',
-        'listOptionalContent',
         'loadDocument',
-        'matchText',
         'mm',
         'multiply',
         'mustPropagate',
         'negate',
-        'orderGlyphs',
         'ownedCopy',
         'parseIccProfile',
         'parseOpenTypeFont',
@@ -204,21 +199,17 @@ describe('public API', () => {
         'pdfReal',
         'pdfReference',
         'pdfString',
-        'pdfX4Rules',
         'placePage',
         'prepareFlateImage',
         'prepareImage',
         'prepareImagePlanes',
         'prepareJpegImage',
-        'preparePdfX4Pages',
         'pt',
-        'readColorantName',
         'readContentOperations',
         'readMetadata',
         'readTextString',
         'readXmp',
         'rect',
-        'registeredPrintingConditions',
         'rgb',
         'serializeObject',
         'setMetadata',
@@ -227,12 +218,8 @@ describe('public API', () => {
         'srgbProfileBytes',
         'subtract',
         'uniformImagePlane',
-        'walkGeometry',
-        'walkPaints',
         'wrapText',
         'writeContentOperations',
-        'writeGtsPdfxOutputIntent',
-        'writePdfX4Metadata',
       ],
       '@pdfwright/core/codec': [
         'AllocationLengthError',
@@ -252,6 +239,30 @@ describe('public API', () => {
         'joinFlateRuns',
         'md5',
         'pngToRgba8',
+      ],
+      '@pdfwright/core/inspect': [
+        'CORE_BOX_TOLERANCE',
+        'compareDocuments',
+        'createGlyphOutlineReader',
+        'extractText',
+        'groupGlyphs',
+        'listColorants',
+        'listFonts',
+        'listOptionalContent',
+        'matchText',
+        'orderGlyphs',
+        'readColorantName',
+        'walkGeometry',
+        'walkPaints',
+      ],
+      '@pdfwright/core/print': [
+        'checkPdfX4',
+        'convertToCmyk',
+        'pdfX4Rules',
+        'preparePdfX4Pages',
+        'registeredPrintingConditions',
+        'writeGtsPdfxOutputIntent',
+        'writePdfX4Metadata',
       ],
       '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage', 'resampleRows', 'subsampleRows'],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
@@ -519,6 +530,28 @@ describe('borrowed loaded objects', () => {
       // @ts-expect-error Borrowed integer fields are read-only.
       integer.value = 1;
     }).toEqualTypeOf<() => void>();
+  });
+});
+
+describe('@pdfwright/core/print', () => {
+  it('adds the TrimBox PDF/X-4 needs from the CropBox of a page, which the saved file keeps', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 150]/CropBox[5 10 90 130]>>' },
+          ],
+        },
+      ]).bytes,
+    );
+    expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [0], addedPageGroups: [] });
+    const saved = loadDocument(document.save().toBytes());
+    expect(saved.page(0).boxes().TrimBox).toStrictEqual({ rect: [5, 10, 90, 130], explicit: true });
+    expect(preparePdfX4Pages(saved)).toStrictEqual({ addedTrimBoxes: [], addedPageGroups: [] });
   });
 });
 
@@ -1394,7 +1427,7 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   type Loaded = ReturnType<Core['loadDocument']>;
   type Page = ReturnType<Loaded['page']>;
   type Form = ReturnType<Core['placePage']>;
-  type Colorant = ReturnType<Core['listColorants']>[number]['colorants'][number];
+  type Colorant = ReturnType<(typeof entries)['@pdfwright/core/inspect']['listColorants']>[number]['colorants'][number];
   type IllustratorContents = ReturnType<Illustrator['readIllustratorPdf']>;
 
   expectTypeOf<ReturnType<Codec['md5']>>().toEqualTypeOf<Bytes>();

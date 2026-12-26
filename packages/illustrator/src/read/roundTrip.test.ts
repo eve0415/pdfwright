@@ -19,8 +19,9 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 
-import { ValidationError, createDocument, listColorants, loadDocument, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
+import { ValidationError, createDocument, loadDocument, mm, pdfDate, pt, rect, rgb } from '@pdfwright/core';
 import { md5 } from '@pdfwright/core/codec';
+import { listColorants } from '@pdfwright/core/inspect';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 

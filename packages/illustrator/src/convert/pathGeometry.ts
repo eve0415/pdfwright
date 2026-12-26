@@ -1,5 +1,5 @@
 import type { PathGeometry, Point, Segment, Subpath } from '../model/illustratorDocument.ts';
-import type { PaintPath } from '@pdfwright/core';
+import type { PaintPath } from '@pdfwright/core/inspect';
 
 // An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4).
 type Matrix = readonly [a: number, b: number, c: number, d: number, e: number, f: number];

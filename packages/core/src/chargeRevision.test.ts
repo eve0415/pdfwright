@@ -1,4 +1,5 @@
-import type { Budget, LoadOptions, LoadWarning, LoadedDocument, PagePaint, PdfDirectObject, PlacePageOptions, SaveOptions } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadWarning, LoadedDocument, PdfDirectObject, PlacePageOptions, SaveOptions } from '@pdfwright/core';
+import type { PagePaint } from '@pdfwright/core/inspect';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -8,16 +9,8 @@ import {
   ParseError,
   PdfDictionaryEntries,
   ResourceLimitError,
-  checkPdfX4,
-  compareDocuments,
-  convertToCmyk,
   createBudget,
   createDocument,
-  createGlyphOutlineReader,
-  extractText,
-  listColorants,
-  listFonts,
-  listOptionalContent,
   loadDocument,
   pdfArray,
   pdfDictionary,
@@ -33,11 +26,19 @@ import {
   readTextString,
   rect,
   srgbProfileBytes,
-  walkGeometry,
-  walkPaints,
-  writeGtsPdfxOutputIntent,
 } from '@pdfwright/core';
 import { deflateZlib } from '@pdfwright/core/codec';
+import {
+  compareDocuments,
+  createGlyphOutlineReader,
+  extractText,
+  listColorants,
+  listFonts,
+  listOptionalContent,
+  walkGeometry,
+  walkPaints,
+} from '@pdfwright/core/inspect';
+import { checkPdfX4, convertToCmyk, writeGtsPdfxOutputIntent } from '@pdfwright/core/print';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';

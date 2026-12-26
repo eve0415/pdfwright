@@ -7,11 +7,11 @@ import {
   UnsupportedFeatureError,
   ValidationError,
   contiguousStreamBytes,
-  listColorants,
   loadDocument,
   pdfName,
 } from '@pdfwright/core';
 import { inflateZlib, allocateBytes, isUint8Array } from '@pdfwright/core/codec';
+import { listColorants } from '@pdfwright/core/inspect';
 
 import { IllustratorParseError } from '../error/illustratorParseError.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';

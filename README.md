@@ -80,9 +80,11 @@ export const writeVerticalLine = (fontBytes: Uint8Array, line: string): SavedPdf
 A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save, and `readColorantName` reads such bytes as UTF-8 or, failing that, as Shift_JIS, the encoding Japanese Illustrator writes spot names in, giving `{ text: 'あ', encoding: 'shift_jis' }` for `82 A0`. `/All` and `/None` require matching `allow` values. Painting zero DeviceCMYK under fill overprint mode 1 raises `ValidationError` with reason `invisible-overprint` unless the caller acknowledges it. A stencil `image` paints with the current fill colour, so it is checked as a fill and takes `{ acknowledgeInvisibleOverprint: true }` on its own call; an image with its own colour space is not checked.
 
 ```ts
-import type { ColorantNameText, PageColorants, SavedPdf } from '@pdfwright/core';
+import type { SavedPdf } from '@pdfwright/core';
+import type { ColorantNameText, PageColorants } from '@pdfwright/core/inspect';
 
-import { ValidationError, cmyk, createDocument, listColorants, loadDocument, pt, readColorantName, rect } from '@pdfwright/core';
+import { ValidationError, cmyk, createDocument, loadDocument, pt, rect } from '@pdfwright/core';
+import { listColorants, readColorantName } from '@pdfwright/core/inspect';
 
 export interface ColorantExample {
   readonly saved: SavedPdf;
@@ -174,9 +176,11 @@ export const preservePagePieceData = (): PieceInfoExample => {
 `loadDocument` reads a file without copying it and parses objects when they are used. Edits change only the objects they touch: this example sets a trim box and adds a Varnish plate to the first page, and `save()` appends the changes to an intact file as an incremental update.
 
 ```ts
-import type { PdfDifference, SavedPdf } from '@pdfwright/core';
+import type { SavedPdf } from '@pdfwright/core';
+import type { PdfDifference } from '@pdfwright/core/inspect';
 
-import { cmyk, compareDocuments, loadDocument, mm, rect } from '@pdfwright/core';
+import { cmyk, loadDocument, mm, rect } from '@pdfwright/core';
+import { compareDocuments } from '@pdfwright/core/inspect';
 
 export interface VarnishEdit {
   readonly saved: SavedPdf;
@@ -212,7 +216,8 @@ The read-only types allow some values taken from a borrowed object to be assigne
 ```ts
 import type { PdfDocument, PdfForm } from '@pdfwright/core';
 
-import { listOptionalContent, loadDocument, placePage } from '@pdfwright/core';
+import { loadDocument, placePage } from '@pdfwright/core';
+import { listOptionalContent } from '@pdfwright/core/inspect';
 
 // Places the first page of `input` into `target` with only the layers named `name` drawn, as artwork with no layers of its own, leaving out the content outside any layer.
 export const placeLayer = (target: PdfDocument, input: Uint8Array, name: string): PdfForm => {
@@ -247,9 +252,10 @@ These functions read a loaded document without changing it. Damaged content neve
 This example accepts a page only when the walk reads every paint, those of printable annotations included, as leaving no mark or depositing white, and reads the whole page as regular content.
 
 ```ts
-import type { PagePaint, PaintColour } from '@pdfwright/core';
+import type { PagePaint, PaintColour } from '@pdfwright/core/inspect';
 
-import { loadDocument, walkPaints } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { walkPaints } from '@pdfwright/core/inspect';
 
 const isWhite = ({ space, components, alternate }: PaintColour): boolean => {
   switch (space.family) {
@@ -285,9 +291,10 @@ It is not a proof: a caller who needs certainty for arbitrary files should rende
 `walkGeometry(document, pageIndex, visit, options)` walks the same paints as `walkPaints` and gives each fill and stroke its path in the page's default user space, and each stroke its line width, caps, joins and dashes. This example collects the paths of the strokes in a spot colour named `CutContour`, the lines a cutting plotter follows.
 
 ```ts
-import type { PaintPath } from '@pdfwright/core';
+import type { PaintPath } from '@pdfwright/core/inspect';
 
-import { loadDocument, walkGeometry } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { walkGeometry } from '@pdfwright/core/inspect';
 
 export interface CutLines {
   readonly paths: ReadonlyArray<PaintPath>;
@@ -318,9 +325,11 @@ export const cutLines = (input: Uint8Array, pageIndex: number): CutLines => {
 `listOptionalContent(document)` returns the groups `OCProperties` lists, with each group's reference, name, default state, lock and intents and the pages that name and paint it, and the default configuration's `Order` tree; `pages: []` reads the catalog alone. This example prints a layers panel from it, each group under the group or label the tree nests it under.
 
 ```ts
-import type { OptionalContentOrderNode, PdfReference } from '@pdfwright/core';
+import type { PdfReference } from '@pdfwright/core';
+import type { OptionalContentOrderNode } from '@pdfwright/core/inspect';
 
-import { listOptionalContent, loadDocument } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { listOptionalContent } from '@pdfwright/core/inspect';
 
 const key = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 
@@ -358,9 +367,10 @@ export const layersPanel = (input: Uint8Array): ReadonlyArray<string> => {
 `matchText(page, intended)` compares the text a page shows with an intended text, such as a printed name, code point for code point. A caller checking a print proof extracts with `annotations: 'printable'` and treats any status but `match` as a rejection. This example accepts the first page of a proof only when it matches the name and every font it shows is embedded or draws vector Type 3 glyphs.
 
 ```ts
-import type { TextMatch } from '@pdfwright/core';
+import type { TextMatch } from '@pdfwright/core/inspect';
 
-import { extractText, listFonts, loadDocument, matchText } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { extractText, listFonts, matchText } from '@pdfwright/core/inspect';
 
 export interface ProofCheck {
   readonly accepted: boolean;
@@ -602,9 +612,11 @@ See [Metadata](docs/metadata.md) for the read scopes, the edit rules and signed 
 `convertToCmyk` converts RGB and calibrated colours with a caller-supplied RGB source profile and output-class CMYK profile, and with `pdfx` it also declares PDF/X-4 in the file. `checkPdfX4` then reports `passed`, `violation` or `not-checked` for each rule; nothing here certifies PDF/X-4.
 
 ```ts
-import type { ConversionReport, PdfDate, PdfX4Report, SavedPdf } from '@pdfwright/core';
+import type { PdfDate, SavedPdf } from '@pdfwright/core';
+import type { ConversionReport, PdfX4Report } from '@pdfwright/core/print';
 
-import { checkPdfX4, convertToCmyk, loadDocument } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { checkPdfX4, convertToCmyk } from '@pdfwright/core/print';
 
 export interface PrintConversionInput {
   readonly input: Uint8Array;

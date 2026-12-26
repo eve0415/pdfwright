@@ -11,7 +11,6 @@ import {
   UnsupportedFeatureError,
   createDocument,
   embedFont,
-  extractText,
   loadDocument,
   parseOpenTypeFont,
   pdfDictionary,
@@ -22,6 +21,7 @@ import {
   rect,
   rgb,
 } from '../index.ts';
+import { extractText } from '../inspect.ts';
 import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 

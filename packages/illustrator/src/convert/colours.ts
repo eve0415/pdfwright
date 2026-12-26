@@ -1,6 +1,7 @@
 import type { SpotColor } from '../model/illustratorDocument.ts';
 
-import { DEFAULT_FRACTION_DIGITS, readColorantName } from '@pdfwright/core';
+import { DEFAULT_FRACTION_DIGITS } from '@pdfwright/core';
+import { readColorantName } from '@pdfwright/core/inspect';
 
 import { isWritableSpotName } from '../model/spotName.ts';
 

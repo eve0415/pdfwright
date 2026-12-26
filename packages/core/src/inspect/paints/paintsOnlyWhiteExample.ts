@@ -1,6 +1,7 @@
-import type { PagePaint, PaintColour } from '@pdfwright/core';
+import type { PagePaint, PaintColour } from '@pdfwright/core/inspect';
 
-import { loadDocument, walkPaints } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { walkPaints } from '@pdfwright/core/inspect';
 
 const isWhite = ({ space, components, alternate }: PaintColour): boolean => {
   switch (space.family) {

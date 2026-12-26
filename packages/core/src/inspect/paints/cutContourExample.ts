@@ -1,6 +1,7 @@
-import type { PaintPath } from '@pdfwright/core';
+import type { PaintPath } from '@pdfwright/core/inspect';
 
-import { loadDocument, walkGeometry } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { walkGeometry } from '@pdfwright/core/inspect';
 
 export interface CutLines {
   readonly paths: ReadonlyArray<PaintPath>;

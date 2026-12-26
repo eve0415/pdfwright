@@ -1,6 +1,7 @@
 import type { PathGeometry, Point, Segment, Subpath } from '../model/illustratorDocument.ts';
 import type { AffineMatrix, RefusedConstruct } from './convertPageToItems.ts';
-import type { GlyphOutline, PaintGlyph } from '@pdfwright/core';
+import type { GlyphOutline } from '@pdfwright/core';
+import type { PaintGlyph } from '@pdfwright/core/inspect';
 
 import { compose } from './transform.ts';
 

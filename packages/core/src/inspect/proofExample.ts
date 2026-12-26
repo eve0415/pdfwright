@@ -1,6 +1,7 @@
-import type { TextMatch } from '@pdfwright/core';
+import type { TextMatch } from '@pdfwright/core/inspect';
 
-import { extractText, listFonts, loadDocument, matchText } from '@pdfwright/core';
+import { loadDocument } from '@pdfwright/core';
+import { extractText, listFonts, matchText } from '@pdfwright/core/inspect';
 
 export interface ProofCheck {
   readonly accepted: boolean;

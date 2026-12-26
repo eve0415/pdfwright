@@ -1,7 +1,9 @@
-import type { CMapProvider, LoadedDocument } from '@pdfwright/core';
+import type { LoadedDocument } from '@pdfwright/core';
+import type { CMapProvider } from '@pdfwright/core/inspect';
 import type { RenderedPage } from '@pdfwright/core/render';
 
-import { createBudget, createDocument, embedFont, extractText, loadDocument, parseOpenTypeFont, pt, rect, ResourceLimitError } from '@pdfwright/core';
+import { createBudget, createDocument, embedFont, loadDocument, parseOpenTypeFont, pt, rect, ResourceLimitError } from '@pdfwright/core';
+import { extractText } from '@pdfwright/core/inspect';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it, vi } from 'vitest';

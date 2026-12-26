@@ -345,7 +345,7 @@ Under `unsupportedContent: 'refuse'`, the first construct of any of these kinds 
 
 ## Converting PDF page artwork
 
-`convertPageToItems` converts the paths, text, clips and images of one page of a loaded PDF to `IllustratorDocument` items, once for each placement of the page, so that placed designs become editable artwork rather than an embedded page. It reads the page once with `walkGeometry` of `@pdfwright/core` and each image once, however many placements and paints draw it, and copies the result for each placement with only its coordinates mapped.
+`convertPageToItems` converts the paths, text, clips and images of one page of a loaded PDF to `IllustratorDocument` items, once for each placement of the page, so that placed designs become editable artwork rather than an embedded page. It reads the page once with `walkGeometry` of `@pdfwright/core/inspect` and each image once, however many placements and paints draw it, and copies the result for each placement with only its coordinates mapped.
 
 The following API summary lists the exported function and types; it is not an executable example.
 
@@ -435,7 +435,7 @@ Each `RefusedConstruct` names why a paint is left out, and its TSDoc gives the e
 | `inline-image`                                                                     | an inline image or image mask                                                                                                                                                                    |
 | `image-data`, `image-samples`, `image-alpha`, `image-transform`, `image-overprint` | image data the reader does not decode, samples 8-bit planes cannot hold, a Mask or an unusable soft mask, an image drawn other than upright, turned a quarter or mirrored, an overprinting image |
 | `transfer-function`, `soft-mask`, `blend-mode`, `knockout`                         | a transfer function, a soft mask, a blend mode other than Normal, a knockout group                                                                                                               |
-| `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`   | a paint renderers disagree on, as `UnknownReason` of `@pdfwright/core` describes                                                                                                                 |
+| `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`   | a paint renderers disagree on, as `UnknownReason` of `@pdfwright/core/inspect` describes                                                                                                         |
 | `geometry-not-finite`                                                              | a matrix or clip point that is not finite, or text of which the walk gives no glyphs                                                                                                             |
 | `colour-space`                                                                     | a colour or image the model cannot hold, RGB, CalRGB, CalGray, Lab, DeviceN and Separations with another alternate among them                                                                    |
 | `spot-name`, `spot-identity`                                                       | a colorant name the writer refuses; a colorant whose alternate differs from an earlier spot's of that colorant, or whose name reads as another earlier colorant's                                |
@@ -487,7 +487,7 @@ The model holds a point as an array in a segment object, about 118 to 146 bytes 
 
 ### RGB artwork
 
-The model holds no RGB, so each placement refuses DeviceRGB, CalRGB and ICCBased RGB colours, Separations with an RGB alternate and RGB images as `colour-space`. To convert them, run `convertToCmyk` of `@pdfwright/core` on the loaded source and call `convertPageToItems` again, with `compressedRgbImages: 'transcode'`: the default `'keep-icc-tagged'` keeps an RGB JPEG as ICC-tagged RGB, which stays refused, and `'transcode'` refuses RGB JPEG 2000 data and an RGB JPEG behind any other filter with `UnsupportedFeatureError` reason `compressed-rgb-image`. The `outputProfile` depends on the source's output intents (ISO 32000-1:2008, 14.11.5):
+The model holds no RGB, so each placement refuses DeviceRGB, CalRGB and ICCBased RGB colours, Separations with an RGB alternate and RGB images as `colour-space`. To convert them, run `convertToCmyk` of `@pdfwright/core/print` on the loaded source and call `convertPageToItems` again, with `compressedRgbImages: 'transcode'`: the default `'keep-icc-tagged'` keeps an RGB JPEG as ICC-tagged RGB, which stays refused, and `'transcode'` refuses RGB JPEG 2000 data and an RGB JPEG behind any other filter with `UnsupportedFeatureError` reason `compressed-rgb-image`. The `outputProfile` depends on the source's output intents (ISO 32000-1:2008, 14.11.5):
 
 - When the source has output intents and every one of them embeds a `DestOutputProfile` of the same bytes that is a CMYK output profile, that profile is the `outputProfile`, with no `existing` option. The converter passes the source's CMYK through as numbers, so RGB converted into any other printing condition would disagree with the CMYK beside it, and `convertToCmyk` checks every existing intent against its profile, which these all match. The intents are kept, and a GTS_PDFX intent with the identifier given takes the place of the source's GTS_PDFX one, or is added when it has none.
 - Otherwise, for a source with no output intent, with intents whose profiles differ, such as a file that is both PDF/X and PDF/A, with an intent that embeds no profile, such as a registered condition, or with an RGB intent only, it is the press's CMYK profile, given with `outputConditionIdentifier` and `info` and with `existing: 'replace'`, which every source with an output intent needs, since `convertToCmyk` refuses each intent of another profile with `ValidationError` reason `output-intent-conflict`, and which changes nothing for a source without one. This replaces the source's intents and relabels its CMYK under the press condition without converting it.
@@ -501,10 +501,12 @@ Some artwork stays refused after the pass:
 - An RGB image of 16 bits per component is converted at 16 bits, which the model's 8-bit planes cannot hold, so it is refused as `image-samples`.
 
 ```ts
-import type { ConvertToCmykOptions, LoadedDocument } from '@pdfwright/core';
+import type { LoadedDocument } from '@pdfwright/core';
+import type { ConvertToCmykOptions } from '@pdfwright/core/print';
 import type { PageItems, PagePlacement, PathGeometry } from '@pdfwright/illustrator';
 
-import { convertToCmyk, loadDocument, parseIccProfile, pdfDate, pdfName, srgbProfileBytes } from '@pdfwright/core';
+import { loadDocument, parseIccProfile, pdfDate, pdfName, srgbProfileBytes } from '@pdfwright/core';
+import { convertToCmyk } from '@pdfwright/core/print';
 import { convertPageToItems, writeIllustratorPdf } from '@pdfwright/illustrator';
 
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, index) => byte === b[index]);

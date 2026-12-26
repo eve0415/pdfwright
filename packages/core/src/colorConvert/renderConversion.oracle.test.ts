@@ -22,12 +22,12 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { decodedData as decodedDataRaw } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { checkPdfX4 as checkPublicPdfX4, convertToCmyk } from '../index.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
 import { preparePdfX4Pages } from '../pdfx/preparePages.ts';
 import { writePdfX4Metadata } from '../pdfx/writeMetadata.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
+import { checkPdfX4 as checkPublicPdfX4, convertToCmyk } from '../print.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 

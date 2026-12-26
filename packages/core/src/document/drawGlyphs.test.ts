@@ -1,17 +1,7 @@
 import type { GlyphCluster, TextBuilder } from '@pdfwright/core';
 
-import {
-  InvalidArgumentError,
-  ValidationError,
-  cmyk,
-  createDocument,
-  embedFont,
-  extractText,
-  glyphClustersFromShaping,
-  loadDocument,
-  pt,
-  rect,
-} from '@pdfwright/core';
+import { InvalidArgumentError, ValidationError, cmyk, createDocument, embedFont, glyphClustersFromShaping, loadDocument, pt, rect } from '@pdfwright/core';
+import { extractText } from '@pdfwright/core/inspect';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
