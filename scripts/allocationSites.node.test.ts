@@ -352,6 +352,10 @@ const ILLUSTRATOR_EXCLUDED = {
 } as const satisfies Record<string, string>;
 
 const ILLUSTRATOR_ALLOWED = {
+  'convert/pageImages.ts: Int16Array.from(tables.flat(), level => level ?? -1)': {
+    sites: 1,
+    why: 'A: at most 1,024 levels, one for each of the 256 codes of a sample of 8 bits or fewer in each of four components',
+  },
   'native/nativeString.ts: Uint8Array.from(escaped)': {
     sites: 1,
     why: 'D: a copy of a JS array already held, the escaped bytes of one string the model holds',

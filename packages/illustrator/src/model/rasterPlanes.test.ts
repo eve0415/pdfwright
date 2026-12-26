@@ -1,8 +1,9 @@
+import type { ImagePlane } from '@pdfwright/core';
 import type { FlateRun, FlateRunOptions } from '@pdfwright/core/codec';
 
 import { ValidationError, contiguousStreamBytes, createImagePlaneEncoder, imagePlaneFromFlate } from '@pdfwright/core';
-import { deflateZlib, inflateZlib, joinFlateRuns, md5 } from '@pdfwright/core/codec';
-import { describe, expect, it } from 'vitest';
+import { deflateZlib, inflateZlib, isUint8Array, joinFlateRuns, md5 } from '@pdfwright/core/codec';
+import { assert, describe, expect, it } from 'vitest';
 
 import { storedBlockData } from '../testing/storedDeflate.ts';
 
@@ -82,6 +83,34 @@ describe('the planes of one write', () => {
     const turned = store.plane(samples, { width: 2, height: 3, components: 1 });
     expect([turned.width, turned.height]).toStrictEqual([2, 3]);
     expect(store.plane(plane, layout)).toBe(plane);
+  });
+
+  it('give a full tint of each size once, at compatibility 17 as a plane compressed from one stretch and identified by its samples', () => {
+    const store = createRasterPlaneStore();
+    const fullTint = (width: number, height: number): ImagePlane => {
+      const samples = store.fullTint(width, height, 'illustrator-17');
+      assert(!isUint8Array(samples));
+      return samples;
+    };
+    // 1 × 6 and 2 × 3 hold as many pixels, 2 × 4 shares its width with 2 × 3 and 1 × 3 its height.
+    const sizes = [
+      [2, 3],
+      [2, 4],
+      [1, 3],
+      [1, 6],
+    ] as const;
+    const planes = sizes.map(([width, height]) => fullTint(width, height));
+    expect(planes.map(({ width, height, components }) => [width, height, components])).toStrictEqual(sizes.map(size => [...size, 1]));
+    expect(planes.map(plane => sampleBytes(plane))).toStrictEqual([6, 8, 3, 6].map(length => new Uint8Array(length).fill(255)));
+    expect(sizes.map(([width, height]) => fullTint(width, height))).toStrictEqual(planes);
+    expect(fullTint(2, 3)).toBe(planes[0]);
+    expect(sampleIdentity(fullTint(2, 3))).toStrictEqual(sampleIdentity(new Uint8Array(6).fill(255)));
+    // The 1 MiB of samples is one stretch of 256 KiB compressed once, whose bytes its four copies share.
+    const joined = joinFlateRuns([fullTint(1024, 1024).run]);
+    assert(!isUint8Array(joined));
+    expect(new Set(joined.spans.slice(1, -1)).size * 4).toBe(joined.spans.length - 2);
+    expect(inflateZlib(contiguousStreamBytes(joined), { maxOutputBytes: 2 ** 20 }).data).toStrictEqual(new Uint8Array(2 ** 20).fill(255));
+    expect(store.fullTint(2, 3, 'pdf')).toStrictEqual(new Uint8Array(6).fill(255));
   });
 
   // A transposed layout holds as many samples, so only a comparison of each dimension refuses it.

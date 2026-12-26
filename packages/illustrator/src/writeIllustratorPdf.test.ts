@@ -1,5 +1,5 @@
 import type { WriteIllustratorPdfOptions } from './index.ts';
-import type { IllustratorDocument, Item, Layer } from './model/illustratorDocument.ts';
+import type { Coordinate, IllustratorDocument, Item, Layer, PathItem, RasterPlacement } from './model/illustratorDocument.ts';
 
 import {
   InvalidArgumentError,
@@ -15,6 +15,7 @@ import { md5 } from '@pdfwright/core/codec';
 import { compareDocuments, listOptionalContent } from '@pdfwright/core/inspect';
 import { describe, expect, it } from 'vitest';
 
+import { IllustratorValidationError } from './error/illustratorValidationError.ts';
 import { writeNative } from './native/writeNative.ts';
 import { endCommentsLength } from './testing/endComments.ts';
 import { normalizeModel } from './testing/normalizeModel.ts';
@@ -25,33 +26,43 @@ import { writeIllustratorPdfExample } from './testing/writeIllustratorPdfExample
 import { saveIllustratorPdf, writeIllustratorPdf } from './index.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });
+const dieSquare: PathItem = {
+  kind: 'path',
+  geometry: {
+    subpaths: [
+      {
+        start: [0, 0],
+        segments: [
+          { kind: 'line', to: [10, 0] },
+          { kind: 'line', to: [10, 10] },
+          { kind: 'line', to: [0, 10] },
+        ],
+      },
+    ],
+  },
+  stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0 },
+};
 const model: IllustratorDocument = {
   artboards: [{ width: 100, height: 70 }],
   layers: [
     {
       name: 'Die',
-      items: [
-        {
-          kind: 'path',
-          geometry: {
-            subpaths: [
-              {
-                start: [0, 0],
-                segments: [
-                  { kind: 'line', to: [10, 0] },
-                  { kind: 'line', to: [10, 10] },
-                  { kind: 'line', to: [0, 10] },
-                ],
-              },
-            ],
-          },
-          stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 0 },
-        },
-      ],
+      items: [dieSquare],
     },
   ],
   lastModified: date,
 };
+
+// The square stroked `width` wide, a raster of one pixel, and a document of some items.
+const stroked = (width: Coordinate): Item => ({ ...dieSquare, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width } });
+const rastered = (placement: RasterPlacement): Item => ({
+  kind: 'raster',
+  width: 1,
+  height: 1,
+  color: { space: 'cmyk', samples: new Uint8Array(4) },
+  ...placement,
+});
+const holding = (...items: ReadonlyArray<Item>): IllustratorDocument => ({ ...model, layers: [{ name: 'Art', items }] });
 
 // The MD5 of every byte the writer gave for each single-artboard document below, recorded so that a change to the writer's output shows here.
 const hex = (bytes: Uint8Array): string => [...md5(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -478,6 +489,40 @@ describe('document information and page precision', () => {
     { fractionDigits: 10, alternate: '[0.843267 0 0 0]' },
   ])('accepts fractionDigits $fractionDigits at either end of its range', ({ fractionDigits, alternate }) => {
     expect(latin1(writeIllustratorPdf(spotModel, { fractionDigits }))).toContain(alternate);
+  });
+
+  // ISO 32000-1:2008, 8.4.3.2: a width of 0 is the thinnest line of the device; a half rounds to even, so 0.5 is written as 0 without fractional digits.
+  it.each([
+    { case: 'a stroke of 0.5 pt at 0 digits', item: stroked(0.5), fractionDigits: 0, kept: stroked(0.51) },
+    { case: 'a stroke of 1/20 pt at 1 digit', item: stroked({ numerator: 1n, denominator: 20n }), fractionDigits: 1, kept: stroked(0.051) },
+    { case: 'a stroke of 0.000005 pt at the default digits', item: stroked(0.000005), fractionDigits: undefined, kept: stroked(0) },
+    {
+      case: 'a raster 0.5 pt wide at 0 digits',
+      item: rastered({ bounds: { x: 1, y: 1, width: 0.5, height: 5 } }),
+      fractionDigits: 0,
+      kept: rastered({ bounds: { x: 1, y: 1, width: 0.51, height: 5 } }),
+    },
+    {
+      case: 'a raster 0.05 pt high at 1 digit',
+      item: rastered({ bounds: { x: 1, y: 1, width: 5, height: 0.05 } }),
+      fractionDigits: 1,
+      kept: rastered({ bounds: { x: 1, y: 1, width: 5, height: 0.06 } }),
+    },
+    {
+      // Written 1 1 1 1, which maps the unit square to a line.
+      case: 'a raster matrix written without area at 0 digits',
+      item: rastered({ matrix: [1.4, 1.2, 0.9, 1.3, 1, 1] }),
+      fractionDigits: 0,
+      kept: rastered({ matrix: [1.4, 1.2, 0.9, 1.6, 1, 1] }),
+    },
+  ])('refuses $case, in a group too, which the native copy alone keeps', ({ item, fractionDigits, kept }) => {
+    const options = fractionDigits === undefined ? {} : { fractionDigits };
+    for (const document of [holding(item), holding({ kind: 'group', items: [item] })]) {
+      expect(() => writeIllustratorPdf(document, options)).toThrow(IllustratorValidationError);
+      expect(() => writeIllustratorPdf(document, options)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
+      expect(() => writeNative(document)).not.toThrow();
+    }
+    expect(() => writeIllustratorPdf(holding(kept), options)).not.toThrow();
   });
 
   it.each([-1, 11, 2.5, Number.NaN])('refuses fractionDigits %s', fractionDigits => {

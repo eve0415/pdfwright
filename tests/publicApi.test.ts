@@ -551,10 +551,10 @@ describe('@pdfwright/core/print', () => {
         },
       ]).bytes,
     );
-    expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [0], addedPageGroups: [] });
+    expect(preparePdfX4Pages(document)).toStrictEqual({ addedTrimBoxes: [0], removedArtBoxes: [], addedPageGroups: [] });
     const saved = loadDocument(document.save().toBytes());
     expect(saved.page(0).boxes().TrimBox).toStrictEqual({ rect: [5, 10, 90, 130], explicit: true });
-    expect(preparePdfX4Pages(saved)).toStrictEqual({ addedTrimBoxes: [], addedPageGroups: [] });
+    expect(preparePdfX4Pages(saved)).toStrictEqual({ addedTrimBoxes: [], removedArtBoxes: [], addedPageGroups: [] });
   });
 });
 

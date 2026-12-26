@@ -17,7 +17,18 @@ import type {
 } from './illustratorDocument.ts';
 import type { Length } from '@pdfwright/core';
 
-import { InvalidArgumentError, UnsupportedFeatureError, ValidationError, add, formatLength, formatNumber, isImagePlane, pt, subtract } from '@pdfwright/core';
+import {
+  InvalidArgumentError,
+  UnsupportedFeatureError,
+  ValidationError,
+  add,
+  formatLength,
+  formatNumber,
+  isImagePlane,
+  pdfDate,
+  pt,
+  subtract,
+} from '@pdfwright/core';
 import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
@@ -48,8 +59,29 @@ const MIDPOINT_RANGE = [0.13, 0.87] as const;
 /** The largest artboard width or height, in points. */
 export const ARTBOARD_SIZE_LIMIT = 14_400;
 
+// The most pixels of a spot raster given without samples: no array or plane its caller made bounds them, and writing them digests one byte for each (CWE-400).
+const FULL_TINT_PIXEL_LIMIT = 2 ** 32;
+
+// A number or exact length as the page writes it with `fractionDigits` fractional digits.
+const pageNumber = (value: Coordinate, fractionDigits: number): number =>
+  Number(typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
+
+const aboveZero = (value: Coordinate): boolean => (typeof value === 'number' ? value > 0 : value.numerator > 0n);
+
 /** Whether a stroke width, in points, is wider than the writer writes. */
 export const exceedsStrokeWidthLimit = (width: number): boolean => width > 14_400;
+
+/** Whether a page with reals of `fractionDigits` fractional digits, 5 by default, writes a positive width or height as 0, where the native copy keeps up to ten digits: a stroke of width 0 is the thinnest line of the device (ISO 32000-1:2008, 8.4.3.2). */
+export const vanishesOnPage = (value: Coordinate, fractionDigits = 5): boolean =>
+  aboveZero(value) && coordinateNumber(value) < 1 && pageNumber(value, fractionDigits) === 0;
+
+/** Whether a page with reals of `fractionDigits` fractional digits writes a raster's placement as a matrix without area, which paints nothing. */
+export const rasterVanishesOnPage = ({ bounds, matrix }: RasterItem, fractionDigits: number): boolean => {
+  const written = (entry: Coordinate): number => pageNumber(entry, fractionDigits);
+  return matrix === undefined
+    ? vanishesOnPage(bounds.width, fractionDigits) || vanishesOnPage(bounds.height, fractionDigits)
+    : singularMatrix([written(matrix[0]), written(matrix[1]), written(matrix[2]), written(matrix[3])]);
+};
 
 // Whether the native copy can write a number, whose whole part it holds to 15 significant digits.
 const fitsNative = (value: Coordinate): boolean => {
@@ -78,11 +110,11 @@ export const strokeStyleProblem = ({ miterLimit = 10, dash }: Pick<Stroke, 'mite
   if (dash === undefined) {
     return undefined;
   }
-  const written = dash.array.map(entry => Number(typeof entry === 'number' ? formatNumber(entry, fractionDigits) : formatLength(entry, fractionDigits)));
+  const written = dash.array.map(entry => pageNumber(entry, fractionDigits));
   if (written.length > 0 && written.every(entry => entry === 0)) {
     return 'dash lengths cannot all round to 0';
   }
-  if (dash.array.some((entry, index) => written[index] === 0 && (typeof entry === 'number' ? entry > 0 : entry.numerator > 0n))) {
+  if (dash.array.some((entry, index) => written[index] === 0 && aboveZero(entry))) {
     return 'a positive dash length cannot round to 0';
   }
   return coordinateNumber(dash.phase) < 0 ? 'dash phase cannot be negative' : undefined;
@@ -142,7 +174,7 @@ const unitInterval = (value: unknown, name: string): void => {
   }
 };
 
-const spotComponents = (value: unknown, length: number, name: string): void => {
+const componentValues = (value: unknown, length: number, name: string): void => {
   if (!Array.isArray(value) || value.length !== length) {
     throw new IllustratorValidationError(`${name} must hold ${String(length)} components`, 'illustrator-model');
   }
@@ -159,11 +191,11 @@ const checkAlternate = (alternate: unknown): void => {
   const components = 'components' in alternate ? alternate.components : undefined;
   if (space === 'cmyk') {
     knownFields(alternate, ['space', 'components'], 'CMYK spot alternate');
-    spotComponents(components, 4, 'spot CMYK alternate');
+    componentValues(components, 4, 'spot CMYK alternate');
   } else if (space === 'rgb') {
     knownFields(alternate, ['space', 'components', 'nativeCmyk'], 'RGB spot alternate');
-    spotComponents(components, 3, 'spot RGB alternate');
-    spotComponents('nativeCmyk' in alternate ? alternate.nativeCmyk : undefined, 4, 'spot native CMYK components');
+    componentValues(components, 3, 'spot RGB alternate');
+    componentValues('nativeCmyk' in alternate ? alternate.nativeCmyk : undefined, 4, 'spot native CMYK components');
   } else {
     throw new IllustratorValidationError('spot alternate space must be cmyk or rgb', 'illustrator-model');
   }
@@ -195,14 +227,34 @@ const nativeName = (value: unknown, name: string): void => {
 // ISO 32000-1:2008, 8.6.6.4 gives these colorants special meanings in Separation spaces.
 const SPECIAL_COLORANTS = new Set(['All', 'None'].map(name => spotNameKey(new TextEncoder().encode(name))));
 
-const knownFields = (value: unknown, names: ReadonlyArray<string>, context: string): void => {
+const objectValue = (value: unknown, context: string): object => {
   if (typeof value !== 'object' || value === null) {
     throw new IllustratorValidationError(`${context} must be an object`, 'illustrator-model');
   }
-  for (const name of Object.keys(value)) {
+  return value;
+};
+
+const knownFields = (value: unknown, names: ReadonlyArray<string>, context: string): void => {
+  for (const name of Object.keys(objectValue(value, context))) {
     if (!names.includes(name)) {
       throw new UnsupportedFeatureError(`${context} field ${name} is unsupported`);
     }
+  }
+};
+
+// ISO 32000-1:2008, 7.9.4: a caller without type checking can give a date `pdfDate` did not make, whose fields the page, the native header and the document information would write as they are.
+const checkDate = (value: IllustratorDocument['lastModified']): void => {
+  objectValue(value, 'lastModified');
+  if (value.offset !== 'Z') {
+    objectValue(value.offset, 'lastModified offset');
+  }
+  try {
+    pdfDate(value);
+  } catch (error: unknown) {
+    if (error instanceof ValidationError) {
+      throw new IllustratorValidationError(`lastModified must be a PDF date: ${error.message}`, 'illustrator-model');
+    }
+    throw error;
   }
 };
 // ISO 32000-1:2008, 11.3.5, Tables 136 and 137 name the 16 standard blend modes; the native codes of four of them are not confirmed.
@@ -340,10 +392,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   if (document.registrationName !== undefined) {
     nativeName(document.registrationName, 'registrationName');
   }
-  const lastModified: unknown = document.lastModified;
-  if (typeof lastModified !== 'object' || lastModified === null) {
-    throw new IllustratorValidationError('lastModified must be a PDF date', 'illustrator-model');
-  }
+  checkDate(document.lastModified);
   validateHeader(document);
   const width = coordinate(firstArtboard(document).width);
   const height = coordinate(firstArtboard(document).height);
@@ -351,6 +400,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   const [lowestX, highestX] = canvasRange(width);
   const [lowestY, highestY] = canvasRange(height);
   const point = (value: Point): void => {
+    if (!pair(value)) {
+      throw new IllustratorValidationError('a point must hold two coordinates', 'illustrator-model');
+    }
     const x = coordinate(value[0]);
     const y = coordinate(value[1]);
     if (x < lowestX || x > highestX || y < lowestY || y > highestY) {
@@ -412,7 +464,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
   const checkSwatch = (swatch: ProcessSwatch): void => {
     knownFields(swatch, ['name', 'cmyk'], 'process swatch');
     nativeName(swatch.name, 'swatch.name');
-    spotComponents(swatch.cmyk, 4, 'process swatch');
+    componentValues(swatch.cmyk, 4, 'process swatch');
     const plate = swatchPlate(swatch.cmyk);
     if (plate === undefined) {
       throw new IllustratorUnsupportedFeatureError('a raster can tint a process swatch of one plate only', 'illustrator-raster-process-swatch');
@@ -443,12 +495,11 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     }
   };
   const checkPaint = (paint: Paint): void => {
+    objectValue(paint, 'paint');
     knownVariant(paint.kind, ['process', 'spot', 'registration'], 'paint');
     if (paint.kind === 'process') {
       knownFields(paint, ['kind', 'cmyk'], 'process paint');
-      for (const component of paint.cmyk) {
-        unitInterval(component, 'CMYK component');
-      }
+      componentValues(paint.cmyk, 4, 'process CMYK');
     } else if (paint.kind === 'registration') {
       knownFields(paint, ['kind', 'tint'], 'registration paint');
       if (paint.tint !== undefined) {
@@ -564,10 +615,12 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
       throw new IllustratorValidationError('subpath anchors must be corner or tangent', 'illustrator-model');
     }
     point(value.start);
-    if (value.segments.length === 0) {
+    const segments: unknown = value.segments;
+    if (!Array.isArray(segments) || segments.length === 0) {
       throw new IllustratorValidationError('subpath requires at least one segment', 'illustrator-model');
     }
     for (const segment of value.segments) {
+      objectValue(segment, 'path segment');
       knownVariant(segment.kind, ['line', 'curve', 'quadratic'], 'path segment');
       point(segment.to);
       if (segment.kind === 'curve') {
@@ -579,6 +632,10 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         point(segment.control);
       } else {
         knownFields(segment, ['kind', 'to', 'anchor'], 'line segment');
+      }
+      const anchor: unknown = segment.anchor;
+      if (anchor !== undefined && anchor !== 'corner' && anchor !== 'smooth') {
+        throw new IllustratorValidationError('segment anchor must be corner or smooth', 'illustrator-model');
       }
     }
   };
@@ -606,6 +663,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (item.fill !== undefined) {
       knownFields(item.fill, ['paint', 'overprint'], 'fill');
       optionalBoolean(item.fill.overprint, 'fill overprint');
+      objectValue(item.fill.paint, 'fill paint');
       if (item.fill.paint.kind === 'gradient') {
         checkGradientFill(item, item.fill.paint, item.fill.overprint);
       } else {
@@ -615,6 +673,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (item.stroke !== undefined) {
       knownFields(item.stroke, ['paint', 'width', 'overprint', 'cap', 'join', 'miterLimit', 'dash'], 'stroke');
       optionalBoolean(item.stroke.overprint, 'stroke overprint');
+      objectValue(item.stroke.paint, 'stroke paint');
       const strokeKind: unknown = item.stroke.paint.kind;
       if (strokeKind === 'gradient') {
         throw new IllustratorUnsupportedFeatureError('a gradient cannot paint a stroke', 'illustrator-gradient');
@@ -709,6 +768,7 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (item.alpha !== undefined && !fills(item.alpha, item, 1)) {
       throw new IllustratorValidationError('raster alpha length does not match dimensions', 'illustrator-model');
     }
+    objectValue(item.color, 'raster color');
     knownVariant(item.color.space, ['gray', 'cmyk', 'spot', 'process'], 'raster color space');
     if (item.color.space === 'cmyk' || item.color.space === 'gray') {
       knownFields(item.color, ['space', 'samples'], 'device raster');
@@ -729,6 +789,9 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         throw new IllustratorValidationError('a spot raster without samples cannot give them as complements', 'illustrator-model');
       }
       checkSpot(item.color.spot);
+      if (item.color.samples === undefined && pixels > FULL_TINT_PIXEL_LIMIT) {
+        throw new IllustratorValidationError('raster pixel count is too large', 'illustrator-model');
+      }
       if (item.color.samples !== undefined && !fills(item.color.samples, item, 1)) {
         throw new IllustratorValidationError('spot sample length does not match dimensions', 'illustrator-model');
       }
@@ -776,7 +839,8 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
           knownFields(item, ['kind', 'locked', 'opacity', 'isolated', 'blendMode', 'items'], 'group');
           optionalBoolean(item.locked, 'group locked');
           checkBlendMode(item.blendMode);
-          if (item.items.length === 0) {
+          // An empty array, not a missing one, which `items` refuses.
+          if (Array.isArray(item.items) && item.items.length === 0) {
             throw new IllustratorValidationError('group cannot be empty', 'illustrator-model');
           }
           if (item.opacity !== undefined) {
@@ -806,12 +870,17 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
     if (layer.opacity !== undefined) {
       unitInterval(layer.opacity, 'layer opacity');
     }
-    if (layer.color !== undefined) {
-      for (const component of layer.color) {
-        if (!Number.isInteger(component) || component < 0 || component > 255) {
-          throw new IllustratorValidationError('layer color channels must be bytes', 'illustrator-model');
-        }
-      }
+    const color: unknown = layer.color;
+    if (
+      color !== undefined &&
+      // An array's holes are not visited by `every`, so its entries are read by index.
+      !(
+        Array.isArray(color) &&
+        color.length === 3 &&
+        [color[0], color[1], color[2]].every(channel => Number.isInteger(channel) && channel >= 0 && channel <= 255)
+      )
+    ) {
+      throw new IllustratorValidationError('layer color must hold three bytes', 'illustrator-model');
     }
     items(layer.items, 0);
   }

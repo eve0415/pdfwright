@@ -619,6 +619,23 @@ describe('native art bounds', () => {
     expect(new TextDecoder().decode(writeNative(document).bytes)).toMatch(/%%BoundingBox: 0 0 500 10\r/u);
   });
 
+  // Each curve is highest at a whole number, which an engine's own rounding of a power would miss by a unit in the last place, one below it in some engines and one above it in every one.
+  it.each([
+    { x: [0, 4, 14, 3], top: 8 },
+    { x: [3, 11, 24, 17], top: 19 },
+  ] as const)('gives the extremum $top of the curve $x exactly in every runtime', ({ x: [start, control1, control2, to], top }) => {
+    const curve: Subpath = {
+      start: [start, 0],
+      segments: [
+        { kind: 'curve', control1: [control1, 10], control2: [control2, 20], to: [to, 30] },
+        { kind: 'line', to: [start, 30] },
+      ],
+    };
+    const bounds = pathBounds({ subpaths: [curve] });
+    expect(bounds).toStrictEqual({ minX: start, minY: 0, maxX: top, maxY: 30 });
+    expect(integerBounds(bounds)).toStrictEqual([start, 0, top, 30]);
+  });
+
   // The x coordinates 10, 10, 10.0000000001 and 9.9999999993 are stored as written, and the curve reaches x = 10 + 4e-12 at t = 0.2, between two units one digit finer than stored.
   it('keeps the integer header box outside a curve extremum the high-resolution box rounds inside', () => {
     const subpath: Subpath = {
