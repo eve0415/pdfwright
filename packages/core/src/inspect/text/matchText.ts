@@ -12,7 +12,7 @@ import { vectorLength } from '../../number/vectorLength.ts';
 import { align } from './alignment.ts';
 import { TEXT_FOLDS, foldText } from './folds.ts';
 import { isFullWidthOrWide } from './fullWidth.ts';
-import { cmapEvidence, variantConfirmed } from './glyphEvidence.ts';
+import { cmapEvidence, namesText, variantConfirmed } from './glyphEvidence.ts';
 import { orderGlyphs } from './orderGlyphs.ts';
 import { hasVerticalAlternate } from './verticalAlternates.ts';
 
@@ -66,7 +66,7 @@ export type TextDifference =
     }
   /** An intended variation selector that only an ActualText span, not the glyph's own text, carries. */
   | { readonly kind: 'variant-unverified'; readonly intended: string; readonly intendedIndex: number; readonly glyphs: ReadonlyArray<number> }
-  /** ToUnicode disagrees with the character named by a simple TrueType font's encoding. */
+  /** ToUnicode disagrees with the character named by a simple TrueType font's encoding. A ligature and its letters agree, as do the two characters the Adobe Glyph List has given one name, such as a no-break space and a space or a soft hyphen and a hyphen, and white space `whitespace` ignores is not compared. */
   | { readonly kind: 'encoding-disagrees'; readonly toUnicode: string; readonly encodingText: string; readonly glyphs: ReadonlyArray<number> }
   /**
    * A glyph of an embedded TrueType font whose cmap maps the glyph's text to another glyph than the one drawn, `expectedGid`.
@@ -386,7 +386,12 @@ class FoundText {
    * A single character the cmap does not list, other than one with vertical alternates, is checked by `unlisted`.
    */
   private check(glyph: PageGlyph, text: string): void {
-    if (this.settings.simpleTrueType.has(glyph.font) && glyph.toUnicode !== null && glyph.encodingText !== null && glyph.toUnicode !== glyph.encodingText) {
+    if (
+      this.settings.simpleTrueType.has(glyph.font) &&
+      glyph.toUnicode !== null &&
+      glyph.encodingText !== null &&
+      !namesText(glyph.toUnicode, glyph.encodingText, this.settings.whitespace)
+    ) {
       this.notes.push({ kind: 'encoding-disagrees', toUnicode: glyph.toUnicode, encodingText: glyph.encodingText, glyphs: [glyph.index] });
     }
     if (this.settings.uncheckable.has(glyph.font) && glyph.gid !== undefined && !onlyWhiteSpace(text)) {

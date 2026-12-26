@@ -926,6 +926,33 @@ describe('text matching', () => {
       expect([result.status, result.differences.map(difference => difference.kind)]).toStrictEqual(['mismatch', ['encoding-disagrees']]);
     });
 
+    it.each([
+      // ISO 32000-1:2008, D.2: MacRomanEncoding names code DE fi; WinAnsiEncoding names A0 space, AD hyphen and B5 mu.
+      ['a ligature by its letters', 'MacRomanEncoding', 'DE', 'fi', 'ignore'],
+      ['a no-break space, ignored', 'WinAnsiEncoding', 'A0', '\u00A0', 'ignore'],
+      ['a no-break space, compared', 'WinAnsiEncoding', 'A0', '\u00A0', 'exact'],
+      ['a soft hyphen', 'WinAnsiEncoding', 'AD', '\u00AD', 'ignore'],
+      ['a Greek mu', 'WinAnsiEncoding', 'B5', '\u03BC', 'ignore'],
+    ] as const)('matches simple TrueType text whose ToUnicode gives %s', (_, encoding, shown, text, whitespace) => {
+      const objects: ReadonlyArray<TestObject> = [
+        {
+          number: 120,
+          body: `<</Type/Font/Subtype/TrueType/BaseFont/Test/FirstChar 0/LastChar 0/Widths[1000]/Encoding/${encoding}/FontDescriptor 122 0 R/ToUnicode 121 0 R>>`,
+        },
+        {
+          number: 121,
+          body: streamBody('', `begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <${shown}> <${utf16(text)}> endbfchar endcmap`),
+        },
+        {
+          number: 122,
+          body: '<</Type/FontDescriptor/FontName/Test/Flags 32/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 800/Descent 0/CapHeight 700/StemV 80/MissingWidth 1000>>',
+        },
+      ];
+      const bytes = textPdfBytes({ pages: [{ content: `BT /S 10 Tf 100 700 Td <${shown}> Tj ET`, resources: '/Font<</S 120 0 R>>' }], objects });
+      const result = matchText(extractText(loadDocument(bytes), 0), text, { whitespace });
+      expect([result.status, result.differences]).toStrictEqual(['match', []]);
+    });
+
     it('confirms glyphs the embedded cmap maps their text to', () => {
       const result = match({ texts: ['Ａ', null, '侭'], program: plain, content: `BT /T 10 Tf 100 700 Td ${show(1, 3)} ET` }, 'Ａ侭');
       expect([result.status, result.evidence]).toStrictEqual(['match', 'glyph-checked']);
