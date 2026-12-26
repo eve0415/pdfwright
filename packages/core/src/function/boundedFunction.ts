@@ -3,7 +3,7 @@ import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
-import { deterministicExp } from '../number/deterministicMath.ts';
+import { deterministicPow } from '../number/deterministicMath.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -162,10 +162,10 @@ const power = (base: Bounded, exponent: Bounded): Bounded | undefined => {
     return undefined;
   }
   const corners = [
-    deterministicExp(base.low, exponent.low),
-    deterministicExp(base.low, exponent.high),
-    deterministicExp(base.high, exponent.low),
-    deterministicExp(base.high, exponent.high),
+    deterministicPow(base.low, exponent.low),
+    deterministicPow(base.low, exponent.high),
+    deterministicPow(base.high, exponent.low),
+    deterministicPow(base.high, exponent.high),
   ];
   const low = Math.min(...corners);
   const high = Math.max(...corners);

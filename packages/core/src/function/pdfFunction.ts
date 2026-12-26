@@ -5,7 +5,7 @@ import type { FunctionResolver as PublicFunctionResolver, PdfFunctionReader as P
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { deterministicExp } from '../number/deterministicMath.ts';
+import { deterministicPow } from '../number/deterministicMath.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { optionalCurrentMeter } from '../operation/operation.ts';
@@ -174,7 +174,7 @@ const evaluateExponential = (entries: FunctionEntries, domain: Array<number>): E
     throw new ParseError('exponential function with a negative N must not have 0 in its Domain', 0);
   }
   return input =>
-    c0.map((start, index) => start + deterministicExp(clip(input[0] ?? 0, domain[0] ?? 0, domain[1] ?? 0), exponent) * ((c1[index] ?? 0) - start));
+    c0.map((start, index) => start + deterministicPow(clip(input[0] ?? 0, domain[0] ?? 0, domain[1] ?? 0), exponent) * ((c1[index] ?? 0) - start));
 };
 
 const evaluateStitched = (entries: FunctionEntries, domain: Array<number>, recurse: (item: PdfDirectObject) => PdfFunction): Evaluate => {

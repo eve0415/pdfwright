@@ -1,5 +1,5 @@
 import { deterministicAtanDegrees, deterministicCosDegrees, deterministicSinDegrees } from '../number/deterministicMath.ts';
-import { deterministicPow } from '../number/ieeeMath.ts';
+import { deterministicPositivePow } from '../number/ieeeMath.ts';
 
 // Engines differ in the last bits of Math.atan2, Math.cos, Math.sin, Math.exp, Math.hypot and **, so ΔE00 uses only correctly rounded operations and the fdlibm kernels.
 const TWENTY_FIVE_TO_THE_SEVENTH = 6_103_515_625;
@@ -73,7 +73,7 @@ export const deltaE2000 = (first: ReadonlyArray<number>, second: ReadonlyArray<n
     0.32 * deterministicCosDegrees(3 * meanH + 6) -
     0.2 * deterministicCosDegrees(4 * meanH - 63);
   const hueOffset = (meanH - 275) / 25;
-  const deltaTheta = 30 * deterministicPow(Math.E, -(hueOffset * hueOffset));
+  const deltaTheta = 30 * deterministicPositivePow(Math.E, -(hueOffset * hueOffset));
   const meanCp7 = seventhPower(meanCp);
   const rc = 2 * Math.sqrt(meanCp7 / (meanCp7 + TWENTY_FIVE_TO_THE_SEVENTH));
   const lightnessOffset = (l1 + l2) / 2 - 50;
