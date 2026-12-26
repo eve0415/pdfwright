@@ -19,7 +19,6 @@ import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { HeldAccount } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
-import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
 import { sameBytes } from '../../bytes/compareBytes.ts';
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
@@ -57,6 +56,7 @@ import { colorantText } from '../colorantName.ts';
 
 import { KeptResolutions } from './keptResolutions.ts';
 import { markBeforeColour, patternMark } from './paintMark.ts';
+import { SpellingStreams } from './spellingStreams.ts';
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const MAX_GLYPHS = 1_000_000;
@@ -96,7 +96,7 @@ export interface WalkPaintsOptions {
   readonly forms?: 'every-draw' | 'once-per-state';
   /**
    * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and a bounded call made from `visit` or a `cmapProvider` counts what it holds of its own in this call's bound, which bounds it even without a bound of its own; what the document holds is counted once, in the outermost call (CWE-770).
-   * It counts the number of each object the walk reads, at 80 bytes, kept to check how each is written once the walk ends; with `forms: 'once-per-state'`, each key of a form's state and each description keys share that the walk keeps, at 144 bytes beside two for each UTF-16 code unit, up to the 4,096 states and 1,048,576 characters above, and each resource name of more than 64 bytes kept for a read of content in the same way; the tint transforms kept, as the walk counts what they read and decode for its bound on them, and each stream a transform decodes as it decodes, each buffer before it is allocated, with 640 bytes for each evaluation kept and 16 for each number the evaluations hold; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups and a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The paints go to `visit` and are not kept. The figures are deterministic, not the heap.
+   * It counts the number of each object the walk reads, at 80 bytes, kept to check how each is written once the walk ends, and the object streams that check decodes again, the least recently read dropped for another; with `forms: 'once-per-state'`, each key of a form's state and each description keys share that the walk keeps, at 144 bytes beside two for each UTF-16 code unit, up to the 4,096 states and 1,048,576 characters above, and each resource name of more than 64 bytes kept for a read of content in the same way; the tint transforms kept, as the walk counts what they read and decode for its bound on them, and each stream a transform decodes as it decodes, each buffer before it is allocated, with 640 bytes for each evaluation kept and 16 for each number the evaluations hold; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups and a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The paints go to `visit` and are not kept. The figures are deterministic, not the heap.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
   readonly maxHeldBytes?: number;
@@ -477,6 +477,7 @@ class PaintWalker<G extends object, E extends object> {
   private readonly defaults: DefaultColorSpaces;
   private readonly palettes: IndexedPalettes;
   private readonly tints: TintTransforms;
+  private readonly streams: SpellingStreams;
   // The counts the extension made, given back when the call ends.
   private readonly accounts: Array<HeldAccount> = [];
   private readonly visit: (item: (PagePaint & G) | E) => InterpretControl;
@@ -554,6 +555,7 @@ class PaintWalker<G extends object, E extends object> {
     this.defaults = new DefaultColorSpaces(this.read);
     this.palettes = new IndexedPalettes(parts, this.read);
     this.tints = new TintTransforms(parts, this.read, undefined, holding?.account('The tint transforms'));
+    this.streams = new SpellingStreams(holding);
     // A callback without type checking can return anything; only `stop` stops.
     this.visit = item => (visit(item) === 'stop' ? 'stop' : undefined);
     this.extension = extension.start({
@@ -581,6 +583,7 @@ class PaintWalker<G extends object, E extends object> {
   /** Gives back what the walker took through its counts, when the call ends. */
   releaseHeld(): void {
     this.tints.releaseHeld();
+    this.streams.releaseHeld();
     for (const account of this.accounts) {
       account.release(account.rawBytes);
     }
@@ -1385,9 +1388,8 @@ class PaintWalker<G extends object, E extends object> {
     if (this.irregularContent !== undefined) {
       this.ambiguous(`${this.irregularContent} is a number of more than ${String(REGULAR_NUMBER_LENGTH)} characters or a name that renderers read differently`);
     }
-    const decoded = new Map<number, DecodedObjectStream>();
     const numbers = [...objects].toSorted((left, right) => left - right);
-    const spellings = numbers.map(objectNumber => this.objects.spelling(objectNumber, decoded));
+    const spellings = numbers.map(objectNumber => this.objects.spelling(objectNumber, this.streams));
     const irregular = numbers.filter((_, index) => spellings[index]?.regular === false);
     if (irregular.length > 0) {
       const listed = irregular.slice(0, 8).join(', ');

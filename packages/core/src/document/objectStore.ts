@@ -87,6 +87,12 @@ const objectCost = (object: StoredObject, source: ByteSource): number => {
   return syntax + streamDescriptorBytes(isSourceStreamBytes(data) ? data.spanCount : data.spans.length);
 };
 
+/** Where reads of how objects are written (`ObjectStore.spelling`) keep the object streams they decode for the reads after them. `cost` is the bytes the store counts a decoded stream as holding. A Map keeps them all. */
+export interface DecodedStreams {
+  get(streamNumber: number): DecodedObjectStream | undefined;
+  set(streamNumber: number, stream: DecodedObjectStream, cost: number): void;
+}
+
 // Heap bytes per member of a decoded object stream, for its member table; 56 were measured.
 const BYTES_PER_MEMBER = 64;
 
@@ -888,7 +894,7 @@ export class ObjectStore {
    * The read charges the operation as a parse does, once for each object of a document and once for each object that holds a Length however many streams name it, and leaves the parsed objects kept, the decoded object streams kept and their order, the warnings and the repeated keys as they are. `decoded` keeps the object streams decoded for the calls that share it, where the store does not hold them.
    * Only what must pass through every tolerant reader is thrown: the exhaustion of an operation's budget, a read that beforeRead refused, and a read of the source that failed or returned what it must not.
    */
-  spelling(objectNumber: number, decoded: Map<number, DecodedObjectStream> = new Map<number, DecodedObjectStream>()): Spelling {
+  spelling(objectNumber: number, decoded: DecodedStreams = new Map<number, DecodedObjectStream>()): Spelling {
     this.enter();
     const known = this.spellings.get(objectNumber);
     if (known !== undefined) {
@@ -1020,7 +1026,7 @@ export class ObjectStore {
   }
 
   // An object that holds a Length, of the file or a member of an object stream, read once however many streams name it: its value where it is a length, and whether it is regular and no stream with a Length of its own. A member is read only where its object stream can hold regular members, through `decoded`. Kept only once the read has finished; one that cannot be read is no length and not regular.
-  private lengthHolder(objectNumber: number, decoded: Map<number, DecodedObjectStream> = new Map<number, DecodedObjectStream>()): LengthHolder {
+  private lengthHolder(objectNumber: number, decoded: DecodedStreams = new Map<number, DecodedObjectStream>()): LengthHolder {
     const known = this.lengthHolders.get(objectNumber);
     if (known !== undefined) {
       return known;
@@ -1058,7 +1064,7 @@ export class ObjectStore {
   }
 
   // An object of the file, whose stream's Length an object of the file or a member of an object stream holds.
-  private inFile(objectNumber: number, decoded: Map<number, DecodedObjectStream>): Spelling {
+  private inFile(objectNumber: number, decoded: DecodedStreams): Spelling {
     const lengthOf = (length: number): number | undefined => this.lengthHolder(length, decoded).length;
     const { spelling, lengths } = this.scanned(objectNumber, lengthOf) ?? this.reread(objectNumber, 'skip', lengthOf);
     const regular = spelling.regular && lengths.every(length => this.lengthHolder(length, decoded).regular);
@@ -1066,7 +1072,7 @@ export class ObjectStore {
   }
 
   // Whether an object stream is one whose members can be regular: an object of the file, regular with a Length that is direct or held in an object of the file, and with a regular header. Read once for each stream, and kept only once the read has finished, so that a read the budget ends is made again in full.
-  private container(streamNumber: number, decoded: Map<number, DecodedObjectStream>): boolean {
+  private container(streamNumber: number, decoded: DecodedStreams): boolean {
     const known = this.containers.get(streamNumber);
     if (known !== undefined) {
       return known;
@@ -1088,7 +1094,7 @@ export class ObjectStore {
   }
 
   // A decoded object stream from where the store keeps it, without moving it there, or decoded for `decoded` alone.
-  private decodedStream(streamNumber: number, decoded: Map<number, DecodedObjectStream>): DecodedObjectStream {
+  private decodedStream(streamNumber: number, decoded: DecodedStreams): DecodedObjectStream {
     const key = operationKey();
     const held = key === undefined ? undefined : this.held.get(key);
     const kept =
@@ -1112,7 +1118,7 @@ export class ObjectStore {
     };
     this.announceStream(streamNumber);
     const stream = decodeObjectStream(streamNumber, value, { ...this.context, warn: quietly, deref }, currentMeter());
-    decoded.set(streamNumber, stream);
+    decoded.set(streamNumber, stream, this.decodedCost(stream));
     return stream;
   }
 
@@ -1149,7 +1155,7 @@ export class ObjectStore {
   }
 
   // A member of an object stream whose container is regular, read with a context of its own so that its warnings, reported when it was first read, are not reported again.
-  private member(objectNumber: number, entry: { readonly location: number; readonly generation: number }, decoded: Map<number, DecodedObjectStream>): Reread {
+  private member(objectNumber: number, entry: { readonly location: number; readonly generation: number }, decoded: DecodedStreams): Reread {
     let regular = true;
     let carriageReturn = false;
     this.announceObject(objectNumber);
