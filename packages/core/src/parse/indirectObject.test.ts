@@ -180,6 +180,22 @@ const endobjAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Len
 // A one-byte stream with `spaces` spaces before endstream.
 const endstreamAfterSpaces = (spaces: number): Uint8Array => encode(`1 0 obj <</Length 1>> stream\nx\n${' '.repeat(spaces)}endstream\nendobj\n`);
 
+// A stream with `blanks` spaces and tabs between the keyword stream and its end-of-line marker, and `ending` after its data.
+const afterBlanks = (blanks: number, ending: string): string => `1 0 obj <</Length 3>> stream${' \t'.repeat(blanks / 2)}\nq Q\n${ending}`;
+
+// How a parse of `afterBlanks` ends, and what it charges.
+const chargedAfterBlanks = (blanks: number, ending: string): readonly [string, number] => {
+  const meter = unlimited();
+  const bytes = encode(afterBlanks(blanks, ending));
+  const context: LexContext = { warn: ignore, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, maxObjectBytes: Number.POSITIVE_INFINITY, names: new Map() };
+  try {
+    parseIndirectObject({ bytes, base: 0, final: true }, 0, { ...context, maxNesting: 256, maxObjectValues: DEFAULT_MAX_OBJECT_VALUES }, meter);
+    return ['read', meter.used];
+  } catch (error: unknown) {
+    return [error instanceof ParseError ? 'refused' : 'other', meter.used];
+  }
+};
+
 // What a parse of the object at the start of `input` charges, reading as `reading`.
 const chargedReading = (input: ReadonlyArray<Uint8Array>, reading: 'window' | 'source'): number => {
   const source = new ByteSource(input);
@@ -227,6 +243,25 @@ describe('indirect object parser', () => {
       '[1 2]',
       ['stream-keyword-eol'],
     ]);
+  });
+
+  it('reads at most 1,024 spaces and tabs between the keyword stream and its end-of-line marker', () => {
+    const atLimit = parse(afterBlanks(1024, 'endstream endobj'));
+    // Past the limit the keyword has no end-of-line marker, so the data starts right after it, where the Length does not hold.
+    const past = parse(afterBlanks(1026, 'endstream endobj'));
+    expect([
+      [data(atLimit), atLimit.warnings.map(warning => warning.code)],
+      [data(past), past.warnings.map(warning => warning.code)],
+    ]).toStrictEqual([
+      ['q Q', ['stream-keyword-eol']],
+      [`${' \t'.repeat(513)}\nq Q`, ['stream-keyword-eol', 'stream-length-recovered']],
+    ]);
+  });
+
+  it('charges the spaces and tabs read after the keyword stream, also when the parse then fails', () => {
+    const [read, bare] = [chargedAfterBlanks(1024, 'endstream endobj'), chargedAfterBlanks(0, 'endstream endobj')];
+    const [failed, bareFailed] = [chargedAfterBlanks(1024, 'nope'), chargedAfterBlanks(0, 'nope')];
+    expect([read[0], read[1] - bare[1], failed[0], failed[1] - bareFailed[1]]).toStrictEqual(['read', 1024, 'refused', 1024]);
   });
 
   it('accepts a missing endobj before another object or the end of the file', () => {

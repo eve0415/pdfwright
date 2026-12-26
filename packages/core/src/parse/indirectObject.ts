@@ -77,13 +77,19 @@ const readHeader = (lexer: Lexer): ObjectHeader => {
   return { objectNumber: number.value, generation: generation.value };
 };
 
+// House limit, not a PDF rule: the spaces and tabs read between the keyword stream and its end-of-line marker.
+const MAX_KEYWORD_BLANKS = 1024;
+
 // ISO 32000-1:2008, 7.3.8.1: "The keyword stream that follows the stream dictionary shall be followed by an end-of-line marker consisting of either a CARRIAGE RETURN and a LINE FEED or just a LINE FEED, and not by a CARRIAGE RETURN alone."
-const dataStartAfter = (lexer: Lexer, keywordEnd: number): number => {
+const dataStartAfter = (lexer: Lexer, keywordEnd: number, meter: WorkBudget): number => {
   let position = keywordEnd;
   // Readers skip spaces and tabs a writer put between the keyword and the end-of-line marker.
-  while (!lexer.atEnd(position) && (lexer.byte(position) === 0x20 || lexer.byte(position) === 0x09)) {
+  // CWE-400: every parse of an object that fails reads them again, so a run past the limit is taken as data, and the bytes read are charged.
+  const limit = keywordEnd + MAX_KEYWORD_BLANKS;
+  while (position < limit && !lexer.atEnd(position) && (lexer.byte(position) === 0x20 || lexer.byte(position) === 0x09)) {
     position++;
   }
+  meter.charge(position - keywordEnd);
   const first = lexer.atEnd(position) ? undefined : lexer.byte(position);
   if (first !== 0x0a && first !== 0x0d) {
     lexer.warn({ code: 'stream-keyword-eol', detail: 'the keyword stream is not followed by an end-of-line marker' }, keywordEnd);
@@ -403,7 +409,7 @@ const parseFrom = (
     if (direct.kind !== 'dictionary') {
       throw new ParseError('a stream must follow a dictionary', base + afterValue.start);
     }
-    const dataStart = dataStartAfter(lexer, afterValue.end);
+    const dataStart = dataStartAfter(lexer, afterValue.end, meter);
     const length = declaredLength(direct.entries, context);
     const { source: whole, endstreams } = context;
     // The object read from the source, its data ending at the absolute offset `dataEnd`.
