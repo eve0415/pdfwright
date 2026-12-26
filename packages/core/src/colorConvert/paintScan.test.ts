@@ -959,6 +959,35 @@ const nestedStencilPagesPdf =
       ],
     );
 
+/** The steps of repeated work that the plan scan charges for four pages, with equal resource dictionaries of their own, that paint a form whose text under overprint mode 1 is in a font without Resources, of which the glyph runs `selected`. */
+const pageGlyphSteps = (selected: string): number =>
+  scanPaint(
+    pdf(
+      Array.from({ length: 4 }, () => ({ page: `/Resources<</XObject<</Fm 8 0 R>>/ExtGState<</S0<<>>/S1<<>>/S2<<>>>>>>`, content: '/Fm Do' })),
+      [
+        { number: 5, body: type3('/A 6 0 R') },
+        { number: 6, body: streamBody('', `1000 0 d0 ${selected} 0 0 1 1 re f`) },
+        { number: 8, body: streamBody(`${FORM}/Resources<</ExtGState<</GS ${OVERPRINT}>>/Font<</F 5 0 R>>>>`, '/GS gs 0 0 0 rg /F 1 Tf (A) Tj') },
+      ],
+    ),
+    PASS,
+  ).budget.used;
+
+const INTENT_GLYPH = '1000 0 d0 BI /W 1 /H 1 /BPC 8 /CS /C ID \u0000 EI';
+
+/** The steps of repeated work that the plan scan charges for a glyph that two pages show under two intents, whose inline image names an Indexed space over `base`. */
+const intentGlyphSteps = (base: 'DeviceRGB' | 'DeviceGray'): number =>
+  scanPaint(
+    pdf(
+      ['', '/AbsoluteColorimetric ri '].map(intent => ({ page: '/Resources<</Font<</F 5 0 R>>>>', content: `${intent}/F 1 Tf (A) Tj` })),
+      [
+        { number: 5, body: type3('/A 6 0 R', `/Resources<</ColorSpace<</C[/Indexed/${base} 0<${base === 'DeviceRGB' ? 'E6E6FF' : 'E6'}>]>>>>`) },
+        { number: 6, body: streamBody('', INTENT_GLYPH) },
+      ],
+    ),
+    PASS,
+  ).budget.used;
+
 /** The steps of repeated work that the plan scan of two pages of `nestedStencilPagesPdf` that paint form 14 charges, with form 10 running `outer`. */
 const nestedStencilSteps = (outer: string): number =>
   scanPaint(
@@ -3094,6 +3123,16 @@ describe('repeated work of the carrier scan', () => {
   it('charges looking up again for another page each name of a form without Resources that a d1 glyph paints', () => {
     // The second page looks up again the glyph's one name and every name of form 10; only the latter grows with the three added names.
     expect(nestedStencilSteps('/Inner Do /M1 Do /M2 Do /M3 Do') - nestedStencilSteps('/Inner Do')).toBe(3);
+  });
+
+  it('charges for another page each name of it that a glyph looks up behind the conversion of the form that shows it', () => {
+    // A name that the glyph adds is looked up on each of the three further pages for the conversion of the form and for that of the glyph, and its value there, found once for both, takes a step.
+    expect(pageGlyphSteps('/S0 gs /S1 gs /S2 gs') - pageGlyphSteps('/S0 gs')).toBe(2 * 3 * (1 + 1 + 1));
+  });
+
+  it('charges reading a glyph again to keep the space that its inline image names, and deciding the plan again', () => {
+    // The place under another intent reads the glyph again, and the two pages and the two starts of the glyph are the reaches of the plan.
+    expect(intentGlyphSteps('DeviceRGB') - intentGlyphSteps('DeviceGray')).toBe(2 * INTENT_GLYPH.length + 4);
   });
 
   it('charges each further reach of a known glyph one step whatever the length of the colorant name of the space its text fills with', () => {
