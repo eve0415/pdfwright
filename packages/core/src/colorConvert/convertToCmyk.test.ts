@@ -922,6 +922,60 @@ describe('forms drawn from converted pages', () => {
     },
   );
 
+  // ISO 32000-1:2008, 8.6.5.8 and 8.10.1: the colour that a form starts with is painted under the intent that the form selects.
+  describe('that select a rendering intent', () => {
+    const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources';
+    const paint = '0 0 10 10 re B';
+    // The fill and stroke operators that the colours of `colors` become under `intent`.
+    const under = (intent: string, colors: string): string => {
+      const document = loadDocument(documentBytes([{ resources: '', content: `/${intent} ri ${colors} ${paint}` }], []));
+      convertToCmyk(document, cmykOptions);
+      const contents = entryAt(document, document.page(0).reference, ['Contents']);
+      const text = contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : '';
+      return text.replace(`/${intent} ri `, '').replace(` ${paint}`, '');
+    };
+    const colors = '0.9 0.9 1 rg 0.2 0.9 0.4 RG';
+    const again = (intent: string, of: string): string => under(intent, of).replace(' k ', ' k\n');
+
+    it('give the colours that they start with again under it, and restore them with Q', () => {
+      const form = { number: 5, body: streamBody(`${FORM}<<>>`, `q /RelativeColorimetric ri ${paint} Q ${paint} /Perceptual ri 0 g ${paint}`) };
+      const document = loadDocument(documentBytes([{ resources: '/XObject<</Fm 5 0 R>>', content: `/AbsoluteColorimetric ri ${colors} /Fm Do` }], [form]));
+      convertToCmyk(document, cmykOptions);
+      expect(under('RelativeColorimetric', colors)).not.toBe(under('AbsoluteColorimetric', colors));
+      const { names, text } = drawnForms(document);
+      expect([names, text('Fm')]).toStrictEqual([
+        ['Fm'],
+        `q /RelativeColorimetric ri\n${again('RelativeColorimetric', colors)} ${paint} Q ${paint} /Perceptual ri\n${again('Perceptual', colors)} 0 g ${paint}`,
+      ]);
+    });
+
+    it('do so through a form that draws them, as a copy for each colour, while a form that selects none is one', () => {
+      const objects = [
+        { number: 5, body: streamBody(`${FORM}<</XObject<</Inner 6 0 R>>/ExtGState<</Rel<</RI/RelativeColorimetric>>>>>>`, '/Inner Do') },
+        { number: 6, body: streamBody(`${FORM}<</ExtGState<</Rel<</RI/RelativeColorimetric>>>>>>`, `/Rel gs ${paint}`) },
+        { number: 7, body: streamBody(`${FORM}<<>>`, paint) },
+      ];
+      const others = colors.replace('0.9 0.9 1', '0.5 0.7 1');
+      const document = loadDocument(
+        documentBytes(
+          [{ resources: '/XObject<</Fm 5 0 R/Plain 7 0 R>>', content: `/AbsoluteColorimetric ri ${colors} /Fm Do /Plain Do ${others} /Fm Do /Plain Do` }],
+          objects,
+        ),
+      );
+      expect(convertToCmyk(document, cmykOptions).forms.clones).toBe(2);
+      const page = document.page(0).reference;
+      const text = entryAt(document, page, ['Contents']);
+      const [first = '', , second = ''] = [...(text?.kind === 'reference' ? streamText(document, text.objectNumber) : '').matchAll(/\/(\w+) Do/gu)].map(
+        ([, name = '']) => name,
+      );
+      const inner = [first, second].map(name => {
+        const drawn = entryAt(document, page, ['Resources', 'XObject', name, 'Resources', 'XObject', 'Inner']);
+        return drawn?.kind === 'reference' ? streamText(document, drawn.objectNumber) : undefined;
+      });
+      expect(inner).toStrictEqual([colors, others].map(of => `/Rel gs\n${again('RelativeColorimetric', of)} ${paint}`));
+    });
+  });
+
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space.
   it('converts a page and a form that each paint an inline image mask, which stays as it is', () => {
     const mask = 'BI /W 8 /H 1 /IM true /BPC 1 ID \u000F EI';

@@ -40,7 +40,7 @@ import { glyphProcedure, shapeOf, type3Font, type3GlyphNames } from './type3Glyp
 export interface RewriteColorOptions {
   readonly sourceRgbProfile: IccProfile;
   readonly outputProfile: IccProfile;
-  /** 'document' by default: uses the intent in content, initially relativeColorimetric, and an image's Intent when present; a colour that a form, pattern or glyph starts with keeps the intent in force where it was set; standalone colour-space definitions use relativeColorimetric. An explicit ICC intent overrides those choices. */
+  /** 'document' by default: uses the intent in content, initially relativeColorimetric, and an image's Intent when present; a colour that a pattern or glyph starts with, and one of an uncoloured pattern that a form does, keeps the intent in force where it was set; standalone colour-space definitions use relativeColorimetric. An explicit ICC intent overrides those choices. */
   readonly intent?: 'document' | RenderingIntent;
   /** Whether to request black-point compensation; true by default. The colour transform applies it only for intents and profiles that support it. */
   readonly blackPointCompensation?: boolean;
@@ -101,6 +101,9 @@ export interface ColorEntryState {
   /** Whether the fill colour is one the document gives in DeviceCMYK with a zero component, which overprint mode 1 leaves unpainted. */
   readonly fillKeptZero: boolean;
   readonly strokeKeptZero: boolean;
+  /** The colours in force that the profile transform converted, undefined for any other colour. */
+  readonly fillColor?: ConvertedColor | undefined;
+  readonly strokeColor?: ConvertedColor | undefined;
   readonly textRenderMode: number;
   /** The font that Tf or a graphics state's Font entry selected last, if any. */
   readonly font?: TextFont | undefined;
@@ -184,19 +187,13 @@ type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 /** The first index from `start` on whose `PWIM` name the XObject category of the content's resources does not hold. */
 export type InlineNames = (start: number) => number;
 
-/** A colour that the content set and the profile transform converted, and what the content was given for it. */
-interface ConvertedColor {
+/** A colour that content set and the profile transform converted, and what the content was given for it. */
+export interface ConvertedColor {
   readonly source: ColorSource;
   readonly components: ReadonlyArray<number>;
   /** The operator that sets it, after the pattern name if it takes one. */
   readonly operator: string;
   readonly text: string;
-}
-
-/** The converted colours in force, undefined for any other colour. */
-interface ConvertedColors {
-  readonly fill: ConvertedColor | undefined;
-  readonly stroke: ConvertedColor | undefined;
 }
 
 interface RewriteContext {
@@ -229,7 +226,6 @@ interface RewriteContext {
   intentInherited: boolean;
   /** The fill and stroke colours in force, as a Do or text-showing operator records them. */
   colors: SiteColors;
-  converted: ConvertedColors;
   /** The selections of a pattern that painted, which are recorded once. */
   readonly painted: Set<Uint8Array>;
   readonly inheritedPaint: { fill: boolean; stroke: boolean };
@@ -243,7 +239,6 @@ interface RewriteContext {
     readonly state: ColorEntryState;
     readonly intentInherited: boolean;
     readonly colors: SiteColors;
-    readonly converted: ConvertedColors;
   }>;
 }
 
@@ -341,7 +336,7 @@ const setSpace = (context: RewriteContext, stroke: boolean, space: SourceSpace):
 };
 
 const setConverted = (context: RewriteContext, stroke: boolean, color: ConvertedColor | undefined): void => {
-  context.converted = stroke ? { ...context.converted, stroke: color } : { ...context.converted, fill: color };
+  context.state = stroke ? { ...context.state, strokeColor: color } : { ...context.state, fillColor: color };
 };
 
 /** Notes whether `operands` give a DeviceCMYK colour that conversion keeps a zero component. */
@@ -374,7 +369,7 @@ const setSourceColor = (context: RewriteContext, stroke: boolean, color: Omit<Co
 // ISO 32000-1:2008, 8.6.5.8: the rendering intent applies when an object is painted, so a colour set before an operator that changes the intent is converted again after it.
 const convertAgain = (context: RewriteContext, position: number): void => {
   for (const stroke of [false, true]) {
-    const color = stroke ? context.converted.stroke : context.converted.fill;
+    const color = stroke ? context.state.strokeColor : context.state.fillColor;
     const text = color === undefined ? undefined : setSourceColor(context, stroke, color);
     if (text !== undefined && text !== color?.text) {
       context.edits.push({ start: position, end: position, text: `\n${text}` });
@@ -509,7 +504,7 @@ const nextImageIndex = (context: RewriteContext): number => {
 const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { operator } = operation;
   if (operator === 'q') {
-    context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors, converted: context.converted });
+    context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors });
     return;
   }
   if (operator === 'Q') {
@@ -520,7 +515,6 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
     context.state = saved.state;
     context.intentInherited = saved.intentInherited;
     context.colors = saved.colors;
-    context.converted = saved.converted;
     return;
   }
   if (operator === 'ri') {
@@ -788,7 +782,7 @@ const glyphNeeds = (context: RewriteContext, font: Type3Font, glyph: PdfReferenc
     const { overprintAdjustments, keepsMode } = rewriteContentColors(document, memoryStreamBytes(bytes), {
       resources,
       options,
-      initialState: state,
+      initialState: withoutColors(state),
       overprintNames: { off: '', on: '' },
       lookUp,
       cache: context.cache,
@@ -913,6 +907,9 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
 
 export const REWRITE_MAX_NESTING = 256;
 
+/** `state` for content that keeps the colours it starts with as they were converted where they were set, whatever intent it selects. */
+export const withoutColors = (state: ColorEntryState): ColorEntryState => ({ ...state, fillColor: undefined, strokeColor: undefined });
+
 /** The graphics state a page starts in (ISO 32000-1:2008, 8.4.1, Table 52). */
 export const DEFAULT_STATE: ColorEntryState = {
   fill: { kind: 'deviceGray' },
@@ -983,7 +980,6 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pi
   state: config.initialState ?? DEFAULT_STATE,
   intentInherited: true,
   colors: { fill: 'inherited', stroke: 'inherited' },
-  converted: { fill: undefined, stroke: undefined },
   painted: new Set(),
   inheritedPaint: { fill: false, stroke: false },
   textNeutralised: false,
