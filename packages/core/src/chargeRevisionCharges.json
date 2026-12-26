@@ -1,5 +1,5 @@
 {
-  "revision": 102,
+  "revision": 103,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -183,6 +183,7 @@
     "convertToCmyk.shared": 761191,
     "convertToCmyk.functions": 4131677,
     "convertToCmyk.smallMesh": 1216726,
+    "convertToCmyk.returningMesh": 1802107,
     "convertToCmyk.sharedShadings": 441859,
     "convertToCmyk.sharedCategories": 450455,
     "convertToCmyk.maskImageBytes": 36,
