@@ -5,12 +5,11 @@ import type { OptionalContentGroupRecord, OptionalContentOrderRecord } from './w
 
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { dictionaryOf, nameOf } from '../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfString } from '../object/pdfObject.ts';
-import { currentMeter } from '../operation/operation.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 import { defaultOrder, pushAll, withoutGroups } from './writeOptionalContent.ts';
 
@@ -58,7 +57,7 @@ const itemsOf = (read: Read, value: PdfDirectObject | undefined): ReadonlyArray<
     return conflict("the file's optional content configuration has a value that is not an array");
   }
   const items = array?.items ?? [];
-  currentMeter().charge(items.length * VALUE_WEIGHT);
+  chargeItems(items.length);
   return items;
 };
 
@@ -97,7 +96,7 @@ const mentions = (read: Read, configuration: PdfDirectObject | undefined, number
     }
     const value = read(item);
     const members = value?.kind === 'array' ? value.items : value?.kind === 'dictionary' ? [...value.entries.entries()].map(([, member]) => member) : [];
-    currentMeter().charge(members.length * VALUE_WEIGHT);
+    chargeItems(members.length);
     for (const member of members) {
       pending.push(member);
     }
@@ -210,7 +209,7 @@ const naming = (read: Read, item: PdfDirectObject, moved: ReadonlySet<number>, d
   if (value?.kind !== 'array' || depth === MAX_ORDER_DEPTH) {
     return undefined;
   }
-  currentMeter().charge(value.items.length * VALUE_WEIGHT);
+  chargeItems(value.items.length);
   const named = value.items.map(nested => naming(read, nested, moved, depth + 1));
   if (named.every(nested => nested === undefined)) {
     return undefined;
