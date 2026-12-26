@@ -155,7 +155,7 @@ class Reader {
     if (nameEquals(family, 'Separation')) {
       this.separation(this.deref(first), { alternate: second, tint: third });
     } else if (nameEquals(family, 'DeviceN')) {
-      this.deviceN(this.deref(first), { alternate: second, tint: third, attributes: this.deref(fourth) });
+      this.deviceN(this.deref(first), this.deref(fourth));
     }
     // 8.6.6.3: an Indexed space's base may be "(PDF 1.3) a Separation or DeviceN space"; 8.7.3.3: an uncoloured pattern paints in the Pattern space's underlying space.
     else if (nameEquals(family, 'Indexed') || nameEquals(family, 'Pattern')) {
@@ -229,10 +229,7 @@ class Reader {
   }
 
   // 8.6.6.5: "The special name All, used by Separation colour spaces, shall not be used"; a None component "shall never be painted on the page"; for NChannel spaces, "Any component not specified in the process dictionary shall be considered to be a spot colorant" and "The reserved names Cyan, Magenta, Yellow, and Black shall always be considered to be process colours".
-  deviceN(
-    names: PdfObject | undefined,
-    { attributes }: { alternate: PdfObject | undefined; tint: PdfObject | undefined; attributes: PdfObject | undefined },
-  ): void {
+  deviceN(names: PdfObject | undefined, attributes: PdfObject | undefined): void {
     if (names?.kind !== 'array') {
       this.unreadable('the names of a DeviceN space are not an array');
       return;
