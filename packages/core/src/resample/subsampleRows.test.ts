@@ -363,13 +363,14 @@ describe('subsampleRows', () => {
   });
 
   describe('nearestIndex', () => {
-    // 6361 × 69431 × 20394401 is 2^53 − 1.
+    // 6361 × 69431 × 20394401 is 2^53 − 1. The last pair's product is 2^53 − 11, and its last index rounds up to the next sample when the numerator keeps the half unit of an odd source.
     it.each([
       [6361 * 69_431, 20_394_401],
       [6361 * 20_394_401, 69_431],
       [69_431 * 20_394_401, 6361],
-    ])('agrees with BigInt over the last indices of %i samples onto %i, whose product is 2^53 − 1', (source, target) => {
-      const indices = Array.from({ length: 4096 }, (_, back) => target - 1 - back);
+      [3_002_399_751_580_327, 3],
+    ])('agrees with BigInt over the last indices of %i samples onto %i, whose product is at or just below 2^53 − 1', (source, target) => {
+      const indices = Array.from({ length: Math.min(target, 4096) }, (_, back) => target - 1 - back);
       expect(indices.map(index => nearestIndex(index, source, target))).toStrictEqual(indices.map(index => nearest(index, source, target)));
     });
   });
