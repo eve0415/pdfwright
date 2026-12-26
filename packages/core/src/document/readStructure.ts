@@ -74,6 +74,8 @@ export interface ReadStructure {
   readonly store: ObjectStore;
   readonly structure: DocumentStructure;
   readonly base?: SaveBase;
+  /** The objects reconstruction found but could not read, in the order of their warnings, which a save reports as left out whether or not their warnings were kept. */
+  readonly unreadableObjects?: ReadonlyArray<number>;
 }
 
 const ROOT = pdfName('Root').bytes;
@@ -335,5 +337,5 @@ export const reconstruct = (session: LoadSession, reason: string, header: Header
     linearized: linearized(store),
     trailer,
   };
-  return { store, structure };
+  return { store, structure, unreadableObjects: reconstruction.unreadable };
 };

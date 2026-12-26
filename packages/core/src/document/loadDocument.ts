@@ -485,8 +485,8 @@ const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession
   return { ...limits, maxPinnedObjectStreamBytes: count(options.maxPinnedObjectStreamBytes, pinnedDefault, 'maxPinnedObjectStreamBytes') };
 };
 
-const recoverySaveWarnings = (log: LoadLog): Array<SaveWarning> =>
-  log.unreadableObjects.map(objectNumber => ({
+const recoverySaveWarnings = (unreadableObjects: ReadonlyArray<number>): Array<SaveWarning> =>
+  unreadableObjects.map(objectNumber => ({
     code: 'recovery-object-dropped',
     detail: `unreadable object ${String(objectNumber)} was left out after reconstruction`,
     objectNumber,
@@ -527,6 +527,7 @@ class LoadedPdf implements LoadedDocument {
   /** The handles of `layers.groups`, in the same order. */
   private readonly layerHandles: Array<PdfOptionalContentGroup> = [];
   private readonly base: SaveBase | undefined;
+  private readonly unreadableObjects: ReadonlyArray<number>;
   private readonly operationLimits: OperationLimits & { readonly maxSourceReadBytes: number };
   private readonly documentLimits: DocumentLimits;
   private readonly spent: LoadedDocument['loadSpent'];
@@ -541,6 +542,7 @@ class LoadedPdf implements LoadedDocument {
       object: value => this.object(value),
     });
     this.base = parts.read.base;
+    this.unreadableObjects = parts.read.unreadableObjects ?? [];
     this.operationLimits = parts.limits;
     this.documentLimits = parts.documentLimits;
     this.spent = parts.loadSpent;
@@ -1040,7 +1042,7 @@ class LoadedPdf implements LoadedDocument {
     // New objects, then the Length objects of produced streams, are numbered above every number the source uses; the limit is checked before the save hook and the page box check serialize references to them.
     refuseObjectNumber(this.objects.size + this.objects.producedStreams.size - 1);
     const changes = new Map(this.objects.changes);
-    const warnings: Array<SaveWarning> = recoverySaveWarnings(this.log);
+    const warnings: Array<SaveWarning> = recoverySaveWarnings(this.unreadableObjects);
     const lowerVersion = this.pdfx4Version && versionNumber(this.sourceStructure.headerVersion) > 16;
     if (lowerVersion || this.pdfx4CatalogLowered) {
       warnings.push({ code: 'version-lowered', detail: 'the PDF version was lowered to 1.6 for PDF/X-4 output' });

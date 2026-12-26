@@ -111,20 +111,7 @@ describe('load log', () => {
     expect([log.warnings.length, log.tolerated]).toStrictEqual([1025, tolerated]);
   });
 
-  it('names every unreadable object, kept or not, in the order reported', () => {
-    const log = logged(1023);
-    log.warn({ code: 'recovery-unreadable-object', detail: 'kept', objectNumber: 8 });
-    log.warn({ code: 'recovery-unreadable-object', detail: 'not kept', objectNumber: 5 });
-    log.note({ code: 'recovery-unreadable-object', detail: 'not kept either', objectNumber: 9 });
-    log.warn({ code: 'recovery-unreadable-object', detail: 'no object' });
-    expect([log.unreadableObjects, log.warnings.at(-2)?.detail, log.warnings.at(-1)?.detail]).toStrictEqual([
-      [8, 5, 9],
-      'kept',
-      '3 further warnings were not kept past the first 1024',
-    ]);
-  });
-
-  // Each warning keeps its position in the log as its detail, the attempt's last being an unreadable object, so that the kept details show the order and the count of those past the first 1,024.
+  // Each warning keeps its position in the log as its detail, the attempt's last being one that makes the structure tolerated, so that the kept details show the order and the count of those past the first 1,024.
   it.each([
     { before: 0, held: 1024, truncated: [] },
     { before: 0, held: 1025, truncated: ['1 further warnings were not kept past the first 1024'] },
@@ -136,13 +123,12 @@ describe('load log', () => {
       for (let index = before; index < before + held - 1; index++) {
         warn(warning('dangling-reference', String(index)));
       }
-      warn({ code: 'recovery-unreadable-object', detail: String(before + held - 1), objectNumber: 4 });
+      warn(warning('startxref-corrected', String(before + held - 1)));
     });
-    expect([log.warnings.slice(0, 1024).map(entry => entry.detail), log.warnings.slice(1024), log.tolerated, log.unreadableObjects]).toStrictEqual([
+    expect([log.warnings.slice(0, 1024).map(entry => entry.detail), log.warnings.slice(1024), log.tolerated]).toStrictEqual([
       numbered(1024),
       truncated.map(detail => ({ code: 'warnings-truncated', detail })),
       true,
-      [4],
     ]);
   });
 
@@ -151,12 +137,12 @@ describe('load log', () => {
     expect(() =>
       log.attempt(({ warn }) => {
         for (let index = 0; index < 1100; index++) {
-          warn({ code: 'recovery-unreadable-object', detail: 'held', objectNumber: index });
+          warn(warning('startxref-corrected', 'held'));
         }
         throw new RangeError('failed attempt');
       }),
     ).toThrow(RangeError);
-    expect([details(log), log.tolerated, log.unreadableObjects]).toStrictEqual([['0'], false, []]);
+    expect([log.warnings.map(entry => entry.detail), log.tolerated]).toStrictEqual([['0'], false]);
   });
 
   it.each([
@@ -312,7 +298,7 @@ describe('load log', () => {
     expect([inOuter, details(log), log.tolerated]).toStrictEqual([[], ['outer again', 'nested again'], true]);
   });
 
-  // Each warning keeps its position in the log as its detail, the call's last being an unreadable object, so that the kept details show the order and the count of those past the first 1,024.
+  // Each warning keeps its position in the log as its detail, the call's last being one that makes the structure tolerated, so that the kept details show the order and the count of those past the first 1,024.
   it.each([
     { before: 0, held: 1024, truncated: [] },
     { before: 0, held: 1025, truncated: ['1 further warnings were not kept past the first 1024'] },
@@ -323,13 +309,12 @@ describe('load log', () => {
     for (let index = before; index < before + held - 1; index++) {
       log.warn(warning('dangling-reference', String(index)));
     }
-    log.warn({ code: 'recovery-unreadable-object', detail: String(before + held - 1), objectNumber: 4 });
+    log.warn(warning('startxref-corrected', String(before + held - 1)));
     end('keep');
     const kept = Math.min(1024, before + held);
-    expect([details(log).slice(0, kept), log.warnings.slice(kept), log.unreadableObjects, log.tolerated]).toStrictEqual([
+    expect([details(log).slice(0, kept), log.warnings.slice(kept), log.tolerated]).toStrictEqual([
       numbered(kept),
       truncated.map(detail => ({ code: 'warnings-truncated', detail })),
-      [4],
       true,
     ]);
   });
