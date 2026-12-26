@@ -84,16 +84,45 @@ interface ClusterGlyph extends TextUnit {
 /** Whether the text holds a mark. Every variation selector is one, so a text without a mark holds no selector, and each of its code points is a unit of its own. */
 export const hasMarkCodePoints = (text: string): boolean => markPattern.test(text);
 
+/** Tells for each code point of a text, given in order with its UTF-16 offset, whether it starts a group: a base and the marks that follow it across default-ignorable characters. A variation selector starts none. */
+const groupStarter = (text: string): ((codePoint: number, at: number) => boolean) => {
+  let hasBase = false;
+  let lookahead = 0;
+  let followedByMark = false;
+  return (codePoint, at) => {
+    if (isVariationSelector(codePoint)) {
+      return false;
+    }
+    const isMark = markClass(codePoint) !== 0;
+    const ignorable = isDefaultIgnorable(codePoint);
+    if (!isMark && ignorable && hasBase && at >= lookahead) {
+      // Skip each intervening ignorable once, even when several precede the next mark.
+      lookahead = at + (codePoint > 0xff_ff ? 2 : 1);
+      for (let next = text.codePointAt(lookahead); next !== undefined; next = text.codePointAt(lookahead)) {
+        if (!isDefaultIgnorable(next) || (markClass(next) !== 0 && !isVariationSelector(next))) {
+          break;
+        }
+        lookahead += next > 0xff_ff ? 2 : 1;
+      }
+      const next = text.codePointAt(lookahead);
+      followedByMark = next !== undefined && markClass(next) !== 0;
+    }
+    const starts = !hasBase || (!isMark && !(ignorable && followedByMark));
+    if (starts) {
+      hasBase = !isMark && !ignorable;
+    }
+    return starts;
+  };
+};
+
 /** Groups a base and the marks that follow it across default-ignorable characters, keeping each variation selector with its own character. */
 export function* sourceClusters(text: string): Generator<SourceCluster> {
+  const startsGroup = groupStarter(text);
   let units: Array<SourceUnit> = [];
   let start = 0;
   let index = 0;
-  let hasBase = false;
   let open = false;
   let unitsLength = 0;
-  let lookahead = 0;
-  let followedByMark = false;
   for (const character of text) {
     const at = index;
     index += character.length;
@@ -110,28 +139,13 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
       open = false;
       continue;
     }
-    const isMark = markClass(codePoint) !== 0;
-    const ignorable = isDefaultIgnorable(codePoint);
-    if (!isMark && ignorable && hasBase && at >= lookahead) {
-      // Skip each intervening ignorable once, even when several precede the next mark.
-      lookahead = index;
-      for (let next = text.codePointAt(lookahead); next !== undefined; next = text.codePointAt(lookahead)) {
-        if (!isDefaultIgnorable(next) || (markClass(next) !== 0 && !isVariationSelector(next))) {
-          break;
-        }
-        lookahead += next > 0xff_ff ? 2 : 1;
-      }
-      const next = text.codePointAt(lookahead);
-      followedByMark = next !== undefined && markClass(next) !== 0;
-    }
-    if (!hasBase || (!isMark && !(ignorable && followedByMark))) {
+    if (startsGroup(codePoint, at)) {
       if (at > start) {
         yield { text: text.slice(start, at), units };
       }
       units = [];
       unitsLength = 0;
       start = at;
-      hasBase = !isMark && !ignorable;
     }
     units.push({ text: character, codePoint, index: at, selector: undefined });
     unitsLength += character.length;
@@ -149,39 +163,16 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
  * Tells whether a group of `sourceClusters` over the whole text starts at a UTF-16 offset, for offsets asked in increasing order: the grouping of `sourceClusters`, read forward once without collecting units, so with no limit on a group's length.
  */
 export const sourceClusterStarts = (text: string): ((offset: number) => boolean) => {
+  const startsGroup = groupStarter(text);
   let index = 0;
   let last = -1;
   let starts = false;
-  let hasBase = false;
-  let lookahead = 0;
-  let followedByMark = false;
   return offset => {
     while (index <= offset && index < text.length) {
-      const at = index;
-      const codePoint = text.codePointAt(at) ?? 0;
+      const codePoint = text.codePointAt(index) ?? 0;
+      starts = startsGroup(codePoint, index);
+      last = index;
       index += codePoint > 0xff_ff ? 2 : 1;
-      last = at;
-      if (isVariationSelector(codePoint)) {
-        starts = false;
-        continue;
-      }
-      const isMark = markClass(codePoint) !== 0;
-      const ignorable = isDefaultIgnorable(codePoint);
-      if (!isMark && ignorable && hasBase && at >= lookahead) {
-        lookahead = index;
-        for (let next = text.codePointAt(lookahead); next !== undefined; next = text.codePointAt(lookahead)) {
-          if (!isDefaultIgnorable(next) || (markClass(next) !== 0 && !isVariationSelector(next))) {
-            break;
-          }
-          lookahead += next > 0xff_ff ? 2 : 1;
-        }
-        const next = text.codePointAt(lookahead);
-        followedByMark = next !== undefined && markClass(next) !== 0;
-      }
-      starts = !hasBase || (!isMark && !(ignorable && followedByMark));
-      if (starts) {
-        hasBase = !isMark && !ignorable;
-      }
     }
     return last === offset && starts;
   };
