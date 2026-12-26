@@ -2182,7 +2182,7 @@ class Interpreter {
     if (this.handlers.ambiguous === undefined) {
       return;
     }
-    const entries = object?.kind === 'dictionary' ? object.entries : object?.kind === 'stream' ? object.dictionary : undefined;
+    const entries = dictionaryOf(object);
     if (entries !== undefined && repeatsKeys(entries) && !this.repeatedReported.has(entries)) {
       this.repeatedReported.add(entries);
       this.ambiguity('a dictionary repeats a key, which renderers read differently');

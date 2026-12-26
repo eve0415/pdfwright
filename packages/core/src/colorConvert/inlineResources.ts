@@ -5,6 +5,7 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -39,7 +40,7 @@ export const inlineNameIndex = (category: PdfDictionaryEntries | undefined): Inl
   let steps = 0;
   for (const [key] of category?.entries() ?? []) {
     steps++;
-    const index = generatedIndex(new TextDecoder('latin1').decode(key));
+    const index = generatedIndex(latin1(key));
     if (index !== undefined) {
       found.push(index);
     }

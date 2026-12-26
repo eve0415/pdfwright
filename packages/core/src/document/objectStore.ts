@@ -20,6 +20,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { readDecodeInputs } from '../filter/decodeStream.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { heldContiguousBytes, isSourceStreamBytes, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { absorbRejection, deferred } from '../operation/deferredResult.ts';
@@ -381,7 +382,7 @@ export class ObjectStore {
   /** Whether `bytes` is the array the store's parses share for every name so spelled (LexContext `names`). It reads at most 127 bytes. */
   sharesName(bytes: Uint8Array): boolean {
     const { names } = this.context;
-    return names !== undefined && bytes.length <= 127 && names.get(String.fromCharCode(...bytes)) === bytes;
+    return names !== undefined && bytes.length <= 127 && names.get(latin1(bytes)) === bytes;
   }
 
   // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object. An object that alone costs more than the budget is not cached and leaves the cached ones in place: it is held for the rest of the running operation, until the operation reads another such object.

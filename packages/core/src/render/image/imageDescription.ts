@@ -12,7 +12,7 @@ import { undecodableFilter } from '../../filter/streamedChunks.ts';
 import { nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { MAX_QUOTED_NAME_BYTES } from '../page/renderWarnings.ts';
+import { MAX_QUOTED_NAME_BYTES, quotedName } from '../page/renderWarnings.ts';
 
 import { maskWords } from './imagePlan.ts';
 
@@ -187,12 +187,12 @@ const numbersEntry = (value: PdfObject | undefined, deref: Deref): NumbersEntry 
   };
 };
 
-// A filter name that names no filter, as an image's warning quotes it: a name of up to LONGEST_FILTER_NAME bytes whole, within its item's DESCRIPTION_ENTRY_BYTES, and a longer one by its first 256 bytes, which are charged before they are read, so that the work of a Filter item is bounded and charged whatever the length of its name. The spelling is built in one piece from a copy of those bytes, one character a byte, so that a reading that keeps it holds no more than its characters.
+// A filter name that names no filter, as an image's warning quotes it: a name of up to LONGEST_FILTER_NAME bytes whole, within its item's DESCRIPTION_ENTRY_BYTES, and a longer one by its first 256 bytes, which are charged before they are read, so that the work of a Filter item is bounded and charged whatever the length of its name.
 const spellFilter = (bytes: Uint8Array): string => {
   if (bytes.length > LONGEST_FILTER_NAME) {
     currentMeter().charge(Math.min(bytes.length, MAX_QUOTED_NAME_BYTES));
   }
-  return String.fromCharCode(...bytes.slice(0, MAX_QUOTED_NAME_BYTES));
+  return quotedName(bytes);
 };
 
 // The names of a stream's filters, read as readStreamFilters reads them, without copying a DecodeParms dictionary, a name that names no filter spelled as spellFilter spells it. A Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items is refused with ResourceLimitError `render-filter-stages` before either is read, and their items are charged first. `whose` names the stream for the refusal, as `its`.

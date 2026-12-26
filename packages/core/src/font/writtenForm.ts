@@ -3,6 +3,7 @@ import type { PdfObject } from '../object/pdfObject.ts';
 
 import { compareBytes } from '../bytes/compareBytes.ts';
 import { allocateBytes } from '../error/allocation.ts';
+import { realNumber } from '../object/objectValues.ts';
 import { forEachEntry, nullEntriesOf } from '../object/pdfDictionaryEntries.ts';
 
 /** A value's canonical form (`writtenForm`), and the steps `deepEqual` takes comparing the value with an equal one, with the value on the left and on the right. */
@@ -154,7 +155,7 @@ export const writtenForm = (value: PdfObject, limit: number): WrittenForm => {
         }
         break;
       case 'real': {
-        const number = typeof item.value === 'number' ? item.value : Number(item.value.numerator) / Number(item.value.denominator);
+        const number = realNumber(item.value);
         // NaN is unequal to itself, so a value holding it equals no value.
         if (Number.isNaN(number)) {
           incomparable = true;

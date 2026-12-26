@@ -104,6 +104,12 @@ describe('icc text tags', () => {
     expect(readIccText(text, 0, text.length)).toBe('Hello');
   });
 
+  it('reads the bytes past ASCII that a desc or text tag may not hold in windows-1252', () => {
+    // "Ink" and TRADE MARK SIGN, 99 in windows-1252.
+    const ink = [0x49, 0x6e, 0x6b, 0x99, 0];
+    expect([read(descTag(5, ink, 20)), read(Uint8Array.from([...new TextEncoder().encode('text\0\0\0\0'), ...ink]))]).toStrictEqual(['Ink\u2122', 'Ink\u2122']);
+  });
+
   // ICC.1:2022, 10.15 leaves the choice of record to the reader; this reader takes en-US, then the first other English record, then the first record.
   it.each([
     { name: 'en-US among four records', locales: ['frFR', 'enGB', 'enUS', 'deDE'], expected: 'enUS' },

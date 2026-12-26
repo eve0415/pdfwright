@@ -10,6 +10,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
 import { readLut } from './iccLut.ts';
 import { readMultiLut } from './iccMultiLut.ts';
+import { iccSignature } from './iccSignature.ts';
 import { colorSpaceChannels, parseBorrowedIccStructure, parseIccStructure } from './iccStructure.ts';
 import { readCurve, readSf32, readXyz } from './iccTags.ts';
 import { readIccText } from './iccText.ts';
@@ -117,7 +118,7 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
       if (tag === undefined) {
         continue;
       }
-      const type = new TextDecoder('ascii').decode(structure.bytes.subarray(tag.offset, tag.offset + 4));
+      const type = iccSignature(structure.bytes, tag.offset);
       if ((type === 'mAB ' && prefix === 'B2A') || (type === 'mBA ' && prefix === 'A2B')) {
         throw new InvalidProfileError('ICC LUT type disagrees with direction', 'tag-type-mismatch', { offset: tag.offset, tag: tag.signature });
       }

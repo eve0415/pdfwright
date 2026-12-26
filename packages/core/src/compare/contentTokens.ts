@@ -11,6 +11,7 @@ import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.t
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { latin1, realNumber } from '../object/objectValues.ts';
 import { byteRange } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS, singleItemArrayRun } from '../object/valueWalk.ts';
@@ -50,7 +51,7 @@ export const canonical = (value: PdfDirectObject, long: Array<MemoryStreamBytes>
   switch (value.kind) {
     case 'integer':
     case 'real': {
-      return `n${String(typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator))}`;
+      return `n${String(realNumber(value.value))}`;
     }
     case 'name': {
       return `/${spelled(value.bytes, long)}`;
@@ -169,12 +170,10 @@ const canonicalDeep = (root: Container, long: Array<MemoryStreamBytes>): string 
   }
 };
 
-const operatorText = (lexer: Lexer, token: Token): string => {
-  const decoder = new TextDecoder('latin1');
-  return streamSpans(byteRange(lexer.source, token.start, token.end))
-    .map(span => decoder.decode(span))
+const operatorText = (lexer: Lexer, token: Token): string =>
+  streamSpans(byteRange(lexer.source, token.start, token.end))
+    .map(latin1)
     .join('');
-};
 
 export interface ContentTokenReader {
   readonly bytes: ByteView;

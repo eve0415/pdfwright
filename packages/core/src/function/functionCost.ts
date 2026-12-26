@@ -2,7 +2,7 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { FunctionResolver } from './pdfFunction.ts';
 
-import { numberOf } from '../object/objectValues.ts';
+import { dictionaryOf, numberOf } from '../object/objectValues.ts';
 import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -124,7 +124,7 @@ export const evaluationCost = (
     const direct = item?.kind === 'reference' ? resolve(item) : item;
     return direct?.kind === 'null' ? undefined : direct;
   };
-  const dictionary = object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
+  const dictionary = dictionaryOf(object);
   const items = (key: Uint8Array): ReadonlyArray<PdfDirectObject> => {
     const item = entry(dictionary, key);
     return item?.kind === 'array' ? item.items : [];

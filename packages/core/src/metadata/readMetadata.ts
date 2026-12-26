@@ -16,6 +16,8 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
+import { nameIs } from '../object/nameBytes.ts';
+import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter, mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
@@ -76,16 +78,6 @@ const TYPE = pdfName('Type').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const FILTER = pdfName('Filter').bytes;
 
-const nameIs = (value: PdfDirectObject | undefined, expected: string): boolean =>
-  value?.kind === 'name' && new TextDecoder('latin1').decode(value.bytes) === expected;
-
-const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
-  }
-  return value?.kind === 'stream' ? value.dictionary : undefined;
-};
-
 const ignore = (): void => {
   // Decoding warnings for a packet are reported by the packet's own findings.
 };
@@ -141,7 +133,7 @@ export class MetadataReader {
 
   private packetOf(reference: PdfReference, value: PdfStream): ReadXmp {
     // ISO 32000-1:2008, Table 315: Type "shall be Metadata for a metadata stream", and Subtype "shall be XML".
-    if (!nameIs(value.dictionary.get(TYPE), 'Metadata') || !nameIs(value.dictionary.get(SUBTYPE), 'XML')) {
+    if (!nameEquals(value.dictionary.get(TYPE), 'Metadata') || !nameEquals(value.dictionary.get(SUBTYPE), 'XML')) {
       this.report('metadata-dictionary', `the metadata stream ${String(reference.objectNumber)} lacks Type Metadata or Subtype XML`);
     }
     // ISO 32000-1:2008, 14.3.2, NOTE 2: the metadata "is visible as plain text to tools that are not PDF-aware only if the metadata stream is both unfiltered and unencrypted".
@@ -218,12 +210,12 @@ export class MetadataReader {
             work.push(element);
           }
         }
-        const entries = entriesOf(item);
+        const entries = dictionaryOf(item);
         if (entries === undefined) {
           continue;
         }
         for (const [key, entry] of entries.entries()) {
-          if (entry.kind === 'reference' && nameIs({ kind: 'name', bytes: key }, 'Metadata')) {
+          if (entry.kind === 'reference' && nameIs(key, 'Metadata')) {
             components.push({ owner: { kind: 'reference', objectNumber, generation }, reference: entry });
           } else if (entry.kind === 'dictionary' || entry.kind === 'array') {
             work.push(entry);
@@ -248,8 +240,8 @@ export class MetadataReader {
       }
       const reference: PdfReference = { kind: 'reference', objectNumber, generation };
       const value = this.resolve(reference);
-      const entries = entriesOf(value);
-      if (!nameIs(entries?.get(TYPE), 'Metadata') && !(value?.kind === 'stream' && nameIs(entries?.get(SUBTYPE), 'XML'))) {
+      const entries = dictionaryOf(value);
+      if (!nameEquals(entries?.get(TYPE), 'Metadata') && !(value?.kind === 'stream' && nameEquals(entries?.get(SUBTYPE), 'XML'))) {
         continue;
       }
       orphans.push(reference);

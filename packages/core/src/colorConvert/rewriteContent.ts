@@ -20,6 +20,7 @@ import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
+import { nameIs } from '../object/nameBytes.ts';
 import { latin1, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
@@ -256,18 +257,15 @@ const nameBytes = (operand: ContentOperand | undefined): Uint8Array => {
   return operand.bytes;
 };
 
-const nameText = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
-
 /** The rendering intent that a name in a file gives. */
 export const intentOf = (bytes: Uint8Array): RenderingIntent => {
-  const name = nameText(bytes);
-  if (name === 'Perceptual') {
+  if (nameIs(bytes, 'Perceptual')) {
     return 'perceptual';
   }
-  if (name === 'Saturation') {
+  if (nameIs(bytes, 'Saturation')) {
     return 'saturation';
   }
-  if (name === 'AbsoluteColorimetric') {
+  if (nameIs(bytes, 'AbsoluteColorimetric')) {
     return 'absoluteColorimetric';
   }
   // ISO 32000-1:2008, 8.6.5.8: an unrecognised intent defaults to RelativeColorimetric.

@@ -9,6 +9,7 @@ import type { DecodedStreams, ObjectStore, Spelling } from './objectStore.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { inMemory } from '../object/publicObject.ts';
 import { retainStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
@@ -591,7 +592,7 @@ export class EditedObjects implements ObjectResolver {
    * Size, Prev, XRefStm and ID describe the saved file and are the writers' own.
    */
   setTrailerEntry(key: Uint8Array, value: PdfDirectObject | undefined): void {
-    const name = new TextDecoder('latin1').decode(key);
+    const name = latin1(key);
     if (WRITER_KEYS.has(name)) {
       throw new InvalidArgumentError(`the trailer ${name} entry is written by the save`);
     }

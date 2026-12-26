@@ -309,7 +309,7 @@ const resolve: Resolver = (context, value) => {
   if (family?.kind !== 'name') {
     return invalid('colour-space family is not a name');
   }
-  const text = new TextDecoder('latin1').decode(family.bytes);
+  const text = latin1(family.bytes);
   if (text === 'ICCBased') {
     return icc(context, found.items[1]);
   }

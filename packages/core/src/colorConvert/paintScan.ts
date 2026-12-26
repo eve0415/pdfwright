@@ -29,6 +29,7 @@ import { WorkBudget } from '../error/workBudget.ts';
 import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
+import { dictionaryOf, latin1, nameEquals } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView, SpanView } from '../object/spanView.ts';
@@ -174,8 +175,6 @@ const NULL = { kind: 'null' } as const satisfies PdfDirectObject;
 // ISO 32000-1:2008, 8.6.8, Table 74, and 8.9.7, Table 94: the names that are no ColorSpace resource, in an operand of cs and CS and in an inline image, besides those of DeviceRGB, which reads DefaultRGB.
 const OPERAND_SPACES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceCMYK', 'Pattern']);
 const INLINE_SPACES: ReadonlySet<string> = new Set([...OPERAND_SPACES, 'G', 'CMYK']);
-
-const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -701,15 +700,6 @@ const factsKey = (invocation: Invocation): string => `${invocation.id}\u0001${in
 
 const integerIs = (value: PdfObject | undefined, expected: number): boolean => value?.kind === 'integer' && value.value === expected;
 
-const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
-  }
-  return value?.kind === 'stream' ? value.dictionary : undefined;
-};
-
-const nameIs = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && latin1(value.bytes) === text;
-
 const nameBytes = (value: PdfObject | undefined): Uint8Array => (value?.kind === 'name' ? value.bytes : new Uint8Array());
 
 const identityText = (value: PdfReference): string => `R${String(value.objectNumber)}.${String(value.generation)}`;
@@ -953,7 +943,7 @@ class PaintScan {
         this.resolvedSpaces.add(lookup.slot);
       }
       const named = this.lookUp(entry);
-      const form = xobject && named?.kind === 'stream' && nameIs(this.lookUp(named.dictionary.get(SUBTYPE)), 'Form') ? named : undefined;
+      const form = xobject && named?.kind === 'stream' && nameEquals(this.lookUp(named.dictionary.get(SUBTYPE)), 'Form') ? named : undefined;
       let text = entry === undefined ? '-' : this.canonical(entry, !sameBytes(lookup.category, PROPERTIES));
       if (form !== undefined) {
         // A form is compared by its dictionary and data, though a reference to one that a value holds stands for its identity.
@@ -973,8 +963,8 @@ class PaintScan {
    * ISO 32000-1:2008, Table 76: a shading pattern (PatternType 2) names its shading in its Shading entry; Table 78: a shading dictionary has a ShadingType and a ColorSpace.
    */
   private paintedShading(entry: PdfDirectObject | undefined, scope: Scope): { readonly space: string; readonly steps: number } | undefined {
-    const named = entriesOf(this.lookUp(entry));
-    const shading = integerIs(this.lookUp(named?.get(PATTERN_TYPE)), 2) ? entriesOf(this.lookUp(named?.get(SHADING))) : named;
+    const named = dictionaryOf(this.lookUp(entry));
+    const shading = integerIs(this.lookUp(named?.get(PATTERN_TYPE)), 2) ? dictionaryOf(this.lookUp(named?.get(SHADING))) : named;
     if (shading === undefined || this.lookUp(shading.get(SHADING_TYPE))?.kind !== 'integer') {
       return undefined;
     }
@@ -1006,7 +996,7 @@ class PaintScan {
     scope: Scope,
   ): { readonly space: string; readonly steps: number; readonly intent: boolean } | undefined {
     const image = this.lookUp(entry);
-    if (image?.kind !== 'stream' || !nameIs(this.lookUp(image.dictionary.get(SUBTYPE)), 'Image')) {
+    if (image?.kind !== 'stream' || !nameEquals(this.lookUp(image.dictionary.get(SUBTYPE)), 'Image')) {
       return undefined;
     }
     const mask = this.lookUp(image.dictionary.get(IMAGE_MASK));
@@ -1064,7 +1054,7 @@ class PaintScan {
 
   /** Whether `object`, which a reference names, is compared by its identity even by content: a Type 3 font or a form or PostScript XObject, which the passes convert by identity. */
   private comparedByIdentity(object: PdfObject | undefined): boolean {
-    const subtype = latin1(nameBytes(this.lookUp(entriesOf(object)?.get(SUBTYPE))));
+    const subtype = latin1(nameBytes(this.lookUp(dictionaryOf(object)?.get(SUBTYPE))));
     return (object?.kind === 'dictionary' && subtype === 'Type3') || (object?.kind === 'stream' && IDENTITY_XOBJECTS.has(subtype));
   }
 
@@ -1549,8 +1539,8 @@ class PaintScan {
     if (known !== undefined) {
       return known;
     }
-    const entries = entriesOf(this.lookUp(value));
-    if (entries === undefined || !nameIs(this.lookUp(entries.get(SUBTYPE)), 'Type3')) {
+    const entries = dictionaryOf(this.lookUp(value));
+    if (entries === undefined || !nameEquals(this.lookUp(entries.get(SUBTYPE)), 'Type3')) {
       this.fonts.set(id, OTHER_FONT);
       return OTHER_FONT;
     }
@@ -1660,11 +1650,11 @@ class PaintScan {
       const stream = this.lookUp(value);
       const subtype = stream?.kind === 'stream' ? this.lookUp(stream.dictionary.get(SUBTYPE)) : undefined;
       // ISO 32000-1:2008, 8.9.6.2: an image mask paints with the nonstroking colour, and any other image with colours of its own.
-      if (stream?.kind === 'stream' && nameIs(subtype, 'Image')) {
+      if (stream?.kind === 'stream' && nameEquals(subtype, 'Image')) {
         const mask = this.lookUp(stream.dictionary.get(IMAGE_MASK));
         sink.paints[site] = mask?.kind === 'boolean' && mask.value ? { fill: true, stroke: false } : NO_PAINT;
       }
-      if (stream?.kind !== 'stream' || !nameIs(subtype, 'Form')) {
+      if (stream?.kind !== 'stream' || !nameEquals(subtype, 'Form')) {
         continue;
       }
       if (value?.kind !== 'reference') {
@@ -1744,7 +1734,7 @@ class PaintScan {
       charge(1 + name.length);
       const value = patterns?.get(name);
       const pattern = this.lookUp(value);
-      const entries = entriesOf(pattern);
+      const entries = dictionaryOf(pattern);
       const type = this.lookUp(entries?.get(PATTERN_TYPE));
       // ISO 32000-1:2008, Table 75: a coloured tiling pattern (PaintType 1) sets its colours in its content; an uncoloured one shall not.
       if (pattern?.kind === 'stream' && value?.kind === 'reference' && integerIs(type, 1) && integerIs(this.lookUp(pattern.dictionary.get(PAINT_TYPE)), 1)) {
@@ -1946,12 +1936,12 @@ class PaintScan {
       const stream = this.lookUp(value);
       const entries = stream?.kind === 'stream' ? stream.dictionary : undefined;
       const subtype = this.lookUp(entries?.get(SUBTYPE));
-      if (nameIs(subtype, 'Image')) {
+      if (nameEquals(subtype, 'Image')) {
         const mask = this.lookUp(entries?.get(IMAGE_MASK));
         node.fill ||= mask?.kind === 'boolean' && mask.value;
         continue;
       }
-      if (stream?.kind !== 'stream' || value?.kind !== 'reference' || !nameIs(subtype, 'Form')) {
+      if (stream?.kind !== 'stream' || value?.kind !== 'reference' || !nameEquals(subtype, 'Form')) {
         addStencil(node, BOTH_STENCIL);
         continue;
       }
@@ -2380,9 +2370,9 @@ class PaintScan {
     if (reach !== undefined) {
       this.pageReaches.push(reach);
     }
-    const annotations = this.lookUp(entriesOf(this.lookUp(entry.reference))?.get(ANNOTS));
+    const annotations = this.lookUp(dictionaryOf(this.lookUp(entry.reference))?.get(ANNOTS));
     for (const annotation of annotations?.kind === 'array' ? annotations.items : []) {
-      const appearances = this.dictionary(entriesOf(this.lookUp(annotation))?.get(AP));
+      const appearances = this.dictionary(dictionaryOf(this.lookUp(annotation))?.get(AP));
       // ISO 32000-1:2008, Table 168: each appearance entry is a stream or a subdictionary of streams keyed by appearance state.
       for (const state of appearances === undefined ? [] : APPEARANCE_STATES) {
         const value = appearances?.get(state);
@@ -2508,8 +2498,8 @@ class PaintScan {
       });
     }
     for (const value of found.fonts) {
-      const entries = entriesOf(this.walkRead(value));
-      if (entries === undefined || !nameIs(this.walkRead(entries.get(SUBTYPE)), 'Type3')) {
+      const entries = dictionaryOf(this.walkRead(value));
+      if (entries === undefined || !nameEquals(this.walkRead(entries.get(SUBTYPE)), 'Type3')) {
         continue;
       }
       // A glyph that nothing shows paints nothing, so it keeps the conversion it had before shown glyphs were followed: with its font's Resources, or the resource dictionary that names a font without them.
@@ -2548,7 +2538,7 @@ class PaintScan {
     if (value?.kind === 'reference' && !this.firstWalk(`${latin1(key)} ${referenceKey(value)}`)) {
       return [];
     }
-    return [...(entriesOf(this.walkRead(value))?.entries() ?? [])].map(([, item]) => item);
+    return [...(dictionaryOf(this.walkRead(value))?.entries() ?? [])].map(([, item]) => item);
   }
 
   /**
@@ -2558,9 +2548,9 @@ class PaintScan {
    */
   fallbackWalk(page: PageRoot): void {
     const items: Array<WalkItem> = [{ kind: 'resources', key: `page ${String(page.scope.dictionary)}`, value: pdfDictionary(page.scope.entries) }];
-    const annotations = this.walkRead(entriesOf(this.walkRead(page.reference))?.get(ANNOTS));
+    const annotations = this.walkRead(dictionaryOf(this.walkRead(page.reference))?.get(ANNOTS));
     for (const annotation of annotations?.kind === 'array' ? annotations.items : []) {
-      const appearances = entriesOf(this.walkRead(entriesOf(this.walkRead(annotation))?.get(AP)));
+      const appearances = dictionaryOf(this.walkRead(dictionaryOf(this.walkRead(annotation))?.get(AP)));
       for (const state of appearances === undefined ? [] : APPEARANCE_STATES) {
         const value = appearances?.get(state);
         const found = this.walkRead(value);
@@ -2575,7 +2565,7 @@ class PaintScan {
     for (let item = items.pop(); item !== undefined; item = items.pop()) {
       const reference = item.value?.kind === 'reference' ? referenceKey(item.value) : undefined;
       if (item.kind === 'resources') {
-        const resources = this.firstWalk(item.key) ? entriesOf(this.walkRead(item.value)) : undefined;
+        const resources = this.firstWalk(item.key) ? dictionaryOf(this.walkRead(item.value)) : undefined;
         if (resources !== undefined) {
           this.walkDictionary(resources, page, items);
         }
@@ -2584,9 +2574,9 @@ class PaintScan {
       if (!this.firstWalk(reference === undefined ? undefined : `${item.kind} ${reference}`)) {
         continue;
       }
-      const entries = entriesOf(this.walkRead(item.value));
+      const entries = dictionaryOf(this.walkRead(item.value));
       // ISO 32000-1:2008, Table 112: a Type 3 font without Resources looks its names up in the page's resources, which the walk goes through already.
-      if (item.kind === 'font' && !nameIs(this.walkRead(entries?.get(SUBTYPE)), 'Type3')) {
+      if (item.kind === 'font' && !nameEquals(this.walkRead(entries?.get(SUBTYPE)), 'Type3')) {
         continue;
       }
       const resources = entries?.get(RESOURCES);
@@ -2614,9 +2604,9 @@ class PaintScan {
     }
     // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary, and its SMask a soft-mask dictionary whose G is a transparency group (11.6.5.2, Table 144).
     const states = stateValues.map(value => {
-      const state = entriesOf(this.walkRead(value));
+      const state = dictionaryOf(this.walkRead(value));
       const font = this.walkRead(state?.get(FONT));
-      return { font: font?.kind === 'array' ? [font.items[0]] : [], mask: entriesOf(this.walkRead(state?.get(SOFT_MASK))) };
+      return { font: font?.kind === 'array' ? [font.items[0]] : [], mask: dictionaryOf(this.walkRead(state?.get(SOFT_MASK))) };
     });
     this.fallbackRoots(resources, page, { patterns, fonts: [...fonts, ...states.flatMap(state => state.font)] });
     for (const value of fonts) {
@@ -2678,7 +2668,7 @@ const scanShadingIntents = (
     if (resources.has(SHADING)) {
       return true;
     }
-    return [...categories.entries(resources, PATTERN)].some(([, value]) => integerIs(scan.lookUp(entriesOf(scan.lookUp(value))?.get(PATTERN_TYPE)), 2));
+    return [...categories.entries(resources, PATTERN)].some(([, value]) => integerIs(scan.lookUp(dictionaryOf(scan.lookUp(value))?.get(PATTERN_TYPE)), 2));
   };
   for (const { index, entry, entries: resources, first } of pageResources(internals)) {
     const carriers = resourceCarriers(internals, { index, reference: entry.reference, resources }, seen);
@@ -2711,7 +2701,7 @@ const scanShadingIntents = (
         ) {
           scan.visitFallback({ kind: 'pattern', reference: owner.reference, stream: object, scope, ownResources: true, page: root });
         } else if (carrier.role === 'type3') {
-          const entries = entriesOf(object);
+          const entries = dictionaryOf(object);
           if (entries !== undefined) {
             scan.fallbackFont(entries, owner.kind === 'object' ? owner.reference : undefined, { scope, ownResources: true, page: root });
           }

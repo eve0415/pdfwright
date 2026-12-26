@@ -16,6 +16,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
@@ -69,8 +70,6 @@ const TYPE = pdfName('Type').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 // ISO 32000-1:2008, Table 5: these entries describe how a stream's data is encoded or where it is kept, and the new packet is written unfiltered in the file.
 const STREAM_DATA_KEYS = new Set(['Length', 'Filter', 'DecodeParms', 'DL', 'F', 'FFilter', 'FDecodeParms']);
-
-const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
 // An identifier may be written as text or, as XMP Part 1 7.5 allows for a URI simple value, as rdf:resource.
 const packetText = (packet: ReadPacket | undefined, name: string): string | undefined => {

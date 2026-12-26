@@ -24,6 +24,7 @@ import { nextTag, subsetTagOf } from '../font/embed/fontNames.ts';
 import { listSubsetTags } from '../inspect/fonts/listSubsetTags.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { copySourceSpans, heldContiguousBytes, isSourceStreamBytes } from '../object/streamBytes.ts';
@@ -135,14 +136,6 @@ const ACTION_TYPES = new Set([
 const NO_COPY = -1;
 // The closure index of an object whose references are copied as null because it is document structure.
 const SEVERED = -1;
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 /** What the copy resolves objects through. */
 type ObjectReader = Pick<EditedObjects, 'generationOf' | 'resolve'>;

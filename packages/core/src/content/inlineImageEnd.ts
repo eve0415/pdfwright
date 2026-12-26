@@ -7,7 +7,7 @@ import type { InlineImageParameters } from './inlineImageParameters.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeWithEnds, MAX_FILTER_ENTRIES } from '../filter/decodeStream.ts';
-import { numberOf } from '../object/objectValues.ts';
+import { latin1, numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView } from '../object/spanView.ts';
@@ -122,8 +122,6 @@ const INLINE_FILTERS: ReadonlyMap<string, string> = new Map([
   ['CCITTFaxDecode', 'CCITTFaxDecode'],
   ['DCTDecode', 'DCTDecode'],
 ]);
-
-const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
 /** The offset after the EOI marker of the JPEG at the start of `bytes`, or undefined when the bytes are not a JPEG whose markers lead to one (`jpegEoiEnd`), each byte read once. */
 export const jpegEnd = (bytes: ByteView): number | undefined => {

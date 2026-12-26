@@ -170,7 +170,7 @@ const filterNames = (scan: ImageScan, image: PdfStream): Array<string> => {
     if (resolved?.kind !== 'name') {
       return invalid('image filter is not a name');
     }
-    const name = new TextDecoder('latin1').decode(resolved.bytes);
+    const name = latin1(resolved.bytes);
     if (name === 'DCT') {
       return 'DCTDecode';
     }

@@ -8,6 +8,7 @@ import type { ReadProperty, XmpValue } from './xmp/readXmp.ts';
 import type { ManagedValues } from './xmp/writeXmp.ts';
 
 import { parsePdfDate, pdfDateObject, pdfDateText } from '../date/pdfDate.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, pdfName, pdfString } from '../object/pdfObject.ts';
 
 import { pdfTextString } from './documentInfo.ts';
@@ -66,15 +67,6 @@ export interface ResolvedInput {
   /** The keys whose packet property is left as it is. */
   readonly kept: ReadonlySet<MappedKey>;
 }
-
-// Each byte as the code point of the same value, so that bytes above 0x7F are shown as they are stored; a loop, since spreading a long string's bytes can exceed the engine's argument limit.
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 const KEEP = { kind: 'keep' } as const;
 const REMOVE = { kind: 'remove' } as const;

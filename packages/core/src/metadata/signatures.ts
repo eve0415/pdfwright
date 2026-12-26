@@ -3,6 +3,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { ParseError } from '../error/parseError.ts';
+import { nameIs } from '../object/nameBytes.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 const ROOT = pdfName('Root').bytes;
@@ -77,7 +78,7 @@ const populatedSignatureField = (deref: Dereference, acroForm: PdfDirectObject |
         continue;
       }
       const type = deref(field.entries.get(FT));
-      const signature = type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) === 'Sig' : next.signature;
+      const signature = type?.kind === 'name' ? nameIs(type.bytes, 'Sig') : next.signature;
       const value = deref(field.entries.get(V)) ?? next.inheritedValue;
       if (signature && value !== undefined && value.kind !== 'null') {
         return true;

@@ -316,7 +316,7 @@ export const placeSelection = ({ page, content, selection, unlayered, budget, ou
   }
   for (const { reference, resources: held } of pruned.holders) {
     const holder = sourceDeref(reference);
-    const original = holder?.kind === 'stream' ? holder.dictionary : holder?.kind === 'dictionary' ? holder.entries : undefined;
+    const original = dictionaryOf(holder);
     for (const id of ids.get(referenceKey(reference)) ?? []) {
       const copy = page.at(id);
       const copied = copy?.kind === 'stream' ? copy.dictionary : copy?.value.kind === 'dictionary' ? copy.value.entries : undefined;

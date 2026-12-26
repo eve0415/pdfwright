@@ -7,6 +7,7 @@ import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pdfDocEncodingUnicode } from '../font/encoding/simpleEncodings.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfString } from '../object/pdfObject.ts';
 import { TextBuffer } from '../unicode/textBuffer.ts';
@@ -339,14 +340,6 @@ export const decodeTextString = (bytes: Uint8Array, version: number): TextString
     return readUtf8(bytes);
   }
   return readPdfDoc(bytes);
-};
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
 };
 
 // ISO 32000-1:2008, 14.3.3: "The value associated with any key not specifically mentioned in Table 317 shall be a text string"; Trapped is a name.

@@ -7,6 +7,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
@@ -34,14 +35,6 @@ const STRAY_SPELLINGS: ReadonlySet<string> = new Set([')', '>', ']', '>>', '{', 
 
 const refuse = (index: number, message: string): never => {
   throw new InvalidArgumentError(`writeContentOperations: operation ${String(index)} ${message}`, 'content-operation');
-};
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
 };
 
 // The one token that bytes of regular characters alone lex as, or undefined for bytes that are not one regular token within the reader's token cap (ISO 32000-1:2008, 7.2.2).

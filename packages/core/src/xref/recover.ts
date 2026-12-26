@@ -13,6 +13,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { STOP_POLL_BYTES, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { dictionaryOf, latin1, nameOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -231,24 +232,6 @@ const quiet = ({ maxTokenBytes, maxObjectBytes }: LexLimits): LexContext => ({
   names: new Map(),
 });
 
-const typeName = (value: PdfObject): string => {
-  let entries: PdfDictionaryEntries | undefined;
-  if (value.kind === 'dictionary') {
-    ({ entries } = value);
-  } else if (value.kind === 'stream') {
-    entries = value.dictionary;
-  }
-  const type = entries?.get(TYPE);
-  if (type?.kind !== 'name') {
-    return '';
-  }
-  let text = '';
-  for (const byte of type.bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
-
 const isBoundary = (byte: number | undefined): boolean => byte === undefined || !isRegular(byte);
 
 const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
@@ -259,14 +242,6 @@ const skipDigitsForward = (source: ByteSource, start: number): number => {
     position++;
   }
   return position;
-};
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
 };
 
 // CWE-834: a walk back from one keyword obj has no length bound of its own, and its bytes lie before the keyword, which the scan has charged already, so it charges nothing; it asks the running operation's stop checks each time it has walked another STOP_POLL_BYTES, counted on its own, so that it moves no ask of the charged work after it.
@@ -598,7 +573,7 @@ class Scanner {
     if (objectNumber > MAX_OBJECT_NUMBER || generation > MAX_GENERATION) {
       return keyword + OBJ.length;
     }
-    const type = typeName(value);
+    const type = nameOf(dictionaryOf(value)?.get(TYPE));
     if (type === 'XRef' && value.kind === 'stream') {
       this.trailers.push(value.dictionary);
     }

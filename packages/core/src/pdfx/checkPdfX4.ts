@@ -84,13 +84,8 @@ const xmpText = (metadata: DocumentMetadata, namespace: string, localName: strin
   return value?.kind === 'text' ? value.text : undefined;
 };
 
-const entriesOf = (context: Context, value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined => {
-  const resolved = context.internals.objects.deref(value);
-  if (resolved?.kind === 'dictionary') {
-    return resolved.entries;
-  }
-  return resolved?.kind === 'stream' ? resolved.dictionary : undefined;
-};
+const entriesOf = (context: Context, value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined =>
+  dictionaryOf(context.internals.objects.deref(value));
 // ISO 32000-1:2008, 7.3.10: an indirect reference may stand wherever a direct object may appear.
 const resolvedName = (context: Context, value: PdfDirectObject | undefined): string | undefined => nameOf(context.internals.objects.deref(value));
 const resolvedText = (context: Context, entries: PdfDictionaryEntries, name: string): string | undefined => {

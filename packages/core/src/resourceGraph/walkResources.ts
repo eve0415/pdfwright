@@ -9,7 +9,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../font/loadFont.ts';
-import { latin1 } from '../object/objectValues.ts';
+import { dictionaryOf, latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
@@ -37,13 +37,6 @@ const APPEARANCES = [
   ['R', pdfName('R').bytes],
   ['D', pdfName('D').bytes],
 ] as const;
-
-const dictionaryOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
-  }
-  return value?.kind === 'stream' ? value.dictionary : undefined;
-};
 
 const referenceKey = (value: PdfDirectObject | undefined): string | undefined =>
   value?.kind === 'reference' ? `${String(value.objectNumber)}.${String(value.generation)}` : undefined;

@@ -8,6 +8,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deterministicPow } from '../number/deterministicMath.ts';
+import { numberOf } from '../object/objectValues.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { optionalCurrentMeter } from '../operation/operation.ts';
@@ -53,13 +54,11 @@ export const entryReader =
     direct(entryNamed(entries, name), resolve);
 
 export const numeric = (value: PdfObject | undefined, name: string): number => {
-  if (value?.kind === 'integer') {
-    return value.value;
+  const number = numberOf(value);
+  if (number === undefined) {
+    throw new ParseError(`function ${name} must be a number`, 0);
   }
-  if (value?.kind === 'real') {
-    return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
-  }
-  throw new ParseError(`function ${name} must be a number`, 0);
+  return number;
 };
 
 export const numberArray = (value: PdfObject | undefined, name: string, resolve: FunctionResolver): Array<number> => {

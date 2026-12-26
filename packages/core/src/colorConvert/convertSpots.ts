@@ -220,8 +220,7 @@ const checkNChannel = (context: SpotContext, original: Extract<PdfDirectObject, 
   if (attributes?.kind !== 'dictionary') {
     return;
   }
-  const subtype = internals.objects.deref(attributes.entries.get(pdfName('Subtype').bytes));
-  if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'NChannel') {
+  if (!nameEquals(internals.objects.deref(attributes.entries.get(pdfName('Subtype').bytes)), 'NChannel')) {
     return;
   }
   const process = internals.objects.deref(attributes.entries.get(pdfName('Process').bytes));

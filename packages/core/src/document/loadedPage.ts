@@ -17,6 +17,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect, copyObject } from '../object/cloneObject.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -135,7 +136,7 @@ export const numberValue = (value: PdfObject | undefined, where: string): number
   if (value?.kind === 'real') {
     return typeof value.value === 'number' ? value.value : Number(formatLength(value.value, DEFAULT_FRACTION_DIGITS));
   }
-  const found = value?.kind === 'invalid' ? `the token ${new TextDecoder('latin1').decode(value.bytes)}` : (value?.kind ?? 'nothing');
+  const found = value?.kind === 'invalid' ? `the token ${latin1(value.bytes)}` : (value?.kind ?? 'nothing');
   throw new ParseError(`${where} must be a number but is ${found}`, 0);
 };
 
@@ -166,14 +167,6 @@ export interface InheritedCache {
 }
 
 export const createInheritedCache = (): InheritedCache => ({ pages: new WeakMap(), ancestors: new WeakMap(), failed: new Map() });
-
-const keyText = (key: Uint8Array): string => {
-  let text = '';
-  for (const byte of key) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 const remember = <Holder extends object>(holders: WeakMap<Holder, Map<string, Inheritance>>, holder: Holder, name: string, inheritance: Inheritance): void => {
   let values = holders.get(holder);
@@ -254,7 +247,7 @@ export const inherited = (
   entry: PageEntry,
   { key, cache }: { key: Uint8Array; cache?: InheritedCache | undefined },
 ): Found | undefined => {
-  const name = cache === undefined ? '' : keyText(key);
+  const name = cache === undefined ? '' : latin1(key);
   const known = cache?.pages.get(entry)?.get(name);
   if (known !== undefined) {
     return settle(known);

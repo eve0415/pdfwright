@@ -12,7 +12,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { dictionaryOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, numbersOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -80,7 +80,7 @@ const categoryKey = (value: PdfDirectObject | undefined, resources: PdfDictionar
   if (category?.kind === 'reference') {
     return referenceKey(category);
   }
-  return value?.kind === 'reference' ? `${referenceKey(value)} ${new TextDecoder('latin1').decode(key)}` : undefined;
+  return value?.kind === 'reference' ? `${referenceKey(value)} ${latin1(key)}` : undefined;
 };
 
 const remembered = <T>(memo: Map<string, T>, key: string | undefined, find: () => T): T => {

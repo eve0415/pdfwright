@@ -10,6 +10,7 @@ import type { DocumentRecords, GroupRecord } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
 import type { PdfShading, ShadingOptions } from './shading.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -156,7 +157,7 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
     },
     iccBased: (iccOptions): IccBased => {
       const { components, data, object } = iccSpaceStream(iccOptions);
-      const existing = iccSpaces.find(entry => entry.data.length === data.length && entry.data.every((byte, index) => byte === data[index]));
+      const existing = iccSpaces.find(entry => sameBytes(entry.data, data));
       if (existing !== undefined) {
         return existing.space;
       }

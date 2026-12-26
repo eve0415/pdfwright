@@ -16,6 +16,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, readName } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
@@ -108,7 +109,7 @@ const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: 
   if ((existing !== undefined && existing.plan !== plan) || (existing === undefined && plan.clone && scope.kept.has(key))) {
     const reused = scope.generated.names.get(plan);
     if (reused !== undefined) {
-      scope.nameEdits.push({ start: use.start, end: use.end, text: `/${new TextDecoder('ascii').decode(reused)} Do` });
+      scope.nameEdits.push({ start: use.start, end: use.end, text: `/${latin1(reused)} Do` });
       return;
     }
     const category = internals.objects.deref(scope.resources.get(XOBJECT));
@@ -122,7 +123,7 @@ const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: 
       scope.generated.next = index + 1;
       scope.generated.names.set(plan, name);
       scope.assignments.set(generatedKey, { name, plan });
-      scope.nameEdits.push({ start: use.start, end: use.end, text: `/${new TextDecoder('ascii').decode(name)} Do` });
+      scope.nameEdits.push({ start: use.start, end: use.end, text: `/${latin1(name)} Do` });
       return;
     }
   }

@@ -348,7 +348,7 @@ export class PaintColours {
     }
     const pattern = use.pattern;
     const value = pattern.value?.kind === 'reference' ? this.read(pattern.value) : pattern.value;
-    const dictionary = value?.kind === 'stream' ? value.dictionary : dictionaryOf(value);
+    const dictionary = dictionaryOf(value);
     const type = numberOf(this.read(dictionary?.get(PATTERN_TYPE)));
     // A pattern is named as the stream whose scn chose it names it; one that is not an indirect object is keyed by the stream that holds the paint, so that its warning is one for that stream.
     const named = (kind: string) => (): NamedPattern => {
@@ -389,7 +389,7 @@ export class PaintColours {
   // The ColorSpace of a shading as a paint would list it, or undefined when the shading is not a dictionary or stream.
   private shadingSpace(shading: PdfObject | undefined): ColorSpaceUse | undefined {
     const object = this.read(shading);
-    const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
+    const dictionary = dictionaryOf(object);
     return dictionary === undefined
       ? undefined
       : { space: this.read(dictionary.get(COLOR_SPACE)), resourceName: undefined, components: [], pattern: undefined };
@@ -410,7 +410,7 @@ export class PaintColours {
     event?: PaintEvent,
   ): ShadingPaint | 'omitted' | undefined {
     const object = this.read(shading);
-    const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
+    const dictionary = dictionaryOf(object);
     if (dictionary === undefined) {
       throw new ParseError('the shading is not a dictionary or stream', 0);
     }
@@ -554,7 +554,7 @@ export class PaintColours {
   /** A shading's BBox in shading space as left, bottom, right and top (ISO 32000-1:2008, 8.7.4.5.1, Table 78), or undefined when it has none or it is not four numbers. */
   shadingBox(shading: PdfObject | undefined): readonly [number, number, number, number] | undefined {
     const object = this.read(shading);
-    const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
+    const dictionary = dictionaryOf(object);
     const [x0, y0, x1, y1] = finiteNumbersOf(this.document, dictionary?.get(BBOX), 4) ?? [];
     return x0 !== undefined && y0 !== undefined && x1 !== undefined && y1 !== undefined
       ? [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]

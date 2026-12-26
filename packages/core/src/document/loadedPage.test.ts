@@ -17,6 +17,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 
 import { objectText, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
+import { numberValue } from './loadedPage.ts';
 import { ObjectStore } from './objectStore.ts';
 import { rect } from './rect.ts';
 
@@ -38,6 +39,13 @@ const load = (extra: string, objects: ReadonlyArray<TestObject> = []): LoadedDoc
   );
 
 describe('page rectangles', () => {
+  // A TextDecoder labeled latin1 reads windows-1252, in which 82 is U+201A.
+  it('quotes a token that is no number one character a byte', () => {
+    const token = { kind: 'invalid', bytes: Uint8Array.of(0x31, 0x82), reason: 'malformed-number' } as const;
+    expect(() => numberValue(token, 'MediaBox[0]')).toThrow(ParseError);
+    expect(() => numberValue(token, 'MediaBox[0]')).toThrow('the token 1\u0082');
+  });
+
   it('returns independent box objects, rectangles and ancestor references', () => {
     const names = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const;
     for (const own of [false, true]) {

@@ -138,6 +138,7 @@ const ESCAPES: ReadonlyMap<number, number> = new Map([
   [0x5c, 0x5c],
 ]);
 
+// The text `latin1` of object/objectValues.ts gives bytes[start, end), without a view made of them, since this runs for every name read.
 const latin1 = (bytes: Uint8Array, start: number, end: number): string => {
   let text = '';
   for (let index = start; index < end; index++) {

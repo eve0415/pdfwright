@@ -1,10 +1,10 @@
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CalculatorWord } from './calculatorFunction.ts';
 import type { EntryReader, FunctionResolver } from './pdfFunction.ts';
 
 import { largestValue, readBits } from '../bytes/readBits.ts';
 import { deterministicPow } from '../number/deterministicMath.ts';
+import { dictionaryOf } from '../object/objectValues.ts';
 import { repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -492,8 +492,7 @@ export const createBoundedFunctionReader = (resolver: FunctionResolver): ((value
     return built;
   };
   const build = (object: PdfObject): BoundedFunction => {
-    const dictionary: PdfDictionaryEntries | undefined =
-      object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
+    const dictionary = dictionaryOf(object);
     // 7.3.7: Ghostscript 10.05.1 reads the first of repeated keys, the others the last; Table 38: FunctionType is an integer, and Poppler 25.03 refuses a real.
     if (dictionary === undefined || repeatsKeys(dictionary) || entryReader(dictionary, resolve)('FunctionType')?.kind !== 'integer') {
       return NEVER;

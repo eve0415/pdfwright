@@ -7,6 +7,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { LongNameKeys } from '../object/longNameKeys.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 
 import { quotedBytes } from './loadWarning.ts';
@@ -27,14 +28,6 @@ export interface SourceEntry {
   readonly keyEnd: number;
   readonly node: SourceNode;
 }
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 const fail = (lexer: Lexer, message: string, token: Token): never => {
   throw new ParseError(message, lexer.base + token.start);
