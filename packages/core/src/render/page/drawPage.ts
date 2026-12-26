@@ -58,7 +58,7 @@ import { paintParts, paintRawPath } from './drawPath.ts';
 import { glyphSubpaths, shapePath } from './drawText.ts';
 import { GlyphUnion } from './glyphUnion.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
-import { paintStream } from './paintColour.ts';
+import { appendedSpace, paintStream } from './paintColour.ts';
 import { bufferLimitName } from './renderWarnings.ts';
 import { referenceSubject } from './warningSubject.ts';
 
@@ -168,6 +168,34 @@ interface Part {
   readonly shading?: ShadingPaint | undefined;
   readonly tiling?: TilingPaint | undefined;
 }
+
+// The spaces a path's or a text paint uses: the fill space, at index 0, where it `fills`, and the stroke space at `strokeIndex`, which follows the fill space where the paint also fills (PaintEvent.colorSpaces), undefined for a paint that does not stroke.
+interface PaintRoles {
+  readonly fills: boolean;
+  readonly strokeIndex: number | undefined;
+}
+
+// A path is filled and stroked as its operator says (ISO 32000-1:2008, 8.5.3.1), and text as its rendering mode does (9.3.6, Table 106).
+const paintRoles = ({ kind, state }: PaintEvent, shape: 'path' | 'glyphs'): PaintRoles => {
+  const fills = shape === 'path' ? kind === 'fill' || kind === 'fill-stroke' : FILLING_MODES.has(state.renderMode);
+  const strokes = shape === 'path' ? kind === 'stroke' || kind === 'fill-stroke' : STROKING_MODES.has(state.renderMode);
+  return { fills, strokeIndex: strokes ? (fills ? 1 : 0) : undefined };
+};
+
+// The part of a paint that is in a tiling pattern: the pattern, the alpha from 0 to 255 and the index of the space the pattern is in.
+interface TiledPart {
+  readonly tiling: TilingPaint;
+  readonly alpha: number;
+  readonly space: number;
+}
+
+// The part of a paint that waits for its tiling pattern's cell, of which `oneObject` leaves at most one.
+const tiledPart = (fill: Part | undefined, stroke: Part | undefined, { strokeIndex }: PaintRoles): TiledPart | undefined => {
+  if (fill?.tiling !== undefined) {
+    return { tiling: fill.tiling, alpha: fill.alpha, space: 0 };
+  }
+  return stroke?.tiling === undefined ? undefined : { tiling: stroke.tiling, alpha: stroke.alpha, space: strokeIndex ?? 0 };
+};
 
 // The subject a soft mask is warned of under, its group's reference.
 const maskSubject = (mask: SoftMask): string => (mask.group === undefined ? 'soft-mask' : referenceSubject(mask.group));
@@ -963,10 +991,10 @@ export class PageDrawer {
   }
 
   /**
-   * Holds a paint whose part is in a tiling pattern, at `alpha` from 0 to 255, until the pattern's cell for `space` is drawn, with the pixels it can reach: those its clip leaves within the frame it is drawn into, within its soft mask's box where the mask is 0 outside it, and within `reach` where the caller knows more.
+   * Holds a paint whose part is in a tiling pattern, `tiled`, until the pattern's cell for its space is drawn, with the pixels it can reach: those its clip leaves within the frame it is drawn into, within its soft mask's box where the mask is 0 outside it, and within `reach` where the caller knows more.
    * A paint at alpha 0, or one that reaches no pixel, is not held and returns false, so that it is drawn as in one colour, with no tile and no warning, since no colour it takes can show; its cell's events are then discarded.
    */
-  private hold(sequence: number, space: number, tiling: TilingPaint, alpha: number, draw: (surface: FillSurface) => void, reach?: Bounds): boolean {
+  private hold(sequence: number, { space, tiling, alpha }: TiledPart, draw: (surface: FillSurface) => void, reach?: Bounds): boolean {
     const { frames } = this.parts;
     const mask = frames.paintMask;
     let box = intersectBounds(clipBounds(this.clip), frames.box);
@@ -1123,23 +1151,12 @@ export class PageDrawer {
     // A pattern's own space is decided by the space the content interpreter appended for it, which is the space it paints in.
     const listed = (index: number): boolean => {
       const use = event.colorSpaces[index];
-      if (use === undefined) {
-        return false;
-      }
-      const appended = event.spaceOf.findIndex((own, at) => own === index && at !== index);
-      return omit.paintLeftOut(use, appended < 0 ? undefined : event.colorSpaces[appended]);
+      return use !== undefined && omit.paintLeftOut(use, appendedSpace(event, index));
     };
-    let fills: boolean;
-    let strokeIndex: number | undefined;
-    if (shape.kind === 'path') {
-      fills = event.kind === 'fill' || event.kind === 'fill-stroke';
-      strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
-    } else if (shape.kind === 'glyphs') {
-      fills = FILLING_MODES.has(event.state.renderMode);
-      strokeIndex = STROKING_MODES.has(event.state.renderMode) ? (fills ? 1 : 0) : undefined;
-    } else {
+    if (shape.kind !== 'path' && shape.kind !== 'glyphs') {
       return listed(0);
     }
+    const { fills, strokeIndex } = paintRoles(event, shape.kind);
     const fill = fills && listed(0);
     if (strokeIndex === undefined) {
       return fill;
@@ -1155,8 +1172,8 @@ export class PageDrawer {
     switch (shape.kind) {
       case 'path': {
         // ISO 32000-1:2008, 8.5.3.1 and 11.7.4.4: B and its variants fill and stroke the path as one object.
-        const strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
-        const parts = this.partsOf(event, event.kind === 'fill' || event.kind === 'fill-stroke', strokeIndex);
+        const roles = paintRoles(event, 'path');
+        const parts = this.partsOf(event, roles);
         if (parts.leftOut) {
           return;
         }
@@ -1172,10 +1189,10 @@ export class PageDrawer {
           );
         };
         // A part in a tiling pattern is drawn once the pattern's cell is, which comes after the paint; `oneObject` leaves at most one such part. A fill reaches no pixel beyond its points' box.
-        const tiled = fill?.tiling === undefined ? stroke : fill;
-        if (tiled?.tiling !== undefined) {
+        const tiled = tiledPart(fill, stroke, roles);
+        if (tiled !== undefined) {
           const reach = stroke === undefined ? pointsReach(shape.path, device) : undefined;
-          if (this.hold(sequence, fill?.tiling === undefined ? (strokeIndex ?? 0) : 0, tiled.tiling, tiled.alpha, draw, reach)) {
+          if (this.hold(sequence, tiled, draw, reach)) {
             return;
           }
         }
@@ -1325,9 +1342,9 @@ export class PageDrawer {
     return [flatPart(fill), flatPart(stroke)];
   }
 
-  // The filling and stroking parts of a paint, each its colour and its alpha from 0 to 255, or undefined where the paint does not fill or stroke or the space paints nothing; the fill space is at index 0 and the stroke space at `strokeIndex`, undefined for a paint that does not stroke.
+  // The filling and stroking parts of a paint, each its colour and its alpha from 0 to 255, or undefined where the paint does not fill or stroke or the space paints nothing.
   // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", so a stroke in a d1 glyph procedure, and in the forms and glyph procedures it runs, is drawn with the text's fill colour at the fill alpha, as Ghostscript 10.05.1 and Poppler 25.03 draw it in every render mode and MuPDF 1.25.1 in render mode 0, and its stroke space is not resolved.
-  private partsOf(event: PaintEvent, fills: boolean, strokeIndex: number | undefined): PaintParts {
+  private partsOf(event: PaintEvent, { fills, strokeIndex }: PaintRoles): PaintParts {
     const { paints } = this.parts;
     // ISO 32000-1:2008, 8.7.3.3: an uncoloured cell gives shapes alone, which the paint drawing the cell paints in the colour scn gave there, so a paint inside it resolves no colour and is drawn as its shape (`sampleTile`).
     if (event.context.colour === 'uncoloured-pattern') {
@@ -1367,9 +1384,8 @@ export class PageDrawer {
     const { text } = this.parts;
     const { state } = event;
     text.refresh();
-    const filling = FILLING_MODES.has(state.renderMode);
-    const stroking = STROKING_MODES.has(state.renderMode);
-    const parts = this.partsOf(event, filling, stroking ? (filling ? 1 : 0) : undefined);
+    const roles = paintRoles(event, 'glyphs');
+    const parts = this.partsOf(event, roles);
     // Text whose every part is left out is not shaped, so its font is not read for it.
     if (parts.leftOut) {
       return;
@@ -1385,8 +1401,8 @@ export class PageDrawer {
       });
     };
     // Text in a tiling pattern is drawn once the pattern's cell is, which comes after the paint; `oneObject` leaves at most one such part.
-    const tiled = fill?.tiling === undefined ? stroke : fill;
-    if (tiled?.tiling !== undefined && this.hold(sequence, fill?.tiling === undefined ? (filling ? 1 : 0) : 0, tiled.tiling, tiled.alpha, draw)) {
+    const tiled = tiledPart(fill, stroke, roles);
+    if (tiled !== undefined && this.hold(sequence, tiled, draw)) {
       return;
     }
     this.readyBlend();

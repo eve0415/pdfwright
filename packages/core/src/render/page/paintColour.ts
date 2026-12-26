@@ -137,6 +137,12 @@ export const settled = (error: Error): Error => {
 // Where the space a pattern paints in comes from: the space the content interpreter appended to the paint's spaces, if any, or the pattern itself for a space the paint does not list.
 type PaintedSpace = { readonly kind: 'listed'; readonly use: ColorSpaceUse | undefined } | { readonly kind: 'unlisted' };
 
+/** The space the content interpreter appended to a paint's spaces for the Pattern space at `index`, in which the pattern paints, or undefined where none follows it (PaintEvent.colorSpaces). */
+export const appendedSpace = ({ colorSpaces, spaceOf }: PaintEvent, index: number): ColorSpaceUse | undefined => {
+  const appended = spaceOf.findIndex((own, at) => own === index && at !== index);
+  return appended < 0 ? undefined : colorSpaces[appended];
+};
+
 /** The content stream that holds a paint, as `holdingStream` names it, or with the form, pattern or font that drew it named by its reference alone when the resources that would give its name cannot be read. */
 export const paintStream = (document: DocumentInternals, event: PaintEvent): HoldingStream => {
   try {
@@ -317,9 +323,7 @@ export class PaintColours {
     if (use === undefined) {
       return undefined;
     }
-    // The space a pattern paints in is appended after the paint's own spaces.
-    const appended = event.spaceOf.findIndex((own, at) => own === index && at !== index);
-    return this.useColour(use, { kind: 'listed', use: appended < 0 ? undefined : event.colorSpaces[appended] }, event);
+    return this.useColour(use, { kind: 'listed', use: appendedSpace(event, index) }, event);
   }
 
   /**
