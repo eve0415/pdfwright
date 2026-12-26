@@ -1,5 +1,5 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
-import type { ColourConverter } from '../colour/renderColour.ts';
+import type { ColourConverter } from '../colour/renderSpace.ts';
 import type { ImageDescription, NumberArray, SoftMaskImage, StencilMaskImage } from './imageDescription.ts';
 import type { ImagePlan, Refusal } from './imagePlan.ts';
 

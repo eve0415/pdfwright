@@ -1,7 +1,8 @@
 import type { DrawShape, PaintEvent } from '../../content/contentEvents.ts';
 import type { Matrix } from '../../number/matrix.ts';
 import type { CellGrid, Span } from '../../resample/boxReducer.ts';
-import type { ColourConverter, RenderSpace, SampleRowConverter } from '../colour/renderColour.ts';
+import type { ColourConverter, RenderSpace } from '../colour/renderSpace.ts';
+import type { SampleRowConverter } from '../colour/rowConverter.ts';
 import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Srgb } from '../page/paintColour.ts';
 import type { Bounds, Point } from '../path.ts';
@@ -21,7 +22,7 @@ import { inverse, singular } from '../../number/inverseMatrix.ts';
 import { referenceLabel } from '../../object/objectValues.ts';
 import { BoxReducer, exactWeights } from '../../resample/boxReducer.ts';
 import { rowBytes, unpackRow } from '../../resample/samples.ts';
-import { rowCacheSlots } from '../colour/renderColour.ts';
+import { rowCacheSlots } from '../colour/rowConverter.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { namedReference } from '../page/warningSubject.ts';
 import { bandPixels, GeometryError, mappedPoint } from '../path.ts';
