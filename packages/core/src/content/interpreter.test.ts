@@ -247,11 +247,14 @@ describe('graphics state', () => {
 
   it.each([
     ['is not a stream', '<</Type/XObject/Subtype/Image>>', ['resource-missing']],
+    // ISO 32000-1:2008, 8.8.2: a PostScript XObject is not painted on a display, so nothing is missing.
     ['has the Subtype PS', streamBody('/Type/XObject/Subtype/PS', 'x'), []],
-    ['has no Subtype', streamBody('/Type/XObject', 'x'), []],
+    ['has no Subtype', streamBody('/Type/XObject', '0 0 1 1 re f'), ['resource-missing']],
+    ['has a Subtype of another name', streamBody('/Type/XObject/Subtype/Forms', '0 0 1 1 re f'), ['resource-missing']],
+    ['has a Subtype that is not a name', streamBody('/Type/XObject/Subtype(Form)', '0 0 1 1 re f'), ['resource-missing']],
   ])('paints nothing for an XObject that %s', (_, body, codes) => {
     const { paints, result } = run({ content: '/X Do', resources: '/XObject<</X 120 0 R>>' }, [{ number: 120, body }]);
-    expect([paints, result.warnings.map(warning => warning.code)]).toStrictEqual([[], codes]);
+    expect([paints, result.complete, result.warnings.map(warning => warning.code)]).toStrictEqual([[], codes.length === 0, codes]);
   });
 
   it('ignores a Q with no saved state to restore', () => {

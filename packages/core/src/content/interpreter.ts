@@ -4453,7 +4453,12 @@ class Interpreter {
     // Table 95 and Table 89: a form's Subtype is Form and an image's Image, compared by bytes so that a long name costs no more than a short one.
     const kind = subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Form') ? 'Form' : nameIs(subtype.bytes, 'Image') ? 'Image' : undefined;
     if (kind === undefined) {
-      this.ambiguity(`${where}: the XObject ${latin1(name)} is neither a form nor an image`);
+      const neither = `${where}: the XObject ${latin1(name)} is neither a form nor an image`;
+      this.ambiguity(neither);
+      // 8.8.2: a PostScript XObject is meant for a PostScript printer alone, so what it leaves out is not missing; Ghostscript 10.05.1 draws a form without a Subtype.
+      if (subtype?.kind !== 'name' || !nameIs(subtype.bytes, 'PS')) {
+        this.warn('resource-missing', neither, true);
+      }
       return;
     }
     // 8.11.3.3: a form's or image's visibility is that of its own OC entry "along with the current visibility state in the context in which the XObject is invoked"; 8.11.3.1 lets a reader skip one its own entry hides.
