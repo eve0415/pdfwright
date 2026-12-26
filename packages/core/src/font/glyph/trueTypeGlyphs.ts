@@ -46,10 +46,15 @@ export interface SimpleTrueTypeInput {
 }
 
 // The glyph a glyph name selects (9.6.6.4): through the Adobe Glyph List and the (3, 1) subtable when the program has one, else through Mac OS Roman and the (1, 0) subtable, and then through the post names. A name with a suffix after a period, such as `a.sc`, has no entry in the Adobe Glyph List.
+// Nor has a name with an underscore, such as `Q_alt`, whose components the Adobe Glyph List Specification maps to text: the post names, which hold the exact name, go before the character that text gives.
 const glyphByName = (input: SimpleTrueTypeInput): number | undefined => {
   const name = input.name ?? STANDARD_ENCODING[input.code];
   if (name === undefined) {
     return undefined;
+  }
+  const posted = name.includes('_') ? input.postNames()?.get(name) : undefined;
+  if (posted !== undefined) {
+    return posted;
   }
   let glyph: number | undefined;
   if (input.windowsUnicode !== undefined) {
