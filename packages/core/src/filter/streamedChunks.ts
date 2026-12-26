@@ -20,7 +20,7 @@ import { hexValue, isWhitespace } from '../parse/characterClass.ts';
 
 import { finalAscii85Group, writeAscii85Group } from './ascii85.ts';
 import { MAX_FILTER_STAGES } from './decodeStream.ts';
-import { cryptError, flateWarning, integerParameter, planFilters, predictorParameters, unsupportedFilter } from './filterPlan.ts';
+import { cryptError, DECODER_KEYS, flateWarning, integerParameter, planFilters, predictorParameters, unsupportedFilter } from './filterPlan.ts';
 import { LZW_EOD, LzwTable } from './lzw.ts';
 import { predictorRowBytes, undoPngBytes, undoTiffComponents, wholeTiffComponents } from './predictor.ts';
 
@@ -806,6 +806,10 @@ const decoderStage = (step: DecoderStep, input: StageInput, context: StageContex
     }
   }
 };
+
+/** The first filter of the chain `names` that keeps its data from being read as rows: one streamedChunks does not decode, or DCTDecode anywhere but last, where the JPEG decoder reads what the filters before it give; undefined when there is none. Of the filters that decode only to images (ISO 32000-1:2008, 7.4.1, Table 6), DCTDecode alone is read, and JPXDecode, JBIG2Decode and CCITTFaxDecode are named. */
+export const undecodableFilter = (names: ReadonlyArray<string>): string | undefined =>
+  names.find((name, index) => !DECODER_KEYS.has(name) && !(name === 'DCTDecode' && index === names.length - 1));
 
 // The chain planned as streamedChunks decodes it, refused with ResourceLimitError `render-filter-stages` when more than MAX_FILTER_STAGES of its filters decode.
 const plannedChain = (filters: ReadonlyArray<StreamFilter>, deref: Deref): ReadonlyArray<PlannedFilter> => {

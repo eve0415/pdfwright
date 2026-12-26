@@ -14,12 +14,12 @@ const point = (x: number, y: number): Point => ({ x, y });
 const rectangle = (l: number, t: number, r: number, b: number): FlatPath['subpaths'][number] => polygon(point(l, t), point(r, t), point(r, b), point(l, b));
 
 const draw = (subpaths: FlatPath['subpaths'], band: Bounds, fillRule: FillRule = 'nonzero', mode: CoverageMode = 'accumulate'): Array<number> => {
-  const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top)).fill(77);
+  const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top));
   scanCoverage({ fillRule, subpaths }, band, output, new RenderMemory(), mode);
   return [...output];
 };
 
-it('integrates fractional edges into an offset band and clears unwritten pixels', () => {
+it('integrates fractional edges into an offset band', () => {
   expect(draw([rectangle(10.25, 2, 12.5, 3.5)], { left: 10, top: 1, right: 13, bottom: 5 })).toStrictEqual([0, 0, 0, 191, 255, 128, 96, 128, 64, 0, 0, 0]);
 });
 
@@ -146,11 +146,15 @@ const areaInPixel = (points: ReadonlyArray<Point>, x: number, y: number): number
   return Math.abs(twiceArea) / 2;
 };
 
+// The coordinates from `min` to `max` sixteenths of a pixel.
+const sixteenths = (min: number, max: number): fc.Arbitrary<number> => fc.integer({ min, max }).map(value => value / 16);
+
 describe('properties', () => {
+  // Sides drawn from a grid of sixteenths, so that they are spread over the pixels: fast-check draws doubles spread over their representations, almost all of them a hair from 0.
   // rectangleCoverage gives the byte the scan gives a pixel of a fill of the rectangle from the origin in each mode, without scanning it; 10 + 0.5 / 255 puts the right side where rounding the part of the height right of it decides the byte, 1 rather than 0; a bottom of 3.52 puts 33 of a row's 64 sample midpoints above it, which overlapping mode counts as 131 where the row's height gives 133; 1.0078125 puts the bottom on the row's first midpoint, which lies outside it.
   it.each(['accumulate', 'overlapping'] as const)('gives each pixel a rectangle from the origin reaches the coverage the %s scan gives it', async mode => {
     await fc.assert(
-      fc.property(fc.double({ min: 0.001, max: 40, noNaN: true }), fc.double({ min: 0.001, max: 40, noNaN: true }), (right, bottom) => {
+      fc.property(sixteenths(1, 640), sixteenths(1, 640), (right, bottom) => {
         const columns = Math.ceil(right);
         const rows = Math.ceil(bottom);
         const each = Array.from({ length: columns * rows }, (_, index) => rectangleCoverage(right, bottom, index % columns, Math.floor(index / columns), mode));
@@ -225,7 +229,7 @@ describe('properties', () => {
   });
 
   it.each<CoverageMode>(['accumulate', 'overlapping'])('fills any axis-aligned rectangle identically to the general %s edge scan', async mode => {
-    const coord = fc.double({ min: -4, max: 8, noNaN: true });
+    const coord = sixteenths(-64, 128);
     await fc.assert(
       fc.property(coord, coord, coord, coord, fc.constantFrom<FillRule>('nonzero', 'even-odd'), (x0, y0, x1, y1, fillRule) => {
         const left = Math.min(x0, x1);
@@ -236,8 +240,8 @@ describe('properties', () => {
         // Five vertices make rectangle() decline, forcing the general edge scan over the same horizontal and vertical edges.
         const general = [polygon(point(left, top), point(left / 2 + right / 2, top), point(right, top), point(right, bottom), point(left, bottom))];
         const thin = thinRowMidpoint(bottom);
-        const fastOut = new Uint8Array(width * height).fill(77);
-        const generalOut = new Uint8Array(width * height).fill(77);
+        const fastOut = new Uint8Array(width * height);
+        const generalOut = new Uint8Array(width * height);
         scanCoverage({ fillRule, subpaths: fast }, band, fastOut, new RenderMemory(), mode, undefined, thin);
         scanCoverage({ fillRule, subpaths: general }, band, generalOut, new RenderMemory(), mode, undefined, thin);
         expect([...fastOut]).toStrictEqual([...generalOut]);
@@ -253,6 +257,25 @@ describe('properties', () => {
       },
     );
   });
+});
+
+it('refuses a band past the pixel limit and a buffer that does not match its band, before it writes anything', () => {
+  const band = { left: 0, top: 0, right: 2, bottom: 2 };
+  const path: FlatPath = { fillRule: 'nonzero', subpaths: [rectangle(0, 0, 2, 2)] };
+  const output = new Uint8Array(5);
+  const past = (): void => {
+    scanCoverage(path, band, new Uint8Array(4), new RenderMemory({ maxPixels: 3 }), 'accumulate');
+  };
+  const short = (): void => {
+    scanCoverage(path, band, new Uint8Array(3), new RenderMemory(), 'accumulate');
+  };
+  const long = (): void => {
+    scanCoverage(path, band, output, new RenderMemory({ maxPixels: 4 }), 'accumulate');
+  };
+  expect(past).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+  expect(short).toThrow(RangeError);
+  expect(long).toThrow(RangeError);
+  expect([...output]).toStrictEqual([0, 0, 0, 0, 0]);
 });
 
 it('counts explicit closes toward the scan segment limit', () => {

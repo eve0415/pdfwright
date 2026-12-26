@@ -312,7 +312,7 @@ class MeshDrawer {
     this.triangle(cell, slot(1), slot(2), slot(3));
   }
 
-  // ISO 32000-1:2008, 8.7.4.5.7 and 8.7.4.5.8: each patch begins at a byte boundary with its flag, of which the least significant two bits are used; a flag of 0 reads 12 boundary points (16 points for type 7) and 4 corner colours, and a flag of 1, 2 or 3 takes the previous patch's edge D2, C2 or D1, its 4 points and 2 colours, as its first, and reads the rest. A flag of 1 to 3 with no previous patch, and data too short for a patch, end the mesh.
+  // ISO 32000-1:2008, 8.7.4.5.7 and 8.7.4.5.8: each patch begins at a byte boundary with its flag, of which the least significant two bits are used; a flag of 0 reads 12 boundary points (16 points for type 7) and 4 corner colours, and a flag of 1, 2 or 3 takes the previous patch's edge D2, C2 or D1, its 4 points and 2 colours, as its first, and reads the rest. A flag of 1 to 3 with no previous patch starts one, its patch read whole as after a flag of 0, and data too short for a patch ends the mesh.
   patches(): void {
     const { reader, plan } = this;
     const count = plan.type === 6 ? 12 : 16;

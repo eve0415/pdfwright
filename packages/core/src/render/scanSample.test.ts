@@ -11,7 +11,7 @@ const polygon = (start: Point, ...points: ReadonlyArray<Point>): FlatPath['subpa
 const band = { left: 0, top: 0, right: 5, bottom: 3 };
 
 const scan = (subpaths: FlatPath['subpaths'], fillRule: FillRule): Array<number> => {
-  const output = new Uint8Array(15).fill(77);
+  const output = new Uint8Array(15);
   scanCoverage({ fillRule, subpaths }, band, output, new RenderMemory(), 'overlapping');
   return [...output];
 };

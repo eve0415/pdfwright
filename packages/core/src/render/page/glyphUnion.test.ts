@@ -8,8 +8,9 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { GLYPH_UNION_DETAIL } from '../page/glyphUnion.ts';
 import { renderPage, renderPageObserved } from '../renderPage.ts';
+
+import { GLYPH_UNION_DETAIL } from './glyphUnion.ts';
 
 type Pixel = ReadonlyArray<number>;
 

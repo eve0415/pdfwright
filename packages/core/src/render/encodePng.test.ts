@@ -1,13 +1,12 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { decodePng, pngToRgba8 } from '../png/decodePng.ts';
 
-import { encodePng } from './encodePng.ts';
+import { encodeRgba } from './encodePng.ts';
 import { RenderMemory } from './renderMemory.ts';
 
 interface Chunk {
@@ -101,6 +100,15 @@ const referenceFiltered = (width: number, height: number, rgba: Uint8Array, chan
   return output;
 };
 
+// The channels a PNG of `rgba` writes: colour alone where every alpha sample is 255.
+const channelsOf = (rgba: Uint8Array): 3 | 4 => (rgba.every((value, index) => index % 4 !== 3 || value === 255) ? 3 : 4);
+
+// The PNG of `rgba` at the level and against the pixel and byte limits encodePng has by default.
+const encode = (width: number, height: number, rgba: Uint8Array | Uint8ClampedArray, level: Level = 1, memory = new RenderMemory()): Uint8Array<ArrayBuffer> =>
+  encodeRgba(width, height, rgba, level, memory);
+
+type Level = Parameters<typeof encodeRgba>[3];
+
 interface FilteredStreams {
   readonly filtered: Uint8Array;
   readonly idat: Uint8Array;
@@ -112,12 +120,12 @@ interface ReferenceComparison {
 }
 
 // The PNG's filtered scanlines and IDAT data, beside the reference's scanlines and their zlib stream at level 1, the level these tests encode at.
-const againstReference = (png: Uint8Array, width: number, height: number, rgba: Uint8Array, opaque: boolean): ReferenceComparison => {
+const againstReference = (png: Uint8Array, width: number, height: number, rgba: Uint8Array): ReferenceComparison => {
   const idat = parseChunks(png).find(chunk => chunk.type === 'IDAT');
   if (idat === undefined) {
     throw new Error('Missing IDAT');
   }
-  const filtered = referenceFiltered(width, height, rgba, opaque ? 3 : 4);
+  const filtered = referenceFiltered(width, height, rgba, channelsOf(rgba));
   return { actual: { filtered: inflateZlib(idat.data).data, idat: idat.data }, expected: { filtered, idat: deflateZlib(filtered, { level: 1 }) } };
 };
 
@@ -217,7 +225,6 @@ const fixtures = [
       152,
       255,
     ),
-    opaque: true,
     tags: [3, 1, 4],
     hash: '82142959b2c11f003229a5fd6488ab2fbfb040b98319fe531df246c06e042895',
   },
@@ -225,18 +232,19 @@ const fixtures = [
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
-it.each(fixtures)('encodes $name with the selected row filters and exact PNG bytes', async ({ width, height, rgba, opaque = false, tags, hash }) => {
-  const png = encodePng(width, height, rgba, { opaque });
+it.each(fixtures)('encodes $name with the selected row filters and exact PNG bytes', async ({ width, height, rgba, tags, hash }) => {
+  const png = encode(width, height, rgba);
   const chunks = parseChunks(png);
-  expect(filterTags(chunks, width * (opaque ? 3 : 4))).toEqual(tags);
+  const channels = channelsOf(rgba);
+  expect(filterTags(chunks, width * channels)).toEqual(tags);
   const decoded = decodePng(png);
-  expect(decoded).toMatchObject({ width, height, colorType: opaque ? 'rgb' : 'rgba', bitDepth: 8 });
+  expect(decoded).toMatchObject({ width, height, colorType: channels === 3 ? 'rgb' : 'rgba', bitDepth: 8 });
   expect(pngToRgba8(decoded)).toEqual(rgba);
   expect(await sha256(png)).toBe(hash);
 });
 
 it('writes a perceptual sRGB chunk with its standard gamma and chromaticities', () => {
-  const chunks = parseChunks(encodePng(1, 1, Uint8Array.of(200, 101, 17, 0)));
+  const chunks = parseChunks(encode(1, 1, Uint8Array.of(200, 101, 17, 0)));
   expect(chunks.filter(chunk => chunk.type !== 'IDAT')).toEqual([
     { type: 'IHDR', data: Uint8Array.of(0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0) },
     { type: 'sRGB', data: Uint8Array.of(0) },
@@ -249,30 +257,28 @@ it('writes a perceptual sRGB chunk with its standard gamma and chromaticities', 
   ]);
 });
 
-it('omits alpha only when enabled and every pixel is opaque', () => {
+it('omits alpha when every pixel is opaque, and only then', () => {
   const rgba = Uint8ClampedArray.of(3, 132, 251, 255, 20, 4, 8, 255, 39, 52, 95, 255, 244, 17, 15, 255);
-  expect(decodePng(encodePng(2, 2, rgba)).colorType).toBe('rgba');
-  const opaque = decodePng(encodePng(2, 2, rgba, { opaque: true }));
+  const opaque = decodePng(encode(2, 2, rgba));
   expect(opaque.colorType).toBe('rgb');
   expect(opaque.samples).toEqual(Uint8Array.of(3, 132, 251, 20, 4, 8, 39, 52, 95, 244, 17, 15));
   rgba[15] = 254;
-  const translucent = decodePng(encodePng(2, 2, rgba, { opaque: true }));
+  const translucent = decodePng(encode(2, 2, rgba));
   expect(translucent.colorType).toBe('rgba');
   expect(pngToRgba8(translucent)).toEqual(Uint8Array.from(rgba));
 });
 
 it('keeps alpha when only the first pixel is translucent', () => {
   const rgba = Uint8ClampedArray.of(3, 132, 251, 254, 20, 4, 8, 255, 39, 52, 95, 255, 244, 17, 15, 255);
-  const decoded = decodePng(encodePng(2, 2, rgba, { opaque: true }));
+  const decoded = decodePng(encode(2, 2, rgba));
   expect(decoded.colorType).toBe('rgba');
   expect(pngToRgba8(decoded)).toEqual(Uint8Array.from(rgba));
 });
 
-it('can store every row without filtering or compression', () => {
-  const png = encodePng(5, 4, gradient, { filter: 'none', level: 0 });
-  const chunks = parseChunks(png);
-  expect(filterTags(chunks, 5 * 4)).toEqual([0, 0, 0, 0]);
-  expect(chunks.find(chunk => chunk.type === 'IDAT')?.data[2]).toBe(1);
+it('stores the rows uncompressed at level 0', () => {
+  const png = encode(5, 4, gradient, 0);
+  // The third byte of the zlib stream heads its first DEFLATE block: the last block, stored.
+  expect(parseChunks(png).find(chunk => chunk.type === 'IDAT')?.data[2]).toBe(1);
   expect(pngToRgba8(decodePng(png))).toEqual(gradient);
 });
 
@@ -282,17 +288,17 @@ it('preserves filters and samples when an RGB row crosses a compression block', 
   for (let index = 3; index < rgba.length; index += 4) {
     rgba[index] = 255;
   }
-  const decoded = decodePng(encodePng(width, 1, rgba, { opaque: true, level: 1 }));
+  const decoded = decodePng(encode(width, 1, rgba));
   expect(decoded).toMatchObject({ width, height: 1, colorType: 'rgb' });
   expect(await sha256(pngToRgba8(decoded))).toBe(await sha256(rgba));
 });
 
 it('accepts exactly 2,097,152 pixels and rejects the next pixel', async () => {
   const rgba = new Uint8Array(2_097_152 * 4);
-  const decoded = decodePng(encodePng(2048, 1024, rgba, { filter: 'none', level: 1 }));
+  const decoded = decodePng(encode(2048, 1024, rgba));
   expect(decoded).toMatchObject({ width: 2048, height: 1024 });
   expect(await sha256(pngToRgba8(decoded))).toBe(await sha256(rgba));
-  const over = (): Uint8Array => encodePng(2_097_153, 1, rgba);
+  const over = (): Uint8Array => encode(2_097_153, 1, rgba);
   expect(over).toThrow(ResourceLimitError);
   expect(over).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
 });
@@ -300,56 +306,30 @@ it('accepts exactly 2,097,152 pixels and rejects the next pixel', async () => {
 it('takes the pixel limit from the render memory it is given', () => {
   const memory = new RenderMemory({ maxPixels: 10 });
   const rgba = noise(10 * 4);
-  expect(pngToRgba8(decodePng(encodePng(5, 2, rgba, { memory })))).toEqual(rgba);
-  const over = (): Uint8Array => encodePng(11, 1, noise(11 * 4), { memory });
+  expect(pngToRgba8(decodePng(encode(5, 2, rgba, 1, memory)))).toEqual(rgba);
+  const over = (): Uint8Array => encode(11, 1, noise(11 * 4), 1, memory);
   expect(over).toThrow(ResourceLimitError);
   expect(over).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
   // A raised pixel limit lets the encoder reach its byte reservation, which a zero byte limit refuses.
   const raised = new RenderMemory({ maxPixels: 2_097_153, maxRenderBytes: 0 });
-  const beyondDefault = (): Uint8Array => encodePng(2_097_153, 1, new Uint8Array(2_097_153 * 4), { memory: raised });
+  const beyondDefault = (): Uint8Array => encode(2_097_153, 1, new Uint8Array(2_097_153 * 4), 1, raised);
   expect(beyondDefault).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
-});
-
-it('rejects invalid PNG dimensions', () => {
-  const rgba = new Uint8Array();
-  for (const [width, height] of [
-    [0, 1],
-    [1, -1],
-    [1.5, 1],
-    [1, Number.NaN],
-    [2_147_483_648, 1],
-  ] as const) {
-    const encode = (): Uint8Array => encodePng(width, height, rgba);
-    expect(encode).toThrow(InvalidArgumentError);
-    expect(encode).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
-  }
-  const withinPng = (): Uint8Array => encodePng(1, 2_147_483_647, rgba);
-  expect(withinPng).toThrow(ResourceLimitError);
-  expect(withinPng).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
-});
-
-it('requires exactly four samples per pixel', () => {
-  for (const length of [7, 9]) {
-    const encode = (): Uint8Array => encodePng(1, 2, new Uint8Array(length));
-    expect(encode).toThrow(InvalidArgumentError);
-    expect(encode).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
-  }
 });
 
 it('reserves the encoding buffers for the duration of encoding', () => {
   const rgba = Uint8Array.of(1, 2, 3, 4);
   const memory = new RenderMemory({ maxRenderBytes: 1_048_576 });
-  const nested = (): Uint8Array => memory.withBytes(1_048_576, () => encodePng(1, 1, rgba, { memory }));
+  const nested = (): Uint8Array => memory.withBytes(1_048_576, () => encode(1, 1, rgba, 1, memory));
   expect(nested).toThrow(ResourceLimitError);
   expect(nested).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
-  expect(pngToRgba8(decodePng(encodePng(1, 1, rgba, { memory })))).toEqual(rgba);
+  expect(pngToRgba8(decodePng(encode(1, 1, rgba, 1, memory)))).toEqual(rgba);
 });
 
 // One by one RGBA at level 1 filters F = 5 bytes, bounded by C = ceil((9F + 10) / 8) + 6 = 13 compressed bytes; compression's C + 14F + 524,288 = 524,371 exceeds assembly's 2C + 130 + 50 = 206.
 it('reserves the compression bound of a small image exactly', () => {
   const rgba = Uint8Array.of(1, 2, 3, 4);
-  expect(pngToRgba8(decodePng(encodePng(1, 1, rgba, { memory: new RenderMemory({ maxRenderBytes: 524_371 }) })))).toEqual(rgba);
-  const under = (): Uint8Array => encodePng(1, 1, rgba, { memory: new RenderMemory({ maxRenderBytes: 524_370 }) });
+  expect(pngToRgba8(decodePng(encode(1, 1, rgba, 1, new RenderMemory({ maxRenderBytes: 524_371 }))))).toEqual(rgba);
+  const under = (): Uint8Array => encode(1, 1, rgba, 1, new RenderMemory({ maxRenderBytes: 524_370 }));
   expect(under).toThrow(ResourceLimitError);
   expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
 });
@@ -358,25 +338,23 @@ it('reserves the compression bound of a small image exactly', () => {
 // Assembly's 2C + 130 + 50 = 32,006,642 exceeds compression's C + 14 × 1,048,576 + 524,288 = 31,207,583.
 it('reserves the assembly bound of a large stored image exactly', () => {
   const rgba = new Uint8Array(2000 * 2000 * 4);
-  const encode = (maxRenderBytes: number): Uint8Array =>
-    encodePng(2000, 2000, rgba, { level: 0, filter: 'none', memory: new RenderMemory({ maxPixels: 4_000_000, maxRenderBytes }) });
-  expect(encode(32_006_642)).toHaveLength(16_003_231 + 130);
-  const under = (): Uint8Array => encode(32_006_641);
+  const stored = (maxRenderBytes: number): Uint8Array => encode(2000, 2000, rgba, 0, new RenderMemory({ maxPixels: 4_000_000, maxRenderBytes }));
+  expect(stored(32_006_642)).toHaveLength(16_003_231 + 130);
+  const under = (): Uint8Array => stored(32_006_641);
   expect(under).toThrow(ResourceLimitError);
   expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
 });
 
 // A row that repeats the row above scores 0 under Up, and None takes the tie only where every written sample is 0.
 it.each([
-  { name: 'black RGB rows', rgba: [0, 0, 0, 255], opaque: true, tags: [0, 0, 0] },
-  { name: 'transparent black rows', rgba: [0, 0, 0, 0], opaque: false, tags: [0, 0, 0] },
-  { name: 'opaque black RGBA rows', rgba: [0, 0, 0, 255], opaque: false, tags: [1, 2, 2] },
-  { name: 'rows of one alpha sample', rgba: [0, 0, 0, 1], opaque: false, tags: [1, 2, 2] },
-])('chooses filter $tags for repeated $name', ({ rgba: pixel, opaque, tags }) => {
+  { name: 'black RGB rows', rgba: [0, 0, 0, 255], tags: [0, 0, 0] },
+  { name: 'transparent black rows', rgba: [0, 0, 0, 0], tags: [0, 0, 0] },
+  { name: 'rows of one alpha sample', rgba: [0, 0, 0, 1], tags: [1, 2, 2] },
+])('chooses filter $tags for repeated $name', ({ rgba: pixel, tags }) => {
   const rgba = Uint8Array.from({ length: 3 * 3 * 4 }, (_, index) => pixel[index % 4] ?? 0);
-  const png = encodePng(3, 3, rgba, { opaque });
-  expect(filterTags(parseChunks(png), 3 * (opaque ? 3 : 4))).toEqual(tags);
-  const { actual, expected } = againstReference(png, 3, 3, rgba, opaque);
+  const png = encode(3, 3, rgba);
+  expect(filterTags(parseChunks(png), 3 * channelsOf(rgba))).toEqual(tags);
+  const { actual, expected } = againstReference(png, 3, 3, rgba);
   expect(actual).toEqual(expected);
 });
 
@@ -387,7 +365,7 @@ it.each([
   { name: 'rows that differ in one alpha sample', width: 2, rgba: [40, 41, 42, 200, 40, 41, 42, 200, 40, 41, 42, 201, 40, 41, 42, 200] },
   { name: 'a pixel that differs from its neighbours in alpha only', width: 2, rgba: [3, 200, 9, 128, 3, 200, 9, 128, 3, 200, 9, 128, 3, 200, 9, 0] },
   { name: 'a flat pixel in a row that None filters', width: 3, rgba: [1, 1, 1, 1, 1, 1, 1, 1, 128, 128, 128, 128, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0] },
-  { name: 'one column', width: 1, rgba: [30, 0, 0, 255, 30, 0, 0, 255, 30, 0, 1, 255, 0, 0, 0, 255] },
+  { name: 'one column', width: 1, rgba: [30, 0, 0, 254, 30, 0, 0, 254, 30, 0, 1, 254, 0, 0, 0, 254] },
   { name: 'one row', width: 4, rgba: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6] },
   {
     name: 'a row that Sub filters by a narrow margin',
@@ -402,7 +380,7 @@ it.each([
 ])('filters $name as the reference does', ({ width, rgba: samples }) => {
   const rgba = Uint8Array.from(samples);
   const height = rgba.length / 4 / width;
-  const { actual, expected } = againstReference(encodePng(width, height, rgba), width, height, rgba, false);
+  const { actual, expected } = againstReference(encode(width, height, rgba), width, height, rgba);
   expect(actual).toEqual(expected);
 });
 
@@ -421,7 +399,7 @@ describe.each([
     const rgba = Uint8Array.from({ length: width * height * 4 }, (_, index) =>
       index % 4 === 3 ? alpha(first[index % (width * 4)] ?? 0) : (first[index % (width * 4)] ?? 0),
     );
-    const { actual, expected } = againstReference(encodePng(width, height, rgba, { opaque }), width, height, rgba, opaque);
+    const { actual, expected } = againstReference(encode(width, height, rgba), width, height, rgba);
     expect(actual).toEqual(expected);
   });
   it('filters flat rows with one changed pixel each as the reference does', () => {
@@ -431,7 +409,7 @@ describe.each([
         rgba.set(x === (y * 3) % 7 ? [11, 200, 30, alpha(127)] : [10, 200, 30, alpha(128)], (y * width + x) * 4);
       }
     }
-    const { actual, expected } = againstReference(encodePng(width, height, rgba, { opaque }), width, height, rgba, opaque);
+    const { actual, expected } = againstReference(encode(width, height, rgba), width, height, rgba);
     expect(actual).toEqual(expected);
   });
 });
@@ -486,13 +464,13 @@ describe('properties', () => {
             rgba[index] = 255;
           }
         }
-        const { actual, expected } = againstReference(encodePng(width, height, rgba, { opaque }), width, height, rgba, opaque);
+        const { actual, expected } = againstReference(encode(width, height, rgba), width, height, rgba);
         expect(actual).toEqual(expected);
       }),
     );
   });
 
-  it('round-trips small images with generated encoding options', async () => {
+  it('round-trips small images at every level', async () => {
     const image = fc.tuple(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 12 })).chain(([width, height]) =>
       fc.record({
         width: fc.constant(width),
@@ -500,16 +478,16 @@ describe('properties', () => {
         rgba: fc.uint8Array({ minLength: width * height * 4, maxLength: width * height * 4 }),
       }),
     );
-    const level = fc.constantFrom(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+    const level = fc.constantFrom<Level>(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
     await fc.assert(
-      fc.property(image, level, fc.constantFrom('adaptive', 'none'), fc.boolean(), ({ width, height, rgba }, chosenLevel, filter, opaque) => {
+      fc.property(image, level, fc.boolean(), ({ width, height, rgba }, chosenLevel, opaque) => {
         if (opaque) {
           for (let index = 3; index < rgba.length; index += 4) {
             rgba[index] = 255;
           }
         }
-        const decoded = decodePng(encodePng(width, height, rgba, { level: chosenLevel, filter, opaque }));
-        expect(decoded).toMatchObject({ width, height, colorType: opaque ? 'rgb' : 'rgba' });
+        const decoded = decodePng(encode(width, height, rgba, chosenLevel));
+        expect(decoded).toMatchObject({ width, height, colorType: channelsOf(rgba) === 3 ? 'rgb' : 'rgba' });
         expect(pngToRgba8(decoded)).toEqual(rgba);
       }),
     );

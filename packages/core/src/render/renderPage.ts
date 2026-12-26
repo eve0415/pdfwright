@@ -1,4 +1,4 @@
-import type { InspectWarningCode } from '../content/inspectWarning.ts';
+import type { InspectWarningCode, WarningSubject } from '../content/inspectWarning.ts';
 import type { InterpretOptions } from '../content/interpreter.ts';
 import type { OptionalContentReading, OptionalContentSelection } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
@@ -43,7 +43,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
 import { currentMeter } from '../operation/operation.ts';
 
-import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
+import { MAX_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { KEPT_SPACES_HELD, RenderColours } from './colour/renderColour.ts';
 import { compositeOntoPaper } from './composite.ts';
 import { ImageReads } from './image/imageReads.ts';
@@ -196,7 +196,7 @@ const sizeOf = (value: unknown): RenderSize => {
 
 // An option refused whose value is a string, quoted where it has at most 127 code units and otherwise shown by its length alone, so that the message does not grow with the string.
 const refusedString = (name: string, value: string, expected: string): InvalidArgumentError =>
-  value.length > MAX_COLORANT_NAME_BYTES
+  value.length > MAX_NAME_BYTES
     ? new InvalidArgumentError(
         `renderPage: ${name}, a string of ${String(value.length)} UTF-16 code units, is not ${expected}`,
         'render-options',
@@ -237,8 +237,8 @@ const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
     let bytes: Uint8Array;
     if (typeof item === 'string') {
       // UTF-8 has at least one byte for each UTF-16 code unit, so a longer string is refused before it is encoded.
-      if (item.length > MAX_COLORANT_NAME_BYTES) {
-        throw refusedString(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+      if (item.length > MAX_NAME_BYTES) {
+        throw refusedString(name, item, `a colorant name of at most ${String(MAX_NAME_BYTES)} bytes`);
       }
       if (!item.isWellFormed()) {
         throw refused(name, item, 'a well-formed string');
@@ -247,15 +247,15 @@ const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
     } else if (isUint8Array(item)) {
       // The bytes are read through the intrinsic typed array getters, so that a subclass or an overridden property cannot change the length checked or what is copied.
       const view = borrowedName(name, item);
-      if (view.length > MAX_COLORANT_NAME_BYTES) {
-        throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+      if (view.length > MAX_NAME_BYTES) {
+        throw refused(name, item, `a colorant name of at most ${String(MAX_NAME_BYTES)} bytes`);
       }
       bytes = view.slice();
     } else {
       throw refused(name, item, 'a string or a Uint8Array');
     }
-    if (bytes.length > MAX_COLORANT_NAME_BYTES) {
-      throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+    if (bytes.length > MAX_NAME_BYTES) {
+      throw refused(name, item, `a colorant name of at most ${String(MAX_NAME_BYTES)} bytes`);
     }
     names.push(bytes);
   }
@@ -393,54 +393,46 @@ interface Forwarded {
   readonly subject: string;
 }
 
-// The interpreter's details start with the operator that raised them and where it stands, `Do at offset 12 of content stream 0`, and a font's with the font's key, which holds no whitespace and is `objectNumber.generation`, `direct:` followed by the owner's `objectNumber.generation` and the resource name in hexadecimal, or for a font set by a graphics state's Font entry the same with `:ExtGState:` after the owner and the name, empty when the graphics state is indirect.
-const AT_OPERATOR = /^(\S+) at offset \d+ of [^:]*(?:: |$)/u;
-const MISSING_RESOURCE = /^\S+ at offset \d+ of [^:]*: the (\S+) resource ([^]*) is not (?:defined|a stream|a dictionary)$/u;
-const FONT_DETAIL = /^font (\S+): /u;
-
-// The subject a forwarded warning deduplicates under: the font's key, so that it joins the renderer's own `font-not-drawn` for that font, the resource's category and name, or the operator, each without the content offset, so that a repeat is one warning.
-const fontSubject = (detail: string): string | undefined => FONT_DETAIL.exec(detail)?.[1];
-
-const resourceSubject = (detail: string): string => {
-  const [, category, name] = MISSING_RESOURCE.exec(detail) ?? [];
-  return category === undefined || name === undefined ? detail.replace(AT_OPERATOR, '') : `resource:${category}:${name}`;
+// The text a forwarded warning deduplicates under: the font's key, so that it joins the renderer's own `font-not-drawn` for that font, the resource's category and name, or the operator, so that a repeat at another content offset is one warning, and the whole detail where the warning is about no one thing.
+const subjectText = (detail: string, subject: WarningSubject | undefined): string => {
+  switch (subject?.kind) {
+    case 'font':
+      return subject.key;
+    case 'resource':
+      return `resource:${subject.category}:${subject.name}`;
+    case 'operator':
+      return `operator:${subject.operator}`;
+    case 'no-font':
+      return 'no font is set';
+    case undefined:
+      return detail;
+  }
 };
 
-const operatorSubject = (detail: string): string => {
-  const operator = AT_OPERATOR.exec(detail)?.[1];
-  return operator === undefined ? detail : `operator:${operator}`;
-};
-
-// Charges reading a forwarded warning to the running operation's meter before the renderer reads it: one byte for each UTF-16 code unit of its detail, which finding its subject and key reads whole, for every warning forwarded, a repeat of a kept key and one past the kept keys included, so that a page of many such warnings is charged the work of reading them beside the content that raised them.
+// Charges reading a forwarded warning to the running operation's meter before the renderer keeps it: one byte for each UTF-16 code unit of its detail, the most the renderer reads of it, since a detail is read whole where it is the subject or is kept, for every warning forwarded, a repeat of a kept key and one past the kept keys included, so that a page of many such warnings is charged the work of reading them beside the content that raised them.
 const chargeRead = (detail: string): void => {
   currentMeter().charge(detail.length);
 };
 
 // The render warning that reports an interpreter warning, charged as chargeRead charges it, or undefined for one that says nothing was left out, charged nothing: an unknown operator, unbalanced marked content, a font's widths or Unicode mapping, and what optional content reading recovered from.
-// A font's `font-unreadable` and `cmap-unavailable` for its Encoding (the other `cmap-unavailable` is the CID-to-Unicode map, which only text extraction reads) leave glyphs undrawn, a missing resource, an operator skipped for its operands, a form that draws itself and unreadable content leave what they name undrawn.
-const forwarded = (code: InspectWarningCode, detail: string): Forwarded | undefined => {
+// A font's `font-unreadable` and `cmap-unavailable` for its Encoding (one `textOnly` is the CID-to-Unicode map's) leave glyphs undrawn, a missing resource, an operator skipped for its operands, a form that draws itself and unreadable content leave what they name undrawn.
+const forwarded = (code: InspectWarningCode, detail: string, subject: WarningSubject | undefined): Forwarded | undefined => {
   switch (code) {
     case 'content-unreadable':
     case 'content-cycle':
-      chargeRead(detail);
-      return { kind: 'content-unreadable', subject: detail };
     case 'resource-missing':
-      chargeRead(detail);
-      return { kind: 'content-unreadable', subject: resourceSubject(detail) };
     case 'bad-operands':
       chargeRead(detail);
-      return { kind: 'content-unreadable', subject: operatorSubject(detail) };
+      return { kind: 'content-unreadable', subject: subjectText(detail, subject) };
     case 'font-unreadable':
       chargeRead(detail);
-      return { kind: 'font-not-drawn', subject: fontSubject(detail) ?? detail };
-    case 'cmap-unavailable': {
-      const subject = detail.includes(': the predefined CMap ') ? fontSubject(detail) : undefined;
-      if (subject === undefined) {
+      return { kind: 'font-not-drawn', subject: subjectText(detail, subject) };
+    case 'cmap-unavailable':
+      if (subject?.kind !== 'font' || subject.textOnly === true) {
         return undefined;
       }
       chargeRead(detail);
-      return { kind: 'font-not-drawn', subject };
-    }
+      return { kind: 'font-not-drawn', subject: subject.key };
     default:
       return undefined;
   }
@@ -611,8 +603,8 @@ const paintPage = (
         drawer.draw(event);
         return undefined;
       },
-      warning: ({ code, detail, reason }) => {
-        const found = forwarded(code, detail);
+      warning: ({ code, detail, reason }, subject) => {
+        const found = forwarded(code, detail, subject);
         if (found !== undefined) {
           pending.add(found.kind, found.subject, detail, reason);
         }

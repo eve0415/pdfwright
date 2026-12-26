@@ -1,5 +1,13 @@
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
+/** What the render geometry modules throw for an argument of one object that cannot be drawn, such as a coordinate that is not finite, so that the object can be skipped, while a RangeError for their own state, such as a band outside its buffer, or from anywhere else, such as a call stack that overflows, ends the call. */
+export class GeometryError extends RangeError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GeometryError';
+  }
+}
+
 export interface Point {
   readonly x: number;
   readonly y: number;
@@ -180,7 +188,7 @@ export const rectangle = (path: FlatPath): Bounds | undefined => {
 
 export const checkPoint = ({ x, y }: Point): void => {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
-    throw new RangeError('Device coordinates must be finite.');
+    throw new GeometryError('Device coordinates must be finite.');
   }
 };
 

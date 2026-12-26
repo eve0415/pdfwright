@@ -52,7 +52,7 @@ const softLightD = (value: number): number => (value <= 0.25 ? ((16 * value - 12
  * A separable blend function B(cb, cs) of one component, backdrop and source from 0 to 1 (ISO 32000-1:2008, 11.3.5.2, Table 136).
  * ColorDodge and ColorBurn take the corner cases ISO 32000-2:2020, 11.3.5.2 adds: a backdrop of 0 dodges to 0 and a backdrop of 1 burns to 1, whatever the source, where ISO 32000-1 gives 1 and 0 at a source of 1 and 0.
  */
-const separable = (mode: BlendMode, backdrop: number, source: number): number => {
+const separable = (mode: Exclude<BlendMode, 'Hue' | 'Saturation' | 'Color' | 'Luminosity'>, backdrop: number, source: number): number => {
   switch (mode) {
     case 'Multiply':
       return backdrop * source;
@@ -76,7 +76,7 @@ const separable = (mode: BlendMode, backdrop: number, source: number): number =>
       return Math.abs(backdrop - source);
     case 'Exclusion':
       return backdrop + source - 2 * backdrop * source;
-    default:
+    case 'Normal':
       return source;
   }
 };
@@ -126,7 +126,7 @@ const SCRATCH = new Float64Array(3);
 
 /**
  * Writes the blend function B(Cb, Cs) of `mode` into `out`, its red, green and blue from 0 to 1, for a backdrop and a source colour whose components run from 0 to 1, in an additive blending colour space (ISO 32000-1:2008, 11.3.5): Table 136's separable functions component by component, and Table 137's Hue, Saturation, Color and Luminosity on the whole colour.
- * Normal and a mode that is not separable give the source colour as it is where Table 137 would; every step uses only + − × ÷, minimum, maximum, absolute value and square root.
+ * Normal gives the source colour as it is; every step uses only + − × ÷, minimum, maximum, absolute value and square root.
  */
 export const blendColour = (
   mode: BlendMode,

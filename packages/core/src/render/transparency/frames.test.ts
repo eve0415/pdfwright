@@ -1,6 +1,6 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { ColourMode, NamedColorants } from '../colour/renderColour.ts';
-import type { CoverageMask } from '../composite.ts';
+import type { CoverageMask, Raster } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderedPage } from '../renderPage.ts';
 import type { FrameEntry, FrameParts } from './frames.ts';
@@ -114,6 +114,9 @@ const watch = <T>(read: () => T) => {
     seen,
   };
 };
+
+// A copy of the page's buffer as a raster to composite into.
+const onPage = (rgba: Uint8ClampedArray): Raster => ({ rgba, box: boxOf(WIDTH, rgba.length / 4 / WIDTH) });
 
 // A box at the page's origin `width` by `height` pixels.
 const boxOf = (width: number, height: number): Bounds => ({ left: 0, top: 0, right: width, bottom: height });
@@ -247,7 +250,7 @@ describe('painting on the page', () => {
     scene.run(() => {
       scene.frames.target.composite(band, coverage, [255, 0, 0, 100]);
     });
-    compositeBand(expected, WIDTH, band, coverage, [255, 0, 0, 100]);
+    compositeBand(onPage(expected), band, coverage, [255, 0, 0, 100]);
     expect(scene.page()).not.toStrictEqual(paper);
     expect({ page: scene.page(), charged: scene.charged(), dirty: scene.frames.frame.dirty }).toStrictEqual({
       page: [...expected],
@@ -280,7 +283,7 @@ describe('painting on the page', () => {
     scene.run(() => {
       scene.frames.target.knockout(fill, stroke);
     });
-    compositeKnockout(expected, WIDTH, fill, stroke);
+    compositeKnockout(onPage(expected), fill, stroke);
     expect(scene.page()).not.toStrictEqual(paper);
     expect({ page: scene.page(), charged: scene.charged(), dirty: scene.frames.frame.dirty }).toStrictEqual({
       page: [...expected],
@@ -299,7 +302,7 @@ describe('painting on the page', () => {
     scene.run(() => {
       scene.frames.target.compositeColours(band, coverage, colours, 200);
     });
-    compositeColours(expected, WIDTH, band, coverage, colours, 200);
+    compositeColours(onPage(expected), band, coverage, colours, 200);
     expect(scene.page()).not.toStrictEqual(paper);
     expect({ page: scene.page(), charged: scene.charged(), dirty: scene.frames.frame.dirty }).toStrictEqual({
       page: [...expected],
@@ -736,6 +739,19 @@ describe('render memory', () => {
     expect(refuse).toThrow(ResourceLimitError);
     expect(refuse).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     expect(scene.memory.usedBytes).toBe(0);
+  });
+
+  it('gives back the reservation of the group alpha alone when charging the pixels of taking in the backdrop throws', () => {
+    // The group is charged one byte as it begins, and a blended paint then has it take in its backdrop, whose 4 pixels pass the budget of one byte after its group alpha is reserved.
+    const scene = sceneOf({ maxProcessedBytes: 1 });
+    scene.begin(BOX, 128);
+    scene.frames.paintBlend = 'Multiply';
+    expect(() => {
+      scene.paint(BOX, RED);
+    }).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    const afterPaint = scene.memory.usedBytes;
+    scene.frames.release();
+    expect([afterPaint, scene.memory.usedBytes]).toStrictEqual([RESERVED, 0]);
   });
 
   it('gives back the reservation when charging the pixels of compositing the group back throws', () => {

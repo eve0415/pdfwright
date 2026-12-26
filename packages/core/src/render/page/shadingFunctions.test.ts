@@ -263,20 +263,20 @@ const ending = (last: string): number =>
   );
 
 describe('what painting a kept shading again charges', () => {
-  // Each function's reading charges one byte each time it is built, each build evaluates it at 257 samples, 288 bytes each, and converting them charges 32 bytes each, where a paint of a kept shading charges one evaluation. S64 drops the least recently used shading: S01, since painting S00 again made it the most recently used. Painting S01 again then builds it again, and painting S00 does not.
+  // Each function's reading charges one byte, and one for each of its 6 values, each time it is built, each build evaluates it at 257 samples, 288 bytes each, and converting them charges 32 bytes each, where a paint of a kept shading charges one evaluation. S64 drops the least recently used shading: S01, since painting S00 again made it the most recently used. Painting S01 again then builds it again, and painting S00 does not.
   it('drops the least recently painted of 65 shadings, not the first built', () => {
-    expect(ending('S01') - ending('S00')).toBe(1 + 256 * 288 + 257 * 32);
+    expect(ending('S01') - ending('S00')).toBe(1 + 6 + 256 * 288 + 257 * 32);
   });
 
   it('charges a failed evaluation at the first paint whose evaluation fails, and at each paint after it', () => {
-    // A calculator program that pushes 100 values onto the stack its input is on, one more than it holds. Its first paint charges the parsing of the larger file, 2,014; the reading of its stream of 202 bytes; the costing of its function object, one byte; one evaluation, 192, 3 for each byte of the program and 16 for each input and output, 830; and the failed evaluation, 512.
+    // A calculator program that pushes 100 values onto the stack its input is on, one more than it holds. Its first paint charges the parsing of the larger file, 2,014; the 9 values of its function object; the reading of its stream of 202 bytes; the costing of its function object, one byte; one evaluation, 192, 3 for each byte of the program and 16 for each input and output, 830; and the failed evaluation, 512.
     const stack: Array<TestObject> = [
       { number: 100, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 4 0]/Function 101 0 R>>' },
       { number: 101, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', `{${' 1'.repeat(100)}}`) },
     ];
     const first = spent(stack) - spent(NONE);
     const second = spent(stack, `${PAINT} /S1 sh`) - spent(NONE, `${PAINT} /S1 sh`);
-    expect([first, second - first]).toStrictEqual([2014 + 202 + 1 + 830 + 512, 512]);
+    expect([first, second - first]).toStrictEqual([2014 + 9 + 202 + 1 + 830 + 512, 512]);
   });
 });
 

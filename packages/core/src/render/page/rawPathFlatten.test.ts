@@ -13,11 +13,11 @@ import { renderPage } from '../renderPage.ts';
 
 import { flattenRawPath, mapRawPath } from './drawPath.ts';
 
-// A line before any move, which no subpath holds; a closed subpath of a line and a cubic that bends far enough to be split; an open subpath of one point; and an open subpath of a line and a cubic.
+// A closed subpath of a line and a cubic that bends far enough to be split; an open subpath of one point; and an open subpath of a line and a cubic.
 const recorded: RawPath = {
   matrix: [1, 0, 0, 1, 0, 0],
-  verbs: Uint8Array.of(PATH_LINE, PATH_MOVE, PATH_LINE, PATH_CURVE, PATH_CLOSE, PATH_MOVE, PATH_MOVE, PATH_LINE, PATH_CURVE),
-  points: Float64Array.of(9, 9, 1, 1, 30, 2, 40, 40, 0, 50, 5, 9, 7, 7, 3, 3, 6, 3, 9, 8, 2, 8, 4, 1),
+  verbs: Uint8Array.of(PATH_MOVE, PATH_LINE, PATH_CURVE, PATH_CLOSE, PATH_MOVE, PATH_MOVE, PATH_LINE, PATH_CURVE),
+  points: Float64Array.of(1, 1, 30, 2, 40, 40, 0, 50, 5, 9, 7, 7, 3, 3, 6, 3, 9, 8, 2, 8, 4, 1),
 };
 
 // A geometry work that takes its records into `taken`, so that the order and size of every reservation is seen.
@@ -44,7 +44,7 @@ describe('a recorded path flattened from its arrays', () => {
       segments: subpathsWork.segments,
       taken: subpathsTaken,
     });
-    // The line before any move and the lone move make no subpath, and each cubic is split into more than one segment.
+    // The lone move makes no subpath, and each cubic is split into more than one segment.
     expect(fromArrays.subpaths.map(({ closed, points }) => ({ closed, split: points.length > 2 }))).toStrictEqual([
       { closed: true, split: true },
       { closed: false, split: true },

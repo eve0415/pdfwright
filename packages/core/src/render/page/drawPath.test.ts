@@ -48,7 +48,7 @@ interface Band {
   readonly high: number;
 }
 
-// Black ink at coverage c of 255 over paper composites to 255 − c in each channel: compositeSpan's weights are 255c × 255 for the ink and 255 × (65,025 − 255c) for the paper.
+// Black ink at coverage c of 255 over paper composites to 255 − c in each channel: compositeBand's weights are 255c × 255 for the ink and 255 × (65,025 − 255c) for the paper.
 const grey = (coverage: number): Rgba => [255 - coverage, 255 - coverage, 255 - coverage, 255];
 
 const LEGEND: ReadonlyMap<string, Rgba> = new Map<string, Rgba>([
@@ -635,7 +635,7 @@ describe('miter limits', () => {
 
 describe('constant alpha', () => {
   // ISO 32000-1:2008, 11.6.4.4: ca applies to fills and CA to strokes, as bytes round(0.3 × 255) = round(76.5) = 77 and round(0.6 × 255) = 153.
-  // compositeSpan over opaque paper or blue: each channel is round((ink × 255α + backdrop × (65,025 − 255α)) / 65,025), so a zero channel is 255 − α over paper, and red over blue is (α, 0, 255 − α).
+  // compositeBand over opaque paper or blue: each channel is round((ink × 255α + backdrop × (65,025 − 255α)) / 65,025), so a zero channel is 255 − α over paper, and red over blue is (α, 0, 255 − α).
   it('composites a fill at ca and a stroke at CA over paper and over another colour', () => {
     const legend = new Map<string, Rgba>([
       ['x', [77, 0, 178, 255]],

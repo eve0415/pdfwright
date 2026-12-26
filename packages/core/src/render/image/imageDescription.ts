@@ -8,13 +8,13 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { LONGEST_FILTER_NAME, MAX_FILTER_ENTRIES, MAX_FILTER_STAGES, readStreamFilterChain } from '../../filter/decodeStream.ts';
+import { undecodableFilter } from '../../filter/streamedChunks.ts';
 import { nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { MAX_QUOTED_NAME_BYTES } from '../page/renderWarnings.ts';
 
 import { maskWords } from './imagePlan.ts';
-import { undecodableFilter } from './sampleRows.ts';
 
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
@@ -369,7 +369,7 @@ const softMaskImage = (document: DocumentInternals, dictionary: PdfDictionaryEnt
 };
 
 /**
- * The description of an image whose dictionary or inline parameters gave `entries` in the current revision of the document's objects: its sample stream taken from `source`, the image budget keyed to `source.key`, the stream object or an inline image's data, and its SMask or Mask stream taken again from the dictionary, each filter's parameters read from DecodeParms by position, so that no Filter or DecodeParms array is read again; its Decode, colour key and its mask's Decode and Matte are given with their counts, their items unread (NumberArray).
+ * The description of an image whose dictionary or inline parameters gave `entries` in the current revision of the document's objects: its sample stream taken from `source`, the image budget keyed to `source.key`, the stream object or an inline image's data, and its SMask or Mask stream taken again from the dictionary, so that no Filter array is read again; each stream's DecodeParms is followed again, with at most one item of it for each of the stream's filters, by position, as is a soft mask's ColorSpace, none of it charged; its Decode, colour key and its mask's Decode and Matte are given with their counts, their items unread (NumberArray).
  */
 export const describeImage = (document: DocumentInternals, entries: ImageEntries, source: StreamSource): ImageDescription => {
   const deref = derefOf(document);

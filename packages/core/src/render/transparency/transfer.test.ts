@@ -20,7 +20,7 @@ import { currentMeter, withOperation } from '../../operation/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { chargedFunction } from '../colour/renderColour.ts';
+import { chargedFunction } from '../functionBuild.ts';
 import { renderPage } from '../renderPage.ts';
 
 import { KEPT_TRANSFER_TABLES, TransferTables } from './transfer.ts';
@@ -512,17 +512,17 @@ describe('the transfer tables kept', () => {
     expect(tables.size).toBe(1);
   });
 
-  it('builds a direct function whose object counts 4 MiB before refusing it for what the build counts besides, and refuses one whose object counts a byte more before building it', () => {
+  it('counts a direct function whose object counts 4 MiB before building it, refusing it at the first object the build reads, and refuses one whose object counts a byte more before reading any', () => {
     const internals = documentOver([NO_OUTPUT]);
     const tables = new TransferTables(internals);
     const atLimit = failingStitch(4_194_304 - countedObject(failingStitch(0)).bytes);
     const past = failingStitch(4_194_304 - countedObject(failingStitch(0)).bytes + 1);
     expect([countedObject(atLimit).bytes, countedObject(past).bytes]).toStrictEqual([4_194_304, 4_194_304 + 1]);
     const pastBytes = functionFailed('ResourceLimitError', 'shading-function-bytes');
-    // The build charges the object before it starts and NO_OUTPUT, its object and its 7 bytes of data, as it reads it, besides the 7 bytes decoding the data charges; then the walk of the evaluation cost charges 3, for the two function objects and the entry of Functions, and the two function objects, counted at 3,072 bytes each once built, take the count past 4 MiB, uncharged.
+    // The build charges the object and counts it before it starts, and NO_OUTPUT's object, charged as it is read, takes the count past 4 MiB: its data is not decoded.
     const noOutput = inOperation(() => internals.objects.deref(pdfReference(NO_OUTPUT.number, 0)));
     const built = charged(tables, atLimit);
-    expect(built).toStrictEqual({ reading: pastBytes, bytes: 4_194_304 + (noOutput === undefined ? Number.NaN : countedObject(noOutput).bytes) + 7 + 7 + 3 });
+    expect(built).toStrictEqual({ reading: pastBytes, bytes: 4_194_304 + (noOutput === undefined ? Number.NaN : countedObject(noOutput).bytes) });
     // Refused before the build, which reads nothing, charging what the object counts.
     expect(charged(tables, past)).toStrictEqual({ reading: pastBytes, bytes: 4_194_304 + 1 });
   });
@@ -857,18 +857,18 @@ describe('the bounds keptStateScaleBytes scales', () => {
     expect(charged(tables, over)).toStrictEqual({ reading: functionFailed('ResourceLimitError', 'shading-function-bytes'), bytes: 524_288 + 1 - 3072 + 1 });
   });
 
-  it('builds a direct function whose object counts the scaled bound before refusing it for what the build counts besides, and refuses one whose object counts a byte more before building it', () => {
+  it('counts a direct function whose object counts the scaled bound before building it, refusing it at the first object the build reads, and one a byte more before reading any', () => {
     const internals = documentOver([NO_OUTPUT]);
     const tables = new TransferTables(internals, kept);
     const atLimit = failingStitch(bound - countedObject(failingStitch(0)).bytes);
     const past = failingStitch(bound - countedObject(failingStitch(0)).bytes + 1);
     expect([countedObject(atLimit).bytes, countedObject(past).bytes]).toStrictEqual([524_288, 524_289]);
     const pastBytes = functionFailed('ResourceLimitError', 'shading-function-bytes');
-    // As at the default bound: the build charges the object and NO_OUTPUT, its object and its 7 bytes of data, besides the 7 bytes decoding the data charges, and the walk of the evaluation cost 3, before the two function objects take the count past the bound.
+    // As at the default bound: the build charges the object and counts it, and NO_OUTPUT's object takes the count past the bound.
     const noOutput = inOperation(() => internals.objects.deref(pdfReference(NO_OUTPUT.number, 0)));
     expect(charged(tables, atLimit)).toStrictEqual({
       reading: pastBytes,
-      bytes: 524_288 + (noOutput === undefined ? Number.NaN : countedObject(noOutput).bytes) + 7 + 7 + 3,
+      bytes: 524_288 + (noOutput === undefined ? Number.NaN : countedObject(noOutput).bytes),
     });
     expect(charged(tables, past)).toStrictEqual({ reading: pastBytes, bytes: 524_289 });
   });

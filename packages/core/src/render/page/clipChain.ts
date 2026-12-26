@@ -7,7 +7,7 @@ import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSubpath } from '../
 import type { CoverageMode } from '../scan.ts';
 import type { GlyphShape, TextDrawer } from './drawText.ts';
 import type { FillSurface, FlatPart } from './pageRender.ts';
-import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
+import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { allocateBytes } from '../../error/allocation.ts';
@@ -16,14 +16,15 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { pathBytes } from '../../font/glyph/glyphPath.ts';
-import { intersectMask, rectangle } from '../clip.ts';
+import { intersectMask } from '../clip.ts';
+import { uniteBytes } from '../coverageBytes.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { guardBandPath } from '../guardBand.ts';
-import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
+import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, rectangle, subpathBytes } from '../path.ts';
 
 import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
 import { shapePath } from './drawText.ts';
-import { chargedFlatten, chargedScan, chargedZeroedScan, flatDevicePart, geometry } from './pageRender.ts';
+import { chargedFlatten, chargedZeroedScan, flatDevicePart } from './pageRender.ts';
 import { chargeModeSteps } from './renderCharges.ts';
 
 // A clip node as built: what it clips to, and the bytes its mask holds reserved while the node is in the chain.
@@ -45,11 +46,6 @@ interface FlatGlyph {
 }
 
 const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
-
-const multiplyByte = (a: number, b: number): number => {
-  const product = a * b + 128;
-  return (product + (product >> 8)) >> 8;
-};
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
 
@@ -123,15 +119,9 @@ export class ClipChain {
   private readonly root: Clip;
   private readonly device: Matrix;
   private readonly text: TextDrawer;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+  private readonly warn: WarnRender;
 
-  constructor(
-    surface: FillSurface,
-    root: Clip,
-    device: Matrix,
-    text: TextDrawer,
-    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void,
-  ) {
+  constructor(surface: FillSurface, root: Clip, device: Matrix, text: TextDrawer, warn: WarnRender) {
     this.surface = surface;
     this.root = root;
     this.device = device;
@@ -254,7 +244,7 @@ export class ClipChain {
   private build(node: DrawClip, parent: Clip): BuiltNode {
     const held = new HeldTally(this.surface.memory);
     try {
-      return geometry(() => (node.kind === 'path' ? this.pathNode(node, parent, held) : this.glyphNode(node, parent, held)));
+      return node.kind === 'path' ? this.pathNode(node, parent, held) : this.glyphNode(node, parent, held);
     } finally {
       held.releaseAll();
     }
@@ -264,14 +254,7 @@ export class ClipChain {
     checkRecordedSegments(node.path);
     const matrix = multiply(node.path.matrix, this.device);
     // A path the coverage mode test would not read, inside the guard box, is flattened from its arrays; it has too many segments to be a rectangle.
-    const part = rawFlatPart(this.surface, node.path, matrix, node.rule, held);
-    if (part !== undefined) {
-      const flatBounds = pathBounds(part.flat);
-      return this.mask(this.maskBox(flatBounds, parent), parent, mask => {
-        chargedZeroedScan(this.surface, part.flat, flatBounds, mask.bounds, mask.coverage, part.mode);
-      });
-    }
-    const built = this.mappedPart(node, matrix, parent, held);
+    const built = rawFlatPart(this.surface, node.path, matrix, node.rule, held) ?? this.mappedPart(node, matrix, parent, held);
     if (!('flat' in built)) {
       return built;
     }
@@ -368,7 +351,8 @@ export class ClipChain {
         }
       }
       if (!outcome.united) {
-        chargedScan(this.surface, { fillRule: 'nonzero', subpaths: pending.flatMap(flat => flat?.subpaths ?? []) }, mask.bounds, mask.coverage, mode);
+        const joined: FlatPath = { fillRule: 'nonzero', subpaths: pending.flatMap(flat => flat?.subpaths ?? []) };
+        chargedZeroedScan(this.surface, joined, pathBounds(joined), mask.bounds, mask.coverage, mode);
       }
     });
     if (outcome.united && !this.approximated.has(node)) {
@@ -405,8 +389,7 @@ export class ClipChain {
         for (let x = band.left; x < band.right; x++) {
           const b = coverage[source] ?? 0;
           if (b !== 0) {
-            const a = mask.coverage[target] ?? 0;
-            mask.coverage[target] = b === 255 || a === 255 ? 255 : a === 0 ? b : a + b - multiplyByte(a, b);
+            mask.coverage[target] = uniteBytes(mask.coverage[target] ?? 0, b);
           }
           source++;
           target++;

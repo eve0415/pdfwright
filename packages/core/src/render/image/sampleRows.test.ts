@@ -22,7 +22,7 @@ import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 
-import { jpegScaleOf, openSampleRows, undecodableFilter } from './sampleRows.ts';
+import { jpegScaleOf, openSampleRows } from './sampleRows.ts';
 
 const UNLIMITED = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
 
@@ -107,12 +107,7 @@ const at = (streams: ReadonlyArray<SampleStream>, index: number): SampleStream =
   return stream;
 };
 
-const rowsOf = (opened: SampleRows): Iterator<Uint8Array, unknown> => {
-  if (opened.kind !== 'rows') {
-    throw new Error(`the stream is undecodable through ${opened.filter}`);
-  }
-  return opened.rows;
-};
+const rowsOf = ({ rows }: SampleRows): Iterator<Uint8Array, unknown> => rows;
 
 // The first `count` rows, each copied as it is yielded, without asking for the step after them.
 const take = (rows: Iterator<Uint8Array, unknown>, count: number): Array<Array<number>> =>
@@ -245,18 +240,6 @@ const pagedSource = (bytes: Uint8Array, reads: Array<readonly [number, number]>,
   },
 });
 
-describe('undecodableFilter', () => {
-  it.each([
-    [['DCTDecode'], undefined],
-    [['ASCIIHexDecode', 'DCTDecode'], undefined],
-    [['DCTDecode', 'FlateDecode'], 'DCTDecode'],
-    [['ASCIIHexDecode', 'DCTDecode', 'FlateDecode'], 'DCTDecode'],
-  ])('judges DCTDecode decodable only as the last filter of %j, naming %s', (names, expected) => {
-    // The JPEG decoder reads its data whole and decodes it to samples, so no filter can follow it.
-    expect(undecodableFilter(names)).toBe(expected);
-  });
-});
-
 describe('jpegScaleOf', () => {
   // Frame components' sampling factors (ITU-T T.81 (1992), A.1.1): every component at full resolution, chroma halved across, and chroma halved both ways.
   const FULL = [
@@ -312,7 +295,7 @@ describe('openSampleRows', () => {
       const { internals, streams } = load([{ dictionary: '/Width 3/Height 2/BitsPerComponent 8', data: Uint8Array.of(10, 20, 30, 40, 50, 60, 70, 80) }]);
       const run = measured(() => {
         const opened = openSampleRows(internals, at(streams, 0), optionsOf({ width: 3, height: 2, channels: 1, bits: 8 }));
-        return { shape: opened.kind === 'rows' ? [opened.width, opened.height, opened.channels, opened.bits] : opened, rows: drain(rowsOf(opened)) };
+        return { shape: [opened.width, opened.height, opened.channels, opened.bits], rows: drain(rowsOf(opened)) };
       });
       expect(run).toStrictEqual({
         result: {
@@ -723,7 +706,7 @@ describe('openSampleRows', () => {
       const { internals, streams } = load([{ dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode', data: JPEG }]);
       const run = measured(() => {
         const opened = openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID));
-        return { shape: opened.kind === 'rows' ? [opened.width, opened.height, opened.channels, opened.bits] : opened, rows: take(rowsOf(opened), 9) };
+        return { shape: [opened.width, opened.height, opened.channels, opened.bits], rows: take(rowsOf(opened), 9) };
       });
       // A sequential frame in one scan keeps no coefficients, so nothing is charged for them.
       expect(run).toStrictEqual({ result: { shape: [17, 9, 1, 8], rows: JPEG_ROWS }, processed: JPEG.length + 9 * 17, images: 17 * 9 });
@@ -734,7 +717,7 @@ describe('openSampleRows', () => {
       const run = measured(() => {
         // 2 × 8 ≤ 17 across and 1 × 8 ≤ 9 down.
         const opened = openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID, { cells: { columns: 2, rows: 1 } }));
-        return { shape: opened.kind === 'rows' ? [opened.width, opened.height, opened.channels, opened.bits] : opened, rows: take(rowsOf(opened), 2) };
+        return { shape: [opened.width, opened.height, opened.channels, opened.bits], rows: take(rowsOf(opened), 2) };
       });
       expect(run).toStrictEqual({
         result: {
@@ -970,23 +953,6 @@ describe('openSampleRows', () => {
       expect(error).toBeInstanceOf(type);
       expect(error).toMatchObject({ reason });
       expect(seen).toBe(occurrence);
-    });
-  });
-
-  describe('undecodable filters', () => {
-    it.each([
-      ['/JPXDecode', 'JPXDecode'],
-      ['/JBIG2Decode', 'JBIG2Decode'],
-      ['/CCF', 'CCITTFaxDecode'],
-      ['/CCITTFaxDecode', 'CCITTFaxDecode'],
-      ['/Unknown', 'Unknown'],
-      ['[/Unknown/JPXDecode]', 'Unknown'],
-      ['[/FlateDecode/JPXDecode]', 'JPXDecode'],
-      ['[/DCTDecode/FlateDecode]', 'DCTDecode'],
-    ])('names the first filter of %s that is not decoded, %s, and charges nothing', (filter, name) => {
-      const { internals, streams } = load([{ dictionary: `/Width 2/Height 2/BitsPerComponent 8/Filter${filter}`, data: Uint8Array.of(1, 2, 3, 4) }]);
-      const run = measured(() => openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 2, channels: 1, bits: 8 })));
-      expect(run).toStrictEqual({ result: { kind: 'undecodable', filter: name }, processed: 0, images: 0 });
     });
   });
 

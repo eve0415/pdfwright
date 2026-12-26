@@ -40,6 +40,13 @@ export interface InspectWarning {
 /** The reason an InspectWarning can carry. */
 export type InspectWarningReason = NonNullable<InspectWarning['reason']>;
 
+/** What an interpreter warning is about, given beside it so that a handler can count the warnings about one thing once without reading their details: a font by its key, `textOnly` for a part of it that only text extraction reads, a resource by its category and name, an operator skipped, or text shown with no font set. */
+export type WarningSubject =
+  | { readonly kind: 'font'; readonly key: string; readonly textOnly?: true | undefined }
+  | { readonly kind: 'resource'; readonly category: string; readonly name: string }
+  | { readonly kind: 'operator'; readonly operator: string }
+  | { readonly kind: 'no-font' };
+
 /** A warning that carries `reason` when one is given and has no `reason` key otherwise. */
 export const inspectWarning = (code: InspectWarningCode, detail: string, reason?: InspectWarningReason): InspectWarning =>
   reason === undefined ? { code, detail } : { code, detail, reason };

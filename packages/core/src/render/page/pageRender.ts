@@ -8,19 +8,18 @@ import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode, ScanCharges } from '../scan.ts';
 import type { PaintColours } from './paintColour.ts';
 import type { RenderCharges } from './renderCharges.ts';
-import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
+import type { WarnRender } from './renderWarnings.ts';
 
 import { allocateBytes } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { isExhausted } from '../../error/workBudget.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { clipCoverage, stretchPageEdge } from '../clip.ts';
-import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
-import { scanCoverage, scanZeroedCoverage, thinRowMidpoint } from '../scan.ts';
+import { sampleVisits, scanCoverage, thinRowMidpoint } from '../scan.ts';
 
 import { chargeModeSteps, EDGE_STEP_BYTES } from './renderCharges.ts';
 
@@ -40,23 +39,6 @@ export interface CompositeTarget {
   compositeColours(band: Bounds, coverage: Uint8Array, colours: Uint8Array, alpha: number): void;
 }
 
-/** The page's RGBA buffer as a compositing target, Normal source-over (ISO 32000-1:2008, 11.3.6) row by row, and a fill and stroke as one knockout object (11.7.4.4). */
-export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: number): CompositeTarget => ({
-  width,
-  height,
-  box: { left: 0, top: 0, right: width, bottom: height },
-  partialPage: undefined,
-  composite: (band, coverage, colour) => {
-    compositeBand(rgba, width, band, coverage, colour);
-  },
-  knockout: (fill, stroke) => {
-    compositeKnockout(rgba, width, fill, stroke);
-  },
-  compositeColours: (band, coverage, colours, alpha) => {
-    compositeColours(rgba, width, band, coverage, colours, alpha);
-  },
-});
-
 /**
  * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, and the charges a fill pays.
  */
@@ -69,7 +51,7 @@ export interface PageRender {
   readonly memory: RenderMemory;
   readonly document: DocumentInternals;
   readonly charge: (bytes: number) => void;
-  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+  readonly warn: WarnRender;
   /** The call's paint colours, which resolve a paint's colour spaces with their warnings named and forwarded. */
   readonly paints: PaintColours;
   /** The call's drawing charges, at the rates the fills pay. */
@@ -81,40 +63,6 @@ export interface PageRender {
   /** The call's image dictionaries read, kept by reference. */
   readonly images: ImageReads;
 }
-
-/** Carries a RangeError a render geometry module threw for one object's arguments, so that the object can be skipped while a RangeError from anywhere else still ends the call. */
-export class GeometryError extends Error {
-  constructor(error: RangeError) {
-    super(error.message, { cause: error });
-    this.name = 'GeometryError';
-  }
-}
-
-/**
- * The messages of the RangeErrors the render geometry modules throw for one object's arguments: a device coordinate, a stroke segment's length or a stroke matrix or its scale that is not finite, a dash pattern whose lengths or period are not finite or not positive, and a device line width or miter limit out of range.
- * A RangeError the modules throw for their own state, such as a band outside the buffer, a coverage buffer that does not match its band or a release of more render bytes than are reserved, and one from anywhere else, such as a call stack that overflows, is not one of them.
- */
-const ARGUMENT_ERRORS: ReadonlySet<string> = new Set([
-  'Device coordinates must be finite.',
-  'Dash lengths must be finite and nonnegative.',
-  'A dash pattern needs a finite positive period and a finite phase.',
-  'The stroke segment length must be finite.',
-  'Invalid stroke width or miter limit.',
-  'The stroke matrix must be finite.',
-  'The stroke matrix must have a finite scale.',
-]);
-
-/** Runs a call into the render geometry modules, turning the RangeError it throws for one object's arguments (ARGUMENT_ERRORS), such as a coordinate that is not finite, into a GeometryError; every other error passes unchanged. */
-export const geometry = <T>(run: () => T): T => {
-  try {
-    return run();
-  } catch (error: unknown) {
-    if (error instanceof RangeError && ARGUMENT_ERRORS.has(error.message)) {
-      throw new GeometryError(error);
-    }
-    throw error;
-  }
-};
 
 /** What filling a path draws into and pays with. */
 export interface FillSurface {
@@ -154,51 +102,6 @@ export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) =>
 export const chargedFlatten = (charges: RenderCharges, path: DevicePath, held?: HeldRecords): FlatPath =>
   withWork(charges, work => flattenPath(path, {}, work), held);
 
-// 64 sub-scanline samples a row, at the midpoints, as the overlapping scan takes them.
-const SUBROWS = 64;
-
-/** The overlapping scan's subrow midpoints along the path's nonhorizontal edges within the band. A path clipped to a thin last page row can have one visit at `thinSample` in that row, where no regular midpoint reaches it. */
-export const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number): number => {
-  let visits = 0;
-  const bandTop = band.top;
-  const bandBottom = band.bottom;
-  const { subpaths } = path;
-  for (let s = 0; s < subpaths.length; s++) {
-    const subpath = subpaths[s];
-    if (subpath === undefined) {
-      continue;
-    }
-    const { start, points } = subpath;
-    let from = start.y;
-    for (let i = 0; i < points.length; i++) {
-      const y = points[i]?.y ?? from;
-      const low = from <= y ? from : y;
-      const high = from <= y ? y : from;
-      const top = low > bandTop ? low : bandTop;
-      const bottom = high < bandBottom ? high : bandBottom;
-      if (top < bottom) {
-        visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
-        if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
-          visits++;
-        }
-      }
-      from = y;
-    }
-    const sy = start.y;
-    const low = from <= sy ? from : sy;
-    const high = from <= sy ? sy : from;
-    const top = low > bandTop ? low : bandTop;
-    const bottom = high < bandBottom ? high : bandBottom;
-    if (top < bottom) {
-      visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
-      if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
-        visits++;
-      }
-    }
-  }
-  return visits;
-};
-
 /**
  * The processed bytes the overlapping scan mode is charged before it sorts the `crossings` active on one sample in full, once insertion has used its four moves per crossing: crossings × (8 + ⌊log₂ crossings⌋), which covers the eight passes of the radix sort it runs on 512 crossings or more and the comparison sort it runs on fewer.
  * The logarithm is taken with integer operations, so that every runtime charges the same.
@@ -216,18 +119,9 @@ const SCAN_CHARGES: ScanCharges = {
 };
 
 /**
- * Scans `path` into `coverage` over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it, then, in overlapping mode, sortBytes before each full sort of a sample's crossings, and in accumulate mode EDGE_STEP_BYTES for each piece it cuts the path's edges into, a rectangle filled without its edges having none.
- * scanCoverage reserves its own scratch, released when it returns: in accumulate mode eight bytes per cell of the band, or, for more than 16,384 cells scanned one row at a time, eight bytes per column and 128 bytes for each edge that reaches its rows; in overlapping mode eight bytes per column, 1,036 bytes and 128 bytes for each edge that reaches its rows.
+ * Scans `path`, of the box `bounds` (`pathBounds(path)`), into `coverage`, already zero-filled, over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it, then, in overlapping mode, sortBytes before each full sort of a sample's crossings, and in accumulate mode EDGE_STEP_BYTES for each piece it cuts the path's edges into, a rectangle filled without its edges having none.
+ * The scan reserves its own scratch, released when it returns: in accumulate mode eight bytes per cell of the band, or, for more than 16,384 cells scanned one row at a time, eight bytes per column and 128 bytes for each edge that reaches its rows; in overlapping mode eight bytes per column, 1,036 bytes and 128 bytes for each edge that reaches its rows.
  */
-export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, coverage: Uint8Array, mode: CoverageMode, thinSample?: number): void => {
-  if (mode === 'overlapping') {
-    surface.charges.visits(sampleVisits(path, band, thinSample));
-  }
-  surface.charges.cells(bandPixels(band));
-  scanCoverage(path, band, coverage, surface.memory, mode, SCAN_CHARGES, thinSample);
-};
-
-/** As chargedScan when `bounds` (`pathBounds(path)`) is already computed and `coverage` is already zero-filled. */
 export const chargedZeroedScan = (
   surface: FillSurface,
   path: FlatPath,
@@ -241,7 +135,7 @@ export const chargedZeroedScan = (
     surface.charges.visits(sampleVisits(path, band, thinSample));
   }
   surface.charges.cells(bandPixels(band));
-  scanZeroedCoverage(path, bounds, band, coverage, surface.memory, mode, SCAN_CHARGES, thinSample);
+  scanCoverage(path, band, coverage, surface.memory, mode, SCAN_CHARGES, thinSample, bounds);
 };
 
 /** The coverage of one part of a paint: one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
@@ -338,13 +232,7 @@ export const withPartCoverage = <T>(surface: FillSurface, clip: Clip, source: Fl
 /**
  * Computes the coverage of a device-space path under `clip` as withPartCoverage computes the part flatDevicePart makes of it, the path itself taken at subpathBytes while its coverage is scanned.
  */
-export const withCoverage = <T>(
-  surface: FillSurface,
-  path: DevicePath,
-  mode: CoverageMode | undefined,
-  clip: Clip,
-  use: (part: PartCoverage | undefined) => T,
-): T =>
+const withCoverage = <T>(surface: FillSurface, path: DevicePath, mode: CoverageMode | undefined, clip: Clip, use: (part: PartCoverage | undefined) => T): T =>
   withPartCoverage(
     surface,
     clip,
@@ -357,7 +245,7 @@ export const withCoverage = <T>(
 
 /**
  * Fills a device-space path at an sRGB colour and an alpha from 0 to 255 under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3): its coverage as withCoverage computes and charges it, composited Normal source-over.
- * An alpha of 0 draws and charges nothing. A RangeError from the geometry modules, for a coordinate that is not finite, becomes a GeometryError.
+ * An alpha of 0 draws and charges nothing. A coordinate that is not finite throws GeometryError.
  */
 export const fillDevicePath = (
   surface: FillSurface,
@@ -370,11 +258,9 @@ export const fillDevicePath = (
   if (alpha === 0) {
     return;
   }
-  geometry(() => {
-    withCoverage(surface, path, mode, clip, part => {
-      if (part !== undefined) {
-        surface.target.composite(part.band, part.coverage, [colour[0], colour[1], colour[2], alpha]);
-      }
-    });
+  withCoverage(surface, path, mode, clip, part => {
+    if (part !== undefined) {
+      surface.target.composite(part.band, part.coverage, [colour[0], colour[1], colour[2], alpha]);
+    }
   });
 };

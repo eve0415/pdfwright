@@ -80,6 +80,8 @@ const windingAt = (subpaths: ReadonlyArray<ReadonlyArray<readonly [number, numbe
   return winding;
 };
 
+// A parallelogram along the slope 0.7, 100 wide and `height` high.
+const sliver = (height: number): PathSubpath => polygon([0, 0], [100, 70], [100, 70 + height], [0, height]);
 // A rectangle from y = 0 to y = top, clockwise in a y-up frame.
 const under = (top: number): PathSubpath => polygon([0, 0], [0, top], [10, top], [10, 0]);
 
@@ -138,6 +140,11 @@ describe('coverageModeOf', () => {
       [101_752_779.13119656, 102_784_184.53320491],
     );
     expect(modeOf([polygon([1e8, 1e8], [1.1e8, 1e8], [1.1e8, 1.1e8], [1e8, 1.1e8]), sliver])).toBe('overlapping');
+  });
+
+  // A parallelogram along the slope 0.7, 100 wide: the sum of its cross products is twice its area, 200 times its height, and their magnitudes add up to about 14,000, so the rounding bound of four pieces is about 1.2e-10. A height of 4e-13 gives 8e-11, within it, and one of 2e-12 gives 4e-10, past it.
+  it('decides overlapping for an area within the rounding bound of its sum, and not for one past it', () => {
+    expect([modeOf([sliver(4e-13)]), modeOf([sliver(2e-12)])]).toStrictEqual(['overlapping', 'accumulate']);
   });
 
   it('decides overlapping for a pentagram, a figure-eight and a contour traced twice', () => {

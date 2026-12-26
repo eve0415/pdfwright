@@ -8,7 +8,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 
-import { BoxReducer } from './boxReducer.ts';
+import { BoxReducer, exactWeights } from './boxReducer.ts';
 import { codeOf, rowBytes, sampleAt, unpackRow } from './samples.ts';
 
 /** Options for resampleRows: the layout of the source rows, under the names of the layout fields of the generator `LoadedDocument.imageRows` returns, and the size of the target. Other fields are ignored. */
@@ -28,9 +28,6 @@ export interface ResampleRowsOptions {
   /** Target rows, from 1 to `height`. */
   readonly targetHeight: number;
 }
-
-// A cell's sums reach width × height units of area, times the 255 of an opaque alpha, times the 255 of the largest code.
-const WHOLE_CELL = 255 * 255;
 
 const reader = optionReader('resampleRows', 'resample-options');
 
@@ -77,8 +74,7 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
   if (targetHeight > height) {
     throw reader.refused('targetHeight', targetHeight, `at most the height, ${String(height)}`);
   }
-  // The weights BoxReducer sums: the constructor's counts along each axis, and a cell's sums, which reach width × height × 255 × 255 whatever the grid.
-  if (!Number.isSafeInteger(width * height * WHOLE_CELL) || !Number.isSafeInteger(width * targetWidth) || !Number.isSafeInteger(height * targetHeight)) {
+  if (!exactWeights(width, height, targetWidth, targetHeight)) {
     throw new ResourceLimitError(
       'resample-weights',
       `resampleRows: the weights of ${String(width)} by ${String(height)} samples onto ${String(targetWidth)} by ${String(targetHeight)} pass 2^53 - 1`,

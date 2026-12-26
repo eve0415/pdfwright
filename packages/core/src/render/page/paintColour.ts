@@ -2,13 +2,13 @@ import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
-import type { WorkMeter } from '../../error/workBudget.ts';
 import type { FontSource } from '../../font/fontValues.ts';
-import type { PdfFunction } from '../../function/pdfFunction.ts';
+import type { Counted } from '../../function/functionCost.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, NamedColorants, RenderColours, RenderSpace } from '../colour/renderColour.ts';
+import type { ChargedFunction } from '../functionBuild.ts';
 import type { ShadeOptions, ShadingPlan } from '../shading/shadeBand.ts';
-import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
+import type { WarnRender } from './renderWarnings.ts';
 import type { HoldingStream } from './warningSubject.ts';
 
 import { IDENTITY, multiply } from '../../content/matrix.ts';
@@ -17,14 +17,12 @@ import { HeldMirror } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
-import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../function/functionCost.ts';
-import { functionReads } from '../../function/functionReads.ts';
-import { pdfFunctionReader } from '../../function/pdfFunction.ts';
-import { dictionaryOf, numberOf } from '../../object/objectValues.ts';
+import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionCost.ts';
+import { dictionaryOf, finiteNumbersOf, leadingNumbersOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
+import { BuildBytes, builtFunctions, isFunctionFailure, meteredFunctionStream, pastBuildBytes, rethrowUndecodable } from '../functionBuild.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { GRID_SAMPLES, LINE_SAMPLES } from '../shading/shadeBand.ts';
 
@@ -89,23 +87,11 @@ export interface TilingPaint {
 /** The colour a paint's part is drawn in: sRGB, a shading pattern's shading, a tiling pattern, `omitted` where the colorants `omitColorants` names leave it out, or undefined where it paints nothing. */
 export type PaintColour = Srgb | ShadingPaint | TilingPaint | 'omitted' | undefined;
 
-/** The reasons of the limits that bound one PDF function rather than the call, and of the bound on what building the functions of one shading, or one soft mask's transfer function, may count: a function past one cannot be built or evaluated, and the shading that names it is skipped, or the soft mask that names it fails. */
-export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
-  'function-cycle',
-  'function-depth',
-  'function-objects',
-  'sampled-function-entries',
-  'calculator-procedure-depth',
-  'calculator-stack-values',
-  'calculator-tokens',
-  'shading-function-bytes',
-]);
-
 // A shading's Functions built, each with the processed bytes one evaluation charges, whether they were an array of one function for each component, and what building them counted; or the error that ended building them.
 type BuiltFunctions =
   | {
       readonly kind: 'built';
-      readonly functions: ReadonlyArray<{ readonly evaluate: PdfFunction; readonly cost: number }>;
+      readonly functions: ReadonlyArray<ChargedFunction>;
       readonly array: boolean;
       readonly bytes: number;
     }
@@ -130,10 +116,6 @@ interface SampleInputs {
   readonly at: (index: number) => ReadonlyArray<number>;
 }
 
-// Errors that mean one function cannot be used, whatever the call goes on to do.
-const isFunctionFailure = (error: unknown): error is Error =>
-  error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
-
 // The shadings one call keeps the colour of, at the default keptStateScaleBytes, which scales it.
 const KEPT_SHADINGS = 64;
 /** What the kept shading outputs and the shading build running may count together, and what building the functions of one shading, or a soft mask's transfer function (`chargedFunction`), may count before it is refused with `shading-function-bytes`, at the default keptStateScaleBytes, which scales it: 4 MiB. */
@@ -145,26 +127,6 @@ const EVALUATED_BYTES = 768;
 const NUMBER_BYTES = 8;
 const SRGB_BYTES = 3;
 const FAILED_BYTES = 256;
-const FILTER = pdfName('Filter').bytes;
-
-// What building the functions of one shading has counted, `room` told of each new total so that it can refuse the build or make room for it.
-class BuildBytes {
-  private counted = 0;
-  private readonly room: (bytes: number) => void;
-
-  constructor(room: (bytes: number) => void) {
-    this.room = room;
-  }
-
-  get bytes(): number {
-    return this.counted;
-  }
-
-  set bytes(value: number) {
-    this.counted = value;
-    this.room(value);
-  }
-}
 
 /** The error kept for a shading, its stack read once so that the error holds it as a string: until then an engine may hold the functions and receivers of the frames it was thrown through, a built function and its decoded samples among them. */
 export const settled = (error: Error): Error => {
@@ -172,98 +134,14 @@ export const settled = (error: Error): Error => {
   return stack === undefined ? error : Object.assign(error, { stack });
 };
 
-const pastBuildBytes = (maxBytes: number): ResourceLimitError =>
-  new ResourceLimitError('shading-function-bytes', `the functions of the shading count more than ${String(maxBytes)} bytes while they are built`);
-
-// The meter a function stream's filters charge their output to while a shading's functions, or a soft mask's transfer function, are built: it charges the running operation's meter too, and refuses with `shading-function-bytes` once the output would pass `room`, what the build has left, before a filter writes it, keeping the operation meter's own error where that meter has no more room.
-class BuildOutputMeter implements WorkMeter {
-  used = 0;
-  private readonly room: number;
-  private readonly bound: number;
-  private readonly operation: WorkMeter;
-
-  constructor(room: number, bound: number, operation: WorkMeter) {
-    this.room = room;
-    this.bound = bound;
-    this.operation = operation;
-  }
-
-  get remaining(): number {
-    return Math.max(0, Math.min(this.room - this.used, this.operation.remaining));
-  }
-
-  charge(bytes: number): void {
-    const left = this.room - this.used;
-    if (bytes > left && left < this.operation.remaining) {
-      throw pastBuildBytes(this.bound);
-    }
-    this.operation.charge(bytes);
-    this.used += bytes;
-  }
-
-  refuse(): never {
-    if (this.room - this.used < this.operation.remaining) {
-      throw pastBuildBytes(this.bound);
-    }
-    return this.operation.refuse();
-  }
-
-  poll(): void {
-    this.operation.poll();
-  }
-
-  pollWhenDue(pending?: number): void {
-    this.operation.pollWhenDue(pending);
-  }
-}
-
-/** A function stream's decoded data and the bytes its filters wrote, 0 where they wrote none or where their output was not metered. */
-export interface DecodedStream {
-  readonly data: Uint8Array;
-  readonly written: number;
-}
-
-/** Throws again what decoding a stream threw, with `prefix` before its message: a ParseError or UnsupportedFeatureError as one of its class with its reason and, for a ParseError, its offset, so that the warning of what the stream fails says why (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4); any other error as it was thrown. No cause is kept, since a kept failure is counted as holding one error. */
-export const rethrowUndecodable = (prefix: string, error: unknown): never => {
-  if (error instanceof ParseError) {
-    throw new ParseError(`${prefix}: ${error.message}`, error.offset, error.reason);
-  }
-  if (error instanceof UnsupportedFeatureError) {
-    throw new UnsupportedFeatureError(`${prefix}: ${error.message}`, error.reason);
-  }
-  throw error;
-};
-
-/**
- * A function stream decoded under `document`'s limits, its filters' output charged to the running operation through a meter that refuses with ResourceLimitError `shading-function-bytes`, naming `bound`, once that output would pass `room`, what the build has left of `bound`, before a filter writes it. A stream that cannot be decoded throws the ParseError or UnsupportedFeatureError decoding threw, with its reason and, for a ParseError, its offset, its message after `a function stream cannot be decoded: ` (ISO 32000-1:2008, 7.3.8.2, Table 5, and 7.4).
- */
-export const meteredFunctionStream = (document: FontSource, object: PdfObject & { readonly kind: 'stream' }, room: number, bound: number): DecodedStream => {
-  const { objects, maxDecodedBytes } = document;
-  const meter = currentMeter();
-  const outputMeter = new BuildOutputMeter(room, bound, meter);
-  try {
-    const data = decodeStream(object, {
-      maxDecodedBytes,
-      joinIdentity: objects.store.joinStream,
-      meter,
-      outputMeter,
-      warn: (): void => {
-        // Flate trailer warnings leave the decoded data usable; the function reader reports what it lacks.
-      },
-      deref: value => objects.deref(value),
-    });
-    return { data, written: outputMeter.used };
-  } catch (error: unknown) {
-    return rethrowUndecodable('a function stream cannot be decoded', error);
-  }
-};
-
-/** What building a function counts for a stream it decoded: an unfiltered stream its own length, and a filtered one every byte its filters wrote, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both, or the whole buffer its data is a view of where that is more, as where no filter wrote it. */
-export const functionStreamBytes = (filtered: boolean, { data, written }: DecodedStream): number =>
-  filtered ? Math.max(written, data.buffer.byteLength) : data.byteLength;
-
 // Where the space a pattern paints in comes from: the space the content interpreter appended to the paint's spaces, if any, or the pattern itself for a space the paint does not list.
 type PaintedSpace = { readonly kind: 'listed'; readonly use: ColorSpaceUse | undefined } | { readonly kind: 'unlisted' };
+
+/** The space the content interpreter appended to a paint's spaces for the Pattern space at `index`, in which the pattern paints, or undefined where none follows it (PaintEvent.colorSpaces). */
+export const appendedSpace = ({ colorSpaces, spaceOf }: PaintEvent, index: number): ColorSpaceUse | undefined => {
+  const appended = spaceOf.findIndex((own, at) => own === index && at !== index);
+  return appended < 0 ? undefined : colorSpaces[appended];
+};
 
 /** The content stream that holds a paint, as `holdingStream` names it, or with the form, pattern or font that drew it named by its reference alone when the resources that would give its name cannot be read. */
 export const paintStream = (document: DocumentInternals, event: PaintEvent): HoldingStream => {
@@ -275,6 +153,12 @@ export const paintStream = (document: DocumentInternals, event: PaintEvent): Hol
     }
     return holdingStream(document, event.context, []);
   }
+};
+
+// The matrix of six numbers, or the identity where there are not six, as `finiteNumbersOf` gives them.
+const matrixOf = (numbers: ReadonlyArray<number> | undefined): Matrix => {
+  const [a, b, c, d, e, f] = numbers ?? [];
+  return a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined ? IDENTITY : [a, b, c, d, e, f];
 };
 
 // The value at `index` of `count` evenly spaced from `start` to `end`, both included, (start × (count − 1 − index) + end × index) / (count − 1), so that the ends are exact and the middle of an odd count is (start + end) / 2.
@@ -313,14 +197,14 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
 export class PaintColours {
   private readonly colours: RenderColours;
   private readonly document: DocumentInternals;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+  private readonly warn: WarnRender;
   // The colour of each shading painted, by the reference of a shading that is an indirect object, which stays the same however often the document parses it again, and by the dictionary of a direct one, least recently used first, and the bytes they are counted as holding.
   private shadings = new Map<PdfDictionaryEntries | string, ShadingColour>();
   private heldBytes = 0;
   private readonly held: HeldMirror;
   private revision: number;
   // What each object a shading's functions read is counted as holding (`countedObject`), walked once for each parsed object, a stream known by its dictionary, since each build decodes it into a new object; an edit stores new objects and changes none in place, so a count kept for an object stays true.
-  private readonly counted = new WeakMap<object, number>();
+  private readonly counted = new WeakMap<object, Counted>();
   // The number of each space that has converted a shading's samples, and of the dictionary of each mesh painted that is not an indirect object (`ordinalOf`).
   private readonly objectNumbers = new WeakMap<object, number>();
   private numbered = 0;
@@ -334,7 +218,7 @@ export class PaintColours {
   constructor(
     colours: RenderColours,
     document: DocumentInternals,
-    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void,
+    warn: WarnRender,
     keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
     held?: HeldCount,
   ) {
@@ -352,7 +236,7 @@ export class PaintColours {
     this.held.to(0);
   }
 
-  /** The bytes the kept outputs of shadings are counted as holding: at most 4 MiB, in at most 64 shadings, at the default keptStateScaleBytes. */
+  /** The bytes the kept outputs of shadings are counted as holding: at most 4 MiB, in at most 64 shadings, at the default keptStateScaleBytes. Read by tests alone. */
   get keptBytes(): number {
     return this.heldBytes;
   }
@@ -439,9 +323,7 @@ export class PaintColours {
     if (use === undefined) {
       return undefined;
     }
-    // The space a pattern paints in is appended after the paint's own spaces.
-    const appended = event.spaceOf.findIndex((own, at) => own === index && at !== index);
-    return this.useColour(use, { kind: 'listed', use: appended < 0 ? undefined : event.colorSpaces[appended] }, event);
+    return this.useColour(use, { kind: 'listed', use: appendedSpace(event, index) }, event);
   }
 
   /**
@@ -493,11 +375,8 @@ export class PaintColours {
     }
     if (type === 2) {
       // ISO 32000-1:2008, 8.7.2 and 8.7.4.1, Table 76: the pattern matrix maps pattern space, where the shading lies, to the default space of the pattern's parent content stream.
-      const matrix = this.numbers(dictionary?.get(MATRIX), 6);
-      const toPage = multiply(
-        matrix !== undefined ? [matrix[0] ?? 0, matrix[1] ?? 0, matrix[2] ?? 0, matrix[3] ?? 0, matrix[4] ?? 0, matrix[5] ?? 0] : IDENTITY,
-        pattern.parentState.ctm,
-      );
+      const matrix = finiteNumbersOf(this.document, dictionary?.get(MATRIX), 6);
+      const toPage = multiply(matrixOf(matrix), pattern.parentState.ctm);
       const shading = dictionary?.get(SHADING);
       const shadingUse = painted.kind === 'listed' ? paintedUse : this.shadingSpace(shading);
       return shadingUse === undefined
@@ -543,7 +422,7 @@ export class PaintColours {
     if (type !== 1 && type !== 2 && type !== 3 && type !== 4 && type !== 5 && type !== 6 && type !== 7) {
       throw new ParseError('the ShadingType is not 1 to 7', 0);
     }
-    const background = pattern === undefined ? undefined : this.numbers(dictionary.get(BACKGROUND), space.components);
+    const background = pattern === undefined ? undefined : finiteNumbersOf(this.document, dictionary.get(BACKGROUND), space.components);
     const options: ShadeOptions = {
       background: background !== undefined ? this.convert(space, background) : undefined,
       box: pattern === undefined ? undefined : this.shadingBox(shading),
@@ -551,14 +430,14 @@ export class PaintColours {
     const shaded = (plan: ShadingPlan, flat: Srgb): ShadingPaint => ({ kind: 'shading', plan, options, flat, toPage: pattern?.toPage, named: pattern?.named });
     const key =
       reference === undefined
-        ? { shading: dictionary, bytes: object === undefined ? 0 : this.countOf(object) }
+        ? { shading: dictionary, bytes: object === undefined ? 0 : this.countOf(object).bytes }
         : { shading: referenceSubject(reference), bytes: 0 };
     const entry = dictionary.get(FUNCTION);
     if (type === 4 || type === 5 || type === 6 || type === 7) {
       if (object?.kind !== 'stream') {
         throw new ParseError('the mesh shading is not a stream', 0);
       }
-      const decode = this.leading(dictionary.get(DECODE), 4 + 2 * space.components) ?? [];
+      const decode = leadingNumbersOf(this.document, dictionary.get(DECODE), 4 + 2 * space.components) ?? [];
       // ISO 32000-1:2008, 8.7.4.5.5, Table 82: with a Function each vertex carries one parametric value t, whose Decode range is the Function's input.
       const line = entry === undefined ? undefined : this.line(key, entry, space, [decode[4] ?? 0, decode[5] ?? 1]);
       const bits = (name: Uint8Array): number => numberOf(this.read(dictionary.get(name))) ?? 0;
@@ -582,8 +461,8 @@ export class PaintColours {
       throw new ParseError('the shading has no Function', 0);
     }
     if (type === 1) {
-      const [x0 = 0, x1 = 1, y0 = 0, y1 = 1] = this.leading(dictionary.get(DOMAIN), 4) ?? [];
-      const matrix = this.numbers(dictionary.get(MATRIX), 6);
+      const [x0 = 0, x1 = 1, y0 = 0, y1 = 1] = leadingNumbersOf(this.document, dictionary.get(DOMAIN), 4) ?? [];
+      const matrix = finiteNumbersOf(this.document, dictionary.get(MATRIX), 6);
       // ISO 32000-1:2008, 8.7.4.5.2, Table 79: Domain gives the rectangle [x0 x1 y0 y1] of the Function's inputs, and Matrix maps it to shading space.
       const grid = this.sampled(key, entry, space, {
         count: GRID_SAMPLES * GRID_SAMPLES,
@@ -594,18 +473,18 @@ export class PaintColours {
         {
           kind: 'function',
           domain: [x0, x1, y0, y1],
-          matrix: matrix !== undefined ? [matrix[0] ?? 0, matrix[1] ?? 0, matrix[2] ?? 0, matrix[3] ?? 0, matrix[4] ?? 0, matrix[5] ?? 0] : IDENTITY,
+          matrix: matrixOf(matrix),
           grid,
         },
         [grid[centre] ?? 0, grid[centre + 1] ?? 0, grid[centre + 2] ?? 0],
       );
     }
-    const coords = this.numbers(dictionary.get(COORDS), type === 2 ? 4 : 6);
+    const coords = finiteNumbersOf(this.document, dictionary.get(COORDS), type === 2 ? 4 : 6);
     // ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4, Tables 80 and 81: Coords holds [x0 y0 x1 y1] for an axial shading and [x0 y0 r0 x1 y1 r1] for a radial one.
     if (coords === undefined) {
       throw new ParseError(`the Coords of a shading of type ${String(type)} are not ${type === 2 ? '4' : '6'} numbers`, 0);
     }
-    const [t0 = 0, t1 = 1] = this.leading(dictionary.get(DOMAIN), 2) ?? [];
+    const [t0 = 0, t1 = 1] = leadingNumbersOf(this.document, dictionary.get(DOMAIN), 2) ?? [];
     const extend = this.read(dictionary.get(EXTEND));
     const extended = (index: number): boolean => {
       const value = extend?.kind === 'array' ? this.read(extend.items[index]) : undefined;
@@ -676,33 +555,10 @@ export class PaintColours {
   shadingBox(shading: PdfObject | undefined): readonly [number, number, number, number] | undefined {
     const object = this.read(shading);
     const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
-    const [x0, y0, x1, y1] = this.numbers(dictionary?.get(BBOX), 4) ?? [];
+    const [x0, y0, x1, y1] = finiteNumbersOf(this.document, dictionary?.get(BBOX), 4) ?? [];
     return x0 !== undefined && y0 !== undefined && x1 !== undefined && y1 !== undefined
       ? [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]
       : undefined;
-  }
-
-  // An array of `count` finite numbers, or undefined for any other value; one of another length is not read.
-  private numbers(value: PdfObject | undefined, count: number): Array<number> | undefined {
-    const array = this.read(value);
-    return array?.kind === 'array' && array.items.length === count ? this.leading(array, count) : undefined;
-  }
-
-  // The first `count` items of an array, or all of a shorter one, where each is a finite number, or undefined; the items after them are not read, so that a longer array costs a paint no more.
-  private leading(value: PdfObject | undefined, count: number): Array<number> | undefined {
-    const array = this.read(value);
-    if (array?.kind !== 'array') {
-      return undefined;
-    }
-    const values: Array<number> = [];
-    for (const item of array.items.slice(0, count)) {
-      const number = numberOf(this.read(item));
-      if (number === undefined || !Number.isFinite(number)) {
-        return undefined;
-      }
-      values.push(number);
-    }
-    return values;
   }
 
   // The outputs of the Function of a shading at each of `inputs`, `components` numbers for each. The first paint builds the functions, evaluates them at each input, charging what the content interpreter charges for one evaluation of each function it holds, and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work and charges one evaluation of each function; `key` names the entry and adds what holding it takes.
@@ -747,9 +603,9 @@ export class PaintColours {
     try {
       for (let index = 0; index < inputs.count; index++) {
         const input = inputs.at(index);
-        const each = built.functions.map(({ evaluate, cost }) => {
+        const each = built.functions.map(({ fn, cost }) => {
           meter.charge(cost);
-          return evaluate(input);
+          return fn(input);
         });
         // An array holds one function of one output for each component.
         const sample = built.array ? each.map(output => output[0] ?? 0) : (each[0] ?? []);
@@ -786,14 +642,14 @@ export class PaintColours {
     return colour;
   }
 
-  private countOf(object: PdfObject): number {
+  private countOf(object: PdfObject): Counted {
     const key = object.kind === 'stream' ? object.dictionary : object;
-    let bytes = this.counted.get(key);
-    if (bytes === undefined) {
-      bytes = countedObject(object).bytes;
-      this.counted.set(key, bytes);
+    let counted = this.counted.get(key);
+    if (counted === undefined) {
+      counted = countedObject(object);
+      this.counted.set(key, counted);
     }
-    return bytes;
+    return counted;
   }
 
   // Drops the least recently used entries while they and `more` bytes would count more than KEPT_SHADING_BYTES together.
@@ -825,52 +681,31 @@ export class PaintColours {
     this.heldBytes += colour.bytes;
   }
 
-  // Builds the functions the entry names and finds what one evaluation of each charges. A build that fails with an error that bounds or spoils one function charges for the objects it read and what a failed evaluation charges.
-  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the data of each stream, an unfiltered stream at its own length and a filtered one at every byte its filters write. The count is checked at each step: past KEPT_SHADING_BYTES the build fails with `shading-function-bytes`, and below it the kept entries make room for it.
+  // Builds the functions the entry names and finds what one evaluation of each charges, charging one byte for each value of what the build reads, as a tint transform's build does. A build that fails with an error that bounds or spoils one function charges what a failed evaluation charges besides.
+  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`evaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the data of each stream, an unfiltered stream at its own length and a filtered one at every byte its filters write. The count is checked at each step: past KEPT_SHADING_BYTES the build fails with `shading-function-bytes`, and below it the kept entries make room for it.
   private build(entry: PdfDirectObject): BuiltFunctions {
-    let objects = 0;
     const held = new BuildBytes(bytes => {
       if (bytes > this.maxBytes) {
         throw pastBuildBytes(this.maxBytes);
       }
       this.makeRoom(bytes);
     });
-    // The function reader reads through `resolve` and finding the evaluation cost through `quiet`.
-    const { resolve, quiet, streams } = functionReads({
-      read: item => {
-        objects++;
-        return this.read(item);
-      },
-      first: (object, referenced) => {
-        const bytes = referenced ? this.countOf(object) : 0;
-        held.bytes += bytes;
-        return bytes;
-      },
-      decode: stream => {
-        const decoded = meteredFunctionStream(this.document, stream, this.maxBytes - held.bytes, this.maxBytes);
-        // An empty Filter array is filtered here: no filter writes its data, so it counts the whole buffer its data is a view of.
-        held.bytes += functionStreamBytes(this.read(stream.dictionary.get(FILTER)) !== undefined, decoded);
-        return decoded.data;
-      },
-      again: bytes => {
-        held.bytes += bytes;
-      },
-    });
     try {
       const functions = this.read(entry);
       const array = functions?.kind === 'array';
-      if (functions !== undefined && (entry.kind !== 'reference' || array)) {
-        held.bytes += this.countOf(functions);
-      }
-      // One reader builds every function of the array, so that the limits on function objects bound them together and an object two of them name is read and built once.
-      const reader = pdfFunctionReader(resolve);
-      const built = (array ? functions.items : [entry]).map(item => ({ evaluate: reader(item), cost: functionEvaluationCost(item, quiet, streams, held) }));
+      const built = builtFunctions(array ? functions.items : [entry], entry.kind !== 'reference' || array ? functions : undefined, {
+        read: value => this.read(value),
+        counted: object => this.countOf(object),
+        decoded: stream => meteredFunctionStream(this.document, stream, this.maxBytes - held.bytes, this.maxBytes),
+        charges: 'values',
+        held,
+      });
       return { kind: 'built', functions: built, array, bytes: held.bytes };
     } catch (error: unknown) {
       if (!isFunctionFailure(error)) {
         throw error;
       }
-      currentMeter().charge(FAILED_EVALUATION_BYTES + objects);
+      currentMeter().charge(FAILED_EVALUATION_BYTES);
       return { kind: 'failed', error };
     }
   }

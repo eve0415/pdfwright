@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 
 import { runChecked } from '../../../../scripts/readerOracle.ts';
 
-import { encodePng } from './encodePng.ts';
+import { encodeRgba } from './encodePng.ts';
+import { RenderMemory } from './renderMemory.ts';
 
 const decodeRgba = `
 import struct
@@ -55,7 +56,7 @@ it.each([false, true])('reconstructs every sample when opaque output is %s', asy
     const y = Math.floor(index / (4 * width));
     return opaque && channel === 3 ? 255 : x * (channel + 1) + y * (7 - channel) + channel * 19;
   });
-  const png = encodePng(width, height, rgba, { opaque });
+  const png = encodeRgba(width, height, rgba, 1, new RenderMemory());
   const { stdout } = await runChecked('python3', ['-c', decodeRgba], png);
   expect(stdout).toEqual(rgba);
 });
