@@ -535,7 +535,7 @@ const encodeCoordinate = (value: number, bits: number, range: { low: number; hig
 export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions): SubdividedMesh => {
   const coordinateBits = Math.max(options.coordinateBits, 16);
   const componentBits = Math.max(options.componentBits, 8);
-  const writer = new MeshBitWriter();
+  const writer = new MeshBitWriter(options.maxBytes);
   const toPcs = sourceEvaluator(options.destination, 'relativeColorimetric', 'icc');
   const lab = (cmyk: ReadonlyArray<number>): ReadonlyArray<number> => {
     const pcs = toPcs(cmyk);
@@ -598,5 +598,5 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
       emit(triangle);
     }
   }
-  return { data: writer.finish(options.maxBytes), coordinateBits, componentBits, triangles: triangleCount, cappedTriangles };
+  return { data: writer.finish(), coordinateBits, componentBits, triangles: triangleCount, cappedTriangles };
 };

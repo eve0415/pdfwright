@@ -1147,7 +1147,7 @@ const rgbTriangle = (): string => {
     }
     writer.alignByte();
   }
-  return latin1Text(writer.finish(1024));
+  return latin1Text(writer.finish());
 };
 
 const calGray = '[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]';

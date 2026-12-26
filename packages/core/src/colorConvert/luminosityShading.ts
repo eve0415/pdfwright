@@ -20,6 +20,7 @@ import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { isStitchingFunction } from './stitchCmykFunction.ts';
+import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 const FUNCTION = pdfName('Function').bytes;
 const DOMAIN = pdfName('Domain').bytes;
@@ -190,7 +191,7 @@ const grayMesh = (
         output[0] = gray([...input]);
       },
     },
-    maxBytes: internals.maxDecodedBytes,
+    maxBytes: Math.min(internals.maxDecodedBytes, CONVERSION_WORKING_BYTES),
   });
   dictionary.set(DECODE, pdfArray([...decode.slice(0, 4), 0, 1].map(value => pdfReal(value))));
   dictionary.set(BITS_PER_COMPONENT, pdfInteger(outputBits));

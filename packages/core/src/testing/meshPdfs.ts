@@ -25,7 +25,7 @@ export const triangle = (): Uint8Array => {
     }
     writer.alignByte();
   }
-  return writer.finish(1024);
+  return writer.finish();
 };
 
 export const triangleData: string = latin1Text(triangle());
@@ -62,7 +62,7 @@ export const lattice = (): Uint8Array => {
       writer.write(8, value);
     }
   }
-  return writer.finish(1024);
+  return writer.finish();
 };
 
 const writePatch = (writer: MeshBitWriter, type: 6 | 7, flag: 0 | 1): void => {
@@ -101,7 +101,7 @@ export const patch = (type: 6 | 7, joined = false): Uint8Array => {
   if (joined) {
     writePatch(writer, type, 1);
   }
-  return writer.finish(1024);
+  return writer.finish();
 };
 
 export const meshPdf = (type: 5 | 6 | 7, data: Uint8Array): Uint8Array => {
@@ -140,7 +140,7 @@ export const functionTriangle = (): Uint8Array => {
     }
     writer.alignByte();
   }
-  return writer.finish(1024);
+  return writer.finish();
 };
 
 const functionTriangleData = latin1Text(functionTriangle());

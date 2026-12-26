@@ -46,7 +46,7 @@ const lowDepthMesh = (bits: 1 | 2 | 4, color: ReadonlyArray<number>): Uint8Array
     }
     writer.alignByte();
   }
-  const meshBytes = latin1Text(writer.finish(1024));
+  const meshBytes = latin1Text(writer.finish());
   return buildPdf([
     {
       xref: 'classic',

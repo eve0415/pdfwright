@@ -85,6 +85,8 @@ Inside a luminosity mask whose group it converts to gray, which is a `DeviceRGB`
 
 A malformed `Matte` or preblended soft mask throws `ValidationError` with reason `color-space`, and a malformed image or shading is rejected as it would be outside a mask before either refusal.
 
+A shading mesh in such a mask that has no Function has its colours converted to gray, and twice its decoded data, like the converted data, is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller, past which the conversion throws `ResourceLimitError` with reason `mesh-working-bytes`.
+
 ### Alpha masks
 
 The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, and its images as those of a page are. A form that such a group draws throws `UnsupportedFeatureError` with reason `alpha-mask-form`.

@@ -128,7 +128,7 @@ const rectangularPatch = (type: 6 | 7, saturated = false): Uint8Array => {
     }
   }
   writer.alignByte();
-  return writer.finish(1024);
+  return writer.finish();
 };
 
 const cornerCoordinates = (vertices: ReadonlyArray<{ readonly x: number; readonly y: number }>): ReadonlySet<string> =>
@@ -257,7 +257,7 @@ const patchData = (records: ReadonlyArray<PatchRecord>): Uint8Array => {
     }
     writer.alignByte();
   }
-  return writer.finish(4096);
+  return writer.finish();
 };
 
 /** Two patches, the second either joined to the first by an edge flag or written out in full with the points and colours ISO 32000-1:2008, 8.7.4.5.7 Table 85 says the flag implies. */
@@ -350,7 +350,7 @@ const vertexData = (vertices: ReadonlyArray<VertexInput>, config: { readonly com
     }
     writer.alignByte();
   }
-  return writer.finish(4096);
+  return writer.finish();
 };
 
 const rgbDictionary = (type: 4 | 5 | 6 | 7, entries = ''): string =>
@@ -827,7 +827,7 @@ const randomMesh = (layout: Omit<RandomMesh, 'data' | 'records'>, pool: Readonly
     }
     writer.alignByte();
   }
-  return { ...layout, data: writer.finish(1 << 20), records };
+  return { ...layout, data: writer.finish(), records };
 };
 
 const meshLayout = fc.record({

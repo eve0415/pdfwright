@@ -8,11 +8,17 @@ import { validateMeshBits } from './meshBits.ts';
 export const meshCeilingExceeded = (maxBytes: number): ResourceLimitError =>
   new ResourceLimitError('mesh-working-bytes', `converted mesh exceeds the in-memory ceiling (${String(maxBytes)} bytes)`);
 
+/** Packs mesh fields into bytes, refusing the first byte past `maxBytes` as it is written. */
 export class MeshBitWriter {
   private readonly bytes = new ByteWriter();
+  private readonly maxBytes: number;
   /** The bits of the byte begun, `used` of them, from its high-order bit down. */
   private begun = 0;
   private used = 0;
+
+  constructor(maxBytes: number = Number.POSITIVE_INFINITY) {
+    this.maxBytes = maxBytes;
+  }
 
   write(bits: number, value: number): void {
     validateMeshBits(bits);
@@ -34,6 +40,9 @@ export class MeshBitWriter {
 
   alignByte(): void {
     if (this.used > 0) {
+      if (this.bytes.length >= this.maxBytes) {
+        throw meshCeilingExceeded(this.maxBytes);
+      }
       this.bytes.writeByte(this.begun);
       this.begun = 0;
       this.used = 0;
@@ -41,11 +50,8 @@ export class MeshBitWriter {
   }
 
   /** The bytes written, the last one padded with zero bits. */
-  finish(maxBytes: number): Uint8Array {
+  finish(): Uint8Array {
     this.alignByte();
-    if (this.bytes.length > maxBytes) {
-      throw meshCeilingExceeded(maxBytes);
-    }
     return this.bytes.toUint8Array();
   }
 }
