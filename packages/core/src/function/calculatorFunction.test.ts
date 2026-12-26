@@ -167,6 +167,23 @@ describe('calculator programs', () => {
     expect(() => calculator(`{ 1 ${'0 add '.repeat(4999)}}`)).toThrow(expect.objectContaining({ reason: 'calculator-tokens' }));
   });
 
+  it('reads a program no further than the word past the limit', () => {
+    const bytes = new TextEncoder().encode(`{${'abc '.repeat(20_000)}}`);
+    let furthest = -1;
+    const data = new Proxy(bytes, {
+      get: (target, key) => {
+        if (typeof key === 'string' && /^\d+$/u.test(key)) {
+          furthest = Math.max(furthest, Number(key));
+          return target[Number(key)];
+        }
+        return key === 'subarray' ? target.subarray.bind(target) : key === 'length' ? target.length : undefined;
+      },
+    });
+    expect(() => createCalculatorFunction(data, 0, 1)).toThrow(expect.objectContaining({ reason: 'calculator-tokens' }));
+    // The brace and 10,000 words of four bytes with their spaces, of which the last space is read as the end of its word.
+    expect(furthest).toBe(4 * 10_000);
+  });
+
   it('runs conditionals as deep as the braces nest, 16 levels with the program, and rejects 17 before it runs', () => {
     // 7.10.5.1: braces are "purely syntactic", so execution nests no deeper than the braces, and runs no more steps than there are tokens.
     const atLimit = calculator(runNested(14));
