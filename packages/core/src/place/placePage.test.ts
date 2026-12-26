@@ -904,6 +904,18 @@ const readCost = (bytes: Uint8Array, number: number): number => {
 };
 
 describe('placePage reads outside the copy', () => {
+  it.each([
+    ['4', 1],
+    ['-1', 0],
+    ['-3', 1],
+    ['6', 0],
+    ['4.0', 0],
+    ['4.5', 0],
+  ])('counts an annotation whose F is %s as printable %i times, as the flags of an annotation are read everywhere', (flags, count) => {
+    const { leftBehind } = placeFresh(makePdf('/Annots[6 0 R]', [{ number: 6, body: `<</Type/Annot/Subtype/Square/Rect[0 0 9 9]/F ${flags}>>` }])).placement;
+    expect(leftBehind.printableAnnotations).toBe(count);
+  });
+
   it('places with maxStructureBytes at the bytes it reports and refuses one byte less', () => {
     const { placement } = placeFresh(ordinarySource);
     expect([

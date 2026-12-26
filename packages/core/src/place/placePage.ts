@@ -38,6 +38,7 @@ import { isSourceStreamBytes, streamBytesFromSpans, streamDescriptorBytes, strea
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter, withinBudget } from '../operation/operation.ts';
+import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { preparePageCopy } from './copyPage.ts';
 import { layerFilterBudget } from './filterLayers.ts';
@@ -563,15 +564,13 @@ const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined
 };
 
 const printableAnnotations = (page: PageCopy): number => {
-  // ISO 32000-1:2008, Table 165: bit 3 of F enables printing and bit 2 hides the annotation everywhere.
   const { objects } = page.source;
   const annotations = objects.deref(page.page.get(key('Annots')));
   let count = 0;
   if (annotations?.kind === 'array') {
     for (const item of annotations.items) {
       currentMeter().charge(VALUE_WEIGHT);
-      const flags = numberOf(objects.deref(dictionaryOf(objects.deref(item))?.get(key('F')))) ?? 0;
-      if ((flags & 6) === 4) {
+      if (annotationFlags(objects.deref(dictionaryOf(objects.deref(item))?.get(key('F')))).printable) {
         count++;
       }
     }
