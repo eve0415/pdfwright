@@ -1,7 +1,6 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { ClipGroup, PathGeometry } from '../model/illustratorDocument.ts';
 import type { ConvertSettings } from './convertOptions.ts';
-import type { PageFill, PageRaster, PageStroke } from './pageDraws.ts';
 import type { BoxName, InspectWarning, LoadedDocument } from '@pdfwright/core';
 import type { AnnotationSelection, CMapProvider, FontProvider, PaintGlyphOutline, WalkGeometryOptions } from '@pdfwright/core/inspect';
 
@@ -10,18 +9,13 @@ import { walkGeometry } from '@pdfwright/core/inspect';
 
 import { requireLoaded, requirePageIndex } from '../error/optionChecks.ts';
 import { ItemPoints } from '../geometry/itemPoints.ts';
-import { strokeGeometryOf } from '../geometry/pathGeometry.ts';
 import { compose } from '../geometry/transform.ts';
 
 import { convertSettings } from './convertOptions.ts';
-import { glyphPoints } from './convertText.ts';
 import { leavesBox } from './outlineBounds.ts';
-import { geometriesOf } from './pageDraws.ts';
 import { ImageReads } from './pageImages.ts';
 import { PageReader } from './pageReader.ts';
-import { boundsOutline, rasterOf } from './placedRaster.ts';
-import { PlacedTree } from './placedTree.ts';
-import { penUnder, strokeOf } from './strokePen.ts';
+import { place } from './placeDraws.ts';
 
 /** One placement of the page: where its artwork goes in model coordinates and the outline that clips it there. */
 export interface PagePlacement {
@@ -174,133 +168,6 @@ export interface PageItems {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-// The items of one placement, built from the page's draws by mapping their coordinates with `matrix`, the page's space to model coordinates, inside a clipping group of the box where `box` is given.
-const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix, box: PathGeometry | undefined, points: ItemPoints): PlacedItems => {
-  const { draws, refusals } = page;
-  const refused = new Map<RefusedConstruct, number>();
-  const refuse = (construct: RefusedConstruct, count = 1): void => {
-    refused.set(construct, (refused.get(construct) ?? 0) + count);
-  };
-  const approximated = new Map<Approximation, number>();
-  const approximate = (...draws: ReadonlyArray<PageFill | PageStroke | PageRaster | undefined>): void => {
-    for (const draw of draws) {
-      for (const approximation of draw?.approximations ?? []) {
-        approximated.set(approximation, (approximated.get(approximation) ?? 0) + 1);
-      }
-    }
-  };
-  const tree = new PlacedTree(placement.clip, matrix, box, points);
-  for (let at = 0; at < draws.length; at++) {
-    const draw = draws[at];
-    if (draw === undefined) {
-      continue;
-    }
-    if (draw.kind === 'refused') {
-      refuse(draw.construct, refusals.get(draw.construct));
-      continue;
-    }
-    if (draw.kind === 'image') {
-      const raster = rasterOf(draw, matrix);
-      const outcome =
-        typeof raster === 'string'
-          ? raster
-          : tree.emit(
-              page.containers(draw.chain),
-              'raster',
-              { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster.item()] },
-              draw.alpha,
-            );
-      if (outcome === undefined) {
-        approximate(draw);
-      } else {
-        refuse(outcome);
-      }
-      continue;
-    }
-    const next = draws[at + 1];
-    const pair = draw.kind === 'fill' && next?.kind === 'stroke' && next.paired ? next : undefined;
-    if (pair !== undefined) {
-      at++;
-    }
-    // Every draw has a segment, which keeps a geometry under any matrix. A path's geometry, which the walk's limit on one path's points bounds, is built here; a text paint's, which maps an outline again for each glyph showing it, only once its points are checked against what maxItemPoints leaves.
-    const shown = 'segments' in draw.shape ? geometriesOf(draw, matrix) : glyphPoints(draw.shape);
-    if (shown === 0 || (typeof shown !== 'number' && shown.length === 0)) {
-      continue;
-    }
-    const geometries = (): ReadonlyArray<PathGeometry> => {
-      if (typeof shown !== 'number') {
-        return shown;
-      }
-      points.ensure(shown);
-      return geometriesOf(draw, matrix);
-    };
-    if (draw.kind === 'stroke') {
-      const pen = penUnder(draw, matrix);
-      const outcome =
-        typeof pen === 'string'
-          ? pen
-          : tree.emit(
-              page.containers(draw.chain),
-              'path',
-              {
-                outlines: geometries,
-                dashLengths: draw.line.dash.length,
-                itemsOf: outlines => {
-                  const stroke = strokeOf(draw, pen);
-                  return outlines.map(geometry => ({ kind: 'path', geometry, stroke }));
-                },
-              },
-              draw.alpha,
-            );
-      if (typeof outcome === 'string') {
-        refuse(outcome);
-      } else {
-        approximate(draw);
-      }
-      continue;
-    }
-    const fill = draw.overprint ? { paint: draw.paint, overprint: true } : { paint: draw.paint };
-    const pen = pair === undefined ? undefined : penUnder(pair, matrix);
-    if (typeof pen === 'string') {
-      refuse(pen);
-      // Below an alpha constant of 1 the stroke knocks out the fill its operator paints under it, so neither is written (ISO 32000-1:2008, 11.7.4.4).
-      if (draw.alpha < 1) {
-        refuse('knockout');
-        continue;
-      }
-    }
-    const stroked = pair === undefined || pen === undefined || typeof pen === 'string' ? undefined : { draw: pair, pen };
-    const outcome = tree.emit(
-      page.containers(draw.chain),
-      'path',
-      {
-        outlines: geometries,
-        dashLengths: stroked?.draw.line.dash.length ?? 0,
-        itemsOf: outlines => {
-          if (stroked === undefined) {
-            return outlines.map(geometry => ({ kind: 'path', geometry, fill }));
-          }
-          const stroke = strokeOf(stroked.draw, stroked.pen);
-          // A stroke needs the ends of the subpaths it does not close, which make no difference to the fill painted with it (ISO 32000-1:2008, 8.5.3.1); every subpath of a glyph is closed.
-          const open = 'segments' in draw.shape ? strokeGeometryOf(draw.shape, matrix) : undefined;
-          return outlines.map(geometry => ({ kind: 'path', geometry: open ?? geometry, fill, stroke }));
-        },
-      },
-      draw.alpha,
-    );
-    if (outcome !== undefined) {
-      refuse(outcome, stroked === undefined ? 1 : 2);
-    } else {
-      approximate(draw, stroked?.draw);
-    }
-  }
-  return {
-    item: tree.finish(),
-    refused: Array.from(refused, ([construct, count]) => ({ construct, count })),
-    approximated: Array.from(approximated, ([approximation, count]) => ({ approximation, count })),
-  };
-};
-
 /**
  * Converts the paths, text, clips and images of a zero-based page to Illustrator items, once for each placement, reading the page once with `walkGeometry`.
  * Each placement gives one clipping group of its `clip` holding the page's converted paints, with the page box as a clipping group inside it where the outline leaves the box; clipping paths become nested clipping groups outermost first, a transparency group drawn at an alpha below 1, or isolated around a paint that overprints, a group, and a paint at an alpha constant below 1 a group holding it alone, or a fill and the stroke its operator paints at the same constant in one group (11.7.4.4).
@@ -355,7 +222,7 @@ const convert = (document: LoadedDocument, pageIndex: number, settings: ConvertS
             ],
           }
         : undefined;
-      return place(page, placement, compose(geometry.matrix, placement.matrix), boxClip, points);
+      return place(page, placement.clip, compose(geometry.matrix, placement.matrix), boxClip, points);
     }),
     complete: walk.complete,
     warnings: walk.warnings,
