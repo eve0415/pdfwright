@@ -11,10 +11,19 @@ export interface Dereferencer {
 }
 
 const LATIN1_CHUNK = 4096;
+// The longest text built a character at a time, which most names are no longer than: V8 copies concatenations up to this length, so the text is flat, in a fraction of the time the chunks take.
+const LATIN1_SHORT = 12;
 
 /** The bytes as text of one character each, byte n as U+00nn, so that different bytes always give different text. A TextDecoder labeled `latin1` or `ascii` does not: the WHATWG Encoding Standard makes both labels windows-1252, which reads 0x80 to 0x9F as other characters. */
 export const latin1 = (bytes: Uint8Array): string => {
-  // Joined from chunks rather than built a character at a time, so that the text is one flat string rather than a chain of one-character concatenations, which a runtime can keep at several times the text's size.
+  if (bytes.length <= LATIN1_SHORT) {
+    let text = '';
+    for (const byte of bytes) {
+      text += String.fromCharCode(byte);
+    }
+    return text;
+  }
+  // Longer text is joined from chunks rather than built a character at a time, so that the text is one flat string rather than a chain of one-character concatenations, which a runtime can keep at several times the text's size.
   const chunks: Array<string> = [];
   for (let start = 0; start < bytes.length; start += LATIN1_CHUNK) {
     chunks.push(String.fromCharCode(...bytes.subarray(start, start + LATIN1_CHUNK)));

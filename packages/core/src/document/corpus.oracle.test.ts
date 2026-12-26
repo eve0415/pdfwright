@@ -118,10 +118,12 @@ const saveMode = async (
   [document, mode]: readonly [ReturnType<typeof loadDocument>, 'auto' | 'incremental' | 'full'],
 ): Promise<Array<string>> => {
   const saved = document.save({ mode });
-  const differences = withoutExpected(compareDocuments(document, loadDocument(saved.chunks)).differences, workspace.undecodable).map(
-    difference => difference.kind,
+  const differences = withoutExpected(compareDocuments(document, loadDocument(saved.chunks)).differences, workspace.undecodable).map(difference =>
+    difference.kind === 'document-attribute' ? `${difference.kind}:${difference.path.join('/')}` : difference.kind,
   );
-  const problems = differences.length > 0 ? [`${mode}: differences ${differences.join(', ')}`] : [];
+  // A save that raises the version for a cross-reference stream says so in a warning, and the version is then the one difference.
+  const expected = saved.warnings.some(warning => warning.code === 'version-raised') ? 'document-attribute:Version' : '';
+  const problems = differences.join(', ') === expected ? [] : [`${mode}: differences ${differences.join(', ')}, expected ${expected}`];
   const reported = await checkSaved(workspace, [mode, saved.toBytes()]);
   return [...problems, ...reported];
 };

@@ -54,6 +54,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-coverage-records` — Glyph IDs or range records in one Coverage table of a lookup that a font's vert feature names, bounded by maxCoverageRecords.
  * - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
  * - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
+ * - `max-differences` — Differences collected by one `compareDocuments` call, bounded by maxDifferences.
  * - `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
  * - `max-font-bytes` — Bytes of a font file's tables after unwrapping, bounded by maxFontBytes.
  * - `max-font-faces` — Fonts in a font collection's header, bounded by maxFontFaces.
@@ -166,6 +167,7 @@ export type ResourceLimitReason =
   | 'max-coverage-records'
   | 'max-decode-steps'
   | 'max-decoded-bytes'
+  | 'max-differences'
   | 'max-filter-output-bytes'
   | 'max-font-bytes'
   | 'max-font-faces'

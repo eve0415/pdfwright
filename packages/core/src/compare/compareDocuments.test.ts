@@ -249,6 +249,14 @@ const duplicated = (resources: string): Uint8Array =>
 
 const emptyPages = { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' };
 
+// A document with no pages, whose header and catalog entry write its version.
+const versioned = (header: string, entry: string) =>
+  loadDocument(
+    buildPdf([{ xref: 'classic', objects: [{ ...catalog, body: `<</Type/Catalog/Pages 2 0 R${entry}>>` }, emptyPages], trailer: '/Root 1 0 R' }], {
+      header,
+    }).bytes,
+  );
+
 const holding = (pages: string, page: string, objects: ReadonlyArray<TestObject>): Uint8Array =>
   pdf([
     { number: 2, body: `<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]${pages}>>` },
@@ -414,6 +422,60 @@ describe('document comparison: results and areas', () => {
     ]);
   });
 
+  it('collects as many differences as maxDifferences allows and refuses one more', () => {
+    const changed = loadDocument(onePage('/A 1/B 2/C 3'));
+    const compare = (maxDifferences: number) => compareDocuments(loadDocument(onePage('')), changed, { maxDifferences }).differences.length;
+    expect(compare(3)).toBe(3);
+    expect(() => compare(2)).toThrow(expect.objectContaining({ reason: 'max-differences' }));
+  });
+
+  // Each of 256 pages leads to one array of 256 numbers, which all differ.
+  it('collects 65,536 differences by default and refuses one more', () => {
+    const pages = Array.from({ length: 256 }, (_, page) => 10 + page);
+    const holding = (first: number, info: string) =>
+      loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            objects: [
+              catalog,
+              { number: 2, body: `<</Type/Pages/Kids[${pages.map(page => `${String(page)} 0 R`).join(' ')}]/Count 256/MediaBox[0 0 100 100]>>` },
+              { number: 3, body: `[${Array.from({ length: 256 }, (_, index) => String(first + index)).join(' ')}]` },
+              { number: 4, body: `<</Title(${info})>>` },
+              ...pages.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R/Foo 3 0 R>>' })),
+            ],
+            trailer: '/Root 1 0 R/Info 4 0 R',
+          },
+        ]).bytes,
+      );
+    expect(compareDocuments(holding(0, 'a'), holding(1000, 'a')).differences).toHaveLength(65_536);
+    expect(() => compareDocuments(holding(0, 'a'), holding(1000, 'b'))).toThrow(expect.objectContaining({ reason: 'max-differences' }));
+  });
+
+  it.each([0, 1.5, Number.NaN])('refuses a maxDifferences of %s', maxDifferences => {
+    const source = loadDocument(twoPages);
+    expect(() => compareDocuments(source, source, { maxDifferences })).toThrow(
+      expect.objectContaining({ name: 'InvalidArgumentError', reason: 'compare-options', argument: 'options.maxDifferences' }),
+    );
+  });
+
+  // ISO 32000-1:2008, 7.5.2 and Table 28: the catalog's Version counts when it is later than the header's.
+  it('compares the version each document conforms to, wherever it is written, and the catalog entry as it is', () => {
+    const compare = (b: LoadedDocument) => compareDocuments(versioned('%PDF-1.3', ''), b).differences;
+    const [absent, name] = [
+      { kind: 'absent', text: '' },
+      { kind: 'name', text: '/1.7' },
+    ];
+    const raised = { kind: 'document-attribute', path: ['Version'], a: { kind: 'version', text: '1.3' }, b: { kind: 'version', text: '1.7' } };
+    const entry = { kind: 'document-attribute', path: ['Root', 'Version'], a: absent, b: name };
+    expect([
+      compare(versioned('%PDF-1.3', '')),
+      compare(versioned('%PDF-1.7', '')),
+      compare(versioned('%PDF-1.3', '/Version/1.7')),
+      compareDocuments(versioned('%PDF-1.7', ''), versioned('%PDF-1.3', '/Version/1.7')).differences,
+    ]).toStrictEqual([[], [raised], [raised, entry], [entry]]);
+  });
+
   it('compares no page beyond the shorter page count', () => {
     const extra = pdf([
       { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 600 800]/Resources<<>>>>' },
@@ -435,6 +497,28 @@ describe('document comparison: results and areas', () => {
       { kind: 'font-set', page: 0, added: [helvetica], removed: [] },
       { kind: 'font-set', page: 'document', added: [helvetica], removed: [] },
     ]);
+  });
+
+  it('charges the fonts of each page, also when pages share them', () => {
+    const fonts = Array.from({ length: 100 }, (_, index) => 10 + index);
+    // Pages that inherit 100 fonts.
+    const holding = (count: number) => {
+      const pages = Array.from({ length: count }, (_, page) => 200 + page);
+      return loadDocument(
+        pdf([
+          {
+            number: 2,
+            body: `<</Type/Pages/Kids[${pages.map(page => `${String(page)} 0 R`).join(' ')}]/Count ${String(count)}/MediaBox[0 0 9 9]/Resources<</Font<<${fonts.map(number => `/F${String(number)} ${String(number)} 0 R`).join('')}>>>>>>`,
+          },
+          ...fonts.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Font${String(number)}>>` })),
+          ...pages.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R>>' })),
+        ]),
+        { maxProcessedBytes: 2_000_000 },
+      );
+    };
+    const compare = (count: number) => compareDocuments(holding(count), holding(count), { include: ['fonts'] }).differences;
+    expect(compare(10)).toStrictEqual([]);
+    expect(() => compare(100)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('identifies a font by what its encoding unfolds to, however the objects of a cycle in it are shared', () => {

@@ -83,7 +83,9 @@ const members = (document: LoadedDocument, number: number): string => {
 const expectSamePages = (actual: LoadedDocument, expected: LoadedDocument): void => {
   expect(actual.structure.status).toBe('intact');
   expect(pageContent(actual, 0)).toBe(pageContent(expected, 0));
-  expect(compareDocuments(actual, expected).differences).toStrictEqual([]);
+  // A save that writes object streams raises the version of a file older than PDF 1.5 (ISO 32000-1:2008, 7.5.7), and nothing else differs.
+  const [a, b] = [actual.structure.headerVersion, expected.structure.headerVersion].map(text => ({ kind: 'version', text }));
+  expect(compareDocuments(actual, expected).differences).toStrictEqual(a?.text === b?.text ? [] : [{ kind: 'document-attribute', path: ['Version'], a, b }]);
   expect(extractText(actual, 0)).toStrictEqual(extractText(expected, 0));
   expect(readMetadata(actual, { scope: 'catalog' })).toStrictEqual(readMetadata(expected, { scope: 'catalog' }));
 };

@@ -1,9 +1,9 @@
 import type { BoxName } from '../document/loadedPage.ts';
 
-/** Where in a value a difference lies: dictionary keys as latin1 names, array indices as numbers. */
+/** Where in a value a difference lies: dictionary keys as latin1 names, array indices as numbers. In a `PdfDifference` it is a getter that spells the path as a new array at each read, so that many differences far along one chain, such as the items of a long outline, do not each hold a long path. */
 export type ValuePath = ReadonlyArray<string | number>;
 
-/** A short description of one side of a difference. */
+/** A short description of one side of a difference. Text longer than 120 characters is cut to its first 117, followed by `...`, so two values that differ further on have the same text. */
 export interface ValueSummary {
   readonly kind: string;
   readonly text: string;
@@ -76,6 +76,8 @@ export type DifferenceArea = 'pages' | 'boxes' | 'content' | 'resources' | 'font
 export interface CompareOptions {
   /** The areas to compare; all by default. A page's Resources that cannot be parsed is reported as `undecodable` only when `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it, is included, and the resources of that page are then not compared, while its fonts are compared as if it had none. */
   readonly include?: ReadonlyArray<DifferenceArea>;
+  /** The most differences to collect, 65,536 by default, past which the comparison throws ResourceLimitError with reason `max-differences`. A value other than a positive safe integer throws InvalidArgumentError with reason `compare-options`. */
+  readonly maxDifferences?: number;
 }
 
 /** Whether two documents compare equal, alongside typed differences; the result reports differences without making comparison itself an exception. */

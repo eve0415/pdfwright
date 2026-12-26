@@ -2,12 +2,13 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { ValueSummary } from './pdfDifference.ts';
 
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
-import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { compareDocuments } from './compareDocuments.ts';
 
@@ -15,7 +16,7 @@ const catalog = (extra: string): TestObject => ({ number: 1, body: `<</Type/Cata
 
 const pdf = (objects: ReadonlyArray<TestObject>): Uint8Array => buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes;
 
-const outline = (items: number, lastTitle: string): Uint8Array => {
+const outline = (items: number, titleOf: (index: number) => string): Uint8Array => {
   const objects: Array<TestObject> = [
     catalog('/Outlines 4 0 R'),
     { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]/Resources<<>>>>' },
@@ -24,11 +25,16 @@ const outline = (items: number, lastTitle: string): Uint8Array => {
   ];
   for (let index = 0; index < items; index++) {
     const links = [index > 0 ? `/Prev ${String(9 + index)} 0 R` : '', index < items - 1 ? `/Next ${String(11 + index)} 0 R` : ''].join('');
-    const title = index === items - 1 ? lastTitle : `item ${String(index)}`;
-    objects.push({ number: 10 + index, body: `<</Title(${title})/Parent 4 0 R/Dest[3 0 R/Fit]${links}>>` });
+    objects.push({ number: 10 + index, body: `<</Title(${titleOf(index)})/Parent 4 0 R/Dest[3 0 R/Fit]${links}>>` });
   }
   return pdf(objects);
 };
+
+// 10,000 outline items, the last with the given title.
+const outlineEnding = (last: string): LoadedDocument => loadDocument(outline(10_000, index => (index === 9999 ? last : `item ${String(index)}`)));
+
+// Three outline items, whose titles start with the given text.
+const outlineOf = (prefix: string): LoadedDocument => loadDocument(outline(3, index => `${prefix}${String(index)}`));
 
 const sharedResources = (font: string): Uint8Array =>
   pdf([
@@ -59,7 +65,8 @@ const chained = (target: string): Uint8Array =>
     { number: 6, body: target },
   ]);
 
-const cyclic = (body: string): LoadedDocument => withPage('/Foo 20 0 R', [{ number: 20, body }]);
+// A page whose Foo entry is object 20, with the given body.
+const withObject = (body: string): LoadedDocument => withPage('/Foo 20 0 R', [{ number: 20, body }]);
 
 const cycle = (value: string): LoadedDocument =>
   loadDocument(
@@ -76,6 +83,9 @@ const cycle = (value: string): LoadedDocument =>
 
 const xObject = (subtype: string, data: string): LoadedDocument =>
   withPage('/Resources<</XObject<</X1 10 0 R>>>>', [{ number: 10, body: streamBody(`/Subtype/${subtype}/BBox[0 0 1 1]/Width 1/Height 1`, data) }]);
+
+// A page whose resources, as given, lead to a stream with the given data, object 10.
+const sharedStream = (data: string, resources: string): LoadedDocument => withPage(`/Resources<<${resources}>>`, [{ number: 10, body: streamBody('', data) }]);
 
 // The summary of the first document's side of a page attribute whose serialized text has the given length.
 const summary = (length: number): ValueSummary | undefined => {
@@ -100,13 +110,178 @@ const produced = (data: string): LoadedDocument => {
   return document;
 };
 
+// A document whose pages have the given entries, each page with its own.
+const withPages = (entries: ReadonlyArray<string>, objects: ReadonlyArray<TestObject>, limits: { maxProcessedBytes?: number } = {}): LoadedDocument =>
+  loadDocument(
+    pdf([
+      catalog(''),
+      {
+        number: 2,
+        body: `<</Type/Pages/Kids[${entries.map((_, page) => `${String(100 + page)} 0 R`).join(' ')}]/Count ${String(entries.length)}/MediaBox[0 0 10 10]/Resources<</XObject<</I1 10 0 R>>>>>>`,
+      },
+      ...entries.map((entry, page) => ({ number: 100 + page, body: `<</Type/Page/Parent 2 0 R${entry}>>` })),
+      ...objects,
+    ]),
+    limits,
+  );
+
+// Three pages, each with one widget of the same field, whose values are given.
+const fieldOfThree = (values: ReadonlyArray<string>): LoadedDocument =>
+  withPages(
+    values.map((_, page) => `/Annots[${String(20 + page)} 0 R]`),
+    [
+      { number: 10, body: streamBody('/Subtype/Image/Width 1/Height 1', 'abc') },
+      { number: 19, body: '<</T(field)/Kids[20 0 R 21 0 R 22 0 R]>>' },
+      ...values.map((value, page) => ({ number: 20 + page, body: `<</Subtype/Widget/Rect[0 0 1 1]/Parent 19 0 R/V(${value})>>` })),
+    ],
+  );
+
+// Five pages that inherit an image of 30,000 hexadecimal digits, the last two as given.
+const sharedImage = (last: string): LoadedDocument =>
+  withPages(['', '', '', '', ''], [{ number: 10, body: streamBody('/Subtype/Image/Filter/ASCIIHexDecode', `${'00'.repeat(14_999)}${last}`) }], {
+    maxProcessedBytes: 200_000,
+  });
+
+// A chain of 40 objects that each lead twice to the next, the last holding a value. The levels at which the chain crosses to the next object are not those of `crossedLater`.
+const crossedEarly = (value: string): LoadedDocument =>
+  withPage('/Foo 20 0 R', [
+    ...Array.from({ length: 40 }, (_, index) => ({ number: 20 + index, body: `[[${String(21 + index)} 0 R ${String(21 + index)} 0 R]]` })),
+    { number: 60, body: `[${value}]` },
+  ]);
+
+const crossedLater = (value: string): LoadedDocument =>
+  withPage('/Foo[20 0 R]', [
+    ...Array.from({ length: 39 }, (_, index) => ({ number: 20 + index, body: `[[${String(21 + index)} 0 R][${String(21 + index)} 0 R]]` })),
+    { number: 59, body: `[[${value}][${value}]]` },
+  ]);
+
+// A page entry of 400 references to 20 objects with the given body, which `at` picks for each place, under a limit of processed bytes.
+const manyReferences = (body: string, at: (place: number) => number, maxProcessedBytes: number): LoadedDocument =>
+  loadDocument(
+    pdf([
+      catalog(''),
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]>>' },
+      { number: 3, body: `<</Type/Page/Parent 2 0 R/Foo[${Array.from({ length: 400 }, (_, place) => `${String(20 + at(place))} 0 R`).join(' ')}]>>` },
+      ...Array.from({ length: 20 }, (_, index) => ({ number: 20 + index, body })),
+    ]),
+    { maxProcessedBytes, parsedObjectCacheBytes: 100_000_000 },
+  );
+
+// A page entry of 60,000 items, each with the given text, within the given number of nested dictionaries whose keys are 60,000 bytes long together, under a limit of processed bytes. Object 20 is an empty array.
+const itemsBelowLongKeys = (depth: number, item: string): LoadedDocument => {
+  const key = 'K'.repeat(60_000 / depth);
+  const items = Array.from({ length: 60_000 }, () => item).join(' ');
+  return loadDocument(
+    pdf([
+      catalog(''),
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]>>' },
+      { number: 3, body: `<</Type/Page/Parent 2 0 R/Foo${`<</${key}`.repeat(depth)}[${items}]${'>>'.repeat(depth)}>>` },
+      { number: 20, body: '[]' },
+    ]),
+    { maxProcessedBytes: 30_000_000 },
+  );
+};
+
+// Forty pages under a node whose Resources repeats 200 keys, under a limit of processed bytes.
+const repeatedKeys = (maxProcessedBytes: number): LoadedDocument => {
+  const kids = Array.from({ length: 40 }, (_, page) => 10 + page);
+  const keys = Array.from({ length: 200 }, (_, index) => `/K${String(index)} 1/K${String(index)} 2`);
+  return loadDocument(
+    pdf([
+      catalog(''),
+      {
+        number: 2,
+        body: `<</Type/Pages/Kids[${kids.map(kid => `${String(kid)} 0 R`).join(' ')}]/Count 40/MediaBox[0 0 10 10]/Resources<</Properties<<${keys.join('')}>>>>>>`,
+      },
+      ...kids.map(number => ({ number, body: '<</Type/Page/Parent 2 0 R>>' })),
+    ]),
+    { maxProcessedBytes },
+  );
+};
+
+type GraphItem = { readonly kind: 'object' | 'wrapped'; readonly to: number } | { readonly kind: 'value'; readonly changed: boolean };
+type ObjectGraph = ReadonlyArray<ReadonlyArray<GraphItem>>;
+
+const objectGraphs: fc.Arbitrary<ObjectGraph> = fc
+  .integer({ min: 1, max: 7 })
+  .chain(size =>
+    fc.array(
+      fc.array(
+        fc.oneof(
+          fc.record({ kind: fc.constantFrom('object' as const, 'wrapped' as const), to: fc.nat(size - 1) }),
+          fc.record({ kind: fc.constant('value' as const), changed: fc.boolean() }),
+        ),
+        { minLength: 1, maxLength: 4 },
+      ),
+      { minLength: size, maxLength: size },
+    ),
+  );
+
+const graphValue = (object: number, item: number): string => String(object * 10 + item);
+
+// The graph's objects, with a page for each object in `starts`. The second document numbers them in reverse, adds 1000 to each changed value, and holds each wrapped item in an object of its own where the first writes an array.
+const graphDocument = (graph: ObjectGraph, starts: ReadonlyArray<number>, second: boolean): LoadedDocument => {
+  const numberOf = (object: number): number => 20 + (second ? graph.length - 1 - object : object);
+  const wrappers: Array<TestObject> = [];
+  const objects = graph.map((items, object) => {
+    const texts = items.map((item, index) => {
+      if (item.kind === 'value') {
+        return String(Number(graphValue(object, index)) + (second && item.changed ? 1000 : 0));
+      }
+      const reference = `${String(numberOf(item.to))} 0 R`;
+      if (item.kind === 'object') {
+        return reference;
+      }
+      if (!second) {
+        return `[${reference}]`;
+      }
+      wrappers.push({ number: 30 + wrappers.length, body: `[${reference}]` });
+      return `${String(29 + wrappers.length)} 0 R`;
+    });
+    return { number: numberOf(object), body: `[${texts.join(' ')}]` };
+  });
+  return withPages(
+    starts.map(object => `/Foo ${String(numberOf(object))} 0 R`),
+    [{ number: 10, body: streamBody('/Subtype/Image/Width 1/Height 1', 'abc') }, ...objects, ...wrappers],
+  );
+};
+
+// The text of the value that a path leads to in the graph's first document from an object, or undefined when it leads to none.
+const valueAt = (graph: ObjectGraph, start: number, path: ReadonlyArray<string | number>): string | undefined => {
+  let object = start;
+  for (let at = 0; at < path.length; at++) {
+    const index = Number(path[at]);
+    const item = graph[object]?.[index];
+    if (item === undefined || item.kind === 'value') {
+      return item !== undefined && at === path.length - 1 ? graphValue(object, index) : undefined;
+    }
+    at += item.kind === 'wrapped' ? 1 : 0;
+    object = item.to;
+  }
+  return undefined;
+};
+
 describe('value graph comparison', () => {
   it('follows reference chains far deeper than a call stack allows', () => {
-    const one = loadDocument(outline(10_000, 'last'));
-    const two = loadDocument(outline(10_000, 'changed'));
+    const [one, two] = [outlineEnding('last'), outlineEnding('changed')];
     const { differences } = compareDocuments(one, two, { include: ['documentAttributes'] });
     expect(differences).toMatchObject([{ kind: 'document-attribute', a: { text: '(last)' }, b: { text: '(changed)' } }]);
     expect(differences[0]).toHaveProperty('path.length', 10_003);
+  });
+
+  // n differences along one chain have paths of n²/2 keys together, so a difference spells its path only when it is read.
+  it('spells the path of a difference far along a chain at each read', () => {
+    const { differences } = compareDocuments(outlineOf('a'), outlineOf('b'), { include: ['documentAttributes'] });
+    const paths = differences.map(difference => (difference.kind === 'document-attribute' ? [difference.path, difference.path] : []));
+    const items = ['Root', 'Outlines', 'First'];
+    expect(paths).toStrictEqual(
+      [
+        [...items, 'Title'],
+        [...items, 'Next', 'Title'],
+        [...items, 'Next', 'Next', 'Title'],
+      ].map(path => [path, path]),
+    );
+    expect(paths.map(([first, second]) => first === second)).toStrictEqual([false, false, false]);
   });
 
   it('reports a change to a shared object on every page that reaches it', () => {
@@ -143,8 +318,8 @@ describe('value graph comparison', () => {
 
   it('compares objects in a reference cycle and ends the cycle', () => {
     expect([
-      compareDocuments(cyclic('[20 0 R]'), cyclic('[20 0 R]')).differences,
-      compareDocuments(cyclic('[20 0 R 1]'), cyclic('[20 0 R 2]')).differences,
+      compareDocuments(withObject('[20 0 R]'), withObject('[20 0 R]')).differences,
+      compareDocuments(withObject('[20 0 R 1]'), withObject('[20 0 R 2]')).differences,
     ]).toStrictEqual([[], [{ kind: 'page-attribute', page: 0, path: ['Foo', 1], a: { kind: 'integer', text: '1' }, b: { kind: 'integer', text: '2' } }]]);
   });
 
@@ -153,6 +328,73 @@ describe('value graph comparison', () => {
     expect(compareDocuments(cycle('v1'), cycle('v2'), { include: ['pageAttributes'] }).differences).toStrictEqual([
       { kind: 'page-attribute', page: 0, path: ['Foo', 1], ...change },
       { kind: 'page-attribute', page: 1, path: ['Foo', 0, 1], ...change },
+    ]);
+  });
+
+  // Every pair the two walks reach has a reference on one side and an array written in place on the other.
+  it.each([4_194_304, 0])('ends a cycle whose references are at other levels in the other document, with a parsed object cache of %i bytes', cacheBytes => {
+    const at = (entry: string, body: string) =>
+      loadDocument(
+        pdf([
+          catalog(''),
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 10 10]>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R${entry}>>` },
+          { number: 20, body },
+        ]),
+        {
+          parsedObjectCacheBytes: cacheBytes,
+          maxProcessedBytes: 1_000_000,
+        },
+      );
+    expect([
+      compareDocuments(at('/Foo 20 0 R', '[[20 0 R]]'), at('/Foo[20 0 R]', '[[20 0 R]]')).differences,
+      compareDocuments(at('/Foo 20 0 R', '[[20 0 R 1] 1]'), at('/Foo[20 0 R 1]', '[[20 0 R 1] 2]')).differences,
+    ]).toStrictEqual([[], [{ kind: 'page-attribute', page: 0, path: ['Foo', 0, 1], a: { kind: 'integer', text: '1' }, b: { kind: 'integer', text: '2' } }]]);
+  });
+
+  // The chain has 2 to the 40th ways to its end.
+  it('compares a value once however many ways lead to it at levels that hold a reference in only one document', () => {
+    const change = { a: { kind: 'integer', text: '1' }, b: { kind: 'integer', text: '2' } };
+    const { differences } = compareDocuments(crossedEarly('1'), crossedLater('2'));
+    expect([compareDocuments(crossedEarly('1'), crossedLater('1')).differences, differences.length, differences[0]]).toStrictEqual([
+      [],
+      2,
+      { kind: 'page-attribute', page: 0, path: ['Foo', ...Array.from({ length: 81 }, () => 0)], ...change },
+    ]);
+  });
+
+  // The paths of the items are 3.6 billion characters long together.
+  it.each([1, 240])('compares items that are references in one document only below keys of 60,000 bytes in %i dictionaries', depth => {
+    const compare = (a: string, b: string) =>
+      compareDocuments(itemsBelowLongKeys(depth, a), itemsBelowLongKeys(depth, b), { include: ['pageAttributes'] }).differences;
+    expect([compare('20 0 R', '[]'), compare('[]', '20 0 R')]).toStrictEqual([[], []]);
+  });
+
+  it('decodes a stream that differs once, and reports it on every page that shares it', () => {
+    const text = '15000 decoded bytes';
+    expect(compareDocuments(sharedImage('00'), sharedImage('01'), { include: ['resources'] }).differences).toStrictEqual(
+      [0, 1, 2, 3, 4].map(page => ({
+        kind: 'page-resources',
+        page,
+        path: ['Resources', 'XObject', 'I1'],
+        a: { kind: 'stream', text },
+        b: { kind: 'stream', text },
+      })),
+    );
+  });
+
+  it('reports a change within a reference cycle on every page, by a way from that page', () => {
+    const [before, after] = [fieldOfThree(['a', 'b', 'c']), fieldOfThree(['x', 'b', 'z'])];
+    const differences = compareDocuments(before, after, { include: ['pageAttributes'] }).differences.map(difference =>
+      difference.kind === 'page-attribute' ? [difference.page, difference.path.join('/'), difference.a.text, difference.b.text] : [],
+    );
+    expect(differences).toStrictEqual([
+      [0, 'Annots/0/Parent/Kids/2/V', '(c)', '(z)'],
+      [0, 'Annots/0/V', '(a)', '(x)'],
+      [1, 'Annots/0/Parent/Kids/2/V', '(c)', '(z)'],
+      [1, 'Annots/0/Parent/Kids/0/V', '(a)', '(x)'],
+      [2, 'Annots/0/V', '(c)', '(z)'],
+      [2, 'Annots/0/Parent/Kids/0/V', '(a)', '(x)'],
     ]);
   });
 
@@ -184,7 +426,51 @@ describe('value graph comparison', () => {
     ]);
   });
 
-  // ISO 32000-1:2008, 8.10: a form's data is a content stream, so only a form compares operation by operation.
+  // ISO 32000-1:2008, 8.10.1, 8.7.3.1 and 9.6.5: the data of a form, of a tiling pattern and of a Type 3 glyph procedure is a content stream.
+  it.each([
+    { name: 'a form whose Subtype is an indirect object', resources: '/XObject<</X 10 0 R>>', dictionary: '/Subtype 11 0 R', path: ['XObject', 'X'] },
+    { name: 'a tiling pattern', resources: '/Pattern<</P 10 0 R>>', dictionary: '/PatternType 1', path: ['Pattern', 'P'] },
+    {
+      name: 'a glyph procedure of a Type 3 font',
+      resources: '/Font<</F<</Subtype/Type3/CharProcs 12 0 R>>>>',
+      dictionary: '',
+      path: ['Font', 'F', 'CharProcs', 'a'],
+    },
+  ])('compares the data of $name by operations', ({ resources, dictionary, path }) => {
+    const holding = (data: string) =>
+      withPage(`/Resources<<${resources}>>`, [
+        { number: 10, body: streamBody(dictionary, data) },
+        { number: 11, body: '/Form' },
+        { number: 12, body: '<</a 10 0 R>>' },
+      ]);
+    expect([
+      compareDocuments(holding('0 0 m S'), holding('0  0 m\nS')).differences,
+      compareDocuments(holding('0 0 m S'), holding('0 1 m S')).differences,
+    ]).toStrictEqual([
+      [],
+      [
+        {
+          kind: 'page-resources',
+          page: 0,
+          path: ['Resources', ...path],
+          a: { kind: 'stream', text: '7 decoded bytes' },
+          b: { kind: 'stream', text: '7 decoded bytes' },
+        },
+      ],
+    ]);
+  });
+
+  it('compares a stream by operations as a glyph procedure and by decoded bytes elsewhere, whichever comes first', () => {
+    const [font, other] = ['/Font<</F<</Subtype/Type3/CharProcs<</a 10 0 R>>>>>>', '/Properties<</CharProcs<</a 10 0 R>>>>'];
+    const paths = [`${font}${other}`, `${other}${font}`].map(resources =>
+      compareDocuments(sharedStream('0 0 m S', resources), sharedStream('0  0 m S', resources)).differences.map(each =>
+        each.kind === 'page-resources' ? each.path : [],
+      ),
+    );
+    const path = ['Resources', 'Properties', 'CharProcs', 'a'];
+    expect(paths).toStrictEqual([[path], [path]]);
+  });
+
   it('compares the data of a form by operations and of other streams by decoded bytes', () => {
     expect([
       compareDocuments(xObject('Form', '0 0 m'), xObject('Form', '0  0 m')).differences,
@@ -222,6 +508,70 @@ describe('value graph comparison', () => {
     ]);
   });
 
+  // The text of each value is as the serializer writes it whole.
+  it.each([
+    { kind: 'array', whole: `[${'12 '.repeat(39)}1]`, longer: `[${'12 '.repeat(39)}12]` },
+    { kind: 'array', whole: `[${'['.repeat(59)}${']'.repeat(59)}]`, longer: `[${'['.repeat(60)}${']'.repeat(60)}]` },
+    { kind: 'dictionary', whole: `<</A(${'a'.repeat(92)})/B[1 2 3]/C<</D/EE>>>>`, longer: `<</A(${'a'.repeat(92)})/B[1 2 3]/C<</D/EEE>>>>` },
+    { kind: 'string', whole: `<${'AB'.repeat(59)}>`, longer: `<${'AB'.repeat(60)}>` },
+  ])('summarizes $kind $whole whole and a longer one by the start of its text', ({ kind, whole, longer }) => {
+    expect([whole.length, longer.length > 120]).toStrictEqual([120, true]);
+    expect(
+      [whole, longer].flatMap(value =>
+        compareDocuments(withPage(`/Foo${value}`), withPage('/Foo 1')).differences.map(each => (each.kind === 'page-attribute' ? each.a : undefined)),
+      ),
+    ).toStrictEqual([
+      { kind, text: whole },
+      { kind, text: `${longer.slice(0, 117)}...` },
+    ]);
+  });
+
+  // Each document holds the 20 objects once, and the 400 places pair every one of them with every one of the other document's.
+  it.each([
+    { name: 'arrays of 1,000 items', body: `[${'1 '.repeat(1000)}]`, limit: 10_000_000 },
+    { name: 'strings of 50,000 bytes', body: `(${'a'.repeat(50_000)})`, limit: 5_000_000 },
+    { name: 'streams of 50,000 bytes', body: streamBody('', 'a'.repeat(50_000)), limit: 5_000_000 },
+    { name: 'dictionaries with a key of 50,000 bytes', body: `<</${'a'.repeat(50_000)} 1>>`, limit: 5_000_000 },
+  ])('charges comparing $name again with others, and not comparing each once', ({ body, limit }) => {
+    const compare = (at: (place: number) => number) =>
+      compareDocuments(
+        manyReferences(body, place => place % 20, limit),
+        manyReferences(body, at, limit),
+      ).differences;
+    expect(compare(place => place % 20)).toStrictEqual([]);
+    expect(() => compare(place => Math.floor(place / 20))).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  // The value of K is written twice, so both of its values have the same place.
+  it('reports each key repeated at a place in one document only, the first document before the second', () => {
+    const { differences } = compareDocuments(
+      withObject('<</K<</A 1/A 1>>/K<</B 1/B 1/L[0<</C 1/C 1/D 1/D 1>>]>>/M<</E 1/E 1>>>>'),
+      withObject('<</K<</B 1/B 1/L[0<</C 1/C 1/D 1>>]>>/M<</E 1/F 1/F 1>>/G 1/G 1>>'),
+      { include: ['pageAttributes'] },
+    );
+    const repeated = differences.map(each =>
+      each.kind === 'ambiguous-duplicate-key' ? [each.document, ...each.where.slice(2), latin1Text(each.key)].join('/') : each.kind,
+    );
+    expect(repeated.slice(0, 7)).toStrictEqual(['a/Foo/K', 'a/Foo/M/E', 'a/Foo/K/A', 'a/Foo/K/L/1/D', 'b/Foo/G', 'b/Foo/M/F', 'page-attribute']);
+  });
+
+  // The paths of the repeated keys are 1.4 billion characters long together in each document.
+  it('compares many repeated keys below keys of 60,000 bytes', () => {
+    const key = 'K'.repeat(250);
+    const repeated = Array.from({ length: 24_000 }, (_, index) => `/A${String(index)} 1/A${String(index)} 1`).join('');
+    const nested = (last: string) => withPage('/Foo 20 0 R', [{ number: 20, body: `${`<</${key}`.repeat(240)}<<${repeated}${last}>>${'>>'.repeat(240)}` }]);
+    const { differences } = compareDocuments(nested(''), nested('/B 1/B 1'), { include: ['pageAttributes'] });
+    expect(differences).toMatchObject([
+      { kind: 'ambiguous-duplicate-key', key: latin1Bytes('B'), document: 'b' },
+      { kind: 'page-attribute', a: { kind: 'absent' }, b: { kind: 'integer' } },
+    ]);
+    expect(differences[0]).toHaveProperty('where.length', 243);
+  });
+
+  it('reads the keys that an ancestor repeats once for the pages under it', () => {
+    expect(compareDocuments(repeatedKeys(3_000_000), repeatedKeys(3_000_000)).differences).toStrictEqual([]);
+  });
+
   it('summarizes a name that cannot be written back by its kind', () => {
     expect(compareDocuments(withPage('/Foo/a#00b'), withPage('/Foo/a#00c')).differences).toStrictEqual([
       { kind: 'page-attribute', page: 0, path: ['Foo'], a: { kind: 'name', text: 'name' }, b: { kind: 'name', text: 'name' } },
@@ -244,5 +594,31 @@ describe('value graph comparison', () => {
         },
       ],
     ]);
+  });
+});
+
+describe('properties', () => {
+  // A one-page document is walked with nothing compared before, so it tells what each page must report when the pages share their objects.
+  it('reports on each page of a shared object graph what a document of that page alone reports, by paths that lead there', async () => {
+    await fc.assert(
+      fc.property(objectGraphs, graph => {
+        const starts = [...graph.keys()];
+        const include = ['pageAttributes'] as const;
+        const { differences } = compareDocuments(graphDocument(graph, starts, false), graphDocument(graph, starts, true), { include });
+        const reported = starts.map(page => differences.filter(difference => difference.kind === 'page-attribute' && difference.page === page));
+        const texts = (found: typeof differences): Array<ReadonlyArray<string>> =>
+          found
+            .map(difference => (difference.kind === 'page-attribute' ? [difference.a.text, difference.b.text] : []))
+            .toSorted((left, right) => Number(left[0]) - Number(right[0]));
+        expect(reported.map(texts)).toStrictEqual(
+          starts.map(start => texts(compareDocuments(graphDocument(graph, [start], false), graphDocument(graph, [start], true), { include }).differences)),
+        );
+        expect(
+          reported.map((found, start) =>
+            found.map(difference => (difference.kind === 'page-attribute' ? valueAt(graph, start, difference.path.slice(1)) : undefined)),
+          ),
+        ).toStrictEqual(reported.map(found => found.map(difference => (difference.kind === 'page-attribute' ? difference.a.text : ''))));
+      }),
+    );
   });
 });

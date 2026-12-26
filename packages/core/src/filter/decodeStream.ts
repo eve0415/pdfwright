@@ -446,6 +446,19 @@ const decodeImagePrefix = (stream: PdfStream, input: StreamBytes, context: Decod
   return { data: applyFilters(input, prefix, context), remainingFilters };
 };
 
+/** Decodes a stream's data through the filters before its first image filter, checking the whole chain first, and gives the filters from that one on; the data is the stream's own when no filter before it changes it, and then no limit on decoded data applies to it. */
+export const decodeToImageFilter = (
+  stream: PdfStream,
+  context: DecodeContext,
+): { readonly data: StreamBytes; readonly remainingFilters: ReadonlyArray<StreamFilter> } => {
+  const input = chargeInput(stream.data, context);
+  const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct, context.meter);
+  if (prefix.length === 0 && remainingFilters.length > 0) {
+    return { data: input, remainingFilters };
+  }
+  return { data: applyFilters(input, prefix, context) ?? input, remainingFilters };
+};
+
 /** Decodes into an owned array, using fresh generated data directly when the filters leave it unchanged. */
 export const decodeOwnedStream = (
   stream: PdfStream,

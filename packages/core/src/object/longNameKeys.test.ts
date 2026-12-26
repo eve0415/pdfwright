@@ -120,6 +120,23 @@ describe('dictionaries with names longer than 16,383 bytes', () => {
   });
 });
 
+// A document of one page whose Held entry is a dictionary of `entry`, beside an object 4 of `[1]`.
+const holding = (entry: string) =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Held<<${entry}>>>>` },
+          { number: 4, body: '[1]' },
+        ],
+      },
+    ]).bytes,
+  );
+
 describe('documents with names longer than 16,383 bytes', () => {
   const first = 'A'.repeat(20_000);
   const second = 'B'.repeat(20_000);
@@ -161,6 +178,25 @@ describe('documents with names longer than 16,383 bytes', () => {
       [
         ['a', first],
         ['b', second],
+      ],
+      [],
+    ]);
+  });
+
+  it('are compared within such names, for repeated keys and for values one document writes directly', () => {
+    const third = 'C'.repeat(20_000);
+    const a = holding(`/${first}<</${first} 1/${first} 2/Z 1/Z 2>>/${second}<</Z 2>>/${third}[4 0 R]`);
+    const b = holding(`/${first}<</${first} 2/${first} 2/Z 2>>/${second}<</Z 2/Z 2>>/${third}[[1]]`);
+    const found: Array<unknown> = [];
+    const keys = unhashedKeys(() => {
+      for (const difference of compareDocuments(a, b).differences) {
+        found.push(difference.kind === 'ambiguous-duplicate-key' ? [difference.document, difference.where, latin1(difference.key)] : difference.kind);
+      }
+    });
+    expect([found, keys]).toStrictEqual([
+      [
+        ['a', ['page', 0, 'Held', first], 'Z'],
+        ['b', ['page', 0, 'Held', second], 'Z'],
       ],
       [],
     ]);

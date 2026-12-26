@@ -1,10 +1,12 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
+import type { DecodeContext, StreamFilter } from '../filter/decodeStream.ts';
+import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { ByteView, LocatedSpan } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ContentTokenReader } from './contentTokens.ts';
-import type { PdfDifference } from './pdfDifference.ts';
+import type { Differences } from './differenceList.ts';
 import type { ResolvedTexts } from './resolvedText.ts';
 
 import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
@@ -12,7 +14,7 @@ import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStreamBytes } from '../filter/decodeStream.ts';
+import { decodeStreamBytes, decodeToImageFilter } from '../filter/decodeStream.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, SpanView } from '../object/spanView.ts';
 import { sameStreamBytes, streamSpans } from '../object/streamBytes.ts';
@@ -23,6 +25,7 @@ import { lexerForView } from '../parse/lexer.ts';
 import { contentOperationIterator } from './contentTokens.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { sameText } from './resolvedText.ts';
+import { rootPlace } from './valuePlace.ts';
 
 const CONTENTS = pdfName('Contents').bytes;
 const STREAM_BREAK = Uint8Array.of(0x0a);
@@ -48,21 +51,17 @@ const contentReferences = (document: DocumentInternals, page: PageEntry): Array<
 
 type Decoded = { readonly ok: true; readonly bytes: StreamBytes } | { readonly ok: false; readonly reason: string };
 
-/** Decodes a stream for comparison; data that cannot be decoded is reported rather than skipped, and resource limits other than stream resolution depth propagate. */
-export const decodeForComparison = (document: DocumentInternals, stream: PdfObject | undefined): Decoded => {
-  if (stream?.kind !== 'stream') {
-    return { ok: false, reason: 'not a stream' };
-  }
+const decodeContext = (document: DocumentInternals): DecodeContext => ({
+  maxDecodedBytes: document.maxDecodedBytes,
+  meter: currentMeter(),
+  warn: ignore,
+  deref: value => document.objects.deref(value),
+});
+
+// What `decode` gives, or why the data cannot be decoded; resource limits other than stream resolution depth propagate.
+const decoded = <Result>(decode: () => Result): (Result & { readonly ok: true }) | Extract<Decoded, { ok: false }> => {
   try {
-    return {
-      ok: true,
-      bytes: decodeStreamBytes(stream, {
-        maxDecodedBytes: document.maxDecodedBytes,
-        meter: currentMeter(),
-        warn: ignore,
-        deref: value => document.objects.deref(value),
-      }),
-    };
+    return { ok: true, ...decode() };
   } catch (error: unknown) {
     if (isUnreadableObject(error) || error instanceof UnsupportedFeatureError) {
       return { ok: false, reason: error.message };
@@ -70,6 +69,17 @@ export const decodeForComparison = (document: DocumentInternals, stream: PdfObje
     throw error;
   }
 };
+
+/** Decodes a stream for comparison; data that cannot be decoded is reported rather than skipped, and resource limits other than stream resolution depth propagate. */
+export const decodeForComparison = (document: DocumentInternals, stream: PdfObject | undefined): Decoded =>
+  stream?.kind === 'stream' ? decoded(() => ({ bytes: decodeStreamBytes(stream, decodeContext(document)) })) : { ok: false, reason: 'not a stream' };
+
+/** Decodes a stream as `decodeForComparison`, up to its first image filter such as DCTDecode, which this library does not decode for comparison, with the filters from that one on. */
+export const decodeToImageData = (
+  document: DocumentInternals,
+  stream: PdfStream,
+): { readonly ok: true; readonly data: StreamBytes; readonly remainingFilters: ReadonlyArray<StreamFilter> } | Extract<Decoded, { ok: false }> =>
+  decoded(() => decodeToImageFilter(stream, decodeContext(document)));
 
 interface ContentSequence {
   readonly streams: ReadonlyArray<StreamBytes>;
@@ -89,11 +99,11 @@ const decodedContent = (document: DocumentInternals, references: ReadonlyArray<P
     const key = referenceKey(reference);
     let bytes = key === undefined ? undefined : decodedStreams.get(key);
     if (bytes === undefined) {
-      const decoded = decodeForComparison(document, document.objects.deref(reference));
-      if (!decoded.ok) {
-        return decoded;
+      const result = decodeForComparison(document, document.objects.deref(reference));
+      if (!result.ok) {
+        return result;
       }
-      ({ bytes } = decoded);
+      ({ bytes } = result);
       if (key !== undefined) {
         decodedStreams.set(key, bytes);
       }
@@ -312,7 +322,7 @@ const sameStored = (sides: Pick<PageSides, 'a' | 'b' | 'texts'>, [left, right]: 
 const readReferences = (
   page: number,
   [document, entry, side]: readonly [DocumentInternals, PageEntry, Side],
-  differences: Array<PdfDifference>,
+  differences: Differences,
 ): Array<PdfDirectObject> | undefined => {
   try {
     return contentReferences(document, entry);
@@ -382,7 +392,7 @@ const reportOperations = (
   page: number,
   sequences: readonly [ContentSequence, ContentSequence],
   [nestingA, nestingB]: readonly [number, number],
-  differences: Array<PdfDifference>,
+  differences: Differences,
 ): void => {
   const viewA = contentView(sequences[0]);
   const viewB = contentView(sequences[1]);
@@ -449,7 +459,7 @@ const reportOperations = (
 /**
  * Compares the content of one page, however it is split across streams or compressed: by stored bytes under the same filters, then by decoded bytes, then operation by operation.
  */
-export const comparePageContent = (page: number, sides: PageSides, differences: Array<PdfDifference>): void => {
+export const comparePageContent = (page: number, sides: PageSides, differences: Differences): void => {
   const left = readReferences(page, [sides.a, sides.pageA, 'a'], differences);
   const right = readReferences(page, [sides.b, sides.pageB, 'b'], differences);
   if (left === undefined || right === undefined) {
@@ -457,7 +467,7 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
   }
   // A content stream's dictionary is read like any other (ISO 32000-1:2008, 7.3.7).
   for (let index = 0; index < Math.max(left.length, right.length); index++) {
-    reportDuplicates(['page', page, 'Contents', index], [duplicatesOf(sides.a, left[index]), duplicatesOf(sides.b, right[index])], differences);
+    reportDuplicates(rootPlace(['page', page, 'Contents', index]), [duplicatesOf(sides.a, left[index]), duplicatesOf(sides.b, right[index])], differences);
   }
   const matchingReferences = new Set<string>();
   if (
