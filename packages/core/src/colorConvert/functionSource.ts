@@ -8,7 +8,7 @@ import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { dictionaryOf, numbersOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
-import { functionItems, integerIn } from './indirectNumbers.ts';
+import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
 
 /** A function of the document that conversion samples, or an array of functions that each give one component. */
 export interface FunctionSource {
@@ -25,7 +25,9 @@ export type FunctionSources = (value: PdfObject, channels?: number) => FunctionS
 
 // `evaluationCost` counts what an evaluation and the same one on bounds take. The evaluation alone took 0.5 to 3 ns for each byte of it on Node 26, against 5 ns for an inflated byte.
 const EVALUATION_SHARE = 4;
-const UNKNOWN_SHAPE_GRID = 256;
+/** The samples that a function which can take any shape starts with. */
+export const UNKNOWN_SHAPE_GRID = 256;
+const RANGE = pdfName('Range').bytes;
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const SIZE = pdfName('Size').bytes;
 const ENCODE = pdfName('Encode').bytes;
@@ -108,5 +110,42 @@ export const functionSources = (internals: DocumentInternals, what: string): Fun
       evaluationBytes: functions.reduce((sum, { evaluationBytes }) => sum + evaluationBytes, 0),
       minimumGrid: over => functions.reduce((most, fn) => Math.max(most, fn.minimumGrid(over)), 2),
     };
+  };
+};
+
+/** What the Range of a stitching function does to the colours that its subfunctions give. */
+export interface StitchedRange {
+  /** Text that two of them share only when they clip alike. */
+  readonly key: string;
+  readonly clip: (values: ReadonlyArray<number>) => ReadonlyArray<number>;
+}
+
+/**
+ * The Range of the stitching function `entries`, which clips each of the `channels` components that a subfunction gives before anything takes them (ISO 32000-1:2008, 7.10.1 and 7.10.4), and then what `outer`, that of a stitching function it is a subfunction of, does.
+ * Undefined where no component of a colour from 0 to 1 is clipped, as the colours are clipped to that where they are converted.
+ */
+export const stitchedRange = (
+  internals: DocumentInternals,
+  entries: PdfDictionaryEntries,
+  channels: number,
+  outer?: StitchedRange,
+): StitchedRange | undefined => {
+  const value = entries.get(RANGE);
+  if (value === undefined) {
+    return outer;
+  }
+  const range = numbersIn(internals, value, channels * 2) ?? invalid(`stitching function Range does not hold ${String(channels * 2)} numbers`);
+  const [low, high] = [0, 1].map(end => Array.from({ length: channels }, (_, channel) => range[channel * 2 + end] ?? end));
+  if (low === undefined || high === undefined || low.some((bound, channel) => bound > (high[channel] ?? 1))) {
+    return invalid('stitching function Range has reversed bounds');
+  }
+  if (low.every(bound => bound <= 0) && high.every(bound => bound >= 1)) {
+    return outer;
+  }
+  // Clipping to one interval and then to another is clipping to the first one's ends as the other clips them.
+  const [lowest, highest] = outer === undefined ? [low, high] : [outer.clip(low), outer.clip(high)];
+  return {
+    key: [...lowest, ...highest].join(' '),
+    clip: values => values.map((component, channel) => Math.min(highest[channel] ?? 1, Math.max(lowest[channel] ?? 0, component))),
   };
 };

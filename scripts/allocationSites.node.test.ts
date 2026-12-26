@@ -78,7 +78,7 @@ const ALLOWED = {
   },
   'color/srgbSource.ts: new Uint8Array(SRGB2014_HEX.length / 2)': { sites: 1, why: 'A: the bytes of the sRGB profile the module embeds as a hex constant' },
   'colorConvert/convertOtherCarriers.ts: Float64Array.from(rgb)': { sites: 1, why: 'D: the components of one RGB colour, a JS array already held' },
-  'colorConvert/convertSpots.ts: Float64Array.from(original.evaluate(tints))': {
+  'colorConvert/convertSpots.ts: Float64Array.from(clipped)': {
     sites: 1,
     why: 'D: the outputs of a tint transform, a JS array already held, as the components of one colour of the alternate space',
   },

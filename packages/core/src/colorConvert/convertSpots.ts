@@ -6,7 +6,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { CategoryItems } from './categoryItems.ts';
-import type { FunctionSource, FunctionSources } from './functionSource.ts';
+import type { FunctionSource, FunctionSources, StitchedRange } from './functionSource.ts';
 import type { ImageIntents } from './imageIntents.ts';
 import type { PageResources } from './pageResources.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
@@ -152,7 +152,11 @@ const alternateSource = (space: SourceSpace): ColorSource | undefined => (space.
 const tintIntent = ({ options, painted }: SpotContext): RenderingIntent =>
   options.intent === undefined || options.intent === 'document' ? (painted?.() ?? 'relativeColorimetric') : options.intent;
 
-const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, read: FunctionSources): SampledCmykFunction => {
+const sampleFunction = (
+  context: SpotContext,
+  space: SourceSpace & { kind: 'separation' | 'deviceN' },
+  { read, range }: { readonly read: FunctionSources; readonly range?: StitchedRange | undefined },
+): SampledCmykFunction => {
   const dimensions = space.kind === 'separation' ? 1 : space.names.length;
   if (dimensions > 4) {
     throw new UnsupportedFeatureError('DeviceN has more than four colourants', 'device-n-components');
@@ -165,7 +169,9 @@ const sampleFunction = (context: SpotContext, space: SourceSpace & { kind: 'sepa
   const transform = conversionTransform(context.options, source, tintIntent(context));
   const evaluate = (tints: ReadonlyArray<number>): Float64Array => {
     const output = new Float64Array(4);
-    transform.convert(Float64Array.from(original.evaluate(tints)), output);
+    const color = original.evaluate(tints);
+    const clipped = range === undefined ? color : range.clip(color);
+    transform.convert(Float64Array.from(clipped), output);
     return output;
   };
   return sampleCmykFunction({
@@ -188,14 +194,18 @@ const stitchedFunction = (context: SpotContext, space: SourceSpace & { kind: 'se
     }
     throw new UnsupportedFeatureError('DeviceN stitching functions are unsupported', 'device-n-stitching');
   }
-  const known = { children: context.memo.children, key: `${tintIntent(context)}|${spaceKey(space.alternate, context.memo.spaces)}` };
-  return stitchCmykFunction(context.document, space.tint, known, child => sampleFunction(context, { ...space, tint: child }, read));
+  const known = {
+    children: context.memo.children,
+    channels: space.alternate.kind === 'rgb' ? 3 : 1,
+    key: `${tintIntent(context)}|${spaceKey(space.alternate, context.memo.spaces)}`,
+  };
+  return stitchCmykFunction(context.document, space.tint, known, (child, range) => sampleFunction(context, { ...space, tint: child }, { read, range }));
 };
 
 const convertedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }): ConvertedCmykFunction => {
   const { internals } = context;
   const read = functionSources(internals, 'tint function');
-  return isStitchingFunction(internals, space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, read);
+  return isStitchingFunction(internals, space.tint) ? stitchedFunction(context, space, read) : sampleFunction(context, space, { read });
 };
 
 const plannedTint = (context: SpotContext, space: SourceSpace & { kind: 'separation' | 'deviceN' }, functionValue: PdfDirectObject): PlannedTint => {
