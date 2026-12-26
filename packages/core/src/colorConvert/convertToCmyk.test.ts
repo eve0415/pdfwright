@@ -14,6 +14,7 @@ import { internalsOf, withDocumentOperation } from '../document/documentInternal
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -1016,6 +1017,107 @@ describe('forms drawn from converted pages', () => {
       ),
     );
     expect(convertToCmyk(document, cmykOptions).forms.forms).toBe(count);
+  });
+
+  // ISO 32000-1:2008, 7.8.3, 8.9.7 and 11.6.5.2, Table 144: the group of a soft mask that has no Resources names spaces in those of the content that selects the mask.
+  describe('with an alpha mask whose group has no Resources', () => {
+    // Twenty pixels, whose samples of one component end at the first EI, before a path that the samples of three components spell.
+    const hiding = `BI /W 20 /H 1 /BPC 8 /CS /Z ID ${`${'A'.repeat(20)} EI 0 0 1 rg 0 20 60 40 re f `.padEnd(60)} EI`;
+    // Samples of one component leave a hexadecimal string that cannot be read.
+    const unreadable = 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI 0 20 60 40 re f';
+    const plain = 'BI /W 1 /H 1 /BPC 8 /CS /Z ID abc EI 0 20 60 40 re f';
+    const [one, three] = ['DeviceGray', 'DeviceRGB'];
+    const paint = '/G1 gs 1 0 0 rg 0 0 100 100 re f';
+
+    interface MaskedPages {
+      readonly group: string;
+      /** The space /Z of each page, and its content; /Fm is a form without Resources that paints under the mask. */
+      readonly pages: ReadonlyArray<readonly [space: string, content: string]>;
+      /** Whether one dictionary of graphics states serves every page. */
+      readonly sharedState?: boolean;
+    }
+    const masked = ({ group, pages, sharedState = false }: MaskedPages): LoadedDocument => {
+      const states = '<</G1<</SMask<</S/Alpha/G 5 0 R>>>>>>';
+      return loadDocument(
+        documentBytes(
+          pages.map(([space, content]) => ({
+            resources: `/ColorSpace<</Z/${space}>>/XObject<</Fm 6 0 R>>/ExtGState ${sharedState ? '7 0 R' : states}`,
+            content,
+          })),
+          [
+            { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceRGB>>', group) },
+            { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', paint) },
+            { number: 7, body: states },
+          ],
+        ),
+      );
+    };
+    const converted = (input: MaskedPages) => {
+      const document = masked(input);
+      const { groups } = convertToCmyk(document, cmykOptions).groups;
+      return { groups, pages: input.pages.map((_, page) => renderPage(document, page, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba) };
+    };
+
+    it.each([
+      ['the page', paint],
+      ['a form without Resources', '/Fm Do'],
+    ])('converts the group for each page that gives a space its inline image names another size, selected by %s', (_, content) => {
+      const pages = [one, three].map(space => [space, content] as const);
+      const [masking, blank] = pages.map(page => converted({ group: hiding, pages: [page] }).pages[0]);
+      expect(masking).not.toStrictEqual(blank);
+      expect([converted({ group: hiding, pages }), converted({ group: hiding, pages: pages.toReversed() })]).toStrictEqual([
+        { groups: 2, pages: [masking, blank] },
+        { groups: 2, pages: [blank, masking] },
+      ]);
+    });
+
+    it('refuses pages that select one mask dictionary only where they draw what needs two groups', () => {
+      const pages = [
+        [one, '/Fm Do'],
+        [three, '/Fm Do'],
+      ] as const;
+      expect(refusal(masked({ group: hiding, pages, sharedState: true }), cmykOptions).error).toStrictEqual(
+        expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'shared-carrier' }),
+      );
+      for (const drawing of [0, 1]) {
+        const drawn = pages.map(([space, content], page) => [space, page === drawing ? content : ''] as const);
+        const alone = converted({ group: hiding, pages: pages.slice(drawing, drawing + 1) });
+        expect(converted({ group: hiding, pages: drawn, sharedState: true }).pages[drawing]).toStrictEqual(alone.pages[0]);
+      }
+      // The mask takes none of the group's colours, so the group of the page whose samples fill the image serves another that ends it alike.
+      const { groups, pages: rendered } = converted({ group: plain, pages, sharedState: true });
+      expect([groups, rendered]).toStrictEqual([1, pages.map(page => converted({ group: plain, pages: [page] }).pages[0])]);
+    });
+
+    // The other page asks for more samples than there are, so readers disagree on where the image ends, and no RGB image can be converted.
+    it.each([
+      ['DeviceCMYK', hiding],
+      ['DeviceRGB', 'BI /W 1 /H 1 /BPC 8 /CS /Z ID a EI 0 20 60 40 re f'],
+    ])('converts the group as the page that draws it reads it, not one that names it and has too few samples in %s', (short, group) => {
+      const exact = [one, '/Fm Do'] as const;
+      const alone = converted({ group, pages: [exact] }).pages[0];
+      const pages = [[short, ''], exact] as const;
+      expect([converted({ group, pages }).pages[1], converted({ group, pages: pages.toReversed() }).pages[0]]).toStrictEqual([alone, alone]);
+    });
+
+    it('refuses one mask dictionary for a page with too few samples and another only where both draw it', () => {
+      const pages = (['DeviceCMYK', one] as const).map(space => [space, '/Fm Do'] as const);
+      const drawing = refusal(masked({ group: hiding, pages, sharedState: true }), cmykOptions).error;
+      expect(drawing).toStrictEqual(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'shared-carrier' }));
+      const undrawn = pages.map(([space]) => [space, ''] as const);
+      expect(converted({ group: hiding, pages: undrawn, sharedState: true }).groups).toBe(1);
+    });
+
+    it('leaves a group that a page names and cannot read to the pages that can, and refuses one that none can', () => {
+      const pages = [
+        [one, ''],
+        [three, '/Fm Do'],
+      ] as const;
+      const alone = converted({ group: unreadable, pages: pages.slice(1) }).pages[0];
+      expect(converted({ group: unreadable, pages }).pages[1]).toStrictEqual(alone);
+      expect(converted({ group: unreadable, pages: pages.toReversed() }).pages[0]).toStrictEqual(alone);
+      expect(refusal(masked({ group: unreadable, pages: [[one, '/Fm Do']] }), cmykOptions).error).toBeInstanceOf(ParseError);
+    });
   });
 
   it('converts a form, a pattern and d0 and d1 glyphs whose inline image holds an EI that a smaller space ends it at', () => {

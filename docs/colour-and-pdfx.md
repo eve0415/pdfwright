@@ -95,6 +95,8 @@ A shading mesh in such a mask that has no Function has its colours converted to 
 
 The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, and its images as those of a page are. A form that such a group draws throws `UnsupportedFeatureError` with reason `alpha-mask-form`.
 
+A group without Resources of its own takes those of the content that selects the mask. Where they give a colour space that its inline images name another number of components, which decides where an image's data ends, and so read other operators after it, the group is converted for each reading, and each mask dictionary names the group that the content selecting it needs.
+
 ## Shadings, meshes and tint transforms
 
 `convertToCmyk` turns RGB shading meshes of Types 4–7 that have no Function into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. A patch with curved sides or an inward corner is first split, as deep at most, until its triangles are within 0.1 units of its shape, or within a thousandth of the mesh's extent where that is less and a ten-thousandth where that is more, because a mesh in small coordinates can be painted at any scale. Shadings with triangles still off by more than either are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
@@ -170,6 +172,7 @@ Each of these throws `UnsupportedFeatureError` with reason `shared-carrier` befo
 - a pattern, appearance or glyph that painted content converts to different content, or whose `Do` operators need different copies of the forms their names resolve to, while a name that resolves to a form that keeps its own conversion, or to nothing, needs no copy, whichever form that is
 - a form needed in two conversions by `Do` operators that cannot name a copy, which are those of glyphs and those of an appearance or pattern without Resources of its own that content paints in resource dictionaries that do not name equal objects for the names it looks up
 - such an appearance or pattern whose conversion adds overprint states or image XObjects
+- one dictionary of an alpha mask that pages select with resources that read its group, which has no Resources of its own, in different ways
 
 Other refusals:
 
