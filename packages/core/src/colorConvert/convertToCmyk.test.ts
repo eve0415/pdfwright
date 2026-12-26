@@ -1529,6 +1529,28 @@ describe('luminosity soft masks', () => {
     expect(error).toMatchObject({ code: 'invalid-argument', reason: undefined });
   });
 
+  const alphaPage = { resources: '/ExtGState<</GS<</SMask<</S/Alpha/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };
+
+  // ISO 32000-1:2008, 8.8: the name of a Do operator can name an image as well as a form.
+  it('converts an RGB image that an alpha mask draws in an RGB blending space', () => {
+    const document = loadDocument(documentBytes([alphaPage], [maskGroup('/XObject<</Im 9 0 R>>', '1 0 0 rg 0 0 5 5 re f /Im Do'), maskImage]));
+    expect(convertToCmyk(document, cmykOptions).images.converted).toBe(1);
+    const image = maskResource(document, 'XObject', 'Im');
+    expect([maskGroupSpace(document), streamText(document, 6), image.entries.get(pdfName('ColorSpace').bytes)]).toStrictEqual([
+      pdfName('DeviceCMYK'),
+      `${pageCmyk('rg', '1 0 0')}k 0 0 5 5 re f /Im Do`,
+      pdfName('DeviceCMYK'),
+    ]);
+  });
+
+  it('refuses a form that an alpha mask draws in an RGB blending space after an image, and leaves the document unchanged', () => {
+    const form = { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 1 0 rg 0 0 10 10 re f') };
+    const bytes = documentBytes([alphaPage], [maskGroup('/XObject<</Im 9 0 R/Fm 10 0 R>>', '/Im Do /Fm Do'), maskImage, form]);
+    const { error, before, after } = refusal(loadDocument(bytes), cmykOptions);
+    expect([error, after]).toStrictEqual([expect.any(UnsupportedFeatureError), before]);
+    expect(error).toMatchObject({ reason: 'alpha-mask-form' });
+  });
+
   // DeviceGray paint already is what the gray group needs, and an image mask paints with the current colour (ISO 32000-1:2008, 8.9.6.2), which the content conversion makes gray.
   it.each([
     {

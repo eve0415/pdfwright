@@ -23,6 +23,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -644,8 +645,13 @@ const planAlphaMask = (
   }
   const names = chooseOverprintNames(scan.document, resources);
   const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), { resources, options: scan.options, overprintNames: names });
-  if (rewritten.formUses.length > 0) {
-    throw new UnsupportedFeatureError('alpha mask contains a nested form');
+  // The image pass converts the images of the group, but no pass converts the forms that only a mask draws.
+  const xobjects = dictionaryOf(scan.internals.objects.deref(resources.get(XOBJECT)));
+  for (const { name } of rewritten.formUses) {
+    const drawn = scan.internals.objects.deref(xobjects?.get(name));
+    if (drawn?.kind === 'stream' && nameOf(scan.internals.objects.deref(drawn.dictionary.get(SUBTYPE))) === 'Form') {
+      throw new UnsupportedFeatureError('alpha mask contains a nested form', 'alpha-mask-form');
+    }
   }
   if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted alpha mask exceeds maxDecodedBytes');

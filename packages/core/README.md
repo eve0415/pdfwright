@@ -1721,6 +1721,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 
 `UnsupportedFeatureError.reason` describes an input feature the requested operation cannot process. JPEG reasons follow ITU-T T.81:1992, Annex B. Illustrator native content that would otherwise be skipped is refused when the caller requests it. `vertical-text-form` and `vertical-text-mark` are thrown as `VerticalTextError`, a subclass of `UnsupportedFeatureError` that also carries the character's `codePoint` and `index`, its UTF-16 offset in the string shown.
 
+- `alpha-mask-form` — Colour conversion cannot process a form that an alpha mask in an RGB blending space draws.
 - `compressed-rgb-image` — Colour conversion cannot process the image's compression or filter chain.
 - `crypt-filter` — A Crypt filter other than Identity requires decryption (ISO 32000-1:2008, 7.4.10).
 - `device-n-components` — A DeviceN space has more than four colourants.

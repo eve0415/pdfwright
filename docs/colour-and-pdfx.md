@@ -66,6 +66,10 @@ Inside a luminosity mask whose group it converts to gray, which is a `DeviceRGB`
 
 A malformed `Matte` or preblended soft mask throws `ValidationError` with reason `color-space`, and a malformed image or shading is rejected as it would be outside a mask before either refusal.
 
+### Alpha masks
+
+The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, and its images as those of a page are. A form that such a group draws throws `UnsupportedFeatureError` with reason `alpha-mask-form`.
+
 ## Shadings, meshes and tint transforms
 
 `convertToCmyk` turns RGB shading meshes of Types 4–7 into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. Shadings with triangles still above that error are listed in `meshes.approximations`, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
