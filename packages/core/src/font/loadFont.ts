@@ -694,7 +694,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   const descriptor = readDescriptor(source, dictionary);
   noteProgram(context, descriptor.dictionary);
   const input = { source, font: dictionary, subtype, descriptor };
-  const { names, differences, glyphIndexNames, kept: keptNames, problems } = simpleGlyphNames(input);
+  const { names, encoding, differences, glyphIndexNames, kept: keptNames, problems } = simpleGlyphNames(input);
   context.held(keptNames.names * NAME_BYTES + keptNames.characters);
   for (const detail of problems) {
     context.warnings.push({ code: 'font-unreadable', detail });
@@ -783,6 +783,7 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
     parts: {
       descendant: undefined,
       encoding: simpleEncoding(source, dictionary.get(ENCODING), differences),
+      glyphEncoding: encoding,
       writingMode: 0,
       glyphMatrix,
       verticalExtent: extentWithMetrics(verticalExtent(source, descriptor.dictionary, subtype === 'Type3' ? dictionary.get(FONT_BBOX) : undefined), standard),
@@ -1071,6 +1072,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
     parts: {
       descendant,
       encoding: compositeEncoding(source, { value: encodingValue, result, writingMode }),
+      glyphEncoding: undefined,
       writingMode,
       glyphMatrix: THOUSANDTH,
       verticalExtent: verticalExtent(source, descriptorDictionary),
@@ -1181,6 +1183,7 @@ export const loadFont = (
       verticalExtent: { descent: -200, ascent: 800, estimated: true },
       toUnicode: 'absent',
       encoding: { kind: 'unreadable', reason },
+      glyphEncoding: undefined,
       collectionMap: undefined,
       type3: undefined,
       ...embeddedTablesOf(context),

@@ -255,17 +255,37 @@ interface Parts {
   readonly objects: ReadonlyArray<TestObject>;
 }
 
-// `count` fonts with no program, objects 110 and on, each with a Differences array of 6 entries, each showing A, then the first showing A again.
+// The object number of the descriptor of the font a page names `name`.
+const descriptorOf = (name: string): number => 10_000 + Number(name);
+
+// `count` fonts with no program, objects 110 and on, each with a Differences array of 6 entries and a descriptor of its own, each showing A, then the first showing A again.
 const fontParts = (count: number): Parts => ({
   content: [...names(count), '10'].map(name => `BT /F${name} 1 Tf (A) Tj ET`).join(' '),
   resources: `/Font<<${names(count)
     .map(name => `/F${name} ${String(100 + Number(name))} 0 R`)
     .join('')}>>`,
-  objects: names(count).map(name => ({
-    number: 100 + Number(name),
-    body: `<</Type/Font/Subtype/Type1/BaseFont/X${name}/Encoding<</Differences[65/Aa/Bb/Cc/Dd/Ee]>>/FirstChar 65/LastChar 65/Widths[500]>>`,
-  })),
+  objects: names(count).flatMap(name => [
+    {
+      number: 100 + Number(name),
+      body: `<</Type/Font/Subtype/Type1/BaseFont/X${name}/Encoding<</Differences[65/Aa/Bb/Cc/Dd/Ee]>>/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor ${String(descriptorOf(name))} 0 R>>`,
+    },
+    { number: descriptorOf(name), body: `<</Type/FontDescriptor/FontName/X${name}/Flags 32/Ascent 800/Descent -200>>` },
+  ]),
 });
+
+// How often rendering the first page of `bytes` reads the descriptor of each font of `shown`, in a document that keeps no parsed object, so that each entry made for a font reads its descriptor again.
+const descriptorReads = (bytes: Uint8Array, shown: ReadonlyArray<string>, options: RenderPageOptions = {}): Array<number> => {
+  const reads = new Map<number, number>();
+  charged(bytes, options, {
+    parsedObjectCacheBytes: 0,
+    beforeRead: read => {
+      if (read.kind === 'object') {
+        reads.set(read.objectNumber, (reads.get(read.objectNumber) ?? 0) + 1);
+      }
+    },
+  });
+  return shown.map(name => reads.get(descriptorOf(name)) ?? 0);
+};
 
 // `count` images of one grey sample, objects 210 and on, each with one Filter, each drawn, then the first drawn again.
 const imageParts = (count: number): Parts => ({
@@ -314,9 +334,9 @@ const beyondDefault = (bytes: Uint8Array, options: RenderPageOptions = {}): numb
   charged(bytes, { ...options, ...SIXTEEN }).processed - charged(bytes, { ...options, ...DEFAULT }).processed;
 
 describe('the entries of fonts, readings of images and field types kept, under keptStateScaleBytes', () => {
-  it('keeps the entries of 16 fonts at 524,288, and charges the Differences of the 17th and of the first made again', () => {
-    // With 16 fonts the first is still kept when shown again; with 17, the 17th is made while 16 are kept and the first is made again in place of the second, each charged 1 for each of its 6 Differences entries.
-    expect([beyondDefault(pageOf(fontParts(16))), beyondDefault(pageOf(fontParts(17)))]).toStrictEqual([0, 2 * 6]);
+  it('keeps the entries of 16 fonts at 524,288, and makes the first again after a 17th', () => {
+    // With 16 fonts the first is still kept when shown again; with 17, the 17th is made while 16 are kept and the first is made again in place of the second. Its descriptor is read as its model is loaded, and once for each entry made for it.
+    expect([16, 17].map(count => descriptorReads(pageOf(fontParts(count)), ['10'], SIXTEEN))).toStrictEqual([[2], [3]]);
   });
 
   it('keeps the readings of 16 images at 524,288, and reads the first again past them', () => {
@@ -602,8 +622,8 @@ describe('the default keptStateScaleBytes', () => {
     expect(charged(page, { ...printable, ...DEFAULT })).toStrictEqual(absent);
     const small = charged(page, { ...printable, ...SIXTEEN });
     expect(viewOf(small)).toStrictEqual(viewOf(absent));
-    // Fonts 17 to 20 made while 16 are kept and font 10 made again, 5 × 6 Differences entries; image 10 read again, 16 for its Filter; and the widget sharing parent 20, one step, 16.
-    expect(small.processed - absent.processed).toBe(5 * 6 + 16 + 16);
+    // Image 10 read again, 16 for its Filter, and the widget sharing parent 20, one step, 16.
+    expect(small.processed - absent.processed).toBe(16 + 16);
   });
 });
 
@@ -702,10 +722,9 @@ describe('counts of entries that scale to 0, kept at 1', () => {
     expect(viewOf(page)).toStrictEqual(viewOf(charged(LONE_CLIP, DEFAULT)));
   });
 
-  it('makes the entry of one font at 32,767, where 1,024 fonts scale to 0, charging no Differences entry, as the default does', () => {
-    // 1,024 × 32,767 / 2^25 = 0.99, kept at 1: the one font is made beside no kept entry, so its 6 Differences entries charge nothing.
-    const once = pageOf({ ...fontParts(1), content: 'BT /F10 1 Tf (A) Tj ET' });
-    expect(chargedBeyond(once, 32_767)).toBe(0);
+  it('keeps the entry of one font at 32,767, where 1,024 fonts scale to 0, so that showing it again makes no other', () => {
+    // 1,024 × 32,767 / 2^25 = 0.99, kept at 1: the descriptor is read as the model is loaded and for the one entry.
+    expect(descriptorReads(pageOf(fontParts(1)), ['10'], { keptStateScaleBytes: 32_767 })).toStrictEqual([2]);
   });
 
   it('keeps the field type of one parent field at 32,767, where 1,024 field types scale to 0, so that a second widget sharing it walks no step', () => {
@@ -720,9 +739,9 @@ describe('counts of entries that scale to 0, kept at 1', () => {
     ]).toStrictEqual(['none', 'clip-paths']);
   });
 
-  it('keeps exactly one font entry at 32,767, making the first font again after a second, which charges both their Differences', () => {
-    // F10, F11, F10: F11 is made while F10 is kept, dropping it, and F10 is made again, each charged 1 for each of its 6 Differences entries.
-    expect(chargedBeyond(pageOf(fontParts(2)), 32_767)).toBe(2 * 6);
+  it('keeps exactly one font entry at 32,767, making the first font again after a second', () => {
+    // F10, F11, F10: F11 is made while F10 is kept, dropping it, and F10 is made again.
+    expect(descriptorReads(pageOf(fontParts(2)), ['10'], { keptStateScaleBytes: 32_767 })).toStrictEqual([3]);
   });
 
   it('keeps exactly one field type at 32,767, so that a widget sharing the second parent walks its step again', () => {
@@ -792,11 +811,12 @@ describe('the default keptStateScaleBytes on a page past a default bound', () =>
   // 1,025 fonts, each showing A, then the first again: the 1,025th is made while the default's 1,024 entries are kept, dropping the first, which is made again.
   const page = pageOf(fontParts(1025));
 
-  it('draws, warns of and charges a page past the 1,024 fonts kept alike with keptStateScaleBytes absent, undefined or 33,554,432, and charges one Differences more at 33,554,431', () => {
+  it('draws, warns of and charges a page past the 1,024 fonts kept alike with keptStateScaleBytes absent, undefined or 33,554,432, and keeps one entry fewer at 33,554,431', () => {
     const absent = charged(page);
     expect([charged(page, DEFAULT), chargedUnchecked(page, { size: PPI_72, keptStateScaleBytes: undefined })]).toStrictEqual([absent, absent]);
-    // 1,024 × 33,554,431 / 2^25 = 1,023.99, rounded down to 1,023: the 1,024th font is made while 1,023 are kept as well, charging its 6 Differences entries.
-    const below = charged(page, { keptStateScaleBytes: 33_554_431 });
-    expect([viewOf(below), below.processed - absent.processed]).toStrictEqual([viewOf(absent), 6]);
+    // The default drops font 10 for the 1,025th and font 11 for font 10 made again. 1,024 × 33,554,431 / 2^25 = 1,023.99, rounded down to 1,023: font 11 is dropped for the 1,025th, and font 10, then dropped for the 1,024th, is made again, so that the same two entries are made again; 1,024 fonts and the first again show the difference.
+    expect(viewOf(charged(page, { keptStateScaleBytes: 33_554_431 }))).toStrictEqual(viewOf(absent));
+    const full = pageOf(fontParts(1024));
+    expect([DEFAULT, { keptStateScaleBytes: 33_554_431 }].map(options => descriptorReads(full, ['10'], options))).toStrictEqual([[2], [3]]);
   });
 });

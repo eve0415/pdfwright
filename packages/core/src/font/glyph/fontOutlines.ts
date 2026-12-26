@@ -10,7 +10,7 @@ import type { FontSource } from '../fontValues.ts';
 import type { CffOutlines } from './cffOutlines.ts';
 import type { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
-import type { CmapLookup, SimpleTrueTypeInput } from './trueTypeGlyphs.ts';
+import type { CmapLookup } from './trueTypeGlyphs.ts';
 import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
 
 import { ParseError } from '../../error/parseError.ts';
@@ -24,7 +24,7 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { CharstringRefusalError } from '../cff/charstring.ts';
 import { readDescriptorEntry } from '../fontDescriptor.ts';
-import { knownStandardEncoding } from '../simpleFont.ts';
+import { knownStandardEncoding, takesName } from '../simpleFont.ts';
 import { readPostNames } from '../trueType/postNames.ts';
 import { findTable, sfntReader } from '../trueType/sfnt.ts';
 
@@ -39,12 +39,8 @@ const FONT_FILE = pdfName('FontFile').bytes;
 const FONT_FILE_2 = pdfName('FontFile2').bytes;
 const FONT_FILE_3 = pdfName('FontFile3').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
-const BASE_ENCODING = pdfName('BaseEncoding').bytes;
-const DIFFERENCES = pdfName('Differences').bytes;
 const LENGTH_1 = pdfName('Length1').bytes;
 const DL = pdfName('DL').bytes;
-
-const PREDEFINED_ENCODINGS = new Set(['MacRomanEncoding', 'WinAnsiEncoding', 'MacExpertEncoding']);
 
 /** The processed bytes each point an outline read adds to OutlineWork `points` is charged: the two 8-byte coordinates it reads or copies, as a recorded path point is charged. */
 export const OUTLINE_POINT_BYTES = 16;
@@ -458,52 +454,6 @@ const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { 
   return { program: programIn(bytes, () => unrecognised(source, location, bytes)), data: bytes };
 };
 
-/** How a simple font's encoding gives a CFF glyph: by the glyph name the font's Encoding, or the built-in encoding Annex D gives a standard 14 font, gives every code, by the program's built-in encoding for every code, or by the name for the codes Differences lists and by the program's built-in encoding for the rest. */
-type CffCodes = { readonly kind: 'names' } | { readonly kind: 'built-in'; readonly differences: ReadonlySet<number> };
-
-// ISO 32000-1:2008, 9.6.6.1 and Table 114: an embedded program's built-in encoding applies when the font has no Encoding, an Encoding name that is not predefined, or an encoding dictionary without a predefined BaseEncoding, the last with the codes its Differences array lists taking their names from it.
-const cffCodes = (source: FontSource, font: OutlineFont): CffCodes => {
-  const encoding = source.objects.deref(font.encoding);
-  if (encoding?.kind === 'name') {
-    return PREDEFINED_ENCODINGS.has(latin1(encoding.bytes)) ? { kind: 'names' } : { kind: 'built-in', differences: new Set() };
-  }
-  if (encoding?.kind !== 'dictionary') {
-    return { kind: 'built-in', differences: new Set() };
-  }
-  const base = nameOf(source.objects.deref(encoding.entries.get(BASE_ENCODING)));
-  if (base !== undefined && PREDEFINED_ENCODINGS.has(base)) {
-    return { kind: 'names' };
-  }
-  const differences = new Set<number>();
-  const array = source.objects.deref(encoding.entries.get(DIFFERENCES));
-  let code: number | undefined;
-  for (const item of array?.kind === 'array' ? array.items : []) {
-    const value = source.objects.deref(item);
-    if (value?.kind === 'integer') {
-      code = value.value;
-    } else if (value?.kind === 'name' && code !== undefined) {
-      // A simple font's codes are single bytes (9.6.6.1), so a code past 255 selects nothing and is not kept.
-      if (code < 256) {
-        differences.add(code);
-      }
-      code++;
-    }
-  }
-  return { kind: 'built-in', differences };
-};
-
-const trueTypeEncoding = (source: FontSource, font: OutlineFont): SimpleTrueTypeInput['encoding'] => {
-  const encoding = source.objects.deref(font.encoding);
-  if (encoding?.kind === 'dictionary') {
-    return 'dictionary';
-  }
-  if (encoding?.kind !== 'name') {
-    return 'none';
-  }
-  const name = latin1(encoding.bytes);
-  return name === 'MacRomanEncoding' ? 'mac-roman' : name === 'WinAnsiEncoding' ? 'win-ansi' : 'other-name';
-};
-
 // What `read` gives, or the ParseError it throws.
 const readOrDamage = <T>(read: () => T): T | ParseError => {
   try {
@@ -576,8 +526,6 @@ export const fontOutlines = (
   // A program that cannot be drawn or kept, remembered for this font alone; the store key of the program the descriptor embeds, once located.
   let own: KeptProgram | undefined;
   let key: string | undefined;
-  let codes: CffCodes | undefined;
-  let selection: Pick<SimpleTrueTypeInput, 'symbolic' | 'nonsymbolic' | 'encoding'> | undefined;
 
   // Remembers `program`, which cannot be drawn or kept, for this font, keeping it in the store under `shared` too when given and when it fits, so that other fonts naming the same stream do not read it again.
   const remember = (program: Program, shared: string | undefined): KeptProgram => {
@@ -664,8 +612,8 @@ export const fontOutlines = (
       return cff.charset.kind === 'charset' ? (cff.charset.glyphOf(cid) ?? 0) : unsupported(cff.charset.detail);
     }
     // ISO 32000-1:2008, 9.6.6.2 and Annex D: a program read in place of a standard 14 font that embeds none is not the font's program, so the built-in encoding the font defers to is the one Annex D gives the font, which its glyph names give, not the program's own.
-    codes ??= replacement !== undefined && descriptor.standardEncoding ? { kind: 'names' } : cffCodes(source, font);
-    if (codes.kind === 'built-in' && !codes.differences.has(glyph.code)) {
+    const standIn = replacement !== undefined && descriptor.standardEncoding;
+    if (!standIn && (font.encoding === undefined || !takesName(font.encoding, glyph.code))) {
       const encoding = cff.encoding();
       if (encoding === undefined) {
         return glyph.code;
@@ -773,11 +721,12 @@ export const fontOutlines = (
     if ('reason' in lookups) {
       return lookups;
     }
-    selection ??= { symbolic: descriptor.symbolic, nonsymbolic: descriptor.nonsymbolic, encoding: trueTypeEncoding(source, font) };
     let unkept: string | undefined;
     const found = simpleTrueTypeGlyph({
       ...lookups,
-      ...selection,
+      symbolic: descriptor.symbolic,
+      nonsymbolic: descriptor.nonsymbolic,
+      encoding: font.encoding?.kind ?? 'none',
       postNames: () => {
         const names = namesOf(kept, tables, outlines.glyphCount);
         if (typeof names === 'string') {

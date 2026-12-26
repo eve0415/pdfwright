@@ -70,12 +70,6 @@ const ORDERING_CODE = '\u0000\u0001';
 const orderingRequest = (name: string, length: number): string =>
   JSON.stringify({ name, subtype: 'Type0', reason: 'not-embedded', flags: 4, ordering: 'O'.repeat(length) });
 
-// Object 30, a font with no program whose Differences array holds 4 entries: the code 65, then three names of 2, 3 and 1 characters, 6 in all.
-const DIFFERENCES: TestObject = {
-  number: 30,
-  body: '<</Type/Font/Subtype/Type1/BaseFont/Different/Encoding<</Differences[65/Aa/Bbb/C]>>/FirstChar 65/LastChar 67/Widths[500 500 500]>>',
-};
-
 // A document and its internals.
 interface Opened {
   readonly document: LoadedDocument;
@@ -227,31 +221,9 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
     ]);
   });
 
-  it('charges an entry made while 1,024 are kept 1 for each entry of its Differences array, and one made beside fewer nothing', () => {
-    const { source } = documentOf(1024, [DIFFERENCES]);
-    const fonts = [...range(0, 1024).map(index => 100 + index), 30];
-    // The font is drawn after 1,023 fillers, beside which its entry is the 1,024th, and after 1,024, which it is made in place of one of; then again once 1,024 fillers drawn after it have dropped its entry.
-    const charged = (fillers: number): number =>
-      drawing(source, fonts, undefined, draw => {
-        for (const index of range(0, fillers)) {
-          draw(100 + index);
-        }
-        return chargeOf(() => draw(30));
-      });
-    const remade = drawing(source, fonts, undefined, (draw, drawer) => {
-      draw(30);
-      for (const index of range(0, 1024)) {
-        draw(100 + index);
-      }
-      const dropped = !drawer.keptFonts.includes('30.0');
-      return [dropped, chargeOf(() => draw(30))];
-    });
-    expect([charged(1023), charged(1024), remade]).toStrictEqual([0, 4, [true, 4]]);
-  });
-
-  // Each Differences array holds 7 entries, of which codes past 255 and a code given again select nothing: a direct array in a direct Encoding dictionary (font 31), one in the indirect Encoding dictionary 32 (font 33), and the indirect array 34 in a direct Encoding dictionary (font 35).
-  it('charges an entry made in place of another 1 for each entry of its Differences array as the font writes it, whether the array or its dictionary is direct or indirect', () => {
-    const array = '[300/a/b 65/C 65/D]';
+  // The model has read the Differences array, so an entry holds the codes it names and no entry made for the font walks it: direct arrays in a direct Encoding dictionary (font 31), one in the indirect Encoding dictionary 32 (font 33), and the indirect array 34 (font 35).
+  it('makes an entry in place of another without charging for the Differences array, whether the array or its dictionary is direct or indirect', () => {
+    const array = `[65${' /a'.repeat(200)}]`;
     const objects = [
       encodedFont(31, `<</Differences${array}>>`),
       { number: 32, body: `<</Differences${array}>>` },
@@ -260,14 +232,20 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
       encodedFont(35, '<</Differences 34 0 R>>'),
     ];
     const { source } = documentOf(1024, objects);
-    const charged = (number: number): number =>
-      drawing(source, [...range(0, 1024).map(index => 100 + index), number], undefined, draw => {
+    const remade = (number: number): readonly [boolean, number] =>
+      drawing(source, [...range(0, 1024).map(index => 100 + index), number], undefined, (draw, drawer) => {
+        draw(number);
         for (const index of range(0, 1024)) {
           draw(100 + index);
         }
-        return chargeOf(() => draw(number));
+        const dropped = !drawer.keptFonts.includes(`${String(number)}.0`);
+        return [dropped, chargeOf(() => draw(number))];
       });
-    expect([charged(31), charged(33), charged(35)]).toStrictEqual([7, 7, 7]);
+    expect([31, 33, 35].map(number => remade(number))).toStrictEqual([
+      [true, 0],
+      [true, 0],
+      [true, 0],
+    ]);
   });
 
   it('draws a font from the program fontProvider gave once its entry is made again, without asking the provider or counting the program again', () => {

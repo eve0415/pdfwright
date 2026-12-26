@@ -12,7 +12,6 @@ import { unreadable } from '../../error/unreadable.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { differencesItems } from '../drawFont.ts';
 import { ReadSet } from '../readSet.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
@@ -61,8 +60,8 @@ const requestText = ({ name, subtype, reason, flags, ordering }: MissingFont): s
  * Past that bound, the program the document embeds that was used least recently is dropped and read again, charged again to the processed-bytes meter as its first read was, when a glyph needs it, so the meter bounds the reads; a program from fontProvider is never dropped, since it cannot be read again without calling the provider again, and is counted once however many fonts it is given for (the same Uint8Array).
  * A program that alone counts more than the bound is not drawn and not held, whether the document embeds it or fontProvider gives it: the glyphs of its font are drawn as boxes with one `font-not-drawn` warning per font whose detail says what the program counts and the bound it passes. An embedded program is decoded under the smaller of the document's `maxDecodedBytes` and the bound, and one whose decoded data passes the bound is not held either, the detail saying so; one passing `maxDecodedBytes` is a decode limit, which ends the page. fontProvider is not asked for a font whose own program does not fit, and a provider's program that does not fit leaves its font drawn as its own program allows. The same holds for a program, or a part parsed from it, that fits alone but not beside the provider's programs already held; a component glyph that does not fit is not kept for reuse, and is read again, charged again, where it is placed again.
  * While a program is decoded and parsed, the programs already held stay until it is counted, unless its stream states its decoded length (Length1 of a FontFile2 stream, else DL), for which room is made first. A stated length is a claim the decode does not check, and a CFF program in FontFile3 rarely states one, so the call holds at most the bound plus one program being read, of at most the smaller of `maxDecodedBytes` and the bound (or the provider's program), with its parse, and as much again while the decode grows and copies its output.
- * Other bounds and lifetimes: the outline cache holds at most `outlineBytes` of outlines, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES (4 MiB) by default; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most `maxFonts` fonts, MAX_KEPT_FONTS (1,024) by default: about 1.1 to 1.6 KiB a font, about 6.5 MiB for 1,024 fonts whose direct Differences arrays name all 256 codes in runs without references, and 16.8 MiB for 1,024 whose arrays write each code after an integer of its own, which the reduced array keeps. An entry keeps only the descriptor entries it reads and, of a direct Encoding dictionary, BaseEncoding and a reduced Differences array (`outlineFont`). The reduced array keeps each reference, one reference object for each object the references name, and one slot per name after a reference until an integer written directly in the array sets the code. A page of 200 fonts with 20,000 names each after an indirect code held 51.1 MiB, compared with 17.0 MiB with the code written directly.
- * Past `maxFonts` fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, except a program location after an edit for a selection drawn from the program fontProvider gave, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. An entry made while `maxFonts` are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
+ * Other bounds and lifetimes: the outline cache holds at most `outlineBytes` of outlines, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES (4 MiB) by default; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most `maxFonts` fonts, MAX_KEPT_FONTS (1,024) by default: about 1.7 to 2.8 KiB a font, about 2.8 MiB for 1,024 fonts whose descriptors are written directly. An entry keeps only the descriptor entries it reads and, of the Encoding, which codes take their glyph by name (`outlineFont`), so that no Differences array grows it.
+ * Past `maxFonts` fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor and program location are read again from the document, except a program location after an edit for a selection drawn from the program fontProvider gave, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call for the font's key and request, so the provider is not asked again and its program is not charged again unless an edit made during the call changed the request. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
  * Each font entry and its outlines are keyed by the font's identity serial. When the document's object revision changes, the entries, outlines and unpinned programs are dropped.
  * A reader kept across calls, such as `createGlyphOutlineReader`'s, runs each call between `beginCall` and `endCall` and never refreshes: what it keeps for a font is dropped only when `checkFont` finds that an edit changed an object the font's model or outlines read in an earlier call, and what fontProvider gave is released at the end of every call.
  * A font identity with a provider answer keeps its request and answer across those refreshes, and one whose answer is a program keeps drawing from it without reading the program its descriptor names after the edit, so that an edit giving the font a program of its own reaches it at its next selection. New identities reuse answers by font key and serialized request, and a call with no edits can take the key's first answer without reading the request again.
@@ -295,14 +294,6 @@ export class FontOutlineReader {
     return this.programs.size;
   }
 
-  // The entries of the font's Differences array (ISO 32000-1:2008, Table 114), which finding a CFF program's glyphs walks when the font's entry is made: those of an array a direct Encoding dictionary holds directly as the font wrote it, and otherwise those read now through the Encoding entry the outlines keep.
-  private differences(font: DrawFont): number {
-    if (font.differences !== undefined) {
-      return font.differences;
-    }
-    return differencesItems(font.outline.encoding, value => this.read(value)) ?? 0;
-  }
-
   private answer(font: DrawFont, reason: MissingFontReason, provider: FontProvider): ProvidedAnswer {
     this.consulted.add(font.outline.instance);
     const selected = this.selected.get(font.identity);
@@ -360,8 +351,6 @@ export class FontOutlineReader {
       return known;
     }
     if (this.fonts.size >= this.maxFonts) {
-      // An entry made in place of another may be one made before, so its walk of the Differences array is charged 1 for each entry, as the font's first read charges each entry.
-      currentMeter().charge(this.differences(font));
       const oldest = this.fonts.keys().next();
       if (oldest.done !== true) {
         this.fonts.delete(oldest.value);

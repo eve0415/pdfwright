@@ -4,6 +4,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { CodespaceBudget } from './cmap/cmap.ts';
 import type { ReadSet } from './readSet.ts';
+import type { SimpleEncoding } from './simpleFont.ts';
 import type { CmapReading } from './trueType/cmapTable.ts';
 import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 
@@ -147,6 +148,8 @@ export interface FontModel {
   readonly verticalExtent: VerticalExtent;
   readonly toUnicode: 'present' | 'absent' | 'unreadable';
   readonly encoding: FontEncodingSummary;
+  /** What selecting a glyph of a font program reads of the Encoding entry of a simple or Type 3 font; undefined for a Type 0 font and for a font that is not a dictionary. */
+  readonly glyphEncoding: SimpleEncoding | undefined;
   /** The registry–ordering–UCS2 map a Type 0 font's encoding text comes from (ISO 32000-1:2008, 9.10.2), and whether the provider supplied it. */
   readonly collectionMap: { readonly name: string; readonly available: boolean } | undefined;
   readonly type3: Type3Parts | undefined;
