@@ -4,7 +4,7 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
-import type { PaintPlan, PlannedForm } from './paintScan.ts';
+import type { PaintPlan, PlannedForm } from './paintPlan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 

@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
+import type { PaintPlan, PlannedCarrier } from './paintPlan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 

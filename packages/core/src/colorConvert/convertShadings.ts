@@ -27,10 +27,11 @@ import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts
 import { functionText } from './functionText.ts';
 import { integerIn, numbersIn } from './indirectNumbers.ts';
 import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
-import { shadingIntents, useKey } from './paintScan.ts';
+import { useKey } from './paintScan.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { DEFAULT_TOLERANCE } from './sampleCmykFunction.ts';
 import { convertedBackground, convertedShadingFunction } from './shadingFunction.ts';
+import { shadingIntents } from './shadingIntents.ts';
 import { planShadingSpace } from './shadingSpace.ts';
 import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 import { sampledFunctions, writeCmykFunction } from './stitchCmykFunction.ts';
