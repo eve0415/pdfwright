@@ -9,12 +9,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createColorTransform } from '../../color/createColorTransform.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
-import { IDENTITY } from '../../content/matrix.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { countedObject } from '../../function/functionCost.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
+import { IDENTITY } from '../../number/matrix.ts';
 import { dictionaryOf } from '../../object/objectValues.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';

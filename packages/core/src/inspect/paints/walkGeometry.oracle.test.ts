@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { GeometryClip, GeometryPaint, PaintClip, PaintLine } from './walkGeometry.ts';
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -116,7 +116,7 @@ const numbers = (text: string): Array<number> =>
 const capOf = (caps: ReadonlyArray<number>): string | undefined =>
   caps.length === 3 && new Set(caps).size === 1 ? CAPS[caps[0] ?? -1] : `caps ${caps.join(',')}`;
 
-// The trace's matrix arithmetic is written out rather than taken from content/matrix.ts, which walkGeometry uses, so that a defect there cannot move both sides of the comparison alike.
+// The trace's matrix arithmetic is written out rather than taken from number/matrix.ts, which walkGeometry uses, so that a defect there cannot move both sides of the comparison alike.
 // ISO 32000-1:2008, 8.3.4: x′ = a × x + c × y + e and y′ = b × x + d × y + f.
 const mapPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): [number, number] => [a * x + c * y + e, b * x + d * y + f];
 

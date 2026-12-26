@@ -1,5 +1,5 @@
-import type { Matrix } from '../content/matrix.ts';
 import type { HeldCount } from '../error/heldCount.ts';
+import type { Matrix } from '../number/matrix.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { CodespaceBudget } from './cmap/cmap.ts';

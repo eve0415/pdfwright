@@ -6,7 +6,6 @@ import type { GeometryClip, GeometryPaint, PaintGlyph, PaintGlyphOutline, WalkGe
 
 import { describe, expect, it } from 'vitest';
 
-import { transformPoint } from '../../content/matrix.ts';
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
@@ -16,6 +15,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
 import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../../length/length.ts';
+import { transformPoint } from '../../number/matrix.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';

@@ -1,9 +1,9 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { Bounds } from '../path.ts';
 
-import { inverse } from '../../content/inverseMatrix.ts';
-import { multiply } from '../../content/matrix.ts';
 import { clipUnit } from '../../number/clipUnit.ts';
+import { inverse } from '../../number/inverseMatrix.ts';
+import { multiply } from '../../number/matrix.ts';
 
 import { rasteriseMesh } from './meshTriangles.ts';
 

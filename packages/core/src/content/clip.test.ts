@@ -1,15 +1,15 @@
+import type { Matrix } from '../number/matrix.ts';
 import type { Quad } from './clip.ts';
-import type { Matrix } from './matrix.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { IDENTITY, transformPoint } from '../number/matrix.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
 import { Clip, KeptClips, rectanglePath } from './clip.ts';
-import { IDENTITY, transformPoint } from './matrix.ts';
 import { PathBuilder } from './path.ts';
 
 const quad = ([left, bottom, right, top]: readonly [number, number, number, number]): Quad => [left, bottom, right, bottom, right, top, left, top];

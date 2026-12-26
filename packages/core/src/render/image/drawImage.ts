@@ -1,5 +1,5 @@
 import type { DrawShape, PaintEvent } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { CellGrid, Span } from '../../resample/boxReducer.ts';
 import type { ColourConverter, RenderSpace, SampleRowConverter } from '../colour/renderColour.ts';
 import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRender.ts';
@@ -10,7 +10,6 @@ import type { ImageDescription, SampleStream } from './imageDescription.ts';
 import type { IgnoredEntry, ImagePlan, MaskPlan } from './imagePlan.ts';
 import type { ReducedCells, SampleRows } from './sampleRows.ts';
 
-import { inverse, singular } from '../../content/inverseMatrix.ts';
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -18,6 +17,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { isSourceRefusal } from '../../error/workBudget.ts';
+import { inverse, singular } from '../../number/inverseMatrix.ts';
 import { referenceLabel } from '../../object/objectValues.ts';
 import { BoxReducer, exactWeights } from '../../resample/boxReducer.ts';
 import { rowBytes, unpackRow } from '../../resample/samples.ts';

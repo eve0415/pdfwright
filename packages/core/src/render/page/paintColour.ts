@@ -1,9 +1,9 @@
 import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { Counted } from '../../function/functionCost.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, NamedColorants, RenderColours, RenderSpace } from '../colour/renderColour.ts';
 import type { ChargedFunction } from '../functionBuild.ts';
@@ -11,7 +11,6 @@ import type { ShadeOptions, ShadingPlan } from '../shading/shadeBand.ts';
 import type { WarnRender } from './renderWarnings.ts';
 import type { HoldingStream } from './warningSubject.ts';
 
-import { IDENTITY, multiply } from '../../content/matrix.ts';
 import { allocate, allocateBytes } from '../../error/allocation.ts';
 import { HeldMirror } from '../../error/heldCount.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -19,6 +18,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { decodeStream } from '../../filter/decodeStream.ts';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionCost.ts';
+import { IDENTITY, multiply } from '../../number/matrix.ts';
 import { dictionaryOf, finiteNumbersOf, leadingNumbersOf, numberOf, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';

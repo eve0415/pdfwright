@@ -1,8 +1,8 @@
 import type { BlendMode } from '../../content/blendModes.ts';
 import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent, SoftMask } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { PdfStream } from '../../object/objectValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 import type { Clip } from '../clip.ts';
@@ -22,14 +22,14 @@ import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from 
 import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
 import { drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
-import { inverse } from '../../content/inverseMatrix.ts';
-import { GLYPH_SPACE, multiply } from '../../content/matrix.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
+import { inverse } from '../../number/inverseMatrix.ts';
+import { GLYPH_SPACE, multiply } from '../../number/matrix.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { dictionaryOf, finiteNumbersOf, numberOf, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';

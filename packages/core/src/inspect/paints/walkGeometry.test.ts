@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { GeometryClip, GeometryPaint, PaintClip, PaintGlyph, PaintLine, PaintPath, WalkGeometryOptions } from './walkGeometry.ts';
@@ -8,13 +8,13 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { interpretPage } from '../../content/interpreter.ts';
-import { IDENTITY, multiply, transformPoint } from '../../content/matrix.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { IDENTITY, multiply, transformPoint } from '../../number/matrix.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';

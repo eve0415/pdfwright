@@ -1,7 +1,7 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { CffLayout, CffOperator } from './cffTable.ts';
 
-import { multiply } from '../../content/matrix.ts';
+import { multiply } from '../../number/matrix.ts';
 
 import { FONT_MATRIX } from './cffFormat.ts';
 

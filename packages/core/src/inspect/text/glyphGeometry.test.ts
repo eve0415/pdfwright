@@ -1,10 +1,10 @@
 import type { Quad } from '../../content/clip.ts';
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 
 import { expect, it } from 'vitest';
 
 import { interpretPage } from '../../content/interpreter.ts';
-import { IDENTITY } from '../../content/matrix.ts';
+import { IDENTITY } from '../../number/matrix.ts';
 import { inOperationOf } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf } from '../../testing/textPdf.ts';

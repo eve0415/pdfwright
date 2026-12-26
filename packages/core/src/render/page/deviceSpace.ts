@@ -1,9 +1,9 @@
-import type { Matrix } from '../../content/matrix.ts';
 import type { PageGeometry } from '../../document/pageGeometry.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 
-import { multiply } from '../../content/matrix.ts';
+import { multiply } from '../../number/matrix.ts';
 
 /** How large a rendered page is: `resolution` at `pixelsPerInch` pixels per inch of the page, or `fit` at the largest scale at which the page fits inside `width` by `height` pixels. */
 export type RenderSize =

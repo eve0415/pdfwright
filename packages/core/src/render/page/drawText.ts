@@ -1,9 +1,9 @@
 import type { DrawGlyph } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { FontProvider } from '../../font/glyph/fontProvider.ts';
 import type { GlyphPath } from '../../font/glyph/glyphPath.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { WarnRender } from './renderWarnings.ts';

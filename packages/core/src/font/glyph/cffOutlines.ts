@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { CffCharset, CffEncoding, CffPredefinedExpert } from '../cff/cffCharset.ts';
 import type { CffLayout } from '../cff/cffTable.ts';
 import type { CharstringVisitor } from '../cff/charstring.ts';

@@ -18,7 +18,6 @@ const ENTRIES = (await workspacePackages(ROOT))
 // A change that adds a pair moves the module it needs below both directories instead, as `object/`, `filter/readStream.ts` and `operation/` hold what every reader shares. A change that ends a pair removes it here.
 const TWO_WAY = [
   'content <-> document',
-  'content <-> font',
   'document <-> font',
   'document <-> metadata',
   'font <-> inspect',

@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { TileLayout } from './tile.ts';
 
 import * as fc from 'fast-check';

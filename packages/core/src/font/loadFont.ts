@@ -1,8 +1,8 @@
-import type { Matrix } from '../content/matrix.ts';
 import type { EditedObjects } from '../document/editedObjects.ts';
 import type { Found } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { HeldCount } from '../error/heldCount.ts';
+import type { Matrix } from '../number/matrix.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { CMap, CodespaceBudget } from './cmap/cmap.ts';
 import type { CMapProblem } from './cmap/cmapProblems.ts';
