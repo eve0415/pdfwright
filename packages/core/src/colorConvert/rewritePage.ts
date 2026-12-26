@@ -1,7 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfName, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
-import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { KeptGlyphs, RewriteColorOptions } from './rewriteContent.ts';
 
 import { pageContent } from '../content/pageContent.ts';
 import { requireInternals } from '../document/documentInternals.ts';
@@ -75,6 +75,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
   let overprintAdjustments = 0;
   let inlineImages = 0;
   const cache = spaceCache();
+  const glyphs: KeptGlyphs = new WeakMap();
   for (const { entry, entries: resources, key } of pageResources(internals)) {
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
@@ -82,7 +83,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
     }
     const decoded = combineContentStreams(content.streams);
     const names = chooseOverprintNames(document, resources);
-    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names, patternSpace, cache });
+    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names, patternSpace, cache, glyphs });
     if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
       continue;
     }

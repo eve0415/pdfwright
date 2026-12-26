@@ -19,6 +19,7 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
+import { pageNames } from './nameReads.ts';
 import { chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
 import { referenceKey } from './resourceCarriers.ts';
@@ -143,7 +144,12 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { plan: PaintPl
   const names = remembered(scan.overprintNames, categoryKey(named, resources, EXT_G_STATE), () => chooseOverprintNames(scan.document, resources));
   const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), {
     resources,
-    pageResources: () => carrier.page,
+    page: pageNames(scan.document, {
+      entries: carrier.page,
+      options: scan.options,
+      lookUp: object => scan.internals.objects.deref(object),
+      cache: place.plan.cache,
+    }),
     options: scan.options,
     initialState: carrier.start,
     overprintNames: names,

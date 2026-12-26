@@ -2516,6 +2516,10 @@ const pageForms = (document: LoadedDocument): ReadonlyArray<string | undefined> 
 
 const oneRowImage = (entries: string): string => streamBody(`/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1${entries}`, 'A');
 
+// The XObject entry Im of page `index`, one of the equal masks 20 to 23, and the one that names an image that is no mask.
+const maskOf = (index: number): string => `/Im ${String(20 + index)} 0 R`;
+const PLAIN_IMAGE = '/Im 24 0 R';
+
 // ISO 32000-1:2008, 9.3.6: no text rendering mode but 3 has any effect on text in a Type 3 font, whose glyphs paint as their own operators do (9.6.5); 8.6.7: overprint mode 1 leaves the ink below a component written as 0, which a converted colour must not.
 describe('text in a Type 3 font under overprint mode 1', () => {
   const OVERPRINT = '/ExtGState<</On<</OP true/op true/OPM 1>>>>';
@@ -2683,6 +2687,69 @@ describe('text in a Type 3 font under overprint mode 1', () => {
           expect(pageForms(document)).toStrictEqual(order.map(number => forms[number]));
         }
       }
+    });
+
+    it.each([
+      { name: 'DefaultRGB is missing', glyph: `1 0 d0 1 0 0 rg ${square} f`, alike: (index: number) => ({ rest: `/Font<</Unused${String(index)} 5 0 R>>` }) },
+      {
+        name: 'a colour space is equal',
+        glyph: `1 0 d0 /S cs 1 scn ${square} f`,
+        alike: (index: number) => ({ rest: `/ColorSpace<</S[/CalGray<</WhitePoint[.9505 1 1.089]>>]/Unused${String(index)}/DeviceGray>>` }),
+      },
+      {
+        name: 'a graphics state sets the same overprint',
+        glyph: `1 0 d0 /State gs ${square} f`,
+        alike: (index: number) => ({ rest: `/ExtGState<</State<</LW ${String(index)}>>>>` }),
+        other: { rest: '/ExtGState<</State<</op false>>>>' },
+      },
+      { name: 'an image is a mask', glyph: '1 0 d0 /Im Do', alike: (index: number) => ({ objects: maskOf(index) }), other: { objects: PLAIN_IMAGE } },
+      {
+        name: 'an image that a glyph of another font draws is a mask',
+        glyph: '1 0 d0 /G 1 Tf (A) Tj',
+        alike: (index: number) => ({ objects: maskOf(index), rest: '/Font<</G 7 0 R>>' }),
+        other: { objects: PLAIN_IMAGE, rest: '/Font<</G 7 0 R>>' },
+      },
+      {
+        name: 'an image that a shape draws is a mask',
+        glyph: '1 0 0 0 1 1 d1 /Im Do',
+        alike: (index: number) => ({ objects: maskOf(index) }),
+        other: { objects: PLAIN_IMAGE },
+      },
+      {
+        name: 'a form that a shape draws, and what that draws, are equal',
+        glyph: '1 0 0 0 1 1 d1 /Drawn Do',
+        alike: (index: number) => ({ objects: `${maskOf(index)}/Drawn ${String(30 + index)} 0 R` }),
+        other: { objects: `${PLAIN_IMAGE}/Drawn 30 0 R` },
+      },
+    ])('from the names of pages with Resources of their own have a form that shows them read once for all on which $name', ({ glyph, alike, other }) => {
+      const padding = `%${'x'.repeat(2000)}`;
+      const converted = (names: ReadonlyArray<{ readonly objects?: string; readonly rest?: string }>, maxCarrierScanSteps: number) => {
+        const document = loadDocument(
+          documentBytes(
+            names.map(({ objects = '', rest = '' }) => ({ resources: `/XObject<</Fm 9 0 R${objects}>>${rest}`, content: '/Fm Do' })),
+            [
+              { number: 5, body: oneGlyphFont(6) },
+              { number: 6, body: streamBody('', glyph) },
+              { number: 7, body: oneGlyphFont(8) },
+              { number: 8, body: streamBody('', '1 0 d0 /Im Do') },
+              { number: 9, body: streamBody(`${FORM}<<${OVERPRINT}/Font<</F 5 0 R>>>>`, `/On gs 0 0 0 rg /F 1 Tf (A) Tj ${padding}`) },
+              ...[20, 21, 22, 23].map(number => ({ number, body: oneRowImage('/ImageMask true') })),
+              { number: 24, body: oneRowImage('/ColorSpace/DeviceGray') },
+              ...[30, 31, 32, 33].map(number => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]', '/Im Do') })),
+            ],
+          ),
+        );
+        convertToCmyk(document, { ...cmykOptions, maxCarrierScanSteps });
+        return pageForms(document).map(text => text?.replace(`/On gs 0 0 0 1 k /F 1 Tf `, '').replace(` ${padding}`, ''));
+      };
+      const pages = [0, 1, 2, 3].map(index => alike(index));
+      const text = bracketed('(A) Tj');
+      // Reading the form again takes more than 4000 steps.
+      expect(converted(pages, 2000)).toStrictEqual(pages.map(() => text));
+      expect(converted([...pages, ...(other === undefined ? [] : [other])], 20_000)).toStrictEqual([
+        ...pages.map(() => text),
+        ...(other === undefined ? [] : ['(A) Tj']),
+      ]);
     });
   });
 });

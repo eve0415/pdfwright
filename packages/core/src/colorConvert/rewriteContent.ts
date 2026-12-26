@@ -10,6 +10,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
+import type { NameRead, PageNames } from './nameReads.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import type { Paints, Type3Font } from './type3Glyphs.ts';
 
@@ -24,7 +25,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
-import { dictionaryOf, latin1, nameEquals, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -35,8 +36,9 @@ import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
 import { inlineNamesOf } from './inlineResources.ts';
 import { namedIntent } from './namedIntent.ts';
+import { NameMemo, NotedNames, pageNames, spaceReads } from './nameReads.ts';
 import { convertsToCmyk, resolveSourceSpace, spaceKey, writtenOut } from './sourceSpace.ts';
-import { drawnPaints, glyphProcedure, shapeOf, type3Font, type3GlyphNames } from './type3Glyphs.ts';
+import { drawnKind, drawnPaints, glyphProcedure, shapeOf, type3Font, type3GlyphNames } from './type3Glyphs.ts';
 
 export interface RewriteColorOptions {
   readonly sourceRgbProfile: IccProfile;
@@ -248,14 +250,14 @@ interface ModeNeeds {
 /** What is read once of a Type 3 font to tell what its glyphs need of the overprint mode. */
 interface GlyphNeeds {
   readonly names: EncodingTable;
-  /** The needs of each glyph, by its reference and all of the graphics state that they depend on, or `page` for those that depend on the resources of the page too. */
-  readonly needs: Map<string, ModeNeeds | 'page'>;
-  /** The latter, by those resources. */
-  readonly onPages: WeakMap<PdfDictionaryEntries, Map<string, ModeNeeds>>;
+  /** The needs of each glyph, by its reference and all of the graphics state that they depend on, and by the names of the page that they do. */
+  readonly needs: Map<string, NameMemo<ModeNeeds>>;
+  /** The keys in `needs` of the glyphs being read. */
+  readonly reading: Set<string>;
 }
 
-/** Gives the resources of the page that content is painted on. */
-type PageResourcesOf = () => PdfDictionaryEntries;
+/** What contents read of the Type 3 fonts that their text shows, by the dictionary of the font, for contents whose `page` gives values that can be compared: those of one plan scan, or those that take `pageNames`. */
+export type KeptGlyphs = WeakMap<PdfDictionaryEntries, GlyphNeeds>;
 
 /** The uses of fonts, forms, shadings and patterns that content makes, as `rewriteContentColors` records them. */
 export type ContentUses = Pick<RewrittenContent, 'formUses' | 'shadingUses' | 'patternUses' | 'textUses' | 'inheritedPaint'>;
@@ -282,6 +284,7 @@ interface RewriteContext {
   readonly lookUp: LookUp;
   readonly cache: SpaceCache | undefined;
   readonly resources: PdfDictionaryEntries;
+  readonly page: PageNames;
   readonly options: RewriteColorOptions;
   readonly edits: Array<ContentEdit>;
   readonly formUses: Array<FormUse>;
@@ -314,9 +317,8 @@ interface RewriteContext {
   readonly startUses: StartUses;
   /** Whether the text-showing operator read last is to be bracketed. */
   textNeutralised: boolean;
-  readonly pageResources: PageResourcesOf;
   readonly glyphNesting: number;
-  readonly glyphs: WeakMap<PdfDictionaryEntries, GlyphNeeds>;
+  readonly glyphs: KeptGlyphs;
   readonly stack: Array<{
     readonly state: ColorEntryState;
     readonly intentInherited: boolean;
@@ -329,8 +331,6 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const RENDERING_INTENT = pdfName('RI').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const FONT = pdfName('Font').bytes;
-const SUBTYPE = pdfName('Subtype').bytes;
-const IMAGE_MASK = pdfName('ImageMask').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-operator');
@@ -369,7 +369,17 @@ const deref = (context: RewriteContext, value: PdfDirectObject | undefined): Pdf
   return found?.kind === 'stream' ? undefined : found;
 };
 
+/** Asks the page for `reads`, which content is about to look up in `resources`, where those are the page's and the content is that of a glyph read for its needs: a caller that keeps a conversion tells what other content looks up from the content itself. */
+const askPage = ({ glyphNesting, page }: RewriteContext, resources: PdfDictionaryEntries, reads: ReadonlyArray<NameRead>): void => {
+  if (glyphNesting > 0 && resources === page.entries) {
+    for (const read of reads) {
+      page.valueOf(read);
+    }
+  }
+};
+
 const gsEntries = (context: RewriteContext, name: Uint8Array): PdfDictionaryEntries | undefined => {
+  askPage(context, context.resources, [{ kind: 'state', name }]);
   const category = deref(context, context.resources.get(EXT_G_STATE));
   if (category?.kind !== 'dictionary') {
     return undefined;
@@ -473,8 +483,9 @@ const setIntent = (context: RewriteContext, name: Uint8Array, position: number):
 
 const selectedSpace = (context: RewriteContext, stroke: boolean): SourceSpace => (stroke ? context.state.stroke : context.state.fill);
 
-const sourceFor = (context: RewriteContext, value: PdfDirectObject, operand = false): SourceSpace =>
-  resolveSourceSpace(context.document, value, {
+const sourceFor = (context: RewriteContext, value: PdfDirectObject, operand = false): SourceSpace => {
+  askPage(context, context.resources, spaceReads(value, operand));
+  return resolveSourceSpace(context.document, value, {
     resources: context.resources,
     sourceRgbProfile: context.options.sourceRgbProfile,
     options: { iccGray: context.options.iccGray ?? 'convert' },
@@ -482,6 +493,7 @@ const sourceFor = (context: RewriteContext, value: PdfDirectObject, operand = fa
     cache: context.cache,
     lookUp: context.cache === undefined ? undefined : context.lookUp,
   });
+};
 
 const setColorSpace = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const stroke = operation.operator === 'CS';
@@ -691,15 +703,14 @@ const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boo
   return mask?.kind === 'boolean' && mask.value;
 };
 
-/** Whether the XObject that `name` names in `resources` is an image mask, which paints with the nonstroking colour (ISO 32000-1:2008, 8.9.6.2). */
-export const drawsImageMask = (lookUp: LookUp, resources: PdfDictionaryEntries, name: ContentOperand | undefined): boolean => {
-  const category = lookUp(resources.get(XOBJECT));
-  const image = category?.kind === 'dictionary' && name?.kind === 'name' ? lookUp(category.entries.get(name.bytes)) : undefined;
-  if (image?.kind !== 'stream' || !nameEquals(lookUp(image.dictionary.get(SUBTYPE)), 'Image')) {
+/** Whether the XObject that `operand` names is an image mask. */
+const drawsImageMask = (context: RewriteContext, operand: ContentOperand | undefined): boolean => {
+  if (operand?.kind !== 'name') {
     return false;
   }
-  const mask = lookUp(image.dictionary.get(IMAGE_MASK));
-  return mask?.kind === 'boolean' && mask.value;
+  const { lookUp, resources } = context;
+  askPage(context, resources, [{ kind: 'image-mask', name: operand.bytes }]);
+  return drawnKind(lookUp, lookUp(dictionaryOf(lookUp(resources.get(XOBJECT)))?.get(operand.bytes))) === 'mask';
 };
 
 const objectOperation = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
@@ -727,8 +738,8 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     });
     return undefined;
   }
-  // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space, and paints with the current colour.
-  if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert' && !isImageMask(operation)) {
+  // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space, and paints with the current colour; an image in a glyph that is read for its needs of the overprint mode has none.
+  if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert' && context.glyphNesting === 0 && !isImageMask(operation)) {
     const converted = convertInlineImage({
       document: context.document,
       internals: context.internals,
@@ -895,7 +906,7 @@ const unknownNeeds = (state: ColorEntryState): ModeNeeds => ({ ...paintNeeds(sta
  * What a glyph of `font` needs of the text operator that shows it: a d1 glyph, which gives a shape alone, what painting that with the colours of the text does (ISO 32000-1:2008, 9.6.5, Table 113), and a d0 glyph mode 0 for its own operators, whose font cannot name a graphics state that sets it.
  * The forms and patterns that a d0 glyph draws set mode 0 where they need it, and all that it paints that needs mode 1 is refused where the scan of what the text shows meets it in the state that replaces that mode.
  */
-const glyphNeeds = (context: RewriteContext, font: Type3Font, { glyph, page }: { readonly glyph: PdfReference; readonly page: PageResourcesOf }): ModeNeeds => {
+const glyphNeeds = (context: RewriteContext, font: Type3Font, { glyph, page }: { readonly glyph: PdfReference; readonly page: PageNames }): ModeNeeds => {
   const { document, internals, lookUp, options, state } = context;
   const stream = lookUp(glyph);
   if (stream?.kind !== 'stream') {
@@ -910,8 +921,11 @@ const glyphNeeds = (context: RewriteContext, font: Type3Font, { glyph, page }: {
     if (first?.operator !== 'd0') {
       const { paints, known } = drawnPaints(shapeOf(bytes, REWRITE_MAX_NESTING), {
         lookUp,
-        resources: () => font.resources ?? page(),
-        page,
+        resources: font.resources,
+        page: page.entries,
+        inPage: name => {
+          page.valueOf({ kind: 'drawn', name });
+        },
         read: form => {
           const content = decodedBytes(internals, form);
           return typeof content === 'string' ? undefined : shapeOf(content, REWRITE_MAX_NESTING);
@@ -924,8 +938,8 @@ const glyphNeeds = (context: RewriteContext, font: Type3Font, { glyph, page }: {
       return NO_NEEDS;
     }
     const { overprintAdjustments } = rewriteContentColors(document, memoryStreamBytes(bytes), {
-      resources: font.resources ?? page,
-      pageResources: page,
+      resources: font.resources ?? page.entries,
+      page,
       options,
       initialState: withoutColors(state),
       overprintNames: { off: '', on: '' },
@@ -933,6 +947,7 @@ const glyphNeeds = (context: RewriteContext, font: Type3Font, { glyph, page }: {
       movesImages: false,
       lookUp,
       cache: context.cache,
+      glyphs: context.glyphs,
       glyphNesting: context.glyphNesting + 1,
     });
     return { zero: overprintAdjustments > 0, one: false };
@@ -948,7 +963,7 @@ const glyphNeeds = (context: RewriteContext, font: Type3Font, { glyph, page }: {
   }
 };
 
-/** As `glyphNeeds` finds it, once for each state and, where it depends on them, for the resources of each page. */
+/** As `glyphNeeds` finds it, once for each state and, where it depends on names of the page, for the values that pages give them. */
 const knownGlyphNeeds = (context: RewriteContext, font: Type3Font, { glyph, kept }: { readonly glyph: PdfReference; readonly kept: GlyphNeeds }): ModeNeeds => {
   const { state, cache } = context;
   const key = [
@@ -966,32 +981,30 @@ const knownGlyphNeeds = (context: RewriteContext, font: Type3Font, { glyph, kept
     spaceKey(state.fill, cache),
     spaceKey(state.stroke, cache),
   ].join('|');
-  const known = kept.needs.get(key);
-  const found = known === 'page' ? kept.onPages.get(context.pageResources())?.get(key) : known;
-  if (found !== undefined) {
-    return found;
+  const memo = kept.needs.get(key) ?? new NameMemo<ModeNeeds>();
+  kept.needs.set(key, memo);
+  // A glyph that shows itself is met while it is read, and needs then what it may paint.
+  const known = kept.reading.has(key) ? unknownNeeds(state) : memo.find(context.page.valueOf);
+  if (known !== undefined) {
+    return known;
   }
-  // A glyph that shows itself meets this need of what it may paint.
-  kept.needs.set(key, unknownNeeds(state));
-  let resources: PdfDictionaryEntries | undefined;
-  const page = (): PdfDictionaryEntries => {
-    resources = context.pageResources();
-    return resources;
-  };
+  kept.reading.add(key);
+  const page = new NotedNames(context.page);
   const needs = glyphNeeds(context, font, { glyph, page });
-  kept.needs.set(key, resources === undefined ? needs : 'page');
-  if (resources !== undefined) {
-    const onPage = kept.onPages.get(resources) ?? new Map<string, ModeNeeds>();
-    kept.onPages.set(resources, onPage.set(key, needs));
-  }
+  kept.reading.delete(key);
+  memo.keep(page.noted, needs);
   return needs;
 };
 
-const fontOf = ({ lookUp }: RewriteContext, font: TextFont | undefined): Type3Font | undefined => {
+const fontOf = (context: RewriteContext, font: TextFont | undefined): Type3Font | undefined => {
   if (font === undefined) {
     return undefined;
   }
-  return type3Font(lookUp, font.kind === 'state' ? font.font : dictionaryOf(lookUp(font.resources.get(FONT)))?.get(font.name));
+  if (font.kind === 'state') {
+    return type3Font(context.lookUp, font.font);
+  }
+  askPage(context, font.resources, [{ kind: 'type3-font', name: font.name }]);
+  return type3Font(context.lookUp, dictionaryOf(context.lookUp(font.resources.get(FONT)))?.get(font.name));
 };
 
 /** What text needs that a text-showing operator shows. */
@@ -1014,7 +1027,7 @@ const textNeeds = (context: RewriteContext, operation: SpannedContentOperation<M
   }
   let kept = context.glyphs.get(font.entries);
   if (kept === undefined) {
-    kept = { names: type3GlyphNames(context.internals, font), needs: new Map(), onPages: new WeakMap() };
+    kept = { names: type3GlyphNames(context.internals, font), needs: new Map(), reading: new Set() };
     context.glyphs.set(font.entries, kept);
   }
   const codes = new Uint8Array(32);
@@ -1068,7 +1081,7 @@ const recordPaint = (context: RewriteContext, operation: SpannedContentOperation
   }
   if (operator === 'Do') {
     const needs = paintNeeds(context.state, { fill: true, stroke: false });
-    if ((needs.zero || needs.one) && drawsImageMask(context.lookUp, context.resources, operation.operands[0]) && needsNeutralisation(context, needs)) {
+    if ((needs.zero || needs.one) && drawsImageMask(context, operation.operands[0]) && needsNeutralisation(context, needs)) {
       neutralise(context, operation.start, operation.end);
     }
     return;
@@ -1100,8 +1113,8 @@ export const DEFAULT_STATE: ColorEntryState = {
 };
 
 interface ContextConfig {
-  /** The resources that the names of the content resolve in, or what gives them, which is asked only where it looks a name up. */
-  readonly resources: PdfDictionaryEntries | PageResourcesOf;
+  /** The resources that the names of the content resolve in. */
+  readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly overprintNames?: OverprintNames | undefined;
   /** The name of the Pattern space over DeviceCMYK that content selects in place of one whose colours are converted, which `resources` must hold wherever they hold such a space; without it, the colours of uncoloured tiling patterns stay as they are. */
@@ -1117,35 +1130,23 @@ interface ContextConfig {
   readonly lookUp?: LookUp | undefined;
   /** Keeps the colour spaces that conversion decodes for the whole conversion. */
   readonly cache?: SpaceCache | undefined;
-  /** The resources of the page the content is painted on, which a Type 3 font and a form without Resources take, asked for only where the conversion depends on them; `resources` when absent, which those of a page are. */
-  readonly pageResources?: PageResourcesOf | undefined;
+  /** The names of the page the content is painted on, which a Type 3 font and a form without Resources take; those of `resources` when absent, which the resources of a page are. */
+  readonly page?: PageNames | undefined;
+  /** Keeps what the contents converted with it read of Type 3 fonts; what this content alone reads when absent. */
+  readonly glyphs?: KeptGlyphs | undefined;
   /** For the content of a glyph that is read for what it needs of the overprint mode, how many glyphs show one another down to it. */
   readonly glyphNesting?: number;
 }
 
-/** What the contents converted with one cache read of the Type 3 fonts that their text shows, by the dictionary of the font. */
-const keptGlyphs = new WeakMap<SpaceCache, WeakMap<PdfDictionaryEntries, GlyphNeeds>>();
-
-const glyphsKept = (cache: SpaceCache | undefined): WeakMap<PdfDictionaryEntries, GlyphNeeds> => {
-  const known = cache === undefined ? undefined : keptGlyphs.get(cache);
-  const glyphs = known ?? new WeakMap<PdfDictionaryEntries, GlyphNeeds>();
-  if (cache !== undefined) {
-    keptGlyphs.set(cache, glyphs);
-  }
-  return glyphs;
-};
-
 const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pick<RewriteContext, 'internals' | 'mode' | 'lookUp'>): RewriteContext => {
-  const { resources } = config;
-  const resourcesOf = typeof resources === 'function' ? resources : () => resources;
+  const { cache, options, resources } = config;
   return {
     document,
     ...reading,
-    cache: config.cache,
-    get resources() {
-      return resourcesOf();
-    },
-    options: config.options,
+    cache,
+    resources,
+    page: config.page ?? pageNames(document, { entries: resources, options, lookUp: reading.lookUp, cache }),
+    options,
     edits: [],
     formUses: [],
     shadingUses: [],
@@ -1170,9 +1171,8 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pi
     text: STARTED_TEXT,
     startUses: new StartUses(),
     textNeutralised: false,
-    pageResources: config.pageResources ?? resourcesOf,
     glyphNesting: config.glyphNesting ?? 0,
-    glyphs: glyphsKept(config.cache),
+    glyphs: config.glyphs ?? new WeakMap(),
     stack: [],
   };
 };

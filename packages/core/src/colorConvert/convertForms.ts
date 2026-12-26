@@ -6,7 +6,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { PaintPlan, PlannedForm } from './paintScan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
-import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
+import type { ColorEntryState, FormUse, KeptGlyphs, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { pageContent } from '../content/pageContent.ts';
@@ -23,6 +23,7 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
+import { pageNames } from './nameReads.ts';
 import { scanPaint } from './paintScan.ts';
 import { replacePageContents } from './replacePageContents.ts';
 import { referenceKey } from './resourceCarriers.ts';
@@ -171,6 +172,7 @@ class FormWriter {
   /** The Resources that forms, pages and carriers are given, for those that need new ones. */
   private readonly copies = new Map<Scope, ResourceCopy>();
   private readonly resourceCopies: ResourceCopies;
+  private readonly glyphs: KeptGlyphs = new WeakMap();
 
   constructor(document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions, plan: PaintPlan) {
     this.document = document;
@@ -294,14 +296,16 @@ class FormWriter {
     let data = plan.data;
     let images = 0;
     if (plan.nameEdits.length > 0) {
+      const { cache, patternSpace } = this.plan;
       const rewritten = rewriteContentColors(this.document, applyNameEdits(plan.source(), plan.nameEdits), {
         resources: plan.resources,
-        pageResources: () => plan.planned.page,
+        page: pageNames(this.document, { entries: plan.planned.page, options: this.options, lookUp: value => this.internals.objects.deref(value), cache }),
+        glyphs: this.glyphs,
         options: this.options,
         initialState: plan.entry,
         overprintNames: plan.overprintNames,
-        patternSpace: this.plan.patternSpace,
-        cache: this.plan.cache,
+        patternSpace,
+        cache,
       });
       data = rewritten.bytes;
       images = rewritten.inlineImageBytes;
