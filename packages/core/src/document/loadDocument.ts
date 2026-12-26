@@ -80,6 +80,7 @@ import { isolationOf } from './contentScope.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { internalsOf, registerInternals } from './documentInternals.ts';
 import { documentVersion } from './documentVersion.ts';
+import { dropAdded } from './dropAdded.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
@@ -505,18 +506,6 @@ interface LoadedParts {
 }
 
 const VERSION = pdfName('Version').bytes;
-
-// Notes the size of a map or set, which both keep insertion order; the function returned removes the entries added since.
-const dropAdded = <Key>(entries: { readonly size: number; keys: () => Iterable<Key>; delete: (key: Key) => boolean }): (() => void) => {
-  const { size } = entries;
-  return () => {
-    if (entries.size > size) {
-      for (const key of [...entries.keys()].slice(size)) {
-        entries.delete(key);
-      }
-    }
-  };
-};
 
 class LoadedPdf implements LoadedDocument {
   private readonly sourceStructure: DocumentStructure;

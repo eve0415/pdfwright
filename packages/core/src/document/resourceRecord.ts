@@ -16,6 +16,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 
 import { softMaskKey } from './contentBuilder.ts';
+import { dropAdded } from './dropAdded.ts';
 import { formRecord } from './formRecord.ts';
 import { colorantKey, separationObject } from './separation.ts';
 
@@ -145,6 +146,30 @@ export const createResourceRecord = (): ResourceRecord => ({
   optionalContentGroups: new Map(),
   fonts: new Map(),
 });
+
+/** Notes the resources the record holds, which are only added to; the function returned forgets those registered since, so that their names go to other resources. */
+export const checkpointResources = (record: ResourceRecord): (() => void) => {
+  const { graphicsStates, maskGroups, colorSpaces, shadings, images, groups, forms, optionalContentGroups, fonts, pageInitialState: initialState } = record;
+  const drops = [
+    dropAdded(graphicsStates),
+    dropAdded(maskGroups),
+    dropAdded(colorSpaces),
+    dropAdded(shadings),
+    dropAdded(images),
+    dropAdded(groups),
+    dropAdded(forms),
+    dropAdded(optionalContentGroups),
+    dropAdded(fonts),
+  ];
+  return () => {
+    for (const drop of drops) {
+      drop();
+    }
+    if (initialState === undefined) {
+      delete record.pageInitialState;
+    }
+  };
+};
 
 export const separationRecord = (records: DocumentRecords, separation: Separation): SeparationRecord => {
   const record = records.separations.get(separation);

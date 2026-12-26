@@ -35,13 +35,14 @@ import { writeDocument } from '../write/writeDocument.ts';
 
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
 import { createDocumentHandles } from './documentHandles.ts';
+import { dropAdded } from './dropAdded.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { pieceInfoRecord } from './pieceInfo.ts';
 import { rect } from './rect.ts';
-import { createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
+import { checkpointResources, createContentHooks, createResourceRecord, resourceDictionary } from './resourceRecord.ts';
 import {
   optionalContentGroupObject,
   optionalContentGroupState,
@@ -392,6 +393,8 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       }
       const record: PageRecord = { options: normalized, contents: [], ...createResourceRecord() };
       pages.push(record);
+      // The draws of the page in progress, each inside the one before.
+      let drawing = 0;
       return {
         draw: (render): void => {
           // Writer policy: without a page group the blending space is the device's own, and print devices are DeviceCMYK.
@@ -408,20 +411,28 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
           });
           hooks.maxDepth = 27;
           const session = createContentBuilder(fractionDigits, hooks);
-          // A draw that fails leaves no font in the page's resources, as it leaves no units on the fonts, unless a draw it made on this page committed and may name them.
-          const fonts = new Map(record.fonts);
+          // A draw that fails leaves nothing in the page's resources, unless other content of the page may name what was registered since: a draw it made on this page that committed, or one it runs inside, whose content can be drawn on meanwhile. The committed one may name a font only when it showed text, and then the fonts keep their units too.
+          const forgetResources = checkpointResources(record);
+          const forgetFonts = dropAdded(record.fonts);
+          const drawn = record.contents.length;
+          const outermost = drawing === 0;
           const { draws } = handles.fontHost.commits;
           let data: Uint8Array;
+          drawing++;
           try {
             data = undoUnitsOnFailure(handles.fontHost, 'draw', () => {
               render(session.content);
               return session.finish().data;
             });
           } catch (error: unknown) {
-            if (handles.fontHost.commits.draws === draws) {
-              record.fonts = fonts;
+            if (outermost && record.contents.length === drawn) {
+              forgetResources();
+            } else if (handles.fontHost.commits.draws === draws) {
+              forgetFonts();
             }
             throw error;
+          } finally {
+            drawing--;
           }
           record.contents.push(isolateContent(data));
           for (const commit of commitResources) {
