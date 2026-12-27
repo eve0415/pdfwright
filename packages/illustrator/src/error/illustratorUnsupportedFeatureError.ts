@@ -7,7 +7,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `illustrator-blend-mode` — An Illustrator group, path or raster has a blend mode whose native code is not confirmed.
  * - `illustrator-raster-gray` — A gray raster requires a supplied page.
  * - `illustrator-object-transparency` — Object transparency requires a supplied page.
- * - `illustrator-gradient` — A gradient requires a supplied page, one subpath, no stroke or overprint and a centred circle for a radial fill.
+ * - `illustrator-gradient` — A gradient requires a supplied page, one subpath, no stroke or overprint and a centered circle for a radial fill.
  * - `illustrator-layer-print` — An Illustrator layer that is shown but does not print is to be written with a drawn page, which cannot mark a layer as not printing.
  * - `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
  * - `illustrator-raster-spot-alternate` — A spot raster with an RGB alternate requires a supplied page.
@@ -19,7 +19,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `native-object-transparency` — The Illustrator native object has unsupported transparency.
  * - `native-plugin-art` — The Illustrator native object is plugin art.
  * - `native-point-path` — The Illustrator native path has no segments.
- * - `native-raster-color` — The Illustrator native raster has unsupported colour.
+ * - `native-raster-color` — The Illustrator native raster has unsupported color.
  * - `native-raster-format` — The Illustrator native raster format cannot be sized, for example because it does not use eight bits per component.
  * - `native-raster-overprint` — The Illustrator native raster overprints.
  * - `native-raster-transform` — The Illustrator native raster has a placement without area.
