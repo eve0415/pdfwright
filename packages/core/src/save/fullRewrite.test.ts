@@ -566,13 +566,17 @@ describe('full rewrite', () => {
     expect(seeded).toMatch(/\ntrailer\n<<\/Size 5\/Root 1 0 R\/IDSeed\(keep\)>>/u);
   });
 
-  it('leaves the stream keys out of a cross-reference stream dictionary that a reconstruction adopted as the trailer', () => {
+  it('writes one cross-reference stream, without the old one or its stream keys, for a reconstruction that adopted its dictionary as the trailer', () => {
     const stream = buildPdf([{ xref: 'stream', objects: [catalog, pages, page, content], trailer: '/Root 1 0 R' }]).text.replace(
       /startxref\n\d+/u,
       'startxref\n3',
     );
     const document = loadDocument(latin1Bytes(stream));
-    const reloaded = loadDocument(document.save({ mode: 'full' }).chunks);
+    const saved = document.save({ mode: 'full' });
+    const reloaded = loadDocument(saved.chunks);
+    // The source's stream describes the source's offsets, so the object startxref names is the only one of Type XRef.
+    const written = text(saved.toBytes());
+    expect([...written.matchAll(/\d+ 0 obj\n<<\/Type\/XRef/gu)].map(match => match.index)).toStrictEqual([Number(/startxref\n(\d+)/u.exec(written)?.[1])]);
     // ISO 32000-1:2008, 7.5.8.2, Table 17: the new stream has its own stream keys and uses the default Index.
     expect([
       document.structure.status,

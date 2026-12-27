@@ -11,24 +11,21 @@ import type { SaveWarning } from './saveWarning.ts';
 import type { Entry } from './xrefWriter.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { versionNumber } from '../document/readStructure.ts';
+import { linearizationDictionary, versionNumber } from '../document/readStructure.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../operation/operation.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
-import { STREAM_END } from '../serialize/serializeObject.ts';
-import { savedPdf, streamedPdf } from '../write/savedPdf.ts';
-import { locateStartxref, locatedEofEnd } from '../xref/locate.ts';
+import { STREAM_END, STREAM_START } from '../serialize/serializeObject.ts';
+import { hasDataAfter, locateStartxref, locatedEofEnd } from '../xref/locate.ts';
 import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 
 import { PdfEmitter } from './emitter.ts';
 import { writeFooter, writeHeader } from './fileFrame.ts';
-import { refuseObjectNumber } from './incrementalSave.ts';
-import { emitMerged, mergeSerialize } from './mergeSerialize.ts';
+import { derivesIdentifier, refuseObjectNumber, savedIdentifier, savedOutput } from './incrementalSave.ts';
+import { emitMerged, mergeContext, mergeSerialize } from './mergeSerialize.ts';
 import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandidates } from './objectStreamWriter.ts';
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
@@ -36,7 +33,6 @@ import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './traile
 import { idArray, MAX_TABLE_GENERATION, MAX_TABLE_OFFSET, predictedCoveringStream, UNUSED_ROW_CHARGE, writeCoveringTable } from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
-const LINEARIZED = pdfName('Linearized').bytes;
 const H = pdfName('H').bytes;
 const S = pdfName('S').bytes;
 const N = pdfName('N').bytes;
@@ -76,33 +72,14 @@ const typeOf = (value: PdfObject): string => {
   return type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) : '';
 };
 
-// Whether every byte of `chunks` is white space, reading them only up to the first byte that is not.
-const blank = (chunks: Iterable<Uint8Array>): boolean => {
-  for (const chunk of chunks) {
-    if (chunk.some(byte => !isWhitespace(byte))) {
-      return false;
-    }
-  }
-  return true;
-};
-
 const ignore = (): void => {
   // The values serialized here are new, so nothing is resolved against an original.
-};
-
-const identifiers = (trailer: PdfDictionaryEntries): readonly [Uint8Array, Uint8Array] | undefined => {
-  const id = trailer.get(TRAILER_KEYS.id);
-  if (id?.kind !== 'array') {
-    return undefined;
-  }
-  const [first, second] = id.items;
-  return first?.kind === 'string' && second?.kind === 'string' ? [first.bytes, second.bytes] : undefined;
 };
 
 // ISO 32000-1:2008, 14.4: a derived second identifier hashes the written body, which the emitter hashes as it writes it, so that a produced stream is generated once for both its length and the hash.
 const layoutEmitter = (input: SaveInput): PdfEmitter => {
   const emitter = new PdfEmitter('part');
-  if (input.fileIdentifier === 'derive' && identifiers(input.structure.trailer) !== undefined) {
+  if (derivesIdentifier(input) !== undefined) {
     emitter.hashFrom(createMd5());
   }
   return emitter;
@@ -148,24 +125,15 @@ export class FullRewriter {
     return value?.kind === 'stream' && value.dictionary.has(S);
   }
 
-  // Annex F: the linearization dictionary is the first object and its H entry gives the offsets of the hint streams; the rewrite does not keep the layout they describe.
+  // Annex F: the linearization dictionary's H entry gives the offsets of the hint streams; the rewrite does not keep the layout they describe.
   private dropLinearization(): void {
     const { store } = this.input;
-    let first: number | undefined;
-    let lowest = Number.POSITIVE_INFINITY;
-    for (const number of store.index.inUse()) {
-      const entry = store.index.get(number);
-      if (entry.type === IN_FILE && entry.location < lowest) {
-        lowest = entry.location;
-        first = number;
-      }
-    }
-    const value = first === undefined ? undefined : store.loadWithoutData(first)?.value;
-    if (first === undefined || value?.kind !== 'dictionary' || !value.entries.has(LINEARIZED)) {
+    const linearization = linearizationDictionary(store);
+    if (linearization === undefined) {
       return;
     }
-    this.dropped.add(first);
-    const hints = value.entries.get(H);
+    this.dropped.add(linearization.objectNumber);
+    const hints = linearization.entries.get(H);
     const offsets = new Set(
       hints?.kind === 'array' ? hints.items.filter((_, index) => index % 2 === 0).map(item => (item.kind === 'integer' ? item.value : -1)) : [],
     );
@@ -188,7 +156,7 @@ export class FullRewriter {
     const { source } = this.input.store;
     const startxref = locateStartxref(source, this.input.store.parseLimits);
     const eof = startxref === undefined ? undefined : locatedEofEnd(source, startxref.keyword);
-    const trailing = eof !== undefined && !blank(source.chunks(eof, source.length));
+    const trailing = eof !== undefined && hasDataAfter(source, eof);
     if (this.input.structure.headerOffset > 0 || trailing) {
       this.warn({
         code: 'junk-dropped',
@@ -199,7 +167,8 @@ export class FullRewriter {
     }
   }
 
-  // An object stream is kept when it is not itself changed, none of the members the index gives it changed, and the index still gives it all N of its members; a member replaced by a later copy would otherwise survive as a stale copy, which Ghostscript's repair prefers.
+  // An object stream is kept when none of the members the index gives it changed and the index still gives it all N of its members; a member replaced by a later copy would otherwise survive as a stale copy, which Ghostscript's repair prefers.
+  // The stream itself cannot be changed: EditedObjects refuses to set or delete an object stream that holds objects in use.
   // A reconstructed file's object streams are all unpacked.
   private touchedStreams(): Set<number> {
     const { store, changes, structure } = this.input;
@@ -211,7 +180,7 @@ export class FullRewriter {
         continue;
       }
       members.set(entry.location, (members.get(entry.location) ?? 0) + 1);
-      if (changes.has(number) || changes.has(entry.location) || structure.status === 'reconstructed') {
+      if (changes.has(number) || structure.status === 'reconstructed') {
         touched.add(entry.location);
       }
     }
@@ -351,15 +320,9 @@ export class FullRewriter {
     }
   }
 
-  private mergeContext(number: number, warn: MergeContext['warn']): MergeContext {
-    const { input } = this;
-    const original = originalValue(input.store, number);
-    return {
-      original: original?.node,
-      bytes: original?.bytes ?? new Uint8Array(),
-      fractionDigits: input.fractionDigits,
-      warn,
-    };
+  private contextOf(number: number, warn: MergeContext['warn']): MergeContext {
+    const { store, fractionDigits } = this.input;
+    return mergeContext(originalValue(store, number), fractionDigits, warn);
   }
 
   private rewrittenValue(number: number, { value, stream }: RewrittenObject): PdfObject {
@@ -381,7 +344,7 @@ export class FullRewriter {
       return view !== undefined && second === undefined ? view : source.slice(start, end);
     }
     const warnings: Array<SaveWarning> = [];
-    const context = this.mergeContext(objectNumber, warning => {
+    const context = this.contextOf(objectNumber, warning => {
       warnings.push(warning);
     });
     if (cleanMember) {
@@ -424,7 +387,7 @@ export class FullRewriter {
     for (const { objectNumber, value } of streams) {
       this.entries.set(objectNumber, { objectNumber, type: 1, field: emitter.offset, generation: 0 });
       emitter.writer.writeAscii(`${String(objectNumber)} 0 obj\n`);
-      emitMerged(emitter, value, { original: undefined, bytes: new Uint8Array(), fractionDigits: this.input.fractionDigits, warn: ignore });
+      emitMerged(emitter, value, mergeContext(undefined, this.input.fractionDigits, ignore));
       emitter.writer.writeAscii('\nendobj\n');
     }
   }
@@ -447,7 +410,7 @@ export class FullRewriter {
       }
       this.entries.set(number, { objectNumber: number, type: 1, field: emitter.offset, generation: object.generation });
       emitter.writer.writeAscii(`${String(number)} ${String(object.generation)} obj\n`);
-      const read = () => [this.rewrittenValue(number, object), this.mergeContext(number, warn)] as const;
+      const read = () => [this.rewrittenValue(number, object), this.contextOf(number, warn)] as const;
       const [value, context] = reread === undefined ? read() : withBudgets(reread, read);
       const produced = input.produced.get(number);
       if (produced === undefined) {
@@ -538,30 +501,9 @@ export class FullRewriter {
     return trailer;
   }
 
-  // ISO 32000-1:2008, 14.4: the first identifier stays; the second is derived from the new contents. A source without ID gets none unless the caller supplies one.
-  private identifier(trailerWithoutId: Uint8Array): readonly [Uint8Array, Uint8Array] | undefined {
-    const { input } = this;
-    if (input.fileIdentifier !== 'derive') {
-      return input.fileIdentifier;
-    }
-    const previous = identifiers(input.structure.trailer);
-    if (previous === undefined) {
-      return undefined;
-    }
-    const hash = this.emitter.hashed();
-    if (hash === undefined) {
-      throw new Error('the body of a derived identifier was not hashed');
-    }
-    return [previous[0], hash.update(trailerWithoutId).digest()];
-  }
-
   private serializeDictionary(dictionary: PdfDictionaryEntries): Uint8Array {
     const writer = new ByteWriter();
-    mergeSerialize(
-      writer,
-      { kind: 'dictionary', entries: dictionary },
-      { original: undefined, bytes: new Uint8Array(), fractionDigits: this.input.fractionDigits, warn: ignore },
-    );
+    mergeSerialize(writer, { kind: 'dictionary', entries: dictionary }, mergeContext(undefined, this.input.fractionDigits, ignore));
     return writer.toUint8Array();
   }
 
@@ -571,12 +513,12 @@ export class FullRewriter {
       dictionary.set(key, value);
     }
     const header = String(xrefNumber) + ' 0 obj\n';
-    const streamStart = '\nstream\n';
     const streamEnd = STREAM_END + '\nendobj';
     // A derived identifier is hexadecimal and has a fixed length, so a placeholder of that length lays out the stream before the identifier is derived.
-    const { fileIdentifier, structure } = this.input;
-    const previous = fileIdentifier === 'derive' ? identifiers(structure.trailer) : undefined;
-    const placeholder = fileIdentifier === 'derive' ? (previous === undefined ? undefined : ([previous[0], new Uint8Array(16)] as const)) : fileIdentifier;
+    const { fileIdentifier } = this.input;
+    const previous = derivesIdentifier(this.input);
+    const supplied = fileIdentifier === 'derive' ? undefined : fileIdentifier;
+    const placeholder = previous === undefined ? supplied : ([previous[0], new Uint8Array(16)] as const);
     if (placeholder !== undefined) {
       dictionary.set(TRAILER_KEYS.id, idArray(placeholder));
     }
@@ -585,7 +527,7 @@ export class FullRewriter {
     if (generate) {
       const footer = new ByteWriter();
       writeFooter(footer, offset);
-      const length = offset + header.length + bytes.length + streamStart.length + data.length + streamEnd.length + footer.length;
+      const length = offset + header.length + bytes.length + STREAM_START.length + data.length + streamEnd.length + footer.length;
       const cutoff = Math.floor(length / 3);
       if (xrefNumber > cutoff) {
         return {
@@ -598,7 +540,7 @@ export class FullRewriter {
     if (previous !== undefined) {
       dictionary.delete(TRAILER_KEYS.id);
       dictionary.delete(LENGTH);
-      const pair = this.identifier(this.serializeDictionary(dictionary));
+      const pair = savedIdentifier(this.input, this.emitter, () => this.serializeDictionary(dictionary));
       if (pair !== undefined) {
         dictionary.set(TRAILER_KEYS.id, idArray(pair));
       }
@@ -607,7 +549,7 @@ export class FullRewriter {
     }
     this.emitter.writer.writeAscii(header);
     this.emitter.writer.writeBytes(bytes);
-    this.emitter.writer.writeAscii(streamStart);
+    this.emitter.writer.writeAscii(STREAM_START);
     this.emitter.data(data);
     this.emitter.writer.writeAscii(streamEnd);
     return offset;
@@ -658,7 +600,7 @@ export class FullRewriter {
     if (xrefNumber === undefined) {
       writeCoveringTable(emitter.writer, this.entries, size, meter);
       meter.charge(charge);
-      const pair = this.identifier(this.serializeDictionary(trailer));
+      const pair = savedIdentifier(this.input, this.emitter, () => this.serializeDictionary(trailer));
       if (pair !== undefined) {
         trailer.set(TRAILER_KEYS.id, idArray(pair));
       }
@@ -731,18 +673,7 @@ export class FullRewriter {
     }
     const details = { mode: 'full', warnings: this.warnings } as const;
     const parts = this.emitter.finishParts();
-    // A document read from a RandomAccessSource saves as a StreamedSavedPdf even when it keeps no byte in the source, so that its saves share one type.
-    if (this.input.store.source.pages === undefined && this.input.produced.size === 0 && parts.every(isUint8Array)) {
-      return savedPdf(parts, details);
-    }
-    return streamedPdf(parts, {
-      ...details,
-      maxProcessedBytes: this.input.maxProcessedBytes,
-      maxImageBytes: this.input.maxImageBytes,
-      maxSourceReadBytes: this.input.maxSourceReadBytes,
-      stops: this.input.stops,
-      owner: this.input.owner,
-    });
+    return savedOutput(parts, this.input, details);
   }
 }
 

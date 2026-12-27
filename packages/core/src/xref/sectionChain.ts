@@ -7,7 +7,7 @@ import { ParseError } from '../error/parseError.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { readClassicSection } from './classicSection.ts';
-import { sectionStartNear } from './locate.ts';
+import { sectionStartAt, sectionStartNear } from './locate.ts';
 import { readXrefStream } from './xrefStream.ts';
 
 export interface ChainedSection {
@@ -19,9 +19,6 @@ export interface ChainedSection {
 export interface SectionChain {
   /** Newest first, as reached through the Prev entries. */
   readonly sections: ReadonlyArray<ChainedSection>;
-  readonly startxrefCorrected: boolean;
-  /** Whether some Prev entry links a classic section to a cross-reference stream or the reverse. */
-  readonly mixed: boolean;
 }
 
 export interface ChainStart {
@@ -52,6 +49,20 @@ const readSection = (source: ByteSource, offset: number, context: XrefContext): 
   return isClassic ? readClassicSection(source, offset, context) : readXrefStream(source, offset, context);
 };
 
+// Where the section a Prev entry points at starts, or undefined when it was read already. A Prev is followed only to a section at its offset: none is looked for nearby.
+// Sections are recognised by where they start, so offsets that differ only by the white space before a section are the same section.
+const previousStart = (source: ByteSource, offset: number, visited: ReadonlySet<number>, context: XrefContext): number | undefined => {
+  const start = sectionStartAt(source, offset, context);
+  if (start === undefined) {
+    throw new ParseError('a Prev entry does not point at a cross-reference section', offset);
+  }
+  if (visited.has(start)) {
+    context.warn({ code: 'prev-cycle', detail: 'a Prev entry points back at a section already read', offset });
+    return undefined;
+  }
+  return start;
+};
+
 /**
  * Reads every cross-reference section from the one startxref names back through the Prev entries.
  * ISO 32000-1:2008, 7.5.6: "the most recent copy of each object shall be the one accessed from the file"; searchOrder gives the order in which sections are consulted.
@@ -72,22 +83,11 @@ export const readSectionChain = (source: ByteSource, start: ChainStart, context:
   const visited = new Set<number>();
   // The streams XRefStm entries named, by the offset given, so that a stream many sections name is read once and its entries are held once.
   const hybrids = new Map<number, StreamSection>();
-  let mixed = false;
-  for (let offset: number | undefined = first.offset; offset !== undefined;) {
-    const located = sectionStartNear(source, offset, context);
-    if (located?.corrected !== false) {
-      throw new ParseError('a Prev entry does not point at a cross-reference section', offset);
-    }
-    // Sections are recognised by where they start, so offsets that differ only by the white space before a section are the same section.
-    if (visited.has(located.offset)) {
-      context.warn({ code: 'prev-cycle', detail: 'a Prev entry points back at a section already read', offset });
-      break;
-    }
-    visited.add(located.offset);
-    const section = readSection(source, located.offset, context);
+  for (let at: number | undefined = first.offset; at !== undefined;) {
+    visited.add(at);
+    const section = readSection(source, at, context);
     const previous = sections.at(-1)?.section;
     if (previous !== undefined && previous.kind !== section.kind) {
-      mixed = true;
       context.warn({ code: 'mixed-xref-chain', detail: `a ${previous.kind} section's Prev points at a ${section.kind} section`, offset: section.offset });
     }
     const hybridOffset = section.kind === 'classic' ? offsetEntry(section, XREF_STM, 'XRefStm') : undefined;
@@ -99,9 +99,9 @@ export const readSectionChain = (source: ByteSource, start: ChainStart, context:
       sections.push({ section, hybrid });
     }
     const prev = offsetEntry(section, PREV, 'Prev');
-    offset = prev === undefined ? undefined : prev + start.shift;
+    at = prev === undefined ? undefined : previousStart(source, prev + start.shift, visited, context);
   }
-  return { sections, startxrefCorrected: first.corrected, mixed };
+  return { sections };
 };
 
 // ISO 32000-1:2008, 7.5.8.4: "if an entry is not found in any given standard cross-reference section, the search shall proceed to a cross-reference stream specified by the XRefStm entry before looking in the previous cross-reference section (the Prev entry in the trailer)."

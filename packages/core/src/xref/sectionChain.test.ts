@@ -8,6 +8,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -87,6 +88,19 @@ const hybridSections: ReadonlyArray<TestSection> = [
 
 const hybridPdf = (): TestPdf => buildPdf(hybridSections);
 
+// The processed bytes of reading a chain of two cross-reference stream sections whose dictionaries each hold an array of `items` integers.
+const chargedWithArrays = (items: number): number => {
+  const trailer = `/Root 1 0 R/A[${'1 '.repeat(items)}]`;
+  const pdf = buildPdf([
+    { xref: 'stream', objects: [catalog, pages], trailer },
+    { xref: 'stream', objects: [{ number: 3, body: '(update)' }], trailer },
+  ]);
+  return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    chainOf(pdf.bytes);
+    return currentMeter().used;
+  });
+};
+
 describe('cross-reference section chains', () => {
   it('follows Prev from the newest section to the oldest', () => {
     for (const formats of [
@@ -96,7 +110,7 @@ describe('cross-reference section chains', () => {
       const pdf = updated(formats);
       const { chain, warnings } = chainOf(pdf.bytes);
       expect(order(chain)).toStrictEqual(expectedOrder(pdf, formats));
-      expect([chain.mixed, chain.startxrefCorrected, warnings]).toStrictEqual([false, false, []]);
+      expect(warnings).toStrictEqual([]);
     }
   });
 
@@ -110,10 +124,11 @@ describe('cross-reference section chains', () => {
         trailer: '/Root 1 0 R',
       },
     ]);
-    const { chain } = chainOf(pdf.bytes);
+    const { chain, warnings } = chainOf(pdf.bytes);
     const [newest, oldest] = pdf.sections.toReversed();
     expect(order(chain)).toStrictEqual([`classic@${String(newest)}`, `stream@${String(hybridOffset(chain))}`, `classic@${String(oldest)}`]);
-    expect([chain.mixed]).toStrictEqual([false]);
+    // A hybrid section's stream is not a Prev, so the chain is not mixed.
+    expect(warnings).toStrictEqual([]);
   });
 
   it('reports mixed chains, Prev cycles and a corrected startxref', () => {
@@ -127,7 +142,31 @@ describe('cross-reference section chains', () => {
     expect([aliasedChain.chain.sections.length, aliasedChain.warnings.map(warning => warning.code)]).toStrictEqual([1, ['prev-cycle']]);
     const shifted = pdf.text.replace(/startxref\n(\d+)\n%%EOF\n$/u, (_, offset: string) => `startxref\n${String(Number(offset) + 3)}\n%%EOF\n`);
     const corrected = chainOf(latin1Bytes(shifted));
-    expect([corrected.chain.startxrefCorrected, corrected.warnings.map(warning => warning.code)]).toStrictEqual([true, ['startxref-corrected']]);
+    expect(corrected.warnings.map(warning => warning.code)).toStrictEqual(['startxref-corrected']);
+  });
+
+  it('ends a Prev cycle that leaves out the newest section, through offsets that stand before their sections by white space', () => {
+    const pdf = buildPdf([
+      { xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R/Prev 000000' },
+      { xref: 'classic', objects: [{ number: 3, body: '(middle)' }], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: [{ number: 3, body: '(newest)' }], trailer: '/Root 1 0 R' },
+    ]);
+    const [oldest = 0, middle = 0, newest = 0] = pdf.sections;
+    // The oldest section's Prev points at the middle one and the middle one's at the oldest, each at the line end before the section, written in the digits already there so that no offset moves.
+    const targets = [middle - 1, oldest - 1, middle - 1];
+    let index = 0;
+    const cyclic = pdf.text.replaceAll(/\/Prev (\d+)/gu, (_, digits: string) => `/Prev ${String(targets[index++]).padStart(digits.length, '0')}`);
+    // A chain that did not end would be refused at this allowance rather than read for ever.
+    const { chain, warnings } = withOperation([], { maxProcessedBytes: 1_000_000, maxImageBytes: 0 }, () => chainOf(latin1Bytes(cyclic)));
+    expect([chain.sections.map(({ section }) => section.offset), warnings.map(warning => warning.code)]).toStrictEqual([
+      [newest, middle, oldest],
+      ['prev-cycle'],
+    ]);
+  });
+
+  it('parses the dictionary of each cross-reference stream section once to find it and once to read it', () => {
+    // 1000 more integers in each of the two dictionaries, a parse of which charges 128 for each and 1 for each of its 2 bytes.
+    expect(chargedWithArrays(2000) - chargedWithArrays(1000)).toBe(2 * 2 * 1000 * (128 + 2));
   });
 
   it('rejects a Prev entry that points into garbage or is not an offset', () => {
@@ -208,7 +247,6 @@ describe('cross-reference section chains', () => {
 
 interface ChainView {
   readonly sections: Array<readonly [XrefSection['kind'], number, ReadonlyArray<XrefEntry>, number, number]>;
-  readonly mixed: boolean;
   readonly codes: Array<LoadWarning['code']>;
 }
 
@@ -219,7 +257,6 @@ const viewOf = (bytes: Uint8Array | ReadonlyArray<Uint8Array>, startxref: number
   const chain = readSectionChain(source, { startxref, shift: 0 }, contextOf(source, warnings));
   return {
     sections: searchOrder(chain).map(section => [section.kind, section.offset, entryList(section.entries), section.trailerStart, section.trailerEnd] as const),
-    mixed: chain.mixed,
     codes: warnings.map(warning => warning.code),
   };
 };

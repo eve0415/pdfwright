@@ -1,4 +1,5 @@
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { RandomAccessSource } from '../parse/sourcePages.ts';
 
 import { expect, it } from 'vitest';
 
@@ -17,8 +18,8 @@ const isCollector = (value: unknown): value is () => void => typeof value === 'f
 // Node's process.memoryUsage takes no arguments and returns an object.
 const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
 
-// The heap bytes still held after two collections; the node project starts its workers with --expose-gc.
-const heldBytes = (): number => {
+// The heap bytes, or the bytes of array buffers, still held after two collections; the node project starts its workers with --expose-gc.
+const heldBytes = (figure: 'heapUsed' | 'arrayBuffers' = 'heapUsed'): number => {
   const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
   // Node defines globalThis.process with a getter.
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
@@ -28,11 +29,25 @@ const heldBytes = (): number => {
   }
   gc();
   gc();
-  const usage = node.memoryUsage();
-  if (!('heapUsed' in usage) || typeof usage.heapUsed !== 'number') {
-    throw new Error('process.memoryUsage gives no heapUsed');
+  const bytes: unknown = Object.getOwnPropertyDescriptor(node.memoryUsage(), figure)?.value;
+  if (typeof bytes !== 'number') {
+    throw new TypeError(`process.memoryUsage gives no ${figure}`);
   }
-  return usage.heapUsed;
+  return bytes;
+};
+
+const context = {
+  warn: (): void => {
+    // The files here are read whatever they report.
+  },
+  maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  maxObjectBytes: Number.POSITIVE_INFINITY,
+  names: new Map<string, Uint8Array>(),
+  maxNesting: 256,
+  maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
+  maxDecodedBytes: 1_048_576,
+  maxObjectStreamMembers: 100,
+  maxRecoveredObjects: defaultMaxRecoveredObjects(0),
 };
 
 it('holds at most about the first 1,024 warnings of a member span that a later member shares, however many its parse gave', () => {
@@ -48,17 +63,41 @@ it('holds at most about the first 1,024 warnings of a member span that a later m
       held[warning.objectNumber] = heldBytes();
     }
   };
-  reconstructIndex(new ByteSource(latin1Bytes(file)), {
-    warn,
-    maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
-    maxObjectBytes: Number.POSITIVE_INFINITY,
-    names: new Map(),
-    maxNesting: 256,
-    maxObjectValues: DEFAULT_MAX_OBJECT_VALUES,
-    maxDecodedBytes: 1_048_576,
-    maxObjectStreamMembers: 100,
-    maxRecoveredObjects: defaultMaxRecoveredObjects(0),
-  });
+  reconstructIndex(new ByteSource(latin1Bytes(file)), { ...context, warn });
   const grown = (held[12] ?? Number.POSITIVE_INFINITY) - (held[11] ?? 0);
   expect([warnings, grown < 1_048_576]).toStrictEqual([2 * 240_004, true]);
+});
+
+it('lets go of the spans it keeps of an object stream once every pair of copies that reads them is compared', () => {
+  // Eight object streams, each sharing one object with the stream before it: the span of a copy in the earlier stream is kept until the later stream is decoded.
+  const count = 8;
+  const value = `(${'a'.repeat(1_048_576)}) `;
+  const streams = Array.from({ length: count }, (_, stream) => {
+    const members = [stream - 1, stream].filter(shared => shared >= 0 && shared < count - 1);
+    const header = members.map((shared, index) => `${String(100 + shared)} ${String(index * value.length)} `).join('');
+    const dictionary = `/Type/ObjStm/N ${String(members.length)}/First ${String(header.length)}`;
+    return `${String(10 + stream)} 0 obj\n${streamBody(dictionary, header + value.repeat(members.length))}\nendobj\n`;
+  });
+  const bytes = latin1Bytes(`%PDF-1.5\n${streams.join('')}`);
+  const last = bytes.length - (streams.at(-1)?.length ?? 0);
+  // The array buffers held each time the last stream is read from its start; the final such read is the one that decodes it again to compare its copy.
+  const held: Array<number> = [];
+  const source: RandomAccessSource = {
+    byteLength: bytes.length,
+    read: (offset, target) => {
+      if (offset <= last && last < offset + target.length) {
+        held.push(heldBytes('arrayBuffers'));
+      }
+      target.set(bytes.subarray(offset, offset + target.length));
+      return target.length;
+    },
+  };
+  const before = heldBytes('arrayBuffers');
+  const { index, ambiguous } = reconstructIndex(new ByteSource(source, { pageBytes: 65_536, cacheBytes: 0 }), {
+    ...context,
+    maxDecodedBytes: 4_194_304,
+  });
+  // Kept for all seven streams before the last, the spans alone would take 7 MiB.
+  const grown = (held.at(-1) ?? Number.POSITIVE_INFINITY) - before;
+  expect([ambiguous, [...index.inUse()].length, grown < 5_242_880]).toStrictEqual([[], count * 2 - 1, true]);
 });

@@ -1088,6 +1088,7 @@ const reportExtendsCycles = (streams: ReadonlyArray<ExtendsLink>, context: Objec
 
 /**
  * Rebuilds the cross-reference information by scanning the file for "n g obj" headers, trailers and object streams.
+ * Refuses an encrypted file with EncryptedDocumentError when any trailer the scan finds has an Encrypt entry, so that no trailer it returns has one.
  * A later copy of an object outranks an earlier one; pdfwright reports differing copies as ambiguous and uses the latest only when recovery: 'latest' is selected.
  * Each copy is kept as the digest of its value and where its span is, so a reconstruction holds neither parsed values nor decoded object streams beyond the one it reads; copies with equal digests are read again to compare them, keeping the bytes of their spans in object streams.
  */
