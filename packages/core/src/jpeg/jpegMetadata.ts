@@ -1,9 +1,12 @@
 import type { ByteView } from '../object/spanView.ts';
+import type { SegmentBounds } from './jpegSyntax.ts';
 
 import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { byteAt, SpanView } from '../object/spanView.ts';
+
+import { byte } from './jpegSyntax.ts';
 
 /** The eight values of the TIFF and Exif Orientation tag: 1 is upright, 2 to 8 name a mirror and/or rotation of the stored rows (TIFF 6.0, Section 8, Orientation). */
 export type ExifOrientation = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -14,11 +17,10 @@ export interface IccChunks {
   readonly chunks: Map<number, { readonly data: ByteView; readonly start: number; readonly end: number }>;
 }
 
-interface Bounds {
-  readonly start: number;
-  readonly end: number;
-}
-
+// JFIF 1.02: the APP0 identifier is "JFIF" followed by a null byte.
+const JFIF_IDENTIFIER = [0x4a, 0x46, 0x49, 0x46, 0];
+// Adobe Technical Note #5116: the APP14 identifier is "Adobe".
+const ADOBE_IDENTIFIER = [0x41, 0x64, 0x6f, 0x62, 0x65];
 // ICC.1:2022, Annex B.4: the APP2 identifier is "ICC_PROFILE" followed by a null byte.
 const ICC_IDENTIFIER = [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0];
 // Exif APP1 data begins with "Exif" and two null bytes, followed by a TIFF header.
@@ -26,21 +28,29 @@ const EXIF_IDENTIFIER = [0x45, 0x78, 0x69, 0x66, 0, 0];
 const ORIENTATION_TAG = 0x01_12;
 const SHORT_TYPE = 3;
 
-const startsWith = (data: ByteView, bounds: Bounds, prefix: ReadonlyArray<number>): boolean =>
+const startsWith = (data: ByteView, bounds: SegmentBounds, prefix: ReadonlyArray<number>): boolean =>
   bounds.end - bounds.start >= prefix.length && prefix.every((value, index) => byteAt(data, bounds.start + index) === value);
 
+/** The major version of a JFIF APP0 segment, or undefined for any other. JFIF 1.02: the version follows the identifier, within 14 bytes of fixed fields. */
+export const readJfifMajorVersion = (data: ByteView, bounds: SegmentBounds): number | undefined =>
+  bounds.end - bounds.start >= 14 && startsWith(data, bounds, JFIF_IDENTIFIER) ? byte(data, bounds.start + 5) : undefined;
+
+/** The colour transform flag of an Adobe APP14 segment, or undefined for any other. Adobe Technical Note #5116: the flag is the last of 12 bytes of fixed fields. */
+export const readAdobeTransform = (data: ByteView, bounds: SegmentBounds): number | undefined =>
+  bounds.end - bounds.start >= 12 && startsWith(data, bounds, ADOBE_IDENTIFIER) ? byte(data, bounds.start + 11) : undefined;
+
 /** Whether an APP2 segment carries an ICC profile chunk. */
-export const isIccSegment = (data: ByteView, bounds: Bounds): boolean => startsWith(data, bounds, ICC_IDENTIFIER);
+export const isIccSegment = (data: ByteView, bounds: SegmentBounds): boolean => startsWith(data, bounds, ICC_IDENTIFIER);
 
 /** Whether an APP1 segment carries Exif data. */
-export const isExifSegment = (data: ByteView, bounds: Bounds): boolean => startsWith(data, bounds, EXIF_IDENTIFIER);
+export const isExifSegment = (data: ByteView, bounds: SegmentBounds): boolean => startsWith(data, bounds, EXIF_IDENTIFIER);
 
 const invalidIcc = (offset: number, detail: string): never => {
   throw new ParseError(`invalid JPEG ICC profile: ${detail}`, offset, 'image-invalid');
 };
 
 /** Records one APP2 ICC chunk; ICC.1:2022, Annex B.4 numbers chunks from 1 and gives every chunk the same total count. */
-export const readIccChunk = (data: ByteView, bounds: Bounds, chunks: IccChunks): void => {
+export const readIccChunk = (data: ByteView, bounds: SegmentBounds, chunks: IccChunks): void => {
   const header = bounds.start + ICC_IDENTIFIER.length;
   if (bounds.end - header < 2) {
     invalidIcc(header, 'chunk header is short');
@@ -94,18 +104,14 @@ const isOrientation = (value: number): value is ExifOrientation => Number.isInte
  * Reads the Orientation tag from the primary image directory (IFD0) of an Exif APP1 segment.
  * Exif metadata does not affect the samples, so an unreadable TIFF structure, a missing tag, or a value outside 1 to 8 yields undefined rather than an error.
  */
-export const readExifOrientation = (data: ByteView, bounds: Bounds): ExifOrientation | undefined => {
+export const readExifOrientation = (data: ByteView, bounds: SegmentBounds): ExifOrientation | undefined => {
   const tiff = bounds.start + EXIF_IDENTIFIER.length;
   const length = bounds.end - tiff;
   // TIFF 6.0, Section 2, Image File Header: "II" or "MM" byte order, the number 42, and the offset of the first IFD, all relative to the header.
   if (length < 8) {
     return undefined;
   }
-  const view = SpanView.is(data) ? undefined : new DataView(data.buffer, data.byteOffset + tiff, length);
   const uint16 = (offset: number, little = false): number => {
-    if (view !== undefined) {
-      return view.getUint16(offset, little);
-    }
     const first = byteAt(data, tiff + offset) ?? 0;
     const second = byteAt(data, tiff + offset + 1) ?? 0;
     return little ? first + second * 256 : first * 256 + second;

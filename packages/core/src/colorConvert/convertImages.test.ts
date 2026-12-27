@@ -14,6 +14,7 @@ import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { streamDescriptorBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
+import { dht, dqt, segment } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertToCmyk } from './convertToCmyk.ts';
@@ -174,15 +175,17 @@ describe('maxImageBytes', () => {
   });
 });
 
-const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [0xff, marker, 0, payload.length + 2, ...payload];
-
 // ITU-T T.81 (1992), B.2: one 8 × 8 MCU with three components and one bit each for DC category zero and AC end-of-block, with an ICC profile segment.
-const table = (selector: number): Array<number> => segment(0xc4, [selector, 1, ...new Uint8Array(15), 0]);
+const table = (selector: number): Array<number> => dht(selector, [1], [0]);
+const UNIT_STEPS = dqt(
+  0,
+  Array.from({ length: 64 }, () => 1),
+);
 const jpeg = Uint8Array.of(
   0xff,
   0xd8,
   ...segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, 1, 1, 19, 41, 57]),
-  ...segment(0xdb, [0, ...new Uint8Array(64).fill(1)]),
+  ...UNIT_STEPS,
   ...table(0),
   ...table(0x10),
   ...segment(0xc0, [8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]),
@@ -362,7 +365,7 @@ const labelledRgb = (before: ReadonlyArray<number> = []): Uint8Array =>
     0xff,
     0xd8,
     ...before,
-    ...segment(0xdb, [0, ...new Uint8Array(64).fill(1)]),
+    ...UNIT_STEPS,
     ...table(0),
     ...table(0x10),
     ...segment(0xc0, [8, 0, 8, 0, 8, 3, 82, 0x11, 0, 71, 0x11, 0, 66, 0x11, 0]),

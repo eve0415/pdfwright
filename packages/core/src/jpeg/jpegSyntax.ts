@@ -87,13 +87,13 @@ const fail = (offset: number, detail: string, reason: ParseReason = 'image-inval
   throw new ParseError(`invalid JPEG: ${detail}`, offset, reason);
 };
 
-const byteAt = (data: Uint8Array, offset: number): number => data[offset] ?? fail(offset, 'truncated marker segment', 'image-truncated');
+const byteAt = (data: ByteView, offset: number): number => at(data, offset) ?? fail(offset, 'truncated marker segment', 'image-truncated');
 
 /** Throws a ParseError for a malformed JPEG. */
 export const invalid: typeof fail = fail;
 
 /** The byte at `offset`, or a truncation error past the end. */
-export const byte = (data: ByteView, offset: number): number => at(data, offset) ?? fail(offset, 'truncated marker segment', 'image-truncated');
+export const byte: typeof byteAt = byteAt;
 
 /** The big-endian 16-bit value at `offset`. */
 export const word = (data: ByteView, offset: number): number => byte(data, offset) * 256 + byte(data, offset + 1);
@@ -132,7 +132,9 @@ export class EntropyReader {
   /** The offset of the first byte a tolerant reader passed over, undefined while there is none. */
   stray: number | undefined;
   protected readonly tolerant: boolean;
+  // refill reads `data`, and every other path reads `input`, which a reader of spans gives apart from it.
   private readonly data: Uint8Array;
+  private readonly input: ByteView;
   protected readonly end: number;
   protected position: number;
   /** The unread bits occupy the low `count` bits, with the next bit at their high end. */
@@ -143,8 +145,9 @@ export class EntropyReader {
     // The contiguous reader reports truncated entropy data itself.
   }
 
-  constructor(data: Uint8Array, start: number, end: number, tolerant = false) {
+  constructor(data: Uint8Array, start: number, end: number, tolerant = false, input: ByteView = data) {
     this.data = data;
+    this.input = input;
     this.tolerant = tolerant;
     this.position = start;
     this.end = end;
@@ -178,12 +181,12 @@ export class EntropyReader {
 
   // The buffer is empty and refill stopped at FF or the end of the scan.
   // The scan walk includes both bytes of each stuffed byte and restart marker in the scan.
-  protected requireByte(): void {
+  private requireByte(): void {
     const { position } = this;
     if (position >= this.end) {
       return fail(position, 'truncated entropy data', 'image-truncated');
     }
-    if (byteAt(this.data, position + 1) !== 0) {
+    if (byteAt(this.input, position + 1) !== 0) {
       return fail(position, 'marker inside entropy code');
     }
     this.position = position + 2;
@@ -275,11 +278,11 @@ export class EntropyReader {
   }
 
   // Ends the blocks of an interval where the restart marker after them is to be read.
-  protected endInterval(data: ByteView): void {
+  private endInterval(): void {
     const position = this.consumedPosition();
     // ITU-T T.81 (1992), F.1.2.3: the bits left before a restart marker pad the segment to a byte with 1 bits.
     if (this.tolerant) {
-      const marker = markerFrom(data, position, this.end);
+      const marker = markerFrom(this.input, position, this.end);
       this.passOver(position, marker);
       this.position = marker;
     } else if (this.hasPadBits()) {
@@ -297,17 +300,17 @@ export class EntropyReader {
   }
 
   restart(number: number): void {
-    this.endInterval(this.data);
+    this.endInterval();
     if (this.position >= this.end) {
       return fail(this.position, 'truncated entropy data', 'image-truncated');
     }
-    if (byteAt(this.data, this.position++) !== 0xff) {
+    if (byteAt(this.input, this.position++) !== 0xff) {
       return fail(this.position, 'restart marker is missing');
     }
-    while (this.position < this.end && this.data[this.position] === 0xff) {
+    while (this.position < this.end && at(this.input, this.position) === 0xff) {
       this.position++;
     }
-    if (byteAt(this.data, this.position++) !== 0xd0 + number) {
+    if (byteAt(this.input, this.position++) !== 0xd0 + number) {
       return fail(this.position, 'restart marker sequence is invalid');
     }
   }
@@ -347,7 +350,7 @@ class SpanEntropyReader extends EntropyReader {
   private spanEnd = 0;
 
   constructor(data: SpanView, start: number, end: number, tolerant: boolean) {
-    super(EMPTY, start, end, tolerant);
+    super(EMPTY, start, end, tolerant, data);
     this.source = data;
   }
 
@@ -355,6 +358,7 @@ class SpanEntropyReader extends EntropyReader {
     checkByteLength(this.span);
   }
 
+  // The base refill over the cached span, repeated so that neither reader calls through a byte accessor for every byte of a scan; change both together.
   protected override refill(): boolean {
     const { position, count } = this;
     if (position >= this.end) {
@@ -387,19 +391,7 @@ class SpanEntropyReader extends EntropyReader {
     return true;
   }
 
-  protected override requireByte(): void {
-    const { position } = this;
-    if (position >= this.end) {
-      return fail(position, 'truncated entropy data', 'image-truncated');
-    }
-    if (byte(this.source, position + 1) !== 0) {
-      return fail(position, 'marker inside entropy code');
-    }
-    this.position = position + 2;
-    this.bits = 0xff;
-    this.count = 8;
-  }
-
+  // The usual restart marker, with no fill bytes and inside the cached span, is read from the span itself.
   override restart(number: number): void {
     const position = this.consumedPosition();
     const offset = position - this.spanStart;
@@ -414,19 +406,7 @@ class SpanEntropyReader extends EntropyReader {
       this.count = 0;
       return;
     }
-    this.endInterval(this.source);
-    if (this.position >= this.end) {
-      return fail(this.position, 'truncated entropy data', 'image-truncated');
-    }
-    if (byte(this.source, this.position++) !== 0xff) {
-      return fail(this.position, 'restart marker is missing');
-    }
-    while (this.position < this.end && this.source.at(this.position) === 0xff) {
-      this.position++;
-    }
-    if (byte(this.source, this.position++) !== 0xd0 + number) {
-      return fail(this.position, 'restart marker sequence is invalid');
-    }
+    super.restart(number);
   }
 }
 

@@ -335,9 +335,9 @@ describe('BoxReducer', () => {
     }
   });
 
-  it('reserves the bytes of three rows of cells of channels + 1 doubles and one row of codes and alpha bytes', () => {
-    // 3 × 5 × 4 × 8 + 5 × 4 and 3 × 1 × 2 × 8 + 1 × 2.
-    expect([BoxReducer.bytes(5, 3), BoxReducer.bytes(1, 1)]).toStrictEqual([500, 50]);
+  it('reserves the bytes of two rows of cells of channels + 1 doubles and one row of codes and alpha bytes', () => {
+    // 2 × 5 × 4 × 8 + 5 × 4 and 2 × 1 × 2 × 8 + 1 × 2.
+    expect([BoxReducer.bytes(5, 3), BoxReducer.bytes(1, 1)]).toStrictEqual([340, 34]);
   });
 
   describe('the constructor', () => {

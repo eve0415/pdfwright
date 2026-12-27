@@ -2,7 +2,7 @@ import type { ByteView } from '../object/spanView.ts';
 import type { ScanProgress } from './jpegCoefficients.ts';
 import type { Component, EntropyReader, Frame, HuffmanTable } from './jpegSyntax.ts';
 
-import { nonInterleavedGrid, paddedGrids } from './jpegCoefficients.ts';
+import { INT16_MAX, INT16_MIN, paddedGrids, restartDue, scanGrid } from './jpegCoefficients.ts';
 import { entropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
 
 /** One component of a progressive scan header with the Huffman tables its SOS marker latched: a DC first scan needs only the DC table, an AC scan only the AC table, and a DC refinement neither. */
@@ -30,9 +30,6 @@ export interface ProgressiveScan {
   /** Al, the point transform of this scan. */
   readonly low: number;
 }
-
-const INT16_MIN = -32_768;
-const INT16_MAX = 32_767;
 
 // A reconstructed value outside the stored range is refused rather than wrapped.
 const checked = (reader: EntropyReader, value: number): number =>
@@ -168,11 +165,8 @@ export const decodeProgressiveScan = (
   const reader = entropyReader(scan.data, scan.start, scan.end, tolerant);
   const kind = kindOf(scan);
   const predictors = scan.components.map(() => 0);
-  const [only] = scan.components;
-  const interleaved = scan.components.length > 1 || only === undefined;
-  const mcuGrid = interleaved
-    ? { columns: Math.ceil(frame.width / (8 * frame.maxHorizontal)), rows: Math.ceil(frame.height / (8 * frame.maxVertical)) }
-    : nonInterleavedGrid(frame, only.index);
+  const interleaved = scan.components.length !== 1;
+  const mcus = scanGrid(frame, scan.components);
   const targets = scan.components.map(scanned => ({
     buffer: buffers[scanned.index] ?? invalid(0, 'coefficient buffer is missing'),
     stride: (grids[scanned.index] ?? invalid(0, 'block grid is missing')).columns,
@@ -183,13 +177,14 @@ export const decodeProgressiveScan = (
   const bit = 2 ** scan.low;
   let run = 0;
   let decodedMcus = 0;
-  for (let mcuRow = 0; mcuRow < mcuGrid.rows; mcuRow++) {
-    for (let mcuColumn = 0; mcuColumn < mcuGrid.columns; mcuColumn++) {
-      if (scan.restartInterval > 0 && decodedMcus > 0 && decodedMcus % scan.restartInterval === 0) {
+  for (let mcuRow = 0; mcuRow < mcus.rows; mcuRow++) {
+    for (let mcuColumn = 0; mcuColumn < mcus.columns; mcuColumn++) {
+      const restart = restartDue(scan.restartInterval, decodedMcus);
+      if (restart !== undefined) {
         if (run > 0) {
           return reader.refuse('EOB run continues past a restart marker');
         }
-        reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
+        reader.restart(restart);
         for (let position = 0; position < predictors.length; position++) {
           predictors[position] = 0;
         }

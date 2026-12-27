@@ -26,6 +26,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdf
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
+import { AC_EOB, dht, dqt, segment } from '../testing/jpegFixture.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { convertImages as convertImagesRaw } from './convertImages.ts';
@@ -63,25 +64,19 @@ const grayJpegFixture = async (): Promise<Uint8Array> =>
 const cmykJpegFixture = async (): Promise<Uint8Array> =>
   magick(['ppm:-', '-colorspace', 'CMYK', '-quality', '90', 'jpeg:-'], Uint8Array.of(...new TextEncoder().encode('P6\n2 1\n255\n'), ...pixels));
 
-const jpegSegment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
-  255,
-  marker,
-  Math.floor((payload.length + 2) / 256),
-  (payload.length + 2) % 256,
-  ...payload,
-];
-
 const largeZeroJpeg = (): Uint8Array => {
-  const huffman = (selector: number): Array<number> => jpegSegment(0xc4, [selector, 1, ...Array.from({ length: 15 }, () => 0), 0]);
   const entropy = new Uint8Array(49_152);
   return Uint8Array.from([
     255,
     0xd8,
-    ...jpegSegment(0xdb, [0, ...Array.from({ length: 64 }, () => 1)]),
-    ...huffman(0),
-    ...huffman(0x10),
-    ...jpegSegment(0xc0, [8, 4, 0, 32, 0, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]),
-    ...jpegSegment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
+    ...dqt(
+      0,
+      Array.from({ length: 64 }, () => 1),
+    ),
+    ...dht(0, [1], [0]),
+    ...AC_EOB,
+    ...segment(0xc0, [8, 4, 0, 32, 0, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]),
+    ...segment(0xda, [3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
     ...entropy,
     255,
     0xd9,

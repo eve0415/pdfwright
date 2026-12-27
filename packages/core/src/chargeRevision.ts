@@ -111,5 +111,6 @@
  * They include `decodeStream` of a FlateDecode stream with a TIFF predictor whose parameters ISO 32000-1:2008, 7.4.4.3, Table 8 does not allow, refused before it inflates.
  * They include `get` of a member of an object stream whose Filter is an array, taken from the spare streams a document keeps, which reads and charges the item of that array without decoding the stream again.
  * They include a glyph outline reader whose `maxFontBytes` is below the document's `maxDecodedBytes`, for a font whose program's Filter is an array, whose items are charged when they are read under the document's limits and again by the decode.
+ * They include `renderPage` under a `maxRenderBytes` of 3,004 of a page that draws a grey image reduced onto a row of 4 pixels, whose buffers come to that, so that its rows are read and charged.
  */
-export const CHARGE_REVISION: number = 99;
+export const CHARGE_REVISION: number = 100;

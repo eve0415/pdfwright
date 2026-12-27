@@ -115,14 +115,14 @@ const overLimit = (reason: string): OverLimitWarning => {
 // What drawImage.ts and sampleRows.ts hold at once while the image's rows are read, one reservation a line. The grid has min(200, ceil(1 / (1 / 50))) = 50 columns of cells and min(40, ceil(1 / (1 / 10))) = 10 rows, and the window, from the cell before the first pixel centre to the one after the last, clamped, is all 500 cells; it overlaps all 200 samples of a row.
 // The coverage of the unit square holds one byte for each of the 500 pixels of its band: 500.
 // The colour plane holds 4 bytes for each of the 500 window cells: 2,000.
-// BoxReducer.bytes(50 cells, 3 channels) is 3 × 50 × (3 + 1) × 8 + 50 × (3 + 1): 5,000.
+// BoxReducer.bytes(50 cells, 3 channels) is 2 × 50 × (3 + 1) × 8 + 50 × (3 + 1): 3,400.
 // The samples the window reads, as codes, sRGB and alpha, take 200 × (3 + 8): 2,200.
 // The row being cut and the row yielded take 2 × 600: 1,200.
 // The row converter's cache of three components holds 8 bytes for each of its slots, 64 doubled until it reaches 2 × 500 cells, 1,024: 8,192.
 // The conversion row takes 50 cells × 4: 200.
 // The JPEG's band, the row planes of one MCU row and one output row: 13 MCUs × 64 samples × 6 data units + 200 × 3: 5,592.
-// 500 + 2,000 + 5,000 + 2,200 + 1,200 + 8,192 + 200 + 5,592 = 24,884. Scanning the unit square's coverage holds 500 + 8 × 500 bytes and the composite row, held once the band is released, 50 × 4, so neither reaches the peak; a band held twice would give 30,476, and none would leave the composite row as the peak's last term, 19,492.
-const PEAK = 24_884;
+// 500 + 2,000 + 3,400 + 2,200 + 1,200 + 8,192 + 200 + 5,592 = 23,284. Scanning the unit square's coverage holds 500 + 8 × 500 bytes and the composite row with its column indices, held once the band is released, 50 × 8, so neither reaches the peak; a band held twice would give 28,876, and none would leave the composite row as the peak's last term, 18,092.
+const PEAK = 23_284;
 const BAND = 5592;
 
 describe('the band of a JPEG drawn row by row', () => {

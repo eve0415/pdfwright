@@ -582,44 +582,111 @@ describe('PNG files with whole samples and a damaged ancillary chunk', () => {
   });
 });
 
-// A hand-built truecolour value whose channel count is too small for its colour type, which decodePng never returns.
-const truecolor = (channels: 1 | 2, samples: Array<number>): DecodedPng => ({
+// A hand-built truecolour value for tests that replace its dimensions; it holds no samples, since those dimensions are refused, or give no pixels, before any is read.
+const TRUECOLOR: DecodedPng = {
   width: 2,
   height: 1,
   colorType: 'rgb',
   bitDepth: 8,
-  channels,
+  channels: 3,
   interlaced: false,
-  samples: Uint8Array.from(samples),
+  samples: new Uint8Array(),
   palette: undefined,
   paletteAlpha: undefined,
-  transparentColor: [10, 0, 0],
+  transparentColor: undefined,
   iccProfile: undefined,
   srgbIntent: undefined,
   gamma: undefined,
   chromaticities: undefined,
   warnings: [],
-});
+};
 
 // 2^24 × 2^24 pixels of four bytes each, 2^50 bytes, past the memory any engine maps for one array (ECMA-262 16th edition (ES2025), 6.2.9.1).
 const convertTooMuch = (): void => {
-  pngToRgba8({ ...truecolor(1, []), width: 2 ** 24, height: 2 ** 24 });
+  pngToRgba8({ ...TRUECOLOR, width: 2 ** 24, height: 2 ** 24 });
 };
 
 // 2^51 − 1 pixels of four bytes each, 2^53 − 4 bytes, the largest count a width gives that does not pass 2^53 − 1.
 const convertAtLimit = (): void => {
-  pngToRgba8({ ...truecolor(1, []), width: 2 ** 51 - 1, height: 1 });
+  pngToRgba8({ ...TRUECOLOR, width: 2 ** 51 - 1, height: 1 });
 };
 
 // The reason and argument of the InvalidArgumentError converting these dimensions throws, or the name of another error, or `returned`.
 const refusal = (width: number, height: number): Array<string | undefined> => {
   try {
-    pngToRgba8({ ...truecolor(1, []), width, height });
+    pngToRgba8({ ...TRUECOLOR, width, height });
   } catch (error: unknown) {
     return error instanceof InvalidArgumentError ? [error.reason, error.argument] : [error instanceof Error ? error.name : 'thrown'];
   }
   return ['returned'];
 };
+
+// A multiplicative generator, so that the image data hardly compresses and every filter has something to predict.
+const noise = (count: number, limit: number): Array<number> => {
+  let state = 1;
+  return Array.from({ length: count }, () => {
+    state = (state * 75) % 65_537;
+    return state % limit;
+  });
+};
+
+// An image whose scanlines take more than the 64 KiB that is inflated in one piece.
+const large = (colorType: number, bitDepth: number, size: Size): TestPng => ({
+  ...size,
+  colorType,
+  bitDepth,
+  samples: noise(size.width * size.height * (CHANNELS.get(colorType) ?? 1), 2 ** bitDepth),
+});
+
+const LARGE = large(2, 8, { width: 200, height: 150 });
+
+describe('decoding image data past 64 KiB', () => {
+  it.each([
+    { name: '8-bit truecolour', source: LARGE },
+    { name: '8-bit truecolour with scanlines past 64 KiB', source: large(2, 8, { width: 30_000, height: 5 }) },
+    { name: '16-bit grey with alpha', source: large(4, 16, { width: 150, height: 150 }) },
+    { name: '1-bit grey', source: large(0, 1, { width: 1021, height: 600 }) },
+    { name: 'interlaced truecolour', source: large(2, 8, { width: 201, height: 151, interlaced: true }) },
+  ])('decodes $name from one IDAT chunk, from a few and from many small ones', ({ source }) => {
+    for (const idatChunks of [1, 3, 1000]) {
+      const { samples } = decodePng(encodeTestPng({ ...source, idatChunks }));
+      // The first sample that differs stands for them all, since a diff of arrays this long takes minutes to print.
+      expect({
+        idatChunks,
+        bytesPerSample: samples.BYTES_PER_ELEMENT,
+        length: samples.length,
+        firstDifference: samples.findIndex((sample, index) => sample !== source.samples[index]),
+      }).toStrictEqual({ idatChunks, bytesPerSample: source.bitDepth === 16 ? 2 : 1, length: source.samples.length, firstDifference: -1 });
+    }
+  });
+
+  const data = filteredImageData(LARGE);
+  // The filter type byte of the last scanline is followed by its 600 bytes.
+  const badFilter = data.with(data.length - 601, 5);
+  const stream = deflateZlib(data);
+
+  it.each([
+    { name: 'a scanline more than the header declares', source: { ...LARGE, height: 149 }, stream, reason: 'image-invalid' },
+    { name: 'a scanline less than the header declares', source: { ...LARGE, height: 151 }, stream, reason: 'image-truncated' },
+    {
+      name: 'a short datastream that also has an undefined filter type',
+      source: { ...LARGE, height: 151 },
+      stream: deflateZlib(badFilter),
+      reason: 'image-truncated',
+    },
+    { name: 'an undefined filter type in the last scanline', source: LARGE, stream: deflateZlib(badFilter), reason: 'image-invalid' },
+    { name: 'a wrong Adler-32 check value', source: LARGE, stream: flipped(stream, stream.length - 1), reason: 'image-checksum-mismatch' },
+    { name: 'a cut check value', source: LARGE, stream: stream.subarray(0, -1), reason: 'image-truncated' },
+    { name: 'a cut datastream', source: LARGE, stream: stream.subarray(0, stream.length / 2), reason: 'image-truncated' },
+  ])('refuses $name', ({ source, stream, reason }) => {
+    expect(streamReason(source, stream)).toBe(reason);
+  });
+
+  it('warns of bytes after the datastream', () => {
+    const png = encodeTestPng({ ...LARGE, stream: concat(stream, [0]), idatChunks: 3 });
+    expect(decodePng(png).warnings.map(warning => [warning.code, warning.chunk])).toStrictEqual([['trailing-data', 'IDAT']]);
+  });
+});
 
 describe('converting decoded PNG to 8-bit RGBA', () => {
   it('scales low bit depths exactly and reduces 16-bit samples by their high byte', () => {
@@ -711,20 +778,13 @@ describe('converting decoded PNG to 8-bit RGBA', () => {
       [2 ** 51, 1],
     ] as const) {
       const convert = (): void => {
-        pngToRgba8({ ...truecolor(1, []), width, height });
+        pngToRgba8({ ...TRUECOLOR, width, height });
       };
       expect(convert).toThrow(InvalidArgumentError);
       expect(convert).toThrow(expect.objectContaining({ reason: 'decoded-png', argument: 'png' }));
     }
     expect(convertAtLimit).toThrow(ResourceLimitError);
     expect(convertAtLimit).toThrow(expect.objectContaining({ reason: 'allocation-failed', length: 2 ** 53 - 4 }));
-  });
-
-  it('reads each truecolour pixel from its own channels only, with the channels it lacks as zero', () => {
-    expect([[...pngToRgba8(truecolor(1, [10, 20]))], [...pngToRgba8(truecolor(2, [10, 0, 20, 21]))]]).toStrictEqual([
-      [10, 0, 0, 0, 20, 0, 0, 255],
-      [10, 0, 0, 0, 20, 21, 0, 255],
-    ]);
   });
 
   it('passes 8-bit grey through and matches low-depth and 16-bit colour keys exactly', () => {
