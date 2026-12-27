@@ -16,6 +16,7 @@ import type { FrameEntry, MaskBuild } from '../transparency/frames.ts';
 import type { MaskState } from '../transparency/softMasks.ts';
 import type { TransferReading, TransferTables } from '../transparency/transfer.ts';
 import type { TextDrawer } from './drawText.ts';
+import type { MeshColours } from './meshColours.ts';
 import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
 import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
@@ -182,6 +183,32 @@ const part = (colour: PaintColour, alpha: number): Part | undefined =>
         ? { colour: colour.flat, alpha: alphaByte(alpha), shading: colour }
         : { colour: colour.flat, alpha: alphaByte(alpha), tiling: colour };
 
+/** The most pixels a paint's colours are made for at once where they are computed pixel by pixel, unless one row holds more: 64 KiB of colours, so that the colours of a paint over a page of print resolution add little to its coverage. */
+const STRIP_PIXELS = 16_384;
+
+// Composites a paint's coverage of `band` at `alpha` in the colours `shade` writes, four bytes a pixel, for one strip of whole rows after another, top to bottom, through one buffer reserved with the render memory before it is made, so that a paint it refuses composites nothing.
+const compositeStrips = (
+  { target, memory }: FillSurface,
+  band: Bounds,
+  coverage: Uint8Array,
+  alpha: number,
+  shade: (strip: Bounds, colours: Uint8Array) => void,
+): void => {
+  const width = band.right - band.left;
+  const rows = Math.min(band.bottom - band.top, Math.max(1, Math.floor(STRIP_PIXELS / width)));
+  memory.withBytes(rows * width * 4, () => {
+    const buffer = allocate(Uint8Array, rows * width * 4, "the colours of a strip of a paint's band");
+    for (let { top } = band; top < band.bottom; top += rows) {
+      const strip = { left: band.left, top, right: band.right, bottom: Math.min(band.bottom, top + rows) };
+      const pixels = bandPixels(strip);
+      const from = (top - band.top) * width;
+      const colours = buffer.subarray(0, pixels * 4);
+      shade(strip, colours);
+      target.compositeColours(strip, coverage.subarray(from, from + pixels), colours, alpha);
+    }
+  });
+};
+
 // The pattern a part is painted in, if any.
 const patternOf = (part: Part): ShadingPaint | TilingPaint | undefined => part.shading ?? part.tiling;
 
@@ -255,6 +282,8 @@ export interface PageDrawerParts {
   readonly transfers: TransferTables;
   /** The page's resources, which a soft mask's group with no Resources of its own is drawn against (ISO 32000-1:2008, 7.8.3). */
   readonly pageResources: () => PdfDictionaryEntries | undefined;
+  /** The meshes the call has painted, which every mesh is drawn through. */
+  readonly meshes: MeshColours;
   /** The colorants the call leaves out, undefined when it leaves out none. */
   readonly omitColorants: OmittedColorants | undefined;
   /** The coloured tiling pattern whose cell this drawer draws into a tile, undefined for the page and for an uncoloured cell, whose tile keeps shapes alone. */
@@ -990,10 +1019,10 @@ export class PageDrawer {
 
   /**
    * The surface a paint in a tiling pattern is drawn into: each coverage the paint composites is composited with the colours of the pattern's tile at each of its pixels (sampleTile), at the paint's alpha, rather than in one colour; the cell's result is so composited with the alpha, blend mode and soft mask of the paint (ISO 32000-1:2008, 11.6.7).
-   * The colours of a band, four bytes a pixel, are reserved with the render memory before they are made and released once composited, and its pixels are charged as composited.
+   * The colours are made for a strip of the band at a time (compositeStrips), and the band's pixels are charged as composited.
    */
   private tiled(surface: FillSurface, tile: Tile): FillSurface {
-    const { target, memory, charges } = surface;
+    const { target, charges } = surface;
     const tiledTarget: CompositeTarget = {
       get width() {
         return target.width;
@@ -1008,12 +1037,9 @@ export class PageDrawer {
         return target.partialPage;
       },
       composite: (band, coverage, colour) => {
-        const pixels = bandPixels(band);
-        memory.withBytes(pixels * 4, () => {
-          charges.cells(pixels);
-          const colours = allocate(Uint8Array, pixels * 4, 'the colours of a tiled band');
-          sampleTile(tile, band, colours);
-          target.compositeColours(band, coverage, colours, colour[3]);
+        compositeStrips(surface, band, coverage, colour[3], (strip, colours) => {
+          charges.cells(bandPixels(strip));
+          sampleTile(tile, strip, colours);
         });
       },
       knockout: (fill, stroke) => {
@@ -1202,13 +1228,15 @@ export class PageDrawer {
   }
 
   /**
-   * The surface a paint in `shading` is drawn into, `surface` itself where there is none: each coverage the paint composites is composited with the shading's colour at each of its pixels (shadeBand), placed by the shading pattern's matrix or, for a shading `sh` paints, by `ctm`, rather than in one colour.
-   * The colours of a band, four bytes a pixel, are reserved with the render memory before they are made and released once composited.
+   * The surface a paint in `shading` is drawn into, `surface` itself where there is none: each coverage the paint composites is composited with the shading's colour at each of its pixels (shadeBand, and MeshColours for a mesh), placed by the shading pattern's matrix or, for a shading `sh` paints, by `ctm`, rather than in one colour.
+   * The colours of a shading of type 1 to 3 are made for a strip of the band at a time (compositeStrips), and those of a mesh, which is read whole to draw any part of it, for the whole band, four bytes a pixel reserved with the render memory before they are made and released once composited.
    */
   private shaded(surface: FillSurface, shading: ShadingPaint | undefined, ctm: Matrix): FillSurface {
     if (shading === undefined) {
       return surface;
     }
+    const { plan, options } = shading;
+    const { meshes } = this.parts;
     const toDevice = multiply(shading.toPage ?? ctm, this.parts.device);
     const { target, memory, charges } = surface;
     const work = {
@@ -1234,10 +1262,16 @@ export class PageDrawer {
         return target.partialPage;
       },
       composite: (band, coverage, colour) => {
+        if (plan.kind !== 'mesh') {
+          compositeStrips(surface, band, coverage, colour[3], (strip, colours) => {
+            shadeBand(plan, toDevice, strip, colours, options, work);
+          });
+          return;
+        }
         const pixels = bandPixels(band);
         memory.withBytes(pixels * 4, () => {
           const colours = allocate(Uint8Array, pixels * 4, 'the colours of a shaded band');
-          shadeBand(shading.plan, toDevice, band, colours, shading.options, work);
+          meshes.shade(plan, toDevice, band, target.box, colours, options, work);
           target.compositeColours(band, coverage, colours, colour[3]);
         });
       },

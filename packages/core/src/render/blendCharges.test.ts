@@ -3,7 +3,7 @@ import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
-// A one-page PDF 100 by 70 points that paints `line` `draws` times, with ExtGState /A at ca 0.6 under blend mode `mode` and form /G, a transparency group holding a full-page fill under /A, beside it.
+// A one-page PDF 100 by 70 points that paints `line` `draws` times, with ExtGState /A at ca 0.6 under blend mode `mode` and forms /G and /H beside it, transparency groups holding a full-page fill, /H a non-isolated one whose fill is under Multiply, so that its buffer takes in its backdrop.
 const blendPage = (mode: string, line: string, draws: number): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
@@ -14,10 +14,11 @@ const blendPage = (mode: string, line: string, draws: number): Uint8Array<ArrayB
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
         {
           number: 3,
-          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 70]/Resources<</ExtGState<</A<</ca 0.6/BM/${mode}>>>>/XObject<</G 5 0 R>>>>/Contents 4 0 R>>`,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 70]/Resources<</ExtGState<</A<</ca 0.6/BM/${mode}>>/M<</BM/Multiply>>>>/XObject<</G 5 0 R/H 6 0 R>>>>/Contents 4 0 R>>`,
         },
         { number: 4, body: streamBody('', Array.from({ length: draws }, () => line).join('\n')) },
         { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 70]/Group<</S/Transparency>>`, '0.6 0.2 0.4 rg 0 0 100 70 re f') },
+        { number: 6, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 70]/Group<</S/Transparency>>`, '/M gs 0.6 0.2 0.4 rg 0 0 100 70 re f') },
       ],
     },
   ]).bytes;
@@ -44,5 +45,11 @@ describe('the charges of blending', () => {
       [17_675, 22_047],
       [17_675, 22_047],
     ]);
+  });
+
+  it('charges each pixel of a group whose buffer took in its backdrop 2 bytes more under a blend mode other than Normal too, as one that holds its own content alone', () => {
+    const group = 'q /A gs /H Do Q';
+    const normal = perDraw('Normal', group);
+    expect(['Multiply', 'Hue'].map(mode => perDraw(mode, group) - normal)).toStrictEqual([14_000, 14_000]);
   });
 });

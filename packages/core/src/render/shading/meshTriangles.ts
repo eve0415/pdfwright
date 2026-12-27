@@ -1,6 +1,6 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { Bounds } from '../path.ts';
-import type { MeshPlan, MeshWork, ShadingBox } from './shadeBand.ts';
+import type { MeshPlan, MeshWork, ShadingBox, WholeMesh } from './shadeBand.ts';
 
 import { largestValue } from '../../bytes/readBits.ts';
 import { MeshBitReader, validateMeshBits } from '../../colorConvert/meshBits.ts';
@@ -59,11 +59,15 @@ interface BoxTest {
   readonly box: ShadingBox;
 }
 
+// The pixels of `box` among the columns from `firstColumn` up to, not including, `endColumn` of the rows from `firstRow` up to `endRow`.
+const cellsWithin = (box: Bounds, firstColumn: number, endColumn: number, firstRow: number, endRow: number): number =>
+  Math.max(0, Math.min(box.right, endColumn) - Math.max(box.left, firstColumn)) * Math.max(0, Math.min(box.bottom, endRow) - Math.max(box.top, firstRow));
+
 // Reads an edge flag of `bits` bits, of which only the least significant two are used (ISO 32000-1:2008, 8.7.4.5.5, Table 82, and 8.7.4.5.7, Table 84).
 const edgeFlag = (reader: MeshBitReader, bits: number): number => reader.read(bits) % 4;
 
-// Reads one value of `bits` bits and maps it into the Decode range [low, high] (ISO 32000-1:2008, 8.7.4.5.5, Table 82: Decode maps 0 to Dmin and 2^bits − 1 to Dmax).
-const decoded = (reader: MeshBitReader, bits: number, low: number, high: number): number => low + (reader.read(bits) * (high - low)) / largestValue(bits);
+// Reads one value of `bits` bits, the largest of which is `most`, and maps it into the Decode range [low, high] (ISO 32000-1:2008, 8.7.4.5.5, Table 82: Decode maps 0 to Dmin and 2^bits − 1 to Dmax).
+const decoded = (reader: MeshBitReader, bits: number, most: number, low: number, high: number): number => low + (reader.read(bits) * (high - low)) / most;
 
 /**
  * Reads meshes and draws their triangles into a band's colours, each opaque where a triangle covers a pixel's centre, a later triangle over an earlier one (ISO 32000-1:2008, 8.7.4.5.5), without anti-aliasing so that triangles sharing an edge show no seam between them.
@@ -76,21 +80,37 @@ class MeshDrawer {
   private readonly colours: Uint8Array;
   private readonly work: MeshWork;
   private readonly boxTest: BoxTest | undefined;
+  private readonly whole: WholeMesh | undefined;
   private readonly reader: MeshBitReader;
+  // The largest value a coordinate takes, and a component.
+  private readonly mostCoordinate: number;
+  private readonly mostComponent: number;
 
-  constructor(plan: MeshPlan, data: Uint8Array, toDevice: Matrix, band: Bounds, colours: Uint8Array, work: MeshWork, boxTest: BoxTest | undefined) {
+  constructor(
+    plan: MeshPlan,
+    data: Uint8Array,
+    toDevice: Matrix,
+    band: Bounds,
+    colours: Uint8Array,
+    work: MeshWork,
+    boxTest: BoxTest | undefined,
+    whole: WholeMesh | undefined,
+  ) {
     this.plan = plan;
     this.toDevice = toDevice;
     this.band = band;
     this.colours = colours;
     this.work = work;
     this.boxTest = boxTest;
+    this.whole = whole;
     this.reader = new MeshBitReader(data);
     validateMeshBits(plan.coordinateBits);
     validateMeshBits(plan.componentBits);
     if (plan.type === 4 || plan.type >= 6) {
       validateMeshBits(plan.flagBits);
     }
+    this.mostCoordinate = largestValue(plan.coordinateBits);
+    this.mostComponent = largestValue(plan.componentBits);
     // Table 82: Decode holds a range for x, for y and for each value a vertex carries.
     if (plan.decode.length < 4 + 2 * plan.values) {
       throw new ParseError('the mesh shading has too few Decode values', 0);
@@ -105,9 +125,10 @@ class MeshDrawer {
 
   // Reads a point and maps it to device space into `out` at `at`.
   private point(out: Float64Array, at: number): void {
+    const { reader, mostCoordinate } = this;
     const { decode, coordinateBits } = this.plan;
-    const x = decoded(this.reader, coordinateBits, decode[0] ?? 0, decode[1] ?? 1);
-    const y = decoded(this.reader, coordinateBits, decode[2] ?? 0, decode[3] ?? 1);
+    const x = decoded(reader, coordinateBits, mostCoordinate, decode[0] ?? 0, decode[1] ?? 1);
+    const y = decoded(reader, coordinateBits, mostCoordinate, decode[2] ?? 0, decode[3] ?? 1);
     const [a, b, c, d, e, f] = this.toDevice;
     out[at] = a * x + c * y + e;
     out[at + 1] = b * x + d * y + f;
@@ -120,7 +141,7 @@ class MeshDrawer {
     const { decode, componentBits, line } = plan;
     const read: Array<number> = [];
     for (let index = 0; index < plan.values; index++) {
-      read.push(decoded(reader, componentBits, decode[4 + index * 2] ?? 0, decode[5 + index * 2] ?? 1));
+      read.push(decoded(reader, componentBits, this.mostComponent, decode[4 + index * 2] ?? 0, decode[5 + index * 2] ?? 1));
     }
     this.work.charge(MESH_COLOUR_BYTES);
     if (line !== undefined) {
@@ -169,12 +190,19 @@ class MeshDrawer {
     if (area === 0 || !Number.isFinite(area)) {
       return;
     }
-    const { band } = this;
-    // The pixels whose centres the triangle's box holds.
-    const left = Math.max(band.left, Math.ceil(Math.min(ax, bx, cx) - 0.5));
-    const right = Math.min(band.right, Math.floor(Math.max(ax, bx, cx) - 0.5) + 1);
-    const top = Math.max(band.top, Math.ceil(Math.min(ay, by, cy) - 0.5));
-    const bottom = Math.min(band.bottom, Math.floor(Math.max(ay, by, cy) - 0.5) + 1);
+    // The pixels whose centres the triangle's box holds, cut to the band.
+    const firstColumn = Math.ceil(Math.min(ax, bx, cx) - 0.5);
+    const endColumn = Math.floor(Math.max(ax, bx, cx) - 0.5) + 1;
+    const firstRow = Math.ceil(Math.min(ay, by, cy) - 0.5);
+    const endRow = Math.floor(Math.max(ay, by, cy) - 0.5) + 1;
+    const { band, whole } = this;
+    if (whole !== undefined) {
+      whole.cells += cellsWithin(whole.box, firstColumn, endColumn, firstRow, endRow);
+    }
+    const left = Math.max(band.left, firstColumn);
+    const right = Math.min(band.right, endColumn);
+    const top = Math.max(band.top, firstRow);
+    const bottom = Math.min(band.bottom, endRow);
     if (left >= right || top >= bottom) {
       return;
     }
@@ -357,7 +385,7 @@ class MeshDrawer {
   // Each side of the grid follows the polyline of its own edge, the edge's curve at as many even steps as the edge's four control points call for (stepsOver), the grid's points between them on the polyline's segments, so that two patches sharing an edge meet along the same polyline and leave no pixel between them, however differently they are divided inside.
   private patch(points: Float64Array, corners: Float64Array): void {
     const grid = this.grid(points);
-    const { band } = this;
+    const { band, whole } = this;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -370,7 +398,17 @@ class MeshDrawer {
       minY = Math.min(minY, y);
       maxY = Math.max(maxY, y);
     }
-    if (!(maxX - minX < Infinity && maxY - minY < Infinity) || maxX < band.left || minX > band.right || maxY < band.top || minY > band.bottom) {
+    if (!(maxX - minX < Infinity && maxY - minY < Infinity)) {
+      return;
+    }
+    if (maxX < band.left || minX > band.right || maxY < band.top || minY > band.bottom) {
+      const cells = whole === undefined ? 0 : cellsWithin(whole.box, Math.floor(minX), Math.ceil(maxX), Math.floor(minY), Math.ceil(maxY));
+      if (whole !== undefined && cells > 0) {
+        // The boxes of the two triangles of each cell of its grid test the pixels of the patch about twice.
+        const missed = stepsOver(grid);
+        whole.cells += 2 * cells;
+        whole.bytes += MESH_TRIANGLE_BYTES * ((missed + 1) * (missed + 1) + 2 * missed * missed);
+      }
       return;
     }
     const steps = stepsOver(grid);
@@ -470,12 +508,21 @@ const bernstein = (t: number, out: Float64Array): void => {
 /**
  * Reads the mesh `plan` gives and draws its triangles, or its patches as triangles, into `colours`, four bytes for each pixel of `band`, with `toDevice` mapping shading space to the band's pixels; where `boxTest` is given, only pixels whose centres lie inside its BBox are drawn.
  * It charges through `work` MESH_POINT_BYTES for each point read, MESH_COLOUR_BYTES for each vertex's or corner's values, MESH_TRIANGLE_BYTES for each triangle drawn and each point of a patch's grid, and a cell for each pixel of a triangle's box inside the band; the mesh's data is held against the render memory while it is read, and a lattice's two rows of vertices beside it.
+ * Where `whole` is given, it tallies there what drawing the mesh over its box would charge beside that, nearly for the patches that miss the band.
  * A ParseError is thrown for a bit width other than 1 to 32, a Decode array too short for the values a vertex carries, an edge flag whose least significant two bits are 3 in a free-form mesh, and a lattice whose VerticesPerRow is below 2.
  */
-export const rasteriseMesh = (plan: MeshPlan, toDevice: Matrix, band: Bounds, colours: Uint8Array, work: MeshWork, boxTest: BoxTest | undefined): void => {
+export const rasteriseMesh = (
+  plan: MeshPlan,
+  toDevice: Matrix,
+  band: Bounds,
+  colours: Uint8Array,
+  work: MeshWork,
+  boxTest: BoxTest | undefined,
+  whole?: WholeMesh,
+): void => {
   const data = plan.data();
   work.withBytes(data.byteLength, () => {
-    const drawer = new MeshDrawer(plan, data, toDevice, band, colours, work, boxTest);
+    const drawer = new MeshDrawer(plan, data, toDevice, band, colours, work, boxTest, whole);
     if (plan.type === 4) {
       drawer.freeForm();
     } else if (plan.type === 5) {

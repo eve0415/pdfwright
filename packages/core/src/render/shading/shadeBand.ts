@@ -37,6 +37,13 @@ export interface AxialPlan {
   readonly line: Uint8Array;
 }
 
+/** What drawing a mesh over the pixels of `box` would charge beyond the bytes drawing it over a band charged, tallied as the band is drawn: `cells`, the pixels of `box` its triangles would test, and `bytes`, for the patches that miss the band and not `box`. */
+export interface WholeMesh {
+  readonly box: Bounds;
+  cells: number;
+  bytes: number;
+}
+
 /** What one paint of a mesh shading charges and holds while its mesh is read and drawn. */
 export interface MeshWork {
   /** Charges `bytes` processed bytes. */
@@ -53,6 +60,8 @@ export interface MeshWork {
  */
 export interface MeshPlan {
   readonly kind: 'mesh';
+  /** What the mesh and its colours are known by for the call: two plans of one identity draw the same colours under the same matrix. */
+  readonly identity: string;
   readonly type: 4 | 5 | 6 | 7;
   readonly data: () => Uint8Array;
   readonly coordinateBits: number;
@@ -188,9 +197,17 @@ const inBox = (box: ShadingBox | undefined, x: number, y: number): boolean => bo
 /**
  * Writes the colours a shading paints over `band`, four bytes for each pixel, its sRGB and its own alpha, rows top to bottom, with `toDevice` mapping the shading's space to the band's pixels: each pixel is taken at its centre, mapped back to shading space, and is opaque where the shading paints it and transparent elsewhere.
  * Outside a BBox nothing is painted; where the shading itself paints nothing inside it, the Background is painted when there is one (ISO 32000-1:2008, 8.7.4.5.1, Table 78). A matrix that is singular, or whose inverse is not finite, paints nothing.
- * Types 1 to 3 charge SHADED_PIXEL_BYTES for each pixel of the band through `work`; a mesh charges a cell for each pixel of the band and what rasteriseMesh charges.
+ * Types 1 to 3 charge SHADED_PIXEL_BYTES for each pixel of the band through `work`; a mesh charges a cell for each pixel of the band and what rasteriseMesh charges, which tallies in `whole` what drawing it over a larger box would.
  */
-export const shadeBand = (plan: ShadingPlan, toDevice: Matrix, band: Bounds, colours: Uint8Array, options: ShadeOptions, work: MeshWork): void => {
+export const shadeBand = (
+  plan: ShadingPlan,
+  toDevice: Matrix,
+  band: Bounds,
+  colours: Uint8Array,
+  options: ShadeOptions,
+  work: MeshWork,
+  whole?: WholeMesh,
+): void => {
   colours.fill(0);
   const fromDevice = inverse(toDevice);
   if (fromDevice === undefined) {
@@ -203,7 +220,7 @@ export const shadeBand = (plan: ShadingPlan, toDevice: Matrix, band: Bounds, col
     if (background !== undefined) {
       fillBackground(colours, band, fromDevice, background, box);
     }
-    rasteriseMesh(plan, toDevice, band, colours, work, box === undefined ? undefined : { fromDevice, box });
+    rasteriseMesh(plan, toDevice, band, colours, work, box === undefined ? undefined : { fromDevice, box }, whole);
     return;
   }
   work.charge(SHADED_PIXEL_BYTES * width * (band.bottom - band.top));
