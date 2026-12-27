@@ -33,6 +33,7 @@ import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { pageResourcesOwner } from '../../font/loadFont.ts';
+import { LongNameKeys } from '../../object/longNameKeys.ts';
 import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
@@ -187,8 +188,6 @@ const placeOf = ({ sources }: PaintContext, hidden: boolean): Place => {
   return outer?.kind === 'annotation' && !outer.printable ? ['annotation-not-printed', ...hiding] : hiding;
 };
 
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 const isPatternSpace = ({ space }: ColorSpaceUse): boolean => {
   const family = space?.kind === 'array' ? space.items[0] : space;
   return family?.kind === 'name' && latin1(family.bytes) === 'Pattern';
@@ -235,7 +234,7 @@ class PageScan {
   private readonly uses = new Map<string, Use>();
   /** The components of each colour space read, the colorants the operations in it mark. */
   private readonly spaces = new Map<PdfObject, ReadonlyArray<SpaceColorant>>();
-  private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap() };
+  private readonly budget: ColorantsBudget = { entries: 0, views: new WeakMap(), names: new LongNameKeys() };
   private readonly defaults = new DefaultColorSpaces(value => this.read(value));
   readonly warnings: PageWarnings;
   // The marks of paints whose colour an uncoloured tiling cell or a d1 glyph procedure shapes, by the paint's sequence and its own space, until the cell or procedure has run.
@@ -312,7 +311,7 @@ class PageScan {
 
   // ISO 32000-1:2008, Table 72: the names of process components "may be arbitrary", so a name is process only in the NChannel spaces whose Process dictionary lists it; a spot use in any colour space on the page makes it spot, whatever the order the uses are met in.
   private use(name: Uint8Array, kind: ColorantKind, guessed = false): Use {
-    const key = hex(name);
+    const key = this.budget.names.keyOf(latin1(name));
     let use = this.uses.get(key);
     if (use === undefined) {
       use = { name, kind, guessed, painted: new Set(), selected: new Set(), declared: new Set(), alternates: new Map(), chosen: false, inResources: false };

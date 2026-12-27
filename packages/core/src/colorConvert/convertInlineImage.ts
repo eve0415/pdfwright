@@ -19,7 +19,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { chargeImage } from '../operation/operation.ts';
-import { serializeObject } from '../serialize/serializeObject.ts';
+import { serializeValue } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { convertIndexedColorSpace } from './convertIndexed.ts';
@@ -161,7 +161,7 @@ const indexedImage = (config: InlineConfig, values: ReadonlyMap<string, PdfDirec
     }
     const name = new TextDecoder('latin1').decode(key.bytes);
     const entry = name === 'CS' || name === 'ColorSpace' ? converted : value;
-    tokens.push(latin1(serializeObject(key, { fractionDigits: 5 })), latin1(serializeObject(entry, { fractionDigits: 5 })));
+    tokens.push(latin1(serializeValue(key, { fractionDigits: 5 })), latin1(serializeValue(entry, { fractionDigits: 5 })));
   }
   return {
     replacement: `BI ${tokens.join(' ')} ID\n${streamSpans(config.image.data)

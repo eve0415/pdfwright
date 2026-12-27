@@ -56,6 +56,17 @@ describe('dictionary entries', () => {
     ]);
   });
 
+  it('reads and deletes entries through a proxy, whatever the length of their names', () => {
+    const names = [Uint8Array.of(0x41), new Uint8Array(128).fill(0x42), new Uint8Array(20_000).fill(0x43)];
+    const proxied = new Proxy(parsedDictionaryEntries(names.map(name => [name, pdfInteger(name.length)] as const)), {});
+    expect([...names, new Uint8Array(128).fill(0x44)].map(name => [proxied.get(name), proxied.delete(name), proxied.get(name)])).toStrictEqual([
+      [pdfInteger(1), true, undefined],
+      [pdfInteger(128), true, undefined],
+      [pdfInteger(20_000), true, undefined],
+      [undefined, false, undefined],
+    ]);
+  });
+
   it('lets a later parsed key replace an earlier equal one', () => {
     const entries = parsedDictionaryEntries([
       [Uint8Array.of(0x41), pdfInteger(1)],

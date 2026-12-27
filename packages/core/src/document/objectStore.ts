@@ -167,6 +167,9 @@ interface Reread {
   readonly lengths: ReadonlyArray<number>;
 }
 
+// Whether an integer has endobj after it, as every other value has to renderers: without the keyword, the object ends where its value does.
+const closedInteger = (value: PdfObject, source: FileSource): boolean => value.kind !== 'integer' || source.objectEnd > source.valueEnd;
+
 const LENGTH = pdfName('Length').bytes;
 
 const quietly = (): void => {
@@ -919,14 +922,13 @@ export class ObjectStore {
     this.announceObject(objectNumber);
     const entry = this.index.get(objectNumber);
     // What the parse's callbacks find.
-    const read = { regular: true, carriageReturn: false, missingEndobj: false };
+    const read = { regular: true, carriageReturn: false };
     const lengths: Array<number> = [];
     const context: StoreContext = {
       ...this.context,
       // The warnings were reported when the object was first read. A stream that does not end where its Length says is read otherwise by Ghostscript 10.05.1 and Poppler 25.03, which read to the Length; all three renderers read an object without endobj at the offset the cross-reference data gives, as this does, but for an integer, which MuPDF 1.25.1 reads on as the start of a reference into the next object.
       warn: warning => {
         read.regular &&= warning.code !== 'stream-length-recovered';
-        read.missingEndobj ||= warning.code === 'missing-endobj';
       },
       irregularToken: (_offset, kind) => {
         if (kind === 'string') {
@@ -961,7 +963,7 @@ export class ObjectStore {
     }
     return {
       value: parsed.value,
-      spelling: { regular: read.regular && !(read.missingEndobj && parsed.value.kind === 'integer'), carriageReturn: read.carriageReturn },
+      spelling: { regular: read.regular && closedInteger(parsed.value, parsed.source), carriageReturn: read.carriageReturn },
       lengths,
     };
   }
@@ -999,8 +1001,7 @@ export class ObjectStore {
         chargeLexer(parseMeter, lexer);
       }
     });
-    // What the parse recorded says whether an integer has endobj after it: without the keyword, the object ends where its value does.
-    regular &&= value.kind !== 'integer' || source.objectEnd > source.valueEnd;
+    regular &&= closedInteger(value, source);
     // A stream ends where its Length says when the Length is the length of the data it was read with.
     const lengths: Array<number> = [];
     if (value.kind === 'stream' && source.stream !== undefined) {

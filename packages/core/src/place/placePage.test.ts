@@ -1,6 +1,6 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { BoxName } from '../document/loadedPage.ts';
-import type { Length, LoadOptions, ObjectStreamMode, PdfForm, PlacePageOptions } from '../index.ts';
+import type { Length, LoadOptions, ObjectStreamMode, PdfForm, PlacePageOptions, SaveOptions } from '../index.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { PdfObject } from '../object/publicObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
@@ -67,6 +67,35 @@ const sourceWithGraphicsState = (): LoadedDocument =>
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const get = (document: LoadedDocument, object: PdfDirectObject | undefined): PdfObject | undefined =>
   object?.kind === 'reference' ? document.get(object) : object;
+
+// A page whose resources hold names a caller cannot give: a resource name of 128 bytes, one with a null byte, and a colorant name of 140 bytes.
+const LONG_KEY = 'K'.repeat(128);
+const LONG_COLORANT = 'S'.repeat(140);
+const sourceWithLongNames = (): LoadedDocument =>
+  loadDocument(
+    makePdf(`/Contents 4 0 R/Resources<</ExtGState<</${LONG_KEY} 5 0 R/a#00b 5 0 R>>/ColorSpace<</CS[/Separation/${LONG_COLORANT}/DeviceGray 6 0 R]>>>>`, [
+      { number: 4, body: streamBody('', `/${LONG_KEY} gs /a#00b gs /CS cs 1 scn ${contents}`) },
+      { number: 5, body: '<</Type/ExtGState>>' },
+      { number: 6, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+    ]),
+  );
+
+const savedCreated = (objectStreams: ObjectStreamMode): Uint8Array => {
+  const target = createDocument();
+  const form = placePage(target, sourceWithLongNames(), 0);
+  target.addPage({ mediaBox: pageBox }).draw(content => {
+    content.form(form, [...identity]);
+  });
+  return target.save({ objectStreams }).toBytes();
+};
+const savedLoaded = (options: SaveOptions): Uint8Array => {
+  const target = source();
+  const form = placePage(target, sourceWithLongNames(), 0);
+  target.page(0).appendContent(content => {
+    content.form(form, [...identity]);
+  });
+  return target.save(options).toBytes();
+};
 
 const forms = (document: LoadedDocument): Array<PdfObject | undefined> =>
   [...(dictionaryOf(get(document, document.page(0).resources().get(key('XObject'))))?.entries() ?? [])].map(([, value]) => get(document, value));
@@ -187,6 +216,22 @@ const chargeForPlacingPages = (count: number): number => {
 };
 
 describe('placePage', () => {
+  // ISO 32000-2:2020, Annex C, Table C.1 calls the 127 bytes of ISO 32000-1:2008 a recommendation of previous versions.
+  it.each([
+    ['a created document', () => savedCreated('preserve')],
+    ['a created document with object streams', () => savedCreated('generate')],
+    ['a loaded document saved incrementally', () => savedLoaded({ mode: 'incremental' })],
+    ['a loaded document saved in full', () => savedLoaded({ mode: 'full', objectStreams: 'generate' })],
+  ] as const)('writes names longer than 127 bytes and with a null byte as read into %s', (_, save) => {
+    const saved = loadDocument(save());
+    const resources = dictionaryOf(formEntry(saved, 'Resources'));
+    const space = dictionaryOf(resources?.get(key('ColorSpace')))?.get(key('CS'));
+    expect([
+      [...(dictionaryOf(resources?.get(key('ExtGState')))?.entries() ?? [])].map(([name]) => latin1Text(name)),
+      space?.kind === 'array' ? nameOf(space.items[1]) : undefined,
+    ]).toStrictEqual([[LONG_KEY, 'a\u0000b'], LONG_COLORANT]);
+  });
+
   it.each([
     [0, 0, [2.5, 0, 0, 2.5, -25, -42.5], [200, 105]],
     [90, 90, [0, -2.5, 2.5, 0, -42.5, 225], [105, 200]],

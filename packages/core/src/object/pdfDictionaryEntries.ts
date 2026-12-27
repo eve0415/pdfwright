@@ -2,7 +2,11 @@ import type { PdfDirectObject, ReadonlyPdfDictionary } from './pdfObject.ts';
 
 import { copiedBytes } from '../error/allocation.ts';
 
-import { assertNameBytes } from './nameBytes.ts';
+import { LongNameKeys } from './longNameKeys.ts';
+import { acceptsName, assertNameBytes } from './nameBytes.ts';
+
+// The most bytes of a name ISO 32000-1:2008, Annex C, Table C.1 allows, which nearly every name keeps to.
+const SHORT = 127;
 
 const byteKey = (bytes: Uint8Array): string => {
   let key = '';
@@ -10,6 +14,14 @@ const byteKey = (bytes: Uint8Array): string => {
     key += String.fromCodePoint(byte);
   }
   return key;
+};
+
+// The key a name of these characters is stored under, or undefined when only a name not stored can have them.
+const keyOf = (longNames: LongNameKeys | undefined, name: string): string | undefined => (name.length > SHORT ? longNames?.find(name) : name);
+
+const storedIn = <Entry>(values: ReadonlyMap<string, Entry>, longNames: LongNameKeys | undefined, name: string): Entry | undefined => {
+  const key = keyOf(longNames, name);
+  return key === undefined ? undefined : values.get(key);
 };
 
 // Reads an instance's count of null entries; the class sets it in its static block, so the count stays out of its public type.
@@ -47,24 +59,38 @@ const readsOwn = (instance: PdfDictionaryEntries, name: 'get' | 'entries', own: 
   return descriptor !== undefined && 'value' in descriptor && descriptor.value === own;
 };
 
-// Parsed dictionaries that repeated a key, of which the last value is kept, each with the names it repeated as byteKey spells them.
+// Parsed dictionaries that repeated a key, of which the last value is kept, each with the names it repeated as LongNameKeys gives their keys, which is as byteKey spells a name of at most 16,383 bytes.
 const repeated = new WeakMap<PdfDictionaryEntries, ReadonlySet<string>>();
 
 // Set only while parsedDictionaryEntries runs: parsed keys are kept as read, and they are already private arrays the lexer made.
 let parsedKeys = false;
 
-/** Stores PDF dictionary entries keyed by raw name bytes; null entries read as absent under ISO 32000-1:2008, 7.3.7. The constructor defaults to no entries; `set` copies keys, rejects null bytes and names over 127 bytes with InvalidArgumentError without a reason, and preserves caller values. */
+// The copies `readName` made of names that `set` refuses from callers, so that a dictionary given one keeps it as read.
+const readNames = new WeakSet<Uint8Array>();
+
+/** A copy of the bytes of a name read from a file, which `set` keeps as read whatever its length or bytes. Internal: not exported from the package. */
+export const readName = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const name = copiedBytes(bytes, 'the bytes of a name');
+  if (!acceptsName(bytes)) {
+    readNames.add(name);
+  }
+  return name;
+};
+
+/** Stores PDF dictionary entries keyed by raw name bytes; null entries read as absent under ISO 32000-1:2008, 7.3.7. The constructor defaults to no entries; `set` copies keys, rejects null bytes and names over 127 bytes with InvalidArgumentError without a reason, except a name that `entries()` of a dictionary read from a file yielded, which is kept as read, and preserves caller values. */
 export class PdfDictionaryEntries {
   private readonly values = new Map<string, { key: Uint8Array; value: PdfDirectObject }>();
   // Stored entries whose value is null, kept up to date by every set and delete so that size needs no walk.
   #nulls = 0;
+  // The keys of stored names longer than SHORT, made with the first of them. Not a # field, which get could not read through a proxy of an instance.
+  private longNames: LongNameKeys | undefined;
 
   static {
     nullCount = entries => entries.#nulls;
-    nullAt = (entries, nameBytes) => entries.#nulls > 0 && entries.values.get(byteKey(nameBytes))?.value.kind === 'null';
+    nullAt = (entries, nameBytes) => entries.#nulls > 0 && storedIn(entries.values, entries.longNames, byteKey(nameBytes))?.value.kind === 'null';
     storedCount = entries => entries.values.size;
     valueNamed = (entries, name) => {
-      const value = entries.values.get(name)?.value;
+      const value = storedIn(entries.values, entries.longNames, name)?.value;
       return value?.kind === 'null' ? undefined : value;
     };
     visitEntries = (entries, visit) => {
@@ -92,16 +118,17 @@ export class PdfDictionaryEntries {
   }
 
   get(nameBytes: Uint8Array): PdfDirectObject | undefined {
-    const value = this.values.get(byteKey(nameBytes))?.value;
+    const value = storedIn(this.values, this.longNames, byteKey(nameBytes))?.value;
     // ISO 32000-1:2008, 7.3.7 treats a null-valued dictionary entry as absent.
     return value?.kind === 'null' ? undefined : value;
   }
 
   set(nameBytes: Uint8Array, value: PdfDirectObject): this {
-    if (!parsedKeys) {
+    if (!parsedKeys && !readNames.has(nameBytes)) {
       assertNameBytes(nameBytes);
     }
-    const name = byteKey(nameBytes);
+    const text = byteKey(nameBytes);
+    const name = text.length > SHORT ? (this.longNames ??= new LongNameKeys()).keyOf(text) : text;
     this.forget(name);
     this.values.set(name, { key: parsedKeys ? nameBytes : Uint8Array.from(nameBytes), value });
     if (value.kind === 'null') {
@@ -111,7 +138,10 @@ export class PdfDictionaryEntries {
   }
 
   delete(nameBytes: Uint8Array): boolean {
-    const name = byteKey(nameBytes);
+    const name = keyOf(this.longNames, byteKey(nameBytes));
+    if (name === undefined) {
+      return false;
+    }
     this.forget(name);
     return this.values.delete(name);
   }
@@ -131,7 +161,7 @@ export class PdfDictionaryEntries {
   *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
     for (const { key, value } of this.values.values()) {
       if (value.kind !== 'null') {
-        yield [copiedBytes(key, 'the bytes of a name'), value];
+        yield [readName(key), value];
       }
     }
   }
@@ -161,8 +191,9 @@ export const parsedDictionaryEntries = (entries: ReadonlyArray<readonly [Uint8Ar
     if (storedCount(parsed) < entries.length) {
       const seen = new Set<string>();
       const names = new Set<string>();
+      const longNames = new LongNameKeys();
       for (const [key] of entries) {
-        const name = byteKey(key);
+        const name = longNames.keyOf(byteKey(key));
         if (seen.has(name)) {
           names.add(name);
         }

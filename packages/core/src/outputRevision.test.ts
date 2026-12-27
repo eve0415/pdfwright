@@ -26,7 +26,7 @@ import {
   srgbProfileBytes,
 } from '@pdfwright/core';
 import { convertToCmyk } from '@pdfwright/core/print';
-import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
 import { internalsOf } from './document/documentInternals.ts';
@@ -50,6 +50,7 @@ const expectedInputs = {
   streamSource: 'ffcc3876ab8f62210c92463f852e3f7a04ead66c35f79932d33f0689bcbbb4b6',
   progressiveJpeg: 'e806106aafd5b4ec9ae4d83fb6b56b09184f6461c67115701a95c02d439708a0',
   progressiveJpegSource: 'c572ed969c98d830584e60158e61fb8be7e4b740a640274c6e40d48c3a7f23e0',
+  damagedStreamsSource: 'ad9bb0c3f37d1ea0cb4f7d76be5cd81ff6632b3cd130993fa959c6c4283db2e0',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
   cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
@@ -511,6 +512,19 @@ const progressiveJpegEdit = (source: Uint8Array, data: Uint8Array): Uint8Array<A
   return document.save({ mode: 'incremental' }).toBytes();
 };
 
+const formBody = (content: string): string => streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 80]', content);
+
+// A page that draws four forms: form 10 is followed by the keyword endxxx in place of endobj, the endobj of form 11 runs into the header of form 12, and form 13 has 2,000 spaces between the keyword stream and its end-of-line marker.
+const damagedStreamsSource = (): Uint8Array<ArrayBuffer> => {
+  const file = sourcePage('/XObject<</A 10 0 R/B 11 0 R/C 12 0 R/D 13 0 R>>', '/A Do /B Do /C Do /D Do', [
+    { number: 10, body: `${formBody('1 0 0 rg 0 0 10 10 re f')}\nendxxx` },
+    { number: 11, body: formBody('0 1 0 rg 10 0 10 10 re f') },
+    { number: 12, body: formBody('0 0 1 rg 20 0 10 10 re f') },
+    { number: 13, body: formBody('0 g 30 0 10 10 re f').replace('stream\n', `stream${' '.repeat(2000)}\n`) },
+  ]);
+  return latin1Bytes(latin1Text(file).replace('endobj\n12 0 obj', 'endobj12 0 obj\n'));
+};
+
 const undrawnGradient = (source: Uint8Array, profile: Uint8Array): Uint8Array<ArrayBuffer> => {
   const document = loadDocument(source);
   const space = document.iccBased({ profile });
@@ -792,6 +806,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     streamSource: editedSource('stream'),
     progressiveJpeg: Uint8Array.from(imageJpeg(1, true)),
     progressiveJpegSource: sourcePage('', '', [], { header: '%PDF-1.2', trailer: fileId }),
+    damagedStreamsSource: damagedStreamsSource(),
     cmykPdfXSource: cmykPdfXSource(),
     cmykMeshSource: cmykMeshSource(),
     cffFontProgram: Uint8Array.from(cffFontProgram()),
@@ -827,6 +842,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     incrementalXrefStream: await streamBytes(incrementalXrefStream(inputs.streamSource).toStream()),
     progressiveJpegEdit: progressiveJpegEdit(inputs.progressiveJpegSource, inputs.progressiveJpeg),
     undrawnGradient: undrawnGradient(inputs.progressiveJpegSource, inputs.sourceRgbProfile),
+    damagedStreams: loadDocument(inputs.damagedStreamsSource).save({ mode: 'full' }).toBytes(),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),

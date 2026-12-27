@@ -8,6 +8,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { md5 } from '../../hash/md5.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
+import { holdsName, LongNameKeys } from '../../object/longNameKeys.ts';
 import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
@@ -24,9 +25,9 @@ const MAX_COLORANTS_ENTRIES = 65_536;
 
 // The entries of one Colorants dictionary, walked once for all the colour spaces that share it.
 interface ColorantsView {
-  /** Each entry whose value is not a direct null, by name. */
+  /** Each entry whose value is not a direct null, by the key its budget's `names` gives its name. */
   readonly entries: Map<string, ColorantsEntry>;
-  /** The names of the entries not yet visited as extra colorants, in dictionary order; each is listed at most once. */
+  /** The keys of the entries not yet visited as extra colorants, in dictionary order; each is listed at most once. */
   readonly unlisted: Set<string>;
 }
 
@@ -43,6 +44,8 @@ interface ColorantsEntry {
 export interface ColorantsBudget {
   entries: number;
   readonly views: WeakMap<PdfDictionaryEntries, ColorantsView>;
+  /** The keys of the names the page's DeviceN spaces hold. */
+  readonly names: LongNameKeys;
 }
 
 /** What a colorant is: a spot colorant, a process colorant, or one of the special names All and None of ISO 32000-1:2008, 8.6.6.4. */
@@ -113,7 +116,7 @@ const canonical = (resolver: ObjectResolver, value: PdfObject | undefined, depth
 
 // What the attributes dictionary of a DeviceN space says about its colorants.
 interface DeviceNAttributes {
-  /** The names an NChannel space's Process dictionary gives its process components; empty for any other Subtype. */
+  /** The keys of the names an NChannel space's Process dictionary gives its process components; empty for any other Subtype. */
   readonly process: ReadonlySet<string>;
   /** The Colorants dictionary, whatever the Subtype. */
   readonly colorants: ColorantsView | undefined;
@@ -129,7 +132,7 @@ const separationKind = (text: string): ColorantKind => {
   if (text === 'None') {
     return 'none';
   }
-  return PROCESS_NAMES.has(text) ? 'process' : 'spot';
+  return holdsName(PROCESS_NAMES, text) ? 'process' : 'spot';
 };
 
 class Reader {
@@ -213,7 +216,7 @@ class Reader {
       for (const item of components?.kind === 'array' ? components.items : []) {
         const component = this.deref(item);
         if (component?.kind === 'name') {
-          names.add(latin1(component.bytes));
+          names.add(this.budget.names.keyOf(latin1(component.bytes)));
         }
       }
     }
@@ -233,7 +236,7 @@ class Reader {
       if (++this.budget.entries > MAX_COLORANTS_ENTRIES) {
         throw new ResourceLimitError('colorants-entries', `the page's colour spaces read more than ${String(MAX_COLORANTS_ENTRIES)} Colorants entries`);
       }
-      const text = latin1(key);
+      const text = this.budget.names.keyOf(latin1(key));
       view.entries.set(text, { key, value, resolved: undefined, alternate: undefined });
       view.unlisted.add(text);
     }
@@ -273,7 +276,7 @@ class Reader {
         this.unreadable('a component of a DeviceN space is not a name');
         continue;
       }
-      const text = latin1(name.bytes);
+      const text = this.budget.names.keyOf(latin1(name.bytes));
       listed.add(text);
       let kind: ColorantKind = 'spot';
       if (text === 'None') {
@@ -320,7 +323,7 @@ class Reader {
 export const colorSpaceColorants = (
   resolver: ObjectResolver,
   space: PdfObject | undefined,
-  budget: ColorantsBudget = { entries: 0, views: new WeakMap() },
+  budget: ColorantsBudget = { entries: 0, views: new WeakMap(), names: new LongNameKeys() },
 ): SpaceColorants => {
   const reader = new Reader(resolver, budget);
   reader.read(space, 0);

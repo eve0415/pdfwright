@@ -216,6 +216,7 @@ class KeywordCursor {
 }
 
 const OBJ = [0x6f, 0x62, 0x6a];
+const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 const TRAILER = [0x74, 0x72, 0x61, 0x69, 0x6c, 0x65, 0x72];
 const TYPE = pdfName('Type').bytes;
 const PAGES = pdfName('Pages').bytes;
@@ -293,7 +294,7 @@ class WalkBack {
 
 const isWhitespaceByte = (byte: number | undefined): boolean => isWhitespace(byte ?? 0);
 
-// ISO 32000-1:2008, 7.3.10: walks back from the keyword obj over white space, the generation, white space and the object number, which must follow a delimiter, white space or the start of the file.
+// ISO 32000-1:2008, 7.3.10: walks back from the keyword obj over white space, the generation, white space and the object number, which must follow a delimiter, white space, the keyword endobj or the start of the file.
 const headerStart = (source: ByteSource, keyword: number): number | undefined => {
   if (!isBoundary(source.byteAt(keyword + 3))) {
     return undefined;
@@ -312,7 +313,11 @@ const headerStart = (source: ByteSource, keyword: number): number | undefined =>
     return undefined;
   }
   const numberStart = walk.skip(numberEnd, isDigit);
-  if (numberStart === numberEnd || !isBoundary(source.byteAt(numberStart - 1)) || numberEnd - numberStart > 10) {
+  if (numberStart === numberEnd || numberEnd - numberStart > 10) {
+    return undefined;
+  }
+  // Readers take a header that the endobj of the object before runs into, as in `endobj5 0 obj`.
+  if (!isBoundary(source.byteAt(numberStart - 1)) && !ENDOBJ.every((byte, index) => source.byteAt(numberStart - ENDOBJ.length + index) === byte)) {
     return undefined;
   }
   return numberStart;
