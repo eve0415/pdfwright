@@ -20,8 +20,8 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
-import { nextTag } from '../font/embed/fontNames.ts';
-import { listFonts } from '../inspect/fonts/listFonts.ts';
+import { nextTag, subsetTagOf } from '../font/embed/fontNames.ts';
+import { listSubsetTags } from '../inspect/fonts/listSubsetTags.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -349,20 +349,6 @@ const serializedLength = (value: PdfObject): number => {
     }
   }
   return length;
-};
-
-// The subset tag of a font name, "a tag followed by a plus sign" of "exactly six uppercase letters" (ISO 32000-1:2008, 9.6.4), or undefined.
-const subsetTagOf = (name: PdfDirectObject | undefined): string | undefined => {
-  if (name?.kind !== 'name' || name.bytes.length < 7 || name.bytes[6] !== 0x2b) {
-    return undefined;
-  }
-  for (let index = 0; index < 6; index++) {
-    const byte = name.bytes[index] ?? 0;
-    if (byte < 0x41 || byte > 0x5a) {
-      return undefined;
-    }
-  }
-  return latin1(name.bytes.subarray(0, 6));
 };
 
 // The effective boxes with nothing shared with the source's page tree or between boxes, which the source reads share.
@@ -1463,11 +1449,9 @@ const subsetTags = (input: {
   if (undecided.length > 0 && 'page' in target) {
     if (existing?.fontsListed !== true) {
       listed = [];
-      for (const font of outside(() => listFonts(target, { shownOn: false })).fonts) {
-        if (font.subset.state !== 'not-subset' && font.subset.tag !== undefined) {
-          listed.push(font.subset.tag);
-          taken.add(font.subset.tag);
-        }
+      for (const tag of outside(() => listSubsetTags(target))) {
+        listed.push(tag);
+        taken.add(tag);
       }
     }
     for (const tag of internalsOf(target)?.builtFontTags() ?? []) {

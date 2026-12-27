@@ -1975,7 +1975,7 @@ describe('a call refused by a failed read of the source', () => {
     extractText: {
       reads: 11,
       bytes: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-      value: '3148d80e257af88094380bdde10c18fb819e6246f8d553cd5bdafaf136dafe86',
+      value: 'ba7b7f20ca038dba50832b4e0c33e719995134a9f55a240c911a1f34d253b98a',
       documentWarnings: ['stream-length-recovered 4', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
     },
     'a full save': {
@@ -2040,7 +2040,7 @@ describe('a call refused by a failed read of the source', () => {
       pinned: {
         reads: 13,
         bytes: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-        value: '3148d80e257af88094380bdde10c18fb819e6246f8d553cd5bdafaf136dafe86',
+        value: 'ba7b7f20ca038dba50832b4e0c33e719995134a9f55a240c911a1f34d253b98a',
         documentWarnings: ['stream-length-recovered 4', 'flate-checksum-mismatch undefined', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
       },
     },
@@ -2060,7 +2060,7 @@ describe('a call refused by a failed read of the source', () => {
       pinned: {
         reads: 13,
         bytes: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-        value: '3148d80e257af88094380bdde10c18fb819e6246f8d553cd5bdafaf136dafe86',
+        value: 'ba7b7f20ca038dba50832b4e0c33e719995134a9f55a240c911a1f34d253b98a',
         documentWarnings: ['stream-length-recovered 4', 'flate-checksum-mismatch undefined', 'duplicate-key 6', 'dangling-reference 99', 'duplicate-key 8'],
       },
     },
@@ -2092,7 +2092,7 @@ describe('a call refused by a failed read of the source', () => {
       pinned: {
         reads: 13,
         bytes: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-        value: '3148d80e257af88094380bdde10c18fb819e6246f8d553cd5bdafaf136dafe86',
+        value: 'ba7b7f20ca038dba50832b4e0c33e719995134a9f55a240c911a1f34d253b98a',
         documentWarnings: [
           'stream-length-recovered 4',
           'flate-checksum-mismatch undefined',

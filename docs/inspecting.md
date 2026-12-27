@@ -48,7 +48,7 @@ An absent or `null` option is the default.
 The same five take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
 See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 
-`extractText`, `walkPaints` and `listColorants` also take `maxHeldBytes`, which bounds what the call holds at once as its holders count it, the glyph records `extractText` returns and the fonts `listColorants` keeps for the call included, under the document's own `LoadOptions.maxHeldBytes`; an absent or `null` option leaves the document's cap alone to bound it.
+`extractText`, `walkPaints`, `listColorants` and `listFonts` also take `maxHeldBytes`, which bounds what the call holds at once as its holders count it, the glyph records `extractText` returns, the inventory `listFonts` returns and the fonts `listColorants` and `listFonts` keep for the call included, under the document's own `LoadOptions.maxHeldBytes`; an absent or `null` option leaves the document's cap alone to bound it.
 See [what `maxHeldBytes` bounds](rendering.md#what-maxheldbytes-bounds).
 
 `listOptionalContent` takes `maxHeldBytes` too, and its `maxProcessedBytes` and `maxHeldBytes` bound the catalog read and every page walk together; with `pages: []` it reads no content stream.
@@ -79,12 +79,14 @@ The inspection functions bound content interpretation as follows.
 | CMap codespace checks per page                      | 10,000,000 | Fixed             | `ResourceLimitError` |
 | Glyphs shown per page                               |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
 | `matchText` comparisons and search steps            |  2,000,000 | Fixed             | `ResourceLimitError` |
+| `matchText` text units past one for each glyph      |     65,536 | Fixed             | `ResourceLimitError` |
 | Opaque-rectangle comparisons per page               |  4,000,000 | Fixed             | `ResourceLimitError` |
 | `listColorants` Colorants entries read per page     |     65,536 | Fixed             | `ResourceLimitError` |
 | Optional content array entries read per call        |  1,000,000 | Fixed             | `ResourceLimitError` |
 | Nested arrays of an optional content `Order` tree   |         32 | Fixed             | `ResourceLimitError` |
 
 A format 14 `cmap` subtable of an embedded TrueType program that is damaged or holds more than 16,384 selector records, ranges and mappings ends no call: `matchText` then has no variation sequence of the font to check a glyph against.
+`matchText` counts the UTF-16 code units of each compared glyph's text, those a fold or an equivalent adds, and those of each ActualText span past one for each of its glyphs, and refuses more with reason `matched-text`.
 Identical codespace ranges and opaque fills under the same clip are indexed once.
 Inherited codespace ranges are shared between CMaps instead of copied into each child.
 
@@ -372,7 +374,9 @@ The README example accepts the first page of a proof only when it matches the na
 ### Which glyphs are compared
 
 By default the glyphs compared are those that paint (or are empty Type 3 glyphs, which count as missing where they stand for text) and are not covered, not entirely hidden, not clipped out and not under a clip whose shape is unknown, and whose box's centre lies inside the CropBox clipped to the MediaBox (ISO 32000-1:2008, 14.11.2).
-`select` replaces that choice and `order` reads them in another layout.
+A visible glyph whose clip is unknown, as in a tiling pattern's cell or under a clip made of text, may still print, so it leaves the result `unverified` (`clip-unknown`), unless it is ignored white space.
+A later opaque rectangle or the CropBox that hides such a glyph takes it out of that list, except in a tiling pattern's cell, directly or in a form the cell draws, because the cell is painted again at other places.
+`select` replaces that choice, `clip-unknown` included, and `order` reads them in another layout.
 
 ### Folds
 
@@ -411,6 +415,7 @@ It is `unverified`, which a person must check, when the texts agree only on weak
 - `glyph-unchecked`: a Type 0 font with a `CIDFontType2` descendant embeds a TrueType program without a usable Unicode cmap, so nothing confirms which glyph a code shows.
 - `no-glyph-evidence`: an ActualText span none of whose glyphs is compared lies between compared glyphs.
 - `partly-hidden`: the clip or later opaque rectangles cut more than 0.1 em into compared glyphs.
+- `clip-unknown`: visible glyphs that are not compared because their clip is unknown may print beside the compared text.
 - `page-incomplete`: some of the page's content could not be read, so what it would have drawn is unknown.
 
 A character whose Unicode `Vertical_Orientation` is `Tu` or `Tr` is often drawn in vertical text with a vertical alternate that the cmap does not give.

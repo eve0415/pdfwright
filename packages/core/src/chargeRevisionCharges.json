@@ -1,5 +1,5 @@
 {
-  "revision": 113,
+  "revision": 114,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -412,6 +412,10 @@
     "save.toleratedForm": 26031,
     "walkPaints.colorantNames": 82329,
     "walkPaints.heldObjectStreams": 284387,
-    "listColorants.sharedColorants": 31247
+    "listColorants.sharedColorants": 31247,
+    "listFonts.reusedTags": 21547,
+    "listFonts.heldFonts": 322302434,
+    "embedFont.fontNames": 6111,
+    "placePage.fontNames": 43762
   }
 }
