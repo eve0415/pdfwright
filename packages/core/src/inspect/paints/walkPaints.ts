@@ -15,6 +15,7 @@ import type { HeldAccount, HeldBytes } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 
 import { sameBytes } from '../../bytes/compareBytes.ts';
+import { stateCompositing } from '../../content/compositing.ts';
 import { paintAlpha, paintOverprint, paintOverprintMode } from '../../content/contentEvents.ts';
 import { colorSpaceFamily, componentCount, componentRanges, DefaultColorSpaces, IndexedPalettes, withoutParameters } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
@@ -52,10 +53,6 @@ const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PATTERN_SHADING = pdfName('Shading').bytes;
 const PATTERN_MATRIX = pdfName('Matrix').bytes;
 const PATTERN_STATE = pdfName('ExtGState').bytes;
-const STROKE_ALPHA = pdfName('CA').bytes;
-const FILL_ALPHA = pdfName('ca').bytes;
-const BLEND_MODE = pdfName('BM').bytes;
-const SOFT_MASK = pdfName('SMask').bytes;
 // The colours a walk keeps resolved by value, and the most components a colour kept has, so that the keys they hold stay small.
 const MAX_KEPT_RESOLUTIONS = 4096;
 const MAX_KEYED_COMPONENTS = 32;
@@ -456,7 +453,7 @@ export interface PaintWalkHandle<E extends object> {
 }
 
 /**
- * A shading a paint shows (ISO 32000-1:2008, 8.7.4): `shading`, the reference of the shading dictionary or stream, or a copy of a dictionary written directly where the shading is named; `pattern`, whether it is the shading of a shading pattern (8.7.4.1), in which its Background applies, and not what `sh` paints (8.7.4.2); `composited`, whether the pattern's ExtGState sets an alpha constant other than 1, a blend mode other than Normal or a soft mask, which composite the pattern before the paint does (11.6.7) and which `renderPage` and the paint's own fields leave out; `transform`, which maps the space of its coordinates to the page's default user space, the current transformation matrix for `sh`, and for a pattern its Matrix followed by the matrix at the start of the pattern's parent content stream (8.7.2), undefined where that is not finite; and `substitute`, how the Default colour spaces around the paint replace the device space its ColorSpace is or is over, as `imageSubstitute` gives it for an image.
+ * A shading a paint shows (ISO 32000-1:2008, 8.7.4): `shading`, the reference of the shading dictionary or stream, or a copy of a dictionary written directly where the shading is named; `pattern`, whether it is the shading of a shading pattern (8.7.4.1), in which its Background applies, and not what `sh` paints (8.7.4.2); `composited`, whether the pattern's ExtGState sets an alpha constant below 1, a blend mode other than Normal or a soft mask, which composite the pattern before the paint does (11.6.7) and which `renderPage` and the paint's own fields leave out; `transform`, which maps the space of its coordinates to the page's default user space, the current transformation matrix for `sh`, and for a pattern its Matrix followed by the matrix at the start of the pattern's parent content stream (8.7.2), undefined where that is not finite; and `substitute`, how the Default colour spaces around the paint replace the device space its ColorSpace is or is over, as `imageSubstitute` gives it for an image.
  */
 export interface PaintShading {
   readonly shading: ReadonlyPdfDirectObject;
@@ -930,14 +927,11 @@ class PaintWalker<G extends object, E extends object> {
       const placed: Matrix =
         a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined ? IDENTITY : [a, b, c, d, e, f];
       const state = dictionaryOf(read(dictionary?.get(PATTERN_STATE)));
-      const mode = read(state?.get(BLEND_MODE));
-      const mask = read(state?.get(SOFT_MASK));
-      const opaque = [STROKE_ALPHA, FILL_ALPHA].every(name => (numberOf(read(state?.get(name))) ?? 1) === 1);
-      const normal = mode === undefined || (mode.kind === 'name' && ['Normal', 'Compatible'].includes(latin1(mode.bytes)));
+      const composites = state === undefined ? undefined : stateCompositing(state, read);
       return Object.freeze({
         shading: this.sharedShading(written?.kind === 'reference' ? written : undefined, entries),
         pattern: true,
-        composited: !opaque || !normal || (mask !== undefined && mask.kind !== 'name'),
+        composited: composites !== undefined && (composites.alpha || composites.blendMode || composites.softMask),
         transform: this.transformIn(sources, multiply(placed, pattern.parentState.ctm)),
         substitute: this.defaultSubstitute(event, read(entries.get(COLOR_SPACE))),
       });

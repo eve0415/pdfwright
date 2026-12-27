@@ -1770,7 +1770,13 @@ describe('full-tint alternates and alpha constants', () => {
 
   it('says whether the ExtGState of a shading pattern composites it, and gives a paint of a d1 glyph the shading of the text', () => {
     const shading = '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>>>';
-    const states = ['', '/ExtGState<</ca 1/BM/Normal/SMask/None>>', '/ExtGState<</CA 0.5>>', '/ExtGState<</BM/Multiply>>', '/ExtGState<</SMask<</S/Alpha>>>>'];
+    const states = [
+      '',
+      '/ExtGState<</ca 1/BM[/Unknown/Normal/Multiply]/SMask/None>>',
+      '/ExtGState<</CA 0.5>>',
+      '/ExtGState<</BM/Multiply>>',
+      '/ExtGState<</SMask<</S/Alpha>>>>',
+    ];
     const { paints } = walked(
       bytesOf({
         content: `/Pattern cs ${states.map((_, index) => `/P${String(index)} scn 0 0 1 1 re f`).join(' ')}`,
