@@ -29,6 +29,7 @@ import { createRasterPlaneStore } from '../model/rasterPlanes.ts';
 import { roundSpotComponent } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 
+import { boardPages } from './boardPage.ts';
 import { itemsOnPage, measureItems } from './pageItems.ts';
 
 export interface DrawPageOptions {
@@ -193,11 +194,6 @@ const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageRe
   content.restore();
 };
 
-/**
- * The graphics state levels the visible page nests an item of a layer at opacity 1 in. ISO 32000-1:2008, Annex C, Table C.1 allows 28, of which core keeps one around the page's content, so 27 remain: a path and a clipping group spend one each, their q, a raster two, its q and the q the image operator writes around the image's matrix and Do (8.9.4), and a group three, its q, the q of the group's placement and the save Do makes (8.10.1); a layer below opacity 1 is drawn as a group too. Past them the page refuses to write with ValidationError, long before the 128 levels of `GROUP_NESTING_LIMIT`.
- */
-export const PAGE_NESTING = { levels: 27, path: 1, raster: 2, clipGroup: 1, group: 3 } as const;
-
 const drawItem = (content: ContentBuilder, item: Item, resources: PageResources): void => {
   switch (item.kind) {
     case 'path': {
@@ -296,24 +292,8 @@ export const drawPage = (
   // Each item is measured once, however many artboards there are.
   const measured = several ? model.layers.map(layer => (layer.visible === false ? [] : measureItems(layer.items, fractionDigits))) : [];
   const images = several ? new Map<RasterItem, PdfImage>() : undefined;
-  const pages = model.artboards.map((artboard, artboardIndex): PdfPage => {
-    const x = coordinateLength(artboard.x ?? 0);
-    const y = coordinateLength(artboard.y ?? 0);
-    const width = coordinateLength(artboard.width);
-    const height = coordinateLength(artboard.height);
-    const mediaWidth = add(add(coordinateLength(left), width), coordinateLength(right));
-    const mediaHeight = add(add(coordinateLength(bottom), height), coordinateLength(top));
+  const pages = boardPages(model, fractionDigits).map(({ x, y, width, height, mediaWidth, mediaHeight, move, frame }): PdfPage => {
     const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
-    // The first artboard lies at 0 0, so its page is moved by the bleed alone, written as given.
-    const move = artboardIndex === 0 ? ([left, bottom] as const) : ([subtract(coordinateLength(left), x), subtract(coordinateLength(bottom), y)] as const);
-    const [minPageX, minPageY] = [number(x) - number(left), number(y) - number(bottom)];
-    const [moveX, moveY] = [written(move[0]), written(move[1])];
-    // The page's MediaBox in model coordinates.
-    const frame = {
-      given: { minX: minPageX, minY: minPageY, maxX: minPageX + number(mediaWidth), maxY: minPageY + number(mediaHeight) },
-      written: { minX: -moveX, minY: -moveY, maxX: written(mediaWidth) - moveX, maxY: written(mediaHeight) - moveY },
-      fractionDigits,
-    };
     // The layers with only the items the page draws.
     const drawn = measured.map(items => itemsOnPage(items, frame));
     const pageLayers = several ? model.layers.map((layer, index) => ({ ...layer, items: (drawn[index] ?? []).map(({ item }) => item) })) : model.layers;

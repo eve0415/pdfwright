@@ -13,10 +13,12 @@ import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { mm } from '../length/length.ts';
 import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
+import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
-import { numberValue } from './loadedPage.ts';
+import { numberValue, readPlacementBoxes } from './loadedPage.ts';
 import { ObjectStore } from './objectStore.ts';
 import { rect } from './rect.ts';
 import { objectText, streamBytes } from './testing/inspectSaved.ts';
@@ -266,6 +268,19 @@ describe('one page box', () => {
       ]).bytes,
     ).page(0);
     expect(inherited.box('TrimBox')).toStrictEqual({ rect: [0, 0, 40, 30], explicit: false });
+  });
+
+  it('reads the boxes of a placement sharing nothing with the page tree or with each other', () => {
+    const internals = internalsOf(inTree('', ''));
+    const [entry] = internals?.pages ?? [];
+    if (internals === undefined || entry === undefined) {
+      throw new Error('the document has no page');
+    }
+    const { box, mediaBox } = inOperation(() => readPlacementBoxes('MediaBox')(internals.objects, entry));
+    const expected = { rect: [0, 0, 140, 100], explicit: true, inheritedFrom: pdfReference(2, 0) };
+    expect([box, mediaBox]).toStrictEqual([expected, expected]);
+    const nodes = [box.inheritedFrom, mediaBox.inheritedFrom, entry.parent?.reference];
+    expect([new Set(nodes).size, new Set([box.rect, mediaBox.rect]).size]).toStrictEqual([3, 2]);
   });
 
   it.each([
