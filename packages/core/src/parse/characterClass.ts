@@ -18,7 +18,5 @@ const CLASSES = ((): Uint8Array => {
 
 export const isWhitespace = (byte: number): boolean => CLASSES[byte] === WHITESPACE;
 
-export const isDelimiter = (byte: number): boolean => CLASSES[byte] === DELIMITER;
-
 // "All characters except the white-space characters and delimiters are referred to as regular characters."
 export const isRegular = (byte: number): boolean => CLASSES[byte] === REGULAR;

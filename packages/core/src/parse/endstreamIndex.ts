@@ -2,6 +2,8 @@ import type { ElasticCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { BlankRun, ByteSource } from './byteSource.ts';
 
+import { ElasticHolding } from '../error/heldCount.ts';
+
 const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
 const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 
@@ -125,21 +127,20 @@ export class EndstreamIndex {
   readonly source: ByteSource;
   private readonly maxKeptBytes: number;
   private kept = 0;
-  // The count of the call running that the entries kept take through, and what it has taken.
-  private holding: { readonly count: ElasticCount; taken: number } | undefined = undefined;
   // The searches and scans running, during which nothing the index keeps is dropped.
   private running = 0;
-  private readonly reserve = (bytes: number): boolean => {
-    if (this.kept + bytes > this.maxKeptBytes) {
-      return false;
-    }
-    const { holding } = this;
-    if (holding !== undefined) {
-      if (bytes > holding.count.room) {
-        return false;
+  // What the count of the call running has taken for the entries kept.
+  private readonly holding = new ElasticHolding(
+    () => this.kept,
+    limit => {
+      if (this.kept > limit && this.running === 0) {
+        this.dropAll();
       }
-      holding.count.reserve(bytes);
-      holding.taken += bytes;
+    },
+  );
+  private readonly reserve = (bytes: number): boolean => {
+    if (this.kept + bytes > this.maxKeptBytes || !this.holding.take(bytes)) {
+      return false;
     }
     this.kept += bytes;
     return true;
@@ -169,43 +170,16 @@ export class EndstreamIndex {
    * While it is attached, the index keeps no entry that does not fit in the count's room, as it keeps none past its own bound; when it is attached, or the count attached before is restored, and what it keeps does not fit, and when `dropHeld` asks, it drops everything it keeps, so that a search that needs an entry again reads and charges it again.
    */
   holdIn(count: ElasticCount): () => void {
-    const previous = this.holding;
-    this.holding = { count, taken: 0 };
-    this.settleHeld();
-    return () => {
-      const own = this.holding;
-      this.holding = previous;
-      if (own !== undefined && own.taken > 0) {
-        own.count.release(own.taken);
-      }
-      this.settleHeld();
-    };
+    return this.holding.holdIn(count);
   }
 
   /** Drops everything the index keeps and gives it back to the count attached, unless a search or scan is running. */
   dropHeld(): void {
-    if (this.holding === undefined || this.running > 0) {
-      return;
+    if (this.running === 0) {
+      this.holding.drop(() => {
+        this.dropAll();
+      });
     }
-    this.dropAll();
-    this.settleHeld();
-  }
-
-  // Brings what the count has taken to the bytes kept, dropping everything kept first when it does not fit in the count's room.
-  private settleHeld(): void {
-    const holding = this.holding;
-    if (holding === undefined) {
-      return;
-    }
-    if (this.kept - holding.taken > holding.count.room && this.running === 0) {
-      this.dropAll();
-    }
-    if (this.kept > holding.taken) {
-      holding.count.reserve(this.kept - holding.taken);
-    } else if (this.kept < holding.taken) {
-      holding.count.release(holding.taken - this.kept);
-    }
-    holding.taken = this.kept;
   }
 
   // Returns the index to the state of one that has read nothing.

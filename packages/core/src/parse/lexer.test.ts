@@ -554,9 +554,9 @@ describe('pdf lexer', () => {
     expect(read).toStrictEqual([expected, expected]);
   });
 
-  it('reports a malformed first name-escape digit to the irregular-token callback', () => {
+  it('reports a name whose escape lacks two hexadecimal digits to the irregular-token callback', () => {
     const irregular: Array<readonly [number, string]> = [];
-    const source = new Lexer({ bytes: encode('/A#G1 /B#41'), base: 40, final: true }, 0, {
+    const source = new Lexer({ bytes: encode('/A#G1 /B#41 /C#4'), base: 40, final: true }, 0, {
       maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
       maxObjectBytes: Number.POSITIVE_INFINITY,
       warn: ignore,
@@ -565,12 +565,16 @@ describe('pdf lexer', () => {
       },
     });
     // ISO 32000-1:2008, 7.3.5: a name escape has two hexadecimal digits; the malformed spelling is preserved.
-    expect([source.next(), source.next(), source.next()]).toStrictEqual([
+    expect([source.next(), source.next(), source.next(), source.next()]).toStrictEqual([
       { kind: 'name', bytes: Uint8Array.of(65, 35, 71, 49), start: 0, end: 5 },
       { kind: 'name', bytes: Uint8Array.of(66, 65), start: 6, end: 11 },
-      { kind: 'eof', start: 11, end: 11 },
+      { kind: 'name', bytes: Uint8Array.of(67, 35, 52), start: 12, end: 16 },
+      { kind: 'eof', start: 16, end: 16 },
     ]);
-    expect(irregular).toStrictEqual([[40, 'name']]);
+    expect(irregular).toStrictEqual([
+      [40, 'name'],
+      [52, 'name'],
+    ]);
   });
 
   it('reads the integer and real forms of 7.3.3', () => {

@@ -463,7 +463,7 @@ const sourcePaging = (options: LoadOptions, allowance: SourceAllowance): SourceP
   };
 };
 
-const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => {
+const sessionOptions = (options: LoadOptions, sourceLength: number): Omit<LoadSession['options'], 'endstreams'> => {
   const limits = {
     maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
     maxNesting: count(options.maxNesting, 256, 'maxNesting'),
