@@ -9,6 +9,7 @@ import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { cmyk, gray } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
+import { contentHooks } from './contentFixture.ts';
 import { pageContent, reload } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -43,7 +44,7 @@ const overprintBox = (content: ContentBuilder): void => {
 
 describe('white overprint guard', () => {
   it('rejects direct zero DeviceCMYK fill under OPM 1 unless acknowledged', () => {
-    const { content } = createContentBuilder(5);
+    const { content } = createContentBuilder(5, contentHooks());
     content.fillColor(cmyk(0, 0, 0, 0));
     content.graphicsState({ overprintFill: true, overprintMode: 1 });
     expect(() => {
@@ -61,7 +62,7 @@ describe('white overprint guard', () => {
     { color: 'yellow only', c: 0, m: 0, y: 0.5, k: 0 },
     { color: 'black only', c: 0, m: 0, y: 0, k: 0.5 },
   ])('accepts a fill under OPM 1 with $color ink', ({ c, m, y, k }) => {
-    const { content } = createContentBuilder(5);
+    const { content } = createContentBuilder(5, contentHooks());
     content.fillColor(cmyk(c, m, y, k));
     content.graphicsState({ overprintFill: true, overprintMode: 1 });
     expect(() => {
@@ -76,7 +77,7 @@ describe('white overprint guard', () => {
     { fractionDigits: 1, tint: 0.04, operand: '0', white: true },
     { fractionDigits: 1, tint: 0.06, operand: '0.1', white: false },
   ])('judges a tint of $tint written with $fractionDigits fraction digits as $operand', ({ fractionDigits, tint, operand, white }) => {
-    const { content, finish } = createContentBuilder(fractionDigits);
+    const { content, finish } = createContentBuilder(fractionDigits, contentHooks());
     content.fillColor(cmyk(0, 0, 0, tint));
     content.graphicsState({ overprintFill: true, overprintMode: 1 });
     let refused = false;
@@ -89,7 +90,7 @@ describe('white overprint guard', () => {
   });
 
   it('checks the painting operation flag and restores state across q/Q', () => {
-    const { content } = createContentBuilder(5);
+    const { content } = createContentBuilder(5, contentHooks());
     content.strokeColor(cmyk(0, 0, 0, 0));
     content.graphicsState({ overprintFill: true, overprintMode: 1 });
     expect(() => {
@@ -107,7 +108,7 @@ describe('white overprint guard', () => {
   });
 
   it('allows OPM 0, nonzero colour, and non-CMYK colours', () => {
-    const { content } = createContentBuilder(5);
+    const { content } = createContentBuilder(5, contentHooks());
     content.fillColor(cmyk(0, 0, 0, 0));
     content.graphicsState({ overprintFill: true, overprintMode: 0 });
     expect(() => {
@@ -125,7 +126,7 @@ describe('white overprint guard', () => {
   });
 
   it('allows zero DeviceCMYK in an RGB page group', () => {
-    const { content } = createContentBuilder(5, { blendingSpace: 'DeviceRGB' });
+    const { content } = createContentBuilder(5, contentHooks({ blendingSpace: 'DeviceRGB' }));
     content.fillColor(cmyk(0, 0, 0, 0));
     content.graphicsState({ overprintFill: true, overprintMode: 1 });
     expect(() => {
@@ -134,7 +135,7 @@ describe('white overprint guard', () => {
   });
 
   it('checks fill and stroke separately for a combined paint', () => {
-    const { content } = createContentBuilder(5);
+    const { content } = createContentBuilder(5, contentHooks());
     content.fillColor(cmyk(0, 0, 0, 0));
     content.strokeColor(cmyk(0, 0, 0, 1));
     content.graphicsState({ overprintFill: true, overprintMode: 1 });

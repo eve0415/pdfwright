@@ -1,5 +1,4 @@
 import type { ContentBuilder, GraphicsStateOptions, PathBuilder } from './contentBuilder.ts';
-import type { PdfImage } from './image.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -13,6 +12,7 @@ import { heldContiguousBytes } from '../object/streamBytes.ts';
 
 import { cmyk, gray, rgb } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
+import { contentHandles, contentHooks } from './contentFixture.ts';
 import { entry, objectText, pageContent, pageResource, reload } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -46,7 +46,7 @@ const DRAWING_OPERATIONS = [
 
 // The content one call writes into a fresh builder, or the class of the error it throws.
 const outcome = (draw: (content: ContentBuilder) => void, fractionDigits = 5): string => {
-  const { content, finish } = createContentBuilder(fractionDigits);
+  const { content, finish } = createContentBuilder(fractionDigits, contentHooks({ handles }));
   try {
     draw(content);
   } catch (error: unknown) {
@@ -75,8 +75,10 @@ const BLEND_MODES = [
   'Luminosity',
 ] as const satisfies Array<GraphicsStateOptions['blendMode']>;
 
-const spot = createDocument().separation({ name: 'Spot', alternate: cmyk(0, 0.5, 0, 0) });
-const image: PdfImage = Object.freeze({ kind: 'PdfImage' });
+// The document whose handles the content built here names.
+const handles = contentHandles();
+const spot = handles.separation({ name: 'Spot', alternate: cmyk(0, 0.5, 0, 0) });
+const image = handles.image({ width: 1, height: 1, colorSpace: 'DeviceGray', bitsPerComponent: 8, samples: Uint8Array.of(0) });
 
 const saves = (content: ContentBuilder, count: number): void => {
   for (let index = 0; index < count; index++) {
@@ -92,7 +94,7 @@ const restores = (content: ContentBuilder, count: number): void => {
 
 describe('content builder', () => {
   it('rejects all-zero dash arrays and allows an empty solid pattern', () => {
-    const { content: builder } = createContentBuilder(5);
+    const { content: builder } = createContentBuilder(5, contentHooks({ handles }));
     expect(() => {
       builder.dash([0, 0], 0);
     }).toThrow(ValidationError);
@@ -102,7 +104,7 @@ describe('content builder', () => {
   });
 
   it('rejects a miter limit below one', () => {
-    const { content: builder } = createContentBuilder(5);
+    const { content: builder } = createContentBuilder(5, contentHooks({ handles }));
     for (const limit of [0, 0.5, 0.999994]) {
       expect(() => {
         builder.miterLimit(limit);
@@ -114,7 +116,7 @@ describe('content builder', () => {
   });
 
   it('formats path, graphics, and clipping operators exactly', () => {
-    const { content: builder, finish } = createContentBuilder(5);
+    const { content: builder, finish } = createContentBuilder(5, contentHooks({ handles }));
     builder.save();
     builder.transform(1, 0, 0, 1, pt(2), pt(3));
     builder.lineWidth(0);
@@ -135,7 +137,7 @@ describe('content builder', () => {
   });
 
   it('rejects unbalanced graphics state and nesting deeper than 28', () => {
-    const { content: builder, finish } = createContentBuilder(5);
+    const { content: builder, finish } = createContentBuilder(5, contentHooks({ handles }));
     expect(() => {
       builder.restore();
     }).toThrow(ValidationError);
@@ -185,6 +187,7 @@ describe('content builder', () => {
   it('does not mutate a finished builder before rejecting a command', () => {
     let registrations = 0;
     const { content, finish } = createContentBuilder(5, {
+      ...contentHooks({ handles }),
       registerGraphicsState: () => {
         registrations++;
         return 'GS1';
@@ -264,7 +267,7 @@ describe('content builder', () => {
     ['toString', 'fillColor', undefined],
     ['constructor', 'strokeColor', undefined],
   ] as const)('refuses colour kind %s in %s with tint %s and keeps the content written so far', (kind, operation, tint) => {
-    const { content, finish } = createContentBuilder(5);
+    const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
     content.fillColor(gray(0.5));
     const paint = (): void => {
       // @ts-expect-error -- a caller without type checking can pass a colour of any kind.
@@ -285,7 +288,7 @@ describe('content builder', () => {
     ['two DeviceGray components', { kind: 'DeviceGray', components: [1, 0] }],
     ['no components', { kind: 'DeviceGray' }],
   ])('refuses a hand-built colour with %s, writing nothing', (_, color) => {
-    const { content, finish } = createContentBuilder(5);
+    const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
     content.fillColor(cmyk(0, 0, 0, 0));
     content.strokeColor(cmyk(0, 0, 0, 0));
     content.graphicsState({ overprintFill: true, overprintStroke: true, overprintMode: 1 });
@@ -305,7 +308,7 @@ describe('content builder', () => {
 
   it('keeps the colour set when the caller changes the components given', () => {
     const components: [number, number, number, number] = [0, 0, 0, 0];
-    const { content, finish } = createContentBuilder(5);
+    const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
     content.fillColor({ kind: 'DeviceCMYK', components });
     components[3] = 1;
     content.graphicsState({ overprintFill: true, overprintMode: 1 });
@@ -332,7 +335,7 @@ describe('content builder', () => {
       },
     ],
   ] as const)('keeps the current colour in the graphics state when %s refuses a colour kind', (operation, overprint, paint) => {
-    const { content } = createContentBuilder(5);
+    const { content } = createContentBuilder(5, contentHooks({ handles }));
     content[operation](cmyk(0, 0, 0, 0));
     content.graphicsState(overprint);
     expect(() => {
@@ -414,7 +417,7 @@ describe('content builder', () => {
       },
     ],
   ])('refuses %s while a path is being constructed, writing nothing', (_, operation) => {
-    const { content, finish } = createContentBuilder(5);
+    const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
     content.save();
     content.path(path => path.rect(0, 0, 5, 5));
     const refused = (): void => {
@@ -524,7 +527,7 @@ describe('content builder', () => {
     ['the number 42', 42],
     ['an object whose string is Multiply', { toString: (): string => 'Multiply' }],
   ])('refuses %s as a blend mode and keeps the content written so far', (_, blendMode) => {
-    const { content, finish } = createContentBuilder(5);
+    const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
     content.fillColor(gray(0.5));
     const set = (): void => {
       // @ts-expect-error -- a caller without type checking can pass any value.
@@ -537,7 +540,7 @@ describe('content builder', () => {
 
   // The refused call does not set the overprint state it also names, so painting the zero DeviceCMYK fill stays allowed (ISO 32000-1:2008, 8.6.7).
   it('keeps the overprint state when graphicsState refuses a blend mode', () => {
-    const { content } = createContentBuilder(5);
+    const { content } = createContentBuilder(5, contentHooks({ handles }));
     content.fillColor(cmyk(0, 0, 0, 0));
     expect(() => {
       // @ts-expect-error -- a caller without type checking can pass any blend mode.
@@ -559,7 +562,7 @@ describe('content builder', () => {
     ['overprintStroke', 'false'],
     ['overprintStroke', null],
   ])('refuses %s %j and keeps the content written and the state set so far', (option, value) => {
-    const { content, finish } = createContentBuilder(5);
+    const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
     content.fillColor(cmyk(0, 0, 0, 0));
     content.graphicsState({ overprintFill: true, overprintMode: 1 });
     const set = (): void => {
@@ -638,7 +641,7 @@ describe('content builder', () => {
   });
 
   it('refuses a retained path builder after finish', () => {
-    const { content, finish } = createContentBuilder(5);
+    const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
     let retained: PathBuilder | undefined;
     content.path(path => {
       retained = path;
@@ -715,7 +718,7 @@ const modelNesting = (operations: ReadonlyArray<boolean>): Nesting => {
 };
 
 const nesting = (operations: ReadonlyArray<boolean>): Nesting => {
-  const { content, finish } = createContentBuilder(5);
+  const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
   try {
     for (const save of operations) {
       if (save) {
@@ -808,7 +811,7 @@ describe('properties', () => {
 
 // The path operators one draw writes into a fresh builder.
 const written = (draw: (path: PathBuilder) => PathBuilder, fractionDigits = 5): string => {
-  const { content, finish } = createContentBuilder(fractionDigits);
+  const { content, finish } = createContentBuilder(fractionDigits, contentHooks({ handles }));
   content.path(draw);
   content.fill('nonzero');
   return ascii(finish().data).replace(/f\n$/u, '');
@@ -816,7 +819,7 @@ const written = (draw: (path: PathBuilder) => PathBuilder, fractionDigits = 5): 
 
 // The error a draw throws, and what the builder holds after it.
 const refusal = (draw: (path: PathBuilder) => PathBuilder): { error: unknown; data: string } => {
-  const { content, finish } = createContentBuilder(5);
+  const { content, finish } = createContentBuilder(5, contentHooks({ handles }));
   let error: unknown;
   try {
     content.path(draw);

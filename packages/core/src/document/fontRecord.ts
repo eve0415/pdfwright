@@ -56,6 +56,35 @@ export interface FontFace {
   readonly prepareText: (text: string, placeMarks: boolean, missingGlyph: MissingGlyph) => PreparedText;
 }
 
+/**
+ * Numbers the Type 0 fonts the faces drawn need and do not have yet, `reserve` giving the first of `count` new object numbers.
+ * A font's block is reserved once, in the order of its first face, its first object for the Type 0 font of its horizontal handle when the faces hold that, else of its vertical one; a Type 0 font of the other writing mode, drawn then or later, is one object reserved after the blocks. A font's CIDFont and program are never reserved twice.
+ */
+export const numberFonts = (
+  numbers: Map<FontRecord, FontNumbers>,
+  faces: ReadonlyArray<Pick<FontFace, 'font' | 'writingMode'>>,
+  reserve: (count: number) => number,
+): void => {
+  const horizontal = new Set<FontRecord>();
+  for (const face of faces) {
+    if (face.writingMode === 'horizontal') {
+      horizontal.add(face.font);
+    }
+  }
+  for (const { font } of faces) {
+    if (!numbers.has(font)) {
+      const first = reserve(font.objectCount);
+      numbers.set(font, horizontal.has(font) ? { first, horizontal: first, vertical: undefined } : { first, horizontal: undefined, vertical: first });
+    }
+  }
+  for (const face of faces) {
+    const own = numbers.get(face.font);
+    if (own !== undefined && own[face.writingMode] === undefined) {
+      numbers.set(face.font, { ...own, [face.writingMode]: reserve(1) });
+    }
+  }
+};
+
 /** The handles issued for one parsed font in a document, at most one per writing mode, and the language system of the vertical one. */
 export interface FontHandles {
   readonly record: FontRecord;

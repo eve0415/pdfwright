@@ -1,4 +1,5 @@
 import type { ColorSource, ColorTransformOptions } from '../../color/createColorTransform.ts';
+import type { DeviceColor } from '../../document/color.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -18,6 +19,7 @@ import { createColorTransform } from '../../color/createColorTransform.ts';
 import { D50, labToXyz } from '../../color/pcs.ts';
 import { destinationEvaluator } from '../../color/profilePipeline.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
+import { DEVICE_COMPONENTS } from '../../document/color.ts';
 import { HeldMirror, TakenCount } from '../../error/heldCount.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../../error/invalidProfileError.ts';
@@ -111,7 +113,7 @@ interface Converter {
   readonly defaultDecode?: (bitsPerComponent: number) => ReadonlyArray<number>;
 }
 
-type DeviceFamily = 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK';
+type DeviceFamily = DeviceColor['kind'];
 
 // Every conversion is relative colorimetric with black point compensation into sRGB2014.
 const TRANSFORM_OPTIONS: ColorTransformOptions = { intent: 'relativeColorimetric', blackPointCompensation: true };
@@ -187,7 +189,6 @@ const FAMILY_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
 // The family a name written as `bytes` names, or undefined for a name that names none, compared by length and then byte by byte, so that a name of any length is judged in at most as many steps as the longest family name has bytes for each spelling.
 const familyName = (bytes: Uint8Array): string | undefined => FAMILY_SPELLINGS.find(([spelling]) => nameIs(bytes, spelling))?.[1];
 
-const DEVICE_COMPONENTS: Readonly<Record<DeviceFamily, number>> = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 };
 const deviceOf = (components: number): DeviceFamily => (components === 1 ? 'DeviceGray' : components === 3 ? 'DeviceRGB' : 'DeviceCMYK');
 const profileDevice = (profile: IccProfile): DeviceFamily | undefined =>
   profile.header.colorSpace === 'Gray'
