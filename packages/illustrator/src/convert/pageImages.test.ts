@@ -4,12 +4,12 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import { InvalidArgumentError, ResourceLimitError, createBudget, loadDocument, pdfArray, pdfDate, pdfReal, pdfReference, pt } from '@pdfwright/core';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
-import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
 
 import { dcJpeg } from '../../../core/src/testing/jpegFixture.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { readIllustratorPdf } from '../read/readIllustratorPdf.ts';
+import { decodeZstandard } from '../testing/decodeZstandard.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { convertPageToItems } from './convertPageToItems.ts';
@@ -740,7 +740,7 @@ describe('convertPageToItems images', () => {
     const placement: PagePlacement = { matrix: [0, 1, -1, 0, 300, 50], clip: rectangle(200, 50, 300, 250) };
     const { placements } = convert(CMYK_PAGE, { placements: [placement] });
     const file = write(placements[0]?.item === undefined ? [] : [placements[0].item]);
-    const [group] = readIllustratorPdf(file, { zstandard: decompress }).document.layers[0]?.items ?? [];
+    const [group] = readIllustratorPdf(file, { zstandard: decodeZstandard }).document.layers[0]?.items ?? [];
     // x' = 300 − y, y' = 50 + x: the image's box from 10 40 to 30 70 lands on 230 60 to 260 80, turned a quarter.
     expect(group?.kind === 'clipGroup' ? group.items : []).toStrictEqual([
       { ...cmykRaster(cmykOf([1, 3, 5, 0, 2, 4]), alphaOf([1, 3, 5, 0, 2, 4]), { x: 230, y: 60, width: 30, height: 20 }, [3, 2]), locked: false },

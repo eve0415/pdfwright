@@ -356,9 +356,6 @@ const ILLUSTRATOR_ALLOWED = {
     sites: 1,
     why: 'D: a copy of a JS array already held, the escaped bytes of one string the model holds',
   },
-  'read/nativeTokenizer.ts: Uint8Array.from(bytes)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
-  'read/nativeTokenizer.ts: Uint8Array.from(kept)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
-  'read/nativeTokenizer.ts: Uint8Array.from(run)': { sites: 1, why: 'D: a copy of a JS array already held, never larger than that array' },
   'zstd/fseEncoder.ts: new Int16Array(size)': { sites: 1, why: 'A: at most 2^20 cells, Accuracy_Log being at most 20, checked just before (RFC 8878, 4.1.1)' },
   'zstd/fseEncoder.ts: new Uint32Array(distribution.length)': {
     sites: 1,

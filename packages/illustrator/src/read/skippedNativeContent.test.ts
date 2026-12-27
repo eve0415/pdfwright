@@ -20,6 +20,7 @@ describe('skip log', () => {
   // The text counted before the mark keeps its count and offset, and the kinds first counted after the mark disappear rather than staying with a count of 0.
   it('forgets exactly what was counted after a mark', () => {
     const log = skipLog('skip');
+    const start = log.mark();
     log.skip('text', 30, 'text');
     const mark = log.mark();
     log.skip('text', 10, 'text');
@@ -28,8 +29,12 @@ describe('skip log', () => {
     expect(log.report()).toStrictEqual([{ kind: 'text', count: 1, firstOffset: 30 }]);
     log.rollback(mark);
     expect(log.report()).toStrictEqual([{ kind: 'text', count: 1, firstOffset: 30 }]);
-    log.rollback(0);
+    log.rollback(start);
     expect(log.report()).toStrictEqual([]);
+    // The position tells that nothing has been counted since it was taken.
+    expect(log.mark()).toBe(start);
+    log.skip('text', 30, 'text');
+    expect(log.mark()).not.toBe(start);
   });
 
   it('refuses every kind but an emptied group when content is refused, naming the kind in the reason', () => {

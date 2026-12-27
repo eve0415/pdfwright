@@ -30,11 +30,15 @@ const shiftJisDecoder = (): ((bytes: Uint8Array) => string | undefined) => {
 // A name of printable ASCII has one spelling in UTF-8, Shift_JIS and the lossy UTF-8 decoding alike, so only another name can be spelled otherwise on the page.
 const spelledOnlyInAscii = (name: string): boolean => /^[\u0020-\u007e]*$/u.test(name);
 
-const spotsOf = (items: ReadonlyArray<Item<Uint8Array>>, found: Map<string, SpotColor>): void => {
+type Stops = GradientPaint['gradient']['stops'];
+
+// Many paths can share the stops of one gradient, so `walked` keeps the stops already read.
+const spotsOf = (items: ReadonlyArray<Item<Uint8Array>>, found: Map<string, SpotColor>, walked: Set<Stops>): void => {
   const paint = (value: Paint | GradientPaint | undefined): void => {
     if (value?.kind === 'spot') {
       found.set(value.spot.name, value.spot);
-    } else if (value?.kind === 'gradient') {
+    } else if (value?.kind === 'gradient' && !walked.has(value.gradient.stops)) {
+      walked.add(value.gradient.stops);
       for (const stop of value.gradient.stops) {
         paint(stop.color);
       }
@@ -49,12 +53,13 @@ const spotsOf = (items: ReadonlyArray<Item<Uint8Array>>, found: Map<string, Spot
         found.set(item.color.spot.name, item.color.spot);
       }
     } else {
-      spotsOf(item.items, found);
+      spotsOf(item.items, found, walked);
     }
   }
 };
 
-const withBytes = (items: ReadonlyArray<Item<Uint8Array>>, pairs: ReadonlyMap<string, Uint8Array>): Array<Item<Uint8Array>> => {
+// `rewritten` keeps the stops already given their bytes, so that the paths that shared a gradient's stops still share them.
+const withBytes = (items: ReadonlyArray<Item<Uint8Array>>, pairs: ReadonlyMap<string, Uint8Array>, rewritten: Map<Stops, Stops>): Array<Item<Uint8Array>> => {
   const spot = (value: SpotColor): SpotColor => {
     const nameBytes = pairs.get(value.name);
     return nameBytes === undefined ? value : { ...value, nameBytes };
@@ -66,7 +71,12 @@ const withBytes = (items: ReadonlyArray<Item<Uint8Array>>, pairs: ReadonlyMap<st
       return { ...value, paint: paint(value.paint) };
     }
     const { gradient } = value.paint;
-    return { ...value, paint: { ...value.paint, gradient: { ...gradient, stops: gradient.stops.map(stop => ({ ...stop, color: stopColor(stop.color) })) } } };
+    let stops = rewritten.get(gradient.stops);
+    if (stops === undefined) {
+      stops = gradient.stops.map(stop => ({ ...stop, color: stopColor(stop.color) }));
+      rewritten.set(gradient.stops, stops);
+    }
+    return { ...value, paint: { ...value.paint, gradient: { ...gradient, stops } } };
   };
   return items.map((item): Item<Uint8Array> => {
     if (item.kind === 'path') {
@@ -79,7 +89,7 @@ const withBytes = (items: ReadonlyArray<Item<Uint8Array>>, pairs: ReadonlyMap<st
     if (item.kind === 'raster') {
       return item.color.space === 'spot' ? { ...item, color: { ...item.color, spot: spot(item.color.spot) } } : item;
     }
-    return { ...item, items: withBytes(item.items, pairs) };
+    return { ...item, items: withBytes(item.items, pairs, rewritten) };
   });
 };
 
@@ -91,8 +101,9 @@ export const withPageColorantBytes = (
   pageSpotColorants: () => ReadonlyArray<Uint8Array>,
 ): IllustratorDocument<Uint8Array> => {
   const spots = new Map<string, SpotColor>();
+  const walked = new Set<Stops>();
   for (const layer of document.layers) {
-    spotsOf(layer.items, spots);
+    spotsOf(layer.items, spots, walked);
   }
   const wanted = [...spots.values()].filter(spot => spot.nameBytes === undefined && !spelledOnlyInAscii(spot.name));
   if (wanted.length === 0) {
@@ -138,5 +149,9 @@ export const withPageColorantBytes = (
       pairs.set(name, bytes);
     }
   }
-  return pairs.size === 0 ? document : { ...document, layers: document.layers.map(layer => ({ ...layer, items: withBytes(layer.items, pairs) })) };
+  if (pairs.size === 0) {
+    return document;
+  }
+  const rewritten = new Map<Stops, Stops>();
+  return { ...document, layers: document.layers.map(layer => ({ ...layer, items: withBytes(layer.items, pairs, rewritten) })) };
 };

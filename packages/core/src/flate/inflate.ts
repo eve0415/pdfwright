@@ -10,7 +10,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { STOP_POLL_BYTES, refuseAfter } from '../error/workBudget.ts';
+import { STOP_POLL_BYTES, WorkBudget, refuseAfter } from '../error/workBudget.ts';
 import { SpanCursor } from '../object/spanCursor.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 
@@ -40,6 +40,28 @@ export interface FlateWarning {
 export interface InflateOptions {
   /** Largest decoded size accepted, in bytes; larger output throws ResourceLimitError. Defaults to 256 MiB. */
   maxOutputBytes?: number;
+}
+
+/** Told of the buffers an inflate allocates, in bytes. */
+export interface InflateMemory {
+  /** Called with the size of a buffer just before it is allocated; an error it throws ends the inflate and reaches the caller unchanged. */
+  readonly reserve: (bytes: number) => void;
+  /** Called with the size of a buffer once it is dropped. */
+  readonly release: (bytes: number) => void;
+}
+
+/** The options of `inflateZlib`. */
+export interface InflateZlibOptions extends InflateOptions {
+  /**
+   * Told how many bytes are inflated so far, just before the output reaches each further multiple of 65,536 bytes and after every 256 deflate blocks, so that a caller can count the work or stop it.
+   * An error it throws ends the inflate and reaches the caller unchanged.
+   */
+  onOutput?: (inflatedBytes: number) => void;
+  /**
+   * Told of each buffer of the output, so that a caller can bound the memory the inflate takes: one of 256 bytes, then one of twice the size each time the output fills it, each released once it is copied into the next, and at the end the array returned.
+   * When the inflate returns, that array alone is still reserved, and when it throws, no buffer of the growing output is.
+   */
+  memory?: InflateMemory;
 }
 
 export interface ChunkedInflateOptions extends InflateOptions {
@@ -555,9 +577,24 @@ export const inflateStreamInto = (data: StreamBytes, output: InflateOutput): Inf
   isUint8Array(data) ? inflateZlibInto(data, output) : inflateBody(new BitReader(zlibSpans(data)), data.byteLength, output, 'oversubscribed');
 
 /** Decodes a zlib stream and reports recoverable wrapper warnings. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
-export const inflateZlib = (data: Uint8Array, options?: InflateOptions): InflatedZlib => {
-  const { data: inflated, warnings } = inflateZlibInto(borrowBytes(data), new InflateOutput(maxOutputBytes(options), undefined));
-  return { data: inflated, warnings };
+export const inflateZlib = (data: Uint8Array, options?: InflateZlibOptions): InflatedZlib => {
+  const onOutput = options?.onOutput;
+  // A budget without a limit, whose stop check is the caller's.
+  const meter =
+    onOutput === undefined
+      ? undefined
+      : new WorkBudget(Number.POSITIVE_INFINITY, 'max-output-bytes', 'inflated data', [
+          () => {
+            onOutput(output.length);
+          },
+        ]);
+  const output = new InflateOutput(maxOutputBytes(options), meter, options?.memory);
+  try {
+    const { data: inflated, warnings } = inflateZlibInto(borrowBytes(data), output);
+    return { data: inflated, warnings };
+  } finally {
+    output.release();
+  }
 };
 
 /** Decodes one compressed block into `output`, yielding each full chunk it holds after a symbol is decoded. */

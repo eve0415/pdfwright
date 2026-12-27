@@ -442,6 +442,55 @@ describe('zlib inflation', () => {
     }
   });
 
+  it('tells onOutput the bytes inflated before each further 65,536 and after 256 blocks, and passes on what it throws', () => {
+    const bytes = literals(200_000);
+    const seen: Array<number> = [];
+    const onOutput = (inflatedBytes: number): void => {
+      seen.push(inflatedBytes);
+    };
+    expect(inflateZlib(literalStream(bytes), { onOutput }).data).toStrictEqual(bytes);
+    // RFC 1951, 3.2.4: 300 empty stored blocks, the last of them final, then the Adler-32 checksum of no bytes, 1.
+    const blocks = Array.from({ length: 300 }, (_, index) => [index === 299 ? 1 : 0, 0, 0, 0xff, 0xff]).flat();
+    expect(inflateZlib(Uint8Array.of(0x78, 0x01, ...blocks, 0, 0, 0, 1), { onOutput })).toStrictEqual({ data: new Uint8Array(), warnings: [] });
+    expect(seen).toStrictEqual([65_535, 131_071, 196_607, 0]);
+    const stop = new Error('stop');
+    expect(() =>
+      inflateZlib(literalStream(bytes), {
+        onOutput: inflatedBytes => {
+          if (inflatedBytes > 100_000) {
+            throw stop;
+          }
+        },
+      }),
+    ).toThrow(stop);
+  });
+
+  it('reserves each buffer before it allocates it, releases it once copied, and leaves the returned array reserved', () => {
+    const bytes = literals(1000);
+    const calls: Array<number> = [];
+    let held = 0;
+    const memory = (limit: number) => ({
+      reserve: (count: number): void => {
+        if (held + count > limit) {
+          throw new ResourceLimitError('max-held-bytes', 'full');
+        }
+        held += count;
+        calls.push(count);
+      },
+      release: (count: number): void => {
+        held -= count;
+        calls.push(-count);
+      },
+    });
+    expect(inflateZlib(literalStream(bytes), { memory: memory(2024) }).data).toStrictEqual(bytes);
+    // Doubled from 256 to 1024 bytes, each with the buffer before it, then the 1000 bytes returned beside the last of them.
+    expect(calls).toStrictEqual([256, 512, -256, 1024, -512, 1000, -1024]);
+    expect(held).toBe(1000);
+    held = 0;
+    expect(() => inflateZlib(literalStream(bytes), { memory: memory(2023) })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect(held).toBe(0);
+  });
+
   it('decodes raw deflate and warns about bytes after the checksum', () => {
     const data = new TextEncoder().encode('hello hello hello');
     const compressed = compressFflate(data);

@@ -1,19 +1,105 @@
-import { ParseError } from '@pdfwright/core';
+import type { NativeWork } from './nativeWork.ts';
 
+import { ParseError } from '@pdfwright/core';
+import { allocateBytes } from '@pdfwright/core/codec';
+
+import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { isUtf8 } from '../native/nativeString.ts';
 
-/** One text line ended by CR or CR LF, which runs on past a line end that continues a literal string outside a comment and drops that continuation from its text, or the binary colour and alpha planes of a raster, with the byte offset where it starts in the native data; `alpha` is `undefined` for a raster without an alpha plane. */
-export type NativeRecord =
-  | { readonly kind: 'line'; readonly text: string; readonly offset: number }
-  | { readonly kind: 'rasterData'; readonly color: Uint8Array; readonly alpha: Uint8Array | undefined; readonly offset: number };
+import { unboundedWork } from './nativeWork.ts';
+
+/** One text line ended by CR or CR LF, which runs on past a line end that continues a literal string outside a comment and drops that continuation from its text. */
+export interface NativeLine {
+  readonly kind: 'line';
+  readonly text: string;
+  /** The byte offset in the native data where the line starts. */
+  readonly offset: number;
+}
+
+/** The binary colour and alpha planes of a raster as views of the native data, with the byte offset where they start in it; `alpha` is `undefined` for a raster without an alpha plane. */
+export interface RasterPlanes {
+  readonly kind: 'rasterData';
+  readonly color: Uint8Array;
+  readonly alpha: Uint8Array | undefined;
+  readonly offset: number;
+}
+
+export type NativeRecord = NativeLine | RasterPlanes;
+
+/** The most bytes one native line may span, 32 MiB, far more than any line this package writes or files saved by Illustrator hold. A line rewritten with octal escapes is at most four times as long, which every engine holds in one string. */
+export const NATIVE_LINE_LIMIT = 33_554_432;
+
+// The charge of finding one line, beside its bytes.
+const LINE_WEIGHT = 16;
+// A line longer than this is checked against what the read may hold before it is decoded, at the most bytes its copies can take at once for each byte it spans: 2 for the text decoded first, 4 for the runs continuedLine compares, and 12 for the line it writes, with four bytes for one and the buffer copied into one of twice its size.
+const LONG_LINE = 65_536;
+const LONG_LINE_WEIGHT = 18;
+const BACKSLASH_WINDOW = 4096;
 
 const decoder = new TextDecoder();
 // The raster size line: width and height, bits per component, component count and whether an alpha plane follows the colour plane, as observed in files saved by Illustrator 28 to 31 and in this package's output.
 const RASTER_SIZE = /^\[[^\]]*\]\s+0 0\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+(\d+)\s+\d+\s+([01])\s+/u;
 const BEGIN_DATA = /^%%BeginData: (\d+)$/u;
+const PERCENT = 37;
 
 const octalDigit = (code: number | undefined): number | undefined => (code !== undefined && code >= 48 && code <= 55 ? code - 48 : undefined);
+
+// Bytes appended to one buffer, which doubles as it fills.
+class ByteSink {
+  private buffer: Uint8Array<ArrayBuffer> = new Uint8Array(64);
+  private used = 0;
+
+  get length(): number {
+    return this.used;
+  }
+
+  private reserve(count: number): void {
+    const needed = this.used + count;
+    if (needed > this.buffer.length) {
+      const grown = allocateBytes(Math.max(needed, 2 * this.buffer.length), 'a native line');
+      grown.set(this.buffer.subarray(0, this.used));
+      this.buffer = grown;
+    }
+  }
+
+  put(byte: number): void {
+    this.reserve(1);
+    this.buffer[this.used++] = byte;
+  }
+
+  append(bytes: Uint8Array): void {
+    this.reserve(bytes.length);
+    this.buffer.set(bytes, this.used);
+    this.used += bytes.length;
+  }
+
+  view(): Uint8Array {
+    return this.buffer.subarray(0, this.used);
+  }
+
+  clear(): void {
+    this.used = 0;
+  }
+}
+
+const checkLineLength = (length: number, start: number): void => {
+  if (length > NATIVE_LINE_LIMIT) {
+    throw new IllustratorResourceLimitError(
+      'native-line-length',
+      `native line at native byte ${String(start)} is longer than ${String(NATIVE_LINE_LIMIT)} bytes`,
+      start,
+    );
+  }
+};
+
+const checkLineRoom = (length: number, work: NativeWork): void => {
+  if (length > LONG_LINE) {
+    work.checkRoom(length * LONG_LINE_WEIGHT);
+  }
+};
+
+const unclosedLine = (start: number): ParseError => new ParseError('native line is missing its closing CR', start);
 
 interface Line {
   readonly text: string;
@@ -23,27 +109,33 @@ interface Line {
 
 // PostScript Language Reference, 3.2.2: inside a literal string, a backslash before an end-of-line marker (CR, LF or CR LF) is dropped with it, so a string may run on past the CR that would end a native line.
 // Inside a string, keep UTF-8 runs and octal runs as written. Express mixed runs and invalid raw UTF-8 as octal so the literal parser can recover their bytes.
-const continuedLine = (bytes: Uint8Array, start: number): Line => {
-  const kept: Array<number> = [];
-  const run: Array<number> = [];
-  const written: Array<number> = [];
+const continuedLine = (bytes: Uint8Array, start: number, work: NativeWork): Line => {
+  // Where a continued line ends is known only once it is read, so its length is checked as it grows.
+  const checkLength = (length: number): void => {
+    checkLineLength(length, start);
+    checkLineRoom(length, work);
+  };
+  const kept = new ByteSink();
+  const run = new ByteSink();
+  const written = new ByteSink();
   let raw = 0;
   let octal = 0;
   const flush = (): void => {
     if (run.length === 0) {
       return;
     }
-    if (octal === run.length || (raw === run.length && isUtf8(Uint8Array.from(run)))) {
-      for (const value of raw === run.length ? run : written) {
-        kept.push(value);
-      }
+    if (octal === run.length || (raw === run.length && isUtf8(run.view()))) {
+      kept.append((raw === run.length ? run : written).view());
     } else {
-      for (const value of run) {
-        kept.push(92, 48 + (value >> 6), 48 + ((value >> 3) & 7), 48 + (value & 7));
+      for (const value of run.view()) {
+        kept.put(92);
+        kept.put(48 + (value >> 6));
+        kept.put(48 + ((value >> 3) & 7));
+        kept.put(48 + (value & 7));
       }
     }
-    run.length = 0;
-    written.length = 0;
+    run.clear();
+    written.clear();
     raw = 0;
     octal = 0;
   };
@@ -51,6 +143,7 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
   let position = start;
   let byte = bytes[position];
   while (byte !== undefined && byte !== 13) {
+    checkLength(position - start);
     if (depth > 0 && byte === 92) {
       const next = bytes[position + 1];
       let code = 0;
@@ -64,38 +157,38 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
       if (next === 13 || next === 10) {
         position += next === 13 && bytes[position + 2] === 10 ? 3 : 2;
       } else if (code % 256 > 127) {
-        run.push(code % 256);
-        written.push(...bytes.subarray(position, position + 1 + digits));
+        run.put(code % 256);
+        written.append(bytes.subarray(position, position + 1 + digits));
         octal++;
         position += 1 + digits;
       } else if (next !== undefined && next > 127) {
         // A backslash before a character without an escape is dropped.
-        run.push(next);
-        written.push(byte, next);
+        run.put(next);
+        written.put(byte);
+        written.put(next);
         position += 2;
       } else {
         flush();
         // An escape is kept whole, so an escaped parenthesis or backslash neither opens nor closes the string.
-        kept.push(byte);
+        kept.put(byte);
         if (next !== undefined) {
-          kept.push(next);
+          kept.put(next);
         }
         position += 2;
       }
     } else if (depth > 0 && byte > 127) {
-      run.push(byte);
-      written.push(byte);
+      run.put(byte);
+      written.put(byte);
       raw++;
       position++;
     } else if (depth === 0 && byte === 37) {
       // A % outside a literal string starts a PostScript comment, which runs to the end of the line with no string syntax, so its bytes are kept as written and its CR ends the line.
       const cr = bytes.indexOf(13, position);
       if (cr === -1) {
-        throw new ParseError('native line is missing its closing CR', start);
+        throw unclosedLine(start);
       }
-      for (const value of bytes.subarray(position, cr)) {
-        kept.push(value);
-      }
+      checkLength(cr - start);
+      kept.append(bytes.subarray(position, cr));
       position = cr;
     } else {
       flush();
@@ -104,16 +197,17 @@ const continuedLine = (bytes: Uint8Array, start: number): Line => {
       } else if (byte === 41 && depth > 0) {
         depth--;
       }
-      kept.push(byte);
+      kept.put(byte);
       position++;
     }
     byte = bytes[position];
   }
   if (byte === undefined) {
-    throw new ParseError('native line is missing its closing CR', start);
+    throw unclosedLine(start);
   }
+  checkLength(position - start);
   flush();
-  return { text: decoder.decode(Uint8Array.from(kept)), end: position };
+  return { text: decoder.decode(kept.view()), end: position };
 };
 
 /** The length of the alpha plane after the colour plane, `undefined` when the raster has none, read from the line just before `%%BeginData`. */
@@ -132,32 +226,130 @@ const alphaLength = (sizeLine: { readonly text: string; readonly offset: number 
   return dimensions[4] === '1' ? pixels : undefined;
 };
 
-/** Reads records ended by CR or CR LF, joining a record whose literal string, outside a comment, a backslash continues past its line end, while treating the colour and alpha planes following `XI\n` as binary. */
-export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
-  const records: Array<NativeRecord> = [];
-  let position = 0;
+/**
+ * Reads the records of native data from one line's start to another, one at a time, holding only the record it stands on.
+ * Records end with CR or CR LF. One whose literal string, outside a comment, a backslash continues past its line end is joined, and the colour and alpha planes following `XI\n` are binary. Reading a range again gives the same records.
+ */
+export class NativeScanner {
+  /** Whether the record the scanner stands on is a raster's data, which has no text. */
+  binary = false;
+  /** The byte offset where the record starts. */
+  offset = 0;
+  /** The byte offset where the next record starts. */
+  position: number;
+
+  private readonly bytes: Uint8Array;
+  private readonly limit: number;
+  private readonly work: NativeWork;
+  private lineEnd = 0;
+  private decoded: string | undefined;
+  private data: RasterPlanes | undefined;
+  // The last backslash found, and where the search for the next one goes on: no other lies between them.
+  private backslash = -1;
+  private searched = 0;
   // Only the line just before %%BeginData sizes the data, so a raster never takes the size of an earlier raster or of a comment.
-  let previous: { readonly text: string; readonly offset: number } | undefined;
-  while (position < bytes.length) {
-    const start = position;
+  private previous = -1;
+  private previousEnd = -1;
+
+  constructor(bytes: Uint8Array, work: NativeWork, start = 0, end: number = bytes.length) {
+    this.bytes = bytes;
+    this.work = work;
+    this.position = start;
+    this.limit = end;
+  }
+
+  /** The text of the line the scanner stands on, decoded when first asked for. */
+  get text(): string {
+    this.decoded ??= this.textOf(this.offset, this.lineEnd);
+    return this.decoded;
+  }
+
+  /** Whether the line can end in a comma and white space, told from its bytes so that no other line is decoded to find out. */
+  get mayEndInComma(): boolean {
+    const last = this.bytes[this.lineEnd - 1] ?? 0;
+    return last === 44 || last <= 32 || last > 127;
+  }
+
+  /** The first byte of the line. */
+  get first(): number | undefined {
+    return this.bytes[this.offset];
+  }
+
+  // Text whose bytes are not UTF-8 is read again as continuedLine writes it.
+  private textOf(start: number, end: number): string {
+    checkLineRoom(end - start, this.work);
+    const text = decoder.decode(this.bytes.subarray(start, end));
+    return text.includes('\\') || text.includes('\uFFFD') ? continuedLine(this.bytes, start, this.work).text : text;
+  }
+
+  // Whether the line from `start` to `cr` holds a backslash. The search runs a short way past the line, for the lines after it, and no further, so that a scanner of a few lines does not search the rest of the data.
+  private holdsBackslash(start: number, cr: number): boolean {
+    while (this.backslash < start) {
+      const from = Math.max(this.searched, start);
+      if (from >= cr) {
+        return false;
+      }
+      const window = this.bytes.subarray(from, Math.max(cr, from + BACKSLASH_WINDOW));
+      const found = window.indexOf(92);
+      this.searched = from + (found === -1 ? window.length : found + 1);
+      this.backslash = found === -1 ? this.backslash : from + found;
+    }
+    return this.backslash < cr;
+  }
+
+  /** Moves to the next record and returns whether there is one. */
+  advance(): boolean {
+    const { bytes } = this;
+    const pending = this.data;
+    if (pending !== undefined && !this.binary) {
+      this.binary = true;
+      this.offset = pending.offset;
+      return true;
+    }
+    this.binary = false;
+    this.data = undefined;
+    const start = this.position;
+    if (start >= this.limit) {
+      return false;
+    }
     const cr = bytes.indexOf(13, start);
     if (cr === -1) {
-      throw new ParseError('native line is missing its closing CR', start);
+      throw unclosedLine(start);
     }
-    const plain = bytes.subarray(start, cr);
-    const text = plain.includes(92) ? undefined : decoder.decode(plain);
-    const { text: line, end: lineEnd } = text === undefined || text.includes('\uFFFD') ? continuedLine(bytes, start) : { text, end: cr };
-    records.push({ kind: 'line', text: line, offset: start });
+    checkLineLength(cr - start, start);
+    let end = cr;
+    this.decoded = undefined;
+    if (this.holdsBackslash(start, cr)) {
+      const line = continuedLine(bytes, start, this.work);
+      end = line.end;
+      this.decoded = line.text;
+    }
+    this.offset = start;
+    this.lineEnd = end;
     // Files saved by Illustrator on Windows end most lines with CR LF and some with CR alone.
-    const afterCr = lineEnd + 1;
-    position = bytes[afterCr] === 10 ? afterCr + 1 : afterCr;
-    const sizeLine = previous;
-    previous = { text: line, offset: start };
-    const begin = BEGIN_DATA.exec(line);
-    if (begin === null) {
-      continue;
+    const afterCr = end + 1;
+    this.position = bytes[afterCr] === 10 ? afterCr + 1 : afterCr;
+    this.work.charge(this.position - start + LINE_WEIGHT);
+    // Only a line that starts with %%B can be %%BeginData.
+    const data = bytes[start] === PERCENT && bytes[start + 1] === PERCENT && bytes[start + 2] === 66 ? this.planesAfter(start, afterCr) : undefined;
+    this.previous = start;
+    this.previousEnd = end;
+    if (data !== undefined) {
+      this.data = data.record;
+      this.position = data.end;
+      this.previous = -1;
     }
-    const alphaPixels = alphaLength(sizeLine, start);
+    return true;
+  }
+
+  // Finds the planes that follow a %%BeginData line, which starts at `start` and whose CR ends at `afterCr`, and where they end; undefined for another line.
+  private planesAfter(start: number, afterCr: number): { readonly record: RasterPlanes; readonly end: number } | undefined {
+    const begin = BEGIN_DATA.exec(this.text);
+    if (begin === null) {
+      return undefined;
+    }
+    const { bytes, position, previous } = this;
+    const alphaPixels = alphaLength(previous === -1 ? undefined : { text: this.textOf(previous, this.previousEnd), offset: previous }, start);
     // The count runs from the byte after the CR, so after CR LF it covers the LF, and then XI LF and the colour plane.
     const count = Number(begin[1]);
     const colorStart = position + 3;
@@ -172,79 +364,83 @@ export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
     if (end > bytes.length) {
       throw new ParseError('truncated raster data', bytes.length);
     }
-    const alpha = alphaPixels === undefined ? undefined : bytes.slice(alphaStart, end);
-    records.push({ kind: 'rasterData', color: bytes.slice(colorStart, alphaStart), alpha, offset: position });
-    previous = undefined;
-    position = end;
+    const alpha = alphaPixels === undefined ? undefined : bytes.subarray(alphaStart, end);
+    return { record: { kind: 'rasterData', color: bytes.subarray(colorStart, alphaStart), alpha, offset: position }, end };
+  }
+
+  /** Moves to the next record and returns it, or undefined after the last. */
+  next(): NativeRecord | undefined {
+    if (!this.advance()) {
+      return undefined;
+    }
+    return this.binary && this.data !== undefined ? this.data : { kind: 'line', text: this.text, offset: this.offset };
+  }
+}
+
+/** Every record of the native data, as `NativeScanner` reads them. */
+export const tokenizeNative = (bytes: Uint8Array): Array<NativeRecord> => {
+  const scanner = new NativeScanner(bytes, unboundedWork());
+  const records: Array<NativeRecord> = [];
+  for (let record = scanner.next(); record !== undefined; record = scanner.next()) {
+    records.push(record);
   }
   return records;
 };
 
 // PostScript Language Reference, 3.2.2: the escapes that stand for a control character.
-const LETTER_ESCAPES: ReadonlyMap<string, number> = new Map([
-  ['n', 10],
-  ['r', 13],
-  ['t', 9],
-  ['b', 8],
-  ['f', 12],
+const LETTER_ESCAPES: ReadonlyMap<number, number> = new Map([
+  [110, 10],
+  [114, 13],
+  [116, 9],
+  [98, 8],
+  [102, 12],
 ]);
 const encoder = new TextEncoder();
 // A name's bytes are UTF-8, and a byte order mark at their start is part of the name.
 const nameDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
-
-const appendUtf8 = (bytes: Array<number>, text: string): void => {
-  for (const byte of encoder.encode(text)) {
-    bytes.push(byte);
-  }
-};
 
 /** Unescapes a PostScript literal string into its bytes; `offset` locates the line holding it for a `ParseError`. */
 export const parseNativeLiteralBytes = (literal: string, offset: number): Uint8Array => {
   if (!literal.startsWith('(') || !literal.endsWith(')')) {
     throw new ParseError('expected a PostScript literal string', offset);
   }
-  const end = literal.length - 1;
-  if (!literal.includes('\\')) {
-    return encoder.encode(literal.slice(1, end));
+  const bytes = encoder.encode(literal.slice(1, -1));
+  let index = bytes.indexOf(92);
+  if (index === -1) {
+    return bytes;
   }
-  // An octal escape codes one byte of the name rather than a character, so the name is rebuilt as bytes.
-  const bytes: Array<number> = [];
-  let run = 1;
-  for (let index = 1; index < end; index++) {
-    if (literal.charAt(index) !== '\\') {
+  // An octal escape codes one byte of the name rather than a character, so the name is rebuilt as bytes. No byte of a longer UTF-8 sequence is a backslash, and no escape stands for more bytes than it takes, so the string is unescaped in place.
+  let used = index;
+  while (index < bytes.length) {
+    const byte = bytes[index++] ?? 0;
+    if (byte !== 92) {
+      bytes[used++] = byte;
       continue;
     }
-    appendUtf8(bytes, literal.slice(run, index));
-    index++;
     // A backslash before the final parenthesis escapes it, so nothing closes the string.
-    if (index === end) {
+    if (index === bytes.length) {
       throw new ParseError('unterminated PostScript literal string', offset);
     }
     // PostScript Language Reference, 3.2.2: \ddd is one to three octal digits with high-order overflow ignored, \n, \r, \t, \b and \f are control characters, a backslash before a line feed is dropped with it, and a backslash before any other character is dropped.
     let code = 0;
     let digits = 0;
-    let digit = octalDigit(literal.charCodeAt(index));
+    let digit = octalDigit(bytes[index]);
     while (digit !== undefined && digits < 3) {
       code = code * 8 + digit;
       digits++;
       index++;
-      digit = octalDigit(literal.charCodeAt(index));
+      digit = octalDigit(bytes[index]);
     }
     if (digits > 0) {
-      bytes.push(code % 256);
-      run = index;
-      index--;
+      bytes[used++] = code % 256;
       continue;
     }
-    const escaped = literal.charAt(index);
-    const letter = LETTER_ESCAPES.get(escaped);
-    if (letter !== undefined) {
-      bytes.push(letter);
+    const escaped = bytes[index++] ?? 0;
+    if (escaped !== 10) {
+      bytes[used++] = LETTER_ESCAPES.get(escaped) ?? escaped;
     }
-    run = letter !== undefined || escaped === '\n' ? index + 1 : index;
   }
-  appendUtf8(bytes, literal.slice(run, end));
-  return Uint8Array.from(bytes);
+  return bytes.slice(0, used);
 };
 
 /** Decodes a UTF-8 name from a PostScript literal string. */

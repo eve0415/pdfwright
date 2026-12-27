@@ -100,6 +100,9 @@ const entries = {
   '@pdfwright/illustrator': await import('@pdfwright/illustrator'),
 };
 
+// fzstd takes an output buffer second, where the reader gives the most bytes it accepts.
+const zstandard = (frame: Uint8Array): Uint8Array => decompress(frame);
+
 // Reading a manifest throws when its exports and publishConfig.exports name different subpaths.
 const manifests = Object.entries(import.meta.glob('../packages/*/package.json', { eager: true })).map(([file, module]) =>
   readManifest(file, 'default' in module ? module.default : undefined),
@@ -1258,7 +1261,7 @@ describe('@pdfwright/illustrator', () => {
       lastModified,
     });
     expect(digest).toHaveLength(16);
-    const read = readIllustratorPdf(document.save({ fileIdentifier: [digest, digest] }).toBytes(), { zstandard: decompress });
+    const read = readIllustratorPdf(document.save({ fileIdentifier: [digest, digest] }).toBytes(), { zstandard });
     expect(read.document.layers.map(({ name, items }) => ({ name, fills: items.map(item => (item.kind === 'path' ? item.fill : item)) }))).toStrictEqual([
       { name: 'Attached', fills: [{ ...fill, overprint: false }] },
     ]);
@@ -1309,7 +1312,7 @@ describe('@pdfwright/illustrator', () => {
       lastModified,
     });
 
-    const read = readIllustratorPdf(bytes, { zstandard: decompress });
+    const read = readIllustratorPdf(bytes, { zstandard });
     expect(read.skipped).toStrictEqual([]);
     expect(
       read.document.layers.map(({ name, visible, items }) => ({ name, visible, fills: items.map(item => (item.kind === 'path' ? item.fill : item)) })),
@@ -1343,7 +1346,7 @@ describe('@pdfwright/illustrator', () => {
       lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
     });
 
-    const read = readIllustratorPdf(bytes, { zstandard: decompress });
+    const read = readIllustratorPdf(bytes, { zstandard });
     expect([read.skipped, read.document.layers.map(({ items }) => items)]).toStrictEqual([
       [],
       [
@@ -1380,7 +1383,7 @@ describe('@pdfwright/illustrator', () => {
       lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 12, minute: 0, second: 0, offset: 'Z' }),
     });
 
-    const read = readIllustratorPdf(bytes, { zstandard: decompress });
+    const read = readIllustratorPdf(bytes, { zstandard });
     expect([read.skipped, read.document.layers.map(({ items }) => items)]).toStrictEqual([
       [],
       [
