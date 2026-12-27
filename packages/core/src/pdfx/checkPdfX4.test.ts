@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
+import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
@@ -182,12 +183,12 @@ describe('pdfx structural checker', () => {
   });
 
   it('leaves the LZW rule unchecked when rereading a filter exceeds the stream resolution limit', () => {
-    // Object 11 warms the cache for object 10, then object 60, whose 3,273 bytes of syntax cost 131,048 of the cache's 131,072 bytes, evicts the whole chain before the rule reads Filter.
-    const catalog = '/Private[60 0 R 50 0 R 11 0 R]';
-    const filter = { number: 50, body: streamBody('/Filter 10 0 R', '') };
+    // Object 11 warms the cache for object 10, which object 50 names, then object 60, whose 3,273 bytes of syntax cost 131,048 of the cache's 131,072 bytes, evicts the whole chain before the rule reads the Filter of object 51.
+    const catalog = '/Private[51 0 R 60 0 R 50 0 R 11 0 R]';
+    const filters = [50, 51].map(number => ({ number, body: streamBody('/Filter 10 0 R', '') }));
     const filler = { number: 60, body: `(${'x'.repeat(3271)})` };
     const report = (depth: number) =>
-      checkPdfX4(raw({ catalog, extra: [...streamResolutionChain(10, depth), filter, filler] }, { parsedObjectCacheBytes: 128 * 1024 }));
+      checkPdfX4(raw({ catalog, extra: [...streamResolutionChain(10, depth), ...filters, filler] }, { parsedObjectCacheBytes: 128 * 1024 }));
     const atLimit = report(32);
     expect(report(33)).toStrictEqual({
       ...atLimit,
@@ -222,6 +223,58 @@ describe('pdfx structural checker', () => {
           finding.rule === 'X4-OI-PROFILE' ? { ...finding, status: 'not-checked', detail: 'DestOutputProfile could not be read' } : finding,
         ),
       });
+    });
+  });
+
+  // Object 7 has generation 0, so a reference naming generation 1 cannot be read, and object 8 does not parse.
+  describe('entries that cannot be read', () => {
+    const extra = [
+      { number: 7, body: '<<>>' },
+      { number: 8, body: '(unterminated' },
+    ];
+    const intentRules: ReadonlyArray<PdfX4RuleId> = ['X4-OI-PRESENT', 'X4-OI-ENTRIES', 'X4-OI-PROFILE'];
+
+    it.each<[string, SourceParts, string, ReadonlyArray<PdfX4RuleId>]>([
+      ['AcroForm names another generation', { catalog: '/AcroForm 7 1 R' }, '/AcroForm<<>>', ['X4-FORMS']],
+      ['Names names another generation', { catalog: '/Names 7 1 R' }, '/Names<<>>', ['X4-JS']],
+      ['OutputIntents names another generation', { catalog: '/OutputIntents 7 1 R' }, '/OutputIntents[]', intentRules],
+      ['an output intent names another generation', { catalog: '/OutputIntents[7 1 R]' }, '/OutputIntents[]', intentRules],
+    ])('leaves only the rules that need them not checked when %s', (_, parts, readable, rules) => {
+      const report = checkPdfX4(raw({ ...parts, extra }));
+      const baseline = checkPdfX4(raw({ catalog: readable, extra }));
+      expect(report.findings.filter(item => !rules.includes(item.rule))).toStrictEqual(baseline.findings.filter(item => !rules.includes(item.rule)));
+      expect(report.findings.filter(item => rules.includes(item.rule)).map(item => [item.rule, item.status, item.detail])).toStrictEqual(
+        rules.map(rule => [
+          rule,
+          'not-checked',
+          'an object this rule needs could not be read: reference 7 1 R names generation 1, but the in-use entry has generation 0',
+        ]),
+      );
+    });
+
+    it('leaves the output intent rules not checked when an intent does not parse', () => {
+      const document = raw({ catalog: '/OutputIntents[8 0 R]', extra });
+      expect(intentRules.map(rule => statusOf(document, rule))).toStrictEqual(['not-checked', 'not-checked', 'not-checked']);
+    });
+
+    it('checks a GTS_PDFX intent after one that cannot be read', () => {
+      const document = raw({ catalog: '/OutputIntents[7 1 R<</S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)>>]', extra });
+      expect(intentRules.map(rule => statusOf(document, rule))).toStrictEqual(['passed', 'passed', 'violation']);
+    });
+
+    it('finds a JavaScript action when Names cannot be read', () => {
+      expect(finding(raw({ catalog: '/Names 7 1 R/OpenAction<</S/JavaScript/JS(x)>>', extra }), 'X4-JS')).toMatchObject({
+        status: 'violation',
+        detail: 'JavaScript action was found',
+      });
+    });
+
+    it('ends the check when the budget runs out inside a rule', () => {
+      const document = raw({ catalog: '/AcroForm 9 0 R', extra: [{ number: 9, body: `<<>>%${'x'.repeat(100_000)}` }] }, { parsedObjectCacheBytes: 0 });
+      const spent = createBudget([document]);
+      spent.run(() => checkPdfX4(document));
+      const limited = createBudget([document], { maxProcessedBytes: spent.processedBytes.spent - 1 });
+      expect(() => limited.run(() => checkPdfX4(document))).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
     });
   });
 
@@ -548,6 +601,62 @@ describe('pdfx structural checker', () => {
       const entry = finding(raw({ page: `${boxes}/Resources<<>>` }), 'X4-BOXES');
       expect(entry?.status).toBe(status);
       expect(entry?.detail).toMatch(detail);
+    });
+
+    // Object 7 has generation 0 and is no number, and object 8 does not parse.
+    it.each<[string, string, 'violation' | 'passed' | 'not-checked', RegExp]>([
+      ['holds a string', '/TrimBox[0 0 (a) 3]', 'violation', /malformed: the TrimBox of page 3 0 R\[2\] must be a number/],
+      ['has three numbers', '/TrimBox[0 0 3]', 'violation', /malformed: the TrimBox of page 3 0 R is not an array of four numbers/],
+      ['holds a reference to a dictionary', '/TrimBox[0 0 7 0 R 3]', 'violation', /malformed: the TrimBox of page 3 0 R\[2\] must be a number/],
+      ['names another generation', '/TrimBox 7 1 R', 'not-checked', /could not be read: reference 7 1 R/],
+      ['holds a number that names another generation', '/TrimBox[0 0 7 1 R 3]', 'not-checked', /could not be read: reference 7 1 R/],
+      ['names an object that does not parse', '/TrimBox 8 0 R', 'not-checked', /could not be read: unterminated/],
+      ['is right beside a UserUnit that names another generation', '/TrimBox[0 0 3 3]/UserUnit 7 1 R', 'passed', /inside/],
+      ['holds a string beside a number that names another generation', '/TrimBox[7 1 R 0 (a) 3]', 'violation', /malformed: the TrimBox of page 3 0 R\[2\]/],
+      ['is malformed beside a box that names another generation', '/TrimBox[0 0 (a) 3]/ArtBox 7 1 R', 'violation', /malformed: the TrimBox of page 3 0 R\[2\]/],
+      ['is missing beside a CropBox that names another generation', '/CropBox 7 1 R', 'violation', /either TrimBox or ArtBox/],
+      ['stands beside an ArtBox and a BleedBox that names another generation', '/TrimBox[0 0 3 3]/ArtBox[0 0 3 3]/BleedBox 7 1 R', 'violation', /not both/],
+      ['stands beside an ArtBox whose number names another generation', '/TrimBox[0 0 3 3]/ArtBox[0 0 7 1 R 3]', 'violation', /not both/],
+      ['leaves MediaBox beside a BleedBox that names another generation', '/TrimBox[0 0 200 200]/BleedBox 7 1 R', 'violation', /beyond MediaBox/],
+      ['leaves BleedBox beside a MediaBox that names another generation', '/MediaBox 7 1 R/BleedBox[0 0 3 3]/TrimBox[0 0 3 4]', 'violation', /beyond BleedBox/],
+      ['leaves CropBox beside a TrimBox that names another generation', '/CropBox[0 0 3 3]/ArtBox[0 0 3 4]/TrimBox 7 1 R', 'violation', /beyond CropBox/],
+      ['is right beside an ArtBox that names another generation', '/TrimBox[0 0 3 3]/ArtBox 7 1 R', 'not-checked', /could not be read: reference 7 1 R/],
+      ['is right beside a BleedBox that names another generation', '/TrimBox[0 0 3 3]/BleedBox 7 1 R', 'not-checked', /could not be read: reference 7 1 R/],
+    ])('checks a page whose box %s', (_, page, status, detail) => {
+      const document = raw({
+        page: `${page}/Resources<<>>`,
+        extra: [
+          { number: 7, body: '<<>>' },
+          { number: 8, body: '(unterminated' },
+        ],
+      });
+      const entry = finding(document, 'X4-BOXES');
+      expect([entry?.status, entry?.location]).toStrictEqual([status, status === 'passed' ? undefined : 'page 0']);
+      expect(entry?.detail).toMatch(detail);
+    });
+
+    it('names the first page with a wrong box after one whose box cannot be read', () => {
+      const results = ['[0 0 100 101]', '[0 0 100 100]'].map(third => {
+        const { bytes } = buildPdf([
+          {
+            xref: 'classic',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 100 100]/Resources<<>>>>' },
+              { number: 3, body: '<</Type/Page/Parent 2 0 R/TrimBox 2 1 R>>' },
+              { number: 4, body: '<</Type/Page/Parent 2 0 R/TrimBox 2 2 R>>' },
+              { number: 5, body: `<</Type/Page/Parent 2 0 R/TrimBox${third}>>` },
+            ],
+            trailer: '/Root 1 0 R',
+          },
+        ]);
+        const entry = finding(loadDocument(bytes), 'X4-BOXES');
+        return [entry?.status, entry?.location];
+      });
+      expect(results).toStrictEqual([
+        ['violation', 'page 2'],
+        ['not-checked', 'page 0'],
+      ]);
     });
 
     it('names the first page whose box is wrong', () => {
@@ -878,6 +987,40 @@ describe('pdfx structural checker', () => {
       expect([statusWith(broken, lzwStream), statusWith(lzwStream, broken)]).toStrictEqual(expected);
     });
 
+    // Object 10 is named twice, once as each kind of dictionary; only one of the two reaches stream 11, which holds the LZW inline image.
+    it.each<[string, string, string, string]>([
+      [
+        'the appearances of one annotation and the appearance states of another',
+        '<</N 12 0 R/On 11 0 R>>',
+        '/Subtype/Square/AP 10 0 R',
+        '/Subtype/Square/AP<</N 10 0 R>>',
+      ],
+      [
+        'the appearances of an annotation and the glyphs of a Type 3 font',
+        '<</N 12 0 R/On 11 0 R>>',
+        '/Subtype/Square/AP 10 0 R',
+        '/Subtype/Type3/CharProcs 10 0 R',
+      ],
+      ['the glyphs of a Type 3 font and the appearances of an annotation', '<</N 13 0 R>>', '/Subtype/Type3/CharProcs 10 0 R', '/Subtype/Square/AP 10 0 R'],
+    ])('finds LZW in an inline image through a dictionary that is both %s', (_, shared, first, second) => {
+      const statusWith = (order: string) =>
+        statusOf(
+          raw({
+            page: `/Resources<<>>/Extra[${order}]`,
+            extra: [
+              { number: 10, body: shared },
+              { number: 11, body: streamBody('', lzwImage) },
+              { number: 12, body: streamBody('', 'q Q') },
+              { number: 13, body: '<</On 11 0 R>>' },
+              { number: 20, body: `<<${first}>>` },
+              { number: 21, body: `<<${second}>>` },
+            ],
+          }),
+          'X4-LZW',
+        );
+      expect([statusWith('20 0 R 21 0 R'), statusWith('21 0 R 20 0 R')]).toStrictEqual(['violation', 'violation']);
+    });
+
     // Object 9 has generation 0, so a PatternType or Subtype naming generation 1 cannot be read, and the rule cannot tell whether the stream is a tiling pattern or the dictionary a Type 3 font.
     it.each<[string, string, TestObject, ReadonlyArray<string>]>([
       [
@@ -1031,6 +1174,16 @@ const budgetPdf = (objects: ReadonlyArray<TestObject>, options: LoadOptions): Lo
   );
 
 describe('the processed-bytes budget of the checker', () => {
+  it('reads no object that nothing references', () => {
+    const [short, long] = ['0', `[${'0 '.repeat(1000)}]`].map(unreferenced => {
+      const document = raw({ extra: [{ number: 4, body: unreferenced }] });
+      const budget = createBudget([document]);
+      budget.run(() => checkPdfX4(document));
+      return budget.processedBytes.spent;
+    });
+    expect(long).toBe(short);
+  });
+
   // The form is read only to look for inline images, after every rule before X4-LZW, and the rules after it find every object they read in the parsed-object cache.
   it('refuses the check when decoding a form for the LZW rule exhausts the budget', () => {
     const document = budgetPdf(
@@ -1046,7 +1199,7 @@ describe('the processed-bytes budget of the checker', () => {
     expect(() => checkPdfX4(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
 
-  // With the cache off, each reader parses identifier object 6 and its mebibyte-long comment again: the two reachability walks, the component search of the metadata and X4-OI-ENTRIES parse it four times, so a budget between four and five parses runs out at the fifth, inside the profile rule.
+  // With the cache off, each reader parses identifier object 6 and its mebibyte-long comment again: the reachability walk and X4-OI-ENTRIES parse it twice, so a budget between two and three parses runs out at the third, inside the profile rule.
   // Unreadable object 9 makes the rules that walk every reachable object return before the walk, and without pages nothing after the profile rule is charged.
   it('refuses the check when reading the output condition for the profile rule exhausts the budget', () => {
     const document = budgetPdf(
@@ -1057,7 +1210,7 @@ describe('the processed-bytes budget of the checker', () => {
         { number: 7, body: streamBody('/N 4', latin1Text(profile)) },
         { number: 9, body: '<<' },
       ],
-      { maxProcessedBytes: 4.75 * MEBIBYTE, parsedObjectCacheBytes: 0 },
+      { maxProcessedBytes: 2.75 * MEBIBYTE, parsedObjectCacheBytes: 0 },
     );
     expect(() => checkPdfX4(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });

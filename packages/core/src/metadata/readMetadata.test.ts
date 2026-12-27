@@ -395,7 +395,7 @@ describe('reading metadata of an edited document', () => {
 });
 
 describe('the processed-bytes budget of the document packet', () => {
-  // Decoding the unfiltered packet charges its raw length; the packet scan does not decode an unfiltered stream, and the data holds no packet header for the byte scan to attribute, so nothing charged follows.
+  // Decoding the unfiltered packet charges its raw length, which is past the budget before the packet is read.
   it('refuses readMetadata when reading the catalog metadata stream exhausts the budget', () => {
     const document = loadDocument(
       buildPdf([
@@ -413,6 +413,28 @@ describe('the processed-bytes budget of the document packet', () => {
     );
     expect(() => readMetadata(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
+});
+
+// 100,000 empty elements in a 1.8 MB packet, whose nodes at 512 bytes each pass the budget that decoding and scanning its text leaves.
+it('refuses a packet whose elements would take more than the budget has left', () => {
+  const text = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${'<rdf:Description/>'.repeat(100_000)}</rdf:RDF>`;
+  const bytes = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Metadata 3 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 3, body: streamBody('/Type/Metadata/Subtype/XML', text) },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+  const read = (maxProcessedBytes: number): boolean => {
+    const { xmp } = readMetadata(loadDocument(bytes, { maxProcessedBytes }), { scope: 'catalog' });
+    return xmp !== undefined && 'packet' in xmp;
+  };
+  expect(() => read(50_000_000)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+  expect(read(60_000_000)).toBe(true);
 });
 
 // The processed bytes readMetadata charges, with no parsed-object cache, so that every object it resolves is parsed and charged again.

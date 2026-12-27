@@ -26,6 +26,8 @@ The default is 160,000 XML tokens per packet, in addition to fixed limits of 64 
 
 Packets past the cap are reported as unreadable with reason `too-many-tokens`. `setMetadata` refuses to discard one unless `unreadableXmp: 'replace'` is supplied.
 
+Reading a packet also counts against `maxProcessedBytes`: its bytes, and a fixed charge for each token, attribute and element, made before each is read. A packet that passes the operation's budget throws `ResourceLimitError` with reason `max-processed-bytes` rather than being reported as unreadable.
+
 ### Scopes
 
 `readMetadata(document, { scope })` chooses how much of the file it reads.
@@ -158,6 +160,8 @@ When the packet is replaced in place, for a key the input leaves out, these are 
 
 An Info value of the wrong type or a date that does not parse is kept unless the packet or the input gives the key a value.
 
+Info text can hold characters that XML 1.0 cannot carry, such as U+0000. It is compared with the packet without them. When a packet property that occurs once agrees with that text, the property is left as it is, and when Info is taken, the packet gets that text. Either way Info is written without those characters, with the `info-characters-dropped` finding. Text that holds nothing else gives no value, so the packet's value is taken, or the key is removed when the packet has none.
+
 ### Legacy duplicates and orphans
 
 - Legacy duplicates such as `pdf:Author` are removed (`removedLegacy`).
@@ -186,7 +190,7 @@ With `revisions: 'keep'`, `supersededPackets` counts the packets an incremental 
 ### Errors
 
 - A packet that cannot be read throws `ValidationError` `xmp-unreadable` unless `unreadableXmp: 'replace'`.
-- A value XML 1.0 cannot carry throws `ValidationError` `xmp-unrepresentable`.
+- A value of the input that XML 1.0 cannot carry throws `ValidationError` `xmp-unrepresentable`.
 - A text value holding U+001B throws `InvalidArgumentError` instead, here and wherever the library writes a text string, since that character opens a language escape and no text string can hold it.
 
 Everything is validated before anything changes.
@@ -199,6 +203,7 @@ Its `findings` say what else a caller may need to know:
 
 - a direct Info dictionary made indirect (`info-not-indirect`)
 - a packet re-encoded as UTF-8 (`xmp-transcoded`)
+- characters dropped from stored Info text (`info-characters-dropped`)
 - values left as they were stored (`info-value-kept`, `xmp-value-kept`, `opaque-property-kept`)
 
 ## Cost of an edit
@@ -206,6 +211,8 @@ Its `findings` say what else a caller may need to know:
 The edit walks every object reachable from the trailer and reads every other object in use to find orphaned metadata. Parsed objects are cached up to `parsedObjectCacheBytes`, so objects that do not fit are parsed again on each pass.
 
 Stream bytes borrowed from the input cost the cache nothing, since the document keeps the input anyway. Segmented descriptors and any contiguous copies that readers need count against the cache budget.
+
+An edit that replaces properties in an existing packet reads the packet, then reads the packet it writes back to check that it holds the values. When the InstanceID is derived it writes the packet once more, there and at each save, and reads that back too. A packet written new, because the document has none or `unreadableXmp: 'replace'` discards it, is not read back.
 
 A rewrite unpacks any object stream that holds a changed object.
 

@@ -9,6 +9,7 @@ import type { XmpValue } from './xmp/readXmp.ts';
 import { describe, expect, it } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
+import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -18,6 +19,7 @@ import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { walkedPackets } from '../testing/walkedPackets.ts';
 
 import { formatUuid } from './identifiers.ts';
+import { comparableText } from './mapping.ts';
 import { readMetadata } from './readMetadata.ts';
 import { setMetadata } from './setMetadata.ts';
 
@@ -962,6 +964,65 @@ describe('setting document metadata', () => {
     ]);
   });
 
+  // XML 1.0, 2.2, production [2] Char leaves out U+0000, U+001B and U+FFFE. The dates give no authoritative side, so Info is taken where the two differ.
+  it.each([
+    ['alone', '<FEFF0041000000420020001BD83DDE00FFFE>', undefined, 'AB \u{1F600}', ['info-characters-dropped'], []],
+    ['beside the same title in the packet', '<FEFF004100420000>', 'AB', 'AB', ['info-characters-dropped'], []],
+    ['beside another title in the packet', '<FEFF004100420000>', 'C', 'AB', ['info-characters-dropped'], [{ key: 'Title', from: 'info', discarded: 'C' }]],
+    ['holding nothing else', '<FEFF00000001>', undefined, undefined, ['info-characters-dropped'], []],
+    ['holding nothing else beside a title in the packet', '<FEFF00000001>', 'C', 'C', [], [{ key: 'Title', from: 'xmp', discarded: '\u{0}\u{1}' }]],
+  ])('drops the characters XML cannot carry from a stored title %s', (_, stored, title, expected, findings, reconciled) => {
+    const xmp = title === undefined ? '' : `<dc:title><rdf:Alt><rdf:li xml:lang="x-default">${title}</rdf:li></rdf:Alt></dc:title>`;
+    const document = load(
+      '/Metadata 4 0 R',
+      [
+        { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet(xmp)) },
+        { number: 5, body: `<</Title${stored}>>` },
+      ],
+      `${ID}/Info 5 0 R`,
+    );
+    const change = setMetadata(document, { modificationDate: MODIFIED });
+    const row = readMetadata(saved(document)).properties.find(property => property.key === 'Title');
+    expect([
+      row?.info,
+      row?.xmp === undefined ? undefined : comparableText(row.xmp),
+      change.findings.map(finding => finding.code),
+      change.reconciled,
+    ]).toStrictEqual([expected, expected, findings, reconciled]);
+  });
+
+  // The packet's MetadataDate after Info's ModDate makes the packet authoritative; without them, Info wins.
+  describe.each([
+    ['Info', '', ''],
+    ['the packet', '<xmp:MetadataDate>2022-01-01T00:00:00Z</xmp:MetadataDate>', '/ModDate(D:20210101000000Z)'],
+  ])('a packet value that agrees with stored Info text once the characters XML cannot carry are dropped, where %s would win', (_, date, modified) => {
+    it.each([
+      [
+        'Title',
+        '<FEFF004100420000>',
+        '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">AB</rdf:li><rdf:li xml:lang="ja">JA</rdf:li></rdf:Alt></dc:title>',
+        'AB',
+      ],
+      ['Author', '<FEFF0041003B00420000>', '<dc:creator><rdf:Seq><rdf:li>A</rdf:li><rdf:li>B</rdf:li></rdf:Seq></dc:creator>', 'A;B'],
+      ['Author', '<FEFF00410000>', '<dc:creator><rdf:Seq><rdf:li>A</rdf:li><rdf:li>B</rdf:li></rdf:Seq></dc:creator>', 'A'],
+    ])('keeps every item of the %s property beside %s', (key, stored, property, info) => {
+      const document = load(
+        '/Metadata 4 0 R',
+        [
+          { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet(`${property}${date}`)) },
+          { number: 5, body: `<</${key}${stored}${modified}>>` },
+        ],
+        `${ID}/Info 5 0 R`,
+      );
+      const change = setMetadata(document, { modificationDate: MODIFIED });
+      const output = document.save().toBytes();
+      const row = readMetadata(loadDocument(output)).properties.find(item => item.key === key);
+      expect([latin1Text(output).includes(property), row?.info, row?.agreement, change.reconciled, change.findings.map(finding => finding.code)]).toStrictEqual(
+        [true, info, 'agree', [], ['info-characters-dropped']],
+      );
+    });
+  });
+
   it('writes a managed property that occurs twice once', () => {
     const title = '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">T</rdf:li></rdf:Alt></dc:title>';
     const document = load(
@@ -977,6 +1038,32 @@ describe('setting document metadata', () => {
     const reloaded = saved(document);
     expect([packetProperties(reloaded).filter(name => name === 'title'), codes(reloaded), infoText(reloaded, 'Title')]).toStrictEqual([['title'], [], 'T']);
   });
+
+  // Every read of a packet charges 512 bytes for each empty element, so what a thousand more of them add tells how many times the packet was read.
+  it.each([
+    // Setting reads the packet, the one written to check the values and the one with the InstanceID; saving derives the InstanceID again and reads that packet.
+    ['derived', {}, 3, 1],
+    // With the InstanceID given, the packet that checked the values is the one written.
+    ['given', { instanceId: 'uuid:given-instance' }, 2, 0],
+  ] satisfies Array<[string, SetMetadataOptions, number, number]>)(
+    'reads the packet no more often than it writes another, with a %s InstanceID',
+    (_, options, set, save) => {
+      const spent = (elements: number): readonly [number, number] => {
+        const document = load('/Metadata 4 0 R', [
+          { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', packet('<x:p xmlns:x="u"/>'.repeat(elements))) },
+        ]);
+        const setting = createBudget([document]);
+        setting.run(() => setMetadata(document, INPUT, options));
+        const saving = createBudget([document]);
+        saving.run(() => document.save().toBytes());
+        return [setting.processedBytes.spent, saving.processedBytes.spent];
+      };
+      const [setFew, saveFew] = spent(1);
+      const [setMany, saveMany] = spent(1001);
+      const perRead = 1000 * (512 + 128 + '<x:p xmlns:x="u"/>'.length);
+      expect([Math.floor((setMany - setFew) / perRead), Math.floor((saveMany - saveFew) / perRead)]).toStrictEqual([set, save]);
+    },
+  );
 
   it('writes the default RenditionClass and VersionID of a new PDF/X packet', () => {
     const document = load('');

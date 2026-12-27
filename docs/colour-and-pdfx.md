@@ -277,6 +277,7 @@ With `pdfx`, the pass:
 - preserves an existing XMP `DocumentID`, `VersionID` and `RenditionClass`
 - writes `VersionID` `1` and `RenditionClass` `default` when the packet has none
 - derives `InstanceID` deterministically from the edit
+- makes the other values of Info and XMP agree, dropping the characters XML 1.0 cannot carry from Info text it writes to both, as [Metadata](metadata.md#values-the-input-leaves-out) describes
 
 `metadataDate` and `trapped` are required because neither can be inferred from page colours.
 
@@ -351,6 +352,8 @@ The checker reports `not-checked` for:
 - optional-content configurations
 
 ISO 15930-7:2010, clause 6 sets these requirements, and the checker does not implement them.
+
+An entry that cannot be read, such as a reference to another generation or an object that does not parse, leaves only the rules that need it `not-checked`, and a violation found elsewhere is still reported. A page box that is read but is not an array of four numbers is an `X4-BOXES` violation. Each box of a page is read by itself, so one that cannot be read leaves the rule `not-checked` only when the others show no violation.
 
 These rules also report `not-checked` in the following cases:
 

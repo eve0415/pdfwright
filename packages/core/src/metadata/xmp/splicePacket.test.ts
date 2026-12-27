@@ -5,6 +5,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ValidationError } from '../../error/validationError.ts';
+import { WorkBudget } from '../../error/workBudget.ts';
 import { comparison } from '../../testing/byteComparison.ts';
 
 import { parseXmp } from './readXmp.ts';
@@ -247,6 +248,30 @@ describe('splicing managed properties into an existing packet', () => {
       expect(() => spliceKept(value)).toThrow(ValidationError);
       expect(() => spliceKept(value)).toThrow(expect.objectContaining({ reason: 'xmp-unreadable' }));
     });
+  });
+
+  // 30,000 properties in one namespace whose name is 20,000 characters long: reading that name for each of them would take 600,000,000 steps in the splice and as many when it is read back, which does not finish within the test timeout.
+  it('replaces the managed properties beside many in one long namespace', () => {
+    const uri = `urn:${'u'.repeat(20_000)}`;
+    const others = Array.from({ length: 30_000 }, (_, index) => `<a:p${String(index)}/>`).join('');
+    const start = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:a="${uri}" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">${others}`;
+    const result = splice(`${start} <pdf:Producer>a</pdf:Producer> <pdf:Author>b</pdf:Author></rdf:Description></rdf:RDF>`);
+    const written = new TextDecoder().decode(result?.bytes);
+    // Compared as a boolean, so that a failure does not print the text.
+    expect([
+      result?.removedLegacy,
+      written === `${start}</rdf:Description>${managedDescription(VALUES, { about: '', resetLanguage: false })}\n</rdf:RDF>`,
+    ]).toStrictEqual([['pdf:Author'], true]);
+  });
+
+  it('charges reading the result back as reading any packet', () => {
+    const source = `<rdf:RDF xmlns:rdf="${RDF}"><rdf:Description rdf:about="" xmlns:p="urn:p">${'<p:a/>'.repeat(20)}</rdf:Description></rdf:RDF>`;
+    const read = parseXmp(encode(source));
+    const spliced = new WorkBudget(Number.MAX_SAFE_INTEGER, 'max-processed-bytes', 'unbounded');
+    const result = read.ok ? splicePacket(read.packet, VALUES, { work: spliced }).bytes : new Uint8Array();
+    const parsed = new WorkBudget(Number.MAX_SAFE_INTEGER, 'max-processed-bytes', 'unbounded');
+    parseXmp(result, undefined, parsed);
+    expect([result.length > source.length, spliced.used]).toStrictEqual([true, parsed.used]);
   });
 
   // The result is read back, so a property the splice did not know of and left in place is caught rather than shipped.

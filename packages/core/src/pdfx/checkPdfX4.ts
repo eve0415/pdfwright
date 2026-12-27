@@ -1,8 +1,10 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { BoxName, EffectiveBox, Found, ObjectResolver } from '../document/loadedPage.ts';
+import type { PageEntry } from '../document/pageTree.ts';
 import type { DocumentMetadata } from '../metadata/readMetadata.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
@@ -11,6 +13,8 @@ import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
+import { readPageRectangle, statedBox } from '../document/loadedPage.ts';
+import { referenceLabel } from '../document/pageTree.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -19,6 +23,7 @@ import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/mapping.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
+import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
@@ -94,17 +99,43 @@ const resolvedText = (context: Context, entries: PdfDictionaryEntries, name: str
   return textOf(context.internals.objects.deref(stored), context.version);
 };
 
+const unreadObject = (error: Error): Outcome => unchecked(`an object this rule needs could not be read: ${error.message}`);
+
+// What `run` decides, or not-checked when an object it needs cannot be read, such as one a reference names by another generation; a budget running out ends the check.
+const unlessUnreadable = (run: () => Outcome): Outcome => {
+  try {
+    return run();
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
+    }
+    return unreadObject(error);
+  }
+};
+
+// The first GTS_PDFX intent. An intent before it that cannot be read is passed over, and throws only when no other is found.
 const outputIntent = (context: Context): PdfDictionaryEntries | undefined => {
   const value = context.internals.objects.deref(context.catalog.get(key('OutputIntents')));
   if (value?.kind !== 'array') {
     return undefined;
   }
+  let refused: Error | undefined;
   for (const item of value.items) {
-    const entries = entriesOf(context, item);
-    const subtype = context.internals.objects.deref(entries?.get(key('S')));
-    if (nameOf(subtype) === 'GTS_PDFX') {
-      return entries;
+    try {
+      const entries = entriesOf(context, item);
+      const subtype = context.internals.objects.deref(entries?.get(key('S')));
+      if (nameOf(subtype) === 'GTS_PDFX') {
+        return entries;
+      }
+    } catch (error: unknown) {
+      if (!isUnreadableObject(error)) {
+        throw error;
+      }
+      refused ??= error;
     }
+  }
+  if (refused !== undefined) {
+    throw refused;
   }
   return undefined;
 };
@@ -193,30 +224,107 @@ const checkProfile: Check = context => {
 const within = (inner: ReadonlyArray<number>, outer: ReadonlyArray<number>): boolean =>
   (inner[0] ?? 0) >= (outer[0] ?? 0) && (inner[1] ?? 0) >= (outer[1] ?? 0) && (inner[2] ?? 0) <= (outer[2] ?? 0) && (inner[3] ?? 0) <= (outer[3] ?? 0);
 
-const checkBoxes: Check = context => {
-  for (let index = 0; index < context.document.pageCount; index++) {
-    const boxes = context.document.page(index).boxes();
-    const print = boxes.TrimBox.explicit ? boxes.TrimBox : boxes.ArtBox;
-    if (boxes.TrimBox.explicit === boxes.ArtBox.explicit) {
-      return violation('page needs either TrimBox or ArtBox, but not both', `page ${String(index)}`);
+const boxesPassed = passed('each page has one print-area box inside its media, bleed and crop boxes');
+
+type Rectangle = EffectiveBox['rect'];
+
+/** One box of a page, read by itself: a rectangle only when all of it could be read. */
+interface PageBox {
+  readonly name: BoxName;
+  /** Whether the page has the box, undefined when that cannot be read. */
+  readonly stated: boolean | undefined;
+  readonly rect?: Rectangle;
+  /** Why the box is wrong, whatever the objects it names that cannot be read hold. */
+  readonly malformed?: string;
+  /** What reading an object the box needs threw. */
+  readonly unread?: Error;
+}
+
+const readPageBox = (objects: ObjectResolver, page: PageEntry, name: BoxName): PageBox => {
+  const where = `page ${referenceLabel(page.reference)}`;
+  let found: Found | undefined;
+  try {
+    found = statedBox(objects, page, name);
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
     }
-    if (!within(print.rect, boxes.MediaBox.rect)) {
-      return violation('print-area box extends beyond MediaBox', `page ${String(index)}`);
+    return { name, stated: undefined, unread: error };
+  }
+  if (found === undefined) {
+    // ISO 32000-1:2008, 7.7.3.3, Table 30, MediaBox: "(Required; inheritable)".
+    return name === 'MediaBox' ? { name, stated: false, malformed: `${where} has no MediaBox, on itself or on an ancestor` } : { name, stated: false };
+  }
+  let unread: Error | undefined;
+  // A number that cannot be read stands as 0, so that an item after it that is no number is still found.
+  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+    try {
+      return objects.deref(value);
+    } catch (error: unknown) {
+      if (!isUnreadableObject(error)) {
+        throw error;
+      }
+      unread ??= error;
+      return { kind: 'integer', value: 0 };
     }
-    if (boxes.BleedBox.explicit && !within(print.rect, boxes.BleedBox.rect)) {
-      return violation('print-area box extends beyond BleedBox', `page ${String(index)}`);
+  };
+  try {
+    const rect = readPageRectangle({ deref }, found.value, `the ${name} of ${where}`);
+    return unread === undefined ? { name, stated: true, rect } : { name, stated: true, unread };
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
     }
-    if (boxes.CropBox.explicit && !within(print.rect, boxes.CropBox.rect)) {
-      return violation('print-area box extends beyond CropBox', `page ${String(index)}`);
+    return { name, stated: true, malformed: error.message };
+  }
+};
+
+// What the boxes that can be read decide, and not-checked when they decide nothing and another cannot be read.
+const pageBoxes = (objects: ObjectResolver, page: PageEntry, location: string): Outcome => {
+  const media = readPageBox(objects, page, 'MediaBox');
+  const crop = readPageBox(objects, page, 'CropBox');
+  const bleed = readPageBox(objects, page, 'BleedBox');
+  const trim = readPageBox(objects, page, 'TrimBox');
+  const art = readPageBox(objects, page, 'ArtBox');
+  const boxes = [media, crop, bleed, trim, art];
+  const malformed = boxes.find(box => box.malformed !== undefined)?.malformed;
+  if (malformed !== undefined) {
+    return violation(`a page box is missing or malformed: ${malformed}`, location);
+  }
+  if (trim.stated !== undefined && trim.stated === art.stated) {
+    return violation('page needs either TrimBox or ArtBox, but not both', location);
+  }
+  for (const outer of [media, bleed, crop]) {
+    for (const { rect } of [trim, art]) {
+      if (rect !== undefined && outer.rect !== undefined && !within(rect, outer.rect)) {
+        return violation(`print-area box extends beyond ${outer.name}`, location);
+      }
     }
   }
-  return passed('each page has one print-area box inside its media, bleed and crop boxes');
+  const unread = boxes.find(box => box.unread !== undefined)?.unread;
+  return unread === undefined ? boxesPassed : { ...unreadObject(unread), location };
+};
+
+// The first page that violates the rule decides it, else the first whose boxes cannot be read.
+const checkBoxes: Check = context => {
+  let result = boxesPassed;
+  for (const [index, page] of context.internals.pages.entries()) {
+    const outcome = pageBoxes(context.internals.objects, page, `page ${String(index)}`);
+    if (outcome.status === 'violation') {
+      return outcome;
+    }
+    if (outcome.status === 'not-checked' && result.status === 'passed') {
+      result = outcome;
+    }
+  }
+  return result;
 };
 
 // Reads a name that may be an indirect reference; a reference the loader refuses reads as undefined, and the caller learns it was unresolved.
 type NameReader = (value: PdfDirectObject | undefined) => string | undefined;
 type Forbidden = (value: PdfObject, name: NameReader) => boolean;
 type Stream = Extract<PdfObject, { kind: 'stream' }>;
+type Dictionary = Extract<PdfObject, { kind: 'dictionary' }>;
 
 // Whether a rule found a forbidden value among the reachable objects, and how many references the loader refused while it looked.
 interface Scan {
@@ -279,9 +387,27 @@ const inlineLzw = (context: Context, bytes: StreamBytes | ReadonlyArray<StreamBy
 
 const indirect = (value: PdfDirectObject | undefined): boolean => value?.kind === 'reference';
 
+// Visits a value and every value inside it, without following references: a value before those inside it, and of those the last first.
+const visitValues = (object: PdfObject | undefined, visit: (value: PdfObject) => void): void => {
+  const work = object === undefined ? [] : [object];
+  for (let value = work.pop(); value !== undefined; value = work.pop()) {
+    visit(value);
+    if (value.kind === 'array') {
+      for (const item of value.items) {
+        work.push(item);
+      }
+    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
+      const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+      for (const [, child] of entries.entries()) {
+        work.push(child);
+      }
+    }
+  }
+};
+
 // ISO 32000-1:2008, 7.8.2 and 8.9.7: inline images occur in content streams, which are page contents, form XObjects, tiling patterns, annotation appearance streams and Type 3 glyph descriptions.
 // Glyph descriptions are found through the CharProcs of a Type 3 font (9.6.5, Table 112), and appearance streams through an annotation's AP entry (12.5.5, Table 168), whether or not their own dictionary carries a Subtype.
-// The walk keeps the streams and dictionaries whose entries may name a content stream, and the references in them are read only when the LZW rule asks: forms and tiling patterns in the order of the reachable objects, then glyphs and appearances in the order the walk meets them.
+// The walk keeps only the numbers of the objects that are, or hold a dictionary that may name, a content stream, and reads those objects again one at a time when the LZW rule asks, so that the content streams of a large file are never in memory together: forms and tiling patterns in the order of the reachable objects, then glyphs and appearances from the last object to the first.
 const contentStreams = (context: Context) => {
   const { objects } = context.internals;
   const subtypeKey = key('Subtype');
@@ -293,61 +419,86 @@ const contentStreams = (context: Context) => {
     const patternType = objects.deref(entries.get(patternTypeKey));
     return subtypeOf(entries) === 'Form' || (patternType?.kind === 'integer' && patternType.value === 1);
   };
-  const reachableStreams: Array<Stream> = [];
-  const holders: Array<PdfDictionaryEntries> = [];
-  return {
-    reachable: (object: PdfObject): void => {
-      if (object.kind !== 'stream') {
-        return;
+  const mayName = (value: PdfObject): value is Dictionary =>
+    value.kind === 'dictionary' && (value.entries.has(appearanceKey) || value.entries.has(charProcsKey) || indirect(value.entries.get(subtypeKey)));
+  const forms: Array<PdfReference> = [];
+  // By object number, since one object can hold several such dictionaries.
+  const holders = new Map<number, PdfReference>();
+  const streams = function* (): Generator<Stream> {
+    // The objects read already in each place that names one, so that an object many dictionaries name is read once there. One dictionary can stand in several places, each of which reaches other streams through it.
+    const read = { glyphs: new Set<number>(), appearances: new Set<number>(), appearance: new Set<number>(), entry: new Set<number>() };
+    // A stream is a content stream both as an appearance and as an entry, so one read in either place, or as a form, is read in neither again.
+    const readStream = (objectNumber: number): void => {
+      read.appearance.add(objectNumber);
+      read.entry.add(objectNumber);
+    };
+    const once = (place: keyof typeof read, value: PdfDirectObject | undefined): PdfObject | undefined => {
+      if (value?.kind !== 'reference') {
+        return value;
       }
-      const entries = object.dictionary;
-      if (indirect(entries.get(subtypeKey)) || indirect(entries.get(patternTypeKey)) || isFormOrPattern(entries)) {
-        reachableStreams.push(object);
+      if (read[place].has(value.objectNumber)) {
+        return undefined;
       }
-    },
-    visit: (value: PdfObject): void => {
-      if (value.kind === 'dictionary' && (value.entries.has(appearanceKey) || value.entries.has(charProcsKey) || indirect(value.entries.get(subtypeKey)))) {
-        holders.push(value.entries);
+      read[place].add(value.objectNumber);
+      const object = objects.deref(value);
+      if (object?.kind === 'stream' && (place === 'appearance' || place === 'entry')) {
+        readStream(value.objectNumber);
       }
-    },
-    streams: (): ReadonlySet<Stream> => {
-      const streams = new Set<Stream>();
-      const add = (value: PdfDirectObject | undefined): void => {
-        const resolved = objects.deref(value);
-        if (resolved?.kind === 'stream') {
-          streams.add(resolved);
+      return object;
+    };
+    const streamsIn = function* (entries: PdfDictionaryEntries | undefined): Generator<Stream> {
+      for (const [, entry] of entries?.entries() ?? []) {
+        const object = once('entry', entry);
+        if (object?.kind === 'stream') {
+          yield object;
         }
-      };
-      for (const object of reachableStreams) {
-        if (isFormOrPattern(object.dictionary)) {
-          streams.add(object);
-        }
       }
-      for (const entries of holders) {
-        const glyphs = subtypeOf(entries) === 'Type3' ? entriesOf(context, entries.get(charProcsKey)) : undefined;
-        for (const [, glyph] of glyphs?.entries() ?? []) {
-          add(glyph);
+    };
+    for (const form of forms) {
+      const object = objects.deref(form);
+      if (object?.kind === 'stream' && isFormOrPattern(object.dictionary)) {
+        readStream(form.objectNumber);
+        yield object;
+      }
+    }
+    for (const holder of [...holders.values()].toReversed()) {
+      const dictionaries: Array<PdfDictionaryEntries> = [];
+      visitValues(objects.deref(holder), value => {
+        if (mayName(value)) {
+          dictionaries.push(value.entries);
         }
-        const appearances = entriesOf(context, entries.get(appearanceKey));
+      });
+      for (const entries of dictionaries) {
+        if (subtypeOf(entries) === 'Type3') {
+          yield* streamsIn(dictionaryOf(once('glyphs', entries.get(charProcsKey))));
+        }
+        const appearances = dictionaryOf(once('appearances', entries.get(appearanceKey)));
         for (const name of ['N', 'R', 'D']) {
-          const appearance = appearances?.get(key(name));
-          const resolved = objects.deref(appearance);
           // Table 168: each appearance is a stream, or a subdictionary of streams keyed by appearance state.
-          if (resolved?.kind === 'dictionary') {
-            for (const [, state] of resolved.entries.entries()) {
-              add(state);
-            }
-          } else {
-            add(appearance);
+          const appearance = once('appearance', appearances?.get(key(name)));
+          if (appearance?.kind === 'stream') {
+            yield appearance;
+          } else if (appearance?.kind === 'dictionary') {
+            yield* streamsIn(appearance.entries);
           }
         }
       }
-      return streams;
+    }
+  };
+  return {
+    visit: (value: PdfObject, holder: PdfReference): void => {
+      if (mayName(value)) {
+        holders.set(holder.objectNumber, holder);
+      } else if (value.kind === 'stream') {
+        const { dictionary } = value;
+        if (indirect(dictionary.get(subtypeKey)) || indirect(dictionary.get(patternTypeKey)) || isFormOrPattern(dictionary)) {
+          forms.push(holder);
+        }
+      }
     },
+    streams,
   };
 };
-
-const javascriptAction: Forbidden = (value, name) => value.kind === 'dictionary' && name(value.entries.get(key('S'))) === 'JavaScript';
 
 const embeddedFile: Forbidden = (value, name) => {
   if (value.kind !== 'dictionary' && value.kind !== 'stream') {
@@ -372,51 +523,46 @@ interface Walk {
   readonly embedded: Scan;
   readonly external: Scan;
   // Throws what reading them throws.
-  readonly contentStreams: () => ReadonlySet<Stream>;
+  readonly contentStreams: () => Iterable<Stream>;
 }
 
-// Every rule that searches the reachable objects does so in this one walk, so each object is resolved once.
-// A JavaScript name tree decides the JavaScript rule before it searches, so the walk keeps the dictionaries with an S entry and reads their action types only when the rule asks.
+// Every rule that searches the reachable objects does so in this one walk, which resolves each object once and keeps none of them.
+// A JavaScript name tree decides the JavaScript rule before it searches, so the walk keeps the references S entries hold and reads those action types only when the rule asks.
 const walkReachable = (context: Context): Walk => {
   const actionTypeKey = key('S');
-  const actions: Array<PdfObject> = [];
+  const actionTypes: Array<PdfReference> = [];
+  let javascriptAction = false;
   const lzwFilter = search(context, (value, name) => value.kind === 'stream' && hasName(context, value.dictionary.get(key('Filter')), 'LZWDecode', name));
   const embedded = search(context, embeddedFile);
   const external = search(context, externalContent);
   const searches = [lzwFilter, embedded, external];
   const streams = contentStreams(context);
   let additionalActions = false;
-  const work: Array<PdfObject> = [];
-  for (const [number, generation] of context.reachable) {
-    const object = context.internals.objects.resolve(number, generation);
-    work.push(object);
-    streams.reachable(object);
-  }
-  for (let value = work.pop(); value !== undefined; value = work.pop()) {
-    for (const each of searches) {
-      each.visit(value);
-    }
-    if (value.kind === 'dictionary' && value.entries.has(actionTypeKey)) {
-      actions.push(value);
-    }
-    additionalActions ||= value.kind === 'dictionary' && value.entries.has(key('AA'));
-    streams.visit(value);
-    if (value.kind === 'array') {
-      for (const item of value.items) {
-        work.push(item);
+  for (const [objectNumber, generation] of context.reachable) {
+    const holder: PdfReference = { kind: 'reference', objectNumber, generation };
+    visitValues(context.internals.objects.resolve(objectNumber, generation), value => {
+      for (const each of searches) {
+        each.visit(value);
       }
-    } else if (value.kind === 'dictionary' || value.kind === 'stream') {
-      const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
-      for (const [, child] of entries.entries()) {
-        work.push(child);
+      if (value.kind === 'dictionary') {
+        const actionType = value.entries.get(actionTypeKey);
+        javascriptAction ||= nameEquals(actionType, 'JavaScript');
+        if (actionType?.kind === 'reference') {
+          actionTypes.push(actionType);
+        }
+        additionalActions ||= value.entries.has(key('AA'));
       }
-    }
+      streams.visit(value, holder);
+    });
   }
   return {
     javascript: () => {
-      const javascript = search(context, javascriptAction);
-      for (const action of actions) {
-        javascript.visit(action);
+      if (javascriptAction) {
+        return { found: true, unresolved: 0 };
+      }
+      const javascript = search(context, (value, name) => value.kind === 'reference' && name(value) === 'JavaScript');
+      for (const actionType of actionTypes) {
+        javascript.visit(actionType);
       }
       return javascript.scan();
     },
@@ -480,13 +626,21 @@ const lzw: Check = context => {
 };
 
 const javascript: Check = context => {
-  const names = entriesOf(context, context.catalog.get(key('Names')));
-  if (names?.has(key('JavaScript')) === true) {
-    return violation('the JavaScript name tree is present');
+  const names = unlessUnreadable(() =>
+    entriesOf(context, context.catalog.get(key('Names')))?.has(key('JavaScript')) === true
+      ? violation('the JavaScript name tree is present')
+      : passed('no JavaScript name tree is present'),
+  );
+  if (names.status === 'violation') {
+    return names;
   }
+  // An action found elsewhere is reported whether or not Names can be read.
   const script = globalCheck(context, walk => walk.javascript(), 'JavaScript action');
   if (script.status !== 'passed') {
     return script;
+  }
+  if (names.status !== 'passed') {
+    return names;
   }
   return context.walk().additionalActions
     ? unchecked('ISO 15930-7:2010, 6.18 sets restrictions on non-JavaScript additional actions, and this rule does not check them')
@@ -587,14 +741,15 @@ export const checkPdfX4 = (document: LoadedDocument): PdfX4Report =>
       document,
       internals,
       catalog: document.catalog(),
-      metadata: readMetadata(document),
+      // The rules read Info and the catalog's packet only.
+      metadata: readMetadata(document, { scope: 'catalog' }),
       reachable: reachable.objects,
       unreadable: reachable.unreadable.length,
       version: documentVersion(internals),
       walk: () => (walk ??= walkReachable(context)),
     };
     const findings: Array<PdfX4Finding> = pdfX4Rules.map(rule => {
-      const outcome = checks[rule.id](context);
+      const outcome = unlessUnreadable(() => checks[rule.id](context));
       return { rule: rule.id, source: rule.source, authority: rule.authority, status: outcome.status, detail: outcome.detail, location: outcome.location };
     });
     return { findings, summary: findings.some(finding => finding.status === 'violation') ? 'violations-found' : 'no-violation-found-by-these-rules' };

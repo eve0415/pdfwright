@@ -142,6 +142,8 @@ export const scanPackets = (document: DocumentInternals, roles: PacketRoles): Sc
   }
   const { store } = document.objects;
   const extents = inFileObjects(document);
+  // The headers come in file order, so those one object holds follow each other, and the object is read once however many it holds.
+  let last: { readonly extent: Extent; readonly end: number | undefined } | undefined;
   for (const hit of store.source.indexesOf(HEADER)) {
     let low = -1;
     for (let high = extents.length - 1; low < high;) {
@@ -153,7 +155,10 @@ export const scanPackets = (document: DocumentInternals, roles: PacketRoles): Sc
       }
     }
     const extent = extents[low];
-    const end = extent === undefined ? undefined : objectEnd(document, extent, extents[low + 1]);
+    if (extent !== undefined && last?.extent !== extent) {
+      last = { extent, end: objectEnd(document, extent, extents[low + 1]) };
+    }
+    const end = last?.end;
     if (extent === undefined || end === undefined || hit >= end) {
       counts.superseded++;
     } else if (decoded.get(extent.objectNumber) === undefined) {

@@ -11,7 +11,8 @@ import { parsePdfDate, pdfDateObject } from '../date/pdfDate.ts';
 import { PdfDictionaryEntries, pdfName, pdfString } from '../object/pdfObject.ts';
 
 import { pdfTextString } from './documentInfo.ts';
-import { MAPPED_ROWS, comparableText, isMappable, textItems } from './mapping.ts';
+import { MAPPED_ROWS, comparableText, isMappable, textAgrees, textItems } from './mapping.ts';
+import { representable } from './xmp/writeXmp.ts';
 import { finerThan, parseXmpDate, pdfDateText, xmpDateString, xmpDateText } from './xmp/xmpDate.ts';
 
 /** Values to reconcile across Info and XMP: modificationDate is required, omitted optional values keep stored data, and null or empty text removes it under ISO 32000-1:2008, 14.3.2 and XMP Part 3, Table 20. */
@@ -213,26 +214,41 @@ class Resolver {
     }
   }
 
-  // With no input, a side that agrees with the resolved value is left as it is and the other is written from it; where both have a value and they disagree, ISO 32000-1:2008, 14.3.2 decides, and where it cannot, Info wins, as XMP Part 3 2.1 prefers the native form when the most recent cannot be determined.
+  // Info as stored, or written without the characters XML 1.0 cannot carry when it holds any; text that holds nothing else is unknown.
+  private carriedInfo(key: MappedKey, { stored, carried }: { readonly stored: string; readonly carried: string }, writers: Writers): InfoAction {
+    if (carried === stored) {
+      return KEEP;
+    }
+    this.findings.push({ code: 'info-characters-dropped', detail: `Info ${key} holds characters that XML 1.0 cannot represent, which were dropped from it` });
+    return carried === '' ? REMOVE : { kind: 'set', value: writers.info(carried) };
+  }
+
+  // Info text is compared and written as the text the packet can carry. With no input, a side that agrees with the resolved value is left as it is and the other is written from it; where both have a value and they disagree, ISO 32000-1:2008, 14.3.2 decides, and where it cannot, Info wins, as XMP Part 3 2.1 prefers the native form when the most recent cannot be determined.
   private resolve(key: MappedKey, sides: Sides<string>, writers: Writers): KeyPlan {
     const { info, xmp } = sides;
     const row = this.row(key);
+    const carried = info === undefined ? '' : representable(info);
+    const fromInfo = (stored: string): KeyPlan => ({
+      info: this.carriedInfo(key, { stored, carried }, writers),
+      xmp: carried === '' ? REMOVE : writers.xmp(carried),
+    });
     if (xmp === undefined) {
-      return info === undefined ? BOTH_REMOVED : { info: KEEP, xmp: writers.xmp(info) };
+      return info === undefined ? BOTH_REMOVED : fromInfo(info);
     }
     const fromXmp = (): KeyPlan => ({ info: { kind: 'set', value: writers.info(xmp) }, xmp: this.keepXmp(key, () => writers.xmp(xmp)) });
     if (info === undefined) {
       return fromXmp();
     }
-    if (row?.agreement === 'agree') {
-      return { info: KEEP, xmp: this.keepXmp(key, () => writers.xmp(xmp)) };
+    if (row?.xmp !== undefined && textAgrees(key, carried, row.xmp)) {
+      return { info: this.carriedInfo(key, { stored: info, carried }, writers), xmp: this.keepXmp(key, () => writers.xmp(xmp)) };
     }
-    if (this.mapping.authority === 'xmp') {
+    // Info text of nothing but characters XML 1.0 cannot carry gives no value to write, whichever side is authoritative.
+    if (this.mapping.authority === 'xmp' || carried === '') {
       this.reconciled.push({ key, from: 'xmp', discarded: info });
       return fromXmp();
     }
-    this.discardItems(key, 'info', { value: row?.xmp, written: info });
-    return { info: KEEP, xmp: writers.xmp(info) };
+    this.discardItems(key, 'info', { value: row?.xmp, written: carried });
+    return fromInfo(info);
   }
 
   // Where the input or the packet replaces an Info value that cannot be read, the value is listed as it was stored.

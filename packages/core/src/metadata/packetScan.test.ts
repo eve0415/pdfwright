@@ -5,6 +5,7 @@ import type { PacketRoles, ScannedPackets } from './packetScan.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../document/budget.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { deflateZlib } from '../flate/deflate.ts';
@@ -176,6 +177,32 @@ describe('the processed-bytes budget of the packet scan', () => {
     );
     expect(() => readMetadata(document)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
   });
+});
+
+it('reads an object that does not parse once, however many headers it holds', () => {
+  const HEADER = '<?xpacket begin=';
+  // The object is a string that is never closed, of the same length whatever number of headers it holds.
+  const scanned = (headers: number): readonly [number, ScannedPackets | undefined] => {
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+          { number: 3, body: `(${HEADER.repeat(headers).padEnd(HEADER.length * 100, 'x')}` },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const document = loadDocument(bytes);
+    const budget = createBudget([document]);
+    const { packets } = budget.run(() => readMetadata(document));
+    return [budget.processedBytes.spent, packets === 'not-read' ? undefined : packets.scanned];
+  };
+  const [spent, one] = scanned(1);
+  const expected = { document: 0, components: 0, orphans: 0, superseded: 0, insideOtherStreams: 1 };
+  expect(one).toStrictEqual(expected);
+  expect(scanned(100)).toStrictEqual([spent, { ...expected, insideOtherStreams: 100 }]);
 });
 
 it('counts the headers of a filtered stream shared by the catalog and a component once', () => {

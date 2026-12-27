@@ -8,6 +8,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { pdfDocEncodingUnicode } from '../font/encoding/simpleEncodings.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfString } from '../object/pdfObject.ts';
+import { TextBuffer } from '../unicode/textBuffer.ts';
 
 /** Optional trailer Info values for title, creators, dates, and Trapped; absent keys and empty strings are omitted (ISO 32000-1:2008, 14.3.3), text follows 7.9.2.2 and may not hold U+001B (InvalidArgumentError), and Trapped is a name from Table 317. */
 export interface DocumentInfo {
@@ -169,37 +170,8 @@ const languageEscape = (bytes: Uint8Array, start: number, width: 1 | 2): { reado
   return { code: `${language}-${String.fromCodePoint(bytes[codes + 2] ?? 0, bytes[codes + 3] ?? 0)}`, end: codes + 4 + width };
 };
 
-// Decoded text is built a chunk of code units at a time: a string grown one character at a time keeps a node per character until it is flattened, which for a long ActualText span costs many times the text's own size.
-const CHUNK = 4096;
-
-class TextBuilder {
-  private readonly parts: Array<string> = [];
-  private units: Array<number> = [];
-
-  push(code: number): void {
-    if (code > 0xff_ff) {
-      this.units.push(0xd8_00 + Math.floor((code - 0x1_00_00) / 1024), 0xdc_00 + ((code - 0x1_00_00) % 1024));
-    } else {
-      this.units.push(code);
-    }
-    if (this.units.length >= CHUNK) {
-      this.flush();
-    }
-  }
-
-  text(): string {
-    this.flush();
-    return this.parts.join('');
-  }
-
-  private flush(): void {
-    this.parts.push(String.fromCharCode(...this.units));
-    this.units = [];
-  }
-}
-
 const readUtf16 = (bytes: Uint8Array): TextString => {
-  const text = new TextBuilder();
+  const text = new TextBuffer();
   let replaced = 0;
   const languages: Array<string> = [];
   let index = 2;
@@ -277,7 +249,7 @@ const utf8Sequence = (bytes: Uint8Array, start: number): Utf8Sequence => {
 };
 
 const readUtf8 = (bytes: Uint8Array): TextString => {
-  const text = new TextBuilder();
+  const text = new TextBuffer();
   let replaced = 0;
   const languages: Array<string> = [];
   let index = 3;
@@ -304,7 +276,7 @@ const readUtf8 = (bytes: Uint8Array): TextString => {
 export const utf8Marked = (bytes: Uint8Array): boolean => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
 
 const readPdfDoc = (bytes: Uint8Array): TextString => {
-  const text = new TextBuilder();
+  const text = new TextBuffer();
   let replaced = 0;
   for (const byte of bytes) {
     const unicode = pdfDocEncodingUnicode(byte);

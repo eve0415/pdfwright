@@ -270,6 +270,9 @@ const resolve = (prefix: string, scope: Scope, isAttribute: boolean): Namespace 
   return namespace?.uri === '' ? undefined : namespace;
 };
 
+// What an element's node in the tree is charged besides its token: the 315 bytes a node without attributes held on Node 26, and what the packet read from it holds.
+const ELEMENT_BYTES = 384;
+
 interface OpenElement {
   readonly element: XmlElement;
   readonly scope: Scope;
@@ -294,6 +297,7 @@ const openElement = (
   namespaces: Map<string, Namespace>,
   work: WorkBudget | undefined,
 ): OpenElement => {
+  work?.charge(ELEMENT_BYTES);
   const scope = declarations(token.attributes, parent?.scope ?? EMPTY_SCOPE, namespaces, work);
   const [prefix, localName] = splitName(token.name);
   const names = token.attributes.map(attribute => {
@@ -705,9 +709,10 @@ const readTree = (text: string, encoding: XmlEncoding, tree: BuiltTree, work: Wo
 /**
  * Reads an XMP packet (XMP Part 1 7): the xpacket wrapper if present, the one rdf:RDF element, inside x:xmpmeta or not, and the top-level properties of its rdf:Description elements with their spans.
  * Values that are not simple text, a URI, an array or a structure (XMP Part 1 7.5–7.7), or that hold such a value, are reported as opaque and never interpreted.
- * `work`, when given, is charged one step for each namespace binding stored in a scope and one for each character of a key hashed to find duplicate properties.
+ * `work`, when given, is charged the packet's bytes before they are decoded, what `visitXml` charges for its tokens and attributes, ELEMENT_BYTES for each element before its node is built, one step for each namespace binding stored in a scope and one for each character of a key hashed to find duplicate properties.
  */
 export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMITS.maxTokens, work?: WorkBudget): ReadXmp => {
+  work?.charge(bytes.length);
   const decoded = decodeXml(bytes);
   if (!decoded.ok) {
     return { ok: false, reason: decoded.reason };
@@ -720,6 +725,7 @@ export const parseXmp = (bytes: Uint8Array, maxTokens: number = DEFAULT_XML_LIMI
         tree.accept(token);
       },
       { ...DEFAULT_XML_LIMITS, maxTokens },
+      work,
     );
     if (!scanned.ok) {
       return { ok: false, reason: scanned.reason };
