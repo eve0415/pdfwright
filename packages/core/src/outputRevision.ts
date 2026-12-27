@@ -5,6 +5,8 @@
  * - `combiningMarks` saves stacked Above and Below placements with character spacing and fractional glyph widths.
  * - `placed` places a page with an FT resource name, a non-field FT value, a deeply nested reference, escaped text and optional content.
  * - `placedSelection` places the same page with only one of its optional content groups drawn.
+ * - `placedSharedResources` places, under a selection, a page drawing two forms that read the page's resources, which the placed copies share as one object, and an image whose alternate image is left out.
+ * - `placedSharedCategories` places, under a selection, a page painting two tiling patterns whose Resources name one Font dictionary and drawing two forms whose Resources name one XObject dictionary, each dictionary written once.
  * - `optionalContent` saves a new page with optional content in both the page stream and a transparency group.
  * - `optionalContentStates` saves a new page with optional content groups created hidden, locked, and both.
  * - `optionalContentOrder` saves a new page with optional content groups in a nested layer order with a label, and a group the order does not name.
@@ -27,4 +29,4 @@
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 27;
+export const OUTPUT_REVISION: number = 28;
