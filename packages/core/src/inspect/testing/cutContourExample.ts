@@ -15,7 +15,7 @@ export const cutLines = (input: Uint8Array, pageIndex: number): CutLines => {
     if (paint.operation === 'clip') {
       return undefined;
     }
-    const space = paint.mark === 'none' ? undefined : paint.colour?.space;
+    const space = paint.mark === 'none' ? undefined : paint.color?.space;
     if (paint.operation === 'stroke' && paint.path !== undefined && space?.family === 'Separation' && space.colorant === 'CutContour') {
       paths.push(paint.path);
     }

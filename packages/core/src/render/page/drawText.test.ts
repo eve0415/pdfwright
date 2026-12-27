@@ -516,7 +516,7 @@ describe('boxes in colours that draw nothing', () => {
     );
 
   const FONT = warningMatching('font-not-drawn', /^Helvetica: not-embedded: /u);
-  const UNREADABLE = warningMatching('colour-space-unreadable', /ICCBased/u);
+  const UNREADABLE = warningMatching('color-space-unreadable', /ICCBased/u);
 
   it.each([
     { name: 'a /None fill in mode 0', paints: '/None cs 1 scn 0 G', mode: 0, warnings: [FONT] },

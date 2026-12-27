@@ -304,25 +304,25 @@ describe('createBudget', () => {
         // @ts-expect-error -- a created document is not a loaded one
         void createBudget([createDocument()], {}).run(() => 0);
       }),
-    ).toBe('InvalidArgumentError budget-documents');
+    ).toBe('InvalidArgumentError document-handle');
     for (const maxProcessedBytes of [-1, 1.5, Number.NaN, 2 ** 53]) {
       expect(
         refusal(() => {
           void createBudget([document], { maxProcessedBytes }).run(() => 0);
         }),
-      ).toBe('InvalidArgumentError budget-options');
+      ).toBe('InvalidArgumentError invalid-limit');
     }
     expect(
       refusal(() => {
         void createBudget([document], { maxImageBytes: -1 }).run(() => 0);
       }),
-    ).toBe('InvalidArgumentError budget-options');
+    ).toBe('InvalidArgumentError invalid-limit');
     for (const maxSourceReadBytes of [-1, 1.5, Number.NEGATIVE_INFINITY, Number.NaN]) {
       expect(
         refusal(() => {
           void createBudget([document], { maxSourceReadBytes }).run(() => 0);
         }),
-      ).toBe('InvalidArgumentError budget-options');
+      ).toBe('InvalidArgumentError invalid-limit');
     }
     expect(
       refusal(() => {

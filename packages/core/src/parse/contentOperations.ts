@@ -8,6 +8,7 @@ import type { Keyword, LexContext, Token } from './lexer.ts';
 import type { ValueLimit } from './parseObject.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { readLimit } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { forEachStoredEntry } from '../object/pdfDictionaryEntries.ts';
@@ -658,20 +659,16 @@ export interface ReadContentOptions {
   readonly maxOperations?: number;
 }
 
-const limit = (value: unknown, fallback: number, name: string): number => {
-  const result = value ?? fallback;
-  if (typeof result !== 'number' || !Number.isSafeInteger(result) || result < 0) {
-    throw new InvalidArgumentError(`readContentOperations: ${name} must be a non-negative integer`);
-  }
-  return result;
-};
-
 const retainedStream = (bytes: unknown): StreamBytes => {
   try {
     return retainStreamBytes(bytes);
   } catch (error: unknown) {
     if (error instanceof InvalidArgumentError && error.reason === 'invalid-stream-data') {
-      throw new InvalidArgumentError('readContentOperations: content must be a Uint8Array, segmented stream bytes or an iterable of those values');
+      throw new InvalidArgumentError(
+        'readContentOperations: content must be a Uint8Array, segmented stream bytes or an iterable of those values',
+        'invalid-stream-data',
+        'content',
+      );
     }
     throw error;
   }
@@ -709,7 +706,7 @@ const pulledOperations = function* (streams: Iterable<unknown>, maxNesting: numb
  * Its `offset` is that of the string, token or hexadecimal character that cannot be read, in its stream; for an array or dictionary operand that continues into later streams, it counts from the operand's start in its first stream as if the streams' pieces of it were joined with one byte between them.
  * Limits throw ResourceLimitError: `max-nesting` past `maxNesting`, `max-operations` past `maxOperations`, `content-operands` for more than 16,384 operands before one operator, `object-values` for more than 16,384 values in one array or dictionary operand, itself included and dictionary keys not, and `max-token-bytes` for a name, number or operator of more than 65,536 source bytes.
  * Operands nested more than 256 levels deep are parsed on a stack of the reader's own rather than the call stack, so reading honours a raised `maxNesting`. `compareDocuments` still walks operands one call per level, so comparing content nested thousands of levels deep can exhaust the runtime's call stack and throw the runtime's RangeError.
- * The options are checked when the function is called: a limit that is undefined or null takes its default, as `LoadOptions` limits do, and one that is not a non-negative integer, or content that does not hold valid stream bytes, throws InvalidArgumentError.
+ * The options are checked when the function is called: a limit that is undefined takes its default, and one that is not a non-negative safe integer throws InvalidArgumentError with reason `invalid-limit`, as content that does not hold valid stream bytes throws it with reason `invalid-stream-data`.
  * Streams from an iterable that is not an array are pulled one at a time, each only once the stream before it is read, so a caller can decode each stream when it is asked for; such a stream is checked when it is pulled, and one that is not valid stream bytes throws InvalidArgumentError then, after the operations before it. The iterator is closed when the caller stops early or reading throws, and nothing is pulled after that.
  *
  * One stream can be held by an array of bytes or by a `SegmentedStreamBytes` value; an iterable of stream values represents distinct streams. Each offset counts bytes from the first span of its stream, and tokens may cross spans.
@@ -723,10 +720,10 @@ export const readContentOperations = (
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> => {
   const given: unknown = options;
   if (typeof given !== 'object' || given === null) {
-    throw new InvalidArgumentError('readContentOperations: options must be an object');
+    throw new InvalidArgumentError('readContentOperations: options must be an object', undefined, 'options');
   }
-  const maxNesting = limit(options.maxNesting, DEFAULT_MAX_NESTING, 'maxNesting');
-  const maxOperations = limit(options.maxOperations, MAX_OPERATIONS, 'maxOperations');
+  const maxNesting = readLimit('readContentOperations', 'maxNesting', options.maxNesting) ?? DEFAULT_MAX_NESTING;
+  const maxOperations = readLimit('readContentOperations', 'maxOperations', options.maxOperations) ?? MAX_OPERATIONS;
   // An array's streams are checked and copied when the function is called, and another iterable's while the content is read.
   if (!isStreamArray(content) && isStreamIterable(content)) {
     return withoutSpans(pulledOperations(content, maxNesting), maxOperations);

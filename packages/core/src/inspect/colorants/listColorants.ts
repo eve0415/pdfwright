@@ -1,6 +1,7 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type {
+  ContentLimits,
   ColorSelectEvent,
   ColorSpaceUse,
   DrawnEvent,
@@ -27,12 +28,9 @@ import { inspectWarning, MAX_INSPECT_WARNINGS, PageWarnings } from '../../conten
 import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
-import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { heldBytesCap, pageIndexes, processedBytesCap, requireInternals, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { copiedBytes } from '../../error/allocation.ts';
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { isList } from '../../error/optionReader.ts';
-import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
@@ -61,7 +59,7 @@ const DEVICE_COLORANT = pdfName('DeviceColorant').bytes;
 export type PaintedBy = 'fill' | 'stroke' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'shading' | 'pattern' | 'type3-glyph' | 'annotation';
 
 /** Executed content that set the colorant's space as the current colour space without a visible mark: no later painting operator, or only painting that optional content hides, text in render mode 3 or at an alpha of 0 or less, which for a `d1` Type 3 glyph is the fill alpha and, in every render mode but 0 and 4, the stroke alpha too, since Ghostscript 10.05.1 or MuPDF 1.25.1 paints it at that, text in render mode 7 in a font other than Type 3, or a path that only clips. */
-export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
+export type SelectedBy = 'color-space-only' | 'invisible-text' | 'clip-only';
 
 /**
  * Why a colorant is named without being painted there.
@@ -69,7 +67,7 @@ export type SelectedBy = 'colour-space-only' | 'invisible-text' | 'clip-only';
  * - `resources` — Named in a reachable resource dictionary and never painted on the page.
  * - `soft-mask` — Painted or selected only inside a soft mask's group: ISO 32000-1:2008, 11.7.3 substitutes the alternate space there.
  * - `d1-glyph` — Set inside a d1 glyph procedure, where ISO 32000-1:2008, 8.6.8 says colour operators are ignored.
- * - `uncoloured-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
+ * - `uncolored-pattern` — Set inside an uncoloured tiling pattern's cell, where colour operators are likewise ignored.
  * - `annotation-not-printed` — In the appearance of an annotation that does not print (ISO 32000-1:2008, Table 165).
  * - `hidden-optional-content` — Painted only where optional content hides it under the document's default configuration (ISO 32000-1:2008, 8.11), with each listed group's own PrintState applied in `print` mode or with the groups an `OptionalContentSelection` names on and every other off, or selected only in a form, image, annotation, tiling cell or Type 3 glyph procedure a reader may skip because optional content hides it whole.
  * - `nchannel-colorants` — Listed in the Colorants dictionary of a DeviceN space's attributes without being a component of the space, whether or not its Subtype is NChannel, and in an NChannel space not named by that space's own Process dictionary (ISO 32000-1:2008, Table 71 and 8.6.6.5).
@@ -79,7 +77,7 @@ export type DeclaredOnlyReason =
   | 'resources'
   | 'soft-mask'
   | 'd1-glyph'
-  | 'uncoloured-pattern'
+  | 'uncolored-pattern'
   | 'annotation-not-printed'
   | 'hidden-optional-content'
   | 'nchannel-colorants'
@@ -110,23 +108,19 @@ export interface PageColorants {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-/** Selects zero-based pages to inspect, omission inspecting every page, bounds the content read of each page with `maxOperations` and `maxContentBytes`, and the whole call with `maxProcessedBytes` and `maxHeldBytes`; an invalid index or limit raises InvalidArgumentError without a reason. No option sets the glyphs a page may show: they count, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
-export interface ListColorantsOptions {
+/** Selects zero-based pages to inspect, omission inspecting every page, bounds the content read of each page with `maxOperations`, `maxContentBytes` and `maxGlyphs`, and the whole call with `maxProcessedBytes` and `maxHeldBytes`; an option outside its type throws InvalidArgumentError. */
+export interface ListColorantsOptions extends ContentLimits {
   /** 0-based indexes of the pages to inspect; all pages when absent. */
   readonly pages?: ReadonlyArray<number>;
   /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs; without one, a font that names such a CMap gives a `cmap-unavailable` warning. */
   readonly cmapProvider?: CMapProvider;
-  /** The content operations a page may execute, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
-  readonly maxOperations?: number;
-  /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
-  readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, over every page it inspects rather than for each page, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a `cmapProvider`, is inside the cap. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Building the fonts appended content shows, which the call does first, charges no processed bytes, so the cap does not bound it. Only processed bytes are capped: image limits are as without the option. Default: no cap.
    */
   readonly maxProcessedBytes?: number;
   /**
-   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and what the document holds is counted once, in the outermost call (CWE-770).
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs counts what it holds of its own in the enclosing call's bound too, and what the document holds is counted once, in the outermost call (CWE-770).
    * It counts the fonts the call keeps for every page it reads, at 1.15 times what each counts (see `FontCache`), with the W and W2 lookups each built; the operands, shown strings, kept content, clipping paths and dropped fonts the content interpreter holds; what the reader of optional content keeps; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The colorants returned are not counted. The figures are deterministic, not the heap.
    * When a reservation does not fit, a font's own included, the document's caches drop what they keep, least recently used first, and then the fonts, least recently read first, other than the one the reservation is for. A font dropped is charged its count as it is dropped and read again, charged what loading charges, when next selected, so the colorants are those of a call without a bound, and a bound that is not reached drops nothing and charges nothing more. A reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder.
    */
@@ -134,7 +128,7 @@ export interface ListColorantsOptions {
   /**
    * `default` reads the optional content that the document's default configuration turns off as hidden, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `print` does so too, except that a group OCProperties OCGs lists whose usage dictionary has a Print entry with a PrintState takes that state, ON or OFF (Table 102), as MuPDF 1.25.1 prints and `renderPage`'s `print` mode draws, where Ghostscript 10.05.1 with `-dPrinted` and pdf.js apply only OFF; `ignore` reads every paint as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
    * An `OptionalContentSelection` turns on the listed groups whose references `on` holds and turns off every other, reading membership dictionaries, OC entries and the configuration's Intent as `default` does (8.11.4.3, Table 101); `ignore` is not every group on, since a membership dictionary with policy AllOff or a visibility expression `[/Not …]` hides its content when every group is on.
-   * Default `default`, also when `null`.
+   * Default `default`.
    */
   readonly optionalContent?: 'default' | 'ignore' | 'print' | OptionalContentSelection;
 }
@@ -151,12 +145,12 @@ const PAINTED_ORDER: ReadonlyArray<PaintedBy> = [
   'type3-glyph',
   'annotation',
 ];
-const SELECTED_ORDER: ReadonlyArray<SelectedBy> = ['colour-space-only', 'invisible-text', 'clip-only'];
+const SELECTED_ORDER: ReadonlyArray<SelectedBy> = ['color-space-only', 'invisible-text', 'clip-only'];
 const DECLARED_ORDER: ReadonlyArray<DeclaredOnlyReason> = [
   'resources',
   'soft-mask',
   'd1-glyph',
-  'uncoloured-pattern',
+  'uncolored-pattern',
   'annotation-not-printed',
   'hidden-optional-content',
   'nchannel-colorants',
@@ -614,7 +608,7 @@ class PageScan {
       .map(use => {
         const selected = new Set(use.selected);
         if (use.chosen && use.painted.size === 0 && selected.size === 0) {
-          selected.add('colour-space-only');
+          selected.add('color-space-only');
         }
         const declared = new Set(use.declared);
         if (use.inResources && use.painted.size === 0) {
@@ -750,27 +744,11 @@ const scanPage = (context: Scan, index: number, warnings: PageWarnings): PageCol
   return { page: index, colorants: scan.result(), complete: scan.complete, warnings: warnings.result() };
 };
 
-// The pages to scan, all when absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated.
-const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => {
-  if (pages === undefined) {
-    return [...document.pages.keys()];
-  }
-  if (!isList(pages)) {
-    throw new InvalidArgumentError(`listColorants: pages ${shownValue(pages)} is not an array of page indexes`);
-  }
-  return pages.map(index => {
-    if (typeof index !== 'number' || !Number.isInteger(index) || document.pages[index] === undefined) {
-      throw new InvalidArgumentError(`page index ${shownValue(index)} is not a page of this document, which has ${String(document.pages.length)}`);
-    }
-    return index;
-  });
-};
-
 /**
  * Lists the colorants of each page: those painting operators reach in content, forms, patterns, Type 3 glyphs, images, shadings and annotation appearances (`painted`), those executed content selects without a visible mark (`selected`), and those named without being executed (`declared`), each with every reason that applies.
  * Optional content is read under the document's default configuration, with each listed group's own PrintState applied in `print` mode: a paint it hides counts as `hidden-optional-content`, not painted, while a colour space selected in hidden marked content is still selected, since it is still set, unless the selection is in a form, image, annotation, tiling cell or Type 3 glyph procedure that optional content hides whole; `optionalContent: 'print'` also applies each listed group's own PrintState, and `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
  * Each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
- * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxProcessedBytes`, the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches and the call's fonts have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
+ * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxProcessedBytes`, `maxGlyphs`, the interpreter's fixed limits or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches and the call's fonts have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
 export const listColorants = (document: LoadedDocument, options: ListColorantsOptions = {}): ReadonlyArray<PageColorants> =>
   listColorantsHeld(document, options, undefined);
@@ -780,8 +758,8 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
  */
 export const listColorantsHeld = (document: LoadedDocument, options: ListColorantsOptions, ledger: HeldBytes | undefined): ReadonlyArray<PageColorants> =>
   withCappedDocumentOperation(document, processedBytesCap('listColorants', options), () => {
-    const parts = inspectedInternals(document);
-    const pages = pagesOf(parts, options.pages);
+    const parts = requireInternals(document, 'listColorants');
+    const pages = pageIndexes(parts.pages, 'listColorants', options.pages);
     const limits = interpreterLimits('listColorants', options);
     const mode = optionalContentMode('listColorants', options.optionalContent);
     const held = ledger ?? callLedger('listColorants', heldBytesCap('listColorants', options, parts));

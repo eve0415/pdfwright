@@ -19,6 +19,7 @@ import { WRAPPER_LENGTH, ZLIB_WRAPPER, ZSTANDARD_WRAPPER } from '../container/co
 import { IllustratorParseError } from '../error/illustratorParseError.ts';
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
+import { limit } from '../error/optionChecks.ts';
 import { pageTrimSize } from '../model/artboardPages.ts';
 import { spotNameKey } from '../model/spotName.ts';
 import { FRAME_MAGIC, contentSizeFieldSize, readFrameContentSize, walkFrameBlocks } from '../zstd/frameLayout.ts';
@@ -402,12 +403,10 @@ const nativeWork = (loaded: LoadedDocument, { shouldStop }: ContainerLoadOptions
 export const readIllustratorContainer = (
   pdf: Uint8Array | ReadonlyArray<Uint8Array>,
   zstandard: ZstandardDecompressor | undefined,
-  maxNativeBytes: number = DEFAULT_MAX_NATIVE_BYTES,
+  nativeBytes?: number,
   load: ContainerLoadOptions = {},
 ): ContainerFacts => {
-  if (!Number.isSafeInteger(maxNativeBytes) || maxNativeBytes < 0) {
-    throw new InvalidArgumentError('maxNativeBytes must be a non-negative safe integer');
-  }
+  const maxNativeBytes = limit(nativeBytes, 'maxNativeBytes', 'readIllustratorPdf', 0) ?? DEFAULT_MAX_NATIVE_BYTES;
   const loaded = loadDocument(pdf, load);
   if (loaded.pageCount === 0) {
     throw new ValidationError('the PDF has no page');

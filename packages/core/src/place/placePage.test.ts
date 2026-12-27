@@ -867,7 +867,7 @@ describe('placePage', () => {
         document,
         0,
         paint => {
-          result.push([paint.operation, paint.mark === 'colour' ? paint.colour.components : undefined]);
+          result.push([paint.operation, paint.mark === 'color' ? paint.color.components : undefined]);
           return undefined;
         },
         { annotations: 'all' },

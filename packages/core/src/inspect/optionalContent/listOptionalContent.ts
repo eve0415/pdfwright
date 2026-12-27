@@ -1,4 +1,5 @@
 import type { InspectWarning, InspectWarningReason } from '../../content/inspectWarning.ts';
+import type { AnnotationSelection, ContentLimits } from '../../content/interpreter.ts';
 import type { OrderNode } from '../../content/optionalContentOrder.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
@@ -8,16 +9,13 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfReference } from '../../object/pdfObject.ts';
 
 import { inspectWarning, MAX_INSPECT_WARNINGS } from '../../content/inspectWarning.ts';
-import { interpreterLimits } from '../../content/interpreter.ts';
+import { inspectedAnnotations, interpreterLimits } from '../../content/interpreter.ts';
 import { Reads, readConfiguration } from '../../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
-import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { heldBytesCap, pageIndexes, processedBytesCap, requireInternals, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { documentVersion } from '../../document/documentVersion.ts';
 import { copiedBytes } from '../../error/allocation.ts';
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { isList } from '../../error/optionReader.ts';
-import { shownValue } from '../../error/shownValue.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
 import { nameOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -89,25 +87,21 @@ export interface OptionalContentInventory {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-/** Selects the pages walked for the page fields and the annotations walked on them, bounds the content read of each page with `maxOperations` and `maxContentBytes`, and the whole call with `maxProcessedBytes` and `maxHeldBytes`; a value outside its type, or a limit that is not a non-negative safe integer, throws InvalidArgumentError. No option sets the glyphs a page may show: they count, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
-export interface ListOptionalContentOptions {
+/** Selects the pages walked for the page fields and the annotations walked on them, bounds the content read of each page with `maxOperations`, `maxContentBytes` and `maxGlyphs`, and the whole call with `maxProcessedBytes` and `maxHeldBytes`; an option outside its type throws InvalidArgumentError. */
+export interface ListOptionalContentOptions extends ContentLimits {
   /** 0-based indexes of the pages whose content is walked to fill `namedOn`, `paintedOn` and `unlayeredPaintOn`, every page when absent; an empty array reads the catalog alone and no page. */
   readonly pages?: ReadonlyArray<number>;
   /** Whose normal appearances are walked after each page's content: those that print (ISO 32000-1:2008, 12.5.3, Table 165), the default, as `listFonts` and `listColorants` read them, all, or none. */
-  readonly annotations?: 'printable' | 'none' | 'all';
-  /** The content operations a walked page may execute, counting a form's operations each time it is drawn, as for every tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
-  readonly maxOperations?: number;
-  /** The decoded content bytes a walked page may lex, counting a form's stream each time it is drawn; past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
-  readonly maxContentBytes?: number;
+  readonly annotations?: AnnotationSelection;
   /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs. */
   readonly cmapProvider?: CMapProvider;
   /**
    * The bytes the whole call may process, the catalog read and every page walk together, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Default: no cap, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside an entry of a budget (`createBudget`), or a call on the same document, it also stops where that has no bytes left. Default: no cap.
    */
   readonly maxProcessedBytes?: number;
   /**
-   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, also when `null`, the document's cap alone bounds the call, and without one nothing does (CWE-770).
+   * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the call, and without one nothing does (CWE-770).
    * It counts what the readers of optional content keep, as `listColorants` counts it, the groups the catalog read has met, the groups Locked lists and the groups each value the pages reach names; the fonts the call keeps for every page it walks, at 1.15 times what each counts (see `FontCache`), with the W and W2 lookups each built; the operands, shown strings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The inventory returned is not counted. A reservation that does not fit once the document's caches have dropped what they keep ends the call with ResourceLimitError `max-held-bytes`.
    */
   readonly maxHeldBytes?: number;
@@ -154,30 +148,6 @@ interface Catalog {
 const EMPTY: Catalog = { groups: [], order: undefined, complete: true, warnings: [] };
 
 const NO_PAGES: ReadonlyArray<number> = Object.freeze([]);
-
-const ANNOTATION_MODES: ReadonlySet<unknown> = new Set(['printable', 'none', 'all']);
-
-// The pages to walk, ascending and distinct, all when absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated.
-const pagesOf = (parts: DocumentInternals, pages: unknown): ReadonlyArray<number> => {
-  if (pages === undefined) {
-    return [...parts.pages.keys()];
-  }
-  if (!isList(pages)) {
-    throw new InvalidArgumentError(`listOptionalContent: pages ${shownValue(pages)} is not an array of page indexes`, undefined, 'options.pages');
-  }
-  const indexes = new Set<number>();
-  for (const index of pages) {
-    if (typeof index !== 'number' || !Number.isInteger(index) || parts.pages[index] === undefined) {
-      throw new InvalidArgumentError(
-        `page index ${shownValue(index)} is not a page of this document, which has ${String(parts.pages.length)}`,
-        undefined,
-        'options.pages',
-      );
-    }
-    indexes.add(index);
-  }
-  return [...indexes].toSorted((left, right) => left - right);
-};
 
 // The public tree of an Order tree, each list projected once so that a list shared in one is shared in the other.
 const projected = (
@@ -384,20 +354,14 @@ const groupEntry = (
  * A document without OCProperties has no groups and no order. An OCGs entry that is not a reference, or that names an object other than a dictionary of Type OCG, is left out with an `optional-content` warning, and a free or stale reference is left out; an object that cannot be read is left out with a `content-unreadable` warning and makes `complete` false. The default configuration's own problems, such as a BaseState of OFF, are warned as `renderPage` and the inspections warn them.
  * In the Order tree, an array without a label right after a listed group is that group's children, any other array is a collection, and a reference to a group OCGs does not list is left out, so an array after it is a collection; an array reached again while it is being read is left out with an `optional-content` warning. Since each list is shared, a list read where it leads back to an array being read keeps that cut wherever else the file reaches it.
  * Unless `pages` is empty, it then walks the content of each page `pages` selects, every page by default, with the appearances of its printable annotations by default, to fill each group's `namedOn` and `paintedOn` and the inventory's `unlayeredPaintOn` (ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3). Optional content is not applied, so a group off by default still reads as painted, and every draw of a form is walked and counted against the limits. A paint leaves a mark as `walkPaints` judges it before resolving a colour, with optional content not applied: a path fill or stroke, a shading, an image or image mask, and text in render modes 0 to 2 and 4 to 6 paint, and so does Type 3 text in mode 7, since only mode 3 affects text in a Type 3 font (9.3.6); a path that only clips, text in mode 3 and other text in mode 7, a paint at alpha 0 (11.3.3), a paint in a soft mask's group and a paint with no pattern chosen in a Pattern space leave none, but an image or image mask leaves one at any alpha of its own, unless a transparency group it is in has alpha 0, and a paint in a Type 3 glyph procedure leaves none only when both alpha constants are 0. An annotation without an appearance to walk paints nothing. Damaged content of a page becomes warnings, whose detail starts with the page index, and makes `complete` false.
- * A value that loadDocument did not return, a `pages` that is not an array of page indexes, an `annotations` outside its type, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer, throws InvalidArgumentError. Content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throws ResourceLimitError. Each read of an Order label counts the label's bytes against `maxProcessedBytes`, and each group's Name counts its bytes twice, for the copy in `nameBytes` and for its decoding, however many labels and names share one string. More than 1,000,000 array entries read by the catalog read, or by the page walks with the groups of each distinct list of groups they merge for each page, throws ResourceLimitError `optional-content-entries`, an Order that nests more than 32 arrays throws ResourceLimitError `optional-content-order-depth`, and a read past `maxProcessedBytes` or a reservation past `maxHeldBytes` throws ResourceLimitError `max-processed-bytes` or `max-held-bytes`.
+ * A value that loadDocument did not return, a `pages` that is not an array of page indexes, an `annotations` outside its type, or a `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer, throws InvalidArgumentError. Content past `maxOperations`, `maxContentBytes`, `maxGlyphs` or the interpreter's fixed limits throws ResourceLimitError. Each read of an Order label counts the label's bytes against `maxProcessedBytes`, and each group's Name counts its bytes twice, for the copy in `nameBytes` and for its decoding, however many labels and names share one string. More than 1,000,000 array entries read by the catalog read, or by the page walks with the groups of each distinct list of groups they merge for each page, throws ResourceLimitError `optional-content-entries`, an Order that nests more than 32 arrays throws ResourceLimitError `optional-content-order-depth`, and a read past `maxProcessedBytes` or a reservation past `maxHeldBytes` throws ResourceLimitError `max-processed-bytes` or `max-held-bytes`.
  */
 export const listOptionalContent = (document: LoadedDocument, options: ListOptionalContentOptions = {}): OptionalContentInventory =>
   withCappedDocumentOperation(document, processedBytesCap('listOptionalContent', options), () => {
-    const parts = inspectedInternals(document);
-    const pages = pagesOf(parts, options.pages);
-    const annotations = options.annotations ?? 'printable';
-    if (!ANNOTATION_MODES.has(annotations)) {
-      throw new InvalidArgumentError(
-        `listOptionalContent: annotations ${shownValue(annotations)} is not one of printable, none, all`,
-        undefined,
-        'options.annotations',
-      );
-    }
+    const parts = requireInternals(document, 'listOptionalContent');
+    // Ascending and distinct, whatever the order the option lists them in.
+    const pages = [...new Set(pageIndexes(parts.pages, 'listOptionalContent', options.pages))].toSorted((left, right) => left - right);
+    const annotations = inspectedAnnotations('listOptionalContent', options.annotations) ?? 'printable';
     const limits = interpreterLimits('listOptionalContent', options);
     const held = callLedger('listOptionalContent', heldBytesCap('listOptionalContent', options, parts));
     return withHeldDocument(parts, held, holding => {

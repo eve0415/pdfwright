@@ -59,7 +59,7 @@ describe('metadata in created documents', () => {
     expect(() => createDocument({ info: { ...INFO, title: 'a\u{1}' }, metadata: { xmp: true } })).toThrow(
       expect.objectContaining({ constructor: ValidationError, reason: 'xmp-unrepresentable' }),
     );
-    expect(() => createDocument({ info: INFO, metadata: { xmp: true, documentId: 'uuid:\u{FFFE}' } })).toThrow(
+    expect(() => createDocument({ info: INFO, metadata: { documentId: 'uuid:\u{FFFE}' } })).toThrow(
       expect.objectContaining({ constructor: ValidationError, reason: 'xmp-unrepresentable' }),
     );
   });
@@ -120,14 +120,14 @@ describe('metadata in created documents', () => {
     const sixteen: [Uint8Array, Uint8Array] = [new Uint8Array(16).fill(0xab), new Uint8Array(16).fill(0xcd)];
     const other: [Uint8Array, Uint8Array] = [new Uint8Array(4).fill(1), new Uint8Array(4).fill(2)];
     expect([
-      packetText(bytes({ info: INFO, metadata: { xmp: true, documentId: 'uuid:given' } }), 'DocumentID'),
+      packetText(bytes({ info: INFO, metadata: { documentId: 'uuid:given' } }), 'DocumentID'),
       packetText(bytes({ info: INFO, fileIdentifier: sixteen, metadata: { xmp: true } }), 'DocumentID'),
       packetText(bytes({ info: INFO, fileIdentifier: other, metadata: { xmp: true } }), 'DocumentID'),
     ]).toStrictEqual(['uuid:given', formatUuid(sixteen[0]), formatUuid(md5(other[0]))]);
   });
 
   it('writes a caller-supplied InstanceID', () => {
-    expect(packetText(bytes({ info: INFO, metadata: { xmp: true, instanceId: 'uuid:given-instance' } }), 'InstanceID')).toBe('uuid:given-instance');
+    expect(packetText(bytes({ info: INFO, metadata: { instanceId: 'uuid:given-instance' } }), 'InstanceID')).toBe('uuid:given-instance');
   });
 
   it('requires a modification date for XMP when there is no Info at all', () => {

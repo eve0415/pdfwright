@@ -8,8 +8,9 @@ import type { HeldBytes } from '../../operation/heldBytes.ts';
 import type { PaintGlyphOutline } from './walkGeometry.ts';
 
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
-import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { heldBytesCap, processedBytesCap, requireInternals, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { optionReader } from '../../error/optionReader.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
@@ -27,6 +28,7 @@ import { currentMeter, pollStop } from '../../operation/operation.ts';
 import { DEFAULT_MAX_PATH_POINTS, PaintGlyphOutlines } from './paintGlyphOutlines.ts';
 
 const CALL = 'createGlyphOutlineReader';
+const option = optionReader(CALL, 'inspect-options');
 
 // A font addresses at most 65,536 glyphs: CIDs 0 to 65,535 (ISO 32000-1:2008, Annex C, Table C.1), and an OpenType program's maxp.numGlyphs is a uint16.
 const MAX_CODES = 65_536;
@@ -49,11 +51,11 @@ export interface GlyphOutlineReaderOptions {
   readonly maxFontBytes?: number;
   /** Supplies predefined CMaps other than Identity-H and Identity-V: without the font's Encoding CMap every code gives `font-unreadable`, and without a CMap it uses (usecmap) a code whose CID depends on it gives `cid-unknown`. */
   readonly cmapProvider?: CMapProvider;
-  /** The bytes each call may process, as `walkGeometry`'s `maxProcessedBytes` caps a walk, under the document's own limit and any budget the call runs in; past it ResourceLimitError `max-processed-bytes` is thrown. Default: no cap, also when `null`. */
+  /** The bytes each call may process, as `walkGeometry`'s `maxProcessedBytes` caps a walk, under the document's own limit and any budget the call runs in; past it ResourceLimitError `max-processed-bytes` is thrown. Default: no cap. */
   readonly maxProcessedBytes?: number;
   /** The points of the outlines one call gives, counted once for each distinct code; past it ResourceLimitError `max-path-points` is thrown before the outline is given (CWE-770). Default 16,777,216. */
   readonly maxPathPoints?: number;
-  /** The most bytes each call may hold at once as its holders count them, as `walkGeometry`'s `maxHeldBytes`, capped by the document's own `LoadOptions.maxHeldBytes`; past it ResourceLimitError `max-held-bytes` is thrown. Default: the document's cap alone, also when `null`. */
+  /** The most bytes each call may hold at once as its holders count them, as `walkGeometry`'s `maxHeldBytes`, capped by the document's own `LoadOptions.maxHeldBytes`; past it ResourceLimitError `max-held-bytes` is thrown. Default: the document's cap alone. */
   readonly maxHeldBytes?: number;
 }
 
@@ -87,34 +89,23 @@ const nonNegativeSafeInteger = (value: unknown): value is number => typeof value
 
 // The options as given, each checked against its type, as walkGeometry checks its own.
 const readOptions = (options: GlyphOutlineReaderOptions | undefined): GlyphOutlineReaderOptions & { readonly maxPathPoints: number } => {
-  // A caller without type checking can pass anything.
-  const given: unknown = options;
-  if (given === undefined) {
+  if (options === undefined) {
     return { maxPathPoints: DEFAULT_MAX_PATH_POINTS };
   }
-  if (typeof given !== 'object' || given === null || options === undefined) {
-    throw new InvalidArgumentError(`${CALL}: options ${shownValue(given)} is not an object`);
-  }
+  option.object(options);
   const fontProvider: unknown = options.fontProvider;
   if (fontProvider !== undefined && typeof fontProvider !== 'function') {
-    throw new InvalidArgumentError(`${CALL}: fontProvider ${shownValue(fontProvider)} is not a function`);
+    throw option.refused('fontProvider', fontProvider, 'a function');
   }
-  const maxFontBytes: unknown = options.maxFontBytes;
-  if (maxFontBytes !== undefined && !nonNegativeSafeInteger(maxFontBytes)) {
-    throw new InvalidArgumentError(`${CALL}: maxFontBytes ${shownValue(maxFontBytes)} is not a non-negative safe integer`);
-  }
+  option.limit('maxFontBytes', options.maxFontBytes);
   const cmapProvider: unknown = options.cmapProvider;
   if (
     cmapProvider !== undefined &&
     (typeof cmapProvider !== 'object' || cmapProvider === null || !('cmap' in cmapProvider) || typeof cmapProvider.cmap !== 'function')
   ) {
-    throw new InvalidArgumentError(`${CALL}: cmapProvider ${shownValue(cmapProvider)} is not an object with a cmap function`);
+    throw option.refused('cmapProvider', cmapProvider, 'an object with a cmap function');
   }
-  const maxPathPoints: unknown = options.maxPathPoints ?? DEFAULT_MAX_PATH_POINTS;
-  if (!nonNegativeSafeInteger(maxPathPoints)) {
-    throw new InvalidArgumentError(`${CALL}: maxPathPoints ${shownValue(maxPathPoints)} is not a non-negative safe integer`);
-  }
-  return { ...options, maxPathPoints };
+  return { ...options, maxPathPoints: option.limit('maxPathPoints', options.maxPathPoints) ?? DEFAULT_MAX_PATH_POINTS };
 };
 
 // The codes as given, read once, each checked, the distinct ones in the order they first came; past MAX_CODES codes read, InvalidArgumentError `glyph-code`.
@@ -163,7 +154,7 @@ const readFont = (font: GlyphOutlineFont): PdfDirectObject => {
       return ownedCopy(font);
     }
   }
-  throw new InvalidArgumentError(`${CALL}: font ${shownValue(given)} is neither a reference nor a font dictionary`);
+  throw new InvalidArgumentError(`${CALL}: font ${shownValue(given)} is neither a reference nor a font dictionary`, 'inspect-options', 'font');
 };
 
 // The big-endian bytes of `code` in `length` bytes.
@@ -264,7 +255,7 @@ export class DirectKeys {
  * A document this library did not load and an option outside its type throw InvalidArgumentError, and so does a call of the reader made from inside one of its own calls, such as from its `fontProvider` or `cmapProvider` or the document's `shouldStop`, with reason `glyph-outline-reentry`, since a call keeps state of its own until it returns.
  */
 export const createGlyphOutlineReader = (document: LoadedDocument, options?: GlyphOutlineReaderOptions): GlyphOutlineReader => {
-  const parts = inspectedInternals(document);
+  const parts = requireInternals(document, CALL);
   const settings = readOptions(options);
   const cap = processedBytesCap(CALL, settings);
   const maxHeldBytes = heldBytesCap(CALL, settings, parts);

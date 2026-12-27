@@ -282,7 +282,7 @@ const sampled = (glyphCount: number): Array<number> =>
 type Tables = ReadonlyMap<string, Uint8Array>;
 
 const tablesIn = (bytes: Uint8Array, face: number): Tables => {
-  const tables = readFontFaces(bytes, fontFileLimits({ copyInput: false }))[face]?.tables;
+  const tables = readFontFaces(bytes, fontFileLimits('listFontFaces', { copyInput: false }))[face]?.tables;
   if (tables === undefined) {
     throw new Error(`the font has no face ${String(face)}`);
   }

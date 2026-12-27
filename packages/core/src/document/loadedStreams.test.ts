@@ -338,7 +338,7 @@ describe('loaded stream decoding', () => {
     const document = load('', raw);
     const read = () => document.decodeStream(reference, { maxFilterOutputBytes });
     expect(read).toThrow(InvalidArgumentError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    expect(read).toThrow(expect.objectContaining({ reason: 'invalid-limit', argument: 'options.maxFilterOutputBytes' }));
   });
 
   it.each([{ maxDecodedBytes: -1 }, { maxDecodedBytes: 0.5 }, { maxDecodedBytes: Number.POSITIVE_INFINITY }])(
@@ -346,7 +346,9 @@ describe('loaded stream decoding', () => {
     options => {
       const document = load('', raw);
       expect(() => document.decodeStream(reference, options)).toThrow(InvalidArgumentError);
-      expect(() => document.decodeStream(reference, options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+      expect(() => document.decodeStream(reference, options)).toThrow(
+        expect.objectContaining({ reason: 'invalid-limit', argument: 'options.maxDecodedBytes' }),
+      );
     },
   );
 

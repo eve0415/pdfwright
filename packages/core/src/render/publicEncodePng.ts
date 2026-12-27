@@ -29,7 +29,7 @@ const reader = optionReader('encodePng', 'png-options');
 /**
  * Encodes a rendered page as a PNG image (PNG Third Edition) of 8-bit sRGB samples, with an sRGB chunk: truecolour (colour type 2) when every alpha sample is 255, else truecolour with alpha (colour type 6), filtered row by row and compressed at `level`.
  * Its working buffers are reserved against `maxRenderBytes` before they are allocated and the image's area checked against `maxPixels`.
- * Throws InvalidArgumentError with reason `png-page` for a page that is not an object or whose width or height is not a positive integer or whose `rgba` is not width × height × 4 bytes, and `png-options` for options that are not an object (an array included) and an option outside its domain, its `argument` naming the field or option, such as `page.rgba` or `options.level`; ResourceLimitError `max-render-pixels` or `max-render-bytes` past a limit, and `allocation-failed` for a working buffer `maxRenderBytes` granted that the engine refuses to allocate. The same page and options give the same bytes in every runtime.
+ * Throws InvalidArgumentError with reason `png-page` for a page that is not an object or whose width or height is not a positive integer or whose `rgba` is not width × height × 4 bytes, and `png-options` for options that are not an object (an array included) and a `level` outside its domain, and `invalid-limit` for a limit outside its range, its `argument` naming the field or option, such as `page.rgba` or `options.level`; ResourceLimitError `max-render-pixels` or `max-render-bytes` past a limit, and `allocation-failed` for a working buffer `maxRenderBytes` granted that the engine refuses to allocate. The same page and options give the same bytes in every runtime.
  */
 export const encodePng = (page: Pick<RenderedPage, 'width' | 'height' | 'rgba'>, options: EncodePngOptions = {}): Uint8Array<ArrayBuffer> => {
   const given: unknown = page;
@@ -47,16 +47,13 @@ export const encodePng = (page: Pick<RenderedPage, 'width' | 'height' | 'rgba'>,
   if (!isUint8ClampedArray(samples) || samples.length !== width * height * 4) {
     throw refusedPage('rgba', samples, `a Uint8ClampedArray of ${String(width * height * 4)} bytes`);
   }
-  const optionsGiven: unknown = options;
-  if (typeof optionsGiven !== 'object' || optionsGiven === null || Array.isArray(optionsGiven)) {
-    throw reader.refused('options', optionsGiven, 'an object');
-  }
+  reader.object(options);
   const level = LEVELS.find(candidate => candidate === (options.level === undefined ? 1 : options.level));
   if (level === undefined) {
     throw reader.refused('level', options.level, 'an integer from 0 to 9');
   }
-  const maxPixels = reader.nonNegative('maxPixels', options.maxPixels);
-  const maxRenderBytes = reader.nonNegative('maxRenderBytes', options.maxRenderBytes);
+  const maxPixels = reader.limit('maxPixels', options.maxPixels);
+  const maxRenderBytes = reader.limit('maxRenderBytes', options.maxRenderBytes);
   const memory = new RenderMemory({ maxPixels, maxRenderBytes });
   return encodeRgba(width, height, samples, level, memory);
 };

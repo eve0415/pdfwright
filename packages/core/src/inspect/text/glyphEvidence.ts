@@ -1,9 +1,14 @@
-import type { TrueTypeCmap } from '../../font/trueType/cmapTable.ts';
-
 import { foldText } from './folds.ts';
 
 /** The Unicode `cmap` subtable of a font's embedded TrueType program: the glyph index it maps a code point to, whether it maps some code point to a glyph index, and for a variation sequence its format 14 entry (the OpenType specification's `cmap` chapter). */
-export type EmbeddedCmap = Pick<TrueTypeCmap, 'glyph' | 'mapsGlyph' | 'variant'>;
+export interface EmbeddedCmap {
+  /** The glyph index the subtable maps a Unicode code point to, or undefined when it maps it to nothing or to glyph 0. */
+  readonly glyph: (codePoint: number) => number | undefined;
+  /** Whether the subtable maps some code point to a glyph index, false for glyph 0. The first call builds the set of the glyph indexes mapped, 8,192 bytes, which the cmap keeps. */
+  readonly mapsGlyph: (glyphIndex: number) => boolean;
+  /** For a variation sequence of format 14: `default` when the base character's own glyph is used, the glyph index of a non-default variant, or undefined when the sequence is not listed. */
+  readonly variant: (codePoint: number, selector: number) => number | 'default' | undefined;
+}
 
 /** What an embedded cmap says about a drawn glyph: it maps the glyph's text to that glyph, it maps it to another glyph, or it says nothing. */
 export type CmapEvidence = { readonly kind: 'confirmed' } | { readonly kind: 'silent' } | { readonly kind: 'disagrees'; readonly expected: number };

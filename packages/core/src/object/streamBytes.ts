@@ -154,9 +154,16 @@ export const chargeSourceCopy = (bytes: StreamBytes, meter: CopyMeter): void => 
 
 type ContiguousBytes<Data extends MemoryStreamBytes> = Data extends Uint8Array<infer Backing> ? Uint8Array<Backing> : ReturnType<typeof joinStreamSpans>;
 
-/** Returns the original array for contiguous data or copies the spans in order into one new array, charging the copy to the supplied meter when present. */
-export function contiguousStreamBytes<Data extends MemoryStreamBytes>(bytes: Data, meter?: CopyMeter): ContiguousBytes<Data>;
-export function contiguousStreamBytes(bytes: MemoryStreamBytes, meter?: CopyMeter): Uint8Array {
+/** Returns the original array for contiguous data, or copies the spans in order into one new array. */
+export function contiguousStreamBytes(bytes: SegmentedStreamBytes): Uint8Array<ArrayBuffer>;
+export function contiguousStreamBytes<Backing extends ArrayBufferLike>(bytes: Uint8Array<Backing> | SegmentedStreamBytes<Backing>): Uint8Array<Backing>;
+export function contiguousStreamBytes(bytes: Uint8Array | SegmentedStreamBytes): Uint8Array {
+  return heldContiguousBytes(bytes);
+}
+
+/** As `contiguousStreamBytes`, charging the copy of data in spans to `meter`. */
+export function chargedContiguousBytes<Data extends MemoryStreamBytes>(bytes: Data, meter: CopyMeter): ContiguousBytes<Data>;
+export function chargedContiguousBytes(bytes: MemoryStreamBytes, meter: CopyMeter): Uint8Array {
   return heldContiguousBytes(bytes, meter);
 }
 

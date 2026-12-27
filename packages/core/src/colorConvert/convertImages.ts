@@ -45,6 +45,7 @@ import { iccBasedRgb } from './profileObjects.ts';
 import { bareSpace, colorSource, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
+/** The images converted, and the RGB images kept with an ICC tag. */
 export interface ImageConversionReport {
   readonly converted: number;
   readonly keptRgbImages: ReadonlyArray<{

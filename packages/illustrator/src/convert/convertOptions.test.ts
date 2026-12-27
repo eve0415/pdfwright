@@ -354,23 +354,24 @@ const afterHole = (...entries: ReadonlyArray<unknown>): ReadonlyArray<unknown> =
 };
 
 describe('option validation', () => {
+  // Each limit forwarded takes what the function it is forwarded to takes, so only those of JPEG decoding and of the conversion itself refuse 0.
   it.each([
-    'maxItemPoints',
-    'maxRasterBytes',
-    'maxTintEvaluationBytes',
-    'maxProcessedBytes',
-    'maxOperations',
-    'maxContentBytes',
-    'maxGlyphs',
-    'maxPathPoints',
-    'maxHeldBytes',
-    'maxRowBytes',
-    'maxFilterOutputBytes',
-    'maxCoefficientBytes',
-    'maxScans',
-  ])('refuses a %s that is not a positive safe integer before any read, and takes 1', name => {
-    expect(refusal({ placements: [AT_ORIGIN], [name]: 1 }).refused).toBeUndefined();
-    const values = [0, -1, 1.5, Number.POSITIVE_INFINITY, Number.NaN, 2 ** 53, '1', null];
+    ['maxItemPoints', 1],
+    ['maxRasterBytes', 1],
+    ['maxTintEvaluationBytes', 1],
+    ['maxProcessedBytes', 0],
+    ['maxOperations', 0],
+    ['maxContentBytes', 0],
+    ['maxGlyphs', 0],
+    ['maxPathPoints', 0],
+    ['maxHeldBytes', 0],
+    ['maxRowBytes', 0],
+    ['maxFilterOutputBytes', 0],
+    ['maxCoefficientBytes', 1],
+    ['maxScans', 1],
+  ])('refuses a %s that is not a safe integer of %d or more before any read, and takes that', (name, least) => {
+    expect(refusal({ placements: [AT_ORIGIN], [name]: least }).refused).toBeUndefined();
+    const values = [least - 1, least + 0.5, Number.POSITIVE_INFINITY, Number.NaN, 2 ** 53, '1', null];
     expect(values.map(value => refusal({ placements: [AT_ORIGIN], [name]: value }))).toStrictEqual(values.map(() => refusedBeforeAnyRead(`options.${name}`)));
   });
 

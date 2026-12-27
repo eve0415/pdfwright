@@ -428,6 +428,7 @@ describe('stroke state', () => {
         warnings: [110, 110, 300, 301].map(number => ({
           code: 'content-unreadable',
           detail: `an object cannot be read: reference ${String(number)} 1 R names generation 1, but the in-use entry has generation 0`,
+          reason: 'generation-mismatch',
         })),
         operations: 48,
         stopped: false,
@@ -1084,9 +1085,19 @@ describe('annotations', () => {
     expect(details).toStrictEqual(['annotation 0: its flags are not an integer']);
   });
 
-  it('refuses view mode without a draw handler', () => {
+  it('draws the same annotations in view mode without a draw handler', () => {
     const document = textPdf({ pages: [ANNOTATED], objects: ANNOTATIONS });
-    expect(() => inOperation(() => interpretPage(document, 0, { annotations: 'view' }))).toThrow(InvalidArgumentError);
+    const drawn: Array<number> = [];
+    inOperation(() =>
+      interpretPage(document, 0, {
+        annotations: 'view',
+        paint: event => {
+          const [source] = event.context.sources;
+          drawn.push(source?.kind === 'annotation' ? source.index : -1);
+        },
+      }),
+    );
+    expect(drawn).toStrictEqual([0]);
   });
 });
 

@@ -10,7 +10,7 @@ import type { SignatureProtection } from './signatures.ts';
 import type { ReadPacket } from './xmp/readXmp.ts';
 import type { ManagedValues } from './xmp/writeXmp.ts';
 
-import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
+import { requireInternals, withDocumentOperation } from '../document/documentInternals.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -127,7 +127,7 @@ const packetWriter = (xmp: DocumentPacket | undefined, options: SetMetadataOptio
     throw new ValidationError(`the document packet cannot be read (${xmp.unreadable}); pass unreadableXmp 'replace' to discard it`, 'xmp-unreadable');
   }
   const { packet } = xmp;
-  const maxTokens = xmpTokenLimit(options);
+  const maxTokens = xmpTokenLimit('setMetadata', options);
   const splice: PacketWriter = values => splicePacket(packet, values, { kept, maxTokens, work: currentMeter() });
   try {
     return { write: splice, sample: splice(sample) };
@@ -281,7 +281,7 @@ interface Prepared {
 // Everything is read, resolved and checked, and the packet and Info built, before anything changes.
 const prepare = (document: DocumentInternals, input: MetadataInput, options: SetMetadataOptions): Prepared => {
   refuseSigned(document, options.revisions === 'keep');
-  const state = readMetadataState(document, options);
+  const state = readMetadataState('setMetadata', document, options);
   const resolved = resolveValues(state, input);
   const packet = state.xmp !== undefined && 'packet' in state.xmp ? state.xmp.packet : undefined;
   const { objects } = document;
@@ -306,10 +306,7 @@ const prepare = (document: DocumentInternals, input: MetadataInput, options: Set
  */
 export const setMetadata = (document: LoadedDocument, input: MetadataInput, options: SetMetadataOptions = {}): MetadataChange =>
   withDocumentOperation(document, () => {
-    const internals = internalsOf(document);
-    if (internals === undefined) {
-      throw new InvalidArgumentError('setMetadata needs a document from loadDocument');
-    }
+    const internals = requireInternals(document, 'setMetadata');
     const keep = options.revisions === 'keep';
     const { state, resolved, documentId, previous, values, writer, plan, graph } = prepare(internals, input, options);
     const supersededPackets = keep ? supersededCount(internals, state, graph) : undefined;

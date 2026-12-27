@@ -5,11 +5,12 @@ import type { ConvertSettings } from './convertOptions.ts';
 import type { ImageRefusal, PageImage } from './pageImages.ts';
 import type { BoxName, InspectWarning, LoadedDocument } from '@pdfwright/core';
 import type {
+  AnnotationSelection,
   CMapProvider,
   FontProvider,
   GeometryPaint,
   PaintClip,
-  PaintColour,
+  PaintColor,
   PaintGlyph,
   PaintGlyphOutline,
   PaintLine,
@@ -22,6 +23,7 @@ import type {
 import { createBudget } from '@pdfwright/core';
 import { walkGeometry } from '@pdfwright/core/inspect';
 
+import { requireLoaded, requirePageIndex } from '../error/optionChecks.ts';
 import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { ItemPoints } from '../geometry/itemPoints.ts';
 import { areaOf, hasSegment, strokeGeometryOf } from '../geometry/pathGeometry.ts';
@@ -55,9 +57,9 @@ export interface ConvertPageToItemsOptions {
   readonly box?: BoxName;
   /** The optional content reading `walkGeometry` takes. */
   readonly optionalContent?: WalkGeometryOptions['optionalContent'];
-  /** Whose appearances are walked: `printable` by default, so that every annotation a printed sheet would show is listed as refused rather than lost; `none` converts the page content alone. */
-  readonly annotations?: 'printable' | 'none' | 'all';
-  /** Forwarded to `walkGeometry`, which counts a form's operations each time it is drawn; past it ResourceLimitError `max-operations`. A positive safe integer, as are the other limits; 10,000,000 by default. */
+  /** Whose appearances are walked: `printable` by default, so that every annotation a printed sheet would show is listed as refused rather than lost; `none` converts the page content alone, and `view` and `all` walk those `walkGeometry` walks. */
+  readonly annotations?: AnnotationSelection;
+  /** Forwarded to `walkGeometry`, which counts a form's operations each time it is drawn; past it ResourceLimitError `max-operations`. 10,000,000 by default. */
   readonly maxOperations?: number;
   /** Forwarded to `walkGeometry`; past it ResourceLimitError `max-content-bytes`. 268,435,456 (256 MiB) by default. */
   readonly maxContentBytes?: number;
@@ -67,7 +69,7 @@ export interface ConvertPageToItemsOptions {
   readonly maxPathPoints?: number;
   /** Forwarded to `walkGeometry`, which reads the outlines of glyphs as `renderPage` reads them: it gives a font program for a font whose own program cannot be drawn, called once per font key and request, as `renderPage`'s `fontProvider`; what it throws propagates unchanged. */
   readonly fontProvider?: FontProvider;
-  /** Forwarded to `walkGeometry`: the most bytes the decoded font programs the call holds may count, a non-negative safe integer, as `renderPage`'s `maxFontBytes`, 25,165,824 (24 MiB) by default; the glyphs of a program that alone counts more are refused as `text-outline-not-kept`. */
+  /** Forwarded to `walkGeometry`: the most bytes the decoded font programs the call holds may count, as `renderPage`'s `maxFontBytes`, 25,165,824 (24 MiB) by default; the glyphs of a program that alone counts more are refused as `text-outline-not-kept`. */
   readonly maxFontBytes?: number;
   /** Forwarded to `walkGeometry` and to each read of an image, as `walkGeometry` and `LoadedDocument.imageRows` take it; past it ResourceLimitError `max-held-bytes`. By default the document's `LoadOptions.maxHeldBytes` alone. */
   readonly maxHeldBytes?: number;
@@ -113,11 +115,11 @@ export interface ConvertPageToItemsOptions {
  * - `shading`: a shading or a shading pattern (8.7.4).
  * - `transfer-function`: a transfer function applies (10.4).
  * - `soft-mask`: a soft mask applies to the paint or a group it is in (11.6.5).
- * - `colour-unresolved`, `none-colorant`, `default-colour-space`, `optional-content`, `type3-stroke-colour`: renderers disagree on what the paint shows, as `UnknownReason` describes; `type3-stroke-colour` is a paint of a d1 Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text (Table 113).
+ * - `color-unresolved`, `none-colorant`, `default-color-space`, `optional-content`, `type3-stroke-color`: renderers disagree on what the paint shows, as `UnknownReason` describes; `type3-stroke-color` is a paint of a d1 Type 3 glyph procedure in a render mode that strokes, where the stroke colour differs from the fill colour of the text (Table 113).
  * - `blend-mode`: a blend mode other than Normal (11.3.5).
  * - `knockout`: the paint is in a knockout group (11.4.6), or is the fill or the stroke of one operator that paints both, of which the stroke knocks the fill out (11.7.4.4), where their alpha constants differ and the stroke's is below 1 or the stroke overprints, or where the constants are equal and below 1 and the stroke alone overprints. It is also the fill of such an operator whose stroke is refused as another construct, where the stroke's constant is below 1 or it overprints over a fill whose constant is, so that no fill is left where the page shows none.
  * - `geometry-not-finite`: the paint's matrix, a glyph's matrix, or a point of a clip around it, is not finite, or the walk gives no glyphs for text, as for a string whose font cannot be read.
- * - `colour-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB and grey images but not for Lab ones, which it keeps, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray or an ICCBased space of other than four components, for which `convertToCmyk` of `@pdfwright/core/print` is the route, one in Lab or DeviceN, which it does not make one the model holds, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
+ * - `color-space`: an image in a colour space other than DeviceCMYK, a four-component ICCBased space with the Range 0 to 1, an Indexed space over one of those, and a Separation of a colorant but All and None whose alternate space is DeviceCMYK or DeviceGray and whose tint transform can be read and gives that space's components, for which `convertToCmyk` is the route for RGB and grey images but not for Lab ones, which it keeps, and an image whose DeviceCMYK space a Default space replaces with an ICCBased space of other than four components, or whose Separation alternate a Default space replaces (8.6.5.6); a colour the model cannot hold: one in DeviceRGB, CalRGB, CalGray or an ICCBased space of other than four components, for which `convertToCmyk` of `@pdfwright/core/print` is the route, one in Lab or DeviceN, which it does not make one the model holds, or a Separation of the colorant All, whose alternate space is not DeviceCMYK or DeviceGray, or whose alternate at tint 1.0 the walk could not evaluate (8.6.6.4), and a four-component ICCBased colour with a component outside 0 to 1, which the space's Range admits (8.6.5.5).
  * - `spot-name`: a Separation, of a paint or an image, whose colorant name `readColorantName` cannot read, or whose text or bytes the writer refuses: an empty name, a name with a C0 control, U+007F or a lone surrogate, or bytes that are more than 127 or hold a NUL (7.3.5; Annex C, Table C.1).
  * - `spot-identity`: a Separation whose colorant has another alternate at tint 1.0 than an earlier converted paint's, or whose name reads as the same text as that of another earlier colorant, which the writer refuses in one document.
  * - `overprint-mode`: a process paint that overprints where the writer's overprint mode 1 would change the plates it leaves (8.6.7): a DeviceCMYK or four-component ICCBased paint under mode 0, or a DeviceGray paint, to which mode 1 does not apply, so that it paints the cyan, magenta and yellow plates at 0 under either mode; or a paint under mode 1 whose four components the page writes as 0, which that mode leaves on no plate and the writer refuses.
@@ -142,15 +144,15 @@ export type RefusedConstruct =
   | 'shading'
   | 'transfer-function'
   | 'soft-mask'
-  | 'colour-unresolved'
+  | 'color-unresolved'
   | 'none-colorant'
-  | 'default-colour-space'
+  | 'default-color-space'
   | 'optional-content'
-  | 'type3-stroke-colour'
+  | 'type3-stroke-color'
   | 'blend-mode'
   | 'knockout'
   | 'geometry-not-finite'
-  | 'colour-space'
+  | 'color-space'
   | 'spot-name'
   | 'spot-identity'
   | 'overprint-mode'
@@ -270,15 +272,15 @@ const SPOT_IDENTITY: PageRefusal = { kind: 'refused', construct: 'spot-identity'
 // An image's samples are what the converter reads, so the walk's not reading them refuses nothing.
 const UNKNOWN_CONSTRUCT = {
   shading: 'shading',
-  'colour-unresolved': 'colour-unresolved',
+  'color-unresolved': 'color-unresolved',
   'none-colorant': 'none-colorant',
   'no-appearance': 'annotation',
-  'default-colour-space': 'default-colour-space',
+  'default-color-space': 'default-color-space',
   'optional-content': 'optional-content',
   'blend-mode': 'blend-mode',
   'transfer-function': 'transfer-function',
   'geometry-not-finite': 'geometry-not-finite',
-  'type3-stroke-colour': 'type3-stroke-colour',
+  'type3-stroke-color': 'type3-stroke-color',
 } as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
 
 // The cap, join, miter limit and dash of a stroke drawn under `matrix` as the model holds them, each only where it differs from the model's default; an empty dash array is a solid line whatever its phase (ISO 32000-1:2008, 8.4.3.6).
@@ -289,7 +291,7 @@ const strokeStyle = (line: PaintLine, matrix: AffineMatrix): Pick<Stroke, 'cap' 
   ...(line.dash.length === 0 ? null : { dash: scaledDash({ array: line.dash, phase: line.dashPhase }, matrix) }),
 });
 
-const processCmyk = ({ space, components }: PaintColour): Cmyk | undefined => deviceCmyk(space.family, components);
+const processCmyk = ({ space, components }: PaintColor): Cmyk | undefined => deviceCmyk(space.family, components);
 
 // The 8-bit sample of a component from 0 to 1, or undefined where it lies further than the tolerance from one of the 256 levels a raster holds.
 const sampleOf = (component: number): number | undefined => {
@@ -303,14 +305,14 @@ type ConvertedPaint = Extract<Paint, { readonly kind: 'process' | 'spot' }>;
 // A paint's colour as the model holds it, with the approximations made, or the construct that refuses it.
 type Converted = { readonly paint: ConvertedPaint; readonly approximations: ReadonlyArray<Approximation> } | { readonly construct: RefusedConstruct };
 
-const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Converted => {
-  const { colour, overprint, overprintMode } = paint;
+const convertColour = (paint: GeometryPaint & { readonly mark: 'color' }): Converted => {
+  const { color: colour, overprint, overprintMode } = paint;
   const { space } = colour;
   const icc = space.family === 'ICCBased' && space.components === 4;
   const process = icc ? [...colour.components] : processCmyk(colour);
   // An ICCBased space's Range can admit components outside 0 to 1 (ISO 32000-1:2008, 8.6.5.5, Table 66), which no process colour holds.
   if (process?.some(component => component < 0 || component > 1)) {
-    return { construct: 'colour-space' };
+    return { construct: 'color-space' };
   }
   if (process !== undefined) {
     // ISO 32000-1:2008, 8.6.7 applies overprint mode 1 to DeviceCMYK and, through 8.6.5.7, to a CIE-based space converted to it, not to DeviceGray.
@@ -330,13 +332,13 @@ const convertColour = (paint: GeometryPaint & { readonly mark: 'colour' }): Conv
     };
   }
   if (space.family !== 'Separation') {
-    return { construct: 'colour-space' };
+    return { construct: 'color-space' };
   }
   // The walk gives no alternate at tint 1.0 for the colorants All and None, which 8.6.6.4 gives special meanings.
   const full = paint.fullTintAlternate === undefined ? undefined : processCmyk(paint.fullTintAlternate);
   const painted = colour.alternate === undefined ? undefined : processCmyk(colour.alternate);
   if (full === undefined || painted === undefined) {
-    return { construct: 'colour-space' };
+    return { construct: 'color-space' };
   }
   const spot = spotColour(space.colorantBytes, full);
   if (spot === undefined) {
@@ -558,7 +560,7 @@ class PageReader {
       return this.raster(paint);
     }
     // An unknown mark here is that of an image, which no other operation has.
-    if (paint.mark !== 'colour') {
+    if (paint.mark !== 'color') {
       return undefined;
     }
     // A fill or stroke whose operator has no current path paints nothing (8.5.3); a path not finite in page space is reported by the walk's warnings.
@@ -669,11 +671,11 @@ class PageReader {
     // ISO 32000-1:2008, 8.6.5.6: a Default space replaces the device space of an image as it does a paint's. Four ICCBased components are held as they are, while a Separation's alternate replaced so is no device space the model holds.
     const substitute = paint.imageSubstitute;
     if (substitute === 'unknown') {
-      return { kind: 'refused', construct: 'default-colour-space' };
+      return { kind: 'refused', construct: 'default-color-space' };
     }
     const icc = substitute?.family === 'ICCBased' && substitute.components === 4 && image.colour.kind === 'cmyk';
     if (substitute !== undefined && !icc) {
-      return { kind: 'refused', construct: 'colour-space' };
+      return { kind: 'refused', construct: 'color-space' };
     }
     const { approximation } = image;
     const colour = this.colourOf(paint, image, icc ? ['icc-profile-dropped'] : approximation === undefined ? [] : [approximation]);
@@ -708,8 +710,8 @@ class PageReader {
     if (image.colour.kind !== 'mask') {
       return { mask: undefined, approximations };
     }
-    if (paint.mark !== 'colour') {
-      return { construct: 'colour-unresolved' };
+    if (paint.mark !== 'color') {
+      return { construct: 'color-unresolved' };
     }
     const converted = convertColour(paint);
     if ('construct' in converted) {
@@ -1219,6 +1221,8 @@ const place = (page: PageReader, placement: PagePlacement, matrix: AffineMatrix,
  */
 export const convertPageToItems = (document: LoadedDocument, pageIndex: number, options: ConvertPageToItemsOptions): PageItems => {
   const settings = convertSettings(options);
+  requireLoaded(document, 'convertPageToItems');
+  requirePageIndex(document, pageIndex, 'convertPageToItems');
   const { maxProcessedBytes } = settings;
   return maxProcessedBytes === undefined
     ? convert(document, pageIndex, settings)

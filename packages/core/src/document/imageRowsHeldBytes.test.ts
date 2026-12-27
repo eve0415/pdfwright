@@ -172,7 +172,7 @@ describe('imageRows maxHeldBytes', () => {
     const document = loaded();
     const options = Object.defineProperty({} satisfies ImageRowsOptions, 'maxHeldBytes', { value, enumerable: true });
     expect(() => document.imageRows(FLATE_PNG, options)).toThrow(InvalidArgumentError);
-    expect(() => document.imageRows(FLATE_PNG, options)).toThrow(expect.objectContaining({ reason: 'stream-options' }));
+    expect(() => document.imageRows(FLATE_PNG, options)).toThrow(expect.objectContaining({ reason: 'invalid-limit' }));
   });
 });
 

@@ -15,16 +15,16 @@ import type { SelectedPlacement } from './selectedLayers.ts';
 import { compareBytes } from '../bytes/compareBytes.ts';
 import { isSoftMaskedImage, isTransparentState } from '../content/compositing.ts';
 import { selectedGroups } from '../content/optionalContent.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { versionWithCatalog } from '../document/documentVersion.ts';
 import { formRecordsOf } from '../document/formRecord.ts';
-import { createInheritedCache, inherited, isBoxName, readPlacementBoxes } from '../document/loadedPage.ts';
+import { createInheritedCache, inherited, readPlacementBoxes, requireBoxName } from '../document/loadedPage.ts';
 import { pageGeometry } from '../document/pageGeometry.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { shownValue } from '../error/shownValue.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -51,7 +51,7 @@ import { copiedValue, placementHostFor, placementHostOf } from './placementHost.
 import { placeSelection } from './selectedLayers.ts';
 
 const key = (name: string): Uint8Array => pdfName(name).bytes;
-const groupPolicies: ReadonlySet<string> = new Set(['isolated', 'as-page', 'none']);
+const reader = optionReader('placePage', 'place-options');
 const TYPE = key('Type');
 const SUBTYPE = key('Subtype');
 const GROUP = key('Group');
@@ -134,18 +134,18 @@ const reportFields = (report: PlacePageOptions['report']): ReportFields => {
   const given: unknown = report;
   const prototype: unknown = typeof given === 'object' && given !== null ? Object.getPrototypeOf(given) : undefined;
   if (given !== undefined && prototype !== Object.prototype && prototype !== null) {
-    throw new InvalidArgumentError('placePage: report must be a plain object');
+    throw reader.refused('report', given, 'a plain object');
   }
   // A key that names no field, such as a misspelt one, would otherwise leave on the field it meant.
   for (const name of typeof given === 'object' && given !== null ? Object.keys(given) : []) {
     if (!reportFieldNames.has(name)) {
-      throw new InvalidArgumentError(`placePage: report.${name} is not a report field`);
+      throw new InvalidArgumentError(`placePage: report.${name} is not a report field`, 'place-options', `options.report.${name}`);
     }
   }
   const field = (name: keyof ReportFields): boolean => {
     const value = report?.[name];
     if (!reportSettings.has(value)) {
-      throw new InvalidArgumentError(`placePage: report.${name} must be a boolean`);
+      throw reader.refused(`report.${name}`, value, 'a boolean');
     }
     return value ?? true;
   };
@@ -159,30 +159,25 @@ const reportFields = (report: PlacePageOptions['report']): ReportFields => {
 
 type OptionalContentPolicy = 'merge' | 'merge-all' | 'refuse';
 
-const isPolicy = (value: string): value is OptionalContentPolicy => value === 'merge' || value === 'merge-all' || value === 'refuse';
-
 // A caller without type checking can pass anything; a selection is checked and copied before anything is copied, as the inspectors check theirs.
 const optionalContentOf = (value: unknown): OptionalContentPolicy | SelectedGroups => {
-  const given = value ?? 'merge';
-  if (typeof given === 'string' && isPolicy(given)) {
-    return given;
+  if (value === undefined) {
+    return 'merge';
   }
-  if (typeof given !== 'object') {
-    throw new InvalidArgumentError(
-      `placePage: optionalContent ${shownValue(given)} is not merge, merge-all, refuse or an object with an array of references on`,
-    );
+  if (value === 'merge' || value === 'merge-all' || value === 'refuse') {
+    return value;
   }
-  return selectedGroups(given, (path, shown, expected) => new InvalidArgumentError(`placePage: ${path} ${shownValue(shown)} is not ${expected}`));
+  if (typeof value !== 'object' || value === null) {
+    throw reader.refused('optionalContent', value, 'merge, merge-all, refuse or an object with an array of references on');
+  }
+  return selectedGroups(value, reader.refused);
 };
 
 const unlayeredOf = (value: unknown, optionalContent: OptionalContentPolicy | SelectedGroups): 'keep' | 'drop' => {
   if (value !== undefined && typeof optionalContent === 'string') {
-    throw new InvalidArgumentError('placePage: unlayered is valid only with an optionalContent selection');
+    throw reader.refused('unlayered', value, 'taken without an optionalContent selection');
   }
-  if (value !== undefined && value !== 'keep' && value !== 'drop') {
-    throw new InvalidArgumentError(`placePage: unlayered ${shownValue(value)} is not keep or drop`);
-  }
-  return value ?? 'keep';
+  return reader.oneOf('unlayered', value, ['keep', 'drop']) ?? 'keep';
 };
 
 // What a placement under a selection carries: nothing.
@@ -197,15 +192,6 @@ const noOptionalContent = (alternateConfigurations: boolean): PlacedOptionalCont
   alternateConfigurations: alternateConfigurations ? 0 : undefined,
   order: undefined,
 });
-
-const maxStructureBytes = (value: number | undefined, source: LoadedDocument): number => {
-  // An invalid source is refused when the copy starts; the fallback only keeps this check total.
-  const limit = value ?? internalsOf(source)?.maxProcessedBytes ?? 1;
-  if (!Number.isSafeInteger(limit) || limit <= 0) {
-    throw new InvalidArgumentError(`placePage: maxStructureBytes ${shownValue(limit)} is not a positive safe integer`);
-  }
-  return limit;
-};
 
 // What `deref` and `featuresOf` read copies through: a page copy's own lookup, or one that writes some objects in place of their copies.
 interface Copies {
@@ -652,26 +638,22 @@ const placedGroupRecord = (at: PageCopy['at'], layers: PlacedOptionalContent, fo
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves. From a document loaded from a RandomAccessSource, that data is read from the source when the target reads it, as `CopyPageOptions.streamData` describes, and with 'copy' during the call.
  * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target, of the form or of content under the `target` handle the report gives for one of them. Use optionalContent: 'merge-all' to register every listed group and the source layer order as well, 'refuse' to reject pages that use layers, or an `OptionalContentSelection` to draw only the chosen groups as artwork with no optional content, the page and the forms it draws rewritten to keep what the selection draws (ISO 32000-1:2008, 8.11.3.1): hidden text stays as invisible text that text extraction finds, and the copy caps count the page's whole copy, since the filter runs after the copy.
  * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes, a decoding limit or, under a selection, maxOperations, maxContentBytes or a nesting limit, `max-nesting` among them when the rewritten Resources, which hold each Type 3 font written directly in them with a copy of its own Resources, would nest deeper than the source's maxNesting, or for a source loaded from a RandomAccessSource, a read past its maxSourceReadBytes or longer than its maxReadBytes; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
- * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
+ * Throws InvalidArgumentError with reason `document-handle` for a target or source this library did not make or load, `page-index` for an index that is not a page's, `page-box-name` for a `box` that is not a page boundary, `invalid-limit` for a limit out of its range and `place-options` for any other option outside its type. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
   const records = formRecordsOf(target);
   if (records === undefined) {
-    throw new InvalidArgumentError('placePage: the target was not made by createDocument or loadDocument');
+    throw new InvalidArgumentError('placePage: target is not a document createDocument or loadDocument returned', 'document-handle', 'target');
   }
-  const box = options.box ?? 'CropBox';
-  const policy = options.group ?? 'isolated';
+  const { maxProcessedBytes } = requireInternals(source, 'placePage', 'source');
+  reader.object(options);
+  const box = options.box === undefined ? 'CropBox' : requireBoxName('placePage', options.box, 'options.box');
+  const policy = reader.oneOf('group', options.group, ['isolated', 'as-page', 'none']) ?? 'isolated';
   const optionalContent = optionalContentOf(options.optionalContent);
   const unlayered = unlayeredOf(options.unlayered, optionalContent);
   const budget = layerFilterBudget('placePage', options);
-  if (!isBoxName(box)) {
-    throw new InvalidArgumentError('placePage: box must name a page boundary');
-  }
-  if (!groupPolicies.has(policy)) {
-    throw new InvalidArgumentError(`placePage: unsupported group policy ${shownValue(policy)}`);
-  }
   const fields = reportFields(options.report);
-  const uncopied = structureBytesBudget(maxStructureBytes(options.maxStructureBytes, source));
+  const uncopied = structureBytesBudget(reader.limit('maxStructureBytes', options.maxStructureBytes, 1) ?? maxProcessedBytes);
   const outside = <R>(read: () => R): R => withinBudget(uncopied, read);
   // ISO 32000-1:2008, 8.11.3.1: the page filtered to what it draws under the selection, written over its copy.
   const selected = (page: PageCopy<PlacementBoxes>, selection: SelectedGroups): SelectedPlacement => {

@@ -10,6 +10,7 @@ import profile from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import { pdfDate } from '../date/pdfDate.ts';
 import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfString } from '../object/pdfObject.ts';
@@ -350,7 +351,8 @@ describe('pdfx structural checker', () => {
 
   it('refuses a document that loadDocument did not create', () => {
     const document = raw();
-    expect(() => checkPdfX4({ ...document })).toThrow(TypeError);
+    expect(() => checkPdfX4({ ...document })).toThrow(InvalidArgumentError);
+    expect(() => checkPdfX4({ ...document })).toThrow(expect.objectContaining({ reason: 'document-handle', argument: 'document' }));
   });
 
   it('names the media-management fields that are present or absent without checking them', () => {

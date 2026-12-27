@@ -280,18 +280,11 @@ describe('listColorants maxHeldBytes', () => {
     ]);
   });
 
-  it('refuses a bound that is not a non-negative safe integer, naming it, and reads null as absent', () => {
+  it('refuses a bound that is not a non-negative safe integer, naming it', () => {
     for (const maxHeldBytes of [-1, 1.5, Number.POSITIVE_INFINITY]) {
       expect(() => listColorants(loadDocument(twoFonts), { maxHeldBytes })).toThrow(InvalidArgumentError);
       expect(() => listColorants(loadDocument(twoFonts), { maxHeldBytes })).toThrow(/maxHeldBytes/u);
     }
-    // A null bound leaves the document cap alone to bound the call, listing at the smallest bound and refusing one byte below it.
-    // @ts-expect-error -- a caller without type checking can pass null.
-    const nulled: ListColorantsOptions = { maxHeldBytes: null };
-    expect([refusal(twoFonts, nulled, { ...UNCACHED, maxHeldBytes: 59_961 }), refusal(twoFonts, nulled, { ...UNCACHED, maxHeldBytes: 59_960 })]).toStrictEqual([
-      undefined,
-      heldBy('The font cache'),
-    ]);
   });
 });
 

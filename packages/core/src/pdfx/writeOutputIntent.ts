@@ -6,7 +6,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { PrintingCondition } from './printingConditions.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
-import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
+import { requireInternals, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { createInheritedCache, effectiveResources } from '../document/loadedPage.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -181,11 +181,7 @@ const writtenText = (value: string): string => {
   return written.kind === 'string' ? decodeTextString(written.bytes, 17).text : value;
 };
 
-const prepare = (document: LoadedDocument, options: OutputIntentOptions): Prepared => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable', 'unreadable-resource');
-  }
+const prepare = (document: LoadedDocument, internals: DocumentInternals, options: OutputIntentOptions): Prepared => {
   const destination = parseIccProfile(options.outputProfile);
   // checkPdfX4 reports an output profile with a malformed tag, so none is written.
   refuseUnreadableTags(destination);
@@ -332,15 +328,12 @@ const place = ({ document, prepared, sameGts, removed, profile, options }: Place
 /** Writes a GTS_PDFX output intent (ISO 32000-1:2008, 14.11.5, Table 365) whose DestOutputProfile is the caller's output-class CMYK profile: a kept intent's profile stream, else the first stream of a page ICCBased colour space (8.6.5.5) in page order whose N is 4, whose entries are only Length, Filter, DecodeParms, DL, N and Alternate, and whose data decodes to exactly the profile's bytes, decoded and charged within the call, else a new stream; an existing intent with a different profile throws ValidationError `output-intent-conflict`, and one whose profile cannot be read throws, unless `existing` is `replace`, which removes both, keeping a profile object that other content uses or that is an object stream holding objects in use, and also removes each object that the removed intents reach, that cannot be parsed within the limits and that nothing else references, so that the document can still be saved. The intent written is the only GTS_PDFX one the file keeps: of several with the caller's profile, the first that names `outputConditionIdentifier`, or else the first, is updated and the others are removed, while intents of other subtypes with that profile stay. */
 export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange =>
   withDocumentOperation(document, () => {
-    const internals = internalsOf(document);
-    if (internals === undefined) {
-      return writeIntent(document, options);
-    }
+    const internals = requireInternals(document, 'writeGtsPdfxOutputIntent');
     // Reading the intents to remove can run out of the operation's budget after the profile is written, so every edit is undone on failure.
     const previous = internals.objects.fork();
     const version = internals.pdfX4VersionState();
     try {
-      return writeIntent(document, options);
+      return writeIntent(document, internals, options);
     } catch (error: unknown) {
       internals.objects.adopt(previous);
       internals.restorePdfX4VersionState(version);
@@ -418,9 +411,9 @@ const pageProfileStream = (internals: DocumentInternals, profile: Uint8Array): P
   return undefined;
 };
 
-const writeIntent = (document: LoadedDocument, options: OutputIntentOptions): OutputIntentChange => {
-  const prepared = prepare(document, options);
-  const { existing, internals } = prepared;
+const writeIntent = (document: LoadedDocument, internals: DocumentInternals, options: OutputIntentOptions): OutputIntentChange => {
+  const prepared = prepare(document, internals, options);
+  const { existing } = prepared;
   const retained = existing.filter(intent => intent.matches);
   const sameSubtype = retained.filter(intent => intent.subtype === 'GTS_PDFX');
   const sameGts = sameSubtype.find(intent => intent.identifier === options.outputConditionIdentifier) ?? sameSubtype[0];

@@ -3,7 +3,9 @@ import type { ConvertPageToItemsOptions, PagePlacement } from './convertPageToIt
 import type { BoxName, ImageRowsOptions } from '@pdfwright/core';
 import type { WalkGeometryOptions } from '@pdfwright/core/inspect';
 
-import { limit, matrixOf, refuseIn } from '../error/optionChecks.ts';
+import { InvalidArgumentError } from '@pdfwright/core';
+
+import { limit, matrixOf, refuseIn, shown } from '../error/optionChecks.ts';
 import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 import { DEFAULT_MAX_ITEM_POINTS } from '../geometry/itemPoints.ts';
 
@@ -147,10 +149,10 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
     return refuse('options', 'must be an object');
   }
   const placements = placementsOf(options.placements);
-  const read = (name: keyof ConvertPageToItemsOptions): number | undefined => limit(options[name], name, CALLER);
-  const maxItemPoints = read('maxItemPoints') ?? DEFAULT_MAX_ITEM_POINTS;
-  const maxRasterBytes = read('maxRasterBytes') ?? DEFAULT_MAX_RASTER_BYTES;
-  const maxTintEvaluationBytes = read('maxTintEvaluationBytes') ?? DEFAULT_MAX_TINT_EVALUATION_BYTES;
+  const read = (name: keyof ConvertPageToItemsOptions, least: 0 | 1 = 0): number | undefined => limit(options[name], name, CALLER, least);
+  const maxItemPoints = read('maxItemPoints', 1) ?? DEFAULT_MAX_ITEM_POINTS;
+  const maxRasterBytes = read('maxRasterBytes', 1) ?? DEFAULT_MAX_RASTER_BYTES;
+  const maxTintEvaluationBytes = read('maxTintEvaluationBytes', 1) ?? DEFAULT_MAX_TINT_EVALUATION_BYTES;
   const maxProcessedBytes = read('maxProcessedBytes');
   const maxOperations = read('maxOperations');
   const maxContentBytes = read('maxContentBytes');
@@ -159,16 +161,21 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   const maxHeldBytes = read('maxHeldBytes');
   const maxRowBytes = read('maxRowBytes');
   const maxFilterOutputBytes = read('maxFilterOutputBytes');
-  const maxCoefficientBytes = read('maxCoefficientBytes');
-  const maxScans = read('maxScans');
-  const { predictorRows, cmapProvider, fontProvider, maxFontBytes, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
+  const maxCoefficientBytes = read('maxCoefficientBytes', 1);
+  const maxScans = read('maxScans', 1);
+  const maxFontBytes = read('maxFontBytes');
+  const { predictorRows, cmapProvider, fontProvider, optionalContent, annotations = 'printable', box = 'CropBox' } = options;
   const boxName: unknown = box;
   if (boxName !== 'MediaBox' && boxName !== 'CropBox' && boxName !== 'BleedBox' && boxName !== 'TrimBox' && boxName !== 'ArtBox') {
-    return refuse('options.box', 'must name a page boundary');
+    throw new InvalidArgumentError(
+      `${CALLER}: box ${shown(boxName)} is not one of MediaBox, CropBox, BleedBox, TrimBox, ArtBox`,
+      'page-box-name',
+      'options.box',
+    );
   }
   const appearances: unknown = annotations;
-  if (appearances !== 'printable' && appearances !== 'none' && appearances !== 'all') {
-    return refuse('options.annotations', 'must be printable, none or all');
+  if (appearances !== 'none' && appearances !== 'view' && appearances !== 'printable' && appearances !== 'all') {
+    return refuse('options.annotations', 'must be none, view, printable or all');
   }
   const rows: unknown = predictorRows;
   if (rows !== undefined && rows !== 'within-image-row' && rows !== 'any') {
@@ -181,10 +188,6 @@ export const convertSettings = (options: ConvertPageToItemsOptions): ConvertSett
   const provider: unknown = fontProvider;
   if (provider !== undefined && typeof provider !== 'function') {
     return refuse('options.fontProvider', 'must be a function');
-  }
-  const fontBytes: unknown = maxFontBytes;
-  if (fontBytes !== undefined && (typeof fontBytes !== 'number' || !Number.isSafeInteger(fontBytes) || fontBytes < 0)) {
-    return refuse('options.maxFontBytes', 'must be a non-negative safe integer');
   }
   const held = maxHeldBytes === undefined ? null : { maxHeldBytes };
   return {

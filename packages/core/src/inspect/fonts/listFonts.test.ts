@@ -471,7 +471,7 @@ describe('font inventory', () => {
     ]).toStrictEqual([
       { state: 'unreadable', file: 'FontFile2' },
       ['font-unreadable'],
-      { glyphs: 'vector', procedures: 1, coloured: 1 },
+      { glyphs: 'vector', procedures: 1, colored: 1 },
       [['font-unreadable', true]],
       [[0, true]],
     ]);

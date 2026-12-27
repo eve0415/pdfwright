@@ -3,13 +3,20 @@ import { PdfwrightError } from './pdfwrightError.ts';
 /**
  * Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
  *
+ * - `document-handle` — A function was given a value that is not a document `loadDocument` returned or, where the function also takes new documents, one `createDocument` returned; `argument` names the parameter.
+ * - `page-index` — A function was given a page index that is not the index of a page of the document; `argument` names the parameter, or the option that lists the indexes, such as `options.pages`.
+ * - `page-box-name` — A method of a page, `placePage` or `renderPage` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox; `argument` names the parameter or option.
+ * - `invalid-limit` — An option that limits what a call reads, does or holds, such as `maxOperations`, is not a safe integer the option takes, 0 or more unless the option says otherwise. `null` is refused too, since only an absent or undefined limit takes its default; `argument` names the option.
+ * - `load-options` — `loadDocument` was given options that are not an object, or a policy or `shouldStop` outside its type, which `argument` names.
+ * - `inspect-options` — A function of `@pdfwright/core/inspect` was given options that are not an object, or an argument or option outside its type, which `argument` names.
+ * - `place-options` — `placePage` was given options that are not an object, or an option outside its type, which `argument` names.
  * - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
  * - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
  * - `color-conversion` — An incremental save cannot carry the colour conversion.
  * - `pdfx-preparation` — An incremental save cannot carry an output intent, or the page boxes and page groups that `preparePdfX4Pages` changes.
  * - `xref-entry-offset` — An incremental save of a document loaded with `headerValidation: 'on-read'` would keep a cross-reference entry whose offset does not hold its object.
  * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
- * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or alpha, or supplies invalid limits.
+ * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, or names an invalid filter or alpha, or preparation is given a `validateJpeg` that is not a boolean.
  * - `image-data-length` — Flate image data does not fill the declared row layout.
  * - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
  * - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
@@ -35,7 +42,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `invalid-rational` — A rational value has a denominator that is not positive.
  * - `cyclic-object` — An array or dictionary being copied, written, compared or digested contains itself.
  * - `sparse-array` — An array to copy or write has a hole or an undefined item.
- * - `stream-options` — An object read, a decoded stream read, a page's content stream read or an image row read has invalid options; for an image row read, `argument` names the option, such as `options.maxRowBytes`, or is `options` when the options are not an object.
+ * - `stream-options` — An object read, a decoded stream read, a page's content stream read or an image row read has invalid options; `argument` names the option, such as `options.predictorRows`, or is `options` when the options are not an object.
  * - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
  * - `glyph-cluster-index` — A cluster offset is outside the run range or is not an integer.
  * - `glyph-cluster-boundary` — A cluster offset or run range splits a surrogate pair.
@@ -58,8 +65,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `line-break-input` — `lineBreaks` was given a text that is not a string, options that are not an object, or a `strictness` other than `strict`, `normal` and `loose`, which `argument` names.
  * - `wrap-text-input` — `wrapText` was given a text that is not a string, a measure that is not a function, a `maxWidth` that is not a number of 0 or more, options that are not an object, a `strictness` other than `strict`, `normal` and `loose`, or an `overflowWrap` other than `normal` and `anywhere`, which `argument` names.
  * - `wrap-text-width` — The measure given to `wrapText` returned a value that is not a finite number of 0 or more.
- * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
- * - `budget-options` — `createBudget` was given options that are not a plain object, that name a limit that is not a non-negative safe integer, or whose `shouldStop` is not a function.
+ * - `budget-documents` — `createBudget` was given no document.
+ * - `budget-options` — `createBudget` was given options that are not a plain object, or whose `shouldStop` is not a function; `argument` names which.
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
  * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or it or the `onIndirectRead` of a `decodeStream` or `imageRows` read returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
  * - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
@@ -68,16 +75,13 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `source-read-result` — The `read` of a loaded document's RandomAccessSource returned something other than the number of bytes asked for, such as a short count or a promise. `mustPropagate` returns true for it.
  * - `source-read-reentry` — The `read` of a loaded document's RandomAccessSource read the document it serves, or the source, again.
  * - `should-stop-reentry` — A `shouldStop` callback read an object of a loaded document while that document was parsing an object or decoding an object stream.
- * - `render-document` — `renderPage` was given a value `loadDocument` did not return.
- * - `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.
- * - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
+ * - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain that no reason of its own names, which `argument` names.
  * - `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
  * - `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
  * - `decoded-png` — `pngToRgba8` was given a PNG whose `width` or `height` is not a non-negative safe integer, which `argument` names, or whose width × height × 4 bytes pass 2^53 − 1, with `argument` `png`.
  * - `resample-rows` — `resampleRows` or `subsampleRows` was given rows that are not iterable, or a row that is not a `Uint8Array` of the row size its options give; `argument` is `rows`.
  * - `resample-options` — `resampleRows` or `subsampleRows` was given options that are not an object, an option outside its domain, or a target larger than the source on either axis, which `argument` names.
- * - `compare-options` — `compareDocuments` was given an `include` that is not an array of the names of areas it compares, or a `maxDifferences` that is not a positive safe integer; `argument` names the option, or the item of `include`.
- * - `page-box-name` — `LoadedPage.geometry` was given a box that is not MediaBox, CropBox, BleedBox, TrimBox or ArtBox.
+ * - `compare-options` — `compareDocuments` was given an `include` that is not an array of the names of areas it compares; `argument` names the option, or the item of `include`.
  * - `content-operation` — `writeContentOperations` was given an operation whose bytes would read back as different operations or past a limit of `readContentOperations` that no option raises: an operator that is not one keyword, `R` after two operands written as integers, an `invalid` operand that is not one invalid token, an inline image on an operator other than BI, an `ID` operation after a BI without one, a name longer than the reader's token cap, too many operands or values, or, from a caller without type checking, bytes that are not a Uint8Array, an integer, real, boolean or reference whose fields are of another JavaScript type, or a value of no operand kind.
  * - `inline-image-data` — `writeContentOperations` was given an inline image whose data `readContentOperations` would end elsewhere once written.
  * - `color-kind` — `fillColor` or `strokeColor` was given a colour whose `kind` is not DeviceGray, DeviceRGB, DeviceCMYK, Separation or ICCBased; `argument` is `color`.
@@ -85,6 +89,13 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `graphics-state-options` — `graphicsState` was given a `blendMode` that is not one of the 16 standard blend modes of ISO 32000-1:2008, Tables 136 and 137, an `overprintMode` that is neither 0 nor 1 (Table 58), or an `overprintFill` or `overprintStroke` that is not a boolean; `argument` names the option, such as `options.blendMode`.
  */
 export type InvalidArgumentReason =
+  | 'document-handle'
+  | 'page-index'
+  | 'page-box-name'
+  | 'invalid-limit'
+  | 'load-options'
+  | 'inspect-options'
+  | 'place-options'
   | 'metadata-history'
   | 'signed-document'
   | 'color-conversion'
@@ -150,8 +161,6 @@ export type InvalidArgumentReason =
   | 'source-read-result'
   | 'source-read-reentry'
   | 'should-stop-reentry'
-  | 'render-document'
-  | 'render-page-index'
   | 'render-options'
   | 'png-page'
   | 'png-options'
@@ -159,7 +168,6 @@ export type InvalidArgumentReason =
   | 'resample-rows'
   | 'resample-options'
   | 'compare-options'
-  | 'page-box-name'
   | 'content-operation'
   | 'inline-image-data'
   | 'color-kind'

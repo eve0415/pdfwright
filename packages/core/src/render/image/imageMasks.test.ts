@@ -392,7 +392,7 @@ describe('soft masks', () => {
     [
       'a Separation space with no colorant name',
       '/ColorSpace[/Separation]',
-      [{ kind: 'colour-space-unreadable', detail: 'colour space Separation: a Separation space has no colorant names' }],
+      [{ kind: 'color-space-unreadable', detail: 'colour space Separation: a Separation space has no colorant names' }],
     ],
   ] as const)('draws the placeholder for an SMask whose ColorSpace is %s', (_name, space, before) => {
     // Taking alpha from the samples of a 2 by 2 mask of three components would draw the image through its first four bytes.

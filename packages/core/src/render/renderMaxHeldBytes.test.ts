@@ -262,8 +262,8 @@ describe('renderPage maxHeldBytes over a stream the colour resolver decodes', ()
   it('gives back what the decode took when the space it was decoded for is refused, or its tint transform cannot be built from it', () => {
     // Under a keptStateScaleBytes of 32,768 the space may count 16,384 bytes, which its 20,000 bytes of samples pass once decoded; with one sample more than the data holds, the transform cannot be built (ISO 32000-1:2008, 7.10.2). Each decode peaks as it does for the space kept, and nothing stays taken once the call returns.
     expect([counted(sampled, { keptStateScaleBytes: 32_768 }), counted(sampledTint(20_001))]).toStrictEqual([
-      [65_514, 0, [52_768, 0], [['colour-space-unreadable', 'color-space-bytes']]],
-      [65_514, 0, [52_768, 0], [['colour-space-unreadable', undefined]]],
+      [65_514, 0, [52_768, 0], [['color-space-unreadable', 'color-space-bytes']]],
+      [65_514, 0, [52_768, 0], [['color-space-unreadable', undefined]]],
     ]);
   });
 });

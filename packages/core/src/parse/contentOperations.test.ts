@@ -997,19 +997,6 @@ describe('readContentOperations', () => {
       expect(() => readContentOperations(content)).toThrow(InvalidArgumentError);
     });
 
-    // As LoadOptions and InflateOptions read them, null takes the default.
-    it('reads a maxNesting of null as 256 and a maxOperations of null as 10,000,000', () => {
-      // @ts-expect-error -- a caller without type checking can pass null.
-      const nullNesting = (depth: number): Outcome => publicRead(nested(depth), { maxNesting: null });
-      // @ts-expect-error -- a caller without type checking can pass null.
-      const nullOperations = publicRead('q 1 w Q 2', { maxOperations: null });
-      expect([operators(nullNesting(256)), nullNesting(257), nullOperations]).toStrictEqual([
-        ['TJ'],
-        { read: [], thrown: 'ResourceLimitError max-nesting' },
-        publicRead('q 1 w Q 2'),
-      ]);
-    });
-
     it('accepts the largest safe integer as maxOperations', () => {
       expect(operators(publicRead('q Q', { maxOperations: Number.MAX_SAFE_INTEGER }))).toStrictEqual(['q', 'Q']);
     });
@@ -1754,7 +1741,7 @@ it.each([
   Reflect.set(args, 0, input);
   const read = () => readContentOperations(...args);
   expect(read).toThrow(InvalidArgumentError);
-  expect(read).toThrow(expect.objectContaining({ reason: undefined }));
+  expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data', argument: 'content' }));
 });
 
 it('keeps an EI that neither white space precedes nor content follows inside inline image data across cuts', () => {

@@ -9,7 +9,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
 import { pageContent } from '../content/pageContent.ts';
-import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
+import { requireInternals, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { readPageRectangle, statedBox } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
@@ -760,10 +760,7 @@ const checks: Readonly<Record<PdfX4RuleId, Check>> = {
 /** Runs each rule of `pdfX4Rules` and reports it as `violation`, `passed` or `not-checked` with its source and authority; `summary` is `violations-found` when any rule reports a violation, else `no-violation-found-by-these-rules`, which is not a claim of PDF/X-4 conformance. */
 export const checkPdfX4 = (document: LoadedDocument): PdfX4Report =>
   withDocumentOperation(document, () => {
-    const internals = internalsOf(document);
-    if (internals === undefined) {
-      throw new TypeError('checkPdfX4 needs a document from loadDocument');
-    }
+    const internals = requireInternals(document, 'checkPdfX4');
     const reachable = reachableObjects(internals);
     let walk: Walk | undefined;
     const context: Context = {

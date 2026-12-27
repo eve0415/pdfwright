@@ -40,24 +40,24 @@ const INLINE = streamBody('', '1000 0 0 0 750 750 d1 BI /W 1 /H 1 /IM true ID \u
 
 describe('glyph procedures of Type 3 fonts', () => {
   it('classifies procedures of paths as vector', () => {
-    expect(type3([VECTOR]).type3).toStrictEqual({ glyphs: 'vector', procedures: 1, coloured: 0 });
+    expect(type3([VECTOR]).type3).toStrictEqual({ glyphs: 'vector', procedures: 1, colored: 0 });
   });
 
   it('classifies a procedure that draws an image XObject or an inline image as image, and counts d0 procedures as coloured', () => {
     const drawn = type3([IMAGE_DO], '/Resources<</XObject<</Im0 120 0 R>>>>');
     const inline = type3([INLINE]);
     expect([drawn.type3, inline.type3]).toStrictEqual([
-      { glyphs: 'image', procedures: 1, coloured: 1 },
-      { glyphs: 'image', procedures: 1, coloured: 0 },
+      { glyphs: 'image', procedures: 1, colored: 1 },
+      { glyphs: 'image', procedures: 1, colored: 0 },
     ]);
   });
 
   it('classifies a font with both kinds of procedure as mixed', () => {
-    expect(type3([VECTOR, IMAGE_DO], '/Resources<</XObject<</Im0 120 0 R>>>>').type3).toStrictEqual({ glyphs: 'mixed', procedures: 2, coloured: 1 });
+    expect(type3([VECTOR, IMAGE_DO], '/Resources<</XObject<</Im0 120 0 R>>>>').type3).toStrictEqual({ glyphs: 'mixed', procedures: 2, colored: 1 });
   });
 
   it('classifies a font with a procedure that is not a stream as unreadable', () => {
-    expect(type3([VECTOR, '42']).type3).toStrictEqual({ glyphs: 'unreadable', procedures: 2, coloured: 0 });
+    expect(type3([VECTOR, '42']).type3).toStrictEqual({ glyphs: 'unreadable', procedures: 2, colored: 0 });
   });
 
   it('looks up the names of a font without Resources in the page resources, and reports that it does', () => {
@@ -132,7 +132,7 @@ describe('glyph procedures of Type 3 fonts', () => {
     expect(type3([streamBody('', '1000 0 d0 /Fm0 Do')], '/Resources<</XObject<</Fm0 121 0 R>>>>').type3).toStrictEqual({
       glyphs: 'vector',
       procedures: 1,
-      coloured: 1,
+      colored: 1,
     });
   });
 
@@ -141,37 +141,37 @@ describe('glyph procedures of Type 3 fonts', () => {
     ['d0 after another operator', 'q 1000 0 d0 Q'],
     ['nothing', ''],
   ])('counts a procedure of %s as not coloured', (_, procedure) => {
-    expect(type3([streamBody('', procedure)]).type3).toStrictEqual({ glyphs: 'vector', procedures: 1, coloured: 0 });
+    expect(type3([streamBody('', procedure)]).type3).toStrictEqual({ glyphs: 'vector', procedures: 1, colored: 0 });
   });
 
   it.each([
     ['data that does not inflate', streamBody('/Filter/FlateDecode', 'not deflated')],
     ['an object that cannot be read', '<</A [ 1 2'],
   ])('classifies a font with a procedure of %s as unreadable', (_, procedure) => {
-    expect(type3([VECTOR, procedure]).type3).toStrictEqual({ glyphs: 'unreadable', procedures: 2, coloured: 0 });
+    expect(type3([VECTOR, procedure]).type3).toStrictEqual({ glyphs: 'unreadable', procedures: 2, colored: 0 });
   });
 
   it('classifies a font with an image procedure and an unreadable one as unreadable', () => {
-    expect(type3([IMAGE_DO, '42'], '/Resources<</XObject<</Im0 120 0 R>>>>').type3).toStrictEqual({ glyphs: 'unreadable', procedures: 2, coloured: 1 });
+    expect(type3([IMAGE_DO, '42'], '/Resources<</XObject<</Im0 120 0 R>>>>').type3).toStrictEqual({ glyphs: 'unreadable', procedures: 2, colored: 1 });
   });
 
   it('classifies a font without CharProcs as vector with no procedures', () => {
     const body =
       '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>';
     const { fonts } = listFonts(loadDocument(textPdfBytes({ pages: [{ resources: '/Font<</T3 110 0 R>>' }], objects: [{ number: 110, body }] })));
-    expect(fonts.map(font => font.type3)).toStrictEqual([{ glyphs: 'vector', procedures: 0, coloured: 0 }]);
+    expect(fonts.map(font => font.type3)).toStrictEqual([{ glyphs: 'vector', procedures: 0, colored: 0 }]);
   });
 });
 
 describe('properties', () => {
   // Each kind of procedure, whether it begins with d0, and what it paints.
   const KINDS = {
-    'd1 path': { procedure: VECTOR, coloured: false, paints: 'vector' },
-    'd0 path': { procedure: streamBody('', '1000 0 d0 0 0 1 1 re f'), coloured: true, paints: 'vector' },
-    'd0 image': { procedure: IMAGE_DO, coloured: true, paints: 'image' },
-    'd1 inline image': { procedure: INLINE, coloured: false, paints: 'image' },
-    'd0 form': { procedure: streamBody('', '1000 0 d0 /Fm0 Do'), coloured: true, paints: 'vector' },
-    'not a stream': { procedure: '42', coloured: false, paints: 'unreadable' },
+    'd1 path': { procedure: VECTOR, colored: false, paints: 'vector' },
+    'd0 path': { procedure: streamBody('', '1000 0 d0 0 0 1 1 re f'), colored: true, paints: 'vector' },
+    'd0 image': { procedure: IMAGE_DO, colored: true, paints: 'image' },
+    'd1 inline image': { procedure: INLINE, colored: false, paints: 'image' },
+    'd0 form': { procedure: streamBody('', '1000 0 d0 /Fm0 Do'), colored: true, paints: 'vector' },
+    'not a stream': { procedure: '42', colored: false, paints: 'unreadable' },
   } as const;
   const kinds = fc.array(fc.constantFrom(...Object.values(KINDS)), { minLength: 1, maxLength: GLYPH_NAMES.length });
 
@@ -185,7 +185,7 @@ describe('properties', () => {
         } else if (paints.has('image')) {
           glyphs = paints.has('vector') ? 'mixed' : 'image';
         }
-        const expected = { glyphs, procedures: chosen.length, coloured: chosen.filter(kind => kind.coloured).length };
+        const expected = { glyphs, procedures: chosen.length, colored: chosen.filter(kind => kind.colored).length };
         const resources = '/Resources<</XObject<</Im0 120 0 R/Fm0 121 0 R>>>>';
         const summaries = [chosen, chosen.toReversed()].map(
           order =>
@@ -222,7 +222,7 @@ describe('processed bytes', () => {
 
   it('charges every reading of a glyph procedure, including one that two fonts share', () => {
     const one = listFonts(loadDocument(fileWith('/T3 110 0 R'), { maxProcessedBytes: budget }));
-    expect(one.fonts.map(entry => entry.type3)).toStrictEqual([{ glyphs: 'vector', procedures: 1, coloured: 0 }]);
+    expect(one.fonts.map(entry => entry.type3)).toStrictEqual([{ glyphs: 'vector', procedures: 1, colored: 0 }]);
     expect(() => listFonts(loadDocument(fileWith('/T3 110 0 R/T4 112 0 R'), { maxProcessedBytes: budget }))).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
     );

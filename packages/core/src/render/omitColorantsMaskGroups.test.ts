@@ -22,7 +22,7 @@ interface Outcome {
   readonly processed: number;
 }
 
-// Spot paints red at tint 1 and Other blue, each through DeviceRGB. Broken names Spot with a tint transform of a FunctionType no function has, so that drawing it raises colour-space-unreadable. N is a DeviceN space of Spot and Other through a function of two inputs (a, b) giving (1 − a, 1 − b, 1 − b): at tints 0.6 and 0.4 it is (0.4, 0.6, 0.6) drawn whole and (1, 0.6, 0.6) with Spot's tint taken as 0. I is an Indexed space over N whose one entry, <9966>, is those tints. C is a Separation of Spot through DeviceCMYK, cyan at tint 1, whose colour the device-luminosity mode and the page's mode convert differently.
+// Spot paints red at tint 1 and Other blue, each through DeviceRGB. Broken names Spot with a tint transform of a FunctionType no function has, so that drawing it raises color-space-unreadable. N is a DeviceN space of Spot and Other through a function of two inputs (a, b) giving (1 − a, 1 − b, 1 − b): at tints 0.6 and 0.4 it is (0.4, 0.6, 0.6) drawn whole and (1, 0.6, 0.6) with Spot's tint taken as 0. I is an Indexed space over N whose one entry, <9966>, is those tints. C is a Separation of Spot through DeviceCMYK, cyan at tint 1, whose colour the device-luminosity mode and the page's mode convert differently.
 const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 100, body: '[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]' },
   { number: 101, body: '[/Separation/Other/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0 0 1]/N 1>>]' },
@@ -121,13 +121,13 @@ const forms = (fm: string, gr: string): ReadonlyArray<TestObject> => [
 const inner = (content: string): TestObject => form(123, '/Group<</S/Transparency/CS/DeviceRGB>>', content);
 
 describe("a named colorant inside a soft mask's group", () => {
-  // Spot fills columns 0 to 5 of the group and Other columns 6 to 9, and a fill in Broken, which names Spot, raises colour-space-unreadable when drawn.
+  // Spot fills columns 0 to 5 of the group and Other columns 6 to 9, and a fill in Broken, which names Spot, raises color-space-unreadable when drawn.
   const GROUP = '/S cs 1 scn 0 0 6 6 re f /O cs 1 scn 6 0 4 6 re f /X cs 1 scn 0 0 1 1 re f';
 
   it.each(['Lum', 'Alp'])('is drawn in the group of the soft mask %s, while outside the group it is left out', mask => {
     const { actual, expected } = maskCase(mask, { group: GROUP }, { group: '/O cs 1 scn 6 0 4 6 re f' });
     expect(actual).toStrictEqual(expected);
-    expect(drawn(maskedWithoutSpot(mask), [maskGroup(GROUP)]).warnings.map(warning => warning.kind)).toStrictEqual(['colour-space-unreadable']);
+    expect(drawn(maskedWithoutSpot(mask), [maskGroup(GROUP)]).warnings.map(warning => warning.kind)).toStrictEqual(['color-space-unreadable']);
   });
 
   it('is drawn inside a form and a transparency group the mask group draws, and after the transparency group ends', () => {
@@ -263,7 +263,7 @@ describe("names the page does not use, with a soft mask's group", () => {
   it('draws, warns of and charges the page as without the option', () => {
     const group = '/S cs 1 scn 0 0 6 6 re f /N cs 0.6 0.4 scn 6 0 4 6 re f /X cs 1 scn 0 0 1 1 re f';
     const unset = outcome(masked('Lum'), [maskGroup(group)]);
-    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['colour-space-unreadable']);
+    expect(unset.warnings.map(warning => warning.kind)).toStrictEqual(['color-space-unreadable']);
     expect(outcome(masked('Lum'), [maskGroup(group)], ['Third'])).toStrictEqual(unset);
   });
 });

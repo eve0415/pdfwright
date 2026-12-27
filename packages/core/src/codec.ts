@@ -9,9 +9,9 @@ export type { DeflateOptions, DeflateStream } from './flate/deflate.ts';
 export { createFlateRunEncoder, joinFlateRuns } from './flate/flateRun.ts';
 export type { FlateRun, FlateRunEncoder, FlateRunOptions } from './flate/flateRun.ts';
 export { inflateChunks, inflateRaw, inflateZlib } from './flate/inflate.ts';
-export type { FlateWarning, InflateMemory, InflateOptions, InflateZlibOptions } from './flate/inflate.ts';
+export type { ChunkedInflateOptions, FlateWarning, InflatedZlib, InflateMemory, InflateOptions, InflateZlibOptions } from './flate/inflate.ts';
 export { decodeJpeg } from './jpeg/decodeJpeg.ts';
-export type { DecodeJpegOptions, DecodedJpeg } from './jpeg/decodeJpeg.ts';
+export type { DecodedJpeg, DecodeJpegOptions, JpegScale } from './jpeg/decodeJpeg.ts';
 export type { ExifOrientation } from './jpeg/jpegMetadata.ts';
 export { decodePng, pngToRgba8 } from './png/decodePng.ts';
 export type {

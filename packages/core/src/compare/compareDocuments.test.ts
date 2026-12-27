@@ -474,7 +474,7 @@ describe('document comparison: results and areas', () => {
   it.each([0, 1.5, Number.NaN])('refuses a maxDifferences of %s', maxDifferences => {
     const source = loadDocument(twoPages);
     expect(() => compareDocuments(source, source, { maxDifferences })).toThrow(
-      expect.objectContaining({ name: 'InvalidArgumentError', reason: 'compare-options', argument: 'options.maxDifferences' }),
+      expect.objectContaining({ name: 'InvalidArgumentError', reason: 'invalid-limit', argument: 'options.maxDifferences' }),
     );
   });
 

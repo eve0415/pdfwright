@@ -27,6 +27,7 @@ interface PreparedPage {
   readonly copy: ResourceCopy | undefined;
 }
 
+/** The operators of page content converted, those converted to black ink alone, and the overprint states added. */
 export interface PageRewriteReport {
   readonly operators: number;
   readonly kOnly: number;

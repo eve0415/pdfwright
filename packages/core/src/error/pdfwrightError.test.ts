@@ -34,7 +34,7 @@ describe('pdf errors', () => {
     const error = new GenerationMismatchError('generation 1 does not match 0', 42);
     expect(error).toBeInstanceOf(ParseError);
     expect(error).toBeInstanceOf(PdfwrightError);
-    expect([error.name, error.code, error.offset, error.reason]).toStrictEqual(['GenerationMismatchError', 'parse', 42, undefined]);
+    expect([error.name, error.code, error.offset, error.reason]).toStrictEqual(['ParseError', 'parse', 42, 'generation-mismatch']);
   });
 });
 

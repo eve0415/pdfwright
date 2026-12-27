@@ -3079,13 +3079,9 @@ describe('the options and the source', () => {
     expect(load).toThrow(expect.objectContaining({ reason: 'random-access-source', argument: 'input.maxReadBytes' }));
   });
 
-  it('reads a maxSourceReadBytes of null as left out, unbounded, and one of 0 as refusing every read', () => {
-    // @ts-expect-error A null is outside the declared type, which an untyped caller can still pass.
-    const unbounded = loadDocument(sourceOf(bytes), { maxSourceReadBytes: null });
-    expect(renderPage(unbounded, 0, SIZE).rgba).toStrictEqual(renderPage(loadDocument(sourceOf(bytes)), 0, SIZE).rgba);
-    const refused = (): LoadedDocument => loadDocument(sourceOf(bytes), { maxSourceReadBytes: 0 });
-    expect(refused).toThrow(ResourceLimitError);
-    expect(refused).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
+  it('refuses every read under a maxSourceReadBytes of 0', () => {
+    expect(() => loadDocument(sourceOf(bytes), { maxSourceReadBytes: 0 })).toThrow(ResourceLimitError);
+    expect(() => loadDocument(sourceOf(bytes), { maxSourceReadBytes: 0 })).toThrow(expect.objectContaining({ reason: 'max-source-read-bytes' }));
   });
 
   it('reads an empty source as a file with no header', () => {

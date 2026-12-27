@@ -12,7 +12,7 @@ import type { MeshConversionReport } from './convertMeshes.ts';
 import type { OtherCarrierReport } from './convertOtherCarriers.ts';
 import type { ShadingConversionReport } from './convertShadings.ts';
 import type { SpotConversionReport } from './convertSpots.ts';
-import type { RewriteColorOptions } from './rewriteContent.ts';
+import type { ColorConversionOptions, RewriteColorOptions } from './rewriteContent.ts';
 import type { PageRewriteReport } from './rewritePage.ts';
 
 import { requireInternals, withDocumentOperation } from '../document/documentInternals.ts';
@@ -39,15 +39,15 @@ import { rewritePageColors } from './rewritePage.ts';
 import { DefaultSpaces, splitSharedShadings } from './sharedShadings.ts';
 
 /** Requires source RGB and output CMYK ICC bytes plus an output condition; compressed RGB images default to ICC-tagged keep, `pdfx` is off unless supplied, profiles default to a 24 MiB cap, and conversion refusals use typed ValidationError or UnsupportedFeatureError reasons under ICC.1:2022 and ISO 32000-1:2008, 8.6. */
-export interface ConvertToCmykOptions extends Omit<RewriteColorOptions, 'sourceRgbProfile' | 'outputProfile'> {
+export interface ConvertToCmykOptions extends ColorConversionOptions {
   /** ICC profile for untagged DeviceRGB colours. */
   readonly sourceRgbProfile: Uint8Array;
   /** Output-class CMYK profile for conversion and the output intent. */
   readonly outputProfile: Uint8Array;
   /** Printing condition and existing-intent policy. */
   readonly outputIntent: Omit<OutputIntentOptions, 'outputProfile' | 'pdfx'>;
-  /** PDF/X-4 page and metadata options; omitted or false skips those steps. The optional version accepts only 'PDF/X-4' and does not change the output. */
-  readonly pdfx?: (PdfX4MetadataOptions & PdfX4PageOptions & { readonly version?: 'PDF/X-4' }) | false;
+  /** PDF/X-4 page and metadata options; omitted or false skips those steps. */
+  readonly pdfx?: (PdfX4MetadataOptions & PdfX4PageOptions) | false;
 }
 
 /** Counts converted page, form, image, colour-space, shading, mesh, group, and annotation carriers and reports output-intent and optional PDF/X changes under ISO 32000-1:2008, 8.6 and 14.11.5. */
@@ -73,6 +73,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
   // Made before the operation starts, so that an invalid limit is refused before anything is charged to a budget the call runs under.
   const budget = carrierScanBudget(options.maxCarrierScanSteps);
   return withDocumentOperation(document, () => {
+    const internals = requireInternals(document, 'convertToCmyk');
     const sourceRgbProfile = parseIccProfile(options.sourceRgbProfile);
     const outputProfile = parseIccProfile(options.outputProfile);
     if (sourceRgbProfile.header.colorSpace !== 'RGB') {
@@ -82,7 +83,6 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const checkProfiles = checkConversionRefusals(document, outputProfile, { outputIntent: policy });
     const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
     const pdfx = options.pdfx !== undefined && options.pdfx !== false;
-    const internals = requireInternals(document);
     const previous = internals.objects.fork();
     const version = internals.pdfX4VersionState();
     try {

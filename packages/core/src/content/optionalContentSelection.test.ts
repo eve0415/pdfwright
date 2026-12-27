@@ -292,9 +292,12 @@ const refusal = (call: () => void): string | readonly [string, string | undefine
   return 'returned';
 };
 
-// renderPage refuses an option with reason render-options and names it; the inspectors give neither.
-const refusedBy = (entry: string, argument: string): readonly [string, string | undefined, string | undefined] =>
-  entry === 'renderPage' ? ['InvalidArgumentError', 'render-options', `options.${argument}`] : ['InvalidArgumentError', undefined, undefined];
+// Each names the option, renderPage with its own reason and the inspection functions with theirs.
+const refusedBy = (entry: string, argument: string): readonly [string, string, string] => [
+  'InvalidArgumentError',
+  entry === 'renderPage' ? 'render-options' : 'inspect-options',
+  `options.${argument}`,
+];
 
 describe('selections refused', () => {
   it.each(entries)('%s refuses a selection that is not an array of references, naming the part', (entry, call) => {

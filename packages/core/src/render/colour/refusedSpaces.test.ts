@@ -118,7 +118,7 @@ describe('a colour space refused for what it counts, remembered by its reference
     expect(first).toStrictEqual({
       rgba: [255, 255, 255, 255],
       warnings: [
-        { kind: 'colour-space-unreadable', reason: 'color-space-bytes', detail: 'colour space /Big (20 0 R): the colour space counts more than 262144 bytes' },
+        { kind: 'color-space-unreadable', reason: 'color-space-bytes', detail: 'colour space /Big (20 0 R): the colour space counts more than 262144 bytes' },
       ],
       reads: [20, 60],
     });
@@ -223,7 +223,7 @@ describe('a colour space refused for what it counts, remembered by its reference
       byReference: 'unreadable',
       byObject: group,
       reads: [2, 1],
-      warnings: [{ kind: 'colour-space-unreadable', reason: 'color-space-bytes', detail: 'colour space /ICC: the colour space counts more than 262144 bytes' }],
+      warnings: [{ kind: 'color-space-unreadable', reason: 'color-space-bytes', detail: 'colour space /ICC: the colour space counts more than 262144 bytes' }],
     });
   });
 
@@ -274,7 +274,7 @@ describe('a colour space refused for what it counts, remembered by its reference
       kinds: ['unreadable', 'unreadable'],
       parsedAgain: true,
       transform: 1,
-      warnings: ['colour-space-unreadable:color-space-bytes colour space /CS1 (20 0 R): the colour space counts more than 262144 bytes'],
+      warnings: ['color-space-unreadable:color-space-bytes colour space /CS1 (20 0 R): the colour space counts more than 262144 bytes'],
     });
   });
 

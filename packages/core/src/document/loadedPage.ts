@@ -12,7 +12,9 @@ import type { PdfRect } from './rect.ts';
 import type { ResourceCategory } from './resourceSharing.ts';
 
 import { pdfDateObject } from '../date/pdfDate.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
+import { shownValue } from '../error/shownValue.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
@@ -33,8 +35,16 @@ export type BoxName = 'MediaBox' | 'CropBox' | 'BleedBox' | 'TrimBox' | 'ArtBox'
 
 const BOX_NAMES: ReadonlySet<unknown> = new Set(PAGE_BOXES);
 
-/** Whether a value a caller without type checking passed is one of the five page boundaries (ISO 32000-1:2008, 14.11.2). */
-export const isBoxName = (value: unknown): value is BoxName => BOX_NAMES.has(value);
+const isBoxName = (value: unknown): value is BoxName => BOX_NAMES.has(value);
+
+/** The page boundary that `call` is given as its parameter or option `argument`; any other value throws InvalidArgumentError `page-box-name`. */
+export const requireBoxName = (call: string, value: unknown, argument = 'box'): BoxName => {
+  // A caller without type checking can pass any value, and the page dictionary would answer for an arbitrary key.
+  if (!isBoxName(value)) {
+    throw new InvalidArgumentError(`${call}: box ${shownValue(value)} is not one of ${PAGE_BOXES.join(', ')}`, 'page-box-name', argument);
+  }
+  return value;
+};
 
 /** A normalized page boundary with its explicit or inherited origin; inherited CropBox, BleedBox, TrimBox, and ArtBox values use ISO 32000-1:2008, 7.7.3.3, Table 30 defaults. */
 export interface EffectiveBox {
@@ -78,7 +88,7 @@ export interface LoadedPage {
    * The page's content streams decoded, each into an array of the caller's own, with their positions in the Contents array and their references (ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.8.2), in order; every stream is decoded before the call returns.
    * A null item, or a reference to a missing object, is skipped without a warning (7.3.10). An item that cannot be read, is not a stream or cannot be decoded, such as one with a filter pdfwright does not decode, is left out with a `content-unreadable` warning carrying the `reason` of the error behind it where that error has one, and the items after it are still read. Decoder repair warnings, such as a Flate checksum mismatch, are left out.
    * Each stream is decoded and charged as `decodeStream` decodes and charges it, the copy of unfiltered data included. Together the streams are bounded by the smaller of the document's `maxDecodedBytes` and `options.maxDecodedBytes`, which can only lower it: each stream is decoded with what the streams before it leave of that total, and past it the call throws ResourceLimitError with reason `max-decoded-bytes`.
-   * `options.maxHeldBytes`, capped by the document's own `LoadOptions.maxHeldBytes`, bounds the bytes the call holds at once as `decodeStream`'s `maxHeldBytes` counts them, every entry already decoded counted, its array's bytes and a fixed figure for its objects, until the call returns, past which it throws ResourceLimitError with reason `max-held-bytes` (CWE-770). An option that is not a non-negative safe integer, or options that are not an object, throw InvalidArgumentError with reason `stream-options`.
+   * `options.maxHeldBytes`, capped by the document's own `LoadOptions.maxHeldBytes`, bounds the bytes the call holds at once as `decodeStream`'s `maxHeldBytes` counts them, every entry already decoded counted, its array's bytes and a fixed figure for its objects, until the call returns, past which it throws ResourceLimitError with reason `max-held-bytes` (CWE-770). An option that is not a non-negative safe integer throws InvalidArgumentError with reason `invalid-limit`, and options that are not an object with reason `stream-options`.
    */
   contentStreams: (options?: { maxDecodedBytes?: number; maxHeldBytes?: number }) => PageContentStreams;
   /** The page's Resources entry as written, own or inherited, with the page tree node it is inherited from; the value is borrowed, as `LoadedDocument.read` returns objects, and is not checked to be a dictionary, while a reference to an object that does not parse throws ParseError, since whether it names null decides whether the entry is present (ISO 32000-1:2008, 7.3.10). */

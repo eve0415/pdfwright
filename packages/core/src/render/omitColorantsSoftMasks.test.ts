@@ -58,13 +58,13 @@ const DRAWN = 'q 3 0 0 4 1 1 cm /Im Do Q';
 describe("an image's soft mask, which is not a paint", () => {
   it.each<[string, string, ReadonlyArray<string>]>([
     ['a named Separation', '100 0 R', ['image-damaged read-as-grey']],
-    ['a named Separation whose tint transform cannot be built', '101 0 R', ['colour-space-unreadable', 'image-damaged image-invalid']],
-    ['an Indexed space over it', '[/Indexed 101 0 R 1<00ff>]', ['colour-space-unreadable', 'colour-space-unreadable', 'image-damaged image-invalid']],
-    ['a DeviceN space of that one colorant', '[/DeviceN[/Spot]/DeviceRGB<</FunctionType 99>>]', ['colour-space-unreadable', 'image-damaged image-invalid']],
+    ['a named Separation whose tint transform cannot be built', '101 0 R', ['color-space-unreadable', 'image-damaged image-invalid']],
+    ['an Indexed space over it', '[/Indexed 101 0 R 1<00ff>]', ['color-space-unreadable', 'color-space-unreadable', 'image-damaged image-invalid']],
+    ['a DeviceN space of that one colorant', '[/DeviceN[/Spot]/DeviceRGB<</FunctionType 99>>]', ['color-space-unreadable', 'image-damaged image-invalid']],
     [
       'a Separation space whose alternate it is',
       '[/Separation/Outer 101 0 R<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]',
-      ['colour-space-unreadable', 'image-damaged image-invalid'],
+      ['color-space-unreadable', 'image-damaged image-invalid'],
     ],
     [
       'a Separation space whose alternate is a DeviceN space only some of whose colorants are named',
@@ -193,7 +193,7 @@ describe('a soft mask in a named colorant, in a document edited while the page i
     );
     expect({ rgba: [...page.rgba], warnings: page.warnings.map(kindOf) }).toStrictEqual({
       rgba,
-      warnings: ['image-damaged read-as-grey', 'font-not-drawn', 'colour-space-unreadable', 'image-damaged image-invalid'],
+      warnings: ['image-damaged read-as-grey', 'font-not-drawn', 'color-space-unreadable', 'image-damaged image-invalid'],
     });
   });
 });

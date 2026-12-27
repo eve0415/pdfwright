@@ -6,9 +6,10 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { HeldAccount } from '../operation/heldBytes.ts';
 import type { InspectWarning, InspectWarningReason } from './inspectWarning.ts';
 
-import { holdDocument, nestHeld } from '../document/documentHeld.ts';
+import { callLedger, holdDocument, nestHeld } from '../document/documentHeld.ts';
+import { heldBytesCap } from '../document/documentInternals.ts';
 import { readDecodedStream } from '../document/loadedStreams.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
@@ -139,13 +140,7 @@ export interface PageContentStreams {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-// A per-call limit, a non-negative safe integer when given.
-const optionalCount = (value: unknown, name: string): number | undefined => {
-  if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) {
-    throw new InvalidArgumentError(`${name} must be a non-negative safe integer`, 'stream-options');
-  }
-  return value;
-};
+const reader = optionReader('contentStreams', 'stream-options');
 
 /**
  * Decodes the streams of a page's Contents entry, as LoadedPage.contentStreams does, each into an array of the caller's own, read by the rule `pageContent` reads them by (ISO 32000-1:2008, 7.7.3.3, Table 30, 7.8.2 and 7.3.10).
@@ -153,15 +148,12 @@ const optionalCount = (value: unknown, name: string): number | undefined => {
  */
 export const readPageContentStreams = (document: DocumentInternals, page: PageEntry, options: unknown = {}): PageContentStreams => {
   if (options === null || typeof options !== 'object') {
-    throw new InvalidArgumentError('content stream options must be an object', 'stream-options');
+    throw reader.refused('options', options, 'an object');
   }
-  const byteLimit = optionalCount('maxDecodedBytes' in options ? options.maxDecodedBytes : undefined, 'maxDecodedBytes');
-  const heldLimit = optionalCount('maxHeldBytes' in options ? options.maxHeldBytes : undefined, 'maxHeldBytes');
+  const byteLimit = reader.limit('maxDecodedBytes', 'maxDecodedBytes' in options ? options.maxDecodedBytes : undefined);
+  const heldLimit = reader.limit('maxHeldBytes', 'maxHeldBytes' in options ? options.maxHeldBytes : undefined);
   const maxDecodedBytes = Math.min(byteLimit ?? Number.POSITIVE_INFINITY, document.maxDecodedBytes);
-  const maxHeldBytes = Math.min(heldLimit ?? Number.POSITIVE_INFINITY, document.maxHeldBytes);
-  const held = new HeldBytes(
-    maxHeldBytes === Number.POSITIVE_INFINITY ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'contentStreams' },
-  );
+  const held = callLedger('contentStreams', heldBytesCap('contentStreams', { maxHeldBytes: heldLimit }, document));
   const unnest = nestHeld(document, held);
   try {
     if (!held.limited) {

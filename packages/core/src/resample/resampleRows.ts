@@ -1,14 +1,11 @@
 import type { CellGrid } from './boxReducer.ts';
 
-import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocate } from '../error/allocation.ts';
-import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { shownValue } from '../error/shownValue.ts';
 
 import { BoxReducer, exactWeights } from './boxReducer.ts';
+import { readReduction, rowsEnded, sourceRow } from './readReduction.ts';
 import { codeOf, rowBytes, sampleAt, unpackRow } from './samples.ts';
 
 /** Options for resampleRows: the layout of the source rows, under the names of the layout fields of the generator `LoadedDocument.imageRows` returns, and the size of the target. Other fields are ignored. */
@@ -45,35 +42,9 @@ const reader = optionReader('resampleRows', 'resample-options');
  * Throws InvalidArgumentError with reason `resample-rows` for rows that are not iterable or a row that is not a `Uint8Array` of ceil(width × channels × bitsPerComponent / 8) bytes, channels counting alpha, with `argument` `rows`; with reason `resample-options` for options that are not an object (an array included), an option outside its domain or a target larger than the source on either axis, `argument` naming the option, such as `options.targetWidth`; and ResourceLimitError with reason `resample-weights` when width × height × 65,025, width × targetWidth or height × targetHeight passes 2^53 − 1, past which the weights would no longer be exact. The first row asked for throws ResourceLimitError with reason `allocation-failed`, before the source is asked for anything, when the engine cannot allocate the working sums or the unpacked row.
  */
 export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOptions): Generator<Uint8Array<ArrayBuffer>> => {
-  const source: unknown = rows;
-  if (typeof source !== 'object' || source === null || !(Symbol.iterator in source) || typeof source[Symbol.iterator] !== 'function') {
-    throw new InvalidArgumentError(`resampleRows: rows ${shownValue(source)} is not iterable`, 'resample-rows', 'rows');
-  }
-  const given: unknown = options;
-  if (typeof given !== 'object' || given === null || Array.isArray(given)) {
-    throw reader.refused('options', given, 'an object');
-  }
-  const width = reader.requiredPositive('width', options.width);
-  const height = reader.requiredPositive('height', options.height);
-  const components = reader.requiredPositive('components', options.components);
-  const bits: unknown = options.bitsPerComponent;
-  if (bits !== 1 && bits !== 2 && bits !== 4 && bits !== 8 && bits !== 16) {
-    throw reader.refused('bitsPerComponent', bits, '1, 2, 4, 8 or 16');
-  }
-  const alphaOption: unknown = options.alpha;
-  if (alphaOption !== undefined && alphaOption !== 'none' && alphaOption !== 'last') {
-    throw reader.refused('alpha', alphaOption, "'none' or 'last'");
-  }
-  const alpha = alphaOption === 'last';
+  const { width, height, count: components, bits, targetWidth, targetHeight } = readReduction('resampleRows', rows, options, 'components');
+  const alpha = reader.oneOf('alpha', options.alpha, ['none', 'last']) === 'last';
   const channels = components + (alpha ? 1 : 0);
-  const targetWidth = reader.requiredPositive('targetWidth', options.targetWidth);
-  if (targetWidth > width) {
-    throw reader.refused('targetWidth', targetWidth, `at most the width, ${String(width)}`);
-  }
-  const targetHeight = reader.requiredPositive('targetHeight', options.targetHeight);
-  if (targetHeight > height) {
-    throw reader.refused('targetHeight', targetHeight, `at most the height, ${String(height)}`);
-  }
   if (!exactWeights(width, height, targetWidth, targetHeight)) {
     throw new ResourceLimitError(
       'resample-weights',
@@ -113,14 +84,7 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
     const columns = { start: 0, end: width };
     let received = 0;
     for (const row of rows) {
-      const value: unknown = row;
-      if (!isUint8Array(value) || value.length !== bytes) {
-        throw new InvalidArgumentError(
-          `resampleRows: row ${String(received)} ${shownValue(value)} is not a Uint8Array of ${String(bytes)} bytes`,
-          'resample-rows',
-          'rows',
-        );
-      }
+      const value = sourceRow('resampleRows', row, received, bytes);
       if (opacity !== undefined && codes !== undefined) {
         for (let sample = 0; sample < width; sample++) {
           for (let component = 0; component < components; component++) {
@@ -146,7 +110,7 @@ export const resampleRows = (rows: Iterable<Uint8Array>, options: ResampleRowsOp
       yield pending.row;
     }
     if (received < height) {
-      throw new ParseError(`resampleRows: the rows ended after ${String(received)} of ${String(height)}`, received * bytes, 'image-truncated');
+      throw rowsEnded('resampleRows', received, height, bytes);
     }
   };
   return read();
