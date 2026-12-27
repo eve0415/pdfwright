@@ -1768,6 +1768,32 @@ describe('full-tint alternates and alpha constants', () => {
     expect(paints[0]?.shading?.shading).toStrictEqual(reference);
   });
 
+  it('says whether the ExtGState of a shading pattern composites it, and gives a paint of a d1 glyph the shading of the text', () => {
+    const shading = '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>>>';
+    const states = ['', '/ExtGState<</ca 1/BM/Normal/SMask/None>>', '/ExtGState<</CA 0.5>>', '/ExtGState<</BM/Multiply>>', '/ExtGState<</SMask<</S/Alpha>>>>'];
+    const { paints } = walked(
+      bytesOf({
+        content: `/Pattern cs ${states.map((_, index) => `/P${String(index)} scn 0 0 1 1 re f`).join(' ')}`,
+        resources: `/Pattern<<${states.map((state, index) => `/P${String(index)}<</PatternType 2/Shading ${shading}${state}>>`).join('')}>>`,
+      }),
+    );
+    expect(paints.map(paint => paint.shading?.composited)).toStrictEqual([false, false, true, true, true]);
+    const font: ReadonlyArray<TestObject> = [
+      {
+        number: 110,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 111 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]/Resources<<>>>>',
+      },
+      { number: 111, body: streamBody('', '1 0 0 0 1 1 d1 0 0 1 1 re S') },
+    ];
+    const glyph = walked(
+      bytesOf(
+        { content: '/Pattern cs /P scn BT /T3 1 Tf (a) Tj ET', resources: `/Font<</T3 110 0 R>>/Pattern<</P<</PatternType 2/Shading ${shading}>>>>` },
+        font,
+      ),
+    );
+    expect(glyph.paints.map(paint => [paint.operation, paint.shading?.pattern])).toStrictEqual([['stroke', true]]);
+  });
+
   it('gives no shading for a pattern that names none, and no warning', () => {
     const { paints, walk } = walked(bytesOf({ content: '/Pattern cs /P scn 0 0 1 1 re f', resources: '/Pattern<</P<</PatternType 2/Shading 999 0 R>>>>' }));
     expect(paints.map(({ shading }) => shading)).toStrictEqual([undefined]);

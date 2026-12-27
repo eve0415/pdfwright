@@ -51,6 +51,11 @@ const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PATTERN_SHADING = pdfName('Shading').bytes;
 const PATTERN_MATRIX = pdfName('Matrix').bytes;
+const PATTERN_STATE = pdfName('ExtGState').bytes;
+const STROKE_ALPHA = pdfName('CA').bytes;
+const FILL_ALPHA = pdfName('ca').bytes;
+const BLEND_MODE = pdfName('BM').bytes;
+const SOFT_MASK = pdfName('SMask').bytes;
 // The colours a walk keeps resolved by value, and the most components a colour kept has, so that the keys they hold stay small.
 const MAX_KEPT_RESOLUTIONS = 4096;
 const MAX_KEYED_COMPONENTS = 32;
@@ -451,11 +456,12 @@ export interface PaintWalkHandle<E extends object> {
 }
 
 /**
- * A shading a paint shows (ISO 32000-1:2008, 8.7.4): `shading`, the reference of the shading dictionary or stream, or a copy of a dictionary written directly where the shading is named; `pattern`, whether it is the shading of a shading pattern (8.7.4.1), in which its Background applies, and not what `sh` paints (8.7.4.2); `transform`, which maps the space of its coordinates to the page's default user space, the current transformation matrix for `sh`, and for a pattern its Matrix followed by the matrix at the start of the pattern's parent content stream (8.7.2), undefined where that is not finite; and `substitute`, how the Default colour spaces around the paint replace the device space its ColorSpace is or is over, as `imageSubstitute` gives it for an image.
+ * A shading a paint shows (ISO 32000-1:2008, 8.7.4): `shading`, the reference of the shading dictionary or stream, or a copy of a dictionary written directly where the shading is named; `pattern`, whether it is the shading of a shading pattern (8.7.4.1), in which its Background applies, and not what `sh` paints (8.7.4.2); `composited`, whether the pattern's ExtGState sets an alpha constant other than 1, a blend mode other than Normal or a soft mask, which composite the pattern before the paint does (11.6.7) and which `renderPage` and the paint's own fields leave out; `transform`, which maps the space of its coordinates to the page's default user space, the current transformation matrix for `sh`, and for a pattern its Matrix followed by the matrix at the start of the pattern's parent content stream (8.7.2), undefined where that is not finite; and `substitute`, how the Default colour spaces around the paint replace the device space its ColorSpace is or is over, as `imageSubstitute` gives it for an image.
  */
 export interface PaintShading {
   readonly shading: ReadonlyPdfDirectObject;
   readonly pattern: boolean;
+  readonly composited: boolean;
   readonly transform: PaintCommon['transform'];
   readonly substitute: PaintColorSpace | 'unknown' | undefined;
 }
@@ -596,7 +602,7 @@ class PaintWalker<G extends object, E extends object> {
         return account;
       },
       fullTintAlternate: (event, owner) => this.fullTintAlternate(event, owner),
-      imageSubstitute: event => this.defaultSubstitute(event, event.colorSpaces[0]),
+      imageSubstitute: event => this.defaultSubstitute(event, event.colorSpaces[0]?.space),
       shading: (event, shape, owner) => this.shading(event, shape, owner),
     });
   }
@@ -902,11 +908,12 @@ class PaintWalker<G extends object, E extends object> {
         : Object.freeze({
             shading: this.sharedShading(shape.reference, entries),
             pattern: false,
+            composited: false,
             transform: this.transformIn(sources, event.state.ctm),
-            substitute: this.defaultSubstitute(event, event.colorSpaces[0]),
+            substitute: this.defaultSubstitute(event, event.colorSpaces[0]?.space),
           });
     }
-    const pattern = event.colorSpaces[owner]?.pattern;
+    const pattern = useOf(event, owner)?.pattern;
     if (pattern === undefined) {
       return undefined;
     }
@@ -922,13 +929,17 @@ class PaintWalker<G extends object, E extends object> {
       const [a, b, c, d, e, f] = matrix?.kind === 'array' && matrix.items.length === 6 ? matrix.items.map(item => numberOf(read(item))) : [];
       const placed: Matrix =
         a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined ? IDENTITY : [a, b, c, d, e, f];
-      // The space the shading paints in follows the paint's own spaces (`PaintEvent.colorSpaces`).
-      const listed = event.spaceOf.findIndex((own, at) => own === owner && at !== owner);
+      const state = dictionaryOf(read(dictionary?.get(PATTERN_STATE)));
+      const mode = read(state?.get(BLEND_MODE));
+      const mask = read(state?.get(SOFT_MASK));
+      const opaque = [STROKE_ALPHA, FILL_ALPHA].every(name => (numberOf(read(state?.get(name))) ?? 1) === 1);
+      const normal = mode === undefined || (mode.kind === 'name' && ['Normal', 'Compatible'].includes(latin1(mode.bytes)));
       return Object.freeze({
         shading: this.sharedShading(written?.kind === 'reference' ? written : undefined, entries),
         pattern: true,
+        composited: !opaque || !normal || (mask !== undefined && mask.kind !== 'name'),
         transform: this.transformIn(sources, multiply(placed, pattern.parentState.ctm)),
-        substitute: this.defaultSubstitute(event, listed < 0 ? undefined : event.colorSpaces[listed]),
+        substitute: this.defaultSubstitute(event, read(entries.get(COLOR_SPACE))),
       });
     });
   }
@@ -945,10 +956,9 @@ class PaintWalker<G extends object, E extends object> {
     return copy;
   }
 
-  // See `PaintWalkHandle.imageSubstitute`, for the space `use` of a paint whose colour the walk does not resolve. Kept by the device family and the resource chain, which such paints share, so that an image drawn again reads no dictionary again.
-  private defaultSubstitute(event: PaintEvent, use: ColorSpaceUse | undefined): PaintColorSpace | 'unknown' | undefined {
+  // See `PaintWalkHandle.imageSubstitute`, for the space of a paint whose colour the walk does not resolve. Kept by the device family and the resource chain, which such paints share, so that an image drawn again reads no dictionary again.
+  private defaultSubstitute(event: PaintEvent, space: PdfObject | undefined): PaintColorSpace | 'unknown' | undefined {
     return this.aside((read, unread) => {
-      const space = use?.space;
       const family = colorSpaceFamily(read, space);
       // 8.6.6.3 and 8.6.6.4: the base of an Indexed space is its second item, and the alternate of a Separation or DeviceN space its third.
       const at = family === 'Indexed' ? 1 : family === 'Separation' || family === 'DeviceN' ? 2 : undefined;
