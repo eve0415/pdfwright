@@ -31,7 +31,7 @@ const heldBytes = (): number => {
 
 const ENTRIES = 500_000;
 
-// A bounded load reserves 17 bytes for each entry a section's columns have room for and 16 for each slot of the index (document/loadHeld.ts, XREF_ENTRY_BYTES), so third fields of 2^32, a free generation and an object-stream index alike, must be held within those columns.
+// A bounded load reserves 17 bytes for each entry a section's columns have room for and 16 for each slot of the index (ObjectIndex.heldBytes), so third fields of 2^32, a free generation and an object-stream index alike, must be held within those columns.
 it('holds entries with third fields of 2^32 within the 17 bytes an entry and 16 bytes a slot a bounded load reserves', () => {
   const before = heldBytes();
   const table = new XrefEntries(ENTRIES);

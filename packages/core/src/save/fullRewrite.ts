@@ -33,7 +33,7 @@ import { canPackValue, indirectLengthNumber, MAX_MEMBER_BYTES, packObjectCandida
 import { originalValue } from './originalValue.ts';
 import { writeLengthObject, writeProducedStream } from './producedStream.ts';
 import { TRAILER_KEYS, copiedTrailerEntries, withTrailerChanges } from './trailerCopy.ts';
-import { idArray, MAX_TABLE_OFFSET, predictedCoveringStream, writeCoveringTable } from './xrefWriter.ts';
+import { idArray, MAX_TABLE_GENERATION, MAX_TABLE_OFFSET, predictedCoveringStream, UNUSED_ROW_CHARGE, writeCoveringTable } from './xrefWriter.ts';
 
 const TYPE = pdfName('Type').bytes;
 const LINEARIZED = pdfName('Linearized').bytes;
@@ -127,6 +127,8 @@ export class FullRewriter {
   private readonly candidates: Array<RewriteCandidate> | undefined;
   private readonly packingWarnings = new Map<number, Array<SaveWarning>>();
   private keptStreams = false;
+  // Whether an object written has a generation above the largest a cross-reference table gives.
+  private highGeneration = false;
   private version: string;
 
   constructor(input: SaveInput, generate: boolean) {
@@ -167,14 +169,12 @@ export class FullRewriter {
     const offsets = new Set(
       hints?.kind === 'array' ? hints.items.filter((_, index) => index % 2 === 0).map(item => (item.kind === 'integer' ? item.value : -1)) : [],
     );
-    // When bytes precede the header, H may count from the start of the file or, like the sections the index was read from, from the header. An object found under either reading is then dropped only if it is a stream whose dictionary has S, which a hint stream carries, so that the other reading never drops a live object.
+    // When bytes precede the header, H may count from the start of the file or, like the sections the index was read from, from the header, and an H that a later tool left behind can name any object.
+    // An object H locates is therefore dropped only if it is a stream whose dictionary has S, which Table F.2 requires of a primary hint stream, so that a wrong offset never drops a live object.
     const shift = this.input.base?.shift ?? 0;
     for (const number of store.index.inUse()) {
       const entry = store.index.get(number);
-      if (entry.type !== IN_FILE) {
-        continue;
-      }
-      if (shift === 0 ? offsets.has(entry.location) : (offsets.has(entry.location) || offsets.has(entry.location - shift)) && this.isHintStream(number)) {
+      if (entry.type === IN_FILE && (offsets.has(entry.location) || offsets.has(entry.location - shift)) && this.isHintStream(number)) {
         this.dropped.add(number);
       }
     }
@@ -231,6 +231,7 @@ export class FullRewriter {
     if (typeOf(value) === 'XRef' || touched.has(number)) {
       return;
     }
+    this.highGeneration ||= generation > MAX_TABLE_GENERATION;
     if (source.kind === 'file' && source.clean) {
       this.clean.push({ objectNumber: number, generation, start: source.objectStart, end: source.objectEnd });
       if (this.candidates !== undefined && (value.kind === 'stream' || source.valueEnd - source.valueStart <= MAX_MEMBER_BYTES)) {
@@ -265,8 +266,9 @@ export class FullRewriter {
     const unpacked: Array<number> = [];
     for (const number of store.index.inUse()) {
       const entry = store.index.get(number);
+      // ISO 32000-1:2008, 7.5.4 keeps entry 0 for the head of the free list, so an in-use entry the source gives it names nothing the rewrite can write.
       // Cross-reference streams describe the source's layout and are never written; an ordinary object that reuses such a number is.
-      if (changes.has(number) || this.dropped.has(number) || (entry.type === IN_FILE && xrefStreams.get(number) === entry.location)) {
+      if (number === 0 || changes.has(number) || this.dropped.has(number) || (entry.type === IN_FILE && xrefStreams.get(number) === entry.location)) {
         continue;
       }
       if (entry.type === COMPRESSED) {
@@ -294,6 +296,7 @@ export class FullRewriter {
     }
     for (const [number, change] of changes) {
       if (!('deleted' in change)) {
+        this.highGeneration ||= change.generation > MAX_TABLE_GENERATION;
         this.rewritten.set(number, change);
         this.rewriteCandidate(number, change.generation, change.value, false);
       }
@@ -502,12 +505,13 @@ export class FullRewriter {
   }
 
   // ISO 32000-1:2008, 7.5.8.1: "Beginning with PDF 1.5, cross-reference information may be stored in a cross-reference stream"; kept object streams need its type 2 entries (7.5.8).
-  // A source longer than a table entry's ten digits reach (7.5.4) gets a stream too, decided from the input alone so that the header and the section agree; a shorter source whose output still outgrows them is refused by the table writer.
+  // An object read with a generation above the 65,535 a table gives (7.5.4) keeps it in a stream. A source longer than a table entry's ten digits reach (7.5.4) gets a stream too, decided from the input alone so that the header and the section agree; a shorter source whose output still outgrows them is refused by the table writer.
   private writesStream(generate: boolean): boolean {
     const { sections } = this.input.structure;
     return (
       generate ||
       this.keptStreams ||
+      this.highGeneration ||
       versionNumber(this.version) >= 15 ||
       sections.some(section => section.kind === 'stream' || section.hybridStream !== undefined) ||
       this.trailerKind() === 'stream' ||
@@ -562,7 +566,7 @@ export class FullRewriter {
   }
 
   private writeCrossReferenceStream(xrefNumber: number, offset: number, dictionary: PdfDictionaryEntries, generate: boolean): number | SaveWarning {
-    const { data, dictionary: fields } = predictedCoveringStream(this.entries, xrefNumber + 1);
+    const { data, dictionary: fields } = predictedCoveringStream(this.entries, xrefNumber + 1, currentMeter());
     for (const [key, value] of fields) {
       dictionary.set(key, value);
     }
@@ -638,9 +642,22 @@ export class FullRewriter {
     if (xrefNumber !== undefined) {
       this.entries.set(xrefNumber, { objectNumber: xrefNumber, type: 1, field: offset, generation: 0 });
     }
+    // The objects the rewrite read and left out were charged when they were read, so only the numbers the source has no object for are charged here, once for the layout kept, and refused before their rows are generated when the allowance has no room for them.
+    let left = 0;
+    for (const number of this.input.store.index.inUse()) {
+      if (number < size && !this.entries.has(number)) {
+        left++;
+      }
+    }
+    const meter = currentMeter();
+    const charge = (unused - left) * UNUSED_ROW_CHARGE;
+    if (charge > meter.remaining) {
+      meter.refuse();
+    }
     const trailer = this.trailer(size);
     if (xrefNumber === undefined) {
-      writeCoveringTable(emitter.writer, this.entries, size);
+      writeCoveringTable(emitter.writer, this.entries, size, meter);
+      meter.charge(charge);
       const pair = this.identifier(this.serializeDictionary(trailer));
       if (pair !== undefined) {
         trailer.set(TRAILER_KEYS.id, idArray(pair));
@@ -651,7 +668,11 @@ export class FullRewriter {
     }
     // Table 17, Index: "Default value: [0 Size]", the range the stream covers, so it is left out.
     const dictionary = parsedDictionaryEntries([[TYPE, pdfName('XRef')], ...trailer.entries()]);
-    return this.writeCrossReferenceStream(xrefNumber, offset, dictionary, generate);
+    const written = this.writeCrossReferenceStream(xrefNumber, offset, dictionary, generate);
+    if (typeof written === 'number') {
+      meter.charge(charge);
+    }
+    return written;
   }
 
   private writeLayout(packed: PackedObjects<RewriteCandidate> | undefined, reread?: OperationBudgets): SaveWarning | undefined {

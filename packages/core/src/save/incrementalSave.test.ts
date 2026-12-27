@@ -148,6 +148,13 @@ const editedLong = (length: number): SavedPdf => {
   return document.save({ mode: 'incremental' });
 };
 
+// A file loaded with object 6 of the given generation set to a name.
+const namedSixth = (bytes: Uint8Array, generation: number, name: string): LoadedDocument => {
+  const document = loadDocument(bytes);
+  document.set({ kind: 'reference', objectNumber: 6, generation }, pdfName(name));
+  return document;
+};
+
 describe('incremental save', () => {
   it('returns the source unchanged when nothing changed', () => {
     const source = base();
@@ -599,6 +606,28 @@ describe('incremental save', () => {
     trimBox(document);
     const saved = document.save({ mode: 'incremental', fileIdentifier: fileIdentifier === 'derive' ? 'derive' : [...fileIdentifier] });
     expect([identifierOf(saved.toBytes()), lastTrailer(saved.toBytes()).includes('/ID')]).toStrictEqual([expected, expected !== undefined]);
+  });
+
+  // ISO 32000-1:2008, 7.5.4 gives 65,535 as the maximum generation number, so an update that is a table cannot hold the entry of an object read with a higher one; one that is a cross-reference stream can.
+  it('updates an edited object of generation 65,535 in a table, and rewrites one of 65,536 with a cross-reference stream, which a further edit updates', () => {
+    const source = basePdf({ objects: [...basePdfObjects, { number: 6, generation: 65_535, body: '(old)' }] }).text;
+    const higher = latin1Bytes(source.replace('6 65535 obj', '6 65536 obj').replace('65535 n', '65536 n'));
+    const updated = namedSixth(latin1Bytes(source), 65_535, 'First').save();
+    const rewritten = namedSixth(higher, 65_536, 'First').save();
+    const again = namedSixth(rewritten.toBytes(), 65_536, 'Second').save();
+    expect(
+      [updated, rewritten, again].map((saved, index) => {
+        const reloaded = loadDocument(saved.chunks);
+        const reference = { kind: 'reference', objectNumber: 6, generation: index === 0 ? 65_535 : 65_536 } as const;
+        return [saved.mode, reloaded.structure.lastSectionKind, reloaded.structure.status, reloaded.get(reference)];
+      }),
+    ).toStrictEqual([
+      ['incremental', 'classic', 'intact', pdfName('First')],
+      ['full', 'stream', 'intact', pdfName('First')],
+      ['incremental', 'stream', 'intact', pdfName('Second')],
+    ]);
+    expect(() => namedSixth(higher, 65_536, 'First').save({ mode: 'incremental' })).toThrow(InvalidArgumentError);
+    expect(() => namedSixth(higher, 65_536, 'First').save({ mode: 'incremental' })).toThrow(expect.objectContaining({ reason: 'table-generation-limit' }));
   });
 
   // ISO 32000-1:2008, 7.5.4: a table entry holds an offset of at most 9,999,999,999, so an update after a table cannot write an object past it.

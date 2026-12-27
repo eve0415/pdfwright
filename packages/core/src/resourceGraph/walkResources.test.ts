@@ -15,7 +15,8 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { fontKey, pageResourcesOwner } from '../font/loadFont.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { currentMeter } from '../operation/operation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { streamResolutionChain } from '../testing/streamResolutionChain.ts';
 
@@ -223,7 +224,59 @@ const walkForm = (catalog: string, objects: ReadonlyArray<TestObject>): AcroForm
   return { visits, fonts, from: unreadable.map(({ from }) => from) };
 };
 
+// What a second walk of the page charges once the first has parsed every object it reads.
+const chargedAgain = (document: DocumentInternals): number =>
+  inOperation(() => {
+    const page = firstPage(document);
+    const resources = inherited(document.objects, page, { key: pdfName('Resources').bytes })?.value;
+    walkResourcesRaw(document, page, { resources });
+    const before = currentMeter().used;
+    walkResourcesRaw(document, page, { resources });
+    return currentMeter().used - before;
+  });
+
+// `count` forms, numbered from 100, each with a Resources dictionary of its own that names the indirect categories 7, 8 and 9.
+const sharingForms = (count: number): ReadonlyArray<TestObject> =>
+  Array.from({ length: count }, (_, index) => form(100 + index, '<</XObject 9 0 R/ExtGState 8 0 R/Font 7 0 R>>'));
+
 describe('resource walks', () => {
+  it('walks the categories that several resource dictionaries share once, reporting every dictionary with its origin and each direct font once', () => {
+    const forms = sharingForms(4);
+    const document = internals('/Resources<</XObject 9 0 R/Font 7 0 R>>', [
+      ...forms,
+      { number: 7, body: `<</F ${HELVETICA}>>` },
+      { number: 8, body: `<</G<</Font[${HELVETICA} 1]/SMask<</S/Luminosity/G 20 0 R>>>>>>` },
+      { number: 9, body: `<<${forms.map(({ number }) => `/X${String(number)} ${String(number)} 0 R`).join('')}>>` },
+      form(20, '21 0 R'),
+      { number: 21, body: '<<>>' },
+    ]);
+    const walked = walk(document);
+    expect([unordered(walked.visits.flatMap(({ origins }) => origins)), walked.keys.toSorted(), walked.unreadable]).toStrictEqual([
+      unordered([
+        { kind: 'page' },
+        ...forms.map(({ number }) => ({ kind: 'form', reference: reference(number) })),
+        { kind: 'soft-mask', group: reference(20) },
+      ]),
+      ['direct:7.0:46', 'direct:8.0:ExtGState:47'],
+      [],
+    ]);
+    // 4 forms, a font and a graphics state, at 128 each, however many dictionaries name their categories.
+    expect(chargedAgain(document)).toBe((4 + 1 + 1) * 128);
+  });
+
+  it('charges each annotation and each appearance state it names, those in a dictionary annotations share for each of them', () => {
+    const document = internals('/Annots[11 0 R 12 0 R 13 0 R]', [
+      ...[11, 12, 13].map(number => ({ number, body: '<</Type/Annot/Subtype/Widget/Rect[0 0 1 1]/F 4/AS/On/AP<</N 14 0 R>>>>' })),
+      { number: 14, body: '<</On 10 0 R/Off 10 0 R>>' },
+      form(10, '20 0 R'),
+      { number: 20, body: '<<>>' },
+    ]);
+    expect(unordered(originsOf(walk(document), 20))).toStrictEqual(
+      unordered([0, 1, 2].flatMap(index => [true, false].map(printable => ({ kind: 'annotation', index, state: 'N', printable })))),
+    );
+    expect(chargedAgain(document)).toBe((3 + 3 * 2) * 128);
+  });
+
   it('reports a form reached from page content and from an annotation once, with both origins', () => {
     const document = internals('/Resources<</XObject<</X1 10 0 R>>>>/Annots[11 0 R]', [
       form(10, '20 0 R'),
@@ -248,6 +301,30 @@ describe('resource walks', () => {
     const deref = vi.spyOn(document.objects, 'deref');
     const walked = walk(document);
     expect([reads(deref.mock.calls, 10), reads(deref.mock.calls, 20), originsOf(walked, 20)?.length]).toStrictEqual([1, 1, 4]);
+  });
+
+  it.each([
+    ['the page, after a form that names the dictionary as its resources', '/Resources<</Font<</F 20 0 R>>/XObject<</X 10 0 R>>>>', []],
+    [
+      'an annotation, before the page is read',
+      '/Resources<</XObject<</X 10 0 R>>>>/Annots[11 0 R]',
+      [{ number: 11, body: '<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 12 0 R>>>>' }, form(12, '<</Font<</F 20 0 R>>>>')],
+    ],
+  ])('reports a dictionary named both as a font and as resources in both roles, with the font named by %s', (_, page, objects) => {
+    const document = internals(page, [
+      form(10, '20 0 R'),
+      ...objects,
+      { number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/XObject<</X 13 0 R>>>>' },
+      form(13, '21 0 R'),
+      { number: 21, body: '<<>>' },
+    ]);
+    const walked = walk(document);
+    expect([walked.fonts, originsOf(walked, 20), originsOf(walked, 21), walked.unreadable]).toStrictEqual([
+      [reference(20)],
+      [{ kind: 'form', reference: reference(10) }],
+      [{ kind: 'form', reference: reference(13) }],
+      [],
+    ]);
   });
 
   it('reports every form that shares one resource dictionary', () => {

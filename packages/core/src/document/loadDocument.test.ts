@@ -15,7 +15,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { ownedCopy } from '../object/publicObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
@@ -499,6 +499,10 @@ describe('long strings in memory', () => {
   });
 });
 
+// Object stream 5 with the pairs of `header`, padded to 16 bytes, before `data`.
+const streamFive = (header: string, data: string): string =>
+  `5 0 obj\n${streamBody(`/Type/ObjStm/N ${String(header.split(' ').length / 2)}/First 16`, header.padEnd(16) + data)}\nendobj\n`;
+
 describe('loading documents', () => {
   it('reads an intact file lazily and returns fresh values', () => {
     const document = loadDocument(base.bytes);
@@ -681,6 +685,42 @@ describe('loading documents', () => {
       { kind: 'string', bytes: latin1Bytes('new'), encoding: 'literal' },
       ['recovery-ambiguous-object', 'xref-reconstructed'],
     ]);
+  });
+
+  // Object stream 5 is written twice, first holding objects 6 and 7 and then object 8, so no entry can name object 7, and an earlier copy of object 6 is used.
+  it('saves a reconstruction whose object stream was replaced by another of the same number, with the unreachable member reported', () => {
+    const text = `%PDF-1.5\n1 0 obj${catalog.body}endobj\n2 0 obj${pages.body}endobj\n6 0 obj(earlier)endobj\n${streamFive('6 0 7 9', '(member) (only)')}${streamFive('8 0', '(new)')}trailer<</Root 1 0 R>>\n`;
+    const document = load(text, { recovery: 'latest' });
+    const saved = document.save({ mode: 'full' });
+    const reloaded = loadDocument(saved.chunks);
+    const values = [document, reloaded].map(from => [6, 7, 8].map(number => from.get(pdfReference(number, 0))));
+    const expected = [pdfLiteralString('earlier'), { kind: 'null' }, pdfLiteralString('new')];
+    expect([values, reloaded.structure.status, document.warnings.map(({ code, objectNumber }) => [code, objectNumber])]).toStrictEqual([
+      [expected, expected],
+      'intact',
+      [
+        ['recovery-ambiguous-object', 5],
+        ['recovery-ambiguous-object', 6],
+        ['recovery-unreadable-object', 7],
+        ['xref-reconstructed', undefined],
+        ['dangling-reference', 7],
+      ],
+    ]);
+    expect(saved.warnings.map(({ code, objectNumber }) => [code, objectNumber])).toStrictEqual([['recovery-object-dropped', 7]]);
+  });
+
+  it.each([
+    [10, '3, 4, 5, 6, 7, 8, 9, 10, 11, 12'],
+    [11, '3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 1 more'],
+  ])('refuses %i ambiguous objects, naming at most the first 10', (count, named) => {
+    const objects = (body: string): Array<{ number: number; body: string }> => Array.from({ length: count }, (_, index) => ({ number: 3 + index, body }));
+    const updated = buildPdf([
+      { xref: 'classic', objects: [catalog, pages, ...objects('(old)')], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: objects('(new)'), trailer: '/Root 1 0 R' },
+    ]);
+    const broken = edited(updated.text, /startxref\n\d+\n%%EOF\n$/u, 'startxref\n1\n%%EOF\n');
+    expect(() => load(broken)).toThrow(ParseError);
+    expect(() => load(broken)).toThrow(` copies of objects ${named}, so `);
   });
 
   it('reconstructs a file with as many readable copies as maxRecoveredObjects and refuses one with more', () => {

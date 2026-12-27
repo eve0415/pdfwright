@@ -3,6 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfFunction, PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { CategoryItems } from './categoryItems.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
@@ -15,11 +16,14 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
+import { referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { imageItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { checkConversionRefusals } from './preflight.ts';
@@ -83,8 +87,6 @@ interface ImagePlan {
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const COLORANTS = pdfName('Colorants').bytes;
 const RESOURCES = pdfName('Resources').bytes;
-const XOBJECT = pdfName('XObject').bytes;
-const SUBTYPE = pdfName('Subtype').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -266,16 +268,20 @@ const colorantPlans = (context: SpotContext, original: Extract<PdfDirectObject, 
   return { plans, discarded };
 };
 
-const resourceSpots = (context: SpotContext): ResourceSpotPlan | undefined => {
+/** `unconverted` keeps the references of the ColorSpace categories found to hold nothing to convert, which holds for every resource dictionary that names them, so that none is read again. */
+const resourceSpots = (context: SpotContext, unconverted: Set<string>): ResourceSpotPlan | undefined => {
   const { document, resources } = context;
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const spaces = internals.objects.deref(resources.get(COLOR_SPACE));
+  const old = resources.get(COLOR_SPACE);
+  const shared = old?.kind === 'reference' ? referenceKey(old) : undefined;
+  const spaces = shared !== undefined && unconverted.has(shared) ? undefined : internals.objects.deref(old);
   if (spaces?.kind !== 'dictionary') {
     return undefined;
   }
+  chargeItems(spaces.entries.size);
   const spots: Array<SpotPlan> = [];
   for (const [name, value] of spaces.entries.entries()) {
     const plan = planSpace(context, name, value);
@@ -284,10 +290,12 @@ const resourceSpots = (context: SpotContext): ResourceSpotPlan | undefined => {
     }
   }
   if (spots.length === 0) {
+    if (shared !== undefined) {
+      unconverted.add(shared);
+    }
     return undefined;
   }
   const discarded: Array<PdfReference> = [];
-  const old = resources.get(COLOR_SPACE);
   if (old?.kind === 'reference') {
     discarded.push(old);
   }
@@ -297,23 +305,23 @@ const resourceSpots = (context: SpotContext): ResourceSpotPlan | undefined => {
   return { resources, spaces: spaces.entries, spots, discarded };
 };
 
-const pagePlan = (document: LoadedDocument, pageIndex: number, options: RewriteColorOptions): PagePlan | undefined => {
+const pagePlan = (document: LoadedDocument, pageIndex: number, options: RewriteColorOptions, unconverted: Set<string>): PagePlan | undefined => {
   const page = document.page(pageIndex);
-  const planned = resourceSpots({ document, resources: page.resources(), options });
+  const planned = resourceSpots({ document, resources: page.resources(), options }, unconverted);
   return planned === undefined ? undefined : { ...planned, reference: page.reference };
 };
 
 const planCarriers = (
   context: SpotContext,
   page: { index: number; reference: PdfReference },
-  state: { seen: CarrierSeen; plans: Array<CarrierPlan> },
+  state: { seen: CarrierSeen; plans: Array<CarrierPlan>; unconverted: Set<string> },
 ): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
   for (const carrier of resourceCarriers(internals, { ...page, resources: context.resources }, state.seen)) {
-    const planned = resourceSpots({ document: context.document, resources: carrier.resources, options: context.options });
+    const planned = resourceSpots({ document: context.document, resources: carrier.resources, options: context.options }, state.unconverted);
     if (planned !== undefined) {
       state.plans.push({ ...planned, carrier });
     }
@@ -347,25 +355,14 @@ const sameSpot = (left: SpotPlan, right: SpotPlan): boolean =>
     return other !== undefined && sameBytes(colorant.name, other.name) && sameSpot(colorant, other);
   });
 
-const scanImages = (context: SpotContext, plans: Map<number, ImagePlan>): void => {
+const scanImages = (context: SpotContext, images: CategoryItems<PdfReference>, plans: Map<number, ImagePlan>): void => {
   const internals = internalsOf(context.document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const category = internals.objects.deref(context.resources.get(XOBJECT));
-  if (category?.kind !== 'dictionary') {
-    return;
-  }
-  for (const [, value] of category.entries.entries()) {
-    if (value.kind !== 'reference') {
-      continue;
-    }
+  for (const value of images.take(context.resources)) {
     const image = internals.objects.deref(value);
     if (image?.kind !== 'stream') {
-      continue;
-    }
-    const subtype = internals.objects.deref(image.dictionary.get(SUBTYPE));
-    if (subtype?.kind !== 'name' || new TextDecoder('latin1').decode(subtype.bytes) !== 'Image') {
       continue;
     }
     const color = image.dictionary.get(COLOR_SPACE);
@@ -466,10 +463,12 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
   }
   const pages: Array<PagePlan> = [];
   const carriers: Array<CarrierPlan> = [];
+  const imageReferences = imageItems(internals.objects);
   const images = new Map<number, ImagePlan>();
+  const unconverted = new Set<string>();
   const seenCarriers = carrierSeen();
   for (let page = 0; page < document.pageCount; page++) {
-    const planned = pagePlan(document, page, options);
+    const planned = pagePlan(document, page, options, unconverted);
     if (planned !== undefined) {
       pages.push(planned);
     }
@@ -480,13 +479,13 @@ export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColo
     planCarriers(
       { document, resources: document.page(page).resources(), options },
       { index: page, reference: entry.reference },
-      { seen: seenCarriers, plans: carriers },
+      { seen: seenCarriers, plans: carriers, unconverted },
     );
     const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(page).resources() };
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
-        scanImages({ document, resources: visit.resources, options }, images);
+        scanImages({ document, resources: visit.resources, options }, imageReferences, images);
       },
     });
     if (unreadable.length > 0) {

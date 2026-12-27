@@ -70,6 +70,8 @@ export const readSectionChain = (source: ByteSource, start: ChainStart, context:
   }
   const sections: Array<ChainedSection> = [];
   const visited = new Set<number>();
+  // The streams XRefStm entries named, by the offset given, so that a stream many sections name is read once and its entries are held once.
+  const hybrids = new Map<number, StreamSection>();
   let mixed = false;
   for (let offset: number | undefined = first.offset; offset !== undefined;) {
     const located = sectionStartNear(source, offset, context);
@@ -89,8 +91,13 @@ export const readSectionChain = (source: ByteSource, start: ChainStart, context:
       context.warn({ code: 'mixed-xref-chain', detail: `a ${previous.kind} section's Prev points at a ${section.kind} section`, offset: section.offset });
     }
     const hybridOffset = section.kind === 'classic' ? offsetEntry(section, XREF_STM, 'XRefStm') : undefined;
-    const hybrid = hybridOffset === undefined ? undefined : readXrefStream(source, hybridOffset + start.shift, context);
-    sections.push(hybrid === undefined ? { section } : { section, hybrid });
+    if (hybridOffset === undefined) {
+      sections.push({ section });
+    } else {
+      const hybrid = hybrids.get(hybridOffset) ?? readXrefStream(source, hybridOffset + start.shift, context);
+      hybrids.set(hybridOffset, hybrid);
+      sections.push({ section, hybrid });
+    }
     const prev = offsetEntry(section, PREV, 'Prev');
     offset = prev === undefined ? undefined : prev + start.shift;
   }
@@ -98,5 +105,7 @@ export const readSectionChain = (source: ByteSource, start: ChainStart, context:
 };
 
 // ISO 32000-1:2008, 7.5.8.4: "if an entry is not found in any given standard cross-reference section, the search shall proceed to a cross-reference stream specified by the XRefStm entry before looking in the previous cross-reference section (the Prev entry in the trailer)."
-export const searchOrder = (chain: SectionChain): Array<XrefSection> =>
-  chain.sections.flatMap(({ section, hybrid }) => (hybrid === undefined ? [section] : [section, hybrid]));
+// The first entry found for an object number is the one used, so a stream that several sections name is consulted only at the first.
+export const searchOrder = (chain: SectionChain): Array<XrefSection> => [
+  ...new Set(chain.sections.flatMap(({ section, hybrid }): Array<XrefSection> => (hybrid === undefined ? [section] : [section, hybrid]))),
+];

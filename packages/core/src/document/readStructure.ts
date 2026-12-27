@@ -82,6 +82,9 @@ const LINEARIZED = pdfName('Linearized').bytes;
 // The most distinct names the document shares arrays for, each of at most 127 bytes, so that what it holds for them across its reads is bounded; the names past them are arrays of their own, equal by their bytes.
 const MAX_DOCUMENT_NAMES = 4096;
 
+// The most object numbers a refusal names, so that a file with many ambiguous objects does not decide how long the message is.
+const NAMED_OBJECTS = 10;
+
 const contextOf = (session: LoadSession, warn: (warning: LoadWarning) => void): StoreContext => ({
   ...session.options,
   warn,
@@ -289,8 +292,9 @@ export const reconstruct = (session: LoadSession, reason: string, header: Header
     throw new ParseError('not a PDF file: no objects found', 0);
   }
   if (reconstruction.ambiguous.length > 0) {
-    const list = reconstruction.ambiguous.join(', ');
     if (session.options.recovery === 'refuse-ambiguous') {
+      const rest = reconstruction.ambiguous.length - NAMED_OBJECTS;
+      const list = `${reconstruction.ambiguous.slice(0, NAMED_OBJECTS).join(', ')}${rest > 0 ? ` and ${String(rest)} more` : ''}`;
       throw new ParseError(
         `the reconstructed file holds differing or unreadable copies of objects ${list}, so pdfwright cannot choose one automatically; pass recovery: 'latest' to use the latest readable copies`,
         0,

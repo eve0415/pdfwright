@@ -138,8 +138,9 @@ describe('the annotations of an Annots array an edit set', () => {
       renderEditedArray: 3 * 1024,
       walkEditedPage: 3 * 1024,
       extractEditedPage: 3 * 1024,
-      listColorantsEditedPage: 3 * 1024,
-      listFontsEditedPage: 3 * 1024,
+      // The walk of the page's resources reads each annotation too, at 128.
+      listColorantsEditedPage: 3 * (1024 + 128),
+      listFontsEditedPage: 3 * (1024 + 128),
       renderFileRead: 0,
       // What the walk charged before annotations an edit set were charged, a byte for each byte of the annotations' syntax, which this leaves alone.
       walkFileRead: 3 * annotationText(2).length,

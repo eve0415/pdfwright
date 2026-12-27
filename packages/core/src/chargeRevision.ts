@@ -112,5 +112,9 @@
  * They include `get` of a member of an object stream whose Filter is an array, taken from the spare streams a document keeps, which reads and charges the item of that array without decoding the stream again.
  * They include a glyph outline reader whose `maxFontBytes` is below the document's `maxDecodedBytes`, for a font whose program's Filter is an array, whose items are charged when they are read under the document's limits and again by the decode.
  * They include `renderPage` under a `maxRenderBytes` of 3,004 of a page that draws a grey image reduced onto a row of 4 pixels, whose buffers come to that, so that its rows are read and charged.
+ * They include loading a file in which three sections name one cross-reference stream with XRefStm, which is read once, each entry it lists charged the 17 bytes it is held in.
+ * They include `listFonts` and `listColorants` of a page whose forms share its XObject and Font dictionaries and whose annotations share one dictionary of appearance states, each shared category walked once and each state charged for each annotation.
+ * They include `convertToCmyk` of a page whose forms share its resource categories, each gone through once in each pass, and its image and shading read again beside another ColorSpace dictionary.
+ * They include a full save, read with `toBytes`, of a file of classic tables that leaves 4,996 object numbers unused, each charged for its entry.
  */
-export const CHARGE_REVISION: number = 100;
+export const CHARGE_REVISION: number = 101;

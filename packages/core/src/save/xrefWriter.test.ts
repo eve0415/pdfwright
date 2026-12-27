@@ -1,3 +1,4 @@
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { XrefEntry } from '../testing/xrefEntries.ts';
 import type { Entry } from './xrefWriter.ts';
@@ -93,6 +94,16 @@ const entryLists = (types: fc.Arbitrary<0 | 1 | 2>, maxField: number): fc.Arbitr
       ),
     );
 
+// Writes one entry, of object 1, in a table of its own subsection and in a covering table.
+const eitherTable = (entry: Entry): ReadonlyArray<(writer: ByteWriter) => void> => [
+  writer => {
+    writeTable(writer, [entry]);
+  },
+  writer => {
+    writeCoveringTable(writer, new Map([[1, entry]]), 2);
+  },
+];
+
 describe('cross-reference writing', () => {
   it('preserves both file identifiers in trailer order', () => {
     // ISO 32000-1:2008, 14.4: the first identifier is permanent and the second identifies the latest update.
@@ -174,6 +185,20 @@ describe('cross-reference writing', () => {
     }
   });
 
+  // ISO 32000-1:2008, 7.5.4: "The maximum generation number is 65,535", in the entry's five digits.
+  it('writes a generation of 65,535 in either table and refuses 65,536', () => {
+    const fits = entryOf(1, 1, 7, 65_535);
+    const over = entryOf(1, 1, 7, 65_536);
+    expect(eitherTable(fits).map(write => written(write))).toStrictEqual([
+      'xref\n1 1\n0000000007 65535 n \n',
+      'xref\n0 2\n0000000000 65535 f \n0000000007 65535 n \n',
+    ]);
+    for (const write of eitherTable(over)) {
+      expect(() => written(write)).toThrow(InvalidArgumentError);
+      expect(() => written(write)).toThrow(expect.objectContaining({ reason: 'table-generation-limit' }));
+    }
+  });
+
   it('gives Index pairs for each run of consecutive numbers', () => {
     const runs = [[], [0, 1, 2, 5, 6], [4]].map(numbers => integers(indexRuns(numbers.map(objectNumber => entryOf(objectNumber, 1, 0, 0)))));
     expect(runs).toStrictEqual([[], [0, 3, 5, 2], [4, 1]]);
@@ -247,6 +272,37 @@ describe('predicted cross-reference streams', () => {
   ])('writes an offset of %i in a second field as wide as it needs', (offset, head, rows) => {
     const entries = new Map([[1, entryOf(1, 1, offset, 0)]]);
     expect([predictedParts(entries, 2), readPredicted(entries, 2)]).toStrictEqual([[head, rows], filled(entries, 2).map(entry => asRead(entry))]);
+  });
+
+  it.each([
+    // A tag byte, a type, an offset of two bytes and a generation of two: 10,922 rows a piece.
+    ['stream', 21_843, 1, predictedCoveringStream],
+    ['stream', 21_844, 2, predictedCoveringStream],
+    // 3,277 lines of 20 bytes a piece.
+    [
+      'table',
+      6553,
+      1,
+      (entries: ReadonlyMap<number, Entry>, size: number, meter: Pick<WorkMeter, 'poll'>): void => {
+        writeCoveringTable(new ByteWriter(), entries, size, meter);
+      },
+    ],
+    [
+      'table',
+      6554,
+      2,
+      (entries: ReadonlyMap<number, Entry>, size: number, meter: Pick<WorkMeter, 'poll'>): void => {
+        writeCoveringTable(new ByteWriter(), entries, size, meter);
+      },
+    ],
+  ] as const)('asks whether to stop after each 64 KiB of rows: a %s of %i, %i times', (_, size, times, write) => {
+    let asked = 0;
+    write(new Map([[5, entryOf(5, 1, 300, 0)]]), size, {
+      poll: () => {
+        asked++;
+      },
+    });
+    expect(asked).toBe(times);
   });
 
   it('gives an entry at size no row and no width', () => {
