@@ -1,9 +1,11 @@
-import type { Coordinate, IllustratorDocument } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument } from '../model/illustratorDocument.ts';
 import type { NativeOrigin } from './nativeOrigin.ts';
 import type { NativeWriter } from './nativeWriter.ts';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 
+import { bleedSides } from '../model/bleedSides.ts';
+import { CANVAS_SIZE, rulerOrigin } from '../model/canvas.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { firstArtboard } from '../model/firstArtboard.ts';
 
@@ -20,21 +22,14 @@ const number = coordinateNumber;
 const mismatch = (): InvalidArgumentError =>
   new InvalidArgumentError('artboardUuids must hold one identifier for each artboard', undefined, 'options.artboardUuids');
 
-const bleedSides = (
-  document: IllustratorDocument,
-): { readonly top: Coordinate; readonly right: Coordinate; readonly bottom: Coordinate; readonly left: Coordinate } => {
-  const bleed = document.bleed ?? 0;
-  return typeof bleed === 'number' || 'numerator' in bleed ? { top: bleed, right: bleed, bottom: bleed, left: bleed } : bleed;
-};
-
 /**
- * Writes the minimal document-data dictionary with one entry for each artboard in the artboard array and optional bleed keys.
+ * Writes the minimal document-data dictionary with one entry for each artboard in the artboard array and optional bleed keys, and returns the writer offset at which each artboard's identifier stands.
  *
  * Every entry is written by the rule of the one-artboard dictionary recorded from Illustrator 30.8.2 saves: its corners as `PositionPoint1` and `PositionPoint2` in native coordinates, measured from the first artboard under either native origin; its name, or `Artboard n` as a default name; its `RulerOrigin`; and its `ArtboardUUID`. Only the first is selected.
  *
  * `RulerOrigin` is the artboard's upper-left corner on the canvas, whose y increases downward: the first artboard's is placed by its size, and each later one's lies as far from it as the artboards' corners lie from each other, as in a save of three artboards by Illustrator 31.0.1.
  */
-export const writeDocumentData = (writer: NativeWriter, document: IllustratorDocument, options: DocumentDataOptions): void => {
+export const writeDocumentData = (writer: NativeWriter, document: IllustratorDocument, options: DocumentDataOptions): ReadonlyArray<number> => {
   if (options.artboardUuids.length !== document.artboards.length) {
     throw mismatch();
   }
@@ -44,14 +39,14 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
   const firstWidth = number(first.width);
   const firstHeight = number(first.height);
   const yOffset = topLeft ? -firstHeight : 0;
-  const rulerX = topLeft ? 8191.5 - firstWidth / 2 : Math.floor(8191.5 - firstWidth / 2);
-  const rulerY = topLeft ? 8191.5 + firstHeight / 2 : Math.floor(8191.5 - firstHeight / 2);
+  const [rulerX, rulerY] = rulerOrigin(firstWidth, firstHeight, topLeft);
   const data = createSerializedDictionaryWriter(writer);
   writer.line('%AI9_BeginDocumentData');
   data.open('Document');
   data.open('Dictionary');
-  data.int('AIDocumentCanvasSize', 16_383);
+  data.int('AIDocumentCanvasSize', CANVAS_SIZE);
   data.open('Array');
+  const uuidOffsets: Array<number> = [];
   for (const [index, artboard] of document.artboards.entries()) {
     const x = number(artboard.x ?? 0);
     const y = number(artboard.y ?? 0);
@@ -77,7 +72,7 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
     if (uuid === undefined) {
       throw mismatch();
     }
-    data.asciiString('ArtboardUUID', uuid);
+    uuidOffsets.push(data.asciiString('ArtboardUUID', uuid));
     data.close('');
   }
   data.close('ArtboardArray');
@@ -92,4 +87,5 @@ export const writeDocumentData = (writer: NativeWriter, document: IllustratorDoc
   data.closeRecorded();
   data.close();
   writer.line('%AI9_EndDocumentData');
+  return uuidOffsets;
 };

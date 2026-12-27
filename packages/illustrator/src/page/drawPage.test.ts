@@ -15,7 +15,7 @@ import type {
   Subpath,
 } from '../model/illustratorDocument.ts';
 import type { MatrixPlacementName } from '../testing/matrixRasters.ts';
-import type { ImagePlane, LoadedDocument, PdfObject } from '@pdfwright/core';
+import type { ImagePlane, LoadedDocument, PdfDocument, PdfObject } from '@pdfwright/core';
 
 import {
   PdfDictionaryEntries,
@@ -64,9 +64,14 @@ const path: PathItem = { kind: 'path', geometry: { subpaths: [outline] }, fill, 
 const latin1 = new TextDecoder('latin1');
 const key = (text: string): Uint8Array => new TextEncoder().encode(text);
 
+// Draws the pages of a model as the writer does, from what preparing it gives.
+const draw = (document: PdfDocument, model: IllustratorDocument): void => {
+  drawPage(document, model, prepareDocument(model));
+};
+
 const render = (model: IllustratorDocument): LoadedDocument => {
   const document = createDocument();
-  drawPage(document, model);
+  draw(document, model);
   return loadDocument(document.save().toBytes());
 };
 
@@ -135,7 +140,7 @@ const model = (
 const itemsContent = (items: ReadonlyArray<Item>): string => {
   const opened = model([{ name: 'Art', items }]);
   const document = createDocument();
-  drawPage(document, opened);
+  draw(document, opened);
   return pageContent(loadDocument(document.save().toBytes()));
 };
 const outlined = (closed: boolean): PathItem['geometry'] => ({ subpaths: [{ ...outline, closed }] });
@@ -185,7 +190,7 @@ const paintsOf = (loaded: LoadedDocument): Array<unknown> => {
 
 const pageBytes = (items: ReadonlyArray<Item>): Uint8Array => {
   const document = createDocument();
-  drawPage(document, model([{ name: 'Art', items }]));
+  draw(document, model([{ name: 'Art', items }]));
   return document.save().toBytes();
 };
 
@@ -362,7 +367,7 @@ describe('visible Illustrator page', () => {
     const white = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } } as const;
     const primer = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } } as const;
     const document = createDocument();
-    drawPage(
+    draw(
       document,
       model(
         [
@@ -524,7 +529,7 @@ describe('visible Illustrator page', () => {
 
   it('draws layer and isolated group opacity outside their forms', () => {
     const document = createDocument();
-    drawPage(
+    draw(
       document,
       model([{ name: 'Primer', opacity: 0.3, items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [path] }] }], { width: 50, height: 40 }),
     );
@@ -673,15 +678,6 @@ describe('visible Illustrator page', () => {
     });
   });
 
-  it('validates the model when no prepared document is given', () => {
-    const invalid = model([
-      { name: 'Art', items: [path] },
-      { name: '', items: [path] },
-    ]);
-    expect(() => drawPage(createDocument(), invalid)).toThrow(ValidationError);
-    expect(() => drawPage(createDocument(), invalid)).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
-  });
-
   describe('a raster that answers differently after validation', () => {
     const [color, alpha, wider] = [rowPlane(64, 4), rowPlane(64, 1), rowPlane(128, 4)];
     // Each getter answers as the model was validated until `validated` returns true.
@@ -782,9 +778,8 @@ const bboxOf = (form: PdfDictionaryEntries | undefined): Array<number | undefine
 const artBoxOf = (reach: number, several: boolean) => {
   const document = model([{ name: 'Art', items: [filled(100 - reach, 10, 120, 20)] }], { width: 100, height: 70 });
   const created = createDocument({ fractionDigits: 2 });
-  drawPage(created, several ? { ...document, artboards: [...document.artboards, { x: 300, width: 50, height: 50 }] } : document, undefined, {
-    fractionDigits: 2,
-  });
+  const boards = several ? { ...document, artboards: [...document.artboards, { x: 300, width: 50, height: 50 }] } : document;
+  drawPage(created, boards, prepareDocument(boards, 2), { fractionDigits: 2 });
   const { ArtBox } = loadDocument(created.save().toBytes()).page(0).boxes();
   return { rect: ArtBox.rect, explicit: ArtBox.explicit };
 };
@@ -803,7 +798,8 @@ const HAIRLINE = { stroke: { ...inkBlack, width: 0 } };
 // The first points of the subpaths each page draws of `items` at `fractionDigits`, on artboards `boards`.
 const drawnOn = (items: ReadonlyArray<Item>, artboards: ReadonlyArray<Artboard>, fractionDigits = 5): ReadonlyArray<ReadonlyArray<string>> => {
   const created = createDocument({ fractionDigits });
-  drawPage(created, { artboards, layers: [{ name: 'Art', items }], lastModified: date }, undefined, { fractionDigits });
+  const drawn: IllustratorDocument = { artboards, layers: [{ name: 'Art', items }], lastModified: date };
+  drawPage(created, drawn, prepareDocument(drawn, fractionDigits), { fractionDigits });
   const loaded = loadDocument(created.save().toBytes());
   return artboards.map((_, index) => moves(contentOf(loaded, index)));
 };
@@ -1270,7 +1266,7 @@ describe('rasters placed by a matrix', () => {
   it.each(MATRIX_PLACEMENT_NAMES)('places each corner of a raster placed %s at one point in the native copy and on the page', name => {
     const model = placedBy(name);
     const created = createDocument({ fractionDigits: 10 });
-    drawPage(created, model, undefined, { fractionDigits: 10 });
+    drawPage(created, model, prepareDocument(model, 10), { fractionDigits: 10 });
     const [m0 = 0, m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 0] = sixNumbers(
       /\n(\S+) (\S+) (\S+) (\S+) (\S+) (\S+) cm\n\/Im1 Do\n/u.exec(pageContent(loadDocument(created.save().toBytes()))),
     );

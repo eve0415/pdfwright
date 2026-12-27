@@ -1,20 +1,19 @@
 import type { Coordinate, Point, Segment, Subpath } from './illustratorDocument.ts';
-import type { Length } from '@pdfwright/core';
 
 import { add, pt } from '@pdfwright/core';
 
+import { coordinateLength } from './coordinateNumber.ts';
+
 /** A segment that PDF and Illustrator path operators draw directly. */
 export type CubicSegment = Exclude<Segment, { readonly kind: 'quadratic' }>;
-
-const exact = (value: Coordinate): Length => (typeof value === 'number' ? pt(value) : value);
 
 // (a + 2b) / 3, kept exact when either coordinate is an exact length; add reduces the fraction it builds.
 const twoThirdsToward = (from: Coordinate, toward: Coordinate): Coordinate => {
   if (typeof from === 'number' && typeof toward === 'number') {
     return (from + 2 * toward) / 3;
   }
-  const towardLength = exact(toward);
-  const sum = add(exact(from), add(towardLength, towardLength));
+  const towardLength = coordinateLength(toward);
+  const sum = add(coordinateLength(from), add(towardLength, towardLength));
   return add({ numerator: sum.numerator, denominator: sum.denominator * 3n }, pt(0));
 };
 

@@ -1,4 +1,10 @@
 import type { Coordinate } from './illustratorDocument.ts';
+import type { Length } from '@pdfwright/core';
+
+import { pt } from '@pdfwright/core';
+
+/** A coordinate as an exact length: a number in points, or the length it already is. */
+export const coordinateLength = (value: Coordinate): Length => (typeof value === 'number' ? pt(value) : value);
 
 const bitLength = (value: bigint): number => value.toString(2).length;
 

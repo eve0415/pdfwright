@@ -451,7 +451,7 @@ Each decoded filter's output and the final result must fit `maxDecodedBytes`, ev
 
 ## Byte outputs
 
-The subpath `@pdfwright/core/codec` exports the DEFLATE, zlib, Adler-32 and MD5 functions, `isUint8Array`, `allocateBytes` and the image decoders of [Decoding images](#decoding-images).
+The subpath `@pdfwright/core/codec` exports the DEFLATE, zlib, Adler-32 and MD5 functions, `isUint8Array`, `allocateBytes`, `sampleAt`, which reads one sample of a row packed from the most significant bit (ISO 32000-1:2008, 8.9.3), and the image decoders of [Decoding images](#decoding-images).
 
 `md5`, `deflateRaw`, `deflateZlib`, `inflateRaw`, `srgbProfileBytes` and `serializeObject` return `Uint8Array<ArrayBuffer>`, and so does `createMd5().digest()`. The chunks from `createDeflateStream().push()`, `createDeflateStream().finish()` and `inflateChunks()`, and the `data` from `inflateZlib()`, have the same backing type. So do `encodePng` and each row `resampleRows` or `subsampleRows` yields, from `@pdfwright/core/render`, and the `rgba` of the page `renderPage` returns is a `Uint8ClampedArray<ArrayBuffer>`.
 

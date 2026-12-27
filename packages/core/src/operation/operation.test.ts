@@ -840,6 +840,7 @@ describe('every public entry point that takes a document', () => {
     'readXmp',
     'rect',
     'rgb',
+    'sampleAt',
     'serializeObject',
     'splitByFont',
     'srgbColorSource',

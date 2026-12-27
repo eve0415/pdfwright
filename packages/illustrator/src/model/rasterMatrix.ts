@@ -1,9 +1,6 @@
 import type { Coordinate, RasterMatrix } from './illustratorDocument.ts';
-import type { Length } from '@pdfwright/core';
 
-import { pt } from '@pdfwright/core';
-
-import { coordinateNumber } from './coordinateNumber.ts';
+import { coordinateLength, coordinateNumber } from './coordinateNumber.ts';
 
 /** A point or a direction, x and y. */
 type Pair = readonly [number, number];
@@ -26,12 +23,10 @@ export const matrixCorners = (matrix: RasterMatrix): readonly [Pair, Pair, Pair,
   ];
 };
 
-const lengthOf = (value: Coordinate): Length => (typeof value === 'number' ? pt(value) : value);
-
 /**
  * Whether the 2×2 part `[a b c d]` of a matrix is singular, so that it maps the unit square to a line or a point (ISO 32000-1:2008, 8.3.4), decided exactly: a number counts as the shortest decimal it prints as, and ad = bc is tested by cross-multiplying the rationals.
  */
 export const singularMatrix = (entries: readonly [Coordinate, Coordinate, Coordinate, Coordinate]): boolean => {
-  const [a, b, c, d] = [lengthOf(entries[0]), lengthOf(entries[1]), lengthOf(entries[2]), lengthOf(entries[3])] as const;
+  const [a, b, c, d] = [coordinateLength(entries[0]), coordinateLength(entries[1]), coordinateLength(entries[2]), coordinateLength(entries[3])] as const;
   return a.numerator * d.numerator * b.denominator * c.denominator === b.numerator * c.numerator * a.denominator * d.denominator;
 };

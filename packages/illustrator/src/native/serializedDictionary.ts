@@ -12,7 +12,8 @@ export interface SerializedDictionaryWriter {
   real: (name: string, value: number | Length) => void;
   bool: (name: string, value: boolean) => void;
   unicodeString: (name: string, value: string) => void;
-  asciiString: (name: string, value: string) => void;
+  /** Gives the writer offset of the string's first byte, after its opening parenthesis. */
+  asciiString: (name: string, value: string) => number;
   point: (name: string, value: readonly [x: number | Length, y: number | Length], kind: 'RealPoint' | 'RealPointRelToROrigin') => void;
   close: (name?: string) => void;
   closeRecorded: () => void;
@@ -30,12 +31,14 @@ export const createSerializedDictionaryWriter = (writer: NativeWriter): Serializ
   const name = (value: string): void => {
     writer.raw(escapeNativeString(value));
   };
-  const scalar = (key: string, type: string, value: Uint8Array): void => {
+  const scalar = (key: string, type: string, value: Uint8Array): number => {
     text('%_');
+    const offset = writer.offset;
     writer.raw(value);
     text(` /${type} `);
     name(key);
     writer.line(' ,');
+    return offset;
   };
   const closeDepth = (): void => {
     if (depth === 0) {
@@ -60,9 +63,7 @@ export const createSerializedDictionaryWriter = (writer: NativeWriter): Serializ
     unicodeString: (key, value) => {
       scalar(key, 'UnicodeString', escapeNativeString(value));
     },
-    asciiString: (key, value) => {
-      scalar(key, 'String', escapeNativeString(value, 'ascii'));
-    },
+    asciiString: (key, value) => scalar(key, 'String', escapeNativeString(value, 'ascii')) + 1,
     point: (key, [x, y], kind) => {
       writer.line(`%_${formatNativeNumber(x)} ${formatNativeNumber(y)} /${kind}`);
       text('%_ ');

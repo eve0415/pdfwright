@@ -18,12 +18,11 @@ import type {
 } from './illustratorDocument.ts';
 import type { ImagePlane } from '@pdfwright/core';
 
-import { UnsupportedFeatureError, ValidationError, createDocument, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
+import { UnsupportedFeatureError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import { describe, expect, it } from 'vitest';
 
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
 import { writeNative } from '../native/writeNative.ts';
-import { drawPage } from '../page/drawPage.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 import { validateDocument } from './validateDocument.ts';
@@ -1056,12 +1055,7 @@ describe('illustrator document validation', () => {
     it.each(['Darken', 'Lighten', 'HardLight', 'SoftLight'])(
       'refuses a group under the blend mode %s, whose native code is not confirmed, before writing',
       mode => {
-        for (const write of [
-          validates(blended(mode)),
-          () => writeIllustratorPdf(blended(mode)),
-          () => writeNative(blended(mode)),
-          () => drawPage(createDocument(), blended(mode)),
-        ]) {
+        for (const write of [validates(blended(mode)), () => writeIllustratorPdf(blended(mode)), () => writeNative(blended(mode))]) {
           expect(write).toThrow(UnsupportedFeatureError);
           expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-blend-mode' }));
         }
@@ -1346,15 +1340,6 @@ describe('gradient fills', () => {
     expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(1e-10)])]))).toBe('accepted');
     expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [1, 0] }), [box(1e-11)])]))).toBe('model');
     expect(outcomeOf(withItems([gradientPath(ramp({ start: [0, 0], end: [0, 1] }), [box(1e-11)])]))).toBe('accepted');
-  });
-
-  it('refuses one name with two stop lists and accepts it with one', () => {
-    const other: ReadonlyArray<GradientStop> = [
-      { offset: 0, color: cyan },
-      { offset: 1, color: cyan },
-    ];
-    expect(outcomeOf(withItems([gradientPath(ramp({ name: 'G' })), gradientPath(ramp({ name: 'G', stops: other }))]))).toBe('model');
-    expect(outcomeOf(withItems([gradientPath(ramp({ name: 'G' })), gradientPath(ramp({ name: 'G', start: [3, 5] }))]))).toBe('accepted');
   });
 
   it.each([

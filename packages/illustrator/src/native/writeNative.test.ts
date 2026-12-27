@@ -1,6 +1,6 @@
 import type { Gradient, IllustratorDocument, Item, Layer, LinearGradient, PathItem, SpotColor, Subpath } from '../model/illustratorDocument.ts';
 
-import { ValidationError, pdfDate } from '@pdfwright/core';
+import { ValidationError, createImagePlaneEncoder, pdfDate } from '@pdfwright/core';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -152,6 +152,33 @@ describe('native data assembly', () => {
     const layers = bytes.slice(setupEnd, indexOf(bytes, '%%PageTrailer\r'));
     expect(new TextDecoder().decode(layers)).toMatch(/^%AI5_BeginLayer\r[^]*%AI5_EndLayer--\r$/u);
     expect(artboardUuid(bytes)).toBe(nameBasedUuid('artboard', layers));
+  });
+
+  it('derives each artboard’s identifier from the layer bytes as written, raster planes included', () => {
+    const encoder = createImagePlaneEncoder({ width: 3, height: 1, components: 1 });
+    encoder.push(Uint8Array.of(0, 40, 200));
+    const raster: Item = {
+      kind: 'raster',
+      width: 3,
+      height: 1,
+      bounds: { x: 0, y: 0, width: 3, height: 1 },
+      // A process raster is stored as 255 less each ink amount, so the bytes written are not the plane's samples.
+      color: { space: 'process', swatch: { name: 'Black plate', cmyk: [0, 0, 0, 1] }, samples: encoder.finish() },
+      alpha: Uint8Array.of(255, 128, 1),
+    };
+    const { bytes } = writeNative({
+      ...document,
+      artboards: [
+        { width: 100, height: 70 },
+        { x: 120, width: 100, height: 70 },
+      ],
+      layers: [{ name: 'Art', items: [raster] }],
+    });
+    const setupEnd = indexOf(bytes, '%%EndSetup\r') + '%%EndSetup\r'.length;
+    const layers = bytes.slice(setupEnd, indexOf(bytes, '%%PageTrailer\r'));
+    expect(indexOf(layers, 'XI\n')).toBeGreaterThan(0);
+    const identifiers = [...new TextDecoder('latin1').decode(bytes).matchAll(/%_\(([0-9a-f-]{36})\) \/String \(ArtboardUUID\) ,\r/gu)].map(match => match[1]);
+    expect(identifiers).toStrictEqual([nameBasedUuid('artboard', layers), nameBasedUuid('artboard', layers, '1')]);
   });
 
   it('ends with the page trailer after the last layer', () => {

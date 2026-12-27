@@ -1,13 +1,15 @@
-import type { IllustratorDocument, Item, Layer, Point, Segment } from '../model/illustratorDocument.ts';
+import type { IllustratorDocument, Item, Layer, Point, RasterItem, RasterSamples, Segment } from '../model/illustratorDocument.ts';
 
-import { pdfDate } from '@pdfwright/core';
+import { createImagePlaneEncoder, pdfDate } from '@pdfwright/core';
+import { isUint8Array } from '@pdfwright/core/codec';
 import { describe, expect, it } from 'vitest';
 
 import { prepareDocument } from '../model/prepareDocument.ts';
 
 import { createNativeWriter } from './nativeWriter.ts';
 import { writeLayer } from './writeLayer.ts';
-import { writeNativeRuns } from './writeNative.ts';
+import { writeNative, writeNativeRuns } from './writeNative.ts';
+import { writeRaster } from './writeRaster.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
 
@@ -119,5 +121,86 @@ describe('native writer memory', () => {
     expect(runs.runs.length).toBeGreaterThan(0);
     expect(text).toBeGreaterThan(6_000_000);
     expect(largest).toBeLessThanOrEqual(4 * text);
+  });
+
+  it('holds no second array of the layers’ bytes while it writes the form of PDFs saved with editing capabilities', () => {
+    const side = 2000;
+    const samples = new Uint8Array(side * side * 4);
+    let sampling = false;
+    let baseline = 0;
+    const held: Array<number> = [];
+    const document: IllustratorDocument = {
+      artboards: [{ width: 600, height: 400 }],
+      layers: [
+        {
+          name: 'Art',
+          items: [{ kind: 'raster', width: side, height: side, bounds: { x: 0, y: 0, width: 100, height: 100 }, color: { space: 'cmyk', samples } }],
+        },
+      ],
+      lastModified: pdfDate({ year: 2026, month: 12, day: 20, hour: 0, minute: 0, second: 0, offset: 'Z' }),
+      // The header reads the title after the layers are written and before the one array of the copy is made.
+      get title(): string {
+        if (sampling) {
+          held.push(heldBytes() - baseline);
+        }
+        return 'Raster';
+      },
+    };
+    const prepared = prepareDocument(document);
+    baseline = heldBytes();
+    sampling = true;
+    const { bytes } = writeNative(document, {}, prepared);
+    sampling = false;
+    expect(bytes.length).toBeGreaterThan(samples.length);
+    expect(held).not.toStrictEqual([]);
+    expect(Math.max(...held)).toBeLessThan(samples.length / 2);
+  });
+
+  const swatch = { name: 'Plate', cmyk: [0, 1, 0, 0] } as const;
+  const ink = (samples: RasterSamples): RasterItem['color'] => ({ space: 'process', swatch, samples, samplesAre: 'ink' });
+  // The native copy stores a process swatch's ink amounts inverted, and CMYK samples as they are given.
+  it.each([
+    { case: 'a compressed plane', side: 2000, components: 4, compressed: true, color: (samples: RasterSamples) => ({ space: 'cmyk', samples }) as const },
+    { case: 'a compressed plane it stores inverted', side: 4000, components: 1, compressed: true, color: ink },
+    { case: 'an array it stores inverted', side: 4000, components: 1, compressed: false, color: ink },
+  ] as const)('holds no second array of the samples while it joins $case', ({ side, components, compressed, color }) => {
+    const array = new Uint8Array(side * side * components);
+    const plane = createImagePlaneEncoder({ width: side, height: side, components });
+    plane.push(array);
+    const samples = compressed ? plane.finish() : array;
+    const raster = createNativeWriter();
+    writeRaster(
+      raster,
+      { kind: 'raster', width: side, height: side, bounds: { x: 0, y: 0, width: 100, height: 100 }, color: color(samples) },
+      { itemPath: '' },
+    );
+    let baseline = 0;
+    let largest = 0;
+    const writer = createNativeWriter();
+    for (const chunk of raster.chunks) {
+      if (isUint8Array(chunk)) {
+        writer.raw(chunk);
+        continue;
+      }
+      writer.plane({
+        ...chunk,
+        *pieces() {
+          let read = 0;
+          for (const piece of chunk.pieces()) {
+            read += piece.length;
+            // Every sixteenth piece of 64 KiB, and the last.
+            if (read % 2 ** 20 === 0 || read === chunk.byteLength) {
+              largest = Math.max(largest, heldBytes() - baseline);
+            }
+            yield piece;
+          }
+        },
+      });
+    }
+    baseline = heldBytes();
+    const bytes = writer.finish();
+    expect(bytes.length).toBeGreaterThan(array.length);
+    expect(largest).toBeGreaterThan(array.length);
+    expect(largest).toBeLessThan(bytes.length + array.length / 4);
   });
 });

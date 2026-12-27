@@ -28,10 +28,11 @@ import { coordinateNumber } from '../model/coordinateNumber.ts';
 import { cubicSegments } from '../model/cubicSegments.ts';
 import { gradientDefinitions, rampPercent } from '../model/gradientDefinitions.ts';
 import { invertedSamples } from '../model/invertedSamples.ts';
-import { sampleBytes } from '../model/rasterPlanes.ts';
 import { DEFAULT_REGISTRATION_NAME } from '../model/validateDocument.ts';
 import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 import { canonicalLinear, linearVector } from '../native/gradientRamp.ts';
+
+import { sampleBytes } from './sampleBytes.ts';
 
 const number = (value: Coordinate): number => Number(formatNativeNumber(value));
 const rawNumber = coordinateNumber;

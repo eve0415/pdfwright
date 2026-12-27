@@ -1,10 +1,11 @@
 import type { AffineMatrix } from '../convert/convertPageToItems.ts';
-import type { Fill, Group, PathGeometry, PathItem, Point, Segment, Stroke, Subpath } from '../model/illustratorDocument.ts';
+import type { Fill, Group, PathGeometry, PathItem, Point, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { GlyphOutline, OpenTypeFont, TextGlyph } from '@pdfwright/core';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 
 import { DEFAULT_MAX_ITEM_POINTS, ItemPoints, limit, matrixOf } from '../convert/convertOptions.ts';
+import { outlineSubpaths } from '../convert/convertText.ts';
 import { keepsStroke, penWidth, scaledDash } from '../convert/transform.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { coordinateNumber } from '../model/coordinateNumber.ts';
@@ -32,39 +33,6 @@ const pointOf = ([a, b, c, d, e, f]: AffineMatrix, glyph: TextGlyph, scale: numb
   const u = glyph.x + x * scale;
   const v = glyph.y + y * scale;
   return [a * u + c * v + e, b * u + d * v + f];
-};
-
-// The subpaths of a glyph's outline, every one closed by `h` (`GlyphOutline`).
-const subpathsOf = (outline: GlyphOutline, glyph: TextGlyph, scale: number, matrix: AffineMatrix): ReadonlyArray<Subpath> => {
-  const subpaths: Array<Subpath> = [];
-  const { points } = outline;
-  let at = 0;
-  const next = (): Point => {
-    const point = pointOf(matrix, glyph, scale, points[at] ?? Number.NaN, points[at + 1] ?? Number.NaN);
-    at += 2;
-    return point;
-  };
-  let start: Point = [0, 0];
-  let segments: Array<Segment> = [];
-  for (const letter of outline.segments) {
-    if (letter === 'm') {
-      start = next();
-      segments = [];
-    } else if (letter === 'l') {
-      segments.push({ kind: 'line', to: next() });
-    } else if (letter === 'q') {
-      const control = next();
-      segments.push({ kind: 'quadratic', control, to: next() });
-    } else if (letter === 'c') {
-      const control1 = next();
-      const control2 = next();
-      segments.push({ kind: 'curve', control1, control2, to: next() });
-    } else {
-      subpaths.push({ start, segments });
-      segments = [];
-    }
-  }
-  return subpaths;
 };
 
 /**
@@ -114,7 +82,9 @@ export const outlineText = (font: OpenTypeFont, text: string, options: OutlineTe
   for (const glyph of glyphs) {
     const outline = outlines.get(glyph.glyphId);
     if (outline !== undefined) {
-      const geometry: PathGeometry = { subpaths: subpathsOf(outline, glyph, scale, matrix), fillRule: 'nonzero' };
+      const subpaths: Array<Subpath> = [];
+      outlineSubpaths(outline, (x, y) => pointOf(matrix, glyph, scale, x, y), subpaths);
+      const geometry: PathGeometry = { subpaths, fillRule: 'nonzero' };
       if (line !== undefined && !keepsStroke(geometry, line, matrix)) {
         throw new IllustratorUnsupportedFeatureError(
           'outlineText: the matrix moves a miter join or a dash of the stroke by more than 0.01 pt',
