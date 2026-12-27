@@ -810,7 +810,7 @@ const alphaContent = (scan: MaskScan, { form }: GroupForm): StreamBytes => {
 const planAlphaGroup = (scan: MaskScan, groupForm: GroupForm, bytes: StreamBytes): CmykGroup => {
   const resources = groupForm.resources.entries;
   const names = chooseOverprintNames(scan.document, resources);
-  const patternSpace = patternSpaceIn({ document: scan.document, internals: scan.internals, options: scan.options, cache: spaceCache() }, resources);
+  const patternSpace = patternSpaceIn({ document: scan.document, internals: scan.internals, options: scan.options, cache: spaceCache() }, resources, bytes);
   const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), { resources, options: scan.options, overprintNames: names, patternSpace });
   // The image pass converts the images of the group, but no pass converts the forms that only a mask draws.
   const xobjects = dictionaryOf(scan.internals.objects.deref(resources.get(XOBJECT)));

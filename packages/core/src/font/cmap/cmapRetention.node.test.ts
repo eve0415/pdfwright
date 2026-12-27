@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 
 import { pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { heldBytes } from '../../testing/heldHeap.ts';
+import { collect, heldBytes } from '../../testing/heldHeap.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { FontCache } from '../fontCache.ts';
@@ -14,11 +14,7 @@ import { parseCMap } from './parseCMap.ts';
 
 // heldBytes after collections that each run in a later task, so that what the work just released is not counted.
 const settledBytes = async (): Promise<number> => {
-  for (let pass = 0; pass < 5; pass += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
-  }
+  await collect();
   return heldBytes();
 };
 
@@ -151,12 +147,16 @@ describe('what a parsed CMap holds', () => {
     // Bytes 80 to 9F decode differently as windows-1252, which the WHATWG label latin1 names.
     const name = `#80#9f#ff${'A'.repeat(MANY - 3)}`;
     const bytes = latin1Bytes(text(name));
-    const before = heldBytes();
-    const parsed = parseCMap(bytes, 32);
-    const held = heldBytes() - before;
+    // The heap also holds the code the engine compiles for the loops of the parser, now or later, which can only add to a measurement, so the least of several counts.
+    const parses = Array.from({ length: 5 }, () => {
+      const before = heldBytes();
+      const parsed = parseCMap(bytes, 32);
+      return { parsed, held: heldBytes() - before };
+    });
     // Comparing the name's contents can flatten it, so it is read only after the heap is measured.
+    expect(Math.min(...parses.map(({ held }) => held))).toBeLessThan(2 * MANY);
+    const [{ parsed } = assert.fail()] = parses;
     expect(kept(parsed)?.length).toBe(MANY);
-    expect(held).toBeLessThan(2 * MANY);
     expect(kept(parsed)).toBe(`\u0080\u009fÿ${'A'.repeat(MANY - 3)}`);
   });
 

@@ -148,6 +148,27 @@ export interface GroupCompositing {
    * Ghostscript 10.05.1 applies the cell's own and Poppler 25.03 the paint's.
    */
   readonly transfer: PdfDirectObject | undefined;
+  /** The innermost enclosing group that changes which plates its content prints on; read only for a cover handler, and undefined for any other and where there is none. */
+  readonly plateGroup: PlateGroup | undefined;
+}
+
+/**
+ * A transparency group XObject that changes which plates its content prints on: an isolated one, a knockout one, or one composited in a blend mode other than Normal (ISO 32000-1:2008, 11.4.5, 11.4.6 and 11.6.6).
+ * Any other group composites its content with the plates below it as if the content were painted there, so it is left out.
+ */
+export interface PlateGroup {
+  /** The next such group out. */
+  readonly parent: PlateGroup | undefined;
+  /** The sequence number the events of the group start at: that of every event before the group is smaller. */
+  readonly begin: number;
+  readonly isolated: boolean;
+  readonly knockout: boolean;
+  /** The blend mode the group is composited in. */
+  readonly blendMode: string;
+  /** Whether the group blends in a space of one or three components (Table 147, CS), its own or that of what it is drawn in: every process colour painted there replaces them all, or only its own plates in a renderer that keeps the inks as they are. */
+  readonly additive: boolean;
+  /** Whether the group blends in a space of its own whose colours are converted to other inks where the group is composited, so that what its content leaves on one plate can end on each process plate; not so in a group or page that is additive. */
+  readonly converted: boolean;
 }
 
 const INITIAL_COLOR: ColorSpaceUse = { space: pdfName('DeviceGray'), resourceName: undefined, components: [0], pattern: undefined };
@@ -178,11 +199,11 @@ export const INITIAL_STATE: GraphicsState = {
   // Table 52: line width 1.0, cap and join 0, miter limit 10.0, a solid line.
   line: { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
   drawClip: undefined,
-  group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
+  group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined },
 };
 
-// Table 52: blend mode, soft mask and alpha constants reset "at the beginning of execution of a transparency group XObject"; the group is composited with the blend mode and soft mask in force where it is drawn, and 11.6.4.4 says "The nonstroking alpha constant shall also be applied when painting a transparency group’s results onto its backdrop".
-export const enterGroup = (state: GraphicsState): GraphicsState => ({
+/** The state a transparency group XObject starts in where `state` draws it, `plateGroup` being the innermost group its content is then in. Table 52: blend mode, soft mask and alpha constants reset "at the beginning of execution of a transparency group XObject"; the group is composited with the blend mode and soft mask in force where it is drawn, and 11.6.4.4 says "The nonstroking alpha constant shall also be applied when painting a transparency group’s results onto its backdrop". */
+export const enterGroup = (state: GraphicsState, plateGroup: PlateGroup | undefined): GraphicsState => ({
   ...state,
   group: {
     alpha: state.group.alpha * state.fillAlpha,
@@ -190,6 +211,7 @@ export const enterGroup = (state: GraphicsState): GraphicsState => ({
     softMasked: state.group.softMasked || state.softMask !== undefined,
     // 11.7.5.2: "the rendering parameters associated with a group object are ignored".
     transfer: state.group.transfer,
+    plateGroup,
   },
   fillAlpha: 1,
   strokeAlpha: 1,

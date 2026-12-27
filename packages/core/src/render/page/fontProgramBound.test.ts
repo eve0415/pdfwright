@@ -33,8 +33,8 @@ const fontObjects = (embedded: boolean): ReadonlyArray<TestObject> => [
   ...(embedded ? [{ number: 12, body: streamBody('', latin1Text(data)) }] : []),
 ];
 
-// A box from the font's descent to its ascent, as wide as Widths gives A.
-const BOX: GlyphShape = { kind: 'box', box: [0, -200, 600, 800] };
+// A box as wide as Widths gives A, from the baseline to the height of capitals taken for a font without a CapHeight.
+const BOX: GlyphShape = { kind: 'box', box: [0, 0, 600, 650] };
 
 // What drawing A gives, and the warnings it raises.
 interface Drawn {

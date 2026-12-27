@@ -12,6 +12,7 @@ import { FontOutlineReader, MAX_KEPT_FONTS } from '../../font/glyph/fontOutlineR
 import { DEFAULT_FONT_PROGRAM_BYTES } from '../../font/glyph/fontPrograms.ts';
 import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES } from '../../font/glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../../font/glyph/glyphPath.ts';
+import { inkReach } from '../../font/inkReach.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { mappedPoint } from '../path.ts';
@@ -165,13 +166,21 @@ export class TextDrawer {
     return this.outlines.programBytes;
   }
 
-  private box(glyph: DrawGlyph, width: number | undefined): GlyphShape {
-    const { descent, ascent } = glyph.font.verticalExtent;
-    return { kind: 'box', box: [0, descent, width ?? 500, ascent] };
+  // The box of a glyph spans the heights its ink reaches in most typefaces where its text tells them, within the font's extent, and that extent elsewhere, so that it hides as little as it can of what lies below the text; white space has no ink, and its box is empty.
+  private box({ font, glyph }: DrawGlyph, width: number | undefined): GlyphShape {
+    const { descent, ascent } = font.verticalExtent;
+    const { encodingText = '' } = glyph;
+    if (encodingText !== '' && encodingText.trim() === '') {
+      return { kind: 'box', box: [0, 0, 0, 0] };
+    }
+    const reach = inkReach(encodingText, font.capHeight);
+    const bottom = reach?.descends === false ? Math.max(descent, 0) : descent;
+    const top = reach === undefined ? ascent : Math.min(ascent, reach.height * 1000);
+    return { kind: 'box', box: bottom < top ? [0, bottom, width ?? 500, top] : [0, descent, width ?? 500, ascent] };
   }
 
   /**
-   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (the model's `verticalExtent`, which DrawFont copies), with one `font-not-drawn` warning per font naming its BaseFont and reason, or what its program counts when the program is not kept, whose `reason` is that of the error that made the program or the glyph one that cannot be drawn, when that error carries one (GlyphOutlineResult `errorReason`).
+   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) over the heights `box` gives it, with one `font-not-drawn` warning per font naming its BaseFont and reason, or what its program counts when the program is not kept, whose `reason` is that of the error that made the program or the glyph one that cannot be drawn, when that error carries one (GlyphOutlineResult `errorReason`).
    * A glyph whose outline passes a glyph-outline limit is drawn as a box with a `paint-not-drawn` warning naming the limit, whose subject is the font key and the glyph's index in the program, so that every code selecting that glyph shares the warning; fontOutlines does not read it again while its program, with the refusal, stays kept.
    */
   shape(glyph: DrawGlyph): GlyphShape {

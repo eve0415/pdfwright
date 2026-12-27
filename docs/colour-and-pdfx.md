@@ -123,7 +123,7 @@ Content that a carrier paints is converted in the graphics state it starts in ([
 
 `d1` glyphs and the cells of uncoloured patterns are left as they are.
 
-The colour that `scn` or `SCN` gives an uncoloured pattern in the underlying space of a `Pattern` space is converted as any other colour is. A `Pattern` space over DeviceCMYK is added beside one over an RGB, calibrated gray or promoted DeviceGray space, under a name that starts with `PWPATTERN`, and converted content selects the added one. An underlying Separation, DeviceN or Indexed space, whose operands stay, takes a DeviceCMYK alternate or base in its place ([ISO 32000-1:2008, 8.7.3.3](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
+The colour that `scn` or `SCN` gives an uncoloured pattern in the underlying space of a `Pattern` space is converted as any other colour is. A `Pattern` space over DeviceCMYK is added beside one over an RGB, calibrated gray or promoted DeviceGray space that content selects, under a name that starts with `PWPATTERN`, and converted content selects the added one. Resources that only declare such a space are left as they are. An underlying Separation, DeviceN or Indexed space, whose operands stay, takes a DeviceCMYK alternate or base in its place ([ISO 32000-1:2008, 8.7.3.3](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
 
 ### What counts as painted
 

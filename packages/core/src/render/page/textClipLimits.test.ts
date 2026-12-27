@@ -9,14 +9,17 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
-// Helvetica with widths and a descriptor but no program draws each glyph as a box from the descent −200 to the ascent 800 thousandths, 400 wide, so a glyph at 10 points is a box of 4 by 10 points.
+// Helvetica with widths and a descriptor but no program draws each glyph, whose name says nothing of its shape, as a box from the descent −200 to the ascent 800 thousandths, 400 wide, so a glyph at 10 points is a box of 4 by 10 points.
 // The page is 40 by 40 points at one pixel a point, y up, so a box with its corner at integer points covers whole pixels.
 const document = (content: string) =>
   loadDocument(
     textPdfBytes({
       pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 40 40]' }],
       objects: [
-        { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[400 400]/FontDescriptor 101 0 R>>' },
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65/box1/box2]>>/FirstChar 65/LastChar 66/Widths[400 400]/FontDescriptor 101 0 R>>',
+        },
         { number: 101, body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 800]/ItalicAngle 0/Ascent 800/Descent -200/StemV 80>>' },
       ],
     }),

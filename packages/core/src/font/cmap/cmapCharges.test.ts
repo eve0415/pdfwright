@@ -133,7 +133,7 @@ describe('the charges of reading CMaps', () => {
     const fonts = [10, 11, 12].map(number => ({ number, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 9 0 R>>' }));
     const open = (): LoadedDocument =>
       page('BT /A 12 Tf 10 100 Td (ABC) Tj /B 12 Tf (ABC) Tj /C 12 Tf (ABC) Tj ET', '/A 10 0 R/B 11 0 R/C 12 0 R', [{ number: 9, body: damaged }, ...fonts]);
-    expect(charges(open)).toStrictEqual([5882, 11_035]);
+    expect(charges(open)).toStrictEqual([5854, 11_035]);
   });
 
   describe('each font that reads the problems of a CMap it shares', () => {

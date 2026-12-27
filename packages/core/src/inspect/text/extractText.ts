@@ -1,7 +1,6 @@
 import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { ContentSource, CoverEvent, GlyphDrawnEvent, MarkedContent, TextShowEvent } from '../../content/contentEvents.ts';
-import type { ObjectReader } from '../../content/defaultColorSpace.ts';
-import type { GraphicsState } from '../../content/graphicsState.ts';
+import type { GraphicsState, PlateGroup } from '../../content/graphicsState.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
 import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
 import type { AnnotationSelection } from '../../content/interpretOptions.ts';
@@ -12,21 +11,22 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
-import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { PdfReference } from '../../object/pdfObject.ts';
 import type { HeldBytes } from '../../operation/heldBytes.ts';
+import type { PrintedText } from './coverTest.ts';
 import type { GlyphGeometry } from './glyphGeometry.ts';
 import type { GlyphBoxes, PageBox } from './pageEdge.ts';
 import type { TextFont } from './shownFonts.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip, KeptClips } from '../../content/clip.ts';
-import { colorSpaceFamily, processComponents } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
 import { interpretPage } from '../../content/interpreter.ts';
 import { interpreterLimits } from '../../content/interpreterLimits.ts';
 import { inspectedAnnotations, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders } from '../../content/interpretOptions.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
+import { INITIAL_PLATES, samePlates, UNKNOWN_PLATES } from '../../content/plates.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
 import { heldBytesCap, processedBytesCap, requireInternals, requirePage, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, userUnitOf } from '../../document/loadedPage.ts';
@@ -34,12 +34,11 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
-import { latin1, nameEquals, numberOf } from '../../object/objectValues.ts';
+import { latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { chargeItems, operationMemo } from '../../operation/itemWork.ts';
-import { PROCESS_NAMES } from '../colorants/colorSpaceColorants.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
+import { coverTest, FillsBelow } from './coverTest.ts';
 import { glyphGeometry } from './glyphGeometry.ts';
 import { boxHolds, edgeBoxes, partInBox, reachesInto, somePoint, visibleBox } from './pageEdge.ts';
 import { ShownFonts } from './shownFonts.ts';
@@ -128,7 +127,7 @@ export interface PageGlyph {
   readonly strokeAlpha: number | undefined;
   /** Whether a soft mask was active where the glyph was painted, by an ExtGState SMask or on an enclosing transparency group. */
   readonly softMasked: boolean;
-  /** Whether later opaque fills of rectangles with sides parallel to the page axes cover the advance box where the clip shows it, tested at a 5 × 5 grid of points. Fills of other shapes, images and shadings are not considered, nor are overprinting fills that can leave the glyph on its plate (ISO 32000-1:2008, 8.6.7): in a Separation or DeviceN space, in a space of four components in overprint mode 1 unless every component is above 0, or over a glyph in a Pattern space, in a Separation or DeviceN space that names a colorant other than Cyan, Magenta, Yellow, Black and None, or in a Type 3 font. */
+  /** Whether later opaque fills of rectangles with sides parallel to the page axes cover the advance box where the clip shows it, tested at a 5 × 5 grid of points. Fills of other shapes, images and shadings are not considered. An overprinting fill hides only the plates it replaces (ISO 32000-1:2008, 8.6.7; 11.7.4.5, Table 149), so a glyph is covered where the fills after it together replace every plate it puts ink on, and every other plate on which it changes the ink of such a rectangle below it, as its blend mode and the transparency groups around it and the fills have it (11.3.5; 11.4.5). Where that is not known, the glyph is not covered. */
   readonly covered: boolean;
   /**
    * How much of the glyph's ink box the clip, later opaque rectangle fills or the edge of the page hide, the clip and the fills tested at a 5 × 5 grid of points over the part of it on the page: `entirely`; `partly` when they cut more than CORE_BOX_TOLERANCE (0.1 em) into it from some side; otherwise `none`, as also where the clip's shape is unknown.
@@ -181,7 +180,7 @@ export interface ExtractTextOptions extends ContentLimits {
   readonly maxProcessedBytes?: number;
   /**
    * The most bytes the call may hold at once as its holders count them, a non-negative safe integer, capped by the document's own `LoadOptions.maxHeldBytes`; absent, the default, the document's cap alone bounds the call, and without one nothing does. A call made while another bounded call on the document runs, such as from a `cmapProvider`, also counts what it holds of its own in the enclosing call's bound, which bounds it even without a bound of its own, and what the document holds is counted once, in the outermost call (CWE-770).
-   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText`, 120 for each marked-content sequence of each list of open sequences, which consecutive glyphs shown in the same sequences share, each ActualText span at 256 bytes beside 20 for each glyph it lists and two for each UTF-16 code unit of its text, which the spans that name one string share, and 336 bytes a glyph more for its boxes and 48 for each show of text in a spot colour or a Type 3 font, kept until the call ends; 768 bytes for each clipping path a glyph or fill was painted under, kept as long, with 32 for each edge of its flattened path, or 640 and 72 an edge for a path of 16 edges or more; 152 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 150 a fill.
+   * It counts each glyph record the call returns before it is kept (ISO 32000-1:2008, 9.4.3), at 608 bytes beside a byte for each byte of its `code`, two for each UTF-16 code unit of its `text`, `toUnicode` and `encodingText`, 120 for each marked-content sequence of each list of open sequences, which consecutive glyphs shown in the same sequences share, each ActualText span at 256 bytes beside 20 for each glyph it lists and two for each UTF-16 code unit of its text, which the spans that name one string share, and 336 bytes a glyph more for its boxes and 120 for each show of text that prints otherwise than the show before it, on other plates or in another transparency group, and 144 for each such group that text or a fill is in, kept until the call ends; 768 bytes for each clipping path a glyph or fill was painted under, kept as long, with 32 for each edge of its flattened path, or 640 and 72 an edge for a path of 16 edges or more; 176 bytes for each opaque rectangle fill kept to test the glyphs against, and what the index of the fills that reach a glyph adds; 136 bytes for each glyph of a Type 3 font waiting for its procedure; the fonts the content interpreter's font cache keeps, at 1.15 times what they count, their W and W2 lookups, a CIDToGIDMap stream as it is decoded, each buffer before it is allocated, until the font cache takes the count of its font, and each embedded TrueType program it decodes for the call, taken as it decodes, each buffer its filters write before it is allocated, and kept at its decoded length unless it is a view of a file held in memory; the operands, shown strings, optional content readings, kept content, clipping paths and dropped fonts the content interpreter holds; and what the document holds during the call, as `renderPage`'s `maxHeldBytes` counts it. The figures are deterministic, not the heap: measured on Node 26, the returned records hold about 540 to 604 bytes a glyph, and the call holds at its peak about 930 bytes a glyph and 170 a fill.
    * When a reservation does not fit, the document's caches first drop what they keep, least recently used first, to be read and charged again when next needed; a reservation that still does not fit ends the call with ResourceLimitError `max-held-bytes`, whose detail names the holder, which every tolerant reader lets through (`mustPropagate`).
    */
   readonly maxHeldBytes?: number;
@@ -205,14 +204,17 @@ const MARKED_CONTENT_HELD_BYTES = 120;
 /** What the collector keeps for each glyph beside its record until the call ends, its event sequence, clip and two quads of its core box, is counted at: 336, above the 331 bytes a glyph, at most, the glyphs measured for GLYPH_RECORD_HELD_BYTES held beside their records at the in-call peak, under a clip, as the fills are tested against them. */
 const GLYPH_BOXES_HELD_BYTES = 336;
 
-/** What each text-show event whose text can paint spot colorants is counted at, for its entry in the set of them: 48, above the 26.4 bytes an entry that 50,000 to 400,000 of them held on Node 26. */
-const SPOT_SHOW_HELD_BYTES = 48;
+/** What each text-show event whose glyphs print otherwise than those of the event before is counted at, for its entry in the list of them: 120, above the 115.6 bytes an entry that 200,000 to 600,000 of them held on Node 26. */
+const PLATE_CHANGE_HELD_BYTES = 120;
+
+/** What each transparency group that such an event or a fill keeps is counted at: 144, above the 132.3 bytes a group that 50,000 to 300,000 of them, each in a list and a WeakSet, held on Node 26. */
+const PLATE_GROUP_HELD_BYTES = 144;
 
 /** What a glyph of a Type 3 font is counted at while it waits for its procedure, until the next text-show event: 136, above the 130 bytes each of 100,000 to 300,000 such entries with what decides their visibility held on Node 26. */
 const PENDING_TYPE3_HELD_BYTES = 136;
 
-/** What each opaque rectangle fill kept to test the glyphs against is counted at: 152, above the 150.4 bytes a fill, at most, that 100,000 to 400,000 distinct fills after one glyph held once the content was interpreted, on Node 26. */
-const COVER_HELD_BYTES = 152;
+/** What each opaque rectangle fill kept to test the glyphs against is counted at: 176, above the 171.6 bytes a fill, at most, that 100,000 to 400,000 distinct fills held once the content was interpreted, on Node 26. */
+const COVER_HELD_BYTES = 176;
 
 /** The counts a TextCollector takes what it keeps through, under a held-bytes ledger with a bound. */
 interface CollectorHeld {
@@ -348,17 +350,17 @@ const sampleCoordinate = (corner0: number, corner1: number, corner2: number, cor
   return bottom + (top - bottom) * v;
 };
 
-// What a test of a glyph's boxes needs beside them: the clip the glyph was painted under, and whether it can paint spot colorants, which an overprinting fill leaves (`CoverEvent.leavesSpots`).
+// What a test of a glyph's boxes needs beside them: the clip the glyph was painted under, and whether later fills hide a point of it.
 interface PaintedGlyph {
   readonly clip: Clip;
-  readonly spot: boolean;
+  readonly covered: (x: number, y: number) => boolean;
 }
 
 /**
- * Whether later opaque rectangles cover the glyph's box where the clip lets it show: every sampled point of the box inside the glyph's clip lies in one of them, inside that rectangle's own clip.
+ * Whether later opaque rectangles cover the glyph's box where the clip lets it show: they hide every sampled point of the box inside the glyph's clip.
  * Rectangles are tested together, so adjacent fills that hide a glyph between them count, and the part of the box a clip hides needs no cover.
  */
-const coveredBy = (covers: CoverIndex, quad: Quad, { clip, spot }: PaintedGlyph): boolean => {
+const coveredBy = (quad: Quad, { clip, covered }: PaintedGlyph): boolean => {
   // The points are classified one at a time, so that the first one shown and not hidden ends the test: the fills are asked about the same points in the same order as when every point is classified first.
   const [x0, y0, x1, y1, x2, y2, x3, y3] = quad;
   let shown = 0;
@@ -368,7 +370,7 @@ const coveredBy = (covers: CoverIndex, quad: Quad, { clip, spot }: PaintedGlyph)
       const y = sampleCoordinate(y0, y1, y2, y3, column, row);
       if (clip.classifyPoint(x, y) !== 'outside') {
         shown++;
-        if (!covers.hides(x, y, spot)) {
+        if (!covered(x, y)) {
           return false;
         }
       }
@@ -392,18 +394,17 @@ const someSample = (quad: Quad, hides: (x: number, y: number) => boolean, hidden
   return false;
 };
 
-// What a glyph's boxes are tested against beside its clip: the fills added to the index, and the page's visible box where it cuts the core box, undefined where it does not.
+// What a glyph's boxes are tested against beside its clip and the later fills: the page's visible box where it cuts the core box, undefined where it does not.
 interface Hiders extends PaintedGlyph {
-  readonly covers: CoverIndex;
   readonly box: PageBox | undefined;
 }
 
 // How much of a glyph the clip, the fills or the edge of the page hide, the first two at the same grid of points as covers are tested.
 // The core box is entirely hidden when every point is; partly when a point of the box inset by CORE_BOX_TOLERANCE is, so that a cut must reach that deep from some side.
 // The edge of the page is not sampled, since a page can lie between the points of a large glyph: a glyph whose inset box does not reach into the page is entirely hidden, so that one set just past the edge does not count as showing, and the points are spread over the part of each box on the page.
-const hiddenPart = (glyph: PageGlyph, boxes: GlyphBoxes, { covers, clip, spot, box }: Hiders): PageGlyph['coreHidden'] => {
+const hiddenPart = (glyph: PageGlyph, boxes: GlyphBoxes, { clip, covered, box }: Hiders): PageGlyph['coreHidden'] => {
   const { core, inner } = boxes;
-  const hides = (x: number, y: number): boolean => clip.classifyPoint(x, y) === 'outside' || covers.hides(x, y, spot);
+  const hides = (x: number, y: number): boolean => clip.classifyPoint(x, y) === 'outside' || covered(x, y);
   if (box === undefined) {
     if (!someSample(core, hides, false)) {
       return 'entirely';
@@ -417,13 +418,13 @@ const hiddenPart = (glyph: PageGlyph, boxes: GlyphBoxes, { covers, clip, spot, b
   return !boxHolds(box, whole) || somePoint(partInBox(inner, box), COVER_SAMPLES, hides) ? 'partly' : 'none';
 };
 
-// The colorant names that put nothing on the plate of a spot colorant: the process colorants, and None, which paints nothing (ISO 32000-1:2008, 8.6.6.4).
-const NAMES_WITHOUT_SPOT = [...PROCESS_NAMES, 'None'];
+// How the glyphs of a text-show event print, from that event on until the next change.
+interface PlateChange extends PrintedText {
+  readonly sequence: number;
+}
 
-const namesNoSpot = (name: PdfObject | undefined): boolean => NAMES_WITHOUT_SPOT.some(text => nameEquals(name, text));
-
-// Whether a DeviceN space names no spot colorant, by its array of names, which every show of text in the space asks.
-const allNameNoSpot = operationMemo<boolean>(() => 0);
+// How text prints that nothing has set the colour of, on the page itself.
+const INITIAL_TEXT: PrintedText = { plates: INITIAL_PLATES, group: undefined };
 
 class TextCollector {
   readonly glyphs: Array<PageGlyph> = [];
@@ -436,8 +437,9 @@ class TextCollector {
   readonly sequences: Array<number> = [];
   // The clip each glyph was painted under, so that only the part of its box the clip shows needs covering.
   private readonly clips: Array<Clip> = [];
-  // The event sequence of each text-show event whose text can paint spot colorants, so that a fill that leaves them does not cover it.
-  private readonly spotShows = new Set<number>();
+  // The text-show events whose glyphs print otherwise than those of the event before, the first otherwise than INITIAL_TEXT, so that a fill covers a glyph only on the plates it replaces.
+  private readonly plateChanges: Array<PlateChange> = [];
+  private readonly keptGroups = new WeakSet<PlateGroup>();
   /** Counts the clips the glyphs and the covers after them keep until the call ends. */
   readonly keptClips: KeptClips;
   // Each glyph's core box, that box inset by CORE_BOX_TOLERANCE, and the font's CapHeight where the core box stands in for its ink.
@@ -528,49 +530,6 @@ class TextCollector {
   private reserveRecords(bytes: number): void {
     this.held?.records.reserve(bytes);
     this.heldRecords += bytes;
-  }
-
-  // Whether painting in a space can paint a colorant other than the process colorants, as it can in a Pattern space, one that cannot be read, and a Separation or DeviceN space, on its own or as the base of an Indexed one, that names another (8.6.6.3 to 8.6.6.5).
-  private spotSpace(read: ObjectReader, space: PdfObject | undefined): boolean {
-    if (processComponents(read, space) !== undefined) {
-      return false;
-    }
-    const base = space?.kind === 'array' && colorSpaceFamily(read, space) === 'Indexed' ? read(space.items[1]) : space;
-    const family = colorSpaceFamily(read, base);
-    if (base?.kind !== 'array' || (family !== 'Separation' && family !== 'DeviceN')) {
-      return true;
-    }
-    const names = read(base.items[1]);
-    if (family === 'Separation') {
-      return !namesNoSpot(names);
-    }
-    if (names?.kind !== 'array') {
-      return true;
-    }
-    return !allNameNoSpot(names, this.document.objects, () =>
-      names.items.every(name => {
-        chargeItems(1);
-        return namesNoSpot(read(name));
-      }),
-    );
-  }
-
-  // Whether text can paint a colorant other than the process colorants: in a space of its fill or stroke that can, or as the operators of a Type 3 font's procedures, which run after the event, do.
-  private paintsSpot(font: FontModel, { renderMode, fill, stroke }: GraphicsState): boolean {
-    if (font.type3 !== undefined) {
-      return true;
-    }
-    const read = (value: PdfObject | undefined): PdfObject | undefined => {
-      try {
-        return value?.kind === 'stream' ? value : this.document.objects.deref(value);
-      } catch (error: unknown) {
-        if (!unreadable(error)) {
-          throw error;
-        }
-        return undefined;
-      }
-    };
-    return (FILLING_MODES.has(renderMode) && this.spotSpace(read, fill.space)) || (STROKING_MODES.has(renderMode) && this.spotSpace(read, stroke.space));
   }
 
   add(event: TextShowEvent): void {
@@ -686,15 +645,34 @@ class TextCollector {
     for (const [index, glyph] of glyphs.entries()) {
       push(glyph, { textMatrix: textMatrices, at: 6 * index, positionKnown: positionKnown[index] === 1 }, glyphText(font, glyph));
     }
-    if (this.glyphs.length > before && this.paintsSpot(font, state)) {
-      this.held?.boxes.reserve(SPOT_SHOW_HELD_BYTES);
-      this.heldBoxes += SPOT_SHOW_HELD_BYTES;
-      this.spotShows.add(event.sequence);
+    if (this.glyphs.length > before && event.plates !== undefined) {
+      // Table 113: only a d1 glyph is painted in the colour of the text; what a d0 glyph or an unreadable one paints on is not known before its procedure runs.
+      const known = font.type3 === undefined || glyphs.every(glyph => glyph.type3Box !== undefined);
+      this.changePlates({ sequence: event.sequence, plates: known ? event.plates : UNKNOWN_PLATES, group: state.group.plateGroup });
     }
     this.shownFonts.compareShow(shown, font, contributes);
     this.type3 = { sequence: event.sequence, glyphs: pending };
     this.held?.pending.release(earlierPending);
     this.heldPending -= earlierPending;
+  }
+
+  private changePlates(change: PlateChange): void {
+    const latest = this.plateChanges.at(-1) ?? INITIAL_TEXT;
+    if (change.group !== latest.group || !samePlates(change.plates, latest.plates)) {
+      this.held?.boxes.reserve(PLATE_CHANGE_HELD_BYTES);
+      this.heldBoxes += PLATE_CHANGE_HELD_BYTES;
+      this.keepGroup(change.group);
+      this.plateChanges.push(change);
+    }
+  }
+
+  /** Counts a group a glyph or a fill is in, and those around it, each once, before what keeps them until the call ends (CWE-770). */
+  keepGroup(group: PlateGroup | undefined): void {
+    for (let kept = group; this.held !== undefined && kept !== undefined && !this.keptGroups.has(kept); kept = kept.parent) {
+      this.held.boxes.reserve(PLATE_GROUP_HELD_BYTES);
+      this.heldBoxes += PLATE_GROUP_HELD_BYTES;
+      this.keptGroups.add(kept);
+    }
   }
 
   // Table 58 gives the alpha constants as numbers, and products of finite ones can overflow; such a product is not reported, and visibility is judged from it as a renderer clamps it.
@@ -738,8 +716,12 @@ class TextCollector {
    * A glyph marked so is replaced in the collector's own array, so that no copy of the array or of a record is held beside it; what the index of fills adds is taken through `held` and given back once the glyphs are marked.
    */
   markCoverage(covers: ReadonlyArray<CoverEvent>, visible: PageBox | undefined, held?: HeldCount): Array<PageGlyph> {
-    // Without clipping or covers, and with every glyph within the page, the glyphs keep their initial cover and core visibility fields.
-    if (covers.length === 0 && this.clips.every(clip => clip === Clip.NONE) && this.glyphs.every((glyph, at) => this.cutBy(visible, glyph, at) === undefined)) {
+    // Without clipping or a cover after the first glyph, and with every glyph within the page, the glyphs keep their initial cover and core visibility fields.
+    if (
+      (covers.at(-1)?.sequence ?? 0) <= (this.sequences[0] ?? Infinity) &&
+      this.clips.every(clip => clip === Clip.NONE) &&
+      this.glyphs.every((glyph, at) => this.cutBy(visible, glyph, at) === undefined)
+    ) {
       return this.glyphs;
     }
     // The grid spans the core boxes as well as the advance boxes, since a glyph's ink box, which hiddenPart samples, can reach past its advance box.
@@ -764,7 +746,9 @@ class TextCollector {
 
   private markWith(index: CoverIndex, covers: ReadonlyArray<CoverEvent>, visible: PageBox | undefined): void {
     const result = this.glyphs;
+    const below = new FillsBelow(covers);
     let next = covers.length - 1;
+    let change = this.plateChanges.length - 1;
     // From the last glyph back, adding each fill before the glyphs shown ahead of it, so that each glyph is tested against the fills after it only.
     for (let at = result.length - 1; at >= 0; at--) {
       const glyph = result[at];
@@ -772,14 +756,23 @@ class TextCollector {
       for (let cover = covers[next]; cover !== undefined && cover.sequence > sequence; cover = covers[--next]) {
         index.add(cover);
       }
+      index.enter(sequence);
+      while ((this.plateChanges[change]?.sequence ?? 0) > sequence) {
+        change--;
+      }
       const clip = this.clips[at] ?? Clip.NONE;
       const boxes = this.cores[at];
       if (glyph === undefined || boxes === undefined) {
         continue;
       }
-      const painted: PaintedGlyph = { clip, spot: this.spotShows.has(sequence) };
-      const covered = coveredBy(index, glyph.quad, painted);
-      const coreHidden = hiddenPart(glyph, boxes, { ...painted, covers: index, box: this.cutBy(visible, glyph, at) });
+      const count = next + 1;
+      const text = this.plateChanges[change] ?? INITIAL_TEXT;
+      const painted: PaintedGlyph = {
+        clip,
+        covered: coverTest(text, index, { below, count, bounds: () => quadBounds([glyph.quad, boxes.core]) }),
+      };
+      const covered = coveredBy(glyph.quad, painted);
+      const coreHidden = hiddenPart(glyph, boxes, { ...painted, box: this.cutBy(visible, glyph, at) });
       if (covered || coreHidden !== 'none') {
         result[at] = { ...glyph, covered, coreHidden };
       }
@@ -887,13 +880,10 @@ const collectText = (
         collector.drawn(event);
       },
       cover: event => {
-        // Keep the reservation for every fill. Only fills after the first glyph can enter the cover index.
         coversHeld?.reserve(COVER_HELD_BYTES);
-        const first = collector.sequences[0];
-        if (first !== undefined && event.sequence > first) {
-          collector.keptClips.keep(event.clip);
-          covers.push(event);
-        }
+        collector.keptClips.keep(event.clip);
+        collector.keepGroup(event.group);
+        covers.push(event);
       },
       warning: ({ code, detail, reason }) => {
         warnings.add(code, detail, 0, reason);

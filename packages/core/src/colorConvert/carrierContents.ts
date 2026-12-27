@@ -37,6 +37,8 @@ export interface CarrierContent {
   readonly resources: PlacedResources;
   /** The pages that reach content without resources of its own, whose own its names are looked up in (ISO 32000-1:2008, 7.8.3); undefined for other content, and where no page does. */
   readonly pages: () => ReachingPages | undefined;
+  /** Whether its names resolve in `resources` alone, being those of the page or its own; any dictionary that names a stream without Resources lends it its own, and so does any font that names a glyph. */
+  readonly fixed: boolean;
   readonly content: StreamBytes | ReadonlyArray<StreamBytes>;
 }
 
@@ -201,7 +203,7 @@ class CarrierWalk {
   }
 
   /** Shows the visitors content, which `read` decodes and which inherits its resources unless it has its own. */
-  private visit(content: Omit<CarrierContent, 'content' | 'pages'>, inherits: boolean, read: () => CarrierContent['content']): void {
+  private visit(content: Omit<CarrierContent, 'content' | 'fixed' | 'pages'>, inherits: boolean, read: () => CarrierContent['content']): void {
     if (!this.reads) {
       return;
     }
@@ -213,7 +215,7 @@ class CarrierWalk {
       const scopes = this.pageScopes.of(content.owner);
       return scopes === undefined ? undefined : { scopes, resourcesOf: each => this.resourcesOf(each) };
     };
-    const visited = { ...content, pages, content: read() };
+    const visited = { ...content, fixed: !inherits, pages, content: read() };
     for (const visitor of this.visitors) {
       visitor.content?.(visited);
     }

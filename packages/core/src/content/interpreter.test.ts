@@ -4,7 +4,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
 import type { ColorSelectEvent, CoverEvent, MissingAppearanceEvent, PaintEvent, TextShowEvent } from './contentEvents.ts';
-import type { ColorSpaceUse } from './graphicsState.ts';
+import type { ColorSpaceUse, PlateGroup } from './graphicsState.ts';
 import type { InspectWarning } from './inspectWarning.ts';
 import type { InterpretOptions, InterpretResult } from './interpretOptions.ts';
 
@@ -25,6 +25,7 @@ import { UNREADABLE_CONTENT_WARNINGS, unreadableContentInternals } from '../test
 
 import { interpretPage as interpretPageRaw } from './interpreter.ts';
 import { OptionalContent } from './optionalContent.ts';
+import { ALL_PLATES } from './plates.ts';
 
 const interpretPage = inOperationOf(interpretPageRaw);
 
@@ -114,6 +115,45 @@ const spaceName = (use: ColorSpaceUse): string => {
 
 const paintSpaces = (paints: ReadonlyArray<PaintEvent>): Array<string> =>
   paints.map(paint => `${paint.kind}:${paint.colorSpaces.map(use => spaceName(use)).join(',')}`);
+
+// A set of plates by the letters of the process plates, and V for the first spot colorant an interpretation meets, whose plate is the sixth bit.
+const plateLetters = (plates: number): string =>
+  plates === ALL_PLATES ? 'every plate' : ['C', 'M', 'Y', 'K', 'other', 'V'].filter((_, bit) => (plates & (1 << bit)) !== 0).join('');
+
+// The group a cover handler has content in that is drawn, before anything else of the page, in a group composited in Multiply.
+const MULTIPLIED_GROUP: PlateGroup = {
+  parent: undefined,
+  begin: 0,
+  isolated: false,
+  knockout: false,
+  blendMode: 'Multiply',
+  additive: false,
+  converted: false,
+};
+
+// The group a fill is given in, drawn by /G Do after one fill of the page, in a group with these attributes that lies in one with those of `around`, if any, on a page whose Group entry is `page`.
+const groupOf = (
+  attributes: string,
+  { page = '', around, resources = '' }: { page?: string; around?: string; resources?: string } = {},
+): PlateGroup | undefined => {
+  const groupForm = (number: number, entries: string, content: string): TestObject =>
+    form(number, `/BBox[0 0 100 100]/Group<</S/Transparency${entries}>>/Resources<<${resources}/XObject<</G 120 0 R>>>>`, content);
+  const { covers } = run(
+    {
+      content: `0 0 10 10 re f /${around === undefined ? 'G' : 'Around'} Do`,
+      resources: '/XObject<</G 120 0 R/Around 121 0 R>>',
+      entries: page === '' ? '' : `/Group${page}`,
+    },
+    [
+      groupForm(120, attributes, '0 0 20 20 re f'),
+      groupForm(121, around ?? '', '0 0 15 15 re f /G Do'),
+      { number: 122, body: streamBody('/N 4', '') },
+      { number: 123, body: streamBody('/N 3', '') },
+      { number: 124, body: '/DeviceRGB' },
+    ],
+  );
+  return covers.at(-1)?.group;
+};
 
 describe('graphics state', () => {
   it('propagates the processed-bytes budget when checking an inline image end', () => {
@@ -718,7 +758,17 @@ describe('transparency', () => {
       form(121, '/BBox[0 0 100 100]/Group<</S/Transparency>>', '0 0 1 1 re f'),
     ]);
     expect(paints.map(paint => [paint.state.fillAlpha, paint.state.blendMode, paint.state.group])).toStrictEqual([
-      [1, 'Normal', { alpha: 0.25, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
+      [
+        1,
+        'Normal',
+        {
+          alpha: 0.25,
+          blendMode: 'Multiply',
+          softMasked: false,
+          transfer: undefined,
+          plateGroup: { ...MULTIPLIED_GROUP, blendMode: 'Screen', parent: MULTIPLIED_GROUP },
+        },
+      ],
     ]);
   });
 
@@ -809,44 +859,124 @@ describe('transparency', () => {
     );
     // ISO 32000-1:2008, 8.4.1, Table 52: the blend mode, soft mask and alpha constants are reset "at the beginning of execution of a transparency group XObject", and the group as a whole is composited with the values outside it.
     expect(paints.map(paint => [paint.state.fillAlpha, paint.state.blendMode, paint.state.group])).toStrictEqual([
-      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
-      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
-      [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
+      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined, plateGroup: MULTIPLIED_GROUP }],
+      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined, plateGroup: MULTIPLIED_GROUP }],
+      [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
     ]);
     expect(covers).toStrictEqual([]);
   });
 
+  describe('groups that change which plates their content prints on', () => {
+    // The fill before the group makes a cover and a paint event.
+    const isolated = { parent: undefined, begin: 2, isolated: true, knockout: false, blendMode: 'Normal', additive: false, converted: false };
+
+    it('are the isolated and the knockout ones, and not one that is neither', () => {
+      expect([groupOf(''), groupOf('/I false/K false/CS/DeviceRGB'), groupOf('/I true'), groupOf('/K true'), groupOf('/I true/K true')]).toStrictEqual([
+        undefined,
+        undefined,
+        isolated,
+        { ...isolated, isolated: false, knockout: true },
+        { ...isolated, knockout: true },
+      ]);
+    });
+
+    // ISO 32000-1:2008, 11.6.6, Table 147, CS. The colours of a group are converted where its space is not that of what it is drawn in, which is the inks of the press for a page that gives none.
+    it.each([
+      ['/DeviceCMYK', false, false],
+      ['/DeviceRGB', true, true],
+      ['124 0 R', true, true],
+      ['/DeviceGray', true, true],
+      ['[/CalRGB<</WhitePoint[1 1 1]>>]', true, true],
+      ['[/ICCBased 123 0 R]', true, true],
+      ['[/ICCBased 122 0 R]', false, true],
+      ['[/Lab<</WhitePoint[1 1 1]>>]', false, true],
+      ['/Nothing', false, true],
+      ['null', false, false],
+    ])('that are isolated and blend in %s are additive: %s, and converted: %s', (space, additive, converted) => {
+      expect(groupOf(`/I true/CS ${space}`)).toStrictEqual({ ...isolated, additive, converted });
+      // One that is not isolated blends in the space of the page, whatever its CS entry says.
+      expect(groupOf(`/K true/CS ${space}`)).toStrictEqual({ ...isolated, isolated: false, knockout: true });
+    });
+
+    it('convert DeviceCMYK where a Default space of the group or the page replaces it', () => {
+      const converted = groupOf('/I true/CS/DeviceCMYK', { resources: '/ColorSpace<</DefaultCMYK[/ICCBased 122 0 R]>>' });
+      expect(converted).toStrictEqual({ ...isolated, converted: true });
+    });
+
+    it('blend in the space of the group or the page around them without one of their own, and are not converted in one of three components', () => {
+      const [rgbPage, rgb] = [{ page: '<</S/Transparency/CS/DeviceRGB>>' }, { around: '/I true/CS/DeviceRGB' }];
+      const outer = { ...isolated, additive: true };
+      expect([
+        groupOf('/I true', rgbPage),
+        groupOf('/I true/CS/DeviceCMYK', rgbPage),
+        groupOf('/I true/CS/DeviceRGB', rgbPage),
+        groupOf('/I true/CS/DeviceRGB', { page: '<</CS/DeviceRGB>>' }),
+        groupOf('/I true/CS/DeviceRGB', { page: '<</S/Transparency/CS[/ICCBased 122 0 R]>>' }),
+      ]).toStrictEqual([outer, isolated, outer, { ...outer, converted: true }, { ...outer, converted: true }]);
+      const parent = { ...outer, converted: true };
+      expect([groupOf('/I true', rgb), groupOf('/I true/CS/DeviceCMYK', rgb), groupOf('', rgb)]).toStrictEqual([
+        { ...outer, begin: 4, parent },
+        { ...isolated, begin: 4, parent },
+        parent,
+      ]);
+    });
+
+    it('are read for a cover handler alone', () => {
+      const groups: Array<unknown> = [];
+      const document = textPdf({
+        pages: [{ content: '/G Do', resources: '/XObject<</G 120 0 R>>' }],
+        objects: [form(120, '/BBox[0 0 100 100]/Group<</S/Transparency/I true>>', '0 0 20 20 re f')],
+      });
+      interpretPage(document, 0, {
+        paint: ({ state }) => {
+          groups.push(state.group.plateGroup);
+        },
+      });
+      expect(groups).toStrictEqual([undefined]);
+    });
+  });
+
   it.each([
-    // ISO 32000-1:2008, 11.7.4.5, Table 149: a fill of any process space paints every process colorant, but a DeviceCMYK component of 0 in overprint mode 1 (8.6.7).
-    ['0 0 0 0 k', 'one that leaves spots', 'no cover'],
-    ['0.1 0.1 0.1 0.1 k', 'one that leaves spots', 'one that leaves spots'],
-    ['0.1 0.1 0 0.1 k', 'one that leaves spots', 'no cover'],
+    // ISO 32000-1:2008, 11.7.4.5, Table 149: an overprinting fill of any process space replaces every process plate, but the plate of a DeviceCMYK component of 0 in overprint mode 1 (8.6.7), and one of a Separation or DeviceN space the plates it names at any tint.
+    ['0 0 0 0 k', '', 'CMYK', 'no cover'],
+    ['0.1 0.2 0.3 0.4 k', 'CMYK', 'CMYK', 'CMYK'],
+    ['0.1 0 0 0.4 k', 'CK', 'CMYK', 'CK'],
     // Table 74 allows a component from 0 to 1; Ghostscript 10.05.1 reads one below 0 as 0.
-    ['-1 0.1 0.1 0.1 k', 'one that leaves spots', 'no cover'],
-    ['1 g', 'one that leaves spots', 'one that leaves spots'],
-    ['1 1 1 rg', 'one that leaves spots', 'one that leaves spots'],
-    ['/Lab cs 100 0 0 sc', 'one that leaves spots', 'one that leaves spots'],
-    ['/Icc3 cs 1 1 1 sc', 'one that leaves spots', 'one that leaves spots'],
-    ['/Icc4 cs 0 0 0 0 sc', 'one that leaves spots', 'no cover'],
-    ['/IndexedRgb cs 0 sc', 'one that leaves spots', 'one that leaves spots'],
-    ['/IndexedCmyk cs 0 sc', 'one that leaves spots', 'no cover'],
-    ['/IndexedSpot cs 0 sc', 'no cover', 'no cover'],
-    ['/Spot cs 1 sc', 'no cover', 'no cover'],
-    ['/Mixed cs 1 1 sc', 'no cover', 'no cover'],
-  ])('reports an overprinting fill in %s as %s in overprint mode 0 and as %s in mode 1', (colour, mode0, mode1) => {
+    ['-1 0.1 0 0 k', 'M', 'CMYK', 'M'],
+    ['0.5 g', 'K', 'CMYK', 'CMYK'],
+    ['1 g', '', 'CMYK', 'CMYK'],
+    ['1 0 0 rg', 'CMYK', 'CMYK', 'CMYK'],
+    ['1 1 1 rg', '', 'CMYK', 'CMYK'],
+    // L* 1 with a* and b* 1 is near black.
+    ['/Lab cs 1 1 1 sc', 'CMYK', 'CMYK', 'CMYK'],
+    ['/Icc3 cs 0 1 1 sc', 'CMYK', 'CMYK', 'CMYK'],
+    // Renderers read an ICCBased space of four components as DeviceCMYK or convert it, and both replace the plates of the components above 0.
+    ['/Icc4 cs 0 0 0 1 sc', 'CMYK', 'CMYK', 'K'],
+    ['/IndexedRgb cs 0 sc', 'CMYK', 'CMYK', 'CMYK'],
+    ['/IndexedCmyk cs 0 sc', 'CMYK', 'CMYK', 'no cover'],
+    ['/IndexedSpot cs 0 sc', 'V', 'no cover', 'no cover'],
+    ['/Spot cs 1 sc', 'V', 'V', 'V'],
+    ['/Spot cs 0 sc', '', 'V', 'V'],
+    ['/Mixed cs 1 0 0 sc', 'C', 'CV', 'CV'],
+    ['/Mixed cs 0 1 1 sc', 'V', 'CV', 'CV'],
+    ['/Black cs 1 sc', 'K', 'K', 'K'],
+    // Renderers differ on what an overprinting paint of All replaces.
+    ['/All cs 1 sc', 'every plate', 'no cover', 'no cover'],
+  ])('reports a fill in %s as putting ink on %s and, overprinting, as replacing %s in overprint mode 0 and %s in mode 1', (colour, inked, mode0, mode1) => {
     const resources =
-      '/ExtGState<</O0<</op true/OPM 0>>/O1<</OP true/OPM 1>>/Off<</OP true/op false/OPM 1>>>>/ColorSpace<</Lab[/Lab<</WhitePoint[1 1 1]>>]/Icc3[/ICCBased 112 0 R]/Icc4[/ICCBased 113 0 R]/IndexedRgb[/Indexed/DeviceRGB 0<ffffff>]/IndexedCmyk[/Indexed/DeviceCMYK 0<01010101>]/IndexedSpot[/Indexed 114 0 R 0<ff>]/Spot 114 0 R/Mixed[/DeviceN[/Cyan/Varnish]/DeviceCMYK 111 0 R]>>';
+      '/ExtGState<</O0<</op true/OPM 0>>/O1<</OP true/OPM 1>>/Off<</OP true/op false/OPM 1>>>>/ColorSpace<</Lab[/Lab<</WhitePoint[1 1 1]>>]/Icc3[/ICCBased 112 0 R]/Icc4[/ICCBased 113 0 R]/IndexedRgb[/Indexed/DeviceRGB 0<ffffff>]/IndexedCmyk[/Indexed/DeviceCMYK 0<01010101>]/IndexedSpot[/Indexed 114 0 R 0<ff>]/Spot 114 0 R/Mixed[/DeviceN[/Cyan/Varnish/None]/DeviceCMYK 111 0 R]/Black[/Separation/Black/DeviceCMYK 111 0 R]/All[/Separation/All/DeviceCMYK 111 0 R]>>';
     const objects = [
       { number: 111, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>' },
       { number: 112, body: streamBody('/N 3', '') },
       { number: 113, body: streamBody('/N 4', '') },
       { number: 114, body: '[/Separation/Varnish/DeviceCMYK 111 0 R]' },
     ];
-    const reported = ['O0', 'O1', 'Off'].map(state => {
+    const [replaced0, replaced1, knockedOut] = ['O0', 'O1', 'Off'].map(state => {
       const [cover] = run({ content: `${colour} /${state} gs 0 0 10 10 re f`, resources }, objects).covers;
-      return cover === undefined ? 'no cover' : cover.leavesSpots ? 'one that leaves spots' : 'one that hides all';
+      return cover === undefined ? 'no cover' : `${plateLetters(cover.inks)} for ${plateLetters(cover.replaces)}`;
     });
-    expect(reported).toStrictEqual([mode0, mode1, 'one that hides all']);
+    const overprinted = (plates: string): string => (plates === 'no cover' ? plates : `${inked} for ${plates}`);
+    expect([replaced0, replaced1, knockedOut]).toStrictEqual([overprinted(mode0), overprinted(mode1), `${inked} for every plate`]);
   });
 
   it('does not report fills in spaces whose colorants are all None', () => {
@@ -1487,23 +1617,27 @@ describe('patterns', () => {
     // ISO 32000-1:2008, 11.6.7: in the cell "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values", and the result is painted "subject to the values of the graphics state parameters in effect at the time".
     it('composites the cell at the alpha of the paint, not of the stream that chose the pattern', () => {
       // The form starts at ca 0 and paints the pattern after setting ca 1.
-      expect(cells('/Clear gs /Fm Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }]]);
+      expect(cells('/Clear gs /Fm Do')).toStrictEqual([
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
+      ]);
     });
 
     it('composites the cell of a paint in a transparency group drawn at alpha 0 at alpha 0', () => {
-      expect(cells('/Clear gs /G Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined }]]);
+      expect(cells('/Clear gs /G Do')).toStrictEqual([
+        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
+      ]);
     });
 
     it('composites the cells of a fill and stroke at the fill alpha and the stroke alpha', () => {
       expect(cells('/NoStroke gs /Pattern cs /P scn /Pattern CS /Q SCN 0 0 10 10 re B')).toStrictEqual([
-        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
-        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined }],
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
+        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
       ]);
     });
 
     it('composites the cell with the blend mode and soft mask of the paint, and resets them inside it', () => {
       expect(cells('/Pattern cs /P scn /Mask gs 0 0 10 10 re f')).toStrictEqual([
-        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true, transfer: undefined }],
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true, transfer: undefined, plateGroup: undefined }],
       ]);
     });
   });

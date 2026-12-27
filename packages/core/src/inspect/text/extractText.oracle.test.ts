@@ -1,3 +1,4 @@
+import type { Plate, TiffData } from '../../../../../scripts/plateOracle.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { PageGlyph } from './extractText.ts';
@@ -9,7 +10,8 @@ import { env } from 'node:process';
 
 import { describe, expect, it } from 'vitest';
 
-import { runTool } from '../../../../../scripts/readerOracle.ts';
+import { parsePam, parseTiff, readPlate, renderPlates, sampleIndex } from '../../../../../scripts/plateOracle.ts';
+import { runChecked, runTool } from '../../../../../scripts/readerOracle.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { readTrueTypeCmap } from '../../font/trueType/cmapTable.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -22,6 +24,7 @@ const CORPUS = path.join(import.meta.dirname, '../../../test/corpus');
 
 // The pages textPdf builds are 600 by 800 points, and both readers report positions from the top-left corner.
 const PAGE_HEIGHT = 800;
+const PAGE_WIDTH = 600;
 
 // The tolerances of the cross-check: origins agree closely; box edges along the baseline closely; vertical extents loosely, since MuPDF takes them from the font program and poppler from the descriptor.
 const ORIGIN_TOLERANCE = 0.01;
@@ -466,5 +469,336 @@ describe('glyph positions against MuPDF and poppler', () => {
 
   it('extracts the text of every page of the fetched govdocs1 files without throwing', { timeout: 600_000 }, async () => {
     await expect(extractionFailures('govdocs1', path.join(CORPUS, 'govdocs1/.cache/files'))).resolves.toStrictEqual([]);
+  });
+});
+
+// The plates of overprinting paint, each case a cell of 40 by 40 points: ink below the text or none, the text, and a fill over both.
+const PLATE_CELL = 40;
+const PLATE_COLUMNS = PAGE_WIDTH / PLATE_CELL;
+const BELOW = { nothing: '', cyan: '0.6 0 0 0 k', varnish: '/Varnish cs 0.6 sc' } as const;
+const KNOWN_TEXTS = {
+  'black that knocks out': '0 0 0 1 k',
+  'black that overprints': '/M1 gs 0 0 0 1 k',
+  'black under overprint mode 0': '/M0 gs 0 0 0 1 k',
+  'DeviceGray that overprints': '/M1 gs 0 g',
+  'a Separation space of Black': '/M1 gs /Black cs 1 sc',
+  'cyan and black': '/M1 gs 0.9 0 0 1 k',
+  'a DeviceN space of a varnish and Black': '/M1 gs /VarnishBlack cs 0.9 0 sc',
+  'varnish that knocks out': '/Varnish cs 1 sc',
+  'black with a varnish outline': '/M1 gs 0 0 0 1 k /Varnish CS 1 SC 2 Tr',
+  'a d1 glyph in black': '/M1 gs 0 0 0 1 k /T 20 Tf',
+} as const;
+const UNKNOWN_TEXTS = {
+  RGB: '0 0 0 rg',
+  white: '0 0 0 0 k',
+  'the ICCBased space of four components': '/M1 gs /Icc cs 0 0 0 1 sc',
+  'an Indexed space over DeviceCMYK': '/M1 gs /Indexed cs 0 sc',
+  'All colorants': '/All cs 1 sc',
+  'a d0 glyph': '0 0 0 1 k /U 20 Tf',
+} as const;
+// Poppler 25.03 leaves plates under an overprinting paint of All that Ghostscript replaces.
+const ALL_COLORANTS = 'All colorants';
+const FILLS = {
+  'a tint of black': '0 0 0 0.35 k',
+  cyan: '1 0 0 0 k',
+  'cyan and black': '0.2 0 0 0.35 k',
+  'no ink': '0 0 0 0 k',
+  'no ink under overprint mode 0': '/M0 gs 0 0 0 0 k',
+  'no tint of Black': '/Black cs 0 sc',
+  'a varnish': '/Varnish cs 0.35 sc',
+  'a varnish and black': '/VarnishBlack cs 0.35 0.35 sc',
+  gray: '0.5 g',
+  'the ICCBased space of four components': '/Icc cs 0 0 0 0.35 sc',
+  'an Indexed space over DeviceCMYK': '/Indexed cs 0 sc',
+  [ALL_COLORANTS]: '/All cs 0.35 sc',
+  'every plate': '/Off gs 0 0 0 0.35 k',
+} as const;
+
+interface PlateCase {
+  readonly name: string;
+  readonly known: boolean;
+  readonly below: string;
+  readonly text: string;
+  readonly fill: string;
+}
+
+const PLATE_CASES: ReadonlyArray<PlateCase> = Object.entries(BELOW).flatMap(([below, ink]) =>
+  [KNOWN_TEXTS, UNKNOWN_TEXTS].flatMap(texts =>
+    Object.entries(texts).flatMap(([text, colour]) =>
+      Object.entries(FILLS).map(([fill, over]) => ({
+        name: `${text} over ${below} under ${fill}`,
+        known: texts === KNOWN_TEXTS && fill !== ALL_COLORANTS,
+        below: ink === '' ? '' : `${ink} 0 0 40 40 re f`,
+        text: `BT /F 20 Tf ${colour} 12 12 Td (A) Tj ET`,
+        fill: `/M1 gs ${over} 4 2 32 34 re f`,
+      })),
+    ),
+  ),
+);
+
+const plateCell = (index: number): readonly [number, number] => [(index % PLATE_COLUMNS) * PLATE_CELL, Math.floor(index / PLATE_COLUMNS) * PLATE_CELL];
+
+// A tint transform from no ink to the DeviceCMYK colour.
+const tint = (ink: string): string => `<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[${ink}]/N 1>>`;
+// A Type 3 font whose glyph A is the procedure in object `number`.
+const square = (number: number): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A ${String(number)} 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[700]>>`;
+
+const platesPage = (withText: boolean): Uint8Array => {
+  return textPdfBytes({
+    pages: [
+      {
+        mediaBox: `0 0 ${String(PAGE_WIDTH)} ${String(Math.ceil(PLATE_CASES.length / PLATE_COLUMNS) * PLATE_CELL)}`,
+        resources: [
+          '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>/T 120 0 R/U 121 0 R>>',
+          '/ExtGState<</M0<</OP true/op true/OPM 0>>/M1<</OP true/op true/OPM 1>>/Off<</OP false/op false>>>>',
+          `/ColorSpace<</Varnish[/Separation/Varnish/DeviceCMYK${tint('0 1 0 0')}]/Black[/Separation/Black/DeviceCMYK${tint('0 0 0 1')}]/All[/Separation/All/DeviceCMYK${tint('1 1 1 1')}]`,
+          '/VarnishBlack[/DeviceN[/Varnish/Black]/DeviceCMYK 124 0 R]/Icc[/ICCBased 125 0 R]/Indexed[/Indexed/DeviceCMYK 0<00000059>]>>',
+        ].join(''),
+        content: PLATE_CASES.map(({ below, text, fill }, index) => {
+          const [x, y] = plateCell(index);
+          return `q 1 0 0 1 ${String(x)} ${String(y)} cm q ${below} Q ${withText ? `q ${text} Q` : ''} ${fill} Q`;
+        }).join('\n'),
+      },
+    ],
+    objects: [
+      { number: 120, body: square(122) },
+      { number: 121, body: square(123) },
+      { number: 122, body: streamBody('', '700 0 0 0 700 700 d1 0 0 700 700 re f') },
+      { number: 123, body: streamBody('', '700 0 d0 0 0 700 700 re f') },
+      { number: 124, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1 0 1]', '{exch 0 exch 0 4 -1 roll}') },
+      // With no usable profile, Ghostscript reads the space as its Alternate.
+      { number: 125, body: streamBody('/N 4/Alternate/DeviceCMYK', '') },
+    ],
+  });
+};
+
+// Every plate Ghostscript's tiffsep device makes of the page, at 72 dpi, so that a point is a pixel.
+const separated = (bytes: Uint8Array): Promise<ReadonlyArray<Plate>> =>
+  withFile(bytes, async file => {
+    const files = await renderPlates(file, path.join(path.dirname(file), 'plates'), true);
+    return Promise.all(files.map(({ name }) => readPlate(files, name)));
+  });
+
+describe('text under overprinting fills', () => {
+  it('is covered where the plates Ghostscript separates are those of the page without it', async () => {
+    const [printed, without] = await Promise.all([separated(platesPage(true)), separated(platesPage(false))]);
+    expect(printed.map(({ name }) => latin1Text(name)).toSorted()).toStrictEqual(['Black', 'Cyan', 'Magenta', 'Varnish', 'Yellow']);
+    const { glyphs } = extractText(loadDocument(platesPage(true)), 0);
+    expect(glyphs).toHaveLength(PLATE_CASES.length);
+    const pixels = Array.from({ length: PLATE_CELL * PLATE_CELL }, (_, at) => [at % PLATE_CELL, Math.floor(at / PLATE_CELL)] as const);
+    const gone = PLATE_CASES.map((_, index) => {
+      const [left, bottom] = plateCell(index);
+      return printed.every(plate => {
+        const other = without.find(({ name }) => latin1Text(name) === latin1Text(plate.name));
+        return pixels.every(([x, y]) => {
+          const at = [left + x, plate.height - 1 - bottom - y] as const;
+          return plate.inkAt(...at) === other?.inkAt(...at);
+        });
+      });
+    });
+    const wrong = PLATE_CASES.filter(({ known }, index) => {
+      const covered = glyphs[index]?.covered === true;
+      return known ? covered !== gone[index] : covered && gone[index] === false;
+    });
+    expect(wrong.map(({ name }) => name)).toStrictEqual([]);
+    // Both answers are met, so that neither side is always one.
+    expect([gone.filter(Boolean).length > 100, gone.filter(value => !value).length > 100]).toStrictEqual([true, true]);
+  });
+});
+
+// How a page or its groups draw what lies below the text ({below}), the text and the fill over it ({fill}): the content of the page, and the attributes and content of the groups {A} and {B}, the second drawn in the first.
+interface GroupLayout {
+  /** Whether text is reported covered wherever every renderer prints the page as without it, and not only nowhere else. */
+  readonly known: boolean;
+  readonly page: string;
+  readonly groups?: ReadonlyArray<readonly [attributes: string, content: string]>;
+}
+
+const ISOLATED = '/I true/CS/DeviceCMYK';
+const GROUP_LAYOUTS: Readonly<Record<string, GroupLayout>> = {
+  'text in Multiply': { known: true, page: '{below} q /Multiply gs {text} Q {fill}' },
+  'text in Darken': { known: true, page: '{below} q /Darken gs {text} Q {fill}' },
+  'text in Screen': { known: false, page: '{below} q /Screen gs {text} Q {fill}' },
+  'text in Difference': { known: false, page: '{below} q /Difference gs {text} Q {fill}' },
+  'text in Luminosity': { known: false, page: '{below} q /Luminosity gs {text} Q {fill}' },
+  'the fill in a group': { known: true, page: '{below} {text} {A}', groups: [['/CS/DeviceCMYK', '{fill}']] },
+  'the fill in an isolated group': { known: true, page: '{below} {text} {A}', groups: [[ISOLATED, '{fill}']] },
+  'the fill in an isolated group of DeviceRGB': { known: true, page: '{below} {text} {A}', groups: [['/I true/CS/DeviceRGB', '{fill}']] },
+  'the fill in a group of an isolated group': {
+    known: true,
+    page: '{below} {text} {A}',
+    groups: [
+      [ISOLATED, '{B}'],
+      ['', '{fill}'],
+    ],
+  },
+  'the fill in an isolated group of a group': {
+    known: true,
+    page: '{below} {text} {A}',
+    groups: [
+      ['', '{B}'],
+      [ISOLATED, '{fill}'],
+    ],
+  },
+  'the text in a group': { known: true, page: '{below} {A} {fill}', groups: [['/CS/DeviceCMYK', '{text}']] },
+  'the text in an isolated group': { known: true, page: '{below} {A} {fill}', groups: [[ISOLATED, '{text}']] },
+  'the text in an isolated group without a space': { known: true, page: '{below} {A} {fill}', groups: [['/I true', '{text}']] },
+  'the text in an isolated group of DeviceRGB': { known: false, page: '{below} {A} {fill}', groups: [['/I true/CS/DeviceRGB', '{text}']] },
+  'the text in a group of an isolated group': {
+    known: true,
+    page: '{below} {A} {fill}',
+    groups: [
+      [ISOLATED, '{B}'],
+      ['', '{text}'],
+    ],
+  },
+  'the text and what is below it in an isolated group': { known: true, page: '{A} {fill}', groups: [[ISOLATED, '{below} {text}']] },
+  'the text and the fill in an isolated group': { known: true, page: '{below} {A}', groups: [[ISOLATED, '{text} {fill}']] },
+  'all in an isolated group': { known: true, page: '{A}', groups: [[ISOLATED, '{below} {text} {fill}']] },
+  'all in an isolated group of DeviceRGB': { known: false, page: '{A}', groups: [['/I true/CS/DeviceRGB', '{below} {text} {fill}']] },
+  'the text in an isolated group, and the fill in one around it': {
+    known: true,
+    page: '{below} {A}',
+    groups: [
+      [ISOLATED, '{B} {fill}'],
+      [ISOLATED, '{text}'],
+    ],
+  },
+  'the text in an isolated group, in one with what is below it': {
+    known: true,
+    page: '{A} {fill}',
+    groups: [
+      [ISOLATED, '{below} {B}'],
+      [ISOLATED, '{text}'],
+    ],
+  },
+  'the text in an isolated group in Multiply': { known: true, page: '{below} q /Multiply gs {A} Q {fill}', groups: [[ISOLATED, '{text}']] },
+  'the text in a group in Multiply': { known: true, page: '{below} q /Multiply gs {A} Q {fill}', groups: [['', '{text}']] },
+  'the text in an isolated group in Difference': { known: false, page: '{below} q /Difference gs {A} Q {fill}', groups: [[ISOLATED, '{text}']] },
+  'the text in a knockout group': { known: false, page: '{below} {A} {fill}', groups: [['/K true', '{text}']] },
+};
+
+const GROUPED_TEXTS = {
+  'black that knocks out': '0 0 0 1 k',
+  'black that overprints': '/M1 gs 0 0 0 1 k',
+  'cyan and black': '/M1 gs 0.9 0 0 1 k',
+  varnish: '/M1 gs /Varnish cs 1 sc',
+} as const;
+
+const GROUPED_FILLS = {
+  'a tint of black': '0 0 0 0.35 k',
+  cyan: '0.35 0 0 0 k',
+  'cyan and black': '0.2 0 0 0.35 k',
+  'a varnish': '/Varnish cs 0.35 sc',
+  gray: '0.5 g',
+} as const;
+
+interface GroupCase {
+  readonly name: string;
+  readonly layout: GroupLayout;
+  readonly parts: Readonly<Record<'below' | 'text' | 'fill', string>>;
+}
+
+const GROUP_CASES: ReadonlyArray<GroupCase> = Object.entries(GROUP_LAYOUTS).flatMap(([title, layout]) =>
+  Object.entries(BELOW).flatMap(([below, ink]) =>
+    Object.entries(GROUPED_TEXTS).flatMap(([text, colour]) =>
+      Object.entries(GROUPED_FILLS).map(([fill, over]) => ({
+        name: `${title}: ${text} over ${below} under ${fill}`,
+        layout,
+        parts: {
+          below: ink === '' ? '' : `q ${ink} 0 0 40 40 re f Q`,
+          text: `q ${colour} BT /F 20 Tf 12 12 Td (A) Tj ET Q`,
+          fill: `q /M1 gs ${over} 4 2 32 34 re f Q`,
+        },
+      })),
+    ),
+  ),
+);
+
+const GROUP_PAGE_HEIGHT = Math.ceil(GROUP_CASES.length / PLATE_COLUMNS) * PLATE_CELL;
+
+// The page of every case, a cell each, with or without the text.
+const groupedPage = (withText: boolean): Uint8Array => {
+  const resources = [
+    '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>',
+    '/ExtGState<</M1<</OP true/op true/OPM 1>>',
+    ...['Multiply', 'Darken', 'Screen', 'Difference', 'Luminosity'].map(mode => `/${mode}<</BM/${mode}>>`),
+    `>>/ColorSpace<</Varnish[/Separation/Varnish/DeviceCMYK${tint('0 1 0 0')}]>>`,
+  ].join('');
+  const objects: Array<TestObject> = [];
+  const content = GROUP_CASES.map(({ layout, parts: { below, text, fill } }, index) => {
+    // The page's streams and dictionary take the numbers below 100.
+    const first = 100 + index * 2;
+    const nested = first + 1;
+    const drawn = (template: string): string =>
+      template
+        .replace('{below}', below)
+        .replace('{text}', withText ? text : '')
+        .replace('{fill}', fill)
+        .replace('{A}', `/X${String(first)} Do`)
+        .replace('{B}', `/X${String(nested)} Do`);
+    for (const [group, [attributes, inside]] of (layout.groups ?? []).entries()) {
+      const inner = group === 0 && layout.groups?.[1] !== undefined ? `/XObject<</X${String(nested)} ${String(nested)} 0 R>>` : '';
+      objects.push({
+        number: first + group,
+        body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 40 40]/Resources<<${resources}${inner}>>/Group<</S/Transparency${attributes}>>`, drawn(inside)),
+      });
+    }
+    const [x, y] = plateCell(index);
+    return `q 1 0 0 1 ${String(x)} ${String(y)} cm ${drawn(layout.page)} Q`;
+  }).join('\n');
+  const xObjects = objects.map(({ number }) => `/X${String(number)} ${String(number)} 0 R`).join('');
+  return textPdfBytes({
+    pages: [{ mediaBox: `0 0 ${String(PAGE_WIDTH)} ${String(GROUP_PAGE_HEIGHT)}`, resources: `${resources}/XObject<<${xObjects}>>`, content }],
+    objects,
+  });
+};
+
+// A page at 72 dpi as MuPDF and Poppler print it in DeviceCMYK, simulating overprint.
+const simulated = (bytes: Uint8Array): Promise<ReadonlyArray<TiffData>> =>
+  withFile(bytes, async file => {
+    const directory = path.dirname(file);
+    await runChecked('mutool', ['draw', '-q', '-r', '72', '-c', 'cmyk', '-O', '1', '-F', 'pam', '-o', path.join(directory, 'mupdf.pam'), file, '1']);
+    await runChecked('pdftoppm', ['-r', '72', '-overprint', '-tiff', '-tiffcompression', 'none', '-singlefile', file, path.join(directory, 'poppler')]);
+    return [parsePam(await readFile(path.join(directory, 'mupdf.pam'))), parseTiff(await readFile(path.join(directory, 'poppler.tif')))];
+  });
+
+// Whether two samples are the same ink: MuPDF 1.25.1 rounds the edge of a glyph in Multiply to one level less than the ink below it.
+const sameInk = (one: number | undefined, other: number | undefined): boolean => one !== undefined && other !== undefined && Math.abs(one - other) <= 1;
+
+describe('text and overprinting fills in groups and blend modes', () => {
+  it('is covered where Ghostscript, MuPDF and Poppler all print the page as without it', async () => {
+    const [plates, platesWithout, images, imagesWithout] = await Promise.all([
+      separated(groupedPage(true)),
+      separated(groupedPage(false)),
+      simulated(groupedPage(true)),
+      simulated(groupedPage(false)),
+    ]);
+    const { glyphs } = extractText(loadDocument(groupedPage(true)), 0);
+    expect(glyphs).toHaveLength(GROUP_CASES.length);
+    const pixels = Array.from({ length: PLATE_CELL * PLATE_CELL }, (_, at) => [at % PLATE_CELL, Math.floor(at / PLATE_CELL)] as const);
+    const gone = GROUP_CASES.map((_, index) => {
+      const [left, bottom] = plateCell(index);
+      return pixels.every(([x, y]) => {
+        const at = [left + x, GROUP_PAGE_HEIGHT - 1 - bottom - y] as const;
+        return (
+          plates.every(plate => sameInk(plate.inkAt(...at), platesWithout.find(({ name }) => latin1Text(name) === latin1Text(plate.name))?.inkAt(...at))) &&
+          images.every((image, renderer) => {
+            const other = imagesWithout[renderer];
+            const pixel = sampleIndex(image, ...at);
+            return Array.from({ length: image.samplesPerPixel }, (__, sample) => pixel + sample).every(sample =>
+              sameInk(image.data[sample], other?.data[sample]),
+            );
+          })
+        );
+      });
+    });
+    const wrong = GROUP_CASES.filter(({ layout }, index) => {
+      const covered = glyphs[index]?.covered === true;
+      return layout.known ? covered !== gone[index] : covered && gone[index] === false;
+    });
+    expect(wrong.map(({ name }) => name)).toStrictEqual([]);
+    expect([gone.filter(Boolean).length > 300, gone.filter(value => !value).length > 300]).toStrictEqual([true, true]);
   });
 });

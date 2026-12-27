@@ -27,6 +27,7 @@ import type {
   GroupCompositing,
   LineStyle,
   PatternUse,
+  PlateGroup,
   SoftMask,
 } from './graphicsState.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
@@ -34,6 +35,7 @@ import type { InspectWarning, InspectWarningCode, InspectWarningReason, WarningS
 import type { AnnotationSelection, InterpretControl, InterpretHandlers, InterpretOptions, InterpretResult } from './interpretOptions.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
+import type { TextPlates } from './plates.ts';
 import type { RawPath } from './rawPath.ts';
 import type { DrawGlyph, DrawGlyphs, ShownGlyphs } from './shownGlyphs.ts';
 
@@ -73,7 +75,7 @@ import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner 
 import { rectanglePath } from './clip.ts';
 import { blendModeOf } from './compositing.ts';
 import { alphaOf, ownAlpha, strokes } from './contentEvents.ts';
-import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents, processComponents } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { adjustmentDisplacement, enterGroup, glyphDisplacement, INITIAL_STATE } from './graphicsState.ts';
@@ -105,6 +107,7 @@ import { NAMED_FAMILIES } from './nameUses.ts';
 import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
+import { blendedPlates, glyphPlates, PlateReader, PROCESS_PLATES, THE_PAGE } from './plates.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
 import { drawGlyphAt, NO_SHOWN_GLYPHS } from './shownGlyphs.ts';
 import { lineStyle, lineWidth, miterLimit, outside32Bits, PARAMETER_CHECKS, RESOURCE_KINDS, validDash, VALUE_RULES } from './valueRules.ts';
@@ -150,6 +153,7 @@ const ACRO_FORM = pdfName('AcroForm').bytes;
 const NEED_APPEARANCES = pdfName('NeedAppearances').bytes;
 const ISOLATED = pdfName('I').bytes;
 const KNOCKOUT = pdfName('K').bytes;
+const GROUP_COLOR_SPACE = pdfName('CS').bytes;
 const LINE_WIDTH = pdfName('LW').bytes;
 const LINE_CAP = pdfName('LC').bytes;
 const LINE_JOIN = pdfName('LJ').bytes;
@@ -564,6 +568,9 @@ class Interpreter {
   private readonly active = new Set<string>();
   private depth = 0;
   private page: Pick<Scope, 'resources' | 'owner'> = { resources: undefined, owner: '' };
+  // The Group entry of the page, and whether it gives a blending colour space of one or three components, once a group of its content has asked.
+  private pageGroup: PdfDirectObject | undefined;
+  private pageAdditive: boolean | undefined;
   private readonly stateOperands = new GraphicsStateOperands();
   // The fonts graphics states select, counted by the state slots holding them as operand arrays are, and the dropped models they keep.
   private readonly selections: FontSelections;
@@ -599,6 +606,8 @@ class Interpreter {
   private readonly optionalContent: OptionalContent | undefined;
   private readonly recording: boolean;
   private readonly readsOverprint: boolean;
+  // Which plates paints mark, for a cover handler.
+  private readonly plates: PlateReader | undefined;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new WeakSet<InspectWarning>();
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
@@ -666,6 +675,8 @@ class Interpreter {
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.recording = options.optionalContentRecording === 'record';
     this.readsOverprint = options.overprint === 'read' || options.cover !== undefined;
+    this.plates =
+      options.cover === undefined ? undefined : new PlateReader(document.objects, value => (value?.kind === 'stream' ? value : this.quietly(value)));
     this.memo = options.forms === 'once-per-state' ? new FormMemo(FORM_MEMO_LIMITS, options.kept?.forms) : undefined;
     this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
@@ -895,6 +906,10 @@ class Interpreter {
 
   setPage(page: Pick<Scope, 'resources' | 'owner'>): void {
     this.page = page;
+  }
+
+  setPageGroup(group: PdfDirectObject | undefined): void {
+    this.pageGroup = group;
   }
 
   finish(): void {
@@ -1545,6 +1560,7 @@ class Interpreter {
       blendMode: group.blendMode === 'Normal' ? blendMode : group.blendMode,
       softMasked: group.softMasked || softMask !== undefined,
       transfer: transfer ?? group.transfer,
+      plateGroup: group.plateGroup,
     };
   }
 
@@ -1682,12 +1698,59 @@ class Interpreter {
     }
   }
 
-  // 11.6.6: a group XObject is a form whose Group dictionary has the subtype Transparency (Table 147, S).
-  private isTransparencyGroup(stream: PdfStream, where: string): boolean {
+  // 11.6.6: a group XObject is a form whose Group dictionary has the subtype Transparency (Table 147, S), which this gives.
+  private transparencyGroup(stream: PdfStream, where: string): PdfDictionaryEntries | undefined {
     const value = this.deref(stream.dictionary.get(GROUP));
     this.dictionaryExpected(value, where, 'the Group of a form');
     const group = dictionaryOf(value);
-    return nameEquals(this.deref(group?.get(MASK_SUBTYPE)), 'Transparency');
+    return nameEquals(this.deref(group?.get(MASK_SUBTYPE)), 'Transparency') ? group : undefined;
+  }
+
+  // The innermost group around the content of a transparency group XObject that changes which plates it prints on, for a cover handler: the XObject itself, or that of the state it is drawn in.
+  private plateGroup(
+    attributes: PdfDictionaryEntries,
+    stream: PdfStream,
+    { blendMode, group }: GraphicsState,
+    resourceChain: ResourceChain,
+  ): PlateGroup | undefined {
+    const { plates } = this;
+    const parent = group.plateGroup;
+    if (plates === undefined) {
+      return parent;
+    }
+    const flag = (key: Uint8Array): boolean => {
+      const entry = this.quietly(attributes.get(key));
+      return entry?.kind === 'boolean' && entry.value;
+    };
+    const [isolated, knockout] = [flag(ISOLATED), flag(KNOCKOUT)];
+    if (!isolated && !knockout && blendMode === 'Normal') {
+      return parent;
+    }
+    // Table 147, CS: "Ordinarily, the CS entry may be present only for isolated transparency groups", and a group without one blends in the space of the group or page it is drawn in; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 ignore that of a group that is not isolated.
+    const outer = parent?.additive ?? this.additivePage();
+    const written = isolated ? presentValue(this.quietly(attributes.get(GROUP_COLOR_SPACE))) : undefined;
+    const space =
+      written === undefined ? undefined : plates.blendingSpace(written, [...resourceChain, dictionaryOf(this.quietly(stream.dictionary.get(RESOURCES)))]);
+    return {
+      parent,
+      begin: this.sequence,
+      isolated,
+      knockout,
+      blendMode,
+      additive: space === undefined ? outer : space === 'additive',
+      converted: space !== undefined && space !== 'device' && !outer,
+    };
+  }
+
+  // Whether the page blends in a space of one or three components, which its Group dictionary gives (Table 147, CS); a page without one blends in the inks of the press.
+  private additivePage(): boolean {
+    if (this.pageAdditive === undefined) {
+      const attributes = dictionaryOf(this.quietly(this.pageGroup));
+      this.pageAdditive =
+        nameEquals(this.quietly(attributes?.get(MASK_SUBTYPE)), 'Transparency') &&
+        this.plates?.blendingSpace(this.quietly(attributes?.get(GROUP_COLOR_SPACE)), []) === 'additive';
+    }
+    return this.pageAdditive;
   }
 
   private matrixOf(value: PdfDirectObject | undefined): Matrix | undefined {
@@ -1894,8 +1957,11 @@ class Interpreter {
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, base.ctm);
     const box = this.rectangleOf(stream.dictionary.get(BBOX));
     const clip = box === undefined || this.handlers.cover === undefined ? base.clip : base.clip.intersect(rectanglePath(box, ctm), 'nonzero');
-    const group = this.isTransparencyGroup(stream, where);
-    let state: GraphicsState = group ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
+    const group = this.transparencyGroup(stream, where);
+    let state: GraphicsState = { ...base, ctm, clip };
+    if (group !== undefined) {
+      state = enterGroup(state, this.plateGroup(group, stream, base, parentScope.resourceChain));
+    }
     let boxClip: DrawClip | undefined;
     if (this.draw !== undefined && box !== undefined) {
       boxClip = this.boxClip(box, ctm, base.drawClip);
@@ -1935,7 +2001,7 @@ class Interpreter {
     if (data === undefined) {
       return;
     }
-    if (!group) {
+    if (group === undefined) {
       run();
       return;
     }
@@ -2781,6 +2847,7 @@ class Interpreter {
           sequence: this.sequence++,
           hidden: hidden !== false,
           unplaced: this.unplacedCells > 0,
+          plates: this.textPlates(font, scope),
         }),
       );
     }
@@ -2892,6 +2959,31 @@ class Interpreter {
     if (pageGlyph !== undefined) {
       stopAt(this.handlers.glyph?.({ ...pageGlyph, described, paints: counted.paints, visiblePaints: counted.visible, seenPaints: counted.seen }));
     }
+  }
+
+  // The plates a string's glyphs are painted on, for a cover handler: 9.3.6 fills and strokes them as the render mode says, and Table 113 paints a d1 glyph of a Type 3 font in the fill colour.
+  private textPlates(font: FontModel, { resourceChain }: Scope): TextPlates | undefined {
+    const { plates } = this;
+    if (plates === undefined) {
+      return undefined;
+    }
+    const { renderMode, fill, stroke, fillOverprint, strokeOverprint, overprintMode: mode, blendMode, group } = this.frame.state;
+    const paints: Array<TextPlates> = [];
+    const paint = (use: ColorSpaceUse, overprint: boolean): void => {
+      const { inks, replaces, changes } = plates.painted(use, { overprint, mode, resourceChain });
+      // Where the content blends in a space of one or three components, Ghostscript 10.05.1 has a paint in a spot colorant change the process plates too.
+      const converted = (inks & ~PROCESS_PLATES) !== 0 && (group.plateGroup?.additive ?? this.additivePage()) ? PROCESS_PLATES : 0;
+      paints.push(blendedPlates(blendMode, { inks, replaces, changes: changes | converted, mixes: false }));
+    };
+    if (font.type3 === undefined ? FILLING_MODES.has(renderMode) : renderMode !== 3) {
+      paint(fill, fillOverprint);
+    }
+    if (font.type3 === undefined && STROKING_MODES.has(renderMode)) {
+      paint(stroke, strokeOverprint);
+    }
+    const painted = glyphPlates(paints);
+    // A paint that marks no plate can still give a group its shape, which shows as white where the group is composited.
+    return painted.inks === THE_PAGE && paints.length > 0 && group.plateGroup !== undefined ? { ...painted, inks: PROCESS_PLATES } : painted;
   }
 
   // Paints a glyph of the Type 3 font a state selected, and gives what its procedure reads: the font, taken from the model so that the procedure keeps no model while it runs, the procedure's stream and data, how it describes the glyph and the paint's sequence.
@@ -3360,35 +3452,28 @@ class Interpreter {
     return family?.kind === 'name' && !nameEquals(family, 'Pattern');
   }
 
-  // 11.7.4.5, Table 149: whether an overprinting fill still paints every process colorant, and so hides what they showed. In overprint mode 1 a DeviceCMYK component of 0 leaves its colorant (8.6.7); renderers read an ICCBased space of four components in the same way or not, and an Indexed space gives no component here, so both count as leaving one unless every component is known to be above 0. Ghostscript 10.05.1 reads a component below 0, which 8.6.8, Table 74, does not allow, as 0.
-  private paintsProcess({ space, components }: ColorSpaceUse): boolean {
-    const count = processComponents(value => (value?.kind === 'stream' ? value : this.quietly(value)), space);
-    return (
-      count !== undefined && (count !== 4 || this.frame.state.overprintMode === 0 || (components.length === 4 && components.every(component => component > 0)))
-    );
-  }
-
   // Only fills that mark the page count: not those in a pattern cell, a glyph procedure or a soft mask's group.
   private cover(scope: Scope): void {
-    const { fillAlpha, blendMode, softMask, fill, fillOverprint, clip, group } = this.frame.state;
+    const { fillAlpha, blendMode, softMask, fill, fillOverprint, overprintMode, clip, group } = this.frame.state;
     if (fillAlpha !== 1 || blendMode !== 'Normal' || softMask !== undefined || !this.opaque(fill.space)) {
       return;
     }
     // Reading a colour space can report warnings and charge work even when no cover is collected.
-    if (this.handlers.cover === undefined || group.alpha !== 1 || group.blendMode !== 'Normal' || group.softMasked) {
+    if (this.handlers.cover === undefined || this.plates === undefined || group.alpha !== 1 || group.blendMode !== 'Normal' || group.softMasked) {
       return;
     }
     if (scope.context.sources.some(source => source.kind === 'tiling-pattern' || source.kind === 'type3-glyph' || source.kind === 'soft-mask')) {
       return;
     }
-    if (fillOverprint && !this.paintsProcess(fill)) {
+    const { inks, replaces } = this.plates.painted(fill, { overprint: fillOverprint, mode: overprintMode, resourceChain: scope.resourceChain });
+    if (replaces === 0) {
       return;
     }
     for (const rectangle of this.frame.path?.axisAlignedRectangles() ?? []) {
       const [left, bottom, right, top] = rectangle;
       const placed = clip.classifyQuad([left, bottom, right, bottom, right, top, left, top]);
       if (placed !== 'outside' && placed !== 'unknown') {
-        stopAt(this.handlers.cover({ rectangle, clip, leavesSpots: fillOverprint, context: scope.context, sequence: this.sequence++ }));
+        stopAt(this.handlers.cover({ rectangle, clip, inks, replaces, group: group.plateGroup, context: scope.context, sequence: this.sequence++ }));
       }
     }
   }
@@ -3825,6 +3910,7 @@ const interpretWith = (
       read.push(object);
     }
     // The page and the nodes above it as they were just read, so that the checks of a handler that asks read none of them again.
+    interpreter.setPageGroup(dictionaryOf(read[0])?.get(GROUP));
     interpreter.pageType(read[0]);
     interpreter.inheritance(nodes, read);
     interpreter.commentsAcrossStreams(content.streams);

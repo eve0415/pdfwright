@@ -66,12 +66,16 @@ describe('work on an array of the file at each operator', () => {
     expect(perRun(operators, resources, options)).toBe(999 * bytes);
   });
 
-  it('charges the names of a DeviceN space once for the fills in it, up to the first other than None', () => {
+  it.each([
+    ['up to the first other than None', PAINT, 38 * 128],
+    // The fill of 40 names that are all None is no cover, whose plates are not read; the other reads 2 of its names to tell that it paints, and then all 40.
+    ['and once more, all of them, for the plates of the covers it makes', COVER, -2 * 128],
+  ] as const)('charges the names of a DeviceN space once for the fills in it, %s', (_, options, more) => {
     // The two arrays are of one length, so that reading the page charges both alike.
     const [none, spot] = [repeated('/None', 40), `/None /Spot ${repeated('/None', 38)}`].map(
-      names => interpret({ content: `/S cs ${repeated('0 0 1 1 re f', 5)}`, resources: deviceN(names) }, COVER).charged,
+      names => interpret({ content: `/S cs ${repeated('0 0 1 1 re f', 5)}`, resources: deviceN(names) }, options).charged,
     );
-    expect((none ?? 0) - (spot ?? 0)).toBe(38 * 128);
+    expect((none ?? 0) - (spot ?? 0)).toBe(more);
   });
 
   it('stops at the first name of a BM array that is a blend mode', () => {

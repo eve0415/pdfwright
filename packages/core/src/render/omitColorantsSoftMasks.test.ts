@@ -186,7 +186,7 @@ describe('a soft mask in a named colorant, in a document edited while the page i
       ['g', [0, 255, 0, 255]],
       ['h', [128, 127, 0, 255]],
       ['p', [128, 128, 128, 255]],
-      ['b', [126, 223, 126, 255]],
+      ['b', [89, 233, 89, 255]],
     ]);
     const rgba = ['gggggggggg', 'ghhhggpppg', 'ghhhggpppg', 'ghhhggpppg', 'ghhhggpppg', 'bggggggggg'].flatMap(row =>
       Array.from(row).flatMap(symbol => symbols.get(symbol) ?? []),

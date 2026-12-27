@@ -155,7 +155,7 @@ describe('path clips', () => {
   });
 });
 
-// Helvetica with Widths and a descriptor but no program draws each glyph as a grey box from the descent to the ascent and as wide as its width: at 5 points with 1 of character spacing from (1, 2), A spans x 1 to 4 and B x 5 to 7, y 1 to 6.
+// Helvetica with Widths and a descriptor but no program draws each glyph, whose name says nothing of its shape, as a grey box from the descent to the ascent and as wide as its width: at 5 points with 1 of character spacing from (1, 2), A spans x 1 to 4 and B x 5 to 7, y 1 to 6.
 // Without the device prefix y' = 7 − y, so both boxes cover rows 1 to 5.
 const text = (content: string): RenderedPage =>
   renderPage(
@@ -163,7 +163,10 @@ const text = (content: string): RenderedPage =>
       textPdfBytes({
         pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 8 7]' }],
         objects: [
-          { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[600 400]/FontDescriptor 101 0 R>>' },
+          {
+            number: 100,
+            body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65/box1/box2]>>/FirstChar 65/LastChar 66/Widths[600 400]/FontDescriptor 101 0 R>>',
+          },
           {
             number: 101,
             body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 800]/ItalicAngle 0/Ascent 800/Descent -200/StemV 80>>',
@@ -353,7 +356,10 @@ const boxes = (content: string, widths = '400 350'): RenderedPage =>
       textPdfBytes({
         pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 10 6]' }],
         objects: [
-          { number: 100, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[${widths}]/FontDescriptor 101 0 R>>` },
+          {
+            number: 100,
+            body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65/box1/box2]>>/FirstChar 65/LastChar 66/Widths[${widths}]/FontDescriptor 101 0 R>>`,
+          },
           {
             number: 101,
             body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 800]/ItalicAngle 0/Ascent 800/Descent -200/StemV 80>>',
@@ -418,7 +424,10 @@ const boxAndOutline = (content: string): RenderedPage =>
       textPdfBytes({
         pages: [{ content, resources: '/Font<</F1 100 0 R/F2 102 0 R>>', entries: '/CropBox[0 0 10 6]' }],
         objects: [
-          { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[400 350]/FontDescriptor 101 0 R>>' },
+          {
+            number: 100,
+            body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65/box1/box2]>>/FirstChar 65/LastChar 66/Widths[400 350]/FontDescriptor 101 0 R>>',
+          },
           {
             number: 101,
             body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 800]/ItalicAngle 0/Ascent 800/Descent -200/StemV 80>>',
@@ -598,7 +607,7 @@ const editedMidClip = (keptStateScaleBytes: number): RenderedPage => {
         { number: 12, body: streamBody('', boxProgram(700)) },
         { number: 15, body: '<</Type/FontDescriptor/FontName/One/Flags 32/Ascent 800/Descent -200/FontFile2 16 0 R>>' },
         { number: 16, body: streamBody('', boxProgram(200)) },
-        { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+        { number: 20, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding<</Differences[65/box1]>>/FirstChar 65/LastChar 65/Widths[500]>>' },
       ],
     }),
   );
@@ -613,7 +622,7 @@ const editedMidClip = (keptStateScaleBytes: number): RenderedPage => {
 };
 
 describe('text clips over a font program an edit replaces while the clip is built', () => {
-  // Ten pixels a point: F1's first A covers columns 0 to 4 and rows 3 to 9, and F2's A, drawn as a box up to its ascent of 800, columns 5 to 9 and rows 2 to 9. The third A, columns 15 to 19, is the 700-unit box while the outline cache still holds the A read before the edit, as at the default keptStateScaleBytes, and the 200-unit box, rows 8 and 9, at keptStateScaleBytes 32,768, whose cache of 4,096 bytes cannot keep it, so that it is read again from program 16. At 32,768 the clip's glyphs and fonts count 4,012 bytes against a bound of 4,608: three glyphs, F1 at 1,950 and F2 at 1,570.
+  // Ten pixels a point: F1's first A covers columns 0 to 4 and rows 3 to 9, and F2's glyph, whose name says nothing of its shape and which is drawn as a box up to its ascent of 800, columns 5 to 9 and rows 2 to 9. The third A, columns 15 to 19, is the 700-unit box while the outline cache still holds the A read before the edit, as at the default keptStateScaleBytes, and the 200-unit box, rows 8 and 9, at keptStateScaleBytes 32,768, whose cache of 4,096 bytes cannot keep it, so that it is read again from program 16. At 32,768 the clip's glyphs and fonts count 4,396 bytes against a bound of 4,608: three glyphs, F1 at 1,950 and F2 at 1,954.
   const first = 'RRRRRRRRRR';
   const warnings = [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }];
   const top = ['..............................', '..............................', '.....RRRRR....................'];

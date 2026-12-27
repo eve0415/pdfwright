@@ -131,6 +131,7 @@ const STATE = {
   // Kept only for a draw handler, which a memoised interpretation refuses.
   line: undefined,
   drawClip: undefined,
+  // Its plateGroup is kept only for a cover handler, which a memoised interpretation refuses.
   group: ({ group }) => `${num(group.alpha)},${text(group.blendMode)},${flag(group.softMasked)},${flag(group.transfer !== undefined)}`,
 } as const satisfies { readonly [Field in keyof GraphicsState]-?: StateField };
 
