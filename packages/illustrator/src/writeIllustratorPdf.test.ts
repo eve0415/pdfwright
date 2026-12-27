@@ -580,7 +580,14 @@ const square = {
 } as const;
 const cyan: GradientStopColor = { kind: 'process', cmyk: [1, 0, 0, 0] };
 const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.2, 0.6, 0.1] } };
-const gradientItem = (start: Point, end: Point, from: GradientStopColor, to: GradientStopColor): Item => ({
+// The first page's one shading as it is written.
+const shadingText = (bytes: Uint8Array): string => {
+  const loaded = loadDocument(bytes);
+  const shadings = loaded.page(0).resources().get(pdfName('Shading').bytes);
+  const shading = shadings?.kind === 'dictionary' ? shadings.entries.get(pdfName('Sh1').bytes) : undefined;
+  return shading?.kind === 'reference' ? new TextDecoder().decode(serializeObject(loaded.get(shading), { fractionDigits: 10 })) : '';
+};
+const gradientItem = (start: Point, end: Point, from: GradientStopColor, to: GradientStopColor): PathItem => ({
   kind: 'path',
   geometry: { subpaths: [square] },
   fill: {
@@ -627,6 +634,45 @@ describe('gradient fills', () => {
       expect(write).toThrow(UnsupportedFeatureError);
       expect(write).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-gradient' }));
     }
+  });
+
+  it('draws a gradient read back from its native copy as it drew the one given, its tint and slanted ramp among them', () => {
+    const spots = [
+      { kind: 'spot', spot: gold, tint: 0.05 },
+      { kind: 'spot', spot: gold, tint: 1 },
+    ] as const;
+    for (const document of [
+      holding(gradientItem([10.4, 20.4], [40.6, 28.6], ...spots)),
+      holding(gradientItem([50.4, 0.4], [51.2, 0.6], cyan, { kind: 'process', cmyk: [0, 0, 0, 1] })),
+    ]) {
+      for (const fractionDigits of [0, 1, 5]) {
+        const options = { fractionDigits, compatibility: 'illustrator-17' } as const;
+        const first = writeIllustratorPdf(document, options);
+        const again = writeIllustratorPdf(readIllustratorPdf(first).document, options);
+        expect(shadingText(first)).toMatch(/^<<\/ShadingType 2/u);
+        expect(shadingText(again)).toBe(shadingText(first));
+      }
+    }
+  });
+
+  it('refuses a path without area at fractionDigits, which would clip the gradient away', () => {
+    const thin: Item = {
+      ...shaded,
+      geometry: {
+        subpaths: [
+          {
+            start: [10, 10.1],
+            segments: [
+              { kind: 'line', to: [40, 10.1] },
+              { kind: 'line', to: [40, 10.4] },
+              { kind: 'line', to: [10, 10.4] },
+            ],
+          },
+        ],
+      },
+    };
+    expect(() => writeIllustratorPdf(holding(thin), { fractionDigits: 0 })).toThrow(expect.objectContaining({ illustratorReason: 'illustrator-model' }));
+    expect(() => writeIllustratorPdf(holding(thin), { fractionDigits: 1 })).not.toThrow();
   });
 
   it('refuses a ramp whose ends are one point at fractionDigits', () => {

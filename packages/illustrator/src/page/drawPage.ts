@@ -1,6 +1,7 @@
 import type {
   Coordinate,
   Gradient,
+  GradientStopColor,
   IllustratorDocument,
   Item,
   Layer,
@@ -44,6 +45,7 @@ import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 
 import { boardPages } from './boardPage.ts';
 import { itemsOnPage, measureItems } from './pageItems.ts';
+import { pageRamp } from './pageRamp.ts';
 
 export interface DrawPageOptions {
   /** The compressed planes of the write, shared with the native copy; a fresh store is used when omitted. */
@@ -109,24 +111,21 @@ const drawStrokeStyle = (content: ContentBuilder, { cap, join, miterLimit, dash 
   }
 };
 
-// The colour of a process or spot paint, with the tint of a spot.
-const inkOf = (paint: Exclude<Paint, { readonly kind: 'registration' }>, separation: Separations): Pick<ShadingStop, 'color' | 'tint'> =>
-  paint.kind === 'process' ? { color: cmyk(...paint.cmyk) } : { color: separation.spot(paint.spot), tint: paint.tint ?? 1 };
+// The colour of a gradient stop, with the tint of a spot in the native copy's precision, since the copy stores the tint counted down from full ink and reading it back can miss the tint given in the last binary digits.
+const stopInk = (color: GradientStopColor, separation: Separations): Pick<ShadingStop, 'color' | 'tint'> =>
+  color.kind === 'process' ? { color: cmyk(...color.cmyk) } : { color: separation.spot(color.spot), tint: roundSpotComponent(color.tint ?? 1) };
 
 // The shading of a gradient, both of whose ends go on past the ramp as Illustrator draws them, made once however many paths and pages paint it. ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4.
 const shadingOf = (gradient: Gradient, { document, separation, shadings }: PageResources): PdfShading => {
   let shading = shadings.get(gradient);
   if (shading === undefined) {
-    const { shape, stops } = gradient;
-    const ramp = {
-      stops: stops.map(({ offset, midpoint, color }) => ({ offset, ...inkOf(color, separation), ...(midpoint === undefined ? null : { midpoint }) })),
-      extend: [true, true],
-    } as const;
-    shading = document.shading(
-      shape.kind === 'linear'
-        ? { kind: 'axial', start: shape.start, end: shape.end, ...ramp }
-        : { kind: 'radial', start: [...shape.center, 0], end: [...shape.center, shape.radius], ...ramp },
-    );
+    const ramp = pageRamp(gradient);
+    const stops = ramp.stops.map(({ offset, midpoint, color }) => ({
+      offset,
+      ...stopInk(color, separation),
+      ...(midpoint === undefined ? null : { midpoint }),
+    }));
+    shading = document.shading({ ...ramp, stops, extend: [true, true] });
     shadings.set(gradient, shading);
   }
   return shading;
