@@ -67,7 +67,7 @@ const rgbRow = (rgb: ReadonlyArray<number>): Uint8Array => {
   return output;
 };
 
-const pdf = (pieceInfo = false): Uint8Array =>
+const pdf = (): Uint8Array =>
   buildPdf([
     {
       xref: 'classic',
@@ -76,7 +76,7 @@ const pdf = (pieceInfo = false): Uint8Array =>
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
         {
           number: 3,
-          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</ColorSpace<</CS1[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]/CS2[/Separation /#82b#82t#82s /DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]>>>>${pieceInfo ? '/PieceInfo<</App<<>>>>' : ''}>>`,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<</ColorSpace<</CS1[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]/CS2[/Separation /#82b#82t#82s /DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]>>>>>>',
         },
         { number: 4, body: streamBody('', content) },
       ],
@@ -581,15 +581,6 @@ describe('page colour conversion', () => {
     });
     expect(latin1Text(result.bytes)).toMatch(/BT\s+\/PW0 gs\s+\(x\) Tj\s+\/PW1 gs\s+ET/u);
     expect(result.overprintAdjustments).toBe(1);
-  });
-
-  it('refuses PieceInfo before writing a replacement stream', () => {
-    const document = loadDocument(pdf(true));
-    const original = pageText(document);
-    expect(() => {
-      rewritePageColors(document, { sourceRgbProfile: source, outputProfile: destination });
-    }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'application-data' }));
-    expect(pageText(document)).toBe(original);
   });
 
   it('converts an operation that a page Contents array splits across two streams', () => {

@@ -4,7 +4,9 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfFunction, PdfFunctionReader } from '../function/pdfFunction.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { CategoryItems } from './categoryItems.ts';
+import type { PageResources } from './pageResources.ts';
 import type { CarrierSeen, ResourceCarrier } from './resourceCarriers.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
@@ -17,24 +19,24 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
-import { referenceKey } from '../object/objectValues.ts';
+import { nameEquals, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
 
 import { imageItems } from './categoryItems.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { decodedFunctionObject } from './decodedFunctionObject.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { functionText } from './functionText.ts';
-import { checkConversionRefusals } from './preflight.ts';
+import { pageResources, pagesWalk, replacePageResources } from './pageResources.ts';
 import { CarrierReplacement, carrierSeen, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
+/** The spot spaces converted, those of a resource dictionary counted once however many pages share it. */
 export interface SpotConversionReport {
   readonly separations: number;
   readonly deviceN: number;
@@ -83,6 +85,8 @@ interface SpotPlan {
   readonly kind: 'separation' | 'deviceN';
   readonly colorants: ReadonlyArray<SpotPlan>;
   readonly discarded: ReadonlyArray<PdfReference>;
+  /** The space is the underlying space of the Pattern space that `name` names (ISO 32000-1:2008, 8.7.3.3). */
+  readonly underlying: boolean;
 }
 
 interface ColorantPlans {
@@ -97,8 +101,10 @@ interface ResourceSpotPlan {
   readonly discarded: ReadonlyArray<PdfReference>;
 }
 
-interface PagePlan extends ResourceSpotPlan {
-  readonly reference: PdfReference;
+/** The pages whose resources are one dictionary, and what is converted in it, if anything. */
+interface PagePlan {
+  readonly references: Array<PdfReference>;
+  readonly planned: ResourceSpotPlan | undefined;
 }
 
 interface CarrierPlan extends ResourceSpotPlan {
@@ -113,7 +119,6 @@ interface ImagePlan {
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const COLORANTS = pdfName('Colorants').bytes;
-const RESOURCES = pdfName('Resources').bytes;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -254,7 +259,19 @@ const planSpace = (context: SpotContext, name: Uint8Array, value: PdfDirectObjec
   }
   const tint = convertible ? plannedTint(context, resolved, { functionValue, internals }) : undefined;
   discarded.push(...(tint?.discarded ?? []));
-  return { name, original, tint, key: planKey(value, tint, colorants.plans), kind: resolved.kind, colorants: colorants.plans, discarded };
+  return { name, original, tint, key: planKey(value, tint, colorants.plans), kind: resolved.kind, colorants: colorants.plans, discarded, underlying: false };
+};
+
+/** Plans a space of the ColorSpace resources, or the underlying space of one that is a Pattern space. */
+const planResource = (context: SpotContext, name: Uint8Array, value: PdfDirectObject): SpotPlan | undefined => {
+  const internals = internalsOf(context.document);
+  const space = internals?.objects.deref(value);
+  const underlying = space?.kind === 'array' && nameEquals(internals?.objects.deref(space.items[0]), 'Pattern') ? space.items[1] : undefined;
+  if (underlying === undefined) {
+    return planSpace(context, name, value);
+  }
+  const plan = planSpace(context, name, underlying);
+  return plan === undefined ? undefined : { ...plan, underlying: true, discarded: value.kind === 'reference' ? [...plan.discarded, value] : plan.discarded };
 };
 
 // ISO 32000-1:2008, 8.6.6.5, Table 71: the Colorants entry of a DeviceN attributes dictionary maps colorant names to Separation colour spaces.
@@ -307,7 +324,7 @@ const resourceSpots = (context: SpotContext, unconverted: Set<string>): Resource
   chargeItems(spaces.entries.size);
   const spots: Array<SpotPlan> = [];
   for (const [name, value] of spaces.entries.entries()) {
-    const plan = planSpace(context, name, value);
+    const plan = planResource(context, name, value);
     if (plan !== undefined) {
       spots.push(plan);
     }
@@ -328,10 +345,17 @@ const resourceSpots = (context: SpotContext, unconverted: Set<string>): Resource
   return { resources, spaces: spaces.entries, spots, discarded };
 };
 
-const pagePlan = (shared: Omit<SpotContext, 'resources'>, pageIndex: number, unconverted: Set<string>): PagePlan | undefined => {
-  const page = shared.document.page(pageIndex);
-  const planned = resourceSpots({ ...shared, resources: page.resources() }, unconverted);
-  return planned === undefined ? undefined : { ...planned, reference: page.reference };
+const planPage = (
+  shared: Omit<SpotContext, 'resources'>,
+  page: PageResources,
+  { plans, unconverted }: { readonly plans: Map<string, PagePlan>; readonly unconverted: Set<string> },
+): void => {
+  const known = plans.get(page.key);
+  if (known === undefined) {
+    plans.set(page.key, { references: [page.entry.reference], planned: resourceSpots({ ...shared, resources: page.entries }, unconverted) });
+  } else {
+    known.references.push(page.entry.reference);
+  }
 };
 
 const planCarriers = (
@@ -465,28 +489,16 @@ const convertedSpace = (writer: SpotWriter, spot: SpotPlan): PdfDirectObject => 
 const convertedResources = (writer: SpotWriter, plan: ResourceSpotPlan): PdfDictionaryEntries => {
   const spaces = new PdfDictionaryEntries(plan.spaces.entries());
   for (const spot of plan.spots) {
-    spaces.set(spot.name, convertedSpace(writer, spot));
+    const space = convertedSpace(writer, spot);
+    spaces.set(spot.name, spot.underlying ? pdfArray([pdfName('Pattern'), space]) : space);
   }
   const resources = new PdfDictionaryEntries(plan.resources.entries());
   resources.set(COLOR_SPACE, pdfDictionary(spaces));
   return resources;
 };
 
-const applyPage = (writer: SpotWriter, plan: PagePlan): Array<PdfReference> => {
-  const { document } = writer;
-  const page = document.get(plan.reference);
-  if (page.kind !== 'dictionary') {
-    return invalid('page is not a dictionary');
-  }
-  const discarded = [...plan.discarded];
-  const oldResources = page.entries.get(RESOURCES);
-  if (oldResources?.kind === 'reference') {
-    discarded.push(oldResources);
-  }
-  page.entries.set(RESOURCES, pdfDictionary(convertedResources(writer, plan)));
-  document.set(plan.reference, page);
-  return discarded;
-};
+const applyPage = (writer: SpotWriter, { references, planned }: PagePlan): ReadonlyArray<PdfReference> =>
+  planned === undefined ? [] : [...planned.discarded, ...replacePageResources(writer.document, references, convertedResources(writer, planned))];
 
 const applyCarrier = (writer: SpotWriter, replacement: CarrierReplacement, plan: CarrierPlan): ReadonlyArray<PdfReference> => {
   replacement.replace(plan.carrier, convertedResources(writer, plan));
@@ -500,52 +512,43 @@ const applyImage = (writer: SpotWriter, plan: ImagePlan): Array<PdfReference> =>
   return [...plan.spot.discarded];
 };
 
-/** Converts RGB or calibrated-gray alternates while preserving every colorant name object, in page and image colour spaces and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches; the ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep theirs. ISO 32000-1:2008, 8.6.6.4–5 defines Separation and DeviceN names, alternates and tint transforms. */
+/** Converts RGB or calibrated-gray alternates while preserving every colorant name object, in page and image colour spaces, also those that underlie Pattern spaces, and in the own resources of every form, tiling pattern, Type 3 font and appearance stream a page reaches; the ColorSpace resources of a soft-mask group, and of carriers only it reaches, keep theirs. ISO 32000-1:2008, 8.6.6.4–5 defines Separation and DeviceN names, alternates and tint transforms. */
 export const convertSpotSpaces = (document: LoadedDocument, options: RewriteColorOptions): SpotConversionReport => {
-  checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
   }
-  const pages: Array<PagePlan> = [];
+  const pages = new Map<string, PagePlan>();
   const carriers: Array<CarrierPlan> = [];
   const imageReferences = imageItems(internals.objects);
   const images = new Map<number, ImagePlan>();
   const unconverted = new Set<string>();
   const seenCarriers = carrierSeen();
   const shared = { document, options, memo: { spaces: spaceCache(), tints: new Map<string, PlannedTint>() } };
-  for (let page = 0; page < document.pageCount; page++) {
-    const planned = pagePlan(shared, page, unconverted);
-    if (planned !== undefined) {
-      pages.push(planned);
-    }
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      return invalid('page entry is missing');
-    }
+  const visit = ({ resources }: ResourceVisit): void => {
+    scanImages({ ...shared, resources }, imageReferences, images);
+  };
+  const walk = pagesWalk(internals, visit, 'spot resources cannot be read');
+  for (const page of pageResources(internals)) {
+    planPage(shared, page, { plans: pages, unconverted });
     planCarriers(
-      { ...shared, resources: document.page(page).resources() },
-      { index: page, reference: entry.reference },
+      { ...shared, resources: page.entries },
+      { index: page.index, reference: page.entry.reference },
       { seen: seenCarriers, plans: carriers, unconverted },
     );
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(page).resources() };
-    const unreadable = walkResources(internals, entry, {
-      resources,
-      visit: visit => {
-        scanImages({ ...shared, resources: visit.resources }, imageReferences, images);
-      },
-    });
-    if (unreadable.length > 0) {
-      throw new ValidationError('spot resources cannot be read', 'unreadable-resource');
-    }
+    walk(page);
   }
-  const planned = [...pages.flatMap(plan => plan.spots), ...carriers.flatMap(plan => plan.spots), ...[...images.values()].map(plan => plan.spot)];
+  const planned = [
+    ...[...pages.values()].flatMap(plan => plan.planned?.spots ?? []),
+    ...carriers.flatMap(plan => plan.spots),
+    ...[...images.values()].map(plan => plan.spot),
+  ];
   if (planned.length === 0) {
     return { separations: 0, deviceN: 0, approximations: [] };
   }
   const discarded: Array<PdfReference> = [];
   const writer: SpotWriter = { document, tints: new Map(), spaces: new Map() };
-  for (const plan of pages) {
+  for (const plan of pages.values()) {
     discarded.push(...applyPage(writer, plan));
   }
   const replacement = new CarrierReplacement(document, seenCarriers);

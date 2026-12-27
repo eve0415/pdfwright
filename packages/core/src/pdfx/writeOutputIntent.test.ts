@@ -1233,8 +1233,8 @@ const sharedSpacesRun = (source: Uint8Array, maxProcessedBytes?: number) => {
 describe('the page search of a ColorSpace dictionary that pages share', () => {
   // ISO 32000-1:2008, 7.7.3.4: a page inherits Resources from its page tree node, so every page but the last reaches the one ColorSpace dictionary, which no parsed-object cache keeps between pages.
   it.each<['indirect' | 'direct', number]>([
-    ['indirect', 437_771],
-    ['direct', 437_475],
+    ['indirect', 423_789],
+    ['direct', 423_641],
   ])('searches a dictionary written %s once, charging three inheriting pages for its entries once', (written, charge) => {
     const spent = (inheriting: number, entries: number) => sharedSpacesRun(sharedSpacesSource(inheriting, entries, written)).spent;
     expect(spent(3, 6) - spent(3, 3)).toBe(spent(1, 6) - spent(1, 3));

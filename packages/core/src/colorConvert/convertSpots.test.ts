@@ -325,13 +325,13 @@ describe('a tint transform written directly in the Resources of several pages', 
     );
   };
 
-  // The passes before this one can give each page a copy of the Resources its file shares.
+  // The passes before this one can give each page a copy of the Resources its file shares. The report counts the spaces of each resource dictionary once.
   it.each([
-    { holder: 'one Resources object', resources: '3 0 R' },
-    { holder: 'Resources of each page alike', resources: SPACES },
-  ])('is sampled and written once for $holder', ({ resources }) => {
+    { holder: 'one Resources object', resources: '3 0 R', separations: 2 },
+    { holder: 'Resources of each page alike', resources: SPACES, separations: 4 },
+  ])('is sampled and written once for $holder', ({ resources, separations }) => {
     const document = pages(2, resources);
-    expect(convertSpotSpaces(document, SPOT_OPTIONS).separations).toBe(4);
+    expect(convertSpotSpaces(document, SPOT_OPTIONS).separations).toBe(separations);
     const [first, second] = [0, 1].map(page => ['A', 'B'].map(name => pageSpace(document, name, page).at(3)));
     expect(second).toStrictEqual(first);
     const colors = (first ?? []).map(tint => functionOf(document, tint)([1]));

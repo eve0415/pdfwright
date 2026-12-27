@@ -119,7 +119,7 @@ export const imageItems = (objects: Objects): CategoryItems<PdfReference> =>
 /** The Shading entry of `value` where it is a shading pattern (ISO 32000-1:2008, 8.7.4.1, Table 76), as the pattern holds it. */
 export const patternShading = (objects: Objects, value: PdfDirectObject): PdfDirectObject | undefined => {
   const pattern = objects.deref(value);
-  const type = pattern?.kind === 'dictionary' ? pattern.entries.get(PATTERN_TYPE) : undefined;
+  const type = pattern?.kind === 'dictionary' ? objects.deref(pattern.entries.get(PATTERN_TYPE)) : undefined;
   return pattern?.kind === 'dictionary' && type?.kind === 'integer' && type.value === 2 ? pattern.entries.get(SHADING) : undefined;
 };
 

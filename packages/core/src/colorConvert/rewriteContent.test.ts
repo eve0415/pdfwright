@@ -26,7 +26,7 @@ const rewriteContentColors = inOperationOf(rewriteContentColorsRaw);
 const source = parseIccProfile(sourceBytes);
 const destination = parseIccProfile(destinationBytes);
 
-// What `content` becomes on a page whose resources hold the entries `resources`, where object 5 is the ICC profile stream of Display P3.
+// What `content` becomes on a page whose resources hold the entries `resources`, where object 5 is the ICC profile stream of Display P3, object 6 an image mask and object 7 a gray image.
 const rewrite = (content: string, resources = '', options: Omit<RewriteColorOptions, 'sourceRgbProfile' | 'outputProfile'> = {}) => {
   const document = loadDocument(
     buildPdf([
@@ -39,6 +39,8 @@ const rewrite = (content: string, resources = '', options: Omit<RewriteColorOpti
           { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R/Resources<<${resources}>>>>` },
           { number: 4, body: streamBody('', '') },
           { number: 5, body: streamBody('/N 3', latin1Text(displayP3Bytes)) },
+          { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/ImageMask true/BitsPerComponent 1', '\u000F') },
+          { number: 7, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 1', '\u000F') },
         ],
       },
     ]).bytes,
@@ -46,6 +48,7 @@ const rewrite = (content: string, resources = '', options: Omit<RewriteColorOpti
   return rewriteContentColors(document, latin1Bytes(content), {
     resources: document.page(0).resources(),
     options: { sourceRgbProfile: source, outputProfile: destination, ...options },
+    overprintNames: { off: 'PWOPM0', on: 'PWOPM1' },
   });
 };
 
@@ -116,6 +119,36 @@ describe('inline image conversion', () => {
     const text = latin1Text(rewrite(`1 0 0 rg ${image}`).bytes);
     expect(text).toMatch(/^(?:[\d.]+ ){4}k BI /u);
     expect(text.slice(text.indexOf('BI '))).toBe(image);
+  });
+});
+
+// ISO 32000-1:2008, 8.6.7: in overprint mode 1 a zero DeviceCMYK component leaves the ink below, and converted red has one, while the RGB red had none.
+describe('image masks under overprint mode 1', () => {
+  const resources = '/ExtGState<</On<</OP true/op true/OPM 1>>/Stroke<</OP true/op false/OPM 1>>>>/XObject<</Mask 6 0 R/Image 7 0 R>>';
+  const inlineMask = 'BI /W 8 /H 1 /IM true ID \u000F EI';
+  const red = latin1Text(rewrite('1 0 0 rg').bytes);
+
+  // 8.9.6.2: an image mask paints with the nonstroking colour, and any other image with colours of its own.
+  it.each([
+    { paint: '/Mask Do', state: 'On', bracketed: true },
+    { paint: inlineMask, state: 'On', bracketed: true },
+    { paint: '0 0 10 10 re f', state: 'On', bracketed: true },
+    { paint: '/Image Do', state: 'On', bracketed: false },
+    { paint: '/Missing Do', state: 'On', bracketed: false },
+    { paint: '/Mask Do', state: 'Stroke', bracketed: false },
+    { paint: inlineMask, state: 'Stroke', bracketed: false },
+  ])('brackets $paint after the state $state with overprint mode 0: $bracketed', ({ paint, state, bracketed }) => {
+    const result = rewrite(`/${state} gs 1 0 0 rg ${paint} 0 g`, resources);
+    expect([latin1Text(result.bytes), result.overprintAdjustments]).toStrictEqual([
+      `/${state} gs ${red} ${bracketed ? `/PWOPM0 gs\n${paint}\n/PWOPM1 gs` : paint} 0 g`,
+      bracketed ? 1 : 0,
+    ]);
+  });
+
+  it.each(['/Mask Do', inlineMask])('refuses %s when overprintMode is refuse', paint => {
+    expect(() => rewrite(`/On gs 1 0 0 rg ${paint}`, resources, { overprintMode: 'refuse' })).toThrow(
+      expect.objectContaining({ name: 'ValidationError', reason: 'overprint-mode-change' }),
+    );
   });
 });
 

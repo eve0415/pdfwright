@@ -4,16 +4,18 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
-import { walkResources } from '../resourceGraph/walkResources.ts';
+
+import { pageResources, pagesWalk } from './pageResources.ts';
 
 export interface ConversionPreflightPolicy {
   readonly applicationData?: 'refuse' | 'remove' | { readonly invalidate: PdfDate };
@@ -30,7 +32,7 @@ const DEFAULT_CMYK = pdfName('DefaultCMYK').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 
-// The identity of each profile stream read so far, per document, so that the check repeated before each conversion pass, and in later conversions of the same document, decodes a profile once. An edit stores a new object, which misses.
+// The identity of each profile stream read so far, per document, so that the resource dictionaries that name one profile, and later conversions of the same document, decode it once. An edit stores a new object, which misses.
 const profileIdentities = new WeakMap<DocumentInternals, WeakMap<PdfStream, Uint8Array>>();
 
 const itemsOf = (value: PdfObject | undefined): ReadonlyArray<PdfObject> => (value?.kind === 'array' ? value.items : []);
@@ -57,25 +59,27 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 
 const sameIdentity = (identity: Uint8Array, profile: IccProfile): boolean => identity.every((byte, index) => byte === profile.identity[index]);
 
-/** Checks every reachable owner because ISO 32000-1:2008, 14.5 permits private PieceInfo on the catalog, pages and form XObjects. */
-const checkApplicationData = (document: LoadedDocument, policy: ConversionPreflightPolicy): void => {
+/** Checks every reachable owner because ISO 32000-1:2008, 14.5 permits private PieceInfo on the catalog, pages and form XObjects. Returns whether any reachable dictionary can be a ColorSpace category that remaps DeviceGray or DeviceCMYK, true when none was read. */
+const checkApplicationData = (document: LoadedDocument, policy: ConversionPreflightPolicy): boolean => {
   if (policy.applicationData !== undefined && policy.applicationData !== 'refuse') {
-    return;
+    return true;
   }
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
-  const reachable = reachableObjects(internals);
+  const found = { pieceInfo: false, defaults: false };
+  const reachable = reachableObjects(internals, (dictionary, indirect) => {
+    found.pieceInfo ||= indirect && dictionary.has(PIECE_INFO);
+    found.defaults ||= dictionary.has(DEFAULT_GRAY) || dictionary.has(DEFAULT_CMYK);
+  });
   if (reachable.unreadable.length > 0) {
     throw new ValidationError('reachable objects could not be checked for PieceInfo', 'unreadable-resource');
   }
-  for (const [number, generation] of reachable.objects) {
-    const entries = entriesOf(internals.objects.resolve(number, generation));
-    if (entries?.has(PIECE_INFO) === true) {
-      throw new ValidationError('PieceInfo would be invalidated by colour conversion', 'application-data');
-    }
+  if (found.pieceInfo) {
+    throw new ValidationError('PieceInfo would be invalidated by colour conversion', 'application-data');
   }
+  return found.defaults;
 };
 
 const profileIdentityIn = (document: LoadedDocument, value: PdfDirectObject | undefined): Uint8Array | undefined => {
@@ -134,12 +138,20 @@ const checkOutputIntents = (document: LoadedDocument, destination: IccProfile, p
   }
 };
 
-/** ISO 32000-1:2008, 8.6.5.6 remaps device colours through DefaultGray and DefaultCMYK in the current resources. */
-const checkResources = (document: LoadedDocument, destination: IccProfile, policy: ConversionPreflightPolicy): void => {
+const checkDefaultCmyk = (document: LoadedDocument, destination: IccProfile, profile: PdfDirectObject | undefined): void => {
+  const identity = profile === undefined ? undefined : profileIdentityIn(document, profile);
+  if (identity === undefined || !sameIdentity(identity, destination)) {
+    throw new ValidationError('DefaultCMYK differs from the output profile', 'default-cmyk-conflict');
+  }
+};
+
+/** ISO 32000-1:2008, 8.6.5.6 remaps device colours through DefaultGray and DefaultCMYK in the current resources. Returns the profile of every DefaultCMYK, each reference once. */
+const checkResources = (document: LoadedDocument, destination: IccProfile, policy: ConversionPreflightPolicy): Array<PdfReference> => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
   }
+  const profiles = new Map<string, PdfReference>();
   const visit = (resource: ResourceVisit): void => {
     const colorSpaces = entriesOf(internals.objects.deref(resource.resources.get(COLOR_SPACE)));
     if (colorSpaces === undefined) {
@@ -154,31 +166,34 @@ const checkResources = (document: LoadedDocument, destination: IccProfile, polic
     }
     const profileReference = defaultCmyk.kind === 'array' && defaultCmyk.items[0]?.kind === 'name' ? defaultCmyk.items[1] : undefined;
     const name = defaultCmyk.kind === 'array' ? defaultCmyk.items[0] : undefined;
-    const identity =
-      name?.kind === 'name' && new TextDecoder('latin1').decode(name.bytes) === 'ICCBased' ? profileIdentityIn(document, profileReference) : undefined;
-    if (identity === undefined || !sameIdentity(identity, destination)) {
-      throw new ValidationError('DefaultCMYK differs from the output profile', 'default-cmyk-conflict');
+    checkDefaultCmyk(document, destination, nameEquals(name, 'ICCBased') ? profileReference : undefined);
+    if (profileReference?.kind === 'reference') {
+      profiles.set(referenceKey(profileReference), profileReference);
     }
   };
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing', 'unreadable-resource');
-    }
-    const resources: PdfDirectObject = { kind: 'dictionary', entries: document.page(page).resources() };
-    const unreadable = walkResources(internals, entry, { resources, visit });
-    if (unreadable.length > 0) {
-      throw new ValidationError('page resources could not be checked for default colour spaces', 'unreadable-resource');
-    }
+  const walk = pagesWalk(internals, visit, 'page resources could not be checked for default colour spaces');
+  for (const page of pageResources(internals)) {
+    walk(page);
   }
+  return [...profiles.values()];
 };
 
-/** Checks conversion refusals without changing the document. */
-export const checkConversionRefusals = (document: LoadedDocument, destination: IccProfile, policy: ConversionPreflightPolicy = {}): void => {
+/**
+ * Checks conversion refusals without changing the document.
+ * It walks the whole document, so a conversion calls it once, before its passes, and calls the function it returns after them.
+ * That one checks again only the profiles of the output intents and of DefaultCMYK, because a pass writes a stream anew that is also an image or a form, and one of them would then no longer be the output profile.
+ */
+export const checkConversionRefusals = (document: LoadedDocument, destination: IccProfile, policy: ConversionPreflightPolicy = {}): (() => void) => {
   if (destination.header.profileClass !== 'output' || destination.header.colorSpace !== 'CMYK') {
     throw new ValidationError('colour conversion requires an output-class CMYK profile', 'color-space');
   }
-  checkApplicationData(document, policy);
+  const remapped = checkApplicationData(document, policy);
   checkOutputIntents(document, destination, policy);
-  checkResources(document, destination, policy);
+  const profiles = remapped ? checkResources(document, destination, policy) : [];
+  return () => {
+    checkOutputIntents(document, destination, {});
+    for (const profile of profiles) {
+      checkDefaultCmyk(document, destination, profile);
+    }
+  };
 };

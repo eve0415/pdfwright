@@ -6,7 +6,6 @@ import type { InlineNameIndex } from './inlineResources.ts';
 import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
-import type { SpaceCache } from './sourceSpace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -14,7 +13,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { dictionaryOf, numberOf } from '../object/objectValues.ts';
+import { dictionaryOf, numbersOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -24,7 +23,6 @@ import { deleteDiscarded } from './discardedObjects.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
-import { checkConversionRefusals } from './preflight.ts';
 import { referenceKey } from './resourceCarriers.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
@@ -67,14 +65,6 @@ const EXT_G_STATE = pdfName('ExtGState').bytes;
 const XOBJECT = pdfName('XObject').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const MK = pdfName('MK').bytes;
-
-const colorComponent = (value: PdfDirectObject): number => {
-  const component = numberOf(value);
-  if (component === undefined) {
-    throw new ValidationError('annotation colour component is not numeric', 'color-space');
-  }
-  return component;
-};
 
 /** The identity of category `key` of `resources`, which `value` names, when carriers can share it: an indirect category, or a direct one in an indirect resource dictionary. */
 const categoryKey = (value: PdfDirectObject | undefined, resources: PdfDictionaryEntries, key: Uint8Array): string | undefined => {
@@ -124,7 +114,7 @@ const planOutput = (scan: Scan, carrier: PlannedCarrier, stream: PdfStream = car
  * Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and gives it Resources of its own when it renames them or when its conversion adds overprint states or image XObjects, and the Indexed and spot passes replace its Resources.
  * A carrier that still has no Resources of its own takes the conversion the plan made, because no earlier pass changes its content or what its operators convert to; when the plan was made for this pass alone, the resources it was made in are still those its names resolve in.
  */
-const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceCache; current: boolean }): void => {
+const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { plan: PaintPlan; current: boolean }): void => {
   const stream = scan.document.get(carrier.reference);
   if (stream.kind !== 'stream') {
     throw new ValidationError(`${carrier.kind} is not a stream`, 'color-space');
@@ -154,7 +144,8 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
     initialState: carrier.start,
     overprintNames: names,
     inlineNames: start => imageNames().free(start),
-    cache: place.cache,
+    patternSpace: place.plan.patternSpace,
+    cache: place.plan.cache,
   });
   if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', `converted ${carrier.kind} exceeds maxDecodedBytes`);
@@ -178,10 +169,14 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
 
 const annotationColor = (scan: Scan, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
   // ISO 32000-1:2008, Table 164: three annotation colour components mean DeviceRGB; four mean DeviceCMYK.
-  if (value?.kind !== 'array' || value.items.length !== 3) {
+  const color = scan.internals.objects.deref(value);
+  if (color?.kind !== 'array' || color.items.length !== 3) {
     return undefined;
   }
-  const rgb = value.items.map(item => colorComponent(item));
+  const rgb = numbersOf(scan.internals, color);
+  if (rgb === undefined) {
+    throw new ValidationError('annotation colour component is not numeric', 'color-space');
+  }
   if (rgb.every(component => component === 0) && scan.options.pureBlack !== 'convert') {
     return pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(0), pdfInteger(1)]);
   }
@@ -201,15 +196,21 @@ const replaceColor = (scan: Scan, dictionary: PdfDictionaryEntries, key: Uint8Ar
   return true;
 };
 
-const planAnnotations = (scan: Scan, page: PdfReference): void => {
-  const owner = scan.internals.objects.deref(page);
-  const pageDictionary = dictionaryOf(owner);
-  const annotations = scan.internals.objects.deref(pageDictionary?.get(ANNOTS));
+/** Plans the annotations of `page`, each once however many pages or items name it; `seen` holds the Annots arrays and annotations planned, by `referenceKey`. */
+const planAnnotations = (scan: Scan, page: PdfReference, seen: Set<string>): void => {
+  const first = (reference: PdfReference): boolean => {
+    const key = referenceKey(reference);
+    const known = seen.has(key);
+    seen.add(key);
+    return !known;
+  };
+  const list = dictionaryOf(scan.internals.objects.deref(page))?.get(ANNOTS);
+  const annotations = list?.kind === 'reference' && !first(list) ? undefined : scan.internals.objects.deref(list);
   if (annotations?.kind !== 'array') {
     return;
   }
   for (const entry of annotations.items) {
-    if (entry.kind !== 'reference') {
+    if (entry.kind !== 'reference' || !first(entry)) {
       continue;
     }
     const annotation = scan.internals.objects.deref(entry);
@@ -283,7 +284,6 @@ const apply = (scan: Scan): OtherCarrierReport => {
  * A carrier without Resources of its own after the form pass is written as the plan converted it; one whose conversion adds overprint states or image XObjects throws ValidationError unless the plan was made by this call, because the form pass of the same plan gives such a carrier Resources of its own.
  */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): OtherCarrierReport => {
-  checkConversionRefusals(document, options.outputProfile);
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
@@ -294,15 +294,12 @@ export const convertOtherCarriers = (document: LoadedDocument, options: RewriteC
     if (carrier.kind === 'glyph') {
       planOutput(scan, carrier);
     } else {
-      planCurrent(scan, carrier, { cache: painted.cache, current: plan === undefined });
+      planCurrent(scan, carrier, { plan: painted, current: plan === undefined });
     }
   }
-  for (let page = 0; page < document.pageCount; page++) {
-    const entry = internals.pages[page];
-    if (entry === undefined) {
-      throw new ValidationError('page entry is missing', 'color-space');
-    }
-    planAnnotations(scan, entry.reference);
+  const annotated = new Set<string>();
+  for (const entry of internals.pages) {
+    planAnnotations(scan, entry.reference, annotated);
   }
   return apply(scan);
 };

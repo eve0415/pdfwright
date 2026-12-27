@@ -11,11 +11,11 @@ import { decodedData } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pdfFunctionReader } from '../function/pdfFunction.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
 import { decodedFunctionObject } from './decodedFunctionObject.ts';
+import { functionItems, integerIn, numbersIn } from './indirectNumbers.ts';
 import { convertMeshSamples } from './meshSamples.ts';
 import { isStitchingFunction } from './stitchCmykFunction.ts';
 
@@ -39,39 +39,22 @@ export type GrayFunctionPlan =
   | { readonly kind: 'sampled'; readonly stream: PdfStream }
   | { readonly kind: 'stitched'; readonly dictionary: PdfDictionaryEntries; readonly children: ReadonlyArray<GrayFunctionPlan> };
 
-const numeric = (value: PdfDirectObject): number => {
-  const number = numberOf(value);
-  if (number === undefined) {
-    throw new ValidationError('luminosity shading number is invalid', 'color-space');
-  }
-  return number;
+const invalid = (detail: string): never => {
+  throw new ValidationError(detail, 'color-space');
 };
 
-const integer = (dictionary: PdfDictionaryEntries, key: Uint8Array): number => {
-  const value = dictionary.get(key);
-  if (value?.kind !== 'integer' || !Number.isSafeInteger(value.value)) {
-    throw new ValidationError('luminosity mesh bit width is invalid', 'color-space');
-  }
-  return value.value;
-};
+const integer = (internals: DocumentInternals, dictionary: PdfDictionaryEntries, key: Uint8Array): number =>
+  integerIn(internals, dictionary.get(key)) ?? invalid('luminosity mesh bit width is invalid');
 
-const decodeArray = (dictionary: PdfDictionaryEntries, count: number): Array<number> => {
-  const value = dictionary.get(DECODE);
-  if (value?.kind !== 'array' || value.items.length !== count) {
-    throw new ValidationError('luminosity mesh Decode is invalid', 'color-space');
-  }
-  return value.items.map(item => numeric(item));
-};
+const decodeArray = (internals: DocumentInternals, dictionary: PdfDictionaryEntries, count: number): Array<number> =>
+  numbersIn(internals, dictionary.get(DECODE), count) ?? invalid('luminosity mesh Decode is invalid');
 
-const domain = (dictionary: PdfDictionaryEntries, dimensions: 1 | 2): Array<number> => {
+const domain = (internals: DocumentInternals, dictionary: PdfDictionaryEntries, dimensions: 1 | 2): Array<number> => {
   const value = dictionary.get(DOMAIN);
   if (value === undefined) {
     return Array.from({ length: dimensions }, () => [0, 1]).flat();
   }
-  if (value.kind !== 'array' || value.items.length !== dimensions * 2) {
-    throw new ValidationError('luminosity shading Domain is invalid', 'color-space');
-  }
-  return value.items.map(item => numeric(item));
+  return numbersIn(internals, value, dimensions * 2) ?? invalid('luminosity shading Domain is invalid');
 };
 
 const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
@@ -86,13 +69,14 @@ const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefin
 
 const evaluator = (internals: DocumentInternals, value: PdfDirectObject): ((input: ReadonlyArray<number>) => Array<number>) => {
   const read = pdfFunctionReader(item => decodedFunctionObject(internals, item, 'luminosity shading function'));
-  if (value.kind !== 'array') {
+  const items = functionItems(internals, value);
+  if (items === undefined) {
     return read(value);
   }
-  if (value.items.length !== 3) {
-    throw new ValidationError('luminosity shading Function array must have three entries', 'color-space');
+  if (items.length !== 3) {
+    return invalid('luminosity shading Function array must have three entries');
   }
-  const children = value.items.map(item => read(item));
+  const children = items.map(item => read(item));
   return input => children.map(child => child(input)[0] ?? 0);
 };
 
@@ -143,7 +127,7 @@ const grayFunction = (
   const source = config.value.kind === 'array' ? undefined : decodedFunctionObject(internals, config.value, 'luminosity shading function');
   const dictionary = entriesOf(source);
   if (source !== undefined && dictionary !== undefined && config.dimensions === 1 && isStitchingFunction(internals, source)) {
-    const functions = dictionary.get(pdfName('Functions').bytes);
+    const functions = internals.objects.deref(dictionary.get(pdfName('Functions').bytes));
     if (functions?.kind !== 'array' || functions.items.length === 0) {
       throw new ValidationError('luminosity stitching function has no children', 'color-space');
     }
@@ -153,7 +137,7 @@ const grayFunction = (
       if (entries === undefined) {
         throw new ValidationError('luminosity stitching child is invalid', 'color-space');
       }
-      return grayFunction(internals, { value, domain: domain(entries, 1), dimensions: 1, gray: config.gray, depth: config.depth + 1 });
+      return grayFunction(internals, { value, domain: domain(internals, entries, 1), dimensions: 1, gray: config.gray, depth: config.depth + 1 });
     });
     const mapped = new PdfDictionaryEntries(dictionary.entries());
     // ISO 32000-1:2008, 7.10.4 Table 41: Bounds and Encode continue to select the stitched subfunctions.
@@ -174,14 +158,14 @@ const grayMesh = (
   const functionValue = dictionary.get(FUNCTION);
   dictionary.set(COLOR_SPACE, pdfName('DeviceGray'));
   if (functionValue !== undefined) {
-    const decode = decodeArray(dictionary, 6);
+    const decode = decodeArray(internals, dictionary, 6);
     const functionPlan = grayFunction(internals, { value: functionValue, dimensions: 1, domain: decode.slice(4, 6), gray, depth: 0 });
     return { dictionary, functionPlan, data: shading.data };
   }
   // ISO 32000-1:2008, 8.7.4.5.5 Table 82: mesh Decode starts with two coordinate pairs, followed by one pair per colour component.
-  const coordinateBits = integer(dictionary, BITS_PER_COORDINATE);
-  const componentBits = integer(dictionary, BITS_PER_COMPONENT);
-  const flagBits = type === 5 ? 0 : integer(dictionary, BITS_PER_FLAG);
+  const coordinateBits = integer(internals, dictionary, BITS_PER_COORDINATE);
+  const componentBits = integer(internals, dictionary, BITS_PER_COMPONENT);
+  const flagBits = type === 5 ? 0 : integer(internals, dictionary, BITS_PER_FLAG);
   if (
     ![1, 2, 4, 8, 12, 16, 24, 32].includes(coordinateBits) ||
     ![1, 2, 4, 8, 12, 16].includes(componentBits) ||
@@ -189,7 +173,7 @@ const grayMesh = (
   ) {
     throw new ValidationError('luminosity mesh bit widths are invalid', 'color-space');
   }
-  const decode = decodeArray(dictionary, 10);
+  const decode = decodeArray(internals, dictionary, 10);
   const data = decodedData(internals, shading);
   if (typeof data === 'string') {
     throw new ValidationError(`luminosity mesh cannot be decoded: ${data}`, 'color-space');
@@ -235,26 +219,22 @@ export const grayFunctionShading = (internals: DocumentInternals, shading: PdfOb
   if (entries === undefined) {
     throw new ValidationError('luminosity shading is invalid', 'color-space');
   }
-  const type = entries.get(SHADING_TYPE);
-  if (type?.kind !== 'integer' || type.value < 1 || type.value > 7) {
+  const type = integerIn(internals, entries.get(SHADING_TYPE));
+  if (type === undefined || type < 1 || type > 7) {
     throw new UnsupportedFeatureError('luminosity shading type is unsupported');
   }
   const dictionary = new PdfDictionaryEntries(entries.entries());
   dictionary.set(COLOR_SPACE, pdfName('DeviceGray'));
   const background = dictionary.get(BACKGROUND);
   if (background !== undefined) {
-    if (background.kind !== 'array' || background.items.length !== 3) {
-      throw new ValidationError('luminosity shading Background is invalid', 'color-space');
-    }
-    const components = background.items.map(item => numeric(item));
-    const luminance = gray(components);
+    const luminance = gray(numbersIn(internals, background, 3) ?? invalid('luminosity shading Background is invalid'));
     dictionary.set(BACKGROUND, pdfArray([pdfReal(luminance)]));
   }
-  if (type.value >= 4) {
+  if (type >= 4) {
     if (shading.kind !== 'stream') {
       throw new ValidationError('luminosity mesh shading is not a stream', 'color-space');
     }
-    return grayMesh(internals, { shading, dictionary, gray, type: meshKind(type.value) });
+    return grayMesh(internals, { shading, dictionary, gray, type: meshKind(type) });
   }
   if (shading.kind !== 'dictionary') {
     throw new ValidationError('luminosity function shading is not a dictionary', 'color-space');
@@ -263,7 +243,7 @@ export const grayFunctionShading = (internals: DocumentInternals, shading: PdfOb
   if (functionValue === undefined) {
     throw new ValidationError('luminosity shading Function is missing', 'color-space');
   }
-  const dimensions = type.value === 1 ? 2 : 1;
-  const functionPlan = grayFunction(internals, { value: functionValue, dimensions, domain: domain(dictionary, dimensions), gray, depth: 0 });
+  const dimensions = type === 1 ? 2 : 1;
+  const functionPlan = grayFunction(internals, { value: functionValue, dimensions, domain: domain(internals, dictionary, dimensions), gray, depth: 0 });
   return { dictionary, functionPlan, data: undefined };
 };

@@ -160,29 +160,44 @@ const ownerOrigin = (role: OwnerRole, reference: PdfReference | undefined): Reso
 /**
  * Walks from a page through its resources: resource dictionaries (ISO 32000-1:2008, 7.8.3), form XObjects, patterns, Type 3 fonts (9.6.5), a graphics state's Font entry (8.4.5, Table 58) and soft-mask groups (11.6.5.2, Table 144), and annotation appearance streams (12.5.5, Table 168).
  * Each object is read once; an object reached again through another origin adds that origin to its visit without being read or walked again, which also ends cycles.
+ * A walk over several pages goes on where it ended for the page before, so that what pages share is walked once for all of them, and keeps no object between pages.
  */
 class Walk {
   private readonly document: DocumentInternals;
-  private readonly handlers: ResourceWalk;
-  // The indirect fonts reported. Resource dictionaries are known by `records` instead, since one object can be named as both.
-  private readonly fonts = new Set<string>();
-  // The indirect category dictionaries walked, each with the category it was walked as.
-  private readonly categories = new Set<string>();
+  private readonly handlers: Omit<ResourceWalk, 'resources'>;
+  // The indirect fonts, resource categories and Annots arrays gone through, each with what it was gone through as. Resource dictionaries are known by `records` instead, since one object can be named as both a font and resources.
+  private readonly gone = new Set<string>();
   private readonly resolved = new Map<string, PdfObject | undefined>();
   private readonly owners = new Map<string, string | undefined>();
   private readonly patternStates = new Set<string>();
   private readonly records = new Map<string, VisitRecord | undefined>();
+  // The records whose visit is still to be made, by their key.
+  private readonly unvisited = new Map<string, VisitRecord>();
   // Origins of resource dictionaries reached again before the walk has read them.
   private readonly pending = new Map<string, Array<ResourceOrigin>>();
   private readonly visits: Array<Visit> = [];
-  private readonly unreadable: Array<UnreadableObject> = [];
+  private unreadable: Array<UnreadableObject> = [];
   private pageKey = 'page';
   private directOwners = 0;
   private from: WalkEntry = 'Resources';
 
-  constructor(document: DocumentInternals, handlers: ResourceWalk) {
+  constructor(document: DocumentInternals, handlers: Omit<ResourceWalk, 'resources'>) {
     this.document = document;
     this.handlers = handlers;
+  }
+
+  /** Whether the walk reaches the indirect object `value` as `role` for the first time; always true for a direct value, which only its holder reaches. */
+  private first(role: string, value: PdfDirectObject | undefined): boolean {
+    const key = referenceKey(value);
+    if (key === undefined) {
+      return true;
+    }
+    const text = `${role} ${key}`;
+    if (this.gone.has(text)) {
+      return false;
+    }
+    this.gone.add(text);
+    return true;
   }
 
   private record(error: unknown): void {
@@ -218,8 +233,9 @@ class Walk {
     }
   }
 
-  page(resources: PdfDirectObject | undefined): void {
-    this.pageKey = referenceKey(resources) ?? 'page';
+  /** Starts from a page's resources; `key` tells a direct dictionary from those of other pages of the same walk. */
+  page(resources: PdfDirectObject | undefined, key = 'page'): void {
+    this.pageKey = referenceKey(resources) ?? key;
     if (resources === undefined) {
       return;
     }
@@ -248,8 +264,8 @@ class Walk {
 
   annotations(page: PageEntry): void {
     this.from = 'Annots';
-    const pageDictionary = dictionaryOf(this.read(page.reference));
-    const annotations = this.read(pageDictionary?.get(ANNOTS));
+    const list = dictionaryOf(this.read(page.reference))?.get(ANNOTS);
+    const annotations = this.first('Annots', list) ? this.read(list) : undefined;
     if (annotations?.kind !== 'array') {
       return;
     }
@@ -310,14 +326,17 @@ class Walk {
         this.fontVisit(visit);
       }
     }
-    for (const record of this.records.values()) {
-      if (record === undefined) {
-        continue;
-      }
-      const { resources, reference, origins } = record;
+    for (const [key, { resources, reference, origins }] of this.unvisited) {
       this.handlers.visit?.(reference === undefined ? { resources, origins } : { resources, reference, origins });
+      // A dictionary that a later page reaches again is not visited again.
+      this.records.set(key, undefined);
     }
-    return this.unreadable;
+    this.unvisited.clear();
+    this.resolved.clear();
+    this.pending.clear();
+    const { unreadable } = this;
+    this.unreadable = [];
+    return unreadable;
   }
 
   private origin(key: string, origin: ResourceOrigin): void {
@@ -342,12 +361,14 @@ class Walk {
       return;
     }
     const dictionary = dictionaryOf(this.read(value));
-    this.records.set(
-      key,
+    const record: VisitRecord | undefined =
       dictionary === undefined
         ? undefined
-        : { resources: dictionary, reference: referenceOf(value), origins: [origin], originKeys: new Set([originKey(origin)]) },
-    );
+        : { resources: dictionary, reference: referenceOf(value), origins: [origin], originKeys: new Set([originKey(origin)]) };
+    this.records.set(key, record);
+    if (record !== undefined) {
+      this.unvisited.set(key, record);
+    }
     for (const waiting of this.pending.get(key) ?? []) {
       this.origin(key, waiting);
     }
@@ -411,12 +432,8 @@ class Walk {
   }
 
   private fontVisit({ value, name, owner }: Extract<Visit, { kind: 'font' }>): void {
-    const key = referenceKey(value);
-    if (value === undefined || (key !== undefined && this.fonts.has(key))) {
+    if (value === undefined || !this.first('font', value)) {
       return;
-    }
-    if (key !== undefined) {
-      this.fonts.add(key);
     }
     const dictionary = dictionaryOf(this.read(value));
     if (dictionary === undefined) {
@@ -439,11 +456,11 @@ class Walk {
       this.visits.push({ kind: 'origin', key: this.pageKey, origin: { kind: 'type3', font, inheritsPageResources: true } });
       return;
     }
-    const resourcesKey = this.resourcesKey(key, resources);
+    const key = this.resourcesKey(referenceKey(value), resources);
     // The interpreter names direct fonts in a Type 3 font's direct resources after the Type 3 font itself.
     this.visits.push({
       kind: 'resources',
-      key: resourcesKey,
+      key,
       value: resources,
       origin: { kind: 'type3', font, inheritsPageResources: false },
       from: this.from,
@@ -454,15 +471,7 @@ class Walk {
   // An indirect category dictionary is walked once, however many resource dictionaries share it: its indirect entries would only be met again, and the owners of its direct fonts and graphics states come from its own reference (`fontResourceOwner`, `graphicsStateFontOwner`).
   private category(resources: PdfDictionaryEntries, key: Uint8Array, visit: (name: Uint8Array, value: PdfDirectObject) => void): void {
     const category = resources.get(key);
-    const reference = referenceKey(category);
-    if (reference !== undefined) {
-      const walked = `${latin1(key)} ${reference}`;
-      if (this.categories.has(walked)) {
-        return;
-      }
-      this.categories.add(walked);
-    }
-    const entries = dictionaryOf(this.read(category));
+    const entries = this.first(latin1(key), category) ? dictionaryOf(this.read(category)) : undefined;
     chargeItems(entries?.size ?? 0);
     for (const [name, value] of entries?.entries() ?? []) {
       visit(name, value);
@@ -491,6 +500,40 @@ export const walkResources = (document: DocumentInternals, page: PageEntry, hand
   walk.page(handlers.resources);
   walk.annotations(page);
   return walk.run();
+};
+
+/** Walks what `walkResources` walks from the page's Resources alone, so that what it finds holds for every page that shares them. */
+export const walkPageResources = (document: DocumentInternals, handlers: ResourceWalk): ReadonlyArray<UnreadableObject> => {
+  const walk = new Walk(document, handlers);
+  walk.page(handlers.resources);
+  return walk.run();
+};
+
+/** Walks what `walkResources` walks from the appearances of the page's annotations alone. */
+export const walkAnnotationResources = (
+  document: DocumentInternals,
+  page: PageEntry,
+  handlers: Omit<ResourceWalk, 'resources'>,
+): ReadonlyArray<UnreadableObject> => {
+  const walk = new Walk(document, handlers);
+  walk.annotations(page);
+  return walk.run();
+};
+
+/**
+ * Walks the resources of several pages as one walk, one page at each call of the returned function, given the page's Resources value and text that tells it from those of other pages when it is a direct dictionary.
+ * Each resource dictionary is visited once, for the first page that reaches it and with the origins it has there, and each font once; the call returns the objects it could not parse that no call before it met.
+ */
+export const resourceWalk = (
+  document: DocumentInternals,
+  handlers: Omit<ResourceWalk, 'resources'>,
+): ((page: PageEntry, own: { readonly resources: PdfDirectObject | undefined; readonly key: string }) => ReadonlyArray<UnreadableObject>) => {
+  const walk = new Walk(document, handlers);
+  return (page, { resources, key }) => {
+    walk.page(resources, key);
+    walk.annotations(page);
+    return walk.run();
+  };
 };
 
 /** Walks AcroForm default resources, which ISO 32000-1:2008, 12.7.2 assigns to variable text field appearances independently of page resources. */

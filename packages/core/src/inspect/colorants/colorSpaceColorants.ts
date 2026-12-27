@@ -23,7 +23,7 @@ const COLORANTS = pdfName('Colorants').bytes;
 const MAX_DEPTH = 8;
 
 // A colour space is read again whenever its object is parsed again, which parses its Colorants dictionary again, so the entries of one dictionary can be read once for each operation.
-const MAX_COLORANTS_ENTRIES = 65_536;
+export const MAX_COLORANTS_ENTRIES = 65_536;
 
 // The entries of one Colorants dictionary, walked once for all the colour spaces that share it.
 interface ColorantsView {

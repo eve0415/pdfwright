@@ -9,6 +9,7 @@ import {
   ParseError,
   PdfDictionaryEntries,
   ResourceLimitError,
+  UnsupportedFeatureError,
   createBudget,
   createDocument,
   embedFont,
@@ -72,6 +73,8 @@ const expectedInputs = {
   paintsSource: '6c91e1623913408840822babfb384a5b84937a29a0af1006d5a7d68ddc37d8bd',
   convertedImageSource: '80da9c7c3ef06b0f6fb669dd578b8fdb3af2d303463cd0fe618857b7507c2cf9',
   convertedImageFallbackSource: '1d6212172f56eb73d28d043e864ce07166fadbb6abc6b443b0d74e973baeb3cc',
+  sharedPagesSource: '3a5dffe53b82b3b0bdfb0f870c47d07a63c7e230f8833e4d0edba362677de1d1',
+  matteSource: 'c6cc966fec570d5e23b88cc3742a36d64bffac69b506bb987b378e5300828307',
   sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
@@ -420,6 +423,61 @@ const onePage = (
       objectStreams: members.length === 0 ? [] : [{ number: 90, members }],
     },
   ]).bytes;
+
+const categorySpot = (name: string): string => `[/Separation/${name}/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]`;
+const categoryResources = (spaces: number): string => `/Font 20 0 R/XObject 21 0 R/ColorSpace ${String(spaces)} 0 R/ExtGState<</M 23 0 R>>`;
+const categoryPage = (resources: string, annotation: number): string =>
+  `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources ${resources}/Contents 4 0 R/Annots[${String(annotation)} 0 R]>>`;
+
+// Three pages, two that name one Resources object and one whose own Resources name the same font and XObject categories beside colour spaces of its own, each with an annotation, two of which name one appearance subdictionary. Their graphics state sets a luminosity mask whose group draws an RGB image, whose soft mask has the entries `softMask`, and a form that draws it again.
+const sharedPagesSource = (softMask = ''): Uint8Array<ArrayBuffer> => {
+  const form = '/Type/XObject/Subtype/Form/BBox[0 0 100 100]';
+  const image = '/Type/XObject/Subtype/Image/Width 3/Height 2/BitsPerComponent 8';
+  const stamp = '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/F 4/AS/On/AP<</N 12 0 R>>>>';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 5 0 R 6 0 R]/Count 3>>' },
+        { number: 3, body: categoryPage('14 0 R', 7) },
+        { number: 4, body: streamBody('', '/M gs /S0 cs 0.5 scn 0 0 50 50 re f /Im Do') },
+        { number: 5, body: categoryPage('14 0 R', 8) },
+        { number: 6, body: categoryPage(`<<${categoryResources(26)}>>`, 9) },
+        { number: 7, body: stamp },
+        { number: 8, body: stamp },
+        { number: 9, body: '<</Type/Annot/Subtype/Stamp/Rect[0 0 10 10]/F 4/AP<</N 13 0 R>>>>' },
+        { number: 12, body: '<</Off 13 0 R/On 13 0 R>>' },
+        { number: 13, body: streamBody(`${form}/Resources<</Font 20 0 R>>`, '1 0 0 rg 0 0 5 5 re f') },
+        { number: 14, body: `<<${categoryResources(22)}>>` },
+        { number: 20, body: '<</F0 30 0 R/F1 31 0 R>>' },
+        { number: 21, body: '<</Im 32 0 R>>' },
+        { number: 22, body: `<</S0 ${categorySpot('A')}/S1 ${categorySpot('B')}/S2 ${categorySpot('C')}>>` },
+        { number: 23, body: '<</Type/ExtGState/SMask<</Type/Mask/S/Luminosity/G 24 0 R>>>>' },
+        {
+          number: 24,
+          body: streamBody(
+            `${form}/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</XObject<</Im 32 0 R/Fm 25 0 R>>>>`,
+            '1 0.5 0 rg 0 0 50 50 re f /Im Do /Fm Do',
+          ),
+        },
+        { number: 25, body: streamBody(`${form}/Resources<</XObject<</Im 32 0 R>>>>`, 'q 50 0 0 50 0 0 cm /Im Do Q') },
+        { number: 26, body: `<</S0 ${categorySpot('A')}>>` },
+        { number: 30, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        { number: 31, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
+        {
+          number: 32,
+          body: flate(
+            `${image}/ColorSpace/DeviceRGB/SMask 33 0 R`,
+            Uint8Array.from({ length: 18 }, (_, index) => index * 14),
+          ),
+        },
+        { number: 33, body: flate(`${image}/ColorSpace/DeviceGray${softMask}`, Uint8Array.of(0, 50, 100, 150, 200, 250)) },
+      ],
+    },
+  ]).bytes;
+};
 
 // A page whose content holds an LZW inline image, which decides the PDF/X-4 LZW rule before the rule reads forms or appearances, beside 20 annotations, reachable from the page's resources, whose appearances are one indirect dictionary.
 const inlineLzwAppearancesSource = () =>
@@ -4620,6 +4678,8 @@ const inputs = {
   convertedImageSource: convertedImageSource(),
   convertedImageFallbackSource: convertedImageFallbackSource(),
   sharedConversionSource: sharedConversionPage(),
+  sharedPagesSource: sharedPagesSource(),
+  matteSource: sharedPagesSource('/Matte[0 0 0]'),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   sharedAppearancesSource: sharedAppearancesSource(),
   sharedAnnotsSource: sharedAnnotsSource('/Resources<<>>'),
@@ -6264,6 +6324,7 @@ const chargeMeasurements = () => {
     'listColorants.paints': () => charged(paints, document => listColorants(document)),
     'listColorants.sharedCategories': () => charged(inputs.sharedCategoriesSource, document => listColorants(document)),
     'listColorants.sharedColorants': () => charged(inputs.sharedColorantsSource, document => listColorants(document)),
+    'listColorants.sharedPages': () => charged(inputs.sharedPagesSource, document => listColorants(document)),
     'listColorants.keptFonts': () => charged(inputs.reloadedFontSource, document => listColorants(document)),
     'listColorants.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listColorants(document)),
     // The page of heldCidToGidSource under a maxHeldBytes of 113,706, one short of the 657 bytes listColorants holds before the map with no parsed object kept and the 113,050 its decoder's buffer of 65,536 bytes beside the 32,768 it replaces counts at 1.15 times: refused growing that buffer, charged the 32,768 bytes it wrote.
@@ -6278,6 +6339,7 @@ const chargeMeasurements = () => {
       ),
     'listFonts.text': () => charged(text, document => listFonts(document)),
     'listFonts.sharedCategories': () => charged(inputs.sharedCategoriesSource, document => listFonts(document)),
+    'listFonts.sharedPages': () => charged(inputs.sharedPagesSource, document => listFonts(document)),
     'listFonts.keptFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document)),
     'listFonts.sharedCMapProblems': () => charged(inputs.sharedCMapProblemsSource, document => listFonts(document)),
     'listFonts.reusedTags': () => charged(inputs.reusedTagsSource, document => listFonts(document)),
@@ -6356,6 +6418,23 @@ const chargeMeasurements = () => {
       }),
     // Two names for one DeviceN space sample its tint transform once, and the forms and appearances that take the same new Resources copy their entries once; the Separation space and the shading in Resources that two pages share are sampled once too.
     'convertToCmyk.shared': () => charged(inputs.sharedConversionSource, document => convertToCmyk(document, conversionOptions)),
+    // Pages that share Resources, categories and appearances, under a luminosity mask whose group and form are copied with gray images.
+    'convertToCmyk.sharedPages': () => charged(inputs.sharedPagesSource, document => convertToCmyk(document, conversionOptions)),
+    'convertToCmyk.maskImageBytes': () => {
+      const document = loadDocument(inputs.sharedPagesSource);
+      const budget = createBudget([document]);
+      budget.run(() => convertToCmyk(document, conversionOptions));
+      return budget.imageBytes.spent;
+    },
+    // A Matte refuses the conversion once the samples of the soft mask are counted and read.
+    'convertToCmyk.matteImageBytes': () => {
+      const document = loadDocument(inputs.matteSource);
+      const budget = createBudget([document]);
+      budget.run(() => {
+        expect(() => convertToCmyk(document, conversionOptions)).toThrow(UnsupportedFeatureError);
+      });
+      return budget.imageBytes.spent;
+    },
     'convertToCmyk.imageBytes': () => {
       const document = loadDocument(paints);
       const budget = createBudget([document]);
