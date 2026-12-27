@@ -121,6 +121,61 @@ describe('shading', () => {
     expect([second?.[0], (second?.[1] ?? 0) > 200, (second?.[2] ?? 255) < 60]).toStrictEqual([0, true, true]);
   });
 
+  // ln 0.5 / ln 0.75 is 2.40942, the exponent of a midpoint at 0.75 and, of the colours run backwards, at 0.25.
+  it('writes a midpoint past the middle as an exponent, and one before it as that of the colours run backwards', () => {
+    const [half, late, early] = [0.5, 0.75, 0.25].map(midpoint =>
+      shadingOf(
+        painted(host =>
+          host.shading(
+            axial([
+              { offset: 0, color: gray(0), midpoint },
+              { offset: 1, color: gray(1) },
+            ]),
+          ),
+        ),
+      ),
+    );
+    expect(half).toContain(`/Function${range(0, 1)}`);
+    expect(late).toContain('/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 2.40942>>');
+    expect(early).toContain(
+      '/Function<</FunctionType 3/Domain[0 100000]/Functions[<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 2.40942>>]/Bounds[]/Encode[1 0]>>',
+    );
+  });
+
+  // The renderer samples a function at 256 places, too few for the steep curves of a midpoint nearer an end.
+  it.each([0.05, 0.25, 0.4, 0.6, 0.75, 0.95])('renders half of each colour at a midpoint of %d', midpoint => {
+    const document = painted(host =>
+      host.shading({
+        ...axial(
+          [
+            { offset: 0.25, color: gray(0), midpoint },
+            { offset: 0.75, color: gray(1) },
+          ],
+          [true, true],
+        ),
+        kind: 'axial',
+        // The two stops are 1000 points apart, so that one pixel changes little, with the midpoint at the centre of a pixel, 20.5.
+        start: [20.5 - 2000 * (0.25 + midpoint / 2), 0],
+        end: [20.5 - 2000 * (0.25 + midpoint / 2) + 2000, 0],
+      }),
+    );
+    expect(Math.abs((pixel(document, 20)[0] ?? 0) - 127.5)).toBeLessThan(10);
+  });
+
+  it('leaves the colour before the first stop alone whatever its midpoint', () => {
+    const shading = shadingOf(
+      painted(host =>
+        host.shading(
+          axial([
+            { offset: 0.5, color: gray(0.2), midpoint: 0.25 },
+            { offset: 1, color: gray(0.8) },
+          ]),
+        ),
+      ),
+    );
+    expect(shading).toContain(`/Functions[${range(0.2, 0.2)} <</FunctionType 2/Domain[0 1]/C0[0.8]/C1[0.2]/N 2.40942>>]/Bounds[50000]/Encode[0 1 1 0]`);
+  });
+
   it('names a separation at its tints and an ICCBased space by the stream the document holds', () => {
     const document = createDocument();
     const spot = document.separation({ name: 'Gold', alternate: cmyk(0, 0.2, 0.6, 0.1) });
@@ -212,6 +267,33 @@ describe('shading', () => {
         stops: [
           { offset: Number.NaN, color: red },
           { offset: 1, color: blue },
+        ],
+      },
+    },
+    {
+      name: 'a midpoint below 0.01',
+      options: {
+        stops: [
+          { offset: 0, color: red, midpoint: 0.0099 },
+          { offset: 1, color: blue },
+        ],
+      },
+    },
+    {
+      name: 'a midpoint that is not a number',
+      options: {
+        stops: [
+          { offset: 0, color: red, midpoint: Number.NaN },
+          { offset: 1, color: blue },
+        ],
+      },
+    },
+    {
+      name: 'a midpoint on the last stop',
+      options: {
+        stops: [
+          { offset: 0, color: red },
+          { offset: 1, color: blue, midpoint: 0.5 },
         ],
       },
     },

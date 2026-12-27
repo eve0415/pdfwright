@@ -6,6 +6,7 @@ import type { Separation } from './separation.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
+import { deterministicLog } from '../number/deterministicMath.ts';
 import { formatNumber } from '../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
@@ -19,11 +20,16 @@ export interface ShadingStop {
   readonly color: DeviceColor | IccColor | Separation;
   /** The tint of a Separation from 0 to 1, which it needs and no other colour takes. */
   readonly tint?: number;
+  /**
+   * Where between this stop and the next the two colours mix half and half, as a fraction of the distance between them from 0.01 to 0.99, 0.5 by default; the last stop takes none.
+   * At a fraction u of the distance the colours a and b mix as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for a midpoint m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below.
+   */
+  readonly midpoint?: number;
 }
 
 /** What an axial and a radial shading have in common. */
 export interface ShadingCommon {
-  /** At least two stops in the order of their offsets, all in one colour space; the colour runs in a straight line of that space from each stop to the next, and between an end and the nearest stop is that stop's. */
+  /** At least two stops in the order of their offsets, all in one colour space; the colour runs along a line of that space from each stop to the next, evenly but for a stop's `midpoint`, and between an end and the nearest stop is that stop's. */
   readonly stops: ReadonlyArray<ShadingStop>;
   /** Whether the first and last colours go on past the start and past the end; neither does by default, and what lies there is not painted. */
   readonly extend?: readonly [start: boolean, end: boolean];
@@ -58,6 +64,8 @@ const PARTS = 100_000;
 interface Stop {
   readonly at: number;
   readonly components: ReadonlyArray<number>;
+  /** 0.5 where the stop gives none. */
+  readonly midpoint: number;
 }
 
 type SpaceValue = (space: ShadingSpace) => PdfDirectObject;
@@ -70,16 +78,19 @@ const readStop = (given: ShadingStop, spaceValue: SpaceValue): { readonly space:
   if (!isObject(given) || !isObject(given.color)) {
     return refuse('a gradient stop is an object with an offset and a colour');
   }
-  const { offset, color, tint } = given;
+  const { offset, color, tint, midpoint = 0.5 } = given;
   if (typeof offset !== 'number' || !(offset >= 0 && offset <= 1)) {
     return refuse('a gradient stop offset must be in [0, 1]');
+  }
+  if (typeof midpoint !== 'number' || !(midpoint >= 0.01 && midpoint <= 0.99)) {
+    return refuse('a gradient stop midpoint must be in [0.01, 0.99]');
   }
   const at = Math.round(offset * PARTS);
   if (color.kind === 'Separation') {
     if (typeof tint !== 'number' || !(tint >= 0 && tint <= 1)) {
       return refuse('a gradient stop in a separation needs a tint in [0, 1]');
     }
-    return { space: color, stop: { at, components: [tint] } };
+    return { space: color, stop: { at, components: [tint], midpoint } };
   }
   if (tint !== undefined) {
     return refuse('only a gradient stop in a separation takes a tint');
@@ -96,7 +107,7 @@ const readStop = (given: ShadingStop, spaceValue: SpaceValue): { readonly space:
     // Refuses a space this document did not create before its method is called.
     spaceValue(space);
     // A colour built by hand is checked as its space checks one.
-    return { space, stop: { at, components: space.color(...color.components).components } };
+    return { space, stop: { at, components: space.color(...color.components).components, midpoint } };
   }
   // A caller without type checking can pass any kind, one that only converts to a name included, and a colour built by hand any number of components.
   const kind: unknown = color.kind;
@@ -108,24 +119,36 @@ const readStop = (given: ShadingStop, spaceValue: SpaceValue): { readonly space:
   ) {
     return refuse('a gradient stop needs a device or ICCBased colour with the components of its space, or a separation');
   }
-  return { space: color.kind, stop: { at, components: copyColor(color).components } };
+  return { space: color.kind, stop: { at, components: copyColor(color).components, midpoint } };
 };
 
 const reals = (values: ReadonlyArray<number>): PdfDirectObject => pdfArray(values.map(value => pdfReal(value)));
 
 const UNIT = pdfArray([pdfInteger(0), pdfInteger(1)]);
 
-// ISO 32000-1:2008, 7.10.3, Table 40: an exponential function of exponent 1 interpolates linearly from C0 to C1.
-const between = (from: Stop, to: Stop): PdfDirectObject =>
-  pdfDictionary(
+// The colours from one stop to the next, and whether the function runs from the second to the first, for a midpoint before the middle.
+interface Between {
+  readonly value: PdfDirectObject;
+  readonly reversed: boolean;
+}
+
+// ISO 32000-1:2008, 7.10.3, Table 40: an exponential function gives C0 + x^N × (C1 − C0), linear for an exponent of 1. An exponent of ln 0.5 / ln m gives the half at m, and is at least 1 from 0.5 up, so that no slope is infinite at an end; a midpoint before the middle is that of the colours run backwards.
+const between = (from: Stop, to: Stop): Between => {
+  const reversed = from.midpoint < 0.5;
+  const [start, end] = reversed ? [to, from] : [from, to];
+  const middle = reversed ? 1 - from.midpoint : from.midpoint;
+  const exponent = middle === 0.5 ? pdfInteger(1) : pdfReal(deterministicLog(0.5) / deterministicLog(middle));
+  const value = pdfDictionary(
     new PdfDictionaryEntries([
       [pdfName('FunctionType').bytes, pdfInteger(2)],
       [pdfName('Domain').bytes, UNIT],
-      [pdfName('C0').bytes, reals(from.components)],
-      [pdfName('C1').bytes, reals(to.components)],
-      [pdfName('N').bytes, pdfInteger(1)],
+      [pdfName('C0').bytes, reals(start.components)],
+      [pdfName('C1').bytes, reals(end.components)],
+      [pdfName('N').bytes, exponent],
     ]),
   );
+  return { value, reversed };
+};
 
 // The function that gives the colour at each place, and the Domain of the gradient's variable it takes (ISO 32000-1:2008, Tables 80 and 81), 0 to 1 when absent.
 // 7.10.4, Table 41: a stitching function's Bounds rise, so two stops at one offset end one range and start the next, and stops before the first range or after the last add none.
@@ -134,8 +157,8 @@ const colorFunction = (
   first: Stop,
   last: Stop,
 ): { readonly value: PdfDirectObject; readonly domain: PdfDirectObject | undefined } => {
-  const padded = [...(first.at > 0 ? [{ ...first, at: 0 }] : []), ...stops, ...(last.at < PARTS ? [{ ...last, at: PARTS }] : [])];
-  const functions: Array<PdfDirectObject> = [];
+  const padded = [...(first.at > 0 ? [{ ...first, at: 0, midpoint: 0.5 }] : []), ...stops, ...(last.at < PARTS ? [{ ...last, at: PARTS }] : [])];
+  const functions: Array<Between> = [];
   const bounds: Array<number> = [];
   for (const [index, to] of padded.entries()) {
     const from = padded[index - 1];
@@ -145,17 +168,17 @@ const colorFunction = (
     }
   }
   const [only] = functions;
-  if (functions.length === 1 && only !== undefined) {
-    return { value: only, domain: undefined };
+  if (functions.length === 1 && only?.reversed === false) {
+    return { value: only.value, domain: undefined };
   }
   const domain = pdfArray([pdfInteger(0), pdfInteger(PARTS)]);
   const value = pdfDictionary(
     new PdfDictionaryEntries([
       [pdfName('FunctionType').bytes, pdfInteger(3)],
       [pdfName('Domain').bytes, domain],
-      [pdfName('Functions').bytes, pdfArray(functions)],
+      [pdfName('Functions').bytes, pdfArray(functions.map(({ value: part }) => part))],
       [pdfName('Bounds').bytes, pdfArray(bounds.slice(0, -1).map(bound => pdfInteger(bound)))],
-      [pdfName('Encode').bytes, pdfArray(functions.flatMap(() => [pdfInteger(0), pdfInteger(1)]))],
+      [pdfName('Encode').bytes, pdfArray(functions.flatMap(({ reversed }) => (reversed ? [pdfInteger(1), pdfInteger(0)] : [pdfInteger(0), pdfInteger(1)])))],
     ]),
   );
   return { value, domain };
@@ -208,6 +231,9 @@ export const shadingObject = (options: ShadingOptions, fractionDigits: number, s
   }
   if (read.some(({ space }) => space !== first.space)) {
     return refuse('the stops of a gradient must share one colour space');
+  }
+  if (options.stops.at(-1)?.midpoint !== undefined) {
+    return refuse('the last stop of a gradient has no midpoint');
   }
   const stops = read.map(({ stop }) => stop);
   if (options.stops.some(({ offset }, index) => offset < (options.stops[index - 1]?.offset ?? 0))) {

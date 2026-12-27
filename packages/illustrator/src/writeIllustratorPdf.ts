@@ -27,7 +27,7 @@ export interface WriteIllustratorPdfOptions {
 /**
  * Saves one PDF page for each artboard with each visible layer as optional content, and the Illustrator-native layer copy in the page-piece data every page names.
  * A document of several artboards raises IllustratorUnsupportedFeatureError with reason `illustrator-artboards` under `nativeOrigin` `'artboard-top-left'`.
- * Use attachIllustratorData for gradients, non-neutral object transparency, gray rasters and RGB-alternate spot rasters.
+ * Use attachIllustratorData for gradients that mix process colours and spots or several spots, non-neutral object transparency, gray rasters and RGB-alternate spot rasters.
  * These raise IllustratorUnsupportedFeatureError with reasons illustrator-gradient, illustrator-object-transparency, illustrator-raster-gray and illustrator-raster-spot-alternate respectively.
  * A shown layer with `printable` `false` raises IllustratorUnsupportedFeatureError with reason `illustrator-layer-print`, because the page cannot mark a layer as not printing; `attachIllustratorData` writes such a layer.
  * Artwork nested deeper than the 28 graphics state levels of a PDF page allow raises IllustratorValidationError with reason `illustrator-page-nesting`: a path can be drawn inside 8 nested groups or 26 nested clipping groups.

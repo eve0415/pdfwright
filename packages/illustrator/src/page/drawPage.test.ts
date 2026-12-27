@@ -3,6 +3,8 @@ import type {
   Bleed,
   Coordinate,
   Fill,
+  Gradient,
+  GradientStop,
   IllustratorDocument,
   Item,
   Paint,
@@ -32,6 +34,7 @@ import {
   pdfName,
   pdfNameFromBytes,
   pdfReal,
+  serializeObject,
 } from '@pdfwright/core';
 import { inflateZlib } from '@pdfwright/core/codec';
 import { listColorants, walkGeometry, walkPaints } from '@pdfwright/core/inspect';
@@ -1245,6 +1248,87 @@ const spotRasterOn = (matrix: RasterMatrix, artboards: ReadonlyArray<Artboard>, 
     (_, index) => [imagesOf(loaded, index).length === 1, colorants[index]?.colorants.some(colorant => colorant.kind === 'spot') === true] as const,
   );
 };
+
+const gradientFilled = (gradient: Gradient, geometry: PathGeometry = { subpaths: [outline] }): PathItem => ({
+  kind: 'path',
+  geometry,
+  fill: { paint: { kind: 'gradient', gradient } },
+});
+const shadingText = (loaded: LoadedDocument, name: string): string => {
+  const shading = resolved(loaded, dictionaryOf(loaded, loaded.page(0).resources().get(key('Shading')))?.get(key(name)));
+  return shading === undefined ? '' : latin1.decode(serializeObject(shading, { fractionDigits: 5 }));
+};
+
+describe('gradient fills', () => {
+  const gold: SpotColor = { name: 'Gold', alternate: { space: 'cmyk', components: [0, 0.2, 0.6, 0.1] } };
+  const linear: Gradient = {
+    shape: { kind: 'linear', start: [15, 20], end: [35, 20] },
+    stops: [
+      { offset: 0, midpoint: 0.75, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+      { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 0] } },
+    ],
+  };
+  const radial: Gradient = {
+    shape: { kind: 'radial', center: [25, 20], radius: 8 },
+    stops: [
+      { offset: 0, color: { kind: 'spot', spot: gold, tint: 0.2 } },
+      { offset: 1, color: { kind: 'spot', spot: gold } },
+    ],
+  };
+  const board = [{ width: 50, height: 40 }] as const;
+
+  it('clips to the path by its fill rule and paints the shading, extended past both ends', () => {
+    const loaded = render(sheet([gradientFilled(linear), gradientFilled(radial, { subpaths: [outline], fillRule: 'evenodd' })], board));
+    const square = '10 10 m\n40 10 l\n40 30 l\n10 30 l\nh\n';
+    expect(pageContent(loaded)).toBe(layerPage(`q\n${square}W\nn\n/Sh1 sh\nQ\nq\n${square}W*\nn\n/Sh2 sh\nQ\n`));
+    expect(shadingText(loaded, 'Sh1')).toBe(
+      '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[15 20 35 20]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 1]/C1[0 0 0 0]/N 2.40942>>/Extend[true true]>>',
+    );
+    expect(shadingText(loaded, 'Sh2')).toMatch(
+      /^<<\/ShadingType 3\/ColorSpace.*\/Coords\[25 20 0 25 20 8\]\/Function<<\/FunctionType 2\/Domain\[0 1\]\/C0\[0\.2\]\/C1\[1\]\/N 1>>\/Extend\[true true\]>>$/u,
+    );
+    expect(listColorants(loaded)[0]?.colorants.some(colorant => colorant.kind === 'spot')).toBe(true);
+  });
+
+  it('shows the ramp inside the path, its end colours beyond it, and nothing outside the path', () => {
+    const { rgba, width, height } = renderPage(render(sheet([gradientFilled(linear)], board)), 0);
+    const red = (x: number): number => rgba[(Math.floor(height / 2) * width + Math.floor((x / 50) * width)) * 4] ?? -1;
+    const [outside = 0, before = 0, early = 0, late = 0, after = 0] = [5, 12, 25, 33, 38].map(x => red(x));
+    expect([outside, after]).toStrictEqual([255, 255]);
+    expect(before).toBeLessThan(60);
+    expect(early).toBeGreaterThan(before);
+    expect(late).toBeGreaterThan(early);
+    expect(late).toBeLessThan(255);
+  });
+
+  // ISO 32000-1:2008, 7.10.4: a stitching function's Bounds rise, so a stop that shares an end with another shows only where the shading goes on past that end.
+  it.each<{ case: string; shape: Gradient['shape']; offsets: readonly [number, number, number, number]; grays: ReadonlyArray<number> }>([
+    { case: 'at both ends of a ramp', shape: linear.shape, offsets: [0, 0, 1, 1], grays: [0, 255, 255, 0] },
+    { case: 'nearer the ends of a ramp than 1/100,000', shape: linear.shape, offsets: [0, 0.000004, 0.999996, 1], grays: [0, 255, 255, 0] },
+    { case: 'at the start, and at the end nearly', shape: linear.shape, offsets: [0, 0, 0.99999, 1], grays: [0, 255, 255, 0] },
+    { case: 'at the end, and at the start nearly', shape: linear.shape, offsets: [0, 0.000006, 1, 1], grays: [0, 255, 255, 0] },
+    { case: 'on the circle', shape: radial.shape, offsets: [0, 0.1, 1, 1], grays: [0, 255, 255, 0] },
+  ])('shows the outer colour past two stops $case', ({ shape, offsets, grays }) => {
+    const stops = [1, 0, 0, 1].map<GradientStop>((black, index) => ({ offset: offsets[index] ?? 0, color: { kind: 'process', cmyk: [0, 0, 0, black] } }));
+    const gradient: Gradient = shape.kind === 'linear' ? { shape, stops } : { shape, stops };
+    const { rgba, width, height } = renderPage(render(sheet([gradientFilled(gradient)], board)), 0);
+    const light = (x: number): boolean => (rgba[(Math.floor(height / 2) * width + Math.floor((x / 50) * width)) * 4] ?? 0) > 127;
+    // Before the ramp, at both sides inside it, and after it; the circle has no side before it, so its first place is past it on the left.
+    expect([12, 20, 30, 38].map(x => light(x))).toStrictEqual(grays.map(gray => gray > 127));
+  });
+
+  it('draws one shading for a gradient that several paths and artboards paint, on each page in its own space', () => {
+    const boards = [
+      { width: 25, height: 40 },
+      { x: 25, width: 25, height: 40 },
+    ];
+    const loaded = render(sheet([gradientFilled(linear), gradientFilled(linear)], boards));
+    const references = [0, 1].map(index => dictionaryOf(loaded, loaded.page(index).resources().get(key('Shading')))?.get(key('Sh1')));
+    expect(references[0]?.kind).toBe('reference');
+    expect(references[1]).toStrictEqual(references[0]);
+    expect(pageContent(loaded).match(/\/Sh\d+ sh/gu)).toStrictEqual(['/Sh1 sh', '/Sh1 sh']);
+  });
+});
 
 describe('rasters placed by a matrix', () => {
   // ISO 32000-1:2008, 8.9.4: the matrix is the image's cm; 14.11.2.1: the ArtBox bounds the parallelogram it maps the unit square to.

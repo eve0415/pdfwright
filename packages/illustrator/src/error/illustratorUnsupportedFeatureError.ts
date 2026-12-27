@@ -7,7 +7,7 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `illustrator-blend-mode` — An Illustrator group, path or raster has a blend mode whose native code is not confirmed.
  * - `illustrator-raster-gray` — A gray raster requires a supplied page.
  * - `illustrator-object-transparency` — Object transparency requires a supplied page.
- * - `illustrator-gradient` — A gradient requires a supplied page, one subpath, no stroke or overprint and a centered circle for a radial fill.
+ * - `illustrator-gradient` — A gradient fill requires one subpath, no stroke or overprint and a centered circle for a radial shape, and on a drawn page stops in process colors alone or in tints of one spot.
  * - `illustrator-layer-print` — An Illustrator layer that is shown but does not print is to be written with a drawn page, which cannot mark a layer as not printing.
  * - `illustrator-raster-process-swatch` — An Illustrator raster tints a process swatch that is not one process colorant at full tint.
  * - `illustrator-raster-spot-alternate` — A spot raster with an RGB alternate requires a supplied page.

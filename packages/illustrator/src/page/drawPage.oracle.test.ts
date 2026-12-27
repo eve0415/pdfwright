@@ -58,6 +58,21 @@ const square = (left: number, bottom: number, size: number): Subpath => ({
 });
 // Two squares drawn the same way round: the inner one has winding number 2, inside by the nonzero rule and outside by the even-odd rule (ISO 32000-1:2008, 8.5.3.3).
 const ring = (left: number): PathGeometry => ({ subpaths: [square(left + 2, 2, 16), square(left + 6, 6, 8)] });
+// A band 100 wide and 20 high.
+const band = (bottom: number): PathGeometry => ({
+  subpaths: [
+    {
+      start: [0, bottom],
+      segments: [
+        { kind: 'line', to: [100, bottom] },
+        { kind: 'line', to: [100, bottom + 20] },
+        { kind: 'line', to: [0, bottom + 20] },
+      ],
+    },
+  ],
+});
+// Whether a pixel of a gradient holds an ink amount, within what the ramp changes over a pixel.
+const near = (plate: Plate | undefined, x: number, y: number, ink: number): boolean => Math.abs((plate?.inkAt(x, y) ?? -99) - ink) <= 8;
 const cover = (paint: Fill): PathItem => ({ kind: 'path', geometry: { subpaths: [square(0, 0, 60)] }, fill: paint });
 
 const renderRgbTiff = async (tool: string, args: Array<string>, output: string) => {
@@ -459,6 +474,64 @@ describe('visible-page render oracle', () => {
       }
     },
   );
+
+  it('prints gradients in process colours and in tints of a spot on their own plates, half of each colour at the midpoint', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-gradient-'));
+    try {
+      const file = path.join(directory, 'gradient.pdf');
+      const gradients: IllustratorDocument = {
+        artboards: [{ width: 100, height: 40 }],
+        lastModified: date,
+        layers: [
+          {
+            name: 'Gradients',
+            items: [
+              {
+                kind: 'path',
+                geometry: band(0),
+                fill: {
+                  paint: {
+                    kind: 'gradient',
+                    gradient: {
+                      shape: { kind: 'linear', start: [10, 0], end: [90, 0] },
+                      stops: [
+                        { offset: 0, midpoint: 0.25, color: { kind: 'process', cmyk: [0, 0, 0, 0] } },
+                        { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                kind: 'path',
+                geometry: band(20),
+                fill: {
+                  paint: {
+                    kind: 'gradient',
+                    gradient: {
+                      shape: { kind: 'radial', center: [50, 30], radius: 40 },
+                      stops: [
+                        { offset: 0, color: { kind: 'spot', spot: gloss, tint: 0.2 } },
+                        { offset: 1, color: { kind: 'spot', spot: gloss, tint: 1 } },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      };
+      await writeFile(file, writeIllustratorPdf(gradients));
+      const files = await renderPlates(file, path.join(directory, 'plates'), true);
+      const [black, spot] = await Promise.all(['Black', 'Gloss'].map(async name => readPlate(files, new TextEncoder().encode(name))));
+      // Rows count down from the top: the spot's band is rows 0 to 19 and the process one rows 20 to 39. The midpoint of the lower ramp is at x 30.
+      expect([near(black, 4, 30, 0), near(black, 30, 30, 128), near(black, 96, 30, 255), near(black, 50, 10, 0)]).toStrictEqual([true, true, true, true]);
+      expect([near(spot, 50, 10, 51), near(spot, 70, 10, 153), near(spot, 97, 10, 255), near(spot, 50, 30, 0)]).toStrictEqual([true, true, true, true]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it('renders a spot raster without samples at full tint under its alpha', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-full-tint-'));
