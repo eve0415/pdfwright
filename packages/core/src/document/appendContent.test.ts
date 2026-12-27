@@ -119,7 +119,7 @@ describe('appending page content', () => {
   });
 
   it('refuses raw content whose overprint state cannot be checked', () => {
-    const document = load(page('/Resources<<>>'));
+    const document = load(page('/Contents 4 0 R/Resources<<>>'));
     expect(() => {
       document.page(0).appendContent(latin1Bytes('/GS1 gs 0 0 0 0 k 0 0 10 10 re f'));
     }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'raw-content-unchecked' }));
@@ -129,7 +129,7 @@ describe('appending page content', () => {
   });
 
   it('checks raw content passed through a proxy over its bytes', () => {
-    const document = load(page('/Resources<<>>'));
+    const document = load(page('/Contents 4 0 R/Resources<<>>'));
     const bytes = latin1Bytes('0 0 0 0 k 0 0 10 10 re f');
     const proxied = new Proxy(bytes, {
       get: (target, key) => {
@@ -531,6 +531,23 @@ const fillBox = (builder: ContentBuilder, options?: { acknowledgeInvisibleOverpr
   builder.fill('nonzero', options);
 };
 
+const whiteFill = (builder: ContentBuilder): void => {
+  builder.fillColor(cmyk(0, 0, 0, 0));
+  fillBox(builder);
+};
+
+const drawn =
+  (width: number) =>
+  (content: ContentBuilder): void => {
+    content.lineWidth(width);
+  };
+
+const append =
+  (content: Uint8Array | ((builder: ContentBuilder) => void), isolate: boolean) =>
+  (document: LoadedDocument): void => {
+    document.page(0).appendContent(content, { isolate });
+  };
+
 // The content of a layer that paints in one separation, a shading, an image and one glyph of a font, by their names.
 const drawing = (spot: string, shading: string, image: string, font: string, layer: string): string =>
   `q\n/OC /${layer} BDC\n/${spot} cs\n1 scn\n/${spot} CS\n1 SCN\n/${shading} sh\nq\n1 0 0 1 0 0 cm\n/${image} Do\nQ\nBT\n/${font} 10 Tf\n<0001> Tj\nET\nEMC\nQ\n`;
@@ -714,6 +731,89 @@ describe('appending built content', () => {
       ),
     );
     expect(outcomes).toStrictEqual([following, isolated]);
+  });
+
+  // ISO 32000-1:2008, 8.4.1, Tables 52 and 53: a page starts with both overprint flags false and overprint mode 0, which only gs changes.
+  it.each<[string, string, ((document: LoadedDocument) => void) | undefined, boolean]>([
+    ['no Contents', '', undefined, false],
+    ['an empty Contents array', '/Contents[]', undefined, false],
+    ['a Contents that names an object the file does not hold', '/Contents 9 0 R', undefined, false],
+    ['content appended to an empty page without isolation', '', append(drawn(2), false), false],
+    [
+      'raw content appended to an empty page without isolation, which can leave any state but overprint',
+      '/Contents[]',
+      append(latin1Bytes('2 Tr'), false),
+      false,
+    ],
+    ['content an isolated append wrapped', '/Contents 4 0 R', append(drawn(2), true), false],
+    ['raw content after content an isolated append wrapped', '/Contents 4 0 R', append(latin1Bytes('2 Tr'), true), false],
+    ['content of its own', '/Contents 4 0 R', undefined, true],
+    ['content of its own after an object the file does not hold', '/Contents[9 0 R 4 0 R]', undefined, true],
+    ['content of its own under content appended without isolation', '/Contents 4 0 R', append(drawn(2), false), true],
+    [
+      'content an edit replaced after an isolated append wrapped it',
+      '/Contents 4 0 R',
+      document => {
+        append(drawn(2), true)(document);
+        document.set(pdfReference(4, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data: latin1Bytes('/G gs') });
+      },
+      true,
+    ],
+  ])('takes an overprint state as inherited without isolation only where the page holds content that can set one: %s', (_, contents, before, inherits) => {
+    const appended = (content: Uint8Array | ((builder: ContentBuilder) => void)): string => {
+      const document = load(page(`${contents}/Resources<<>>`));
+      before?.(document);
+      return typeof content === 'function' ? builtOutcome(document, content, false) : rawAppend(document, content, false);
+    };
+    expect([
+      appended(whiteFill),
+      appended(builder => {
+        builder.graphicsState({ overprintStroke: true });
+      }),
+      appended(latin1Bytes('0 0 0 0 k 0 0 5 5 re f')),
+    ]).toStrictEqual(inherits ? ['ValidationError invisible-overprint', 'ValidationError undefined', unchecked] : ['accepted', 'accepted', 'accepted']);
+  });
+
+  it('writes the fill flag as false beside the stroke flag alone on a page with no content', () => {
+    const document = load(page('/Resources<<>>'));
+    document.page(0).appendContent(
+      builder => {
+        builder.graphicsState({ overprintStroke: true });
+        whiteFill(builder);
+      },
+      { isolate: false },
+    );
+    expect([content(document, 5), objectText(entry(document, entry(document, pdfDictionary(document.page(0).resources()), 'ExtGState'), 'GS1'))]).toStrictEqual(
+      ['q\n/GS1 gs\n0 0 0 0 k\n0 0 5 5 re\nf\nQ\n', '<</OP true/op false>>'],
+    );
+  });
+
+  it('refuses white drawn on an empty page that its callback then gives content, and accepts ink there', () => {
+    const outcomes = [cmyk(0, 0, 0, 0), cmyk(0, 0, 0, 1)].map(color => {
+      const document = load(page('/Resources<<>>'));
+      const outcome = builtOutcome(
+        document,
+        builder => {
+          builder.fillColor(color);
+          fillBox(builder);
+          document.set(
+            pdfReference(3, 0),
+            pdfDictionary(
+              new PdfDictionaryEntries([
+                [pdfName('Type').bytes, pdfName('Page')],
+                [pdfName('Contents').bytes, pdfReference(4, 0)],
+              ]),
+            ),
+          );
+        },
+        false,
+      );
+      return [outcome, object(document, 3)];
+    });
+    expect(outcomes).toStrictEqual([
+      ['ValidationError invisible-overprint', '<</Type/Page/Parent 2 0 R/Resources<<>>>>'],
+      ['accepted', '<</Type/Page/Contents[4 0 R 5 0 R]>>'],
+    ]);
   });
 
   it('accepts without isolation an acknowledged white fill, a fill with ink and one in a colour the content does not set', () => {
@@ -1173,12 +1273,6 @@ const inSquare = (index: number): boolean => {
   const [column, row] = [Math.floor(index / 4) % 20, Math.floor(index / 80)];
   return column >= 10 && column < 15 && row >= 5 && row < 10;
 };
-
-const drawn =
-  (width: number) =>
-  (content: ContentBuilder): void => {
-    content.lineWidth(width);
-  };
 
 describe('isolating the page’s own content', () => {
   // ISO 32000-1:2008, 8.4.2: q and Q occur in balanced pairs; a path is outside the graphics state (8.4.1), a text object ends with ET (9.4.1), and a marked-content sequence begun in a text object ends in it (14.6.1).

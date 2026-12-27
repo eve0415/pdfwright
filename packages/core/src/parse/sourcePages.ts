@@ -228,6 +228,11 @@ export class SourcePages implements RangeReader {
     });
   }
 
+  /** The bytes of the two pages used last, without which reads of two places in turn, or across a page boundary, read the source each time. `dropHeld` drops them after the others. */
+  get lastUsedBytes(): number {
+    return [...this.pages.values()].slice(-2).reduce((bytes, { byteLength }) => bytes + byteLength, 0);
+  }
+
   // Drops the pages used least recently until those kept have at most `limit` bytes.
   private dropPast(limit: number): void {
     while (this.keptBytes > limit && this.dropOldest()) {

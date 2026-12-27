@@ -91,7 +91,7 @@ export interface WhiteRequirement {
 
 /**
  * Acknowledgment for paint that may disappear under white overprint; omission is false, and unacknowledged cases raise ValidationError with reason `invisible-overprint` under ISO 32000-1:2008, 8.6.7.
- * Content appended to a page without isolation can inherit an overprint flag and mode from the content before it, so its white paint is refused too unless it sets the flag to false or the mode to 0 itself.
+ * Content appended without isolation to a page that has content of its own can inherit an overprint flag and mode from it, so its white paint is refused too unless it sets the flag to false or the mode to 0 itself.
  * All-zero DeviceCMYK, its components taken as written with the content's fraction digits, counts as white, and so does an all-zero colour in a four-component ICCBased space, on the assumption of a reader that converts that space to its CMYK device, where 8.6.5.7 and 8.6.7 apply overprint mode 1 to it; a reader that does not lets the zero paint knock out (11.7.4.3, Table 148).
  */
 export interface PaintOptions {
@@ -127,8 +127,8 @@ export interface ContentHooks {
   blendingSpace?: BlendingSpace;
   // True for a form, which starts from the graphics state of whatever content invokes it (ISO 32000-1:2008, 8.10.1).
   inheritsState?: boolean;
-  // True for content appended after a page's content without isolating it, which continues with whatever text state, overprint flags and overprint mode that content left.
-  followsContent?: boolean;
+  // Set for content appended after a page's content without isolating it, which continues with whatever text state that content left: whether content before it, which a callback can add to, can have changed the overprint flags and mode too.
+  overprintInherited?: () => boolean;
   maxDepth?: number;
 }
 
@@ -264,19 +264,27 @@ const validFlag = (name: string, value: unknown): void => {
 const validAlpha = (value: number | undefined): boolean => value === undefined || (Number.isFinite(value) && value >= 0 && value <= 1);
 
 // ISO 32000-1:2008, 8.4.5, Table 58: "Specifying an OP entry shall set both parameters unless there is also an op entry in the same graphics state parameter dictionary", and for op, "If this entry is absent, the OP entry, if any, shall also set this parameter."
-// So op alone sets only the fill flag, while the stroke flag alone needs op beside OP to keep the fill flag. A missing flag is filled in only from a value this content set itself: a form, or content appended without isolation, cannot know a flag it inherits, so it writes op alone and refuses OP alone.
-const overprintFlags = (options: GraphicsStateOptions, state: CurrentGraphicsState): Pick<GraphicsStateOptions, 'overprintFill' | 'overprintStroke'> => {
+// So op alone sets only the fill flag, while the stroke flag alone needs op beside OP to keep the fill flag. A missing flag is filled in only from a value this content set itself: a form, or content appended without isolation after content that can have set it, cannot know a flag it inherits, so it writes op alone and refuses OP alone.
+const overprintFlags = (
+  options: GraphicsStateOptions,
+  state: CurrentGraphicsState,
+  inherited: () => boolean,
+): Pick<GraphicsStateOptions, 'overprintFill' | 'overprintStroke'> => {
   const { overprintFill, overprintStroke } = options;
   if (overprintFill === undefined) {
     if (overprintStroke === undefined) {
       return {};
     }
-    if (state.overprintFill === 'inherited') {
+    if (state.overprintFill !== 'inherited') {
+      return { overprintFill: state.overprintFill, overprintStroke };
+    }
+    if (inherited()) {
       throw new ValidationError(
         'inside a group or content appended without isolation, overprintStroke also needs overprintFill: OP alone sets both flags, and such content cannot know the fill flag it inherits',
       );
     }
-    return { overprintFill: state.overprintFill, overprintStroke };
+    // 8.4.1, Table 53: the flag is false until something sets it.
+    return { overprintFill: false, overprintStroke };
   }
   if (overprintStroke !== undefined) {
     return { overprintFill, overprintStroke };
@@ -289,7 +297,12 @@ const overprintFlags = (options: GraphicsStateOptions, state: CurrentGraphicsSta
 
 const BLEND_MODE_NAMES: ReadonlySet<unknown> = new Set(BLEND_MODES);
 
-const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGraphicsState, checkMask: (mask: SoftMask) => SoftMask): GraphicsStateOptions => {
+const normalizeGraphicsState = (
+  options: GraphicsStateOptions,
+  state: CurrentGraphicsState,
+  inherited: () => boolean,
+  checkMask: (mask: SoftMask) => SoftMask,
+): GraphicsStateOptions => {
   // Checked before the state writes below, so a refused call leaves the graphics state as it was; a set compares without converting, so a non-string that converts to a mode's name is refused too.
   const mode: unknown = options.blendMode;
   if (mode !== undefined && !BLEND_MODE_NAMES.has(mode)) {
@@ -309,7 +322,7 @@ const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGra
     throw new ValidationError('stroke alpha must be in [0, 1]');
   }
   const softMask = options.softMask === undefined || options.softMask === 'None' ? options.softMask : checkMask(options.softMask);
-  const normalized: GraphicsStateOptions = overprintFlags(options, state);
+  const normalized: GraphicsStateOptions = overprintFlags(options, state, inherited);
   if (options.fillAlpha !== undefined) {
     normalized.fillAlpha = options.fillAlpha;
   }
@@ -385,8 +398,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     deepest = Math.max(deepest, level);
   };
   let state: CurrentGraphicsState = { ...(hooks.inheritsState === true ? INHERITED_STATE : INITIAL_STATE) };
-  const followsContent = hooks.followsContent === true;
-  if (followsContent) {
+  const { overprintInherited } = hooks;
+  if (overprintInherited !== undefined) {
     state = { ...state, ...INHERITED_OVERPRINT, ...INHERITED_TEXT };
   }
   let inText = false;
@@ -508,15 +521,18 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   // ISO 32000-1:2008, 8.6.7: "When the overprint mode is 1 (also called nonzero overprint mode), a tint value of 0.0 for a source colour component shall leave the corresponding component of the previously painted colour unchanged."
   // 8.6.7 applies that when the current colour space is DeviceCMYK "(or is implicitly converted to DeviceCMYK)", and 8.6.5.7 says that under that implicit conversion of a CIE-based space the nonzero overprint mode "shall determine the interpretation of colour component values in the space", and 11.7.4.3 applies it only where the group colour space is DeviceCMYK too, so there an all-zero paint in DeviceCMYK or in a four-component ICCBased space, with overprint on, prints on no plate.
   // A writer cannot know whether a reader converts implicitly (8.6.5.7, NOTE 3), and one that does not lets the zero ICCBased paint knock out (11.7.4.3, Table 148); the ICCBased case is refused on the assumption of a reader that matches the profile to its CMYK device.
-  // A condition a form inherits is kept as a requirement and settled where the form is placed. Content that follows a page's own inherits what only a reading of that content could tell, so a white paint of it is refused unless it sets a flag or mode that rules the case out.
+  // A condition a form inherits is kept as a requirement and settled where the form is placed. Content that follows a page's own inherits what only a reading of that content could tell, so a white paint of it is refused unless it sets a flag or mode that rules the case out; with no such content the flags are off and the mode is 0 (8.4.1, Table 53), and the requirement is kept until the content is finished, before which a callback can still give the page some.
   // Throws for a paint that is invisible white, and returns what records a requirement that depends on inherited state, so that a caller can record it only once the paint is written.
   const assess = (...[requirement, options, message]: [WhiteRequirement, PaintOptions | undefined, string]): (() => void) => {
-    const conditions = [requirement.color, requirement.overprint, requirement.mode, requirement.space];
-    if (conditions.includes(false) || options?.acknowledgeInvisibleOverprint === true) {
+    const conditions = new Set([requirement.color, requirement.overprint, requirement.mode, requirement.space]);
+    if (conditions.has(false) || options?.acknowledgeInvisibleOverprint === true) {
       return () => undefined;
     }
-    if (conditions.every(condition => condition === true || (followsContent && condition === 'inherited'))) {
-      throw new ValidationError(conditions.includes('inherited') ? FOLLOWING_MESSAGE : message, 'invisible-overprint');
+    if (!conditions.has('inherited')) {
+      throw new ValidationError(message, 'invisible-overprint');
+    }
+    if (overprintInherited?.() === true) {
+      throw new ValidationError(FOLLOWING_MESSAGE, 'invisible-overprint');
     }
     return () => {
       whiteRequirements.set(JSON.stringify(requirement), requirement);
@@ -703,7 +719,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     graphicsState: (options): void => {
       afterPath(STATE_CHANGE);
-      const normalized = normalizeGraphicsState(options, state, mask => {
+      const normalized = normalizeGraphicsState(options, state, hooks.overprintInherited ?? (() => true), mask => {
         const checked = hooks.softMask(mask);
         // The mask's group is a form of its own, painted with what follows (ISO 32000-1:2008, 11.6.5.2).
         reach(depth + 1 + hooks.groupSummary(checked.group).depth);
@@ -825,6 +841,9 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       }
       if (depth !== 0) {
         throw new ValidationError('graphics state save and restore must be balanced');
+      }
+      if (whiteRequirements.size > 0 && overprintInherited?.() === true) {
+        throw new ValidationError(FOLLOWING_MESSAGE, 'invisible-overprint');
       }
       finished = true;
       return {
