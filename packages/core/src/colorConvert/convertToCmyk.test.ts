@@ -3301,6 +3301,62 @@ describe('the colours of uncoloured tiling patterns', () => {
     ]);
   });
 
+  // The resources of every page of a catalogue can declare a Pattern space that no page selects.
+  it('adds no space where no content selects one whose colours it converts', () => {
+    const spaces = '/ColorSpace<</P[/Pattern/DeviceRGB]/Q[/Pattern/DeviceCMYK]>>/Pattern<</T 5 0 R>>';
+    const form = (number: number, content: string): TestObject => ({
+      number,
+      body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${spaces}>>`, content),
+    });
+    const document = loadDocument(
+      documentBytes(
+        [
+          {
+            resources: `${spaces}/XObject<</F 7 0 R/G 8 0 R>>/ExtGState<</GS<</SMask<</S/Alpha/G 6 0 R>>>>>>`,
+            content: `/GS gs /F Do /G Do 1 0 0 rg 0 0 10 10 re f`,
+          },
+          { resources: spaces, content: paintTile('0 0 0 1', 'Q') },
+          { resources: spaces, content: paintTile('1 0 0') },
+        ],
+        [TILE, maskGroup(spaces, '1 0 0 rg 0 0 10 10 re f'), form(7, '1 0 0 rg 0 0 10 10 re f'), form(8, paintTile('1 0 0'))],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const pages = [0, 1, 2].map(index => pdfDictionary(document.page(index).resources()));
+    expect(
+      [...pages, resourcesOf(document, 6), resourcesOf(document, 7), resourcesOf(document, 8)].map(resources => spaceOf(document, resources, ADDED)),
+    ).toStrictEqual([undefined, undefined, DEVICE_CMYK, undefined, undefined, DEVICE_CMYK]);
+  });
+
+  // ISO 32000-1:2008, 7.8.3 and 9.6.5, Table 112: a form without Resources finds its names in those of each page that draws it, and a glyph in those of each font that names it.
+  it('adds the space to every dictionary in which a form without Resources, or a glyph that two fonts name, selects one', () => {
+    const spaces = '/ColorSpace<</P[/Pattern/DeviceRGB]>>/Pattern<</T 5 0 R>>';
+    const font = (number: number): TestObject => ({
+      number,
+      body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A 10 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]/Resources<<${spaces}>>>>`,
+    });
+    const drawing = { resources: `${spaces}/XObject<</F 7 0 R>>`, content: '/F Do' };
+    const document = loadDocument(
+      documentBytes(
+        [drawing, drawing, { resources: '/Font<</F 8 0 R/G 9 0 R>>', content: 'BT /F 1 Tf (A) Tj /G 1 Tf (A) Tj ET' }],
+        [
+          TILE,
+          { number: 7, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', paintTile('1 0 0')) },
+          font(8),
+          font(9),
+          { number: 10, body: streamBody('', `1 0 d0 ${paintTile('1 0 0')}`) },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const converted = paintTile(pageCmyk('rg', '1 0 0').trimEnd(), ADDED);
+    expect([7, 10].map(number => streamText(document, number))).toStrictEqual([converted, `1 0 d0 ${converted}`]);
+    const pages = [0, 1].map(index => pdfDictionary(document.page(index).resources()));
+    expect([...pages, resourcesOf(document, 8), resourcesOf(document, 9)].map(resources => spaceOf(document, resources, ADDED))).toStrictEqual(
+      Array.from({ length: 4 }, () => DEVICE_CMYK),
+    );
+  });
+
   it('ignores a Pattern space of a mask group that cannot be read when nothing selects it', () => {
     const page = { resources: '/ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };
     const document = loadDocument(documentBytes([page], [maskGroup('/ColorSpace<</Bad[/Pattern/Unknown]>>', '0 g 0 0 10 10 re f')]));

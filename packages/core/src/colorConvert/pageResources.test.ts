@@ -125,7 +125,7 @@ describe('resources that pages share', () => {
 
   // ISO 32000-1:2008, 8.7.3.3: converted content gives the colours of uncoloured tiling patterns in DeviceCMYK.
   it('are given a Pattern space over DeviceCMYK where the page tree holds them, beside the one that conversion reads', () => {
-    const document = loadDocument(sharing('a page tree node', 3, { ColorSpace: '/A[/Pattern/DeviceRGB]' }));
+    const document = loadDocument(sharing('a page tree node', 3, { ColorSpace: '/A[/Pattern/DeviceRGB]' }, '/A cs'));
     convertToCmyk(document, OPTIONS);
     const spaces = [0, 1, 2].map(page => pdfDictionary(document.page(page).resources())).map(resources => entry(document, resources, 'ColorSpace'));
     expect(spaces.map(space => [namesIn(entry(document, space, 'A')), namesIn(entry(document, space, 'PWPATTERN0'))])).toStrictEqual(
