@@ -1,5 +1,5 @@
 {
-  "revision": 122,
+  "revision": 123,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -176,7 +176,7 @@
     "placePage.pagedViewRenderRefused": 27792,
     "placePage.selfUtf8GroupName": 4518,
     "placePage.selfPdfDocGroupName": 4361,
-    "convertToCmyk.paints": 466962,
+    "convertToCmyk.paints": 470995,
     "convertToCmyk.secondCall": 1016594,
     "convertToCmyk.imageBytes": 6,
     "convertToCmyk.invalidScanSteps": 0,
@@ -388,7 +388,7 @@
     "loadDocument.sharedHybridStream": 10191,
     "listColorants.sharedCategories": 17178,
     "listFonts.sharedCategories": 16794,
-    "convertToCmyk.sharedCategories": 435317,
+    "convertToCmyk.sharedCategories": 435573,
     "save.unusedTableEntries": 163536,
     "renderPage.malformedCopyright": 2341,
     "walkPaints.deviceNColorants": 9770,
@@ -439,11 +439,13 @@
     "placePage.selectionSharedCategories": 92061,
     "placePage.sharedObjects": 21785,
     "placePage.sharedApplications": 20854,
-    "convertToCmyk.shared": 646929,
+    "convertToCmyk.shared": 784743,
     "listColorants.sharedPages": 54537,
     "listFonts.sharedPages": 41733,
     "convertToCmyk.sharedPages": 459031,
     "convertToCmyk.maskImageBytes": 36,
-    "convertToCmyk.matteImageBytes": 48
+    "convertToCmyk.matteImageBytes": 48,
+    "convertToCmyk.functions": 4133801,
+    "convertToCmyk.sharedShadings": 444035
   }
 }

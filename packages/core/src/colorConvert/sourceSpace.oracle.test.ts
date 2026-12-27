@@ -241,7 +241,7 @@ describe('source colour space resolution', () => {
   it.each([
     { full: '/DeviceRGB', short: '/RGB', expected: { kind: 'rgb', source: { kind: 'icc', profile: fallback } } },
     { full: '/DeviceGray', short: '/G', expected: { kind: 'deviceGray' } },
-    { full: '/DeviceCMYK', short: '/CMYK', expected: { kind: 'untouched' } },
+    { full: '/DeviceCMYK', short: '/CMYK', expected: { kind: 'deviceCmyk' } },
     {
       full: '[/Indexed/DeviceRGB 0 <ff0000>]',
       short: '[/I/RGB 0 <ff0000>]',

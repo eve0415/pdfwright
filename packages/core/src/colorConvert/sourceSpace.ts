@@ -22,6 +22,7 @@ export type SourceSpace =
   | { readonly kind: 'indexed'; readonly base: SourceSpace; readonly hival: number; readonly lookup: Uint8Array }
   | { readonly kind: 'separation' | 'deviceN'; readonly names: ReadonlyArray<Uint8Array>; readonly alternate: SourceSpace; readonly tint: PdfObject }
   | { readonly kind: 'pattern'; readonly underlying?: SourceSpace }
+  | { readonly kind: 'deviceCmyk' }
   | { readonly kind: 'untouched' };
 
 /** Whether conversion turns the components of a colour in `space` into those of a DeviceCMYK colour, where `deviceGray` is the option of that name in `RewriteColorOptions`. */
@@ -190,7 +191,10 @@ const named = (context: ResolveContext, name: Uint8Array, visitSpace: Resolver):
   if (text === 'DeviceGray' || text === 'G') {
     return { kind: 'deviceGray' };
   }
-  if (text === 'DeviceCMYK' || text === 'CMYK' || text === 'Lab') {
+  if (text === 'DeviceCMYK' || text === 'CMYK') {
+    return { kind: 'deviceCmyk' };
+  }
+  if (text === 'Lab') {
     return { kind: 'untouched' };
   }
   if (text === 'Pattern') {

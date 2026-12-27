@@ -2,6 +2,7 @@ import type { ColorTransform } from '../color/createColorTransform.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter } from './meshBitWriter.ts';
@@ -34,6 +35,8 @@ const writeColor = (reader: MeshBitReader, writer: MeshBitWriter, options: MeshS
     input[channel] = sampleValue(raw, options.componentBits, { low: options.decode[4 + channel * 2] ?? 0, high: options.decode[5 + channel * 2] ?? 1 });
   }
   const output = new Float64Array(options.outputChannels);
+  // CWE-770: compression can write a vertex of the mesh in far less than a byte of the file.
+  chargeItems(1);
   options.transform.convert(input, output);
   for (const value of output) {
     writer.write(options.outputComponentBits, Math.round(value * (2 ** options.outputComponentBits - 1)));

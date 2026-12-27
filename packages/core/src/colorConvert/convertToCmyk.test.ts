@@ -893,6 +893,33 @@ describe('forms drawn from converted pages', () => {
     expect(forms).toStrictEqual([painted.replace('/M Do', '/PWOPM0 gs\n/M Do\n/PWOPM1 gs'), painted]);
   });
 
+  // ISO 32000-1:2008, 8.6.7: only overprint mode 1 leaves the plates of the zeros in the stroke colour the form starts with, and the converted fill needs mode 0.
+  it.each([
+    { name: 'the state the form starts in', before: '/GS gs', form: '1 0 0 rg 0 0 10 10 re B', drawn: '5' },
+    { name: 'a state the form selects', before: '', form: '/GS gs 1 0 0 rg 0 0 10 10 re B', drawn: '5' },
+    { name: 'a state that a form drawn in another selects', before: '', form: '/GS gs 1 0 0 rg 0 0 10 10 re B', drawn: '6' },
+  ])(
+    'refuses a form that strokes in the DeviceCMYK colour of the page and overprints red in $name, but not one whose stroke has no zero',
+    ({ before, form, drawn }) => {
+      const states = '/ExtGState<</GS<</OP true/op true/OPM 1>>>>';
+      const painting = (content: string): LoadedDocument =>
+        loadDocument(
+          documentBytes(
+            [{ resources: `${states}/XObject<</Fm ${drawn} 0 R>>`, content: `${before} ${content}` }],
+            [
+              { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${states}>>`, form) },
+              { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<</XObject<</Fm 5 0 R>>>>', '/Fm Do') },
+            ],
+          ),
+        );
+      const { error } = refusal(painting('.1 .1 .1 1 K /Fm Do 0 0 0 1 K /Fm Do'), cmykOptions);
+      expect(error).toMatchObject({ name: 'ValidationError', reason: 'overprint-mode-change' });
+      const allowed = painting('.1 .1 .1 1 K /Fm Do');
+      convertToCmyk(allowed, cmykOptions);
+      expect(streamText(allowed, 5)).toMatch(/\/PWOPM0 gs\n0 0 10 10 re B\n\/PWOPM1 gs$/u);
+    },
+  );
+
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space.
   it('converts a page and a form that each paint an inline image mask, which stays as it is', () => {
     const mask = 'BI /W 8 /H 1 /IM true /BPC 1 ID \u000F EI';
@@ -1856,6 +1883,24 @@ describe('luminosity soft masks', () => {
       [`${pageCmyk('rg', '0 1 0')}k 0 0 10 10 re f /Im Do`, pdfName('DeviceCMYK')],
       ['0.59 g 0 0 10 10 re f /Im Do', pdfName('DeviceGray')],
     ]);
+  });
+
+  it('leaves the group object that forms share with a kept mask to the mask', () => {
+    const page = {
+      resources: '/ExtGState<</GS<</SMask<</S/Luminosity/G 6 0 R/BC[0 0 0]>>>>>>/XObject<</A 7 0 R/B 8 0 R>>',
+      content: '/A Do /B Do /GS gs 0 0 10 10 re f',
+    };
+    const forms = [6, 7, 8].map(number => ({
+      number,
+      body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group 9 0 R/Resources<<>>', '1 0 0 rg 0 0 10 10 re f'),
+    }));
+    const group = { number: 9, body: '<</S/Transparency/CS[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/I true>>' };
+    const document = loadDocument(documentBytes([page], [...forms, group]));
+    const { groups } = convertToCmyk(document, cmykOptions);
+    expect([groups.groups, groups.keptLuminosityGroups]).toStrictEqual([2, 1]);
+    const spaces = [6, 7, 8].map(number => expanded(document, entryAt(document, pdfReference(number, 0), ['Group', 'CS'])));
+    expect(spaces).toStrictEqual([[pdfName('CalRGB'), expect.anything()], pdfName('DeviceCMYK'), pdfName('DeviceCMYK')]);
+    expect(entryAt(document, pdfReference(7, 0), ['Group', 'I'])).toStrictEqual({ kind: 'boolean', value: true });
   });
 
   // Every form names the resource dictionary that names them all, so going through them must neither nest once for each nor go through that dictionary again for each.

@@ -1,7 +1,8 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { SampledCmykFunction } from './sampleCmykFunction.ts';
+import type { ConvertedCmykFunction, StitchedChildren, StitchedCmykFunction } from './stitchCmykFunction.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -71,6 +72,8 @@ const children = [
   { number: 9, body: '<</FunctionType 2/Domain[0 1]/C0[0 1 0]/C1[0 0 1]/N 2>>' },
 ];
 
+const wrapper = (functions: string): string => `<</FunctionType 3/Domain[0 1]/Functions ${functions}/Bounds[0.3 0.6]/Encode[0 1 0 1 0 1]>>`;
+
 describe('stitched CMYK functions', () => {
   // ISO 32000-1:2008, 7.10.4 Table 41: a Type 3 function is a dictionary whose Functions array holds one or more subfunctions.
   it.each([
@@ -85,8 +88,8 @@ describe('stitched CMYK functions', () => {
     const document = documentWith([{ number: 6, body }, { number: 7, body: '[]' }, ...children]);
     const source = document.get(pdfReference(6, 0));
     const { children: composed, compose } = recorder();
-    expect(() => stitchCmykFunction(document, source, compose)).toThrow(ValidationError);
-    expect(() => stitchCmykFunction(document, source, compose)).toThrow(expect.objectContaining({ reason: 'color-space' }));
+    expect(() => stitchCmykFunction(document, source, { children: new Map(), key: '' }, compose)).toThrow(ValidationError);
+    expect(() => stitchCmykFunction(document, source, { children: new Map(), key: '' }, compose)).toThrow(expect.objectContaining({ reason: 'color-space' }));
     expect(composed).toStrictEqual([]);
   });
 
@@ -100,7 +103,7 @@ describe('stitched CMYK functions', () => {
       ...children,
     ]);
     const { children: composed, compose } = recorder();
-    const stitched = stitchCmykFunction(document, document.get(pdfReference(6, 0)), compose);
+    const stitched = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '' }, compose);
     expect(composed).toStrictEqual([document.get(pdfReference(8, 0)), document.get(pdfReference(9, 0))]);
     expect(stitched.functions).toStrictEqual([sampled(1), sampled(2)]);
   });
@@ -112,7 +115,7 @@ describe('stitched CMYK functions', () => {
       ...children,
     ]);
     const source = dictionaryAt(document, 6);
-    const { dictionary } = stitchCmykFunction(document, document.get(pdfReference(6, 0)), recorder().compose);
+    const { dictionary } = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '' }, recorder().compose);
     expect(['FunctionType', 'Domain', 'Bounds', 'Encode'].map(name => entry(dictionary, name))).toStrictEqual(
       ['FunctionType', 'Domain', 'Bounds', 'Encode'].map(name => entry(source, name)),
     );
@@ -123,8 +126,8 @@ describe('stitched CMYK functions', () => {
 
   it('writes one sampled stream per subfunction into the wrapper Functions array', () => {
     const document = documentWith([{ number: 6, body: '<</FunctionType 3/Domain[0 1]/Functions[8 0 R 9 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' }, ...children]);
-    const stitched = stitchCmykFunction(document, document.get(pdfReference(6, 0)), recorder().compose);
-    const written = writeCmykFunction(document, stitched);
+    const stitched = stitchCmykFunction(document, document.get(pdfReference(6, 0)), { children: new Map(), key: '' }, recorder().compose);
+    const written = writeCmykFunction(document, stitched, new Map());
     const functions = entry(dictionaryAt(document, written.objectNumber), 'Functions');
     if (functions?.kind !== 'array') {
       throw new Error('the written wrapper has no Functions array');
@@ -138,9 +141,35 @@ describe('stitched CMYK functions', () => {
     expect(entry(dictionaryAt(document, written.objectNumber), 'Bounds')).toStrictEqual(entry(dictionaryAt(document, 6), 'Bounds'));
   });
 
+  it('composes and writes a subfunction once for each key however many Functions entries of however many functions name it', () => {
+    const document = documentWith([{ number: 6, body: wrapper('[8 0 R 9 0 R 8 0 R]') }, { number: 7, body: wrapper('[9 0 R 9 0 R 8 0 R]') }, ...children]);
+    const known: StitchedChildren = new Map();
+    const { children: composed, compose } = recorder();
+    const convert = (number: number, key: string): StitchedCmykFunction =>
+      stitchCmykFunction(document, document.get(pdfReference(number, 0)), { children: known, key }, compose);
+    const [first, second, third] = [convert(6, 'a'), convert(7, 'a'), convert(6, 'b')];
+    expect([first, second, third].map(({ functions }) => functions)).toStrictEqual([
+      [sampled(1), sampled(2), sampled(1)],
+      [sampled(2), sampled(2), sampled(1)],
+      [sampled(3), sampled(4), sampled(3)],
+    ]);
+    expect(composed).toHaveLength(4);
+    const written = new Map<ConvertedCmykFunction, PdfReference>();
+    const references = [first, second].map(item => {
+      const functions = entry(dictionaryAt(document, writeCmykFunction(document, item, written).objectNumber), 'Functions');
+      return functions?.kind === 'array' ? functions.items : [];
+    });
+    const [one, two] = references[0] ?? [];
+    expect(one).not.toStrictEqual(two);
+    expect(references).toStrictEqual([
+      [one, two, one],
+      [two, two, one],
+    ]);
+  });
+
   it('writes a sampled function as one stream', () => {
     const document = documentWith([]);
-    const written = document.get(writeCmykFunction(document, sampled(7)));
+    const written = document.get(writeCmykFunction(document, sampled(7), new Map()));
     expect(written.kind === 'stream' ? [entry(written.dictionary, 'FunctionType'), written.data] : written).toStrictEqual([pdfInteger(0), Uint8Array.of(7)]);
   });
 });

@@ -31,7 +31,7 @@ import { convertsToCmyk, resolveSourceSpace } from './sourceSpace.ts';
 export interface RewriteColorOptions {
   readonly sourceRgbProfile: IccProfile;
   readonly outputProfile: IccProfile;
-  /** 'document' by default: uses the intent in content, initially relativeColorimetric, and an image's Intent when present; standalone colour-space definitions use relativeColorimetric. An explicit ICC intent overrides those choices. */
+  /** 'document' by default: uses the intent in content, initially relativeColorimetric, and an image's Intent when present; a colour that a form, pattern or glyph starts with keeps the intent in force where it was set; standalone colour-space definitions use relativeColorimetric. An explicit ICC intent overrides those choices. */
   readonly intent?: 'document' | RenderingIntent;
   /** Whether to request black-point compensation; true by default. The colour transform applies it only for intents and profiles that support it. */
   readonly blackPointCompensation?: boolean;
@@ -43,7 +43,7 @@ export interface RewriteColorOptions {
   readonly deviceGray?: 'keep' | 'promote-to-cmyk';
   /** How lut8 Lab a and b components are scaled: 'icc' (the default) uses 255, and 'adobe' uses 256. */
   readonly lut8LabEncoding?: Lut8LabEncoding;
-  /** 'preserve-appearance' by default: adds graphics states when converting a zero component under overprint mode 1 requires a mode change. 'refuse' throws ValidationError with reason 'overprint-mode-change' instead. */
+  /** 'preserve-appearance' by default: adds graphics states when converting a zero component under overprint mode 1 requires a mode change. 'refuse' throws ValidationError with reason 'overprint-mode-change' instead, as either does for one operator that fills and strokes, overprinting both, with such a colour and with a DeviceCMYK colour of the document that has a zero component. */
   readonly overprintMode?: 'preserve-appearance' | 'refuse';
   /** 'keep-icc-tagged' by default: keeps RGB DCT and JPX image data with its colour space or a source-profile tag. 'refuse' rejects it; 'transcode' decodes supported RGB JPEGs and writes Flate CMYK, refusing JPEG 2000. */
   readonly compressedRgbImages?: 'keep-icc-tagged' | 'refuse' | 'transcode';
@@ -87,6 +87,9 @@ export interface ColorEntryState {
   readonly overprintMode: number;
   readonly fillConvertedZero: boolean;
   readonly strokeConvertedZero: boolean;
+  /** Whether the fill colour is one the document gives in DeviceCMYK with a zero component, which overprint mode 1 leaves unpainted. */
+  readonly fillKeptZero: boolean;
+  readonly strokeKeptZero: boolean;
   readonly textRenderMode: number;
   /** The font that Tf or a graphics state's Font entry selected last, if any. */
   readonly font?: TextFont | undefined;
@@ -155,6 +158,21 @@ type LookUp = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 /** The first index from `start` on whose `PWIM` name the XObject category of the content's resources does not hold. */
 export type InlineNames = (start: number) => number;
 
+/** A colour that the content set and the profile transform converted, and what the content was given for it. */
+interface ConvertedColor {
+  readonly source: ColorSource;
+  readonly components: ReadonlyArray<number>;
+  /** The operator that sets it, after the pattern name if it takes one. */
+  readonly operator: string;
+  readonly text: string;
+}
+
+/** The converted colours in force, undefined for any other colour. */
+interface ConvertedColors {
+  readonly fill: ConvertedColor | undefined;
+  readonly stroke: ConvertedColor | undefined;
+}
+
 interface RewriteContext {
   readonly document: LoadedDocument;
   /** `convert` rewrites colours and records uses; `uses` only records uses and the graphics state they start in. */
@@ -183,10 +201,16 @@ interface RewriteContext {
   intentInherited: boolean;
   /** The fill and stroke colours in force, as a Do or text-showing operator records them. */
   colors: SiteColors;
+  converted: ConvertedColors;
   /** The selections of a pattern that painted, which are recorded once. */
   readonly painted: Set<Uint8Array>;
   readonly inheritedPaint: { fill: boolean; stroke: boolean };
-  readonly stack: Array<{ readonly state: ColorEntryState; readonly intentInherited: boolean; readonly colors: SiteColors }>;
+  readonly stack: Array<{
+    readonly state: ColorEntryState;
+    readonly intentInherited: boolean;
+    readonly colors: SiteColors;
+    readonly converted: ConvertedColors;
+  }>;
 }
 
 const EXT_G_STATE = pdfName('ExtGState').bytes;
@@ -230,7 +254,8 @@ const nameBytes = (operand: ContentOperand | undefined): Uint8Array => {
 
 const nameText = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
-const intentOf = (bytes: Uint8Array): RenderingIntent => {
+/** The rendering intent that a name in a file gives. */
+export const intentOf = (bytes: Uint8Array): RenderingIntent => {
   const name = nameText(bytes);
   if (name === 'Perceptual') {
     return 'perceptual';
@@ -279,11 +304,7 @@ const updateOverprint = (context: RewriteContext, entries: PdfDictionaryEntries)
   };
 };
 
-const deviceCmyk = (context: RewriteContext, source: ColorSource, values: ReadonlyArray<number>): Array<number> => {
-  if (context.options.pureBlack !== 'convert' && values.every(value => value === 0)) {
-    context.kOnly++;
-    return [0, 0, 0, 1];
-  }
+const transformed = (context: RewriteContext, source: ColorSource, values: ReadonlyArray<number>): Array<number> => {
   const output = new Float64Array(4);
   const intent = context.options.intent === undefined || context.options.intent === 'document' ? context.state.intent : context.options.intent;
   conversionTransform(context.options, source, intent).convert(Float64Array.from(values), output);
@@ -297,12 +318,62 @@ const formatted = (values: ReadonlyArray<number>, operator: string): string =>
 const nameToken = (name: PdfName): string => latin1(serializeObject(name, { fractionDigits: DEFAULT_FRACTION_DIGITS }));
 
 const setSpace = (context: RewriteContext, stroke: boolean, space: SourceSpace): void => {
-  context.state = stroke ? { ...context.state, stroke: space, strokeConvertedZero: false } : { ...context.state, fill: space, fillConvertedZero: false };
+  context.state = stroke
+    ? { ...context.state, stroke: space, strokeConvertedZero: false, strokeKeptZero: false }
+    : { ...context.state, fill: space, fillConvertedZero: false, fillKeptZero: false };
+  setConverted(context, stroke, undefined);
+};
+
+const setConverted = (context: RewriteContext, stroke: boolean, color: ConvertedColor | undefined): void => {
+  context.converted = stroke ? { ...context.converted, stroke: color } : { ...context.converted, fill: color };
+};
+
+/** Notes whether `operands` give a DeviceCMYK colour that conversion keeps a zero component. */
+const setKeptZero = (context: RewriteContext, stroke: boolean, operands: ReadonlyArray<ContentOperand>): void => {
+  const zero = operands.some(operand => numberValue(operand) === 0);
+  context.state = stroke ? { ...context.state, strokeKeptZero: zero } : { ...context.state, fillKeptZero: zero };
 };
 
 const setConvertedZero = (context: RewriteContext, stroke: boolean, values: ReadonlyArray<number>): void => {
-  const zero = values.some(value => value === 0);
+  // Overprint mode 1 goes by the number the file holds, which is the converted one rounded.
+  const zero = values.some(value => formatNumber(value, DEFAULT_FRACTION_DIGITS) === '0');
   context.state = stroke ? { ...context.state, strokeConvertedZero: zero } : { ...context.state, fillConvertedZero: zero };
+};
+
+/** Sets the colour that `components` give in `source` and returns the operator that sets it in DeviceCMYK. */
+const setSourceColor = (context: RewriteContext, stroke: boolean, color: Omit<ConvertedColor, 'text'>): string => {
+  if (context.options.pureBlack !== 'convert' && color.components.every(value => value === 0)) {
+    context.kOnly++;
+    setConverted(context, stroke, undefined);
+    setConvertedZero(context, stroke, [0, 0, 0, 1]);
+    return formatted([0, 0, 0, 1], color.operator);
+  }
+  const values = transformed(context, color.source, color.components);
+  const text = formatted(values, color.operator);
+  setConverted(context, stroke, { ...color, text });
+  setConvertedZero(context, stroke, values);
+  return text;
+};
+
+// ISO 32000-1:2008, 8.6.5.8: the rendering intent applies when an object is painted, so a colour set before an operator that changes the intent is converted again after it.
+const convertAgain = (context: RewriteContext, position: number): void => {
+  for (const stroke of [false, true]) {
+    const color = stroke ? context.converted.stroke : context.converted.fill;
+    const text = color === undefined ? undefined : setSourceColor(context, stroke, color);
+    if (text !== undefined && text !== color?.text) {
+      context.edits.push({ start: position, end: position, text: `\n${text}` });
+    }
+  }
+};
+
+const setIntent = (context: RewriteContext, name: Uint8Array, position: number): void => {
+  const intent = intentOf(name);
+  const changed = intent !== context.state.intent;
+  context.state = { ...context.state, intent };
+  context.intentInherited = false;
+  if (changed) {
+    convertAgain(context, position);
+  }
 };
 
 const selectedSpace = (context: RewriteContext, stroke: boolean): SourceSpace => (stroke ? context.state.stroke : context.state.fill);
@@ -327,10 +398,13 @@ const setColorSpace = (context: RewriteContext, operation: SpannedContentOperati
       setConvertedZero(context, stroke, [0, 0, 0, 1]);
       return selected;
     }
-    const initial = space.kind === 'rgb' ? [0, 0, 0] : [0];
-    const values = deviceCmyk(context, space.source, initial);
-    setConvertedZero(context, stroke, values);
-    return `${selected}\n${formatted(values, stroke ? 'SC' : 'sc')}`;
+    const components = space.kind === 'rgb' ? [0, 0, 0] : [0];
+    return `${selected}\n${setSourceColor(context, stroke, { source: space.source, components, operator: stroke ? 'SC' : 'sc' })}`;
+  }
+  if (space.kind === 'deviceCmyk') {
+    // ISO 32000-1:2008, 8.6.8 Table 74: the initial colour of DeviceCMYK is 0 0 0 1.
+    context.state = stroke ? { ...context.state, strokeKeptZero: true } : { ...context.state, fillKeptZero: true };
+    return undefined;
   }
   if (space.kind === 'deviceGray' && context.options.deviceGray === 'promote-to-cmyk') {
     setConvertedZero(context, stroke, [0, 0, 0, 1]);
@@ -345,12 +419,22 @@ const setColorSpace = (context: RewriteContext, operation: SpannedContentOperati
     : undefined;
 };
 
-/** The DeviceCMYK components of the colour that `operands` give in `space`, or undefined for a space whose colours stay as they are. */
-const convertedColor = (context: RewriteContext, space: SourceSpace, operands: ReadonlyArray<ContentOperand>): Array<number> | undefined => {
+/** Sets the colour that `operands` give in `space` and returns the operator that sets it in DeviceCMYK, or undefined for a space whose colours stay as they are. */
+const setColorIn = (
+  context: RewriteContext,
+  target: { readonly stroke: boolean; readonly space: SourceSpace; readonly operator: string },
+  operands: ReadonlyArray<ContentOperand>,
+): string | undefined => {
+  const { stroke, space, operator } = target;
   if (space.kind === 'rgb' || space.kind === 'gray') {
-    return deviceCmyk(context, space.source, colorValues(operands, space.kind === 'rgb' ? 3 : 1));
+    return setSourceColor(context, stroke, { source: space.source, components: colorValues(operands, space.kind === 'rgb' ? 3 : 1), operator });
   }
-  return convertsToCmyk(context.options.deviceGray, space) ? [0, 0, 0, 1 - (colorValues(operands, 1)[0] ?? 0)] : undefined;
+  if (!convertsToCmyk(context.options.deviceGray, space)) {
+    return undefined;
+  }
+  const values = [0, 0, 0, 1 - (colorValues(operands, 1)[0] ?? 0)];
+  setConvertedZero(context, stroke, values);
+  return formatted(values, operator);
 };
 
 const setComponents = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
@@ -358,21 +442,19 @@ const setComponents = (context: RewriteContext, operation: SpannedContentOperati
   const stroke = operator === operator.toUpperCase();
   const space = selectedSpace(context, stroke);
   const last = operands.at(-1);
-  if (space.kind === 'pattern') {
-    // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern takes its colour, in the underlying colour space of the Pattern space, from the operands before its name; a coloured one has none.
-    const converted =
-      context.patternSpace === undefined || space.underlying === undefined || operands.length < 2 || last?.kind !== 'name'
-        ? undefined
-        : convertedColor(context, space.underlying, operands.slice(0, -1));
-    setConvertedZero(context, stroke, converted ?? []);
-    return converted === undefined || last?.kind !== 'name' ? undefined : formatted(converted, `${nameToken(last)} ${operator}`);
-  }
-  const converted = convertedColor(context, space, operands);
-  if (converted === undefined) {
+  if ((space.kind === 'pattern' ? space.underlying : space)?.kind === 'deviceCmyk') {
+    setKeptZero(context, stroke, operands);
     return undefined;
   }
-  setConvertedZero(context, stroke, converted);
-  return formatted(converted, operator);
+  if (space.kind === 'pattern') {
+    // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern takes its colour, in the underlying colour space of the Pattern space, from the operands before its name; a coloured one has none.
+    setConverted(context, stroke, undefined);
+    setConvertedZero(context, stroke, []);
+    return context.patternSpace === undefined || space.underlying === undefined || operands.length < 2 || last?.kind !== 'name'
+      ? undefined
+      : setColorIn(context, { stroke, space: space.underlying, operator: `${nameToken(last)} ${operator}` }, operands.slice(0, -1));
+  }
+  return setColorIn(context, { stroke, space, operator }, operands);
 };
 
 const directRgb = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string => {
@@ -382,10 +464,7 @@ const directRgb = (context: RewriteContext, operation: SpannedContentOperation<M
     return invalid('DefaultRGB is not an RGB colour space');
   }
   setSpace(context, stroke, space);
-  const values = colorValues(operation.operands, 3);
-  const converted = deviceCmyk(context, space.source, values);
-  setConvertedZero(context, stroke, converted);
-  return formatted(converted, stroke ? 'K' : 'k');
+  return setSourceColor(context, stroke, { source: space.source, components: colorValues(operation.operands, 3), operator: stroke ? 'K' : 'k' });
 };
 
 const directGray = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
@@ -418,7 +497,7 @@ const inlineResourceName = (context: RewriteContext): string => {
 const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
   const { operator } = operation;
   if (operator === 'q') {
-    context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors });
+    context.stack.push({ state: context.state, intentInherited: context.intentInherited, colors: context.colors, converted: context.converted });
     return;
   }
   if (operator === 'Q') {
@@ -429,11 +508,11 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
     context.state = saved.state;
     context.intentInherited = saved.intentInherited;
     context.colors = saved.colors;
+    context.converted = saved.converted;
     return;
   }
   if (operator === 'ri') {
-    context.state = { ...context.state, intent: intentOf(nameBytes(operation.operands[0])) };
-    context.intentInherited = false;
+    setIntent(context, nameBytes(operation.operands[0]), operation.end);
     return;
   }
   if (operator === 'gs') {
@@ -441,8 +520,7 @@ const updateGraphicsState = (context: RewriteContext, operation: SpannedContentO
     if (entries !== undefined) {
       const intent = deref(context, entries.get(RENDERING_INTENT));
       if (intent?.kind === 'name') {
-        context.state = { ...context.state, intent: intentOf(intent.bytes) };
-        context.intentInherited = false;
+        setIntent(context, intent.bytes, operation.end);
       }
       // ISO 32000-1:2008, Table 58: a graphics state's Font entry is an array whose first element is an indirect reference to a font dictionary.
       const font = deref(context, entries.get(FONT));
@@ -624,7 +702,8 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
     return directGray(context, operation);
   }
   if (operator === 'k' || operator === 'K') {
-    setSpace(context, operator === 'K', { kind: 'untouched' });
+    setSpace(context, operator === 'K', { kind: 'deviceCmyk' });
+    setKeptZero(context, operator === 'K', operation.operands);
     return undefined;
   }
   if (operator === 'cs' || operator === 'CS') {
@@ -649,7 +728,12 @@ const needsNeutralisation = (context: RewriteContext, fill: boolean, stroke: boo
   if (state.overprintMode !== 1) {
     return false;
   }
-  return (fill && state.fillOverprint && state.fillConvertedZero) || (stroke && state.strokeOverprint && state.strokeConvertedZero);
+  const needed = (fill && state.fillOverprint && state.fillConvertedZero) || (stroke && state.strokeOverprint && state.strokeConvertedZero);
+  // ISO 32000-1:2008, 8.4.5, Table 58: OPM holds for the whole operator, so one that fills with one colour and strokes with the other has no mode that suits both.
+  if (needed && ((fill && state.fillOverprint && state.fillKeptZero) || (stroke && state.strokeOverprint && state.strokeKeptZero))) {
+    throw new ValidationError('one operator paints with a converted and a DeviceCMYK colour that need different overprint modes', 'overprint-mode-change');
+  }
+  return needed;
 };
 
 const neutralise = (context: RewriteContext, start: number, end: number): void => {
@@ -714,6 +798,8 @@ export const DEFAULT_STATE: ColorEntryState = {
   overprintMode: 0,
   fillConvertedZero: false,
   strokeConvertedZero: false,
+  fillKeptZero: false,
+  strokeKeptZero: false,
   textRenderMode: 0,
 };
 
@@ -758,6 +844,7 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: { 
   state: config.initialState ?? DEFAULT_STATE,
   intentInherited: true,
   colors: { fill: 'inherited', stroke: 'inherited' },
+  converted: { fill: undefined, stroke: undefined },
   painted: new Set(),
   inheritedPaint: { fill: false, stroke: false },
   stack: [],

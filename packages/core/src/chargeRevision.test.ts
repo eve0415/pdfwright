@@ -76,6 +76,8 @@ const expectedInputs = {
   sharedPagesSource: '3a5dffe53b82b3b0bdfb0f870c47d07a63c7e230f8833e4d0edba362677de1d1',
   matteSource: 'c6cc966fec570d5e23b88cc3742a36d64bffac69b506bb987b378e5300828307',
   sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
+  conversionFunctionsSource: '9c29278a5eb8e9db97ea9c0a5b49f7132c15bd1bdb31f9594190a53dbf86f3d9',
+  sharedShadingsSource: 'aef92df1baabd7ab793e8e8c2196b815c51ad8ba7d3f79d92078ef5875e343cd',
   inlineLzwAppearancesSource: 'fefb54981be20157cfe88ccec15d0312c1c1a6da8db0e6ee9772b4e533afb646',
   sharedAppearancesSource: '0698a62769272bfabca49984de8597782a7a09bc80c7f2ce2f9019631d4543cd',
   sharedAnnotsSource: '1e743672d2bff78aeaaa07d197d0e536904061bfa72aecd59c15fe8e0fa1d210',
@@ -428,6 +430,47 @@ const categorySpot = (name: string): string => `[/Separation/${name}/DeviceCMYK<
 const categoryResources = (spaces: number): string => `/Font 20 0 R/XObject 21 0 R/ColorSpace ${String(spaces)} 0 R/ExtGState<</M 23 0 R>>`;
 const categoryPage = (resources: string, annotation: number): string =>
   `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources ${resources}/Contents 4 0 R/Annots[${String(annotation)} 0 R]>>`;
+
+// A page whose functions and meshes conversion samples and refines: a DeviceN space of two colorants in a calculator function, an axial shading in a stitching function that names one step twice, a Coons patch in DeviceRGB whose first side bulges, a triangle in calibrated gray and, in a luminosity mask, an axial shading in the calculator function of a stitching function.
+const conversionFunctionsSource = (): Uint8Array<ArrayBuffer> => {
+  const patch = [0, 100, 100, 60, 133, 60, 166, 100, 199, 133, 199, 166, 199, 199, 199, 199, 166, 199, 133, 199, 100, 166, 100, 133, 100];
+  const colors = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+  const stitching = '<</FunctionType 3/Domain[0 1]/Functions[7 0 R 7 0 R]/Bounds[.5]/Encode[0 1 1 0]>>';
+  const mesh = '/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 255 0 255 0 1';
+  const group = '/Type/XObject/Subtype/Form/BBox[0 0 200 200]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</Shading<</S 6 0 R>>>>';
+  const axial = `<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 200 0]/Function ${stitching}>>`;
+  return onePage(
+    '/ColorSpace<</N[/DeviceN[/A/B]/DeviceRGB 5 0 R]>>/Shading<</S 6 0 R/P 8 0 R/G 9 0 R>>/ExtGState<</M<</SMask<</S/Luminosity/G 10 0 R>>>>>>',
+    '/N cs .5 .5 scn 0 0 10 10 re f /S sh /P sh /G sh /M gs 0 0 10 10 re f',
+    [
+      { number: 5, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ 2 copy mul }') },
+      { number: 6, body: axial },
+      { number: 7, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{ .3 lt { 1 .5 0 } { 0 .5 1 } ifelse }') },
+      { number: 8, body: streamBody(`/ShadingType 6/ColorSpace/DeviceRGB${mesh} 0 1 0 1]`, String.fromCodePoint(...patch, ...colors)) },
+      {
+        number: 9,
+        body: streamBody(
+          `/ShadingType 4/ColorSpace[/CalGray<</WhitePoint[0.9505 1 1.089]>>]${mesh}]`,
+          String.fromCodePoint(0, 0, 0, 0, 0, 200, 0, 128, 0, 0, 200, 255),
+        ),
+      },
+      { number: 10, body: streamBody(group, '/S sh') },
+    ],
+  );
+};
+
+// A page and a form whose Resources name one Shading and one Pattern category, which hold a shading directly and in a shading pattern, both of one function.
+const sharedShadingsSource = (): Uint8Array<ArrayBuffer> => {
+  const shading = '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function 8 0 R>>';
+  const categories = '/Shading 6 0 R/Pattern 7 0 R';
+  const paint = '/S sh /Pattern cs /P scn 0 0 10 10 re f';
+  return onePage(`${categories}/XObject<</Fm 5 0 R>>`, `${paint} /Fm Do`, [
+    { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<${categories}>>`, paint) },
+    { number: 6, body: `<</S ${shading}>>` },
+    { number: 7, body: `<</P<</PatternType 2/Shading ${shading}>>>>` },
+    { number: 8, body: '<</FunctionType 2/Domain[0 1]/C0[1 .5 0]/C1[0 .5 1]/N 1>>' },
+  ]);
+};
 
 // Three pages, two that name one Resources object and one whose own Resources name the same font and XObject categories beside colour spaces of its own, each with an annotation, two of which name one appearance subdictionary. Their graphics state sets a luminosity mask whose group draws an RGB image, whose soft mask has the entries `softMask`, and a form that draws it again.
 const sharedPagesSource = (softMask = ''): Uint8Array<ArrayBuffer> => {
@@ -4680,6 +4723,8 @@ const inputs = {
   sharedConversionSource: sharedConversionPage(),
   sharedPagesSource: sharedPagesSource(),
   matteSource: sharedPagesSource('/Matte[0 0 0]'),
+  conversionFunctionsSource: conversionFunctionsSource(),
+  sharedShadingsSource: sharedShadingsSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   sharedAppearancesSource: sharedAppearancesSource(),
   sharedAnnotsSource: sharedAnnotsSource('/Resources<<>>'),
@@ -6418,6 +6463,10 @@ const chargeMeasurements = () => {
       }),
     // Two names for one DeviceN space sample its tint transform once, and the forms and appearances that take the same new Resources copy their entries once; the Separation space and the shading in Resources that two pages share are sampled once too.
     'convertToCmyk.shared': () => charged(inputs.sharedConversionSource, document => convertToCmyk(document, conversionOptions)),
+    // The functions and meshes of a page, in which each function is sampled once however often it is named.
+    'convertToCmyk.functions': () => charged(inputs.conversionFunctionsSource, document => convertToCmyk(document, conversionOptions)),
+    // A Shading and a Pattern category that a page and a form name, whose entries are gone through again for the form.
+    'convertToCmyk.sharedShadings': () => charged(inputs.sharedShadingsSource, document => convertToCmyk(document, conversionOptions)),
     // Pages that share Resources, categories and appearances, under a luminosity mask whose group and form are copied with gray images.
     'convertToCmyk.sharedPages': () => charged(inputs.sharedPagesSource, document => convertToCmyk(document, conversionOptions)),
     'convertToCmyk.maskImageBytes': () => {

@@ -152,6 +152,94 @@ describe('image masks under overprint mode 1', () => {
   });
 });
 
+// ISO 32000-1:2008, 8.6.5.8: the rendering intent is that in force when an object is painted.
+describe('the rendering intent that content is painted with', () => {
+  const RESOURCES = '/ExtGState<</Abs<</RI/AbsoluteColorimetric>>/On<</OP true/op true/OPM 1>>>>/ColorSpace<</CS[/ICCBased 5 0 R]>>';
+  const text = (content: string, options = {}): string => latin1Text(rewrite(content, RESOURCES, options).bytes);
+  const absolute = (color: string): string => text(`/AbsoluteColorimetric ri ${color}`).slice('/AbsoluteColorimetric ri '.length);
+  const path = '0 0 10 10 re B';
+  const FILL = '1 0 0 rg';
+  const STROKE = '/CS CS .2 .4 .6 SC';
+
+  it.each([
+    { name: 'ri', change: '/AbsoluteColorimetric ri' },
+    { name: 'the RI of a graphics state', change: '/Abs gs' },
+  ])('converts colours set before it again after $name', ({ change }) => {
+    expect(absolute(FILL)).not.toBe(text(FILL));
+    const stroke = absolute(STROKE).replace('/DeviceCMYK CS ', '');
+    expect(text(`${FILL} ${STROKE} ${change} ${path}`)).toBe(`${text(FILL)} ${text(STROKE)} ${change}\n${absolute(FILL)}\n${stroke} ${path}`);
+  });
+
+  it('converts the lookup of an inline image with the one in force', () => {
+    const image = 'BI /W 1 /H 1 /BPC 8 /CS [/Indexed/DeviceRGB 0<E6E6FF>] ID \u0000 EI';
+    const converted = text(image, { intent: 'absoluteColorimetric' });
+    expect(converted).not.toBe(text(image));
+    expect(text(`/AbsoluteColorimetric ri ${image}`)).toBe(`/AbsoluteColorimetric ri ${converted}`);
+  });
+
+  it('keeps the colour and the intent that Q restores', () => {
+    const changed = `/AbsoluteColorimetric ri\n${absolute(FILL)} ${path} Q`;
+    expect(text(`${FILL} q /AbsoluteColorimetric ri ${path} Q /RelativeColorimetric ri ${path}`)).toBe(
+      `${text(FILL)} q ${changed} /RelativeColorimetric ri ${path}`,
+    );
+  });
+
+  it.each([
+    { name: 'exact black', color: '0 0 0 rg', options: {} },
+    { name: 'a DeviceCMYK colour set after a converted one', color: `${FILL} 0 1 0 0 k`, options: {} },
+    { name: 'a colour converted with a chosen intent', color: FILL, options: { intent: 'perceptual' } },
+    { name: 'a colour converted with the intent selected again', color: `${FILL} /RelativeColorimetric ri`, options: {}, change: '/RelativeColorimetric ri' },
+  ])('leaves $name as it is', ({ color, options, change = '/AbsoluteColorimetric ri' }) => {
+    expect(text(`${color} ${change} ${path}`, options)).toBe(`${text(color, options)} ${change} ${path}`);
+  });
+
+  it('takes the zero components that overprint mode 1 goes by from the colour converted last', () => {
+    // This teal has a zero component under the absolute intent alone.
+    const color = '0 .7 .8 rg';
+    expect([text(color), absolute(color)]).toStrictEqual([expect.not.stringMatching(/(?:^| )0 /u), expect.stringMatching(/(?:^| )0 /u)]);
+    expect(text(`/On gs ${color} /AbsoluteColorimetric ri 0 0 1 1 re f`)).toBe(
+      `/On gs ${text(color)} /AbsoluteColorimetric ri\n${absolute(color)} /PWOPM0 gs\n0 0 1 1 re f\n/PWOPM1 gs`,
+    );
+  });
+});
+
+// ISO 32000-1:2008, 8.6.7: overprint mode 1 leaves the ink below a component written as 0.
+describe('paths under overprint mode 1', () => {
+  const resources = '/ExtGState<</On<</OP true/op true/OPM 1>>>>';
+
+  it('brackets a colour with a component that converts to less than half of the last digit written, which the content holds as 0', () => {
+    const result = rewrite('/On gs 0 0.675 0.975 rg 0 0 10 10 re f', resources);
+    expect(latin1Text(result.bytes)).toMatch(/^\/On gs 0\.68001 0\.18777 0 0\.0001 k \/PWOPM0 gs\n0 0 10 10 re f\n\/PWOPM1 gs$/u);
+  });
+
+  // Table 58: OPM holds for a whole operator. The converted red needs mode 0, and mode 0 would paint the plates that the zeros of a DeviceCMYK colour leave.
+  it.each([
+    { name: 'a DeviceCMYK stroke', content: '1 0 0 rg 0 0 0 1 K', paint: '0 0 10 10 re B' },
+    { name: 'a DeviceCMYK fill under text', content: '0 0 0 1 k 1 0 0 RG 2 Tr', paint: '(a) Tj' },
+    { name: 'the initial colour of a DeviceCMYK space', content: '1 0 0 rg /DeviceCMYK CS', paint: '0 0 10 10 re b*' },
+    { name: 'components in a DeviceCMYK space of the resources', content: '1 0 0 rg /C CS .1 0 .1 .1 SC', paint: '0 0 10 10 re b' },
+    { name: 'an uncoloured pattern given in DeviceCMYK', content: '1 0 0 rg /P CS .1 .1 .1 0 /T SCN', paint: '0 0 10 10 re B*' },
+  ])('refuses one operator that overprints converted red and $name', ({ content, paint }) => {
+    const spaces = `${resources}/ColorSpace<</C/DeviceCMYK/P[/Pattern/DeviceCMYK]>>`;
+    expect(() => rewrite(`/On gs ${content} ${paint}`, spaces)).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'overprint-mode-change' }));
+  });
+
+  it.each([
+    { name: 'a DeviceCMYK stroke without a zero component', state: 'On', content: '.1 .1 .1 1 K', paint: 'B', bracketed: true },
+    { name: 'a DeviceCMYK stroke that is not overprinted', state: 'Fill', content: '0 0 0 1 K', paint: 'B', bracketed: true },
+    { name: 'a DeviceCMYK stroke that the operator does not paint', state: 'On', content: '0 0 0 1 K', paint: 'f', bracketed: true },
+    { name: 'a DeviceGray stroke set after a DeviceCMYK one', state: 'On', content: '0 0 0 1 K 0 G', paint: 'B', bracketed: true },
+    { name: 'a converted fill that is not overprinted', state: 'Stroke', content: '0 0 0 1 K', paint: 'B', bracketed: false },
+  ])('brackets converted red painted beside $name with overprint mode 0: $bracketed', ({ state, content, paint, bracketed }) => {
+    const states = '/ExtGState<</On<</OP true/op true/OPM 1>>/Fill<</OP false/op true/OPM 1>>/Stroke<</OP true/op false/OPM 1>>>>';
+    const red = latin1Text(rewrite('1 0 0 rg').bytes);
+    const path = `0 0 10 10 re ${paint}`;
+    expect(latin1Text(rewrite(`/${state} gs 1 0 0 rg ${content} ${path}`, states).bytes)).toBe(
+      `/${state} gs ${red} ${content} ${bracketed ? `/PWOPM0 gs\n${path}\n/PWOPM1 gs` : path}`,
+    );
+  });
+});
+
 // ISO 32000-1:2008, 8.9.7: an inline image can name a colour space of the ColorSpace resources.
 describe('inline images in a colour space of the resources', () => {
   const WHITE_POINT = '/WhitePoint[0.9505 1 1.089]';
