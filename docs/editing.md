@@ -18,7 +18,7 @@ A page whose `Resources` cannot be parsed or is not a dictionary still loads, an
 
 ### Content that leaves a scope open
 
-`appendContent` reads the content a page already has, so that new content starts in the graphics state the page starts with even when that content leaves a `q`, a path, a text object or a marked-content sequence open, or restores more states than it saves. A page whose content cannot be read, an operand nested deeper than `maxNesting` included, leaves an inline image without its `ID` or `EI`, or restores 28 or more states it never saved, is refused with `ValidationError` reason `page-content-unchecked`. Pass `isolate: false` to append without reading that content, in whatever graphics state it leaves.
+`appendContent` reads the content a page already has, so that new content starts in the graphics state the page starts with even when that content leaves a `q`, a path, a text object or a marked-content sequence open, or restores more states than it saves. A page whose content cannot be read, an operand nested deeper than `maxNesting` included, leaves an inline image without its `ID` or `EI`, or restores 28 or more states it never saved, is refused with `ValidationError` reason `page-content-unchecked`. Pass `isolate: false` to append without reading that content, in whatever graphics state it leaves. That state can hold overprint mode 1, under which a paint of all-zero DeviceCMYK marks no plate (ISO 32000-1:2008, 8.6.7), so such a paint is refused with reason `invisible-overprint` unless `graphicsState` first sets `overprintMode: 0` or the overprint flag of the paint to `false`, or the paint passes `acknowledgeInvisibleOverprint`. `overprintStroke` alone is refused there, as in a group, since it would also set the inherited flag of fills.
 
 On a page whose content restores more states than it saves, the append can change how that content itself looks: each `Q` with no `q` of its own then restores the state the page starts with, where readers otherwise ignore it, so what the page draws after it loses the transform, clip and colours set before it. `isolate: false` leaves that drawing as it was.
 
@@ -48,7 +48,7 @@ The same clause gives 65,535 as the maximum generation number. A full rewrite of
 
 ### Page box validation
 
-`save({ fractionDigits })` validates changed page boxes using the coordinates it will write. It throws `ValidationError` if a changed box has zero area or extends outside MediaBox. Unchanged input boxes are preserved without validation. When an edit changes the MediaBox and an unchanged box that lay inside the source's MediaBox extends beyond the new one, the save keeps that box and reports `page-box-outside-media-box` in the save result's `warnings`, naming the page's object.
+`save({ fractionDigits })` validates changed page boxes using the coordinates it will write. It throws `ValidationError` if a changed box has zero area or extends outside MediaBox. Unchanged input boxes are preserved without validation. When an edit changes the MediaBox and an unchanged box that lay inside the source's MediaBox extends beyond the new one, the save keeps that box and reports `page-box-outside-media-box` in the save result's `warnings`, naming the page's object. It does the same for a CropBox that the page comes to inherit when its own is removed.
 
 ### Deleting objects
 

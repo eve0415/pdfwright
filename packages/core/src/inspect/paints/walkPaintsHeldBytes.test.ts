@@ -140,6 +140,7 @@ const documentHolders = (objectNumbers: number): Record<string, readonly [number
   'The document warnings': [0, 0],
   'The edited objects': [0, 0],
   'The endstream index': [0, 0],
+  'The table of shared resources': [0, 0],
 });
 
 // The class, reason and holder of what walking the first page of `bytes`, loaded under `load`, under `options` throws, the holder being what its detail names before "would hold"; undefined when it returns. `visit` runs at each paint with the document.

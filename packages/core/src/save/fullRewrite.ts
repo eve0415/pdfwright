@@ -584,7 +584,7 @@ export class FullRewriter {
     if (xrefNumber !== undefined) {
       this.entries.set(xrefNumber, { objectNumber: xrefNumber, type: 1, field: offset, generation: 0 });
     }
-    // The objects the rewrite read and left out were charged when they were read, so only the numbers the source has no object for are charged here, once for the layout kept, and refused before their rows are generated when the allowance has no room for them.
+    // The objects the rewrite read and left out were charged when they were read, so only the numbers the source has no object for are charged here, before their rows are generated and for each layout, a packed one that is then discarded included.
     let left = 0;
     for (const number of this.input.store.index.inUse()) {
       if (number < size && !this.entries.has(number)) {
@@ -592,14 +592,10 @@ export class FullRewriter {
       }
     }
     const meter = currentMeter();
-    const charge = (unused - left) * UNUSED_ROW_CHARGE;
-    if (charge > meter.remaining) {
-      meter.refuse();
-    }
+    meter.charge((unused - left) * UNUSED_ROW_CHARGE);
     const trailer = this.trailer(size);
     if (xrefNumber === undefined) {
       writeCoveringTable(emitter.writer, this.entries, size, meter);
-      meter.charge(charge);
       const pair = savedIdentifier(this.input, this.emitter, () => this.serializeDictionary(trailer));
       if (pair !== undefined) {
         trailer.set(TRAILER_KEYS.id, idArray(pair));
@@ -610,11 +606,7 @@ export class FullRewriter {
     }
     // Table 17, Index: "Default value: [0 Size]", the range the stream covers, so it is left out.
     const dictionary = parsedDictionaryEntries([[TYPE, pdfName('XRef')], ...trailer.entries()]);
-    const written = this.writeCrossReferenceStream(xrefNumber, offset, dictionary, generate);
-    if (typeof written === 'number') {
-      meter.charge(charge);
-    }
-    return written;
+    return this.writeCrossReferenceStream(xrefNumber, offset, dictionary, generate);
   }
 
   private writeLayout(packed: PackedObjects<RewriteCandidate> | undefined, reread?: OperationBudgets): SaveWarning | undefined {

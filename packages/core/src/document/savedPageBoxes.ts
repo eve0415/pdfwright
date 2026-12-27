@@ -126,6 +126,12 @@ const tolerated = <Value>(read: () => Value): Value | undefined => {
 const unchangedBox = (store: ObjectStore, edited: ObjectResolver, entry: BoxEntry): boolean =>
   tolerated(() => sameBox(store, ownBox(store, entry.owner, entry.name), edited, entry)) ?? false;
 
+// Whether the box a page has is another than the one it had in the source, as the CropBox it inherits once its own is removed.
+const replacedBox = (store: ObjectStore, edited: ObjectResolver, page: PageEntry, { entry, cache }: { entry: BoxEntry; cache: InheritedCache }): boolean => {
+  const source = tolerated(() => boxEntry(store, page, { name: entry.name, cache }));
+  return source === undefined || !(tolerated(() => sameBox(store, source.value, edited, entry)) ?? false);
+};
+
 const rectangleOf = (resolver: ObjectResolver, entry: BoxEntry | undefined): PageRectangle | undefined =>
   entry === undefined ? undefined : readPageRectangle(resolver, entry.value, `the ${entry.name}`);
 
@@ -156,7 +162,7 @@ const editedTree = (page: PageEntry, changes: ReadonlyMap<number, ObjectChange>,
   return edited;
 };
 
-/** Validates changed page boundaries against their written coordinates, preserving unchanged input boxes, and warns of each page where a changed MediaBox leaves an unchanged box outside it that lay inside the source's. */
+/** Validates changed page boundaries against their written coordinates, preserving unchanged input boxes, and warns of each page where a changed MediaBox leaves an unchanged box, or a CropBox the page comes to inherit unchanged, outside it that lay inside the source's. */
 export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<PageEntry>, context: SavedBoxContext, warnings: Array<SaveWarning>): void => {
   const edited = editedResolver(store, context.changes);
   const resolver = savedResolver(store, context);
@@ -180,6 +186,7 @@ export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<
       });
     }
     const left: Array<BoxName> = [];
+    let inheritedCrop = false;
     for (const name of ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const) {
       const entry = boxEntry(edited, page, { name, cache: editedCache });
       if (entry === undefined) {
@@ -189,7 +196,12 @@ export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<
         const box = earlier === undefined || name === 'MediaBox' ? undefined : tolerated(() => rectangleOf(edited, entry));
         const now = box === undefined ? undefined : tolerated(() => rectangleOf(resolver, boxEntry(resolver, page, { name: 'MediaBox', cache })));
         if (earlier !== undefined && box !== undefined && now !== undefined && inside(box, earlier) && !inside(box, now)) {
-          left.push(name);
+          // Only MediaBox and CropBox are inherited, so another box the page has is its own, compared above.
+          if (name === 'CropBox' && replacedBox(store, edited, page, { entry, cache: sourceCache })) {
+            inheritedCrop = true;
+          } else {
+            left.push(name);
+          }
         }
         continue;
       }
@@ -204,11 +216,12 @@ export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<
         readPageRectangle(resolver, mediaWritten?.value ?? { kind: 'null' }, 'the MediaBox'),
       );
     }
-    if (left.length > 0) {
+    if (left.length > 0 || inheritedCrop) {
       const { objectNumber } = page.reference;
+      const boxes = [...(left.length > 0 ? [`its unchanged ${left.join(', ')}`] : []), ...(inheritedCrop ? ['the CropBox it now inherits'] : [])].join(' and ');
       warnings.push({
         code: 'page-box-outside-media-box',
-        detail: `the changed MediaBox of page ${String(objectNumber)} leaves its unchanged ${left.join(', ')} extending beyond it`,
+        detail: `the changed MediaBox of page ${String(objectNumber)} leaves ${boxes} extending beyond it`,
         objectNumber,
       });
     }

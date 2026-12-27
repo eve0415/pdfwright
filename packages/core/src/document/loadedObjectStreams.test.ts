@@ -122,7 +122,7 @@ const meteredRewrite = (count: number, layout: 'sparse' | 'dense', parsedObjectC
     for (const [stream] of objectStreams.entries()) {
       document.set(pdfReference(firstMember(stream), 0), pdfInteger(stream));
     }
-    return withOperation([document], { maxProcessedBytes: 1_000_000, maxImageBytes: 1 }, () => {
+    return withOperation([document], { maxProcessedBytes: 2_000_000, maxImageBytes: 1 }, () => {
       const saved = document.save(options);
       return { saved, charge: currentMeter().used };
     });
@@ -149,14 +149,18 @@ describe('object streams in loaded saves', () => {
     [72, undefined],
     [24, 0],
     [72, 0],
-  ] as const)('charges a sparse rewrite of %i members once when packing falls back (cache %s)', (count, cache) => {
-    const save = meteredRewrite(count, 'sparse', cache);
-    const ordinary = save(preserve);
-    const fallback = save(full);
-    expect(fallback.saved.warnings.map(warning => warning.code)).toStrictEqual(['object-streams-skipped']);
-    expect(fallback.saved.toBytes()).toStrictEqual(ordinary.saved.toBytes());
-    expect(fallback.charge).toBe(ordinary.charge);
-  });
+  ] as const)(
+    'charges the objects of a sparse rewrite of %i members once and its cross-reference rows for both layouts when packing falls back (cache %s)',
+    (count, cache) => {
+      const save = meteredRewrite(count, 'sparse', cache);
+      const ordinary = save(preserve);
+      const fallback = save(full);
+      expect(fallback.saved.warnings.map(warning => warning.code)).toStrictEqual(['object-streams-skipped']);
+      expect(fallback.saved.toBytes()).toStrictEqual(ordinary.saved.toBytes());
+      // The members are 256 numbers apart, and each of the 255 between two costs 32 in the rows of the packed layout, which are generated before its length is known.
+      expect(fallback.charge).toBe(ordinary.charge + count * 255 * 32);
+    },
+  );
 
   it.each([
     [72, 63_755],
@@ -249,7 +253,7 @@ describe('object streams in loaded saves', () => {
     const spent = (options: typeof full | typeof preserve) => {
       const document = loadDocument(source.bytes, { parsedObjectCacheBytes: 0 });
       document.set(pdfReference(10, 0), pdfName('Revised'));
-      return withOperation([document], { maxProcessedBytes: 1_000_000, maxImageBytes: 1 }, () => {
+      return withOperation([document], { maxProcessedBytes: 2_000_000, maxImageBytes: 1 }, () => {
         const saved = document.save(options);
         return { saved, bytes: currentMeter().used };
       });
@@ -405,7 +409,7 @@ describe('object streams in loaded saves', () => {
     ).bytes;
     const save = (options: typeof full | typeof preserve) => {
       const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
-      return withOperation([document], { maxProcessedBytes: 1_000_000, maxImageBytes: 1 }, () => {
+      return withOperation([document], { maxProcessedBytes: 2_000_000, maxImageBytes: 1 }, () => {
         const saved = document.save(options);
         return { saved, bytes: currentMeter().used };
       });

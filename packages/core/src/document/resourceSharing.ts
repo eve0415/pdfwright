@@ -1,8 +1,10 @@
+import type { ElasticCount } from '../error/heldCount.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { EditedObjects } from './editedObjects.ts';
 import type { PageEntry, TreeNode } from './pageTree.ts';
 
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { ElasticHolding } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
 import { dictionaryOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -17,6 +19,14 @@ const CATEGORY_KEYS = CATEGORIES.map(category => ({ category, key: pdfName(categ
 
 const RESOURCES = pdfName('Resources').bytes;
 
+// What a page read, a key it reaches or the object it reads that through, a key counted, an object pages read their keys through, a page tree node and an object number kept are each counted at. Measured on Node 26 on 20,000 pages, the whole held 0.74 to 0.94 of the count where each page or its one node names Resources of its own, and less where pages share a node.
+const PAGE_BYTES = 144;
+const REACHED_BYTES = 48;
+const COUNTED_KEY_BYTES = 72;
+const DEPENDED_BYTES = 224;
+const NODE_BYTES = 96;
+const NUMBER_BYTES = 40;
+
 // The keys of the indirect Resources object and category objects that one page or page tree node names, undefined when it has no Resources, or that an object read for them does not parse.
 type Named = ReadonlyArray<string> | 'damaged' | undefined;
 
@@ -27,11 +37,14 @@ interface Reach {
   readonly through: number | undefined;
 }
 
+const reachedBy = ({ keys, through }: Reach): number => keys.length + (through === undefined ? 0 : 1);
+
 const categoryKey = (category: ResourceCategory, reference: PdfReference): string => `${category} ${referenceKey(reference)}`;
 
 /**
  * How many pages of a document reach each indirect Resources object and each indirect category object of one, for telling whether an object may be changed in place for one page (ISO 32000-1:2008, 7.8.3).
  * A question reads pages only until it finds one that shares the object, and each page read is kept, so that the questions of a document's pages together read each page once; an edit has the pages that read the edited object read again at the next question.
+ * Under the count of a bounded call (`holdIn`), pages that do not fit in its room are not kept, and a question then reads every page it asks about again.
  */
 export class ResourceSharing {
   private readonly objects: EditedObjects;
@@ -39,6 +52,8 @@ export class ResourceSharing {
   // The reach of each of the first pages, as many as were read, and how many of them reach each key.
   private reaches: Array<Reach> = [];
   private readonly counts = new Map<string, number>();
+  // How many keys the pages read reach, one more counted for each page that reads them through an object of its own.
+  private reached = 0;
   private damaged = 0;
   private readonly pageOf = new Map<number, number>();
   private readonly dependents = new Map<number, Set<number>>();
@@ -47,12 +62,47 @@ export class ResourceSharing {
   private readonly nodeObjects = new Set<number>();
   // The Resources objects that do not parse, each parsed once however many pages name it.
   private readonly failed = new Set<number>();
+  private readonly holding = new ElasticHolding(
+    () => this.heldBytes,
+    limit => {
+      if (this.heldBytes > limit) {
+        this.forget();
+      }
+    },
+  );
+  private asking = false;
   private revision: number;
 
   constructor(objects: EditedObjects, pages: ReadonlyArray<PageEntry>) {
     this.objects = objects;
     this.pages = pages;
     this.revision = objects.objectRevision;
+  }
+
+  /** The bytes the pages kept are counted at. */
+  get heldBytes(): number {
+    return (
+      PAGE_BYTES * this.reaches.length +
+      REACHED_BYTES * this.reached +
+      COUNTED_KEY_BYTES * this.counts.size +
+      DEPENDED_BYTES * this.dependents.size +
+      NODE_BYTES * this.nodes.size +
+      NUMBER_BYTES * (this.nodeObjects.size + this.failed.size)
+    );
+  }
+
+  /** Takes the bytes of the pages kept through `count`, the call's count of what it holds, until the function returned is called, forgetting them all when they do not fit in its room. */
+  holdIn(count: ElasticCount): () => void {
+    return this.holding.holdIn(count);
+  }
+
+  /** Forgets every page kept, for another holder that needs the room, and gives back their bytes; nothing while a question reads the pages it counts. */
+  dropHeld(): void {
+    if (!this.asking) {
+      this.holding.drop(() => {
+        this.forget();
+      });
+    }
   }
 
   /** Whether a page other than `page` has the object `reference` names as its Resources, own or inherited. */
@@ -73,6 +123,8 @@ export class ResourceSharing {
       const reaching = (this.counts.get(key) ?? 0) - (own?.keys.includes(key) === true ? 1 : 0);
       return reaching > 0 || (countDamaged && this.damaged - (own?.damaged === true ? 1 : 0) > 0);
     };
+    const outer = this.asking;
+    this.asking = true;
     try {
       this.update();
       while (!shared()) {
@@ -80,19 +132,47 @@ export class ResourceSharing {
         if (next === undefined) {
           return false;
         }
+        const held = this.heldBytes;
         this.pageOf.set(next.reference.objectNumber, this.reaches.length);
         this.reaches.push(this.counted(this.reaches.length, next));
+        if (!this.holding.take(this.heldBytes - held)) {
+          this.forget();
+          this.holding.settle();
+          return this.found(page, key, countDamaged);
+        }
       }
       return true;
     } catch (error: unknown) {
       // A call that ends in an error gives back the warnings it reported, so what it read is read again.
       this.forget();
       throw error;
+    } finally {
+      this.asking = outer;
+      this.holding.settle();
     }
+  }
+
+  // The answer of `reachedByAnother` from a reading of each page that keeps none, and the nodes above them only while they fit.
+  private found(page: PageEntry, key: string, countDamaged: boolean): boolean {
+    let own = false;
+    for (const other of this.pages) {
+      const { keys, damaged } = this.read(other);
+      this.holding.settle();
+      if (!keys.includes(key) && !(countDamaged && damaged)) {
+        continue;
+      }
+      // One place of the page asked about in the page tree is its own.
+      if (own || other.reference.objectNumber !== page.reference.objectNumber) {
+        return true;
+      }
+      own = true;
+    }
+    return false;
   }
 
   private forget(): void {
     this.reaches = [];
+    this.reached = 0;
     this.damaged = 0;
     for (const kept of [this.counts, this.pageOf, this.dependents, this.nodes, this.nodeObjects, this.failed]) {
       kept.clear();
@@ -135,12 +215,25 @@ export class ResourceSharing {
 
   private uncount(index: number): void {
     const reach = this.reaches[index];
-    for (const key of reach?.keys ?? []) {
-      this.counts.set(key, (this.counts.get(key) ?? 0) - 1);
+    if (reach === undefined) {
+      return;
     }
-    this.damaged -= reach?.damaged === true ? 1 : 0;
-    if (reach?.through !== undefined) {
-      this.dependents.get(reach.through)?.delete(index);
+    for (const key of reach.keys) {
+      const count = (this.counts.get(key) ?? 0) - 1;
+      if (count > 0) {
+        this.counts.set(key, count);
+      } else {
+        this.counts.delete(key);
+      }
+    }
+    this.reached -= reachedBy(reach);
+    this.damaged -= reach.damaged ? 1 : 0;
+    if (reach.through !== undefined) {
+      const dependents = this.dependents.get(reach.through);
+      dependents?.delete(index);
+      if (dependents?.size === 0) {
+        this.dependents.delete(reach.through);
+      }
     }
   }
 
@@ -149,6 +242,7 @@ export class ResourceSharing {
     for (const key of reach.keys) {
       this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
     }
+    this.reached += reachedBy(reach);
     this.damaged += reach.damaged ? 1 : 0;
     if (reach.through !== undefined) {
       const dependents = this.dependents.get(reach.through);

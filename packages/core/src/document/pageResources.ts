@@ -126,11 +126,9 @@ export interface ResourceAddition {
   readonly category: ResourceCategory;
   readonly name: Uint8Array;
   readonly value: PdfDirectObject;
-  /** Whether the page's category gave the resource this name already: it then keeps what it holds, and the resource is added only where the name has gone since. */
-  readonly found?: boolean;
 }
 
-/** Adds named resources to a page; only the page, its own resources, or copies of shared ones change, and nothing does where every name was found. */
+/** Adds named resources to a page; only the page, its own resources, or copies of shared ones change. */
 export const addPageResources = (context: ResourceContext, page: PageEntry, additions: ReadonlyArray<ResourceAddition>): void => {
   if (additions.length === 0) {
     return;
@@ -142,12 +140,10 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
     const categoryKey = pdfName(category).bytes;
     const current = resources.entries.get(categoryKey);
     const entries = asDictionary(objects, current, `the ${category} resources of page ${referenceLabel(page.reference)}`);
-    const missing = additions.filter(({ category: given, name, found = false }) => given === category && !(found && entries.has(name)));
-    if (missing.length === 0) {
-      continue;
-    }
-    for (const { name, value } of missing) {
-      entries.set(name, value);
+    for (const { category: given, name, value } of additions) {
+      if (given === category) {
+        entries.set(name, value);
+      }
     }
     const changed = { kind: 'dictionary', entries } as const;
     // A category object that no other page reaches changes in place, and the resources dictionary that names it stays as it is.

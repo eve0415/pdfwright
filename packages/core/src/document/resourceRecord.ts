@@ -1,6 +1,6 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions, SoftMask } from './contentBuilder.ts';
-import type { FontFace, FontNumbers, FontRecord, PdfFont } from './fontRecord.ts';
+import type { FontCommits, FontFace, FontNumbers, FontRecord, PdfFont } from './fontRecord.ts';
 import type { FormRecord, PdfForm, PlacedGroupRecord } from './formRecord.ts';
 import type { GroupAttributes, PdfGroup } from './group.ts';
 import type { IccBased, IccSpaceRecord } from './iccBased.ts';
@@ -74,8 +74,8 @@ export interface DocumentRecords {
   /** The groups created in a loaded document by object number, which a placement of the document's own page reports by the same handles. */
   readonly createdGroups: Map<number, PdfOptionalContentGroup>;
   fonts: WeakMap<PdfFont, FontFace>;
-  /** The FontHost's commit counts, which showing text updates. */
-  fontCommits: { uses: number; draws: number; appends: number };
+  /** The FontHost's commit counts, which naming a font and showing text update. */
+  fontCommits: FontCommits;
 }
 
 export interface ImageObjectNumbers {
@@ -309,6 +309,14 @@ const softMaskKey = (
 
 export const createContentHooks = (resources: ResourceRecord, records: DocumentRecords, options: HookOptions): ContentHooks => {
   const name = options.name ?? joinedName;
+  // The run whose content the hooks serve, which is the innermost while they are made.
+  const run = records.fontCommits.runs.at(-1);
+  const usesFont = (): void => {
+    records.fontCommits.uses++;
+    if (run !== undefined) {
+      run.uses++;
+    }
+  };
   return {
     blendingSpace: options.blendingSpace,
     imageMask: image => imageRecord(records, image).colorSpace === 'ImageMask',
@@ -419,6 +427,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
     },
     registerFont: font => {
       const record = fontRecord(records, font);
+      usesFont();
       const existing = resources.fonts.get(record);
       if (existing !== undefined) {
         return existing;
@@ -437,7 +446,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
         ...run,
         commit: () => {
           run.commit();
-          records.fontCommits.uses++;
+          usesFont();
         },
       };
     },
@@ -447,7 +456,7 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
         ...run,
         commit: () => {
           run.commit();
-          records.fontCommits.uses++;
+          usesFont();
         },
       };
     },

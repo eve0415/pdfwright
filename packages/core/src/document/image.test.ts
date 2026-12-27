@@ -2,7 +2,7 @@ import type { PdfObject } from '../object/pdfObject.ts';
 import type { ImageOptions, SoftMaskRecord } from './image.ts';
 
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ValidationError } from '../error/validationError.ts';
 import { pt } from '../length/length.ts';
@@ -236,6 +236,25 @@ describe('the soft masks a document has written', () => {
     share(3);
     forget();
     expect([share(1), share(3), share(2)]).toStrictEqual([1, 4, 5]);
+  });
+
+  it('keeps no entry for the masks a checkpoint forgets', () => {
+    const masks = new SoftMasks<number>();
+    const share = (level: number): number =>
+      masks.share(
+        oneSampleMask(level),
+        () => true,
+        () => level,
+      );
+    using set = vi.spyOn(Map.prototype, 'set');
+    share(0);
+    const [table] = set.mock.contexts;
+    for (let level = 1; level < 100; level++) {
+      const forget = masks.checkpoint();
+      share(level);
+      forget();
+    }
+    expect([typeof table === 'object' && table !== null && 'size' in table && table.size, share(0)]).toStrictEqual([1, 0]);
   });
 
   it('writes a mask again when what was written for it no longer holds, and keeps that one', () => {

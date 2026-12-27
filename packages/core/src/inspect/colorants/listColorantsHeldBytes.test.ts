@@ -148,6 +148,7 @@ const documentHolders = (objectNumbers: number): Record<string, readonly [number
   'The document warnings': [0, 0],
   'The edited objects': [0, 0],
   'The endstream index': [0, 0],
+  'The table of shared resources': [0, 0],
 });
 
 // The holders of every call here, as the call makes them, with what the document holds of `objectNumbers` object numbers.

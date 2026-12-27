@@ -10,6 +10,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { dictionaryOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { HeldBytes } from '../operation/heldBytes.ts';
 import { withOperation } from '../operation/operation.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf } from '../testing/pdfBuilder.ts';
@@ -141,6 +142,38 @@ describe('which pages share a resource object', () => {
     expect([inOperation(() => ask(first)), inOperation(() => ask(fourth))]).toStrictEqual([false, false]);
   });
 
+  it('counts what it keeps, forgets the pages where they do not fit, and answers the same', () => {
+    const { objects: edited, pages } = partsOf(load(objects));
+    const [first, , third] = pages;
+    if (first === undefined || third === undefined) {
+      throw new Error('expected four pages');
+    }
+    // 144 for each of four pages. Pages 10 and 11 reach 20 and its colour space through node 3, page 12 is damaged, and page 13 reaches 22, the same colour space and a font: 7 keys and 2 objects read for them, 48 each, 4 different keys at 72 and the 2 objects at 224; node 3 at 96, and the numbers 3, 20 and 21 at 40.
+    const all = 4 * 144 + 9 * 48 + 4 * 72 + 2 * 224 + 96 + 3 * 40;
+    const asked = (maxBytes: number): readonly [boolean, number, number, number] => {
+      const sharing = new ResourceSharing(edited, pages);
+      const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'test' });
+      const release = sharing.holdIn(
+        held.elastic('The table', () => {
+          sharing.dropHeld();
+        }),
+      );
+      const answer = inOperation(() => sharing.resources(third, pdfReference(21, 0)));
+      const kept = held.usedBytes;
+      // Another holder that needs the whole bound.
+      held.reserve(maxBytes, 'another');
+      const left = sharing.heldBytes;
+      held.release(maxBytes);
+      release();
+      return [answer, kept, left, held.usedBytes];
+    };
+    expect([asked(all), asked(all - 1)]).toStrictEqual([
+      [false, all, 0, 0],
+      // The reading that keeps no page still keeps node 3 and the three numbers.
+      [false, 96 + 3 * 40, 0, 0],
+    ]);
+  });
+
   describe('properties', () => {
     it('answers after any edits as a reading of every page does', async () => {
       const resources = fc.constantFrom<PdfDirectObject | undefined>(
@@ -162,12 +195,14 @@ describe('which pages share a resource object', () => {
         number: fc.constantFrom(20, 21, 22, 23, 30, 31, 32),
         category: fc.constantFrom(undefined, 'ColorSpace', 'Font'),
       });
+      // The bytes a bounded call has room for while it asks, from none to more than every page kept takes; undefined for no such call.
+      const room = fc.constantFrom(undefined, 0, 400, 1000, 1500, 10_000);
       await fc.assert(
-        fc.property(fc.array(fc.tuple(step, question), { minLength: 5, maxLength: 30 }), steps => {
+        fc.property(fc.array(fc.tuple(step, question, room), { minLength: 5, maxLength: 30 }), steps => {
           const { objects: edited, pages } = partsOf(load(objects));
           const sharing = new ResourceSharing(edited, pages);
           const answers = inOperation(() =>
-            steps.map(([edit, asked]) => {
+            steps.map(([edit, asked, maxBytes]) => {
               if (edit === 'trailer') {
                 edited.setTrailerEntry(pdfName('Note').bytes, pdfInteger(1));
               } else if (edit === 'add') {
@@ -201,8 +236,16 @@ describe('which pages share a resource object', () => {
                 throw new Error('expected four pages');
               }
               const reference = pdfReference(asked.number, 0);
+              const held = maxBytes === undefined ? undefined : new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'test' });
+              const release = held === undefined ? undefined : sharing.holdIn(held.elastic('The table', () => undefined));
               const answer = asked.category === undefined ? sharing.resources(page, reference) : sharing.category(page, asked.category, reference);
-              return [answer, readAgain(edited, pages, page, asked.number, asked.category)];
+              // What the table keeps is what the call counts, which its bound admits.
+              const kept = [sharing.heldBytes, held?.usedBytes ?? sharing.heldBytes] as const;
+              release?.();
+              return [
+                [answer, kept[0]],
+                [readAgain(edited, pages, page, asked.number, asked.category), kept[1]],
+              ];
             }),
           );
           expect(answers.map(([answer]) => answer)).toStrictEqual(answers.map(([, again]) => again));

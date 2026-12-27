@@ -1,5 +1,5 @@
 {
-  "revision": 132,
+  "revision": 133,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -182,7 +182,7 @@
     "convertToCmyk.invalidScanSteps": 0,
     "save.undrawnGradient": 2016,
     "save.convertedImage": 15766,
-    "save.convertedImageFallback": 2255727,
+    "save.convertedImageFallback": 4495535,
     "save.full": 91124,
     "save.fullPacked": 91124,
     "save.pagedIncremental": 7475,
@@ -435,8 +435,8 @@
     "preparePdfX4Pages.sharedAnnots": 7088,
     "preparePdfX4Pages.pageDependentAnnots": 7470,
     "writeGtsPdfxOutputIntent.utf8Text": 22878,
-    "placePage.selectionSharedState": 41885,
-    "placePage.selectionSharedCategories": 92061,
+    "placePage.selectionSharedState": 52125,
+    "placePage.selectionSharedCategories": 110237,
     "placePage.sharedObjects": 21785,
     "placePage.sharedApplications": 20854,
     "convertToCmyk.shared": 784469,
@@ -464,6 +464,7 @@
     "walkPaints.cubicTint": 7721,
     "convertToCmyk.defaultShadings": 546831,
     "convertToCmyk.calibratedMask": 417367,
-    "renderPage.fullJpegSoftMask": 14153
+    "renderPage.fullJpegSoftMask": 14153,
+    "placePage.selectionAlternates": 31508
   }
 }

@@ -274,7 +274,7 @@ const applyPlan = ({ document, resources: pageResources, content, plan, pruned }
     const names = added.get(resources) ?? [];
     added.set(resources, names);
     for (const [name, variant] of filtered.names) {
-      const reference = references.get(variant);
+      const reference = 'image' in variant ? variant.image : references.get(variant);
       if (reference === undefined) {
         throw new Error(`the name ${name} draws a variant that draws nothing`);
       }

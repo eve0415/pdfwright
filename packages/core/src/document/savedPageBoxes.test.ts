@@ -250,6 +250,42 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
     expect(() => document.save({ mode, fractionDigits: 0 })).toThrow(/zero area/u);
   });
 
+  // ISO 32000-1:2008, 7.7.3.4: a page without a CropBox of its own has that of the nearest ancestor that gives one.
+  it.each([
+    { own: '[0 0 70 70]', trim: '', removed: true, boxes: 'the CropBox it now inherits' },
+    { own: '[0 0 70 70]', trim: '/TrimBox[0 0 85 85]', removed: true, boxes: 'its unchanged TrimBox and the CropBox it now inherits' },
+    { own: '[0 0 90 90]', trim: '', removed: true, boxes: 'its unchanged CropBox' },
+    { own: undefined, trim: '', removed: false, boxes: 'its unchanged CropBox' },
+  ])('says whether the CropBox left outside is the one the page had, for an own $own', ({ own, trim, removed, boxes }) => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/CropBox[0 0 90 90]>>' },
+            { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]${own === undefined ? '' : `/CropBox${own}`}${trim}>>` },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    if (removed) {
+      const page = document.get(pdfReference(3, 0));
+      if (page.kind !== 'dictionary') {
+        throw new Error('the page is a dictionary');
+      }
+      page.entries.delete(pdfName('CropBox').bytes);
+      document.set(pdfReference(3, 0), page);
+    }
+    document.page(0).setBox('MediaBox', rect(pt(0), pt(0), pt(80), pt(80)));
+    const saved = document.save({ mode });
+    expect([saved.warnings.map(({ detail }) => detail), loadDocument(saved.chunks).page(0).boxes().CropBox.rect]).toStrictEqual([
+      [`the changed MediaBox of page 3 leaves ${boxes} extending beyond it`],
+      [0, 0, 90, 90],
+    ]);
+  });
+
   it('preserves a TrimBox when the changed MediaBox shrinks after rounding', () => {
     const document = loadPage('own', '/TrimBox[0.2 0.2 100.2 100.2]');
     document.page(0).setBox('MediaBox', rect(pt(0), pt(0), pt(100.4), pt(100.4)));
