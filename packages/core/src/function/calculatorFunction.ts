@@ -5,9 +5,9 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import {
   deterministicAtanDegrees,
   deterministicCosDegrees,
-  deterministicExp,
   deterministicLog,
   deterministicLog10,
+  deterministicPow,
   deterministicSinDegrees,
 } from '../number/deterministicMath.ts';
 
@@ -205,7 +205,7 @@ const binary = (operator: string, left: number, right: number): number | boolean
       return int(left) % int(right);
     }
     case 'exp': {
-      return deterministicExp(left, right);
+      return deterministicPow(left, right);
     }
     case 'atan': {
       return deterministicAtanDegrees(left, right);

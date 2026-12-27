@@ -1,6 +1,7 @@
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent, Xyz } from '../icc/iccStructure.ts';
 import type { CalGraySource, CalRgbSource } from './calibratedSource.ts';
+import type { Lut8LabEncoding } from './pcs.ts';
 import type { CompiledSource, PcsValue } from './profilePipeline.ts';
 import type { RowConverters } from './rowConversion.ts';
 
@@ -30,7 +31,7 @@ export interface ColorTransformOptions {
   /** Whether to compensate for source and destination black points. */
   readonly blackPointCompensation: boolean;
   /** How a lut8 tag's Lab a and b components are scaled: `icc` (the default) by 255, as ICC.1:2022, 6.3.4.2, Table 13 gives, so neutral is 128/255; `adobe` by 256, so neutral is 128/256. */
-  readonly lut8LabEncoding?: 'icc' | 'adobe';
+  readonly lut8LabEncoding?: Lut8LabEncoding;
 }
 
 /** Converts normalized source components into destination components or 8-bit and 16-bit rows; wrong channel counts or nonfinite values raise InvalidArgumentError without a reason under ICC.1:2022, 6.2. */
@@ -70,12 +71,12 @@ const maximumIsWhite = (source: ColorSource, { colorants }: IccProfile): boolean
 
 /** Creates a colour transform from a supported source space to an ICC destination profile; the absolute intent to a destination whose media white point has a coordinate that is not positive throws InvalidProfileError with reason `bad-tag-data`. */
 export const createColorTransform = (source: ColorSource, destination: IccProfile, options: ColorTransformOptions): ColorTransform => {
-  const encoding = options.lut8LabEncoding ?? 'icc';
+  const lut8LabEncoding = options.lut8LabEncoding ?? 'icc';
   const sourceProfile = source.kind === 'icc' ? source.profile : calibratedProfile(source);
   const inputChannels = colorSpaceChannels(sourceProfile.header.colorSpace);
   const outputChannels = colorSpaceChannels(destination.header.colorSpace);
-  const fromDevice = compileSource(sourceProfile, options.intent, encoding, 'values');
-  const toDevice = compileDestination(destination, options.intent, encoding);
+  const fromDevice = compileSource(sourceProfile, options.intent, lut8LabEncoding, 'values');
+  const toDevice = compileDestination(destination, options.intent, lut8LabEncoding);
   const sourceWhite = mediaWhite(sourceProfile);
   const destinationWhite = mediaWhite(destination);
   const absoluteIntent = options.intent === 'absoluteColorimetric';
@@ -89,7 +90,7 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
   const scaling = blackPointScaling(sourceProfile, destination, {
     intent: options.intent,
     requested: options.blackPointCompensation,
-    option: encoding,
+    lut8LabEncoding,
   });
   const [ratioX, ratioY, ratioZ] = scaling?.ratio ?? [1, 1, 1];
   const [offsetX, offsetY, offsetZ] = scaling?.offset ?? [0, 0, 0];
@@ -143,7 +144,7 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
   // Row samples repeat the 256 values k / 255 of an 8-bit sample, so rows convert through a source whose first stage keeps each of them once evaluated; it is compiled on the first row converted, so a transform that converts no row holds none of it.
   let rowConvert: ((input: Float64Array, output: Float64Array) => void) | undefined;
   const convertRowValue = (input: Float64Array, output: Float64Array): void => {
-    rowConvert ??= converter(compileSource(sourceProfile, options.intent, encoding, 'rows'));
+    rowConvert ??= converter(compileSource(sourceProfile, options.intent, lut8LabEncoding, 'rows'));
     rowConvert(input, output);
   };
   return { inputChannels, outputChannels, convert, ...createRowConverters(convertRowValue, inputChannels, outputChannels) };

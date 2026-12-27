@@ -3,9 +3,15 @@ import type { Clut } from '../icc/iccLut.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { evaluateClut } from './clut.ts';
+import { compileClut } from './clut.ts';
 
 const modes = ['trilinear', 'tetrahedral'] as const;
+
+const evaluateClut = (clut: Clut, input: ReadonlyArray<number>, mode: (typeof modes)[number]): Array<number> => {
+  const output = new Float64Array(clut.outputChannels);
+  compileClut(clut, mode)(input, output);
+  return [...output];
+};
 
 const oneChannel = (gridPoints: ReadonlyArray<number>, values: Uint8Array | Uint16Array): Clut => ({
   gridPoints,

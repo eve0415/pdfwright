@@ -1,3 +1,4 @@
+import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 export interface RowConverters {
@@ -6,8 +7,21 @@ export interface RowConverters {
 }
 
 const cacheKey = (red: number, green: number, blue: number): number => red * 65_536 + green * 256 + blue;
-// Fibonacci hashing: the top 16 bits of the key times 2^32 divided by the golden ratio spread neighbouring colours across the 65,536 slots.
+// Fibonacci hashing: the top 16 bits of the key times 2^32 divided by the golden ratio spread neighbouring colours across the cache's 65,536 slots.
 const cacheSlot = (red: number, green: number, blue: number): number => Math.imul(cacheKey(red, green, blue), 0x9e_37_79_b1) >>> 16;
+
+// A direct-mapped RGB8→CMYK8 cache uses 65,536 keys and 65,536 packed outputs, 512 KiB total.
+interface RowCache {
+  readonly keys: Uint32Array;
+  readonly packed: Uint32Array;
+}
+
+const createRowCache = (): RowCache => {
+  const keys = allocate(Uint32Array, 65_536, "a row converter's colour keys");
+  // No RGB8 colour has this key, so every slot starts empty.
+  keys.fill(0xff_ff_ff_ff);
+  return { keys, packed: allocate(Uint32Array, 65_536, "a row converter's cached colours") };
+};
 
 export const createRowConverters = (
   convert: (input: Float64Array, output: Float64Array) => void,
@@ -16,10 +30,8 @@ export const createRowConverters = (
 ): RowConverters => {
   const inputPixel = new Float64Array(inputChannels);
   const outputPixel = new Float64Array(outputChannels);
-  // A direct-mapped RGB8→CMYK8 cache uses 65,536 keys and 65,536 packed outputs, 512 KiB total.
-  const keys = inputChannels === 3 && outputChannels === 4 ? new Uint32Array(65_536) : undefined;
-  const packed = keys === undefined ? undefined : new Uint32Array(65_536);
-  keys?.fill(0xff_ff_ff_ff);
+  // Made on the first 8-bit row, so a converter that converts none holds none of it.
+  let rowCache: RowCache | undefined;
 
   const validate = (inputLength: number, outputLength: number, pixels: number): void => {
     if (!Number.isSafeInteger(pixels) || pixels < 0 || pixels * inputChannels > inputLength || pixels * outputChannels > outputLength) {
@@ -27,31 +39,19 @@ export const createRowConverters = (
     }
   };
 
-  const lookup = (red: number, green: number, blue: number): number | undefined => {
-    if (keys === undefined || packed === undefined) {
-      return undefined;
-    }
-    const slot = cacheSlot(red, green, blue);
-    return keys[slot] === cacheKey(red, green, blue) ? packed[slot] : undefined;
-  };
-  const remember = (key: number, slot: number, value: number): void => {
-    if (keys === undefined || packed === undefined) {
-      return;
-    }
-    keys[slot] = key;
-    packed[slot] = value;
-  };
-
   return {
     convertRow8(input, output, pixels) {
       validate(input.length, output.length, pixels);
+      const cache = inputChannels === 3 && outputChannels === 4 ? (rowCache ??= createRowCache()) : undefined;
       for (let pixel = 0; pixel < pixels; pixel++) {
         const source = pixel * inputChannels;
         const destination = pixel * outputChannels;
         const red = input[source] ?? 0;
         const green = input[source + 1] ?? 0;
         const blue = input[source + 2] ?? 0;
-        const cached = lookup(red, green, blue);
+        const key = cacheKey(red, green, blue);
+        const slot = cacheSlot(red, green, blue);
+        const cached = cache?.keys[slot] === key ? cache.packed[slot] : undefined;
         if (cached !== undefined) {
           output[destination] = Math.floor(cached / 16_777_216) % 256;
           output[destination + 1] = Math.floor(cached / 65_536) % 256;
@@ -66,12 +66,14 @@ export const createRowConverters = (
         for (let channel = 0; channel < outputChannels; channel++) {
           output[destination + channel] = Math.round((outputPixel[channel] ?? 0) * 255);
         }
-        const value =
-          (output[destination] ?? 0) * 16_777_216 +
-          (output[destination + 1] ?? 0) * 65_536 +
-          (output[destination + 2] ?? 0) * 256 +
-          (output[destination + 3] ?? 0);
-        remember(cacheKey(red, green, blue), cacheSlot(red, green, blue), value);
+        if (cache !== undefined) {
+          cache.keys[slot] = key;
+          cache.packed[slot] =
+            (output[destination] ?? 0) * 16_777_216 +
+            (output[destination + 1] ?? 0) * 65_536 +
+            (output[destination + 2] ?? 0) * 256 +
+            (output[destination + 3] ?? 0);
+        }
       }
     },
     convertRow16(input, output, pixels) {
