@@ -97,7 +97,12 @@ export const checkPlaneLayout = (samples: RasterSamples, layout: PlaneLayout): v
   }
 };
 
+// The digest of an inverted run is never read, and it would be all the work that grows with the size of a plane of one repeated pixel.
 const invertedRun = (plane: ImagePlane, options: DeflateOptions): FlateRun => {
+  if (plane.pixel !== undefined) {
+    const complement = plane.pixel.map(sample => 255 - sample);
+    return uniformImagePlane(plane, complement, { ...options, md5: false }).run;
+  }
   const encoder = createFlateRunEncoder(options);
   for (const piece of invertedPieces(plane)) {
     encoder.push(piece);
@@ -114,7 +119,7 @@ export interface RasterPlaneStore {
   readonly fullTint: (width: number, height: number, compatibility: NativeCompatibility) => RasterSamples;
   /** The samples as a compressed plane. Samples that do not fill the layout, as `checkPlaneLayout` judges them, throw IllustratorValidationError with reason `illustrator-model`. */
   readonly plane: (samples: RasterSamples, layout: PlaneLayout) => ImagePlane;
-  /** A run of 255 less each sample of a plane. */
+  /** A run of 255 less each sample of a plane, made for a plane of one repeated pixel without reading its samples. */
   readonly inverted: (plane: ImagePlane) => FlateRun;
   /** The image the page draws for a colour plane and an alpha plane, the colour samples decoded as `prepareImagePlanes` decodes them. */
   readonly image: (color: ImagePlane, softMask: ImagePlane | undefined, colorDecode: 'default' | 'inverted') => PreparedImage;

@@ -18,13 +18,15 @@ export interface ImagePlaneLayout {
   readonly components: 1 | 3 | 4;
 }
 
-/** The samples of one image or soft mask, compressed once. Holds compressed bytes only, and belongs to no document. */
+/** The samples of one image or soft mask, compressed once. Holds the compressed bytes and at most one pixel of the samples, and belongs to no document. */
 export interface ImagePlane extends ImagePlaneLayout {
   readonly kind: 'ImagePlane';
   /** The samples as a run, which `joinFlateRuns` can put in other streams that hold the same samples. */
   readonly run: FlateRun;
   /** For each component, whether any of its samples is above 0: for CMYK samples, the process colorants the plane puts ink on. */
   readonly nonzero: ReadonlyArray<boolean>;
+  /** The pixel every pixel equals, one sample for each component, of a plane `uniformImagePlane` made. Any other plane leaves it out, even one whose samples are all equal. */
+  readonly pixel?: ReadonlyArray<number>;
 }
 
 /** Compresses an image plane whose samples are pushed in pieces. */
@@ -87,8 +89,16 @@ const nonzeroSamples = (components: number): NonzeroSamples => {
   };
 };
 
-const imagePlane = ({ width, height, components }: CheckedLayout, run: FlateRun, nonzero: Array<boolean>): ImagePlane => {
-  const plane: ImagePlane = Object.freeze({ kind: 'ImagePlane', width, height, components, run, nonzero: Object.freeze(nonzero) });
+const imagePlane = ({ width, height, components }: CheckedLayout, run: FlateRun, nonzero: Array<boolean>, pixel?: Array<number>): ImagePlane => {
+  const plane: ImagePlane = Object.freeze({
+    kind: 'ImagePlane',
+    width,
+    height,
+    components,
+    run,
+    nonzero: Object.freeze(nonzero),
+    ...(pixel === undefined ? null : { pixel: Object.freeze(pixel) }),
+  });
   planes.add(plane);
   return plane;
 };
@@ -144,7 +154,8 @@ const UNIFORM_BYTES = 256 * 1024;
 export const uniformImagePlane = (layout: ImagePlaneLayout, pixel: ReadonlyArray<number>, options?: FlateRunOptions): ImagePlane => {
   const checked = checkedLayout(layout);
   const { components, count } = checked;
-  const samples = [...pixel];
+  // The run holds -0 as 0, and so does the plane's pixel.
+  const samples = Array.from(pixel, sample => (sample === 0 ? 0 : sample));
   if (samples.length !== components || !samples.every(sample => Number.isInteger(sample) && sample >= 0 && sample <= 255)) {
     throw new ValidationError('a uniform image plane needs one integer from 0 to 255 for each component');
   }
@@ -153,6 +164,7 @@ export const uniformImagePlane = (layout: ImagePlaneLayout, pixel: ReadonlyArray
     checked,
     repeatedFlateRun(unit, count, options),
     samples.map(sample => sample > 0),
+    samples,
   );
 };
 
