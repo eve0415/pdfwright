@@ -600,6 +600,13 @@ describe('uniformImagePlane', () => {
     }
   });
 
+  it('keeps the pixel its run holds when the array given has -0 and changes later', () => {
+    const given = [-0, 7, 0, 255];
+    const { pixel } = uniformImagePlane({ width: 2, height: 1, components: 4 }, given);
+    given.fill(9);
+    expect(pixel).toStrictEqual([0, 7, 0, 255]);
+  });
+
   // 131,072 chunks, more than one call takes as arguments.
   it('joins the run of a plane of 16 GiB', () => {
     const { run } = uniformImagePlane({ width: 65_536, height: 65_536, components: 4 }, [1, 2, 3, 4], { level: 1, md5: false });

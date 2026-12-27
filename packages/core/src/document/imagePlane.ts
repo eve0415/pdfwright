@@ -18,8 +18,8 @@ export interface ImagePlaneLayout {
   readonly components: 1 | 3 | 4;
 }
 
-/** The samples of one image or soft mask, compressed once. Holds compressed bytes only, and belongs to no document. */
-export interface ImagePlane extends ImagePlaneLayout {
+/** The samples of one image or soft mask, compressed once. Holds the compressed bytes and at most one pixel of the samples, and belongs to no document. */
+export interface ImagePlaneextends ImagePlaneLayout {
   readonly kind: 'ImagePlane';
   /** The samples as a run, which `joinFlateRuns` can put in other streams that hold the same samples. */
   readonly run: FlateRun;
@@ -154,7 +154,8 @@ const UNIFORM_BYTES = 256 * 1024;
 export const uniformImagePlane = (layout: ImagePlaneLayout, pixel: ReadonlyArray<number>, options?: FlateRunOptions): ImagePlane => {
   const checked = checkedLayout(layout);
   const { components, count } = checked;
-  const samples = [...pixel];
+  // The run holds -0 as 0, and so does the plane's pixel.
+  const samples = Array.from(pixel, sample => (sample === 0 ? 0 : sample));
   if (samples.length !== components || !samples.every(sample => Number.isInteger(sample) && sample >= 0 && sample <= 255)) {
     throw new ValidationError('a uniform image plane needs one integer from 0 to 255 for each component');
   }
