@@ -164,6 +164,13 @@ describe('path flattening', () => {
     ]);
   });
 
+  it('only moves to the point of a line with no current point, adding no subpath of its own', () => {
+    const path = new PathBuilder(IDENTITY);
+    path.lineTo(20, 20);
+    path.rectangle([0, 0, 10, 10]);
+    expect([path.vertices, path.axisAlignedRectangles()]).toStrictEqual([4, [[0, 0, 10, 10]]]);
+  });
+
   it('adds no subpath for a moveTo past the vertex limit but counts its vertices', () => {
     const path = new PathBuilder(IDENTITY);
     path.moveTo(0, 0);

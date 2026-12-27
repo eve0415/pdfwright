@@ -36,6 +36,9 @@ export const nameOf = (value: PdfObject | undefined): string | undefined => (val
 /** Whether a value is the name `text`, a name of ASCII characters. Unlike comparing `nameOf`, it builds no text from a name of any length. */
 export const nameEquals = (value: PdfObject | undefined, text: string): boolean => value?.kind === 'name' && nameIs(value.bytes, text);
 
+/** `12.0`, how font cache keys, the owners of direct fonts and the labels of content streams name an indirect object. */
+export const dottedReferenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)}.${String(generation)}`;
+
 /** The key of an indirect object in a Map or Set, its object number and generation as `12 0`. */
 export const referenceKey = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
 

@@ -1,5 +1,5 @@
 {
-  "revision": 105,
+  "revision": 106,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -40,7 +40,7 @@
     "renderPage.pagedJpegReadRefused": 29520,
     "renderPage.pagedJpegReadSpent": 47080,
     "renderPage.pagedContentReadRefused": 164036,
-    "renderPage.pagedContentReadSpent": 81113,
+    "renderPage.pagedContentReadSpent": 81065,
     "renderPage.afterRefusedRead": 24240,
     "renderPage.afterRefusedSpareRead": 39025,
     "renderPage.afterRefusedSpareDecodeRead": 39025,
@@ -398,6 +398,8 @@
     "walkPaints.manyTints": 14619,
     "extractText.narrowedClips": 30147,
     "extractText.colorantText": 1184,
-    "renderPage.operatorArrays": 9354
+    "renderPage.operatorArrays": 9354,
+    "extractText.lineWithoutCurrentPoint": 1755,
+    "renderPage.overriddenMove": 627
   }
 }

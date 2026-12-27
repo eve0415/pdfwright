@@ -135,14 +135,15 @@ describe('clip nodes kept on a page', () => {
     });
   });
 
-  it('counts the BBox and clips of an annotation appearance with the clips the page ends with', () => {
+  // 12.5.5: an appearance is drawn as a form of its own, after the page content whose clips have ended with it.
+  it('counts the BBox and clips of each annotation appearance alone, whatever clips the page content leaves', () => {
     const objects = [
       { number: 120, body: '<</Type/Annot/Subtype/Square/Rect[0 0 50 50]/F 4/AP<</N 130 0 R>>>>' },
       { number: 121, body: '<</Type/Annot/Subtype/Square/Rect[0 0 20 20]/F 4/AP<</N 130 0 R>>>>' },
-      form(130, '/BBox[0 0 50 50]', CLIP),
+      form(130, '/BBox[0 0 50 50]', `${CLIP}${CLIP}`),
     ];
-    expect(peak({ content: `${CLIP}${CLIP}`, entries: '/Annots[120 0 R 121 0 R]' }, objects, 4, { annotations: 'printable' })).toStrictEqual({
-      made: 6,
+    expect(peak({ content: `q ${CLIP}${CLIP}`, entries: '/Annots[120 0 R 121 0 R]' }, objects, 3, { annotations: 'printable' })).toStrictEqual({
+      made: 8,
       refused: 'clip-paths',
     });
   });

@@ -193,14 +193,22 @@ describe('bytes of the clip paths kept on a page', () => {
     expect(peakBytes(page, objects, 2 * 17 + 2 * 69)).toStrictEqual({ made: 4, refused: 'clip-paths' });
   });
 
-  it('counts the BBox and clips of each annotation appearance with the clips the page ends with', () => {
+  // 12.5.5: an appearance is drawn as a form of its own, after the page content whose clips have ended with it.
+  it('counts the BBox and clips of each annotation appearance alone, whatever clips the page content leaves', () => {
     const objects = [
       { number: 120, body: '<</Type/Annot/Subtype/Square/Rect[0 0 50 50]/F 4/AP<</N 130 0 R>>>>' },
       { number: 121, body: '<</Type/Annot/Subtype/Square/Rect[0 0 20 20]/F 4/AP<</N 130 0 R>>>>' },
       form(130, '/BBox[0 0 50 50]', RECT_CLIP),
     ];
     const page = { content: `${POINT_CLIP}${POINT_CLIP}`, entries: '/Annots[120 0 R 121 0 R]' };
-    expect(peakBytes(page, objects, 2 * 17 + 2 * 69, { annotations: 'printable' })).toStrictEqual({ made: 6, refused: 'clip-paths' });
+    expect(peakBytes(page, objects, 2 * 69, { annotations: 'printable' })).toStrictEqual({ made: 6, refused: 'clip-paths' });
+  });
+
+  it('counts none of the glyphs of a text object the page content leaves open with the clips of an annotation appearance', () => {
+    const objects = [{ number: 120, body: '<</Type/Annot/Subtype/Square/Rect[0 0 50 50]/F 4/AP<</N 130 0 R>>>>' }, form(130, '/BBox[0 0 50 50]', '')];
+    const page = { content: 'BT /F1 10 Tf 7 Tr (A) Tj', resources: FONT_RESOURCES, entries: '/Annots[120 0 R]' };
+    // The glyph and its font count more than the BBox, so at one byte less the page content is refused.
+    expect(peakBytes(page, objects, GLYPH + F1, { annotations: 'printable' })).toStrictEqual({ made: 1, refused: 'clip-paths' });
   });
 
   it('bounds nothing without a draw handler, and refuses a value that is not a non-negative safe integer', () => {
