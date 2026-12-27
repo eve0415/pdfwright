@@ -5,7 +5,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { optionReader } from '../error/optionReader.ts';
 import { shownValue } from '../error/shownValue.ts';
 
-import { encodePng as encodeSamples } from './encodePng.ts';
+import { encodeRgba } from './encodePng.ts';
 import { RenderMemory } from './renderMemory.ts';
 
 /** Options for encodePng. */
@@ -58,5 +58,5 @@ export const encodePng = (page: Pick<RenderedPage, 'width' | 'height' | 'rgba'>,
   const maxPixels = reader.nonNegative('maxPixels', options.maxPixels);
   const maxRenderBytes = reader.nonNegative('maxRenderBytes', options.maxRenderBytes);
   const memory = new RenderMemory({ maxPixels, maxRenderBytes });
-  return encodeSamples(width, height, samples, { opaque: true, level, memory });
+  return encodeRgba(width, height, samples, level, memory);
 };

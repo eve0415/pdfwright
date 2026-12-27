@@ -1,4 +1,5 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { RenderMemory } from '../renderMemory.ts';
 import type { RenderedPage } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -7,7 +8,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { renderPage } from '../renderPage.ts';
+import { renderPage, renderPageObserved } from '../renderPage.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
@@ -57,6 +58,26 @@ const squareFont = (): Array<TestObject> => {
     { number: 102, body: streamBody('/Filter/ASCIIHexDecode', hex(program)) },
   ];
 };
+
+describe('a RangeError that is not a GeometryError', () => {
+  it('ends the call when a paint meets it, rather than skipping the paint', () => {
+    // The clip the fill is drawn under holds the bytes of the glyph in F1 when fontProvider is asked for the program of F2, and releases them here, so the clip gives back more bytes than are reserved while the fill is drawn. Nothing else of the page reserves any, so only the fill meets the error.
+    const memories: Array<RenderMemory> = [];
+    const fontProvider = (): undefined => {
+      const memory = memories.at(-1);
+      memory?.release(memory.usedBytes);
+      return undefined;
+    };
+    const content = 'BT 7 Tr 1 1 Td /F1 2 Tf (A) Tj /F2 2 Tf (A) Tj ET 1 0 0 rg 0 0 10 6 re f';
+    const resources = '/Font<</F1 100 0 R/F2<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+    const document = loadDocument(textPdfBytes({ pages: [{ content, resources, entries: '/CropBox[0 0 10 6]' }], objects: squareFont() }));
+    expect(() =>
+      renderPageObserved(document, 0, { size: PPI_72, fontProvider }, memory => {
+        memories.push(memory);
+      }),
+    ).toThrow(RangeError);
+  });
+});
 
 describe('a tiling pattern inside a soft mask group', () => {
   it('leaves the rest of the mask group off the page, so that only the masked paint draws, through the mask', () => {

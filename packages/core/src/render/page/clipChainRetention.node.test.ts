@@ -7,6 +7,7 @@ import { PATH_CLOSE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { pageTarget } from '../../testing/pageTarget.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -15,7 +16,6 @@ import { renderPage } from '../renderPage.ts';
 
 import { ClipChain } from './clipChain.ts';
 import { TextDrawer } from './drawText.ts';
-import { pageTarget } from './pageRender.ts';
 import { RenderCharges } from './renderCharges.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';

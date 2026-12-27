@@ -20,6 +20,8 @@ export type FontWarningCode = 'font-unreadable' | 'cmap-unavailable' | 'to-unico
 export interface FontWarning {
   readonly code: FontWarningCode;
   readonly detail: string;
+  /** Set on a warning about a part of the font only text extraction reads, such as a CID-to-Unicode map, without which its glyphs are drawn as before. */
+  readonly textOnly?: true;
 }
 
 /** A Type 0 font's descendant CIDFont (Table 121, DescendantFonts). */

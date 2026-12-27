@@ -6,7 +6,7 @@ import type { FontProvider } from '../../font/glyph/fontProvider.ts';
 import type { GlyphPath } from '../../font/glyph/glyphPath.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
-import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
+import type { WarnRender } from './renderWarnings.ts';
 
 import { FontOutlineReader, MAX_KEPT_FONTS } from '../../font/glyph/fontOutlineReader.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES } from '../../font/glyph/fontPrograms.ts';
@@ -119,14 +119,14 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  */
 export class TextDrawer {
   private readonly outlines: FontOutlineReader;
-  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void;
+  private readonly warn: WarnRender;
   // The coverage mode of each outline read, held only as long as the outline itself.
   private readonly modes = new WeakMap<GlyphPath, CoverageMode>();
 
   constructor(
     document: DocumentInternals,
     provider: FontProvider | undefined,
-    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: RenderWarningReason) => void,
+    warn: WarnRender,
     maxProgramBytes: number = DEFAULT_FONT_PROGRAM_BYTES,
     keptStateScaleBytes: number = DEFAULT_KEPT_STATE_SCALE_BYTES,
     held?: { readonly outlines: HeldCount; readonly programs: HeldCount },
@@ -152,17 +152,17 @@ export class TextDrawer {
     this.outlines.refresh();
   }
 
-  /** The keys of the fonts whose entries are kept (`instanceKey`), least recently used first: at most 1,024 at the default keptStateScaleBytes. */
+  /** The keys of the fonts whose entries are kept (`instanceKey`), least recently used first: at most 1,024 at the default keptStateScaleBytes. Read by tests alone. */
   get keptFonts(): ReadonlyArray<string> {
     return this.outlines.keptFonts;
   }
 
-  /** The bytes of the programs fontProvider gave that its kept answers hold: those of the programs drawn from, and none of a program not used. */
+  /** The bytes of the programs fontProvider gave that its kept answers hold: those of the programs drawn from, and none of a program not used. Read by tests alone. */
   get providedBytes(): number {
     return this.outlines.providedBytes;
   }
 
-  /** The bytes the kept font programs count for. */
+  /** The bytes the kept font programs count for. Read by tests alone. */
   get programBytes(): number {
     return this.outlines.programBytes;
   }

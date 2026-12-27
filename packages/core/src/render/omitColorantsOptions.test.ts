@@ -7,7 +7,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { hostileSpan, spanKinds } from '../testing/hostileSpans.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { MAX_COLORANT_NAME_BYTES } from './colour/omittedColorants.ts';
+import { MAX_NAME_BYTES } from './colour/omittedColorants.ts';
 import { renderPage } from './renderPage.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -185,7 +185,7 @@ describe('the omitColorants option', () => {
     ])('names a string of 100,000 code units given as %s by its length, not its text', (_name, value) => {
       const text = message(value);
       expect(text).toContain('100000');
-      expect(text).not.toContain('x'.repeat(MAX_COLORANT_NAME_BYTES + 1));
+      expect(text).not.toContain('x'.repeat(MAX_NAME_BYTES + 1));
       expect(text.length).toBeLessThan(200);
     });
 

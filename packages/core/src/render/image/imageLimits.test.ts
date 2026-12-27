@@ -91,6 +91,16 @@ describe('the coefficients of one JPEG', () => {
       expect([...page.rgba]).toStrictEqual(filled(2, 2, PLACEHOLDER));
       expect(page.warnings).toStrictEqual([overLimit('max-coefficient-bytes')]);
     });
+
+    // 0 2 -2 0 2 0 cm turns the image a quarter turn: its sample columns run up the page and its rows from left to right, so that each axis takes its cells from the other device axis, 2 of them, and it is decoded at an eighth.
+    // The top device row shows the right column, 126 over 137, and the bottom one the left column, 131 over 136, each with its top sample on the left.
+    it('decodes it turned a quarter turn at an eighth of its size with maxCoefficientBytes at its 8 coefficient bytes there', () => {
+      const page = drawJpeg(2, '0 2 -2 0 2 0 cm /Im1 Do', PROGRESSIVE, { render: { maxCoefficientBytes: 8 } });
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+        rgba: rgbaRows([grey(126), grey(137)], [grey(131), grey(136)]),
+        warnings: [],
+      });
+    });
   });
 
   describe('drawn reduced eightfold onto a grid that is not square', () => {
@@ -461,7 +471,7 @@ describe('the render byte gauge for a streamed filter', () => {
 });
 
 // A grey image 2 samples wide and `height` tall drawn at its size from the top of a page 2 by 1 points, so that the page shows its first row; only the rows the page reaches are read, so the data holds two rows, 40 210 over 90 150.
-// At its size the grid has one cell for each sample, 2 columns and `height` rows. A cell's weight along an axis counts up to samples × cells × 255, which must stay a safe integer: 2 × 2 × 255 = 1,020 across, and height × height × 255 down.
+// At its size the grid has one cell for each sample, 2 columns and `height` rows. The units along an axis, samples × cells, must stay a safe integer: 2 × 2 = 4 across, and height × height down.
 const drawTall = (height: number) =>
   renderImagePage({
     width: 2,
@@ -471,28 +481,37 @@ const drawTall = (height: number) =>
   });
 
 describe('the weights box filtering counts', () => {
-  it('draws an image whose weights down reach 5,943,260² × 255 = 9,007,196,554,038,000, the most below 2^53, though the product of both axes passes 2^53', () => {
-    // Each pixel centre falls on a cell of the first row. The product of both axes, 1,020 × 9,007,196,554,038,000 / 255, passes 2^53, but each axis stays exact on its own.
-    const page = drawTall(5_943_260);
+  it('draws an image whose units down reach 94,906,265² = 9,007,199,136,250,225, the most below 2^53, though the product of both axes passes 2^53', () => {
+    // Each pixel centre falls on a cell of the first row. The product of both axes, 4 × 9,007,199,136,250,225, passes 2^53, but each axis stays exact on its own.
+    const page = drawTall(94_906_265);
     expect([...page.rgba]).toStrictEqual(rgbaRows([grey(40), grey(210)]));
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('draws the placeholder for an image one row taller, whose weights down reach 5,943,261² × 255 = 9,007,199,585,100,855, past 2^53 − 1', () => {
-    const page = drawTall(5_943_261);
+  it('draws the placeholder for an image one row taller, whose units down reach 94,906,266² = 9,007,199,326,062,756, past 2^53 − 1', () => {
+    const page = drawTall(94_906_266);
     expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER]));
     const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is not drawn: .* pass the weights box filtering counts exactly$/u);
     expect(page.warnings).toStrictEqual([{ kind: 'image-over-limit', detail, reason: 'render-image-weights' }]);
   });
 
-  // 2^31 by 3 samples of 1 bit, held in 3 rows of 2^28 bytes that the image never reads, drawn 10^5 times its unit square: along its width min(2^31, ⌈1 / 10^-5⌉) = 100,000 cells, whose weights 2^31 × 100,000 × 255 ≈ 5.5 × 10^16 pass 2^53 − 1, and the product of both axes too.
+  // 2^19 by 2^19 samples of 1 bit drawn over 2 by 2 pixels, on a grid of 2 by 2 cells: 2^20 units along each axis, but a cell's sums reach 2^38 × 65,025 ≈ 1.8 × 10^16, past 2^53 − 1, so it is refused before the data, one byte of it, is read.
+  it('draws the placeholder with render-image-weights for an image whose cells would sum more than 2^53 − 1, however small its grid', () => {
+    const page = drawOne(2, 2, '2 0 0 2 0 0 cm /Im1 Do', '/Width 524288/Height 524288/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.of(0), {
+      maxImageBytes: Number.MAX_SAFE_INTEGER,
+    });
+    expect([...page.rgba]).toStrictEqual(filled(2, 2, PLACEHOLDER));
+    expect(page.warnings).toStrictEqual([overLimit('render-image-weights')]);
+  });
+
+  // 2^31 by 3 samples of 1 bit, held in 3 rows of 2^28 bytes that the image never reads, drawn 10^7 times its unit square: along its width min(2^31, ⌈1 / 10^-7⌉) = 10^7 cells, whose units 2^31 × 10^7 ≈ 2.1 × 10^16 pass 2^53 − 1, while its cells' sums, 3 × 2^31 × 65,025 ≈ 4.2 × 10^14, do not.
   const WIDE = '/Width 2147483648/Height 3/ColorSpace/DeviceGray/BitsPerComponent 1';
 
-  it('draws the placeholder with render-image-weights for an image of 2^31 by 3 samples drawn at 10^5 times its size', () => {
+  it('draws the placeholder with render-image-weights for an image of 2^31 by 3 samples drawn at 10^7 times its size', () => {
     const page = renderImagePage({
       width: 2,
       height: 2,
-      content: '100000 0 0 100000 -50000 -50000 cm /Im1 Do',
+      content: '10000000 0 0 10000000 -5000000 -5000000 cm /Im1 Do',
       objects: [imageObject(100, WIDE, Uint8Array.of(0))],
     });
     expect([...page.rgba]).toStrictEqual(filled(2, 2, PLACEHOLDER));
@@ -503,7 +522,7 @@ describe('the weights box filtering counts', () => {
     const page = renderImagePage({
       width: 2,
       height: 2,
-      content: '100000 0 0 100000 -50000 -50000 cm /Im1 Do',
+      content: '10000000 0 0 10000000 -5000000 -5000000 cm /Im1 Do',
       objects: [
         imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(90)),
         imageObject(101, WIDE, Uint8Array.of(0)),
@@ -600,18 +619,18 @@ describe('the rows of a lone FlateDecode predictor', () => {
 });
 
 describe('the buffers of one image', () => {
-  it('draws the placeholder for an image whose row buffers pass 2^53 bytes, 3.4 × 10^13 samples of 60 components of 16 bits, with maxImageBytes raised to admit its declared size', () => {
-    // Each of its 34,000,000,000,000 samples holds 60 components of 2 bytes; the reading buffers reserve (60 + 8) bytes for each sample and two packed rows of 120 bytes a sample, about 1.05 × 10^16 bytes, past 2^53 − 1.
-    const names = Array.from({ length: 60 }, (_, index) => `/C${String(index)}`).join('');
-    const domain = Array.from({ length: 60 }, () => '0 1').join(' ');
+  it('draws the placeholder for an image whose row buffers pass 2^53 bytes, 1.3 × 10^11 samples of 20,000 components of 16 bits, with maxImageBytes raised to admit its declared size', () => {
+    // Its 130,000,000,000 samples are few enough for their weights to stay exact, and each holds 20,000 components of 2 bytes; the reading buffers reserve (20,000 + 8) bytes for each sample and two packed rows of 40,000 bytes a sample, about 1.3 × 10^16 bytes, past 2^53 − 1.
+    const names = Array.from({ length: 20_000 }, (_, index) => `/C${String(index)}`).join('');
+    const domain = Array.from({ length: 20_000 }, () => '0 1').join(' ');
     const page = renderImagePage({
       width: 1,
       height: 1,
       content: '1 0 0 1 0 0 cm /Im1 Do',
       objects: [
-        imageObject(100, '/Width 34000000000000/Height 1/ColorSpace 101 0 R/BitsPerComponent 16', new Uint8Array(16)),
+        imageObject(100, '/Width 130000000000/Height 1/ColorSpace 101 0 R/BitsPerComponent 16', new Uint8Array(16)),
         { number: 101, body: `[/DeviceN[${names}]/DeviceGray 102 0 R]` },
-        streamObject(102, `/FunctionType 4/Domain[${domain}]/Range[0 1]`, new TextEncoder().encode(`{${' pop'.repeat(59)} }`)),
+        streamObject(102, `/FunctionType 4/Domain[${domain}]/Range[0 1]`, new TextEncoder().encode('{}')),
       ],
       load: { maxImageBytes: Number.MAX_SAFE_INTEGER },
     });

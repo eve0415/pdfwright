@@ -927,10 +927,10 @@ describe('the Function of a shading painted again', () => {
     expect(ink(page)).toStrictEqual(cover([204, 204, 204], [1, 2], [1]));
   });
 
-  // Each shading's function is one exponential function, whose reading charges one byte, once for each time it is built, and a build evaluates it at the 257 samples, 288 each, and converts them, 32 each, where a paint of a kept shading charges one evaluation: 1 + 256 × 288 + 257 × 32 = 81,953 bytes more.
+  // Each shading's function is one exponential function of 6 values, whose reading charges one byte and one for each value, once for each time it is built, and a build evaluates it at the 257 samples, 288 each, and converts them, 32 each, where a paint of a kept shading charges one evaluation: 1 + 6 + 256 × 288 + 257 × 32 = 81,959 bytes more.
   it.each([
     [64, 0],
-    [65, 81_953],
+    [65, 81_959],
   ])('keeps the samples of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
     const names = Array.from({ length: count }, (_, index) => `S${String(index).padStart(2, '0')}`);
     const painted = (again: string): number => {

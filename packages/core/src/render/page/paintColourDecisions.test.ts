@@ -1,8 +1,8 @@
 import type { ColorSpaceUse } from '../../content/interpreter.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { DecodedStream } from '../functionBuild.ts';
 import type { RenderedPage } from '../renderPage.ts';
-import type { DecodedStream } from './paintColour.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -17,9 +17,10 @@ import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { loadMisplaced } from '../../testing/unreadableContent.ts';
 import { RenderColours } from '../colour/renderColour.ts';
+import { meteredFunctionStream } from '../functionBuild.ts';
 import { renderPage } from '../renderPage.ts';
 
-import { meteredFunctionStream, PaintColours } from './paintColour.ts';
+import { PaintColours } from './paintColour.ts';
 
 const GRAY = { space: pdfName('DeviceGray'), resourceName: undefined, components: [], pattern: undefined } as const satisfies ColorSpaceUse;
 

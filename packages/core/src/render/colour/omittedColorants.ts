@@ -2,6 +2,7 @@ import type { ColorSpaceUse } from '../../content/interpreter.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 
+import { MAX_SPACE_DEPTH } from '../../colorConvert/sourceSpace.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { dictionaryOf, latin1, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -9,11 +10,8 @@ import { pdfName } from '../../object/pdfObject.ts';
 /** The most colorant names renderPage's `omitColorants` may hold. */
 export const MAX_OMITTED_COLORANTS = 256;
 
-/** The most bytes a colorant name `omitColorants` holds may have: ISO 32000-1:2008, C.2, Table C.1 limits a name to 127 bytes, so a longer one names no colorant. */
-export const MAX_COLORANT_NAME_BYTES = 127;
-
-// How deep the decision follows Indexed bases, as deep as the colour resolver nests spaces, so that a space it refuses for its depth is never decided here.
-const MAX_SPACE_DEPTH = 32;
+/** ISO 32000-1:2008, C.2, Table C.1 limits a name to 127 bytes: the renderer reads a longer one as no colorant and no colour space family, and `omitColorants` holds none. */
+export const MAX_NAME_BYTES = 127;
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
@@ -57,7 +55,7 @@ export class OmittedColorants {
 
   /** Whether a colorant name, its bytes, is one of the named colorants. */
   named(name: Uint8Array): boolean {
-    return name.length <= MAX_COLORANT_NAME_BYTES && this.names.has(latin1(name));
+    return name.length <= MAX_NAME_BYTES && this.names.has(latin1(name));
   }
 
   /**
@@ -150,6 +148,7 @@ export class OmittedColorants {
 
   // Whether `space`, `depth` levels below the space a paint names, as the resolver counts them, is left out whole: a Separation or DeviceN space whose names, as they are written, `classify` leaves out whole, and an Indexed space whose base is (ISO 32000-1:2008, 8.6.6.3, and 8.9.7, Table 94, for the abbreviation I).
   private leftOutAt(space: PdfObject | undefined, depth: number): boolean {
+    // The decision follows Indexed bases no deeper than the colour resolver nests spaces, so that a space it refuses for its depth is never decided here.
     if (space?.kind !== 'array' || depth > MAX_SPACE_DEPTH) {
       return false;
     }

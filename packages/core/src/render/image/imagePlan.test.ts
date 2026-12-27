@@ -302,19 +302,15 @@ describe('planOf', () => {
 describe('matteCodes', () => {
   it("maps each Matte component onto the image's 8-bit codes through its Decode, 255 × (m − Dmin) / (Dmax − Dmin) (ISO 32000-1:2008, 8.9.5.2)", () => {
     // 255 × 0.25 / 0.5, 255 × (0.3 − 1) / (0 − 1) and 255 × 0.5 / 2.
-    const codes = matteCodes([0.45, 0.3, 0.5], [0.2, 0.7, 1, 0, 0, 2], 3);
+    const codes = matteCodes([0.45, 0.3, 0.5], [0.2, 0.7, 1, 0, 0, 2]);
     expect(codes).toStrictEqual([expect.closeTo(127.5, 9), expect.closeTo(178.5, 9), expect.closeTo(63.75, 9)]);
   });
 
   it('maps a Matte through the unit Decode', () => {
-    expect(matteCodes([0.3], [0, 1], 1)).toStrictEqual([expect.closeTo(76.5, 9)]);
+    expect(matteCodes([0.3], [0, 1])).toStrictEqual([expect.closeTo(76.5, 9)]);
   });
 
   it('gives nothing for a Decode range that is empty', () => {
-    expect(matteCodes([0.3, 0.4], [0, 1, 0.5, 0.5], 2)).toBeUndefined();
-  });
-
-  it('gives nothing for a Matte that is not one number for each component, or no Matte', () => {
-    expect([matteCodes([0.3, 0.4], [0, 1, 0, 1, 0, 1], 3), matteCodes(undefined, [0, 1], 1)]).toStrictEqual([undefined, undefined]);
+    expect(matteCodes([0.3, 0.4], [0, 1, 0.5, 0.5])).toBeUndefined();
   });
 });

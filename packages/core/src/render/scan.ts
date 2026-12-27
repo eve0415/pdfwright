@@ -472,6 +472,74 @@ const reachingEdges = (path: FlatPath, box: Bounds, count: number, sorter: Index
   return { topX, topY, bottomX, bottomY, signs, order };
 };
 
+// Adds the spans the fill rule gives the `activeLen` crossings, ordered by x, to the cells, each weighted as `weight` samples (ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3).
+const addFilledSpans = (
+  cells: RowCells,
+  box: Bounds,
+  activeX: Float64Array,
+  activeSign: Int8Array,
+  activeLen: number,
+  evenOdd: boolean,
+  weight: number,
+): void => {
+  let winding = 0;
+  let inside = false;
+  let from = 0;
+  for (let i = 0; i < activeLen; i++) {
+    const x = activeX[i] ?? 0;
+    winding += activeSign[i] ?? 0;
+    const filled = evenOdd ? (winding & 1) !== 0 : winding !== 0;
+    if (inside && !filled) {
+      addWeightedSpan(cells, box, from, x, weight);
+    } else if (!inside && filled) {
+      from = x;
+    }
+    inside = filled;
+  }
+};
+
+/** The overlapping scan's subrow midpoints along the path's nonhorizontal edges within the band. A path clipped to a thin last page row can have one visit at `thinSample` in that row, where no regular midpoint reaches it. */
+export const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number): number => {
+  let visits = 0;
+  const bandTop = band.top;
+  const bandBottom = band.bottom;
+  const { subpaths } = path;
+  for (let s = 0; s < subpaths.length; s++) {
+    const subpath = subpaths[s];
+    if (subpath === undefined) {
+      continue;
+    }
+    const { start, points } = subpath;
+    let from = start.y;
+    for (let i = 0; i < points.length; i++) {
+      const y = points[i]?.y ?? from;
+      const low = from <= y ? from : y;
+      const high = from <= y ? y : from;
+      const top = low > bandTop ? low : bandTop;
+      const bottom = high < bandBottom ? high : bandBottom;
+      if (top < bottom) {
+        visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
+        if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
+          visits++;
+        }
+      }
+      from = y;
+    }
+    const sy = start.y;
+    const low = from <= sy ? from : sy;
+    const high = from <= sy ? sy : from;
+    const top = low > bandTop ? low : bandTop;
+    const bottom = high < bandBottom ? high : bandBottom;
+    if (top < bottom) {
+      visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
+      if (thinSample !== undefined && top <= thinSample && thinSample < bottom) {
+        visits++;
+      }
+    }
+  }
+  return visits;
+};
+
 const scanOverlaps = (
   path: FlatPath,
   box: Bounds,
@@ -535,28 +603,21 @@ const scanOverlaps = (
     const visibleMidpoint = row === thinRow ? thinSample : undefined;
     const yLast = row + (SUBROWS - 0.5) / SUBROWS;
 
-    // Fast path when a full 64-sample row has a fixed active list (no edge enters or leaves across all 64 midpoints).
-    if (visibleMidpoint === undefined && activeLen > 0 && minBottom > yLast && (next >= edgeCount || (topY[next] ?? 0) > yLast)) {
+    // Fast paths for a full row of 64 samples whose active list is fixed, no edge entering or leaving across its midpoints: crossings that are all vertical are taken once for the row, and two crossings need no ordering.
+    if (
+      visibleMidpoint === undefined &&
+      activeLen > 0 &&
+      (nonVertical === 0 || activeLen === 2) &&
+      minBottom > yLast &&
+      (next >= edgeCount || (topY[next] ?? 0) > yLast)
+    ) {
       if (nonVertical === 0) {
         for (let i = 0; i < activeLen; i++) {
           activeX[i] = topX[active[i] ?? 0] ?? 0;
         }
         orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
-        let winding = 0;
-        let inside = false;
-        let from = 0;
-        for (let i = 0; i < activeLen; i++) {
-          const x = activeX[i] ?? 0;
-          winding += activeSign[i] ?? 0;
-          const filled = evenOdd ? (winding & 1) !== 0 : winding !== 0;
-          if (inside && !filled) {
-            addWeightedSpan(cells, box, from, x, SUBROWS);
-          } else if (!inside && filled) {
-            from = x;
-          }
-          inside = filled;
-        }
-      } else if (activeLen === 2) {
+        addFilledSpans(cells, box, activeX, activeSign, activeLen, evenOdd, SUBROWS);
+      } else {
         const e0 = active[0] ?? 0;
         const e1 = active[1] ?? 0;
         const tx0 = topX[e0] ?? 0;
@@ -596,29 +657,6 @@ const scanOverlaps = (
           active[1] = e0;
           activeSign[0] = s1;
           activeSign[1] = s0;
-        }
-      } else {
-        for (let sample = 0; sample < SUBROWS; sample++) {
-          const y = row + (sample + 0.5) / SUBROWS;
-          for (let i = 0; i < activeLen; i++) {
-            const e = active[i] ?? 0;
-            activeX[i] = (isVert[e] ?? 0) !== 0 ? (topX[e] ?? 0) : xAt(topX[e] ?? 0, topY[e] ?? 0, botX[e] ?? 0, botY[e] ?? 0, y);
-          }
-          orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
-          let winding = 0;
-          let inside = false;
-          let from = 0;
-          for (let i = 0; i < activeLen; i++) {
-            const x = activeX[i] ?? 0;
-            winding += activeSign[i] ?? 0;
-            const filled = evenOdd ? (winding & 1) !== 0 : winding !== 0;
-            if (inside && !filled) {
-              addWeightedSpan(cells, box, from, x, 1);
-            } else if (!inside && filled) {
-              from = x;
-            }
-            inside = filled;
-          }
         }
       }
     } else {
@@ -685,21 +723,7 @@ const scanOverlaps = (
           activeX[i] = (isVert[e] ?? 0) !== 0 ? (topX[e] ?? 0) : xAt(topX[e] ?? 0, topY[e] ?? 0, botX[e] ?? 0, botY[e] ?? 0, y);
         }
         orderActive(active, activeX, activeSign, activeLen, curX, signs, scratch, order, charges);
-        let winding = 0;
-        let inside = false;
-        let from = 0;
-        for (let i = 0; i < activeLen; i++) {
-          const x = activeX[i] ?? 0;
-          winding += activeSign[i] ?? 0;
-          // ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3.
-          const filled = evenOdd ? (winding & 1) !== 0 : winding !== 0;
-          if (inside && !filled) {
-            addWeightedSpan(cells, box, from, x, 1);
-          } else if (!inside && filled) {
-            from = x;
-          }
-          inside = filled;
-        }
+        addFilledSpans(cells, box, activeX, activeSign, activeLen, evenOdd, 1);
       }
     }
 
@@ -864,30 +888,29 @@ const scanRectangle = (rect: Bounds, box: Bounds, band: Bounds, coverage: Uint8A
   }
 };
 
-/** Internal scan entry when the caller has already computed `bounds` (`pathBounds(path)`) and `coverage` is already zero-filled. */
-export const scanZeroedCoverage = (
+/**
+ * Writes the path's coverage, one byte per pixel of the band, into `coverage`, which the caller gives zero-filled: a pixel the path does not reach is not written.
+ * `bounds` is `pathBounds(path)`, taken here unless the caller has it.
+ * Use accumulate for contours whose windings differ by at most one inside each pixel.
+ * It integrates area before applying the fill rule and can give incorrect coverage where the windings differ by two or more.
+ * Use overlapping for contours that can cross, overlap or meet with opposite winding.
+ * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
+ * When `thinSample` is given, the scan takes just that midpoint in the page's thin last row, with the same weight as one regular midpoint.
+ * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
+ * Accumulate mode integrates the band and path intersection at once with eight bytes of scratch per pixel of it, or, for an intersection of more than 16,384 pixels where that is no more, one row at a time with eight bytes per column and ROW_EDGE_BYTES for each nonhorizontal edge that reaches its rows.
+ * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
+ * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
+ * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `charges.sort` with their number before each such sort. Accumulate mode calls `charges.edges` with the pieces it cuts the path's edges into, before it cuts any; a rectangle filled without its edges calls neither.
+ */
+export const scanCoverage = (
   path: FlatPath,
-  bounds: Bounds,
   band: Bounds,
   coverage: Uint8Array,
   memory: RenderMemory,
   mode: CoverageMode,
   charges?: ScanCharges,
   thinSample?: number,
-): void => {
-  scanCoverageWith(path, bounds, band, coverage, memory, mode, true, charges, thinSample);
-};
-
-const scanCoverageWith = (
-  path: FlatPath,
-  bounds: Bounds,
-  band: Bounds,
-  coverage: Uint8Array,
-  memory: RenderMemory,
-  mode: CoverageMode,
-  zeroed: boolean,
-  charges: ScanCharges | undefined,
-  thinSample: number | undefined,
+  bounds: Bounds = pathBounds(path),
 ): void => {
   const pixels = bandPixels(band);
   memory.checkPixels(pixels);
@@ -898,9 +921,6 @@ const scanCoverageWith = (
   const width = box.right - box.left;
   const height = box.bottom - box.top;
   if (width === 0 || height === 0) {
-    if (!zeroed) {
-      coverage.fill(0);
-    }
     return;
   }
   const overlapping = mode === 'overlapping';
@@ -910,9 +930,6 @@ const scanCoverageWith = (
     ? width * Float64Array.BYTES_PER_ELEMENT + RADIX_BYTES + overlapEdges * CROSSING_BYTES
     : (rowPlan?.bytes ?? width * height * Float64Array.BYTES_PER_ELEMENT);
   memory.withBytes(scratch, () => {
-    if (!zeroed) {
-      coverage.fill(0);
-    }
     const rect = rectangle(path);
     if (rect !== undefined && isDirectRectangle(rect, box, mode)) {
       scanRectangle(rect, box, band, coverage, overlapping, thinSample);
@@ -952,34 +969,4 @@ const scanCoverageWith = (
       }
     }
   });
-};
-
-/**
- * Writes one byte of coverage per pixel in the band, including zeros outside the path.
- * Use accumulate for contours whose windings differ by at most one inside each pixel.
- * It integrates area before applying the fill rule and can give incorrect coverage where the windings differ by two or more.
- * Use overlapping for contours that can cross, overlap or meet with opposite winding.
- * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
- * When `thinSample` is given, the scan takes just that midpoint in the page's thin last row, with the same weight as one regular midpoint.
- * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
- * Accumulate mode integrates the band and path intersection at once with eight bytes of scratch per pixel of it, or, for an intersection of more than 16,384 pixels where that is no more, one row at a time with eight bytes per column and ROW_EDGE_BYTES for each nonhorizontal edge that reaches its rows.
- * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
- * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
- * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `charges.sort` with their number before each such sort. Accumulate mode calls `charges.edges` with the pieces it cuts the path's edges into, before it cuts any; a rectangle filled without its edges calls neither.
- */
-export const scanCoverage = (
-  path: FlatPath,
-  band: Bounds,
-  coverage: Uint8Array,
-  memory: RenderMemory,
-  mode: CoverageMode,
-  charges?: ScanCharges,
-  thinSample?: number,
-): void => {
-  const pixels = bandPixels(band);
-  memory.checkPixels(pixels);
-  if (coverage.length !== pixels) {
-    throw new RangeError('The coverage buffer must match the band.');
-  }
-  scanCoverageWith(path, pathBounds(path), band, coverage, memory, mode, false, charges, thinSample);
 };

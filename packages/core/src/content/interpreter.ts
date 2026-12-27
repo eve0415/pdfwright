@@ -17,7 +17,7 @@ import type { ContentOperation, InlineImage, SpannedContentOperation } from './c
 import type { ObjectReader } from './defaultColorSpace.ts';
 import type { FontSelection } from './fontSelections.ts';
 import type { InlineImageSpace } from './inlineImageEnd.ts';
-import type { InspectWarning, InspectWarningCode, InspectWarningReason } from './inspectWarning.ts';
+import type { InspectWarning, InspectWarningCode, InspectWarningReason, WarningSubject } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
@@ -734,8 +734,8 @@ export interface InterpretHandlers {
   readonly fontKey?: (key: string) => InterpretControl;
   /** Called with what a renderer draws; without it nothing it alone needs is read, kept or charged. */
   readonly draw?: (event: DrawEvent) => InterpretControl;
-  /** Receives every warning in report order with its full detail, so the interpretation keeps no warning list and determines `complete` the same way. */
-  readonly warning?: (warning: InspectWarning) => void;
+  /** Receives every warning in report order with its full detail, so the interpretation keeps no warning list and determines `complete` the same way, and what the warning is about where it is about one thing. */
+  readonly warning?: (warning: InspectWarning, subject?: WarningSubject) => void;
   /** Called under `optionalContentRecording: 'record'` with each optional content value the content reaches where it reaches it, whether or not anything is painted under it: the value of each BDC with the tag OC and a named property list, and the OC entry of each form and image drawn and of each annotation whose appearance is drawn (ISO 32000-1:2008, 8.11.3.2 and 8.11.3.3). */
   readonly optionalContentNamed?: (event: OptionalContentNamedEvent) => void;
 }
@@ -1420,6 +1420,11 @@ class Step {
     const { operator, offset, stream } = this.operation;
     return `${operator} at offset ${String(offset)} of ${this.scope.label(stream)}`;
   }
+
+  /** What a warning about skipping the current operator is about. */
+  get skippedOperator(): WarningSubject {
+    return { kind: 'operator', operator: this.operation.operator };
+  }
 }
 
 // What a Type 3 glyph procedure reads of its font (ISO 32000-1:2008, 9.6.5, Table 112).
@@ -1790,7 +1795,7 @@ class Interpreter {
         found === undefined
           ? 'the font is not defined'
           : `the ${found.category === 'graphics-state' ? 'ExtGState' : 'Font'} resource ${latin1(found.name)} no longer names the font`;
-      this.warn('font-unreadable', `font ${key}: ${missing}`, true);
+      this.warn('font-unreadable', `font ${key}: ${missing}`, true, undefined, { kind: 'font', key });
       return undefined;
     }
     const model = this.font(key, () => this.fonts.font(value, key, read));
@@ -1874,19 +1879,19 @@ class Interpreter {
   }
 
   // Sends every warning to the handler or keeps the first reports and counts the rest.
-  private report(code: InspectWarningCode, detail: string, reason: InspectWarningReason | undefined): void {
+  private report(code: InspectWarningCode, detail: string, reason: InspectWarningReason | undefined, subject?: WarningSubject): void {
     this.noted++;
     const { warning: handler } = this.handlers;
     if (handler !== undefined) {
-      handler(inspectWarning(code, detail, reason));
+      handler(inspectWarning(code, detail, reason), subject);
     } else {
       this.warnings.add(code, detail, reason);
     }
   }
 
   // `reason` is the reason of the error the warning is built from, where it carries one.
-  warn(code: InspectWarningCode, detail: string, incomplete: boolean, reason?: InspectWarningReason): void {
-    this.report(code, detail, reason);
+  warn(code: InspectWarningCode, detail: string, incomplete: boolean, reason?: InspectWarningReason, subject?: WarningSubject): void {
+    this.report(code, detail, reason, subject);
     if (incomplete) {
       this.complete = false;
     }
@@ -1968,7 +1973,8 @@ class Interpreter {
       return undefined;
     }
     if (resolved === undefined || resolved.kind === 'null') {
-      this.warn('resource-missing', `${where}: the ${latin1(category)} resource ${latin1(name)} is not defined`, true);
+      const missing = { kind: 'resource', category: latin1(category), name: latin1(name) } as const;
+      this.warn('resource-missing', `${where}: the ${missing.category} resource ${missing.name} is not defined`, true, undefined, missing);
       return undefined;
     }
     return value;
@@ -1983,7 +1989,7 @@ class Interpreter {
         throw error;
       }
       this.failedCallouts++;
-      this.warn('font-unreadable', `font ${font}: ${error.message}`, true, error.reason);
+      this.warn('font-unreadable', `font ${font}: ${error.message}`, true, error.reason, { kind: 'font', key: font });
       return undefined;
     }
   }
@@ -2053,7 +2059,7 @@ class Interpreter {
       return;
     }
     if (checked.kind === 'bad') {
-      this.warn('bad-operands', step.where, true);
+      this.warn('bad-operands', step.where, true, undefined, step.skippedOperator);
       return;
     }
     const { values } = checked;
@@ -3092,7 +3098,7 @@ class Interpreter {
       if (isTextRenderingMode(value)) {
         this.frame.state = { ...this.frame.state, renderMode: value };
       } else {
-        this.warn('bad-operands', `${step.where}: ${String(value)} is not a text rendering mode`, true);
+        this.warn('bad-operands', `${step.where}: ${String(value)} is not a text rendering mode`, true, undefined, step.skippedOperator);
       }
     } else if (operator === 'Ts') {
       this.frame.state = { ...this.frame.state, rise: value };
@@ -3235,7 +3241,8 @@ class Interpreter {
       this.checkParameters(parameters, where);
     }
     if (value !== undefined && parameters === undefined) {
-      this.warn('resource-missing', `${where}: the ExtGState resource ${latin1(name)} is not a dictionary`, true);
+      const invalid = { kind: 'resource', category: 'ExtGState', name: latin1(name) } as const;
+      this.warn('resource-missing', `${where}: the ExtGState resource ${invalid.name} is not a dictionary`, true, undefined, invalid);
     }
     let transfer: PdfDirectObject | 'absent' | undefined = 'absent';
     let line: LineReading | undefined;
@@ -3258,7 +3265,7 @@ class Interpreter {
       const [fontValue, size] = font.items;
       const fontSize = numberOf(this.deref(size));
       if (fontValue === undefined || fontSize === undefined) {
-        this.warn('bad-operands', `${where}: the Font entry is not [font size]`, true);
+        this.warn('bad-operands', `${where}: the Font entry is not [font size]`, true, undefined, step.skippedOperator);
       } else {
         this.selectStateFont(step, name, value, fontValue, fontSize, finding);
         if (fontValue.kind === 'reference') {
@@ -3546,7 +3553,7 @@ class Interpreter {
         this.show(step, item, adjustment);
         adjustment = undefined;
       } else if (value === undefined) {
-        this.warn('bad-operands', `${step.where}: a TJ element is neither a string nor a number`, true);
+        this.warn('bad-operands', `${step.where}: a TJ element is neither a string nor a number`, true, undefined, step.skippedOperator);
       } else {
         adjustment = (adjustment ?? 0) + value;
         // ISO 32000-1:2008, 9.4.3, Table 109: the number moves along the font's writing mode, so a font the reserve released is read again first, as an edit since its selection can have changed it, and one that cannot be read leaves the position unknown, as a string in it does.
@@ -3567,7 +3574,7 @@ class Interpreter {
     }
     this.reportedFonts.add(font.key);
     for (const warning of font.warnings) {
-      this.warn(warning.code, `font ${font.key}: ${warning.detail}`, false);
+      this.warn(warning.code, `font ${font.key}: ${warning.detail}`, false, undefined, { kind: 'font', key: font.key, textOnly: warning.textOnly });
     }
   }
 
@@ -3599,7 +3606,7 @@ class Interpreter {
     const use = this.frame.state.font;
     const string = value?.kind === 'string' ? value.bytes : new Uint8Array();
     if (use === undefined) {
-      this.warn('resource-missing', `${step.where}: no font is set`, true);
+      this.warn('resource-missing', `${step.where}: no font is set`, true, undefined, { kind: 'no-font' });
       this.frame.positionKnown = false;
       this.loseTextClip(string);
       return;
@@ -3977,7 +3984,7 @@ class Interpreter {
     const named = last?.kind === 'name';
     const count = values.length - (named ? 1 : 0);
     if (!values.every((value, index) => index === count || numberOf(value) !== undefined)) {
-      this.warn('bad-operands', where, true);
+      this.warn('bad-operands', where, true, undefined, step.skippedOperator);
       return;
     }
     const used = step.scope.context.colour === 'used';
@@ -4387,7 +4394,8 @@ class Interpreter {
     const object = this.deref(value);
     if (object?.kind !== 'stream') {
       if (value !== undefined) {
-        this.warn('resource-missing', `${where}: the XObject resource ${latin1(name)} is not a stream`, true);
+        const invalid = { kind: 'resource', category: 'XObject', name: latin1(name) } as const;
+        this.warn('resource-missing', `${where}: the XObject resource ${invalid.name} is not a stream`, true, undefined, invalid);
       }
       return;
     }
@@ -4395,11 +4403,12 @@ class Interpreter {
     // Table 95 and Table 89: a form's Subtype is Form and an image's Image, compared by bytes so that a long name costs no more than a short one.
     const kind = subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Form') ? 'Form' : nameIs(subtype.bytes, 'Image') ? 'Image' : undefined;
     if (kind === undefined) {
-      const neither = `${where}: the XObject ${latin1(name)} is neither a form nor an image`;
+      const invalid = { kind: 'resource', category: 'XObject', name: latin1(name) } as const;
+      const neither = `${where}: the XObject ${invalid.name} is neither a form nor an image`;
       this.ambiguity(neither);
       // 8.8.2: a PostScript XObject is meant for a PostScript printer alone, so what it leaves out is not missing; Ghostscript 10.05.1 draws a form without a Subtype.
       if (subtype?.kind !== 'name' || !nameIs(subtype.bytes, 'PS')) {
-        this.warn('resource-missing', neither, true);
+        this.warn('resource-missing', neither, true, undefined, invalid);
       }
       return;
     }

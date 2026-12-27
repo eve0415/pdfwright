@@ -458,6 +458,25 @@ describe('a page ended inside a cell', () => {
     expect(render(10).warnings).toStrictEqual([]);
     expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0, 0]);
   });
+
+  it('releases the tile of a pattern painted inside the cell beside the tile of the cell, so that nothing stays reserved once the call throws', () => {
+    // The page fills with P in four operations, P's cell fills with Q in four more, and Q's cell fills twice in four, so that maxOperations 10 ends the call inside Q's cell, whose tile P's cell holds.
+    const bytes = textPdfBytes({
+      pages: [{ mediaBox: '0 0 8 4', resources: '/Pattern<</P 10 0 R>>', content: '/Pattern cs /P scn 0 0 8 4 re f' }],
+      objects: [
+        tiling(10, 1, '/BBox[0 0 4 4]/XStep 4/YStep 4/Resources<</Pattern<</Q 11 0 R>>>>', '/Pattern cs /Q scn 0 0 4 4 re f'),
+        tiling(11, 1, '/BBox[0 0 2 2]/XStep 2/YStep 2', '0 0 1 1 re f 1 1 1 1 re f'),
+      ],
+    });
+    const memories: Array<RenderMemory> = [];
+    const render = (maxOperations: number): RenderedPage =>
+      renderPageObserved(loadDocument(bytes), 0, { size: PPI_72, maxOperations }, memory => {
+        memories.push(memory);
+      });
+    expect(() => render(10)).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    expect(render(12).warnings).toStrictEqual([]);
+    expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0]);
+  });
 });
 
 describe('uncoloured tiling patterns', () => {

@@ -35,11 +35,12 @@ import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { loadMisplaced } from '../../testing/unreadableContent.ts';
+import { chargedFunction } from '../functionBuild.ts';
 import { renderPage } from '../renderPage.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 import { OmittedColorants } from './omittedColorants.ts';
-import { chargedFunction, RenderColours, rowCacheSlots } from './renderColour.ts';
+import { RenderColours, rowCacheSlots } from './renderColour.ts';
 
 // LittleCMS 2.16 values below come from `transicc -i <profile> -o tests/fixtures/icc/sRGB2014.icc -t 1 -b -n` (relative colorimetric with black point compensation), CMYK entered in percent and RGB and gray from 0 to 255, each rounded to the nearest level.
 // CMYK 30 60 10 5 through each candidate profile, and the formula of ISO 32000-1:2008, 10.3.5 (R = 1 − min(1, C + K) and so on), differ by more than two levels in some channel between any two of them.

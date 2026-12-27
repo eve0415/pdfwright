@@ -16,6 +16,13 @@ export interface CellGrid {
 /** Receives one finished row of cells: `codes`, `channels` bytes for each cell of the window's columns, and `alpha`, one byte for each. The arrays are reused for the next row. */
 export type CellRowSink = (row: number, codes: Uint8Array, alpha: Uint8Array) => void;
 
+// A cell's sums reach width × height units of area, times the 255 of an opaque alpha, times the 255 of the largest code.
+const WHOLE_CELL = 255 * 255;
+
+/** Whether what BoxReducer counts for `width` by `height` samples onto `columns` by `rows` cells stays exact integers: the units along each axis, samples × cells, and a cell's sums, which reach width × height × 255 × 255 whatever the grid. */
+export const exactWeights = (width: number, height: number, columns: number, rows: number): boolean =>
+  Number.isSafeInteger(width * height * WHOLE_CELL) && Number.isSafeInteger(width * columns) && Number.isSafeInteger(height * rows);
+
 /**
  * Resamples rows of samples onto a grid of cells with box-filter weights: each sample covers 1 / width of the unit square across and 1 / height down, each cell 1 / columns and 1 / rows, and a cell takes each sample weighted by the area they share, so a grid smaller than the samples averages them and a larger one repeats them.
  * The weights are integers, in units of 1 / (width × columns) across and 1 / (height × rows) down, so a cell lying over whole samples takes their exact mean.
