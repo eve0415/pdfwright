@@ -104,7 +104,7 @@ describe('deterministic output across runtimes', () => {
     const conversion = conversionBytes();
     expect(comparison(conversionBytes(), conversion)).toStrictEqual([conversion.byteLength, -1]);
     expect([digest(createProductionPage().saved.toBytes()), digest(fresh), digest(edited.save().toBytes()), digest(conversion)]).toStrictEqual([
-      'fac5c91c811a7e539f37d64065e1436b',
+      '0ff11df9a2d4b3d1c5d2b533244b8fb8',
       '81c417fa8d4b03ae352c7e99b4ba6260',
       '00ff37c0ae6497b6e05b28ca38485024',
       '80a29ef6a2f75c39c7b733a3a4ffe187',

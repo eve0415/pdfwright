@@ -5,8 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { withPageColorantBytes } from './pageColorantNames.ts';
 
-const blueShiftJis = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
-const redShiftJis = Uint8Array.of(0x82, 0x71, 0x82, 0x85, 0x82, 0x84);
+const navyShiftJis = Uint8Array.of(0x82, 0x6d, 0x82, 0x81, 0x82, 0x96, 0x82, 0x99);
+const rubyShiftJis = Uint8Array.of(0x82, 0x71, 0x82, 0x95, 0x82, 0x82, 0x82, 0x99);
 const encode = (name: string): Uint8Array => new TextEncoder().encode(name);
 const spot = (name: string, nameBytes?: Uint8Array): SpotColor => ({
   name,
@@ -31,10 +31,10 @@ const document = (...spots: ReadonlyArray<SpotColor>): IllustratorDocument<Uint8
   layers: [{ name: 'Art', items: spots.map(filled) }],
 });
 
-const nested = (blue: SpotColor, red: SpotColor): IllustratorDocument<Uint8Array> => ({
+const nested = (navy: SpotColor, ruby: SpotColor): IllustratorDocument<Uint8Array> => ({
   artboards: [{ width: 10, height: 10 }],
   lastModified,
-  layers: [{ name: 'Art', items: [{ kind: 'group', items: [stroked(blue), raster(red)] }] }],
+  layers: [{ name: 'Art', items: [{ kind: 'group', items: [stroked(navy), raster(ruby)] }] }],
 });
 
 /** The page colorants, with the number of times the pairing read them. */
@@ -51,9 +51,9 @@ const page = (...names: ReadonlyArray<Uint8Array>) => {
 
 describe('withPageColorantBytes', () => {
   it('pairs native names with their Shift_JIS page colorants', () => {
-    const colorants = page(redShiftJis, blueShiftJis);
-    expect(withPageColorantBytes(document(spot('Ｂｌｕｅ'), spot('Ｒｅｄ')), colorants.names)).toStrictEqual(
-      document(spot('Ｂｌｕｅ', blueShiftJis), spot('Ｒｅｄ', redShiftJis)),
+    const colorants = page(rubyShiftJis, navyShiftJis);
+    expect(withPageColorantBytes(document(spot('Ｎａｖｙ'), spot('Ｒｕｂｙ')), colorants.names)).toStrictEqual(
+      document(spot('Ｎａｖｙ', navyShiftJis), spot('Ｒｕｂｙ', rubyShiftJis)),
     );
   });
 
@@ -63,26 +63,26 @@ describe('withPageColorantBytes', () => {
   });
 
   it('pairs a spot in a stroke, a spot raster and a nested group', () => {
-    expect(withPageColorantBytes(nested(spot('Ｂｌｕｅ'), spot('Ｒｅｄ')), page(blueShiftJis, redShiftJis).names)).toStrictEqual(
-      nested(spot('Ｂｌｕｅ', blueShiftJis), spot('Ｒｅｄ', redShiftJis)),
+    expect(withPageColorantBytes(nested(spot('Ｎａｖｙ'), spot('Ｒｕｂｙ')), page(navyShiftJis, rubyShiftJis).names)).toStrictEqual(
+      nested(spot('Ｎａｖｙ', navyShiftJis), spot('Ｒｕｂｙ', rubyShiftJis)),
     );
   });
 
   it('keeps no bytes when the page holds the name in UTF-8, even beside a colorant that spells it in Shift_JIS', () => {
-    const input = document(spot('Ｂｌｕｅ'));
-    expect(withPageColorantBytes(input, page(blueShiftJis, encode('Ｂｌｕｅ')).names)).toStrictEqual(input);
+    const input = document(spot('Ｎａｖｙ'));
+    expect(withPageColorantBytes(input, page(navyShiftJis, encode('Ｎａｖｙ')).names)).toStrictEqual(input);
   });
 
   it('keeps no bytes when several page colorants spell the name, or none does', () => {
     const input = document(spot('�'));
     expect(withPageColorantBytes(input, page(Uint8Array.of(0x80), Uint8Array.of(0xff)).names)).toStrictEqual(input);
-    expect(withPageColorantBytes(input, page(redShiftJis).names)).toStrictEqual(input);
+    expect(withPageColorantBytes(input, page(rubyShiftJis).names)).toStrictEqual(input);
     expect(withPageColorantBytes(input, page(Uint8Array.of(0xff)).names)).toStrictEqual(document(spot('�', Uint8Array.of(0xff))));
   });
 
   it('leaves out a page colorant another spot already names', () => {
-    const input = document(spot('Ｂｌｕｅ'), spot('Blue', blueShiftJis));
-    expect(withPageColorantBytes(input, page(blueShiftJis).names)).toStrictEqual(input);
+    const input = document(spot('Ｎａｖｙ'), spot('Navy', navyShiftJis));
+    expect(withPageColorantBytes(input, page(navyShiftJis).names)).toStrictEqual(input);
   });
 
   it('pairs neither of two names that claim one page colorant', () => {
@@ -93,14 +93,14 @@ describe('withPageColorantBytes', () => {
   });
 
   it('pairs a name with a valid Shift_JIS colorant after a colorant that is not Shift_JIS', () => {
-    expect(withPageColorantBytes(document(spot('Ｂｌｕｅ')), page(Uint8Array.of(0xff), blueShiftJis).names)).toStrictEqual(
-      document(spot('Ｂｌｕｅ', blueShiftJis)),
+    expect(withPageColorantBytes(document(spot('Ｎａｖｙ')), page(Uint8Array.of(0xff), navyShiftJis).names)).toStrictEqual(
+      document(spot('Ｎａｖｙ', navyShiftJis)),
     );
   });
 
   it('keeps no bytes when the page lists the colorant that spells the name twice', () => {
-    const input = document(spot('Ｂｌｕｅ'));
-    expect(withPageColorantBytes(input, page(blueShiftJis, blueShiftJis).names)).toStrictEqual(input);
+    const input = document(spot('Ｎａｖｙ'));
+    expect(withPageColorantBytes(input, page(navyShiftJis, navyShiftJis).names)).toStrictEqual(input);
   });
 
   it('constructs one Shift_JIS decoder for all the spots and colorants it pairs', () => {
@@ -166,24 +166,24 @@ describe('withPageColorantBytes', () => {
       },
     );
     const lossy = [Uint8Array.of(0x80, 0x41), Uint8Array.of(0x80, 0x42), Uint8Array.of(0x80, 0x43)];
-    const input = document(spot('Ｂｌｕｅ'), spot('�A'), spot('�B'), spot('�C'));
-    expect(withPageColorantBytes(input, page(blueShiftJis, ...lossy).names)).toStrictEqual(
-      document(spot('Ｂｌｕｅ'), spot('�A', lossy[0]), spot('�B', lossy[1]), spot('�C', lossy[2])),
+    const input = document(spot('Ｎａｖｙ'), spot('�A'), spot('�B'), spot('�C'));
+    expect(withPageColorantBytes(input, page(navyShiftJis, ...lossy).names)).toStrictEqual(
+      document(spot('Ｎａｖｙ'), spot('�A', lossy[0]), spot('�B', lossy[1]), spot('�C', lossy[2])),
     );
     expect(shiftJis.attempts).toBe(1);
   });
 
   // The first stop is reached through a getter that counts the read, so stops walked again for each path would be read more than twice.
   it('walks the stops that paths of several layers share once to find their spots and once to name them', () => {
-    const blueStop = { offset: 0, midpoint: 0.5, color: { kind: 'spot', spot: spot('Ｂｌｕｅ') } } as const;
+    const navyStop = { offset: 0, midpoint: 0.5, color: { kind: 'spot', spot: spot('Ｎａｖｙ') } } as const;
     const last = { offset: 1, color: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
     let reads = 0;
-    const stops: Array<GradientStop> = [blueStop, last];
+    const stops: Array<GradientStop> = [navyStop, last];
     Object.defineProperty(stops, 0, {
       enumerable: true,
       get: () => {
         reads++;
-        return blueStop;
+        return navyStop;
       },
     });
     const shaded: Item<Uint8Array> = {
@@ -192,20 +192,20 @@ describe('withPageColorantBytes', () => {
       fill: { paint: { kind: 'gradient', gradient: { shape: { kind: 'linear', start: [0, 0], end: [1, 0] }, stops } } },
     };
     const input = { ...document(), layers: [shaded, shaded].map(item => ({ name: 'Art', items: [item, { kind: 'group' as const, items: [item] }] })) };
-    const named = withPageColorantBytes(input, page(blueShiftJis).names);
+    const named = withPageColorantBytes(input, page(navyShiftJis).names);
     expect(reads).toBe(2);
     const read = named.layers.flatMap(({ items }) =>
       items.flatMap(item => (item.kind === 'group' ? item.items : [item])).map(item => (item.kind === 'path' ? item.fill?.paint : undefined)),
     );
     expect(read.map(paint => (paint?.kind === 'gradient' ? paint.gradient.stops : undefined))).toStrictEqual(
-      Array.from({ length: 4 }, () => [{ ...blueStop, color: { kind: 'spot', spot: spot('Ｂｌｕｅ', blueShiftJis) } }, last]),
+      Array.from({ length: 4 }, () => [{ ...navyStop, color: { kind: 'spot', spot: spot('Ｎａｖｙ', navyShiftJis) } }, last]),
     );
   });
 
   it('reads the page only for a spot without bytes whose name is not printable ASCII', () => {
     const ascii = page(encode('Cut'));
-    expect(withPageColorantBytes(document(spot('Cut'), spot('Ｂｌｕｅ', blueShiftJis)), ascii.names)).toStrictEqual(
-      document(spot('Cut'), spot('Ｂｌｕｅ', blueShiftJis)),
+    expect(withPageColorantBytes(document(spot('Cut'), spot('Ｎａｖｙ', navyShiftJis)), ascii.names)).toStrictEqual(
+      document(spot('Cut'), spot('Ｎａｖｙ', navyShiftJis)),
     );
     expect(ascii.reads.count).toBe(0);
     const tilde = page(encode('~'));

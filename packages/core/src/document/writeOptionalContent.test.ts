@@ -99,7 +99,7 @@ describe('writing optional content', () => {
   it('uses creation order in the catalog and first-use names on each page and form', () => {
     const document = createDocument();
     const outer = document.optionalContentGroup('Zinc');
-    const inner = document.optionalContentGroup('白ベタ');
+    const inner = document.optionalContentGroup('白版');
     document.optionalContentGroup('Zinc');
     const form = document.group({ bbox: mediaBox }, content => {
       content.optionalContent(outer, paint);
@@ -115,7 +115,7 @@ describe('writing optional content', () => {
     });
     const loaded = loadDocument(document.save({ objectStreams: 'generate' }).toBytes());
     const refs = groupRefs(loaded);
-    expect(refs.map(group => groupName(loaded, group))).toStrictEqual(['Zinc', '白ベタ', 'Zinc']);
+    expect(refs.map(group => groupName(loaded, group))).toStrictEqual(['Zinc', '白版', 'Zinc']);
     const catalog = loaded.catalog();
     const properties = catalog.get(key('OCProperties'));
     const defaults = dictionaryOf(dictionaryOf(properties)?.get(key('D')));

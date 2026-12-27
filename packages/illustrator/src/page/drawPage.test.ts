@@ -365,14 +365,14 @@ describe('visible Illustrator page', () => {
     const alpha = new Uint8Array([255, 128, 0]);
     const bounds = { x: 0, y: 0, width: 30, height: 10 };
     const white = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } } as const;
-    const primer = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } } as const;
+    const gloss = { name: 'Gloss', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } } as const;
     const document = createDocument();
     draw(
       document,
       model(
         [
           { name: 'White', items: [{ kind: 'raster', width: 3, height: 1, bounds, color: { space: 'spot', spot: white }, alpha }] },
-          { name: 'Primer', items: [{ kind: 'raster', width: 3, height: 1, bounds, color: { space: 'spot', spot: primer }, alpha }] },
+          { name: 'Gloss', items: [{ kind: 'raster', width: 3, height: 1, bounds, color: { space: 'spot', spot: gloss }, alpha }] },
           {
             name: 'Design',
             items: [
@@ -392,13 +392,13 @@ describe('visible Illustrator page', () => {
     expect(pdf).toContain('/SMask');
     expect(pdf).toContain('/ColorSpace/DeviceCMYK');
     expect(pdf).toContain('/Separation /White');
-    expect(pdf).toContain('/Separation /Primer');
+    expect(pdf).toContain('/Separation /Gloss');
   });
 
   it('gives a spot raster without samples full tint in every pixel', () => {
     const varnish: SpotColor = { name: 'Varnish', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
-    const primer: SpotColor = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.3] } };
-    const loaded = render(model([{ name: 'Art', items: [spotRaster(varnish), spotRaster(primer, Uint8Array.of(10, 20, 30))] }]));
+    const gloss: SpotColor = { name: 'Gloss', alternate: { space: 'cmyk', components: [0, 0, 0, 0.3] } };
+    const loaded = render(model([{ name: 'Art', items: [spotRaster(varnish), spotRaster(gloss, Uint8Array.of(10, 20, 30))] }]));
     const images = [...(dictionaryOf(loaded, loaded.page(0).resources().get(key('XObject')))?.entries() ?? [])].flatMap(([, value]) => {
       const image = resolved(loaded, value);
       if (image?.kind !== 'stream') {
@@ -409,7 +409,7 @@ describe('visible Illustrator page', () => {
       return [{ colorant, samples: [...inflateZlib(contiguousStreamBytes(image.data)).data] }];
     });
     expect(images.toSorted((left, right) => String(left.colorant).localeCompare(String(right.colorant)))).toStrictEqual([
-      { colorant: 'Primer', samples: [10, 20, 30] },
+      { colorant: 'Gloss', samples: [10, 20, 30] },
       { colorant: 'Varnish', samples: [255, 255, 255] },
     ]);
   });
@@ -531,7 +531,7 @@ describe('visible Illustrator page', () => {
     const document = createDocument();
     draw(
       document,
-      model([{ name: 'Primer', opacity: 0.3, items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [path] }] }], { width: 50, height: 40 }),
+      model([{ name: 'Gloss', opacity: 0.3, items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [path] }] }], { width: 50, height: 40 }),
     );
     const bytes = document.save().toBytes();
     const pdf = latin1.decode(bytes);

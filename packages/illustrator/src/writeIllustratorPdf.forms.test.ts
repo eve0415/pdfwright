@@ -180,9 +180,9 @@ const rectangle = (left: number, bottom: number, right: number, top: number): Pa
     },
   ],
 });
-// Illustrator on a Japanese system writes the page colorant of the swatch Ｂｌｕｅ in Shift_JIS.
-const blueBytes = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
-const blue: SpotColor = { name: 'Ｂｌｕｅ', nameBytes: blueBytes, alternate: { space: 'cmyk', components: [1, 0.5, 0, 0] } };
+// Illustrator on a Japanese system writes the page colorant of the swatch Ｎａｖｙ in Shift_JIS.
+const navyBytes = Uint8Array.of(0x82, 0x6d, 0x82, 0x81, 0x82, 0x96, 0x82, 0x99);
+const navy: SpotColor = { name: 'Ｎａｖｙ', nameBytes: navyBytes, alternate: { space: 'cmyk', components: [1, 0.5, 0, 0] } };
 // Three artboards of different sizes: the first named, the second below and right of it with a default name, the third above and left of it with a name outside ASCII. The Shift_JIS spot paints on every artboard, the second layer only on the first, and the third, with an opacity, only on the third.
 const boardsIn = (spot: SpotColor): IllustratorDocument => ({
   artboards: [
@@ -216,7 +216,7 @@ const boardsIn = (spot: SpotColor): IllustratorDocument => ({
   ],
   lastModified: date,
 });
-const boards = boardsIn(blue);
+const boards = boardsIn(navy);
 const decoder = new TextDecoder();
 
 // The native layer data and the artboard identifiers of a document.
@@ -250,7 +250,7 @@ describe('writing several artboards', () => {
   // The native copy can be written under a top-left origin too, although the writer refuses that origin for several artboards.
   it('reads back a native copy of three artboards written under artboard-top-left', () => {
     // The native copy alone does not hold a colorant's bytes, which are on the page, so the spot has none of its own.
-    const plain = boardsIn({ name: 'Blue', alternate: blue.alternate });
+    const plain = boardsIn({ name: 'Navy', alternate: navy.alternate });
     expect(readNative(writeNative(plain, { nativeOrigin: 'artboard-top-left' }).bytes, date).document).toStrictEqual(normalizeModel(plain));
   });
 
@@ -272,9 +272,9 @@ describe('writing several artboards', () => {
   it('puts the Shift_JIS page colorant on every page that paints the spot', () => {
     const loaded = loadDocument(writeIllustratorPdf(boards));
     expect(listColorants(loaded).map(page => page.colorants.filter(colorant => colorant.kind === 'spot').map(colorant => [...colorant.name]))).toStrictEqual([
-      [[...blueBytes]],
-      [[...blueBytes]],
-      [[...blueBytes]],
+      [[...navyBytes]],
+      [[...navyBytes]],
+      [[...navyBytes]],
     ]);
   });
 

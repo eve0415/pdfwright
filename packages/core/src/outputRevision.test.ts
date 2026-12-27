@@ -805,7 +805,7 @@ const cmykMeshToleranceSource = () => {
 const optionalContent = (): Uint8Array<ArrayBuffer> => {
   const document = createDocument();
   const artwork = document.optionalContentGroup('Café');
-  const white = document.optionalContentGroup('白ベタ');
+  const white = document.optionalContentGroup('白版');
   const form = document.group({ bbox: mediaBox }, content => {
     content.optionalContent(white, drawing => {
       drawing.fillColor(cmyk(0, 0, 0, 0.68));
@@ -826,7 +826,7 @@ const optionalContent = (): Uint8Array<ArrayBuffer> => {
 const optionalContentStates = (): Uint8Array<ArrayBuffer> => {
   const document = createDocument();
   const artwork = document.optionalContentGroup('Café');
-  const white = document.optionalContentGroup('白ベタ', { visible: false });
+  const white = document.optionalContentGroup('白版', { visible: false });
   const cut = document.optionalContentGroup('Cut', { locked: true });
   document.optionalContentGroup('Notes', { visible: false, locked: true });
   document.addPage({ mediaBox }).draw(content => {
@@ -850,7 +850,7 @@ const optionalContentStates = (): Uint8Array<ArrayBuffer> => {
 const optionalContentOrder = (): Uint8Array<ArrayBuffer> => {
   const document = createDocument();
   const artwork = document.optionalContentGroup('Café');
-  const white = document.optionalContentGroup('白ベタ');
+  const white = document.optionalContentGroup('白版');
   const cut = document.optionalContentGroup('Cut');
   const varnish = document.optionalContentGroup('Varnish');
   document.optionalContentGroup('Notes');

@@ -243,20 +243,20 @@ describe('illustrator manual-check file set', () => {
           alpha: item?.kind === 'raster' ? item.alpha : undefined,
         };
       });
-      const [primer, white, design, ramp, cut] = tints;
+      const [shadow, black, design, ramp, outline] = tints;
       const swatch = { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] };
       expect(tints.map(({ name, opacity, tint }) => [name, opacity, tint?.swatch])).toStrictEqual([
-        ['プライマー', 0.3, swatch],
-        ['白', 1, swatch],
-        ['デザイン', 1, undefined],
+        ['影', 0.3, swatch],
+        ['黒版', 1, swatch],
+        ['絵柄', 1, undefined],
         ['Ramp', 1, swatch],
-        ['Cut line', 1, undefined],
+        ['Outline', 1, undefined],
       ]);
       expect(ramp?.tint?.samples).toStrictEqual(Uint8Array.from({ length: 16 }, (_, step) => step * 17));
       // The plate and its 30 % copy are the design's own soft edge.
-      expect([white?.tint?.samples, white?.alpha, primer?.tint?.samples]).toStrictEqual([design?.alpha, design?.alpha, design?.alpha]);
+      expect([black?.tint?.samples, black?.alpha, shadow?.tint?.samples]).toStrictEqual([design?.alpha, design?.alpha, design?.alpha]);
       expect(new Set(design?.alpha).size).toBeGreaterThan(8);
-      expect(cut?.alpha).toBeUndefined();
+      expect(outline?.alpha).toBeUndefined();
     });
   });
 
