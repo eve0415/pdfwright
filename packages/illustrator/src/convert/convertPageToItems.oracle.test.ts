@@ -258,6 +258,28 @@ const ISOLATED_OVERPRINT: Design = {
     })),
 };
 
+// On magenta, a cyan and a Gold fill in Multiply across an edge of it, a group in Screen of a black fill and one in Multiply over it, and an isolated group in Normal in which a cyan fill multiplies with a yellow one alone.
+const BLENDED: Design = {
+  content: [
+    '0 0.8 0 0 k 5 5 90 60 re f',
+    'q /M gs 0.6 0.4 0 0 k 10 40 20 40 re f /S cs 0.5 scn 35 40 20 40 re f Q',
+    'q /N gs /Group Do Q',
+    '/Isolated Do',
+  ].join('\n'),
+  resources: `/ColorSpace<</S ${GOLD}>>/ExtGState<</M<</BM/Multiply>>/N<</BM/Screen/ca 0.75>>>>/XObject<</Group 5 0 R/Isolated 6 0 R>>`,
+  objects: () =>
+    [
+      { number: 5, entries: '', content: '0 0 0 0.7 k 60 40 20 40 re f /M gs 0.5 0 0 0 k 60 50 10 10 re f' },
+      { number: 6, entries: '/I true', content: '0 0 0.6 0 k 10 10 40 20 re f /M gs 0.9 0 0.5 0 k 30 10 40 10 re f' },
+    ].map(({ number, entries, content }) => ({
+      number,
+      body: streamBody(
+        `/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<</ExtGState<</M<</BM/Multiply>>>>>>/Group<</S/Transparency/CS/DeviceCMYK${entries}>>`,
+        content,
+      ),
+    })),
+};
+
 // On yellow, under a graphics state of `state`, a cyan fill whose stroke is in the colour of a tiling pattern of `cell`, whose content finds a state H of `own`, an image with a soft mask and a pattern, its cell a magenta square.
 const SQUARE = '0 1 0 0 k 0 0 8 8 re f';
 const tiledStroke = (painting: string, { state, own = '', cell }: { readonly state: string; readonly own?: string; readonly cell: string }): Design => ({
@@ -344,6 +366,14 @@ describe('convertPageToItems render oracle', () => {
   it('converts a fill and a stroke of one operator at an alpha constant below 1 to plates on which the stroke knocks the fill out as it does in the source', async () => {
     const measured = await separated(FILL_AND_STROKE);
     for (const name of ['Cyan', 'Magenta', 'Yellow', 'Gold']) {
+      expect(measured[name]?.ink[0]).toBeGreaterThan(0);
+    }
+    expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });
+  });
+
+  it('converts paints and groups in Multiply and Screen to plates on which they mix with what they mix with in the source', async () => {
+    const measured = await separated(BLENDED);
+    for (const name of PLATES) {
       expect(measured[name]?.ink[0]).toBeGreaterThan(0);
     }
     expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });

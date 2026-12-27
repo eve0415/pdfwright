@@ -55,8 +55,8 @@ const extend = (outcome: ClipOutcome, node: PaintClip): ClipOutcome => {
   return { count: Math.min(outcome.count + 1, DEEP) };
 };
 
-/** The containers of a clip chain fewer than DEEP nodes long and of the transparency groups around a paint, outermost first. */
-export const containersOf = ({ clip, groups }: Surroundings, overprinted: ReadonlySet<PaintTransparencyGroup>): Chain => {
+/** The containers of a clip chain fewer than DEEP nodes long and of the transparency groups around a paint, outermost first. A group is kept at an alpha below 1, in a blend mode other than Normal, and where it is one of `backdrops`, the isolated groups whose empty backdrop shows in what they hold. */
+export const containersOf = ({ clip, groups }: Surroundings, backdrops: ReadonlySet<PaintTransparencyGroup>): Chain => {
   const nodes: Array<PaintClip> = [];
   for (let node = clip; node !== undefined; node = node.parent) {
     nodes.push(node);
@@ -66,7 +66,7 @@ export const containersOf = ({ clip, groups }: Surroundings, overprinted: Readon
   let taken = 0;
   let drawn = 0;
   for (const group of groups) {
-    if (group.alpha < 1 || overprinted.has(group)) {
+    if (group.alpha < 1 || group.blendMode !== 'Normal' || backdrops.has(group)) {
       const at = group.clip === undefined ? taken : nodes.indexOf(group.clip, taken) + 1;
       // A group whose clip is not around the paint, as no walk gives it, goes where the last one went.
       const end = at === 0 && group.clip !== undefined ? taken : at;

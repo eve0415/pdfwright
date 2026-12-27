@@ -180,7 +180,7 @@ const ROWS: ReadonlyArray<{
   readonly case: string;
   readonly construct: RefusedConstruct;
   readonly converts: SourcePage;
-  readonly kept: RasterItem;
+  readonly kept: Item;
   readonly refuses: SourcePage;
 }> = [
   {
@@ -306,11 +306,11 @@ const ROWS: ReadonlyArray<{
     refuses: drawn(CMYK_IMAGE, cmykOf(PIXELS), withState('/op true/OPM 1')),
   },
   {
-    case: 'an image composited Multiply, against one composited Normal',
+    case: 'an image composited SoftLight, against one composited Multiply',
     construct: 'blend-mode',
-    converts: drawn(CMYK_IMAGE, cmykOf(PIXELS), withState('/BM/Normal')),
-    kept: CMYK_RASTER,
-    refuses: drawn(CMYK_IMAGE, cmykOf(PIXELS), withState('/BM/Multiply')),
+    converts: drawn(CMYK_IMAGE, cmykOf(PIXELS), withState('/BM/Multiply')),
+    kept: { kind: 'group', opacity: 1, blendMode: 'Multiply', items: [CMYK_RASTER] },
+    refuses: drawn(CMYK_IMAGE, cmykOf(PIXELS), withState('/BM/SoftLight')),
   },
   {
     case: 'a DeviceRGB image, against a DeviceCMYK one',

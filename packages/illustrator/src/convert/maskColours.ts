@@ -3,7 +3,7 @@ import type { ImageReads, PageImage } from './pageImages.ts';
 import type { Approximation, RefusedConstruct } from './pageItems.ts';
 import type { GeometryPaint } from '@pdfwright/core/inspect';
 
-import { TINT_TOLERANCE, convertColour } from './colours.ts';
+import { TINT_TOLERANCE, convertColour, paintedColour } from './colours.ts';
 
 // The 8-bit sample of a component from 0 to 1, or undefined where it lies further than the tolerance from one of the 256 levels a raster holds.
 const sampleOf = (component: number): number | undefined => {
@@ -30,10 +30,11 @@ export class MaskColours {
     if (image.colour.kind !== 'mask') {
       return { mask: undefined, approximations };
     }
-    if (paint.mark !== 'color') {
+    const colour = paintedColour(paint);
+    if (colour === undefined) {
       return { construct: 'color-unresolved' };
     }
-    const converted = convertColour(paint);
+    const converted = convertColour(paint, colour);
     if ('construct' in converted) {
       return converted;
     }

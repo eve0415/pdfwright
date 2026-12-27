@@ -179,6 +179,7 @@ export interface PaintCell {
  * `cells` holds the draws of tiling pattern cells the paint is in, outermost first, empty outside any cell, each as the paint that draws the cell (`PaintCell`); a soft mask's group starts with none here too. The arrays are frozen and shared as those of `transparencyGroups` are.
  * `fullTintAlternate`, for a paint whose colour space is Separation, or Indexed over a Separation base (ISO 32000-1:2008, 8.6.6.3), is the colour the space's tint transform gives in its alternate space at tint 1.0 (8.6.6.4), resolved as `PaintColor.alternate` is, whatever tint the paint is painted at; undefined for every other space, for the colorants All and None, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an image and a shading, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is evaluated beside the first alternate colour resolved in the space under each resource chain, so that it reads nothing the walk does not, and the paints in that space share the frozen object.
  * `alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as gs last set it (8.4.5, Table 58), 1 for an annotation without an appearance: `alpha` without the alphas of `transparencyGroups`. A tiling cell's paint's `alpha` also carries the alpha constant of the paint that draws the cell, which `cells` gives.
+ * `ownBlendMode` is the paint's own blend mode (11.3.5), as gs last set it, Normal for an annotation without an appearance: `blendMode` without that of `transparencyGroups` or of the paint that draws the tiling cell it is in.
  * `glyphs`, for a `text-fill` or `text-stroke` paint, holds the glyphs the string draws, in the order it shows them, and is empty for a string its font could not split; undefined for text in a Type 3 font, whose glyph procedures give its paints (9.6.5), for every other operation, and where the matrix of a glyph is not finite.
  * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, and those of text in render mode 2 or 6 with the same `glyphs` array. Where one of them is in a tiling pattern's colour, its area is given as a `pattern-fill` or `pattern-stroke` clip node with that path object in its place, and a stroke's cell names the fill's `sequence` in `cells`, for text too, which gives no area.
  */
@@ -192,6 +193,7 @@ export type GeometryPaint = PagePaint & {
   readonly cells: ReadonlyArray<PaintCell>;
   readonly fullTintAlternate: PaintColor | undefined;
   readonly alphaConstant: number;
+  readonly ownBlendMode: string;
   readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
 };
 
@@ -205,6 +207,7 @@ interface Geometry {
   readonly cells: ReadonlyArray<PaintCell>;
   readonly fullTintAlternate: PaintColor | undefined;
   readonly alphaConstant: number;
+  readonly ownBlendMode: string;
   readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
 }
 
@@ -307,6 +310,7 @@ class GeometryProjection implements PaintFields<Geometry> {
       cells,
       fullTintAlternate: event === undefined ? undefined : this.walk.fullTintAlternate(event, owner),
       alphaConstant: event === undefined ? 1 : ownPaintAlpha(event, owner),
+      ownBlendMode: event === undefined ? 'Normal' : event.state.blendMode,
       glyphs,
     };
   }
