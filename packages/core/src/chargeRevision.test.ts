@@ -129,6 +129,7 @@ const expectedInputs = {
   lineWithoutPointSource: '0ff3cca279d68cfebb521fb8e8805e316eb0ad4b9d6fd87b605026108c78ded4',
   colorantTextSource: 'b09fdac1f9d2bd98306e8fd238e72a14a7706fe18cc1d1eb4f755d71ab8cc93f',
   overprintedTextSource: '18380d384533a34a845d9dd4c53ae5b3bd0ac7f942b57aa1a724a29c3405d651',
+  groupedTextSource: 'ab82664597fa731d16b9023b1c44546edcaaffa3f5d17303c4fb8a9afe65e750',
   sharedPatternSpaceSource: 'f892d564cf3c89d4b62b83cbab2c8ed0d20c09b885b01efd1ee388ad1a65b963',
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   keywordBlanksSource: 'b33f36574d9358c6867339c37f08dec8e3d08a6d42627eab3b4f9a5e945ceaa6',
@@ -1839,6 +1840,26 @@ const overprintedTextSource = (): Uint8Array<ArrayBuffer> =>
       'q 0 0 m 190 0 l 0 190 l h W n /O gs /B cs 0.5 0 0 0 sc 6 6 90 90 re f Q',
     ].join(' '),
     [{ number: 20, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1]/Range[0 1]', '{pop pop pop}') }],
+  );
+
+// A page with a cyan square under a triangular clip, an isolated group whose CS entry is an indirect object, with overprinting black text and a square beside it, and three squares that overprint it, two of them in black, under another triangular clip, so that each glyph is tested against one of the two, the third, the square in its group and the ink below the group.
+const groupedTextSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/XObject<</G 20 0 R>>/ExtGState<</O<</op true/OPM 1>>>>',
+    [
+      'q 0 0 m 180 0 l 0 180 l h W n 1 0 0 0 k 5 5 100 100 re f Q /G Do',
+      'q 0 0 m 190 0 l 0 190 l h W n /O gs 0 0 0 0.5 k 6 6 90 90 re f 7 7 89 89 re f 0 0.5 0 0 k 8 8 80 80 re f Q',
+    ].join(' '),
+    [
+      {
+        number: 20,
+        body: streamBody(
+          '/Subtype/Form/BBox[0 0 200 200]/Group<</S/Transparency/I true/CS 21 0 R>>/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/ExtGState<</O<</op true/OPM 1>>>>>>',
+          'BT /F 10 Tf 10 20 Td /O gs 0 0 0 1 k (AA) Tj ET 0 0 m 195 0 l 0 195 l h W n 1 0 0 0 k 9 9 3 3 re f',
+        ),
+      },
+      { number: 21, body: '/DeviceCMYK' },
+    ],
   );
 
 // A page that draws a form without Resources, whose content selects the Pattern space over DeviceRGB of the page's resources, which the page's own content does not select.
@@ -5327,6 +5348,7 @@ const inputs = {
   lineWithoutPointSource: lineWithoutPointSource(),
   colorantTextSource: colorantTextSource(),
   overprintedTextSource: overprintedTextSource(),
+  groupedTextSource: groupedTextSource(),
   sharedPatternSpaceSource: sharedPatternSpaceSource(),
   blankRunSource: blankRunSource(),
   keywordBlanksSource: keywordBlanksSource(),
@@ -6901,6 +6923,7 @@ const chargeMeasurements = () => {
     'extractText.lineWithoutCurrentPoint': () => charged(inputs.lineWithoutPointSource, document => extractText(document, 0)),
     'extractText.colorantText': () => charged(inputs.colorantTextSource, document => extractText(document, 0)),
     'extractText.overprintedText': () => charged(inputs.overprintedTextSource, document => extractText(document, 0)),
+    'extractText.groupedText': () => charged(inputs.groupedTextSource, document => extractText(document, 0)),
     'extractText.reloadedFont': () => charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'extractText.reloadedProgram': () => charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'extractText.heldProgramRefusal': () =>

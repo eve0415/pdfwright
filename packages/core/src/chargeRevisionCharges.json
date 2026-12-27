@@ -397,6 +397,7 @@
     "extractText.narrowedClips": 30147,
     "extractText.colorantText": 1184,
     "extractText.overprintedText": 7041,
+    "extractText.groupedText": 17149,
     "renderPage.operatorArrays": 9354,
     "extractText.lineWithoutCurrentPoint": 1755,
     "renderPage.overriddenMove": 627,
