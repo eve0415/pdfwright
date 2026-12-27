@@ -78,8 +78,8 @@ describe('a font read before the object revision changed', () => {
   it('has its program and glyph outline read again, charged again, once the revision has changed, and not for a later string shown under the same revision', () => {
     const data = program(0);
     // Without the edit the embedded font's program and its glyph's 4 points are read once for its three strings. With it, the first string after the change reads both again, and the second string takes them from what that read kept.
-    expect(spent(data, false)).toBe(9249);
-    expect(spent(data, true)).toBe(10_219);
+    expect(spent(data, false)).toBe(9164);
+    expect(spent(data, true)).toBe(10_134);
     // The program's 1,000 padding bytes and 16-byte table record are charged once more with the edit, as the data is read once more.
     const long = program(1000);
     expect(spent(long, true) - spent(data, true)).toBe(spent(long, false) - spent(data, false) + (long.length - data.length));
@@ -497,13 +497,13 @@ describe('what fontProvider gave for a font whose objects an edit made during th
     const asked: Array<readonly [number | undefined, number]> = [];
     const requests = [
       [32, 4796],
-      [33, 13_356],
-      [34, 21_386],
+      [33, 13_271],
+      [34, 21_216],
     ];
-    expect([draw(29_424, asked), asked]).toStrictEqual([29_424, requests]);
+    expect([draw(28_999, asked), asked]).toStrictEqual([28_999, requests]);
     for (const [limit, expected] of [
-      [21_386, requests],
-      [21_385, requests.slice(0, 2)],
+      [21_216, requests],
+      [21_215, requests.slice(0, 2)],
     ] as const) {
       const askedAtLimit: Array<readonly [number | undefined, number]> = [];
       expect(() => draw(limit, [])).toThrow(ResourceLimitError);

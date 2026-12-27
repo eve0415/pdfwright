@@ -548,19 +548,19 @@ describe('an outline a text clip reads again while it is built', () => {
     ]);
   });
 
-  // The least maxRenderBytes that draws the clip, 111,016 at the default keptStateScaleBytes, recorded there.
+  // The least maxRenderBytes that draws the clip, 110,996 at the default keptStateScaleBytes, recorded there.
   it('reserves an outline read again from the same program once', () => {
     expect([
-      draws(readAgain, DEFAULT.keptStateScaleBytes, 111_015),
-      draws(readAgain, DEFAULT.keptStateScaleBytes, 111_016),
-      draws(readAgain, 32_768, 111_015),
-      draws(readAgain, 32_768, 111_016),
+      draws(readAgain, DEFAULT.keptStateScaleBytes, 110_995),
+      draws(readAgain, DEFAULT.keptStateScaleBytes, 110_996),
+      draws(readAgain, 32_768, 110_995),
+      draws(readAgain, 32_768, 110_996),
     ]).toStrictEqual([false, true, false, true]);
   });
 
   // At a keptStateScaleBytes of 49,152 the font entries kept hold one font and the outline cache, 6,144 bytes, the outline of A: /F2 drops /F1's entry, and /F1's second A, read through a new entry after fontProvider replaced object 12, is given the path the cache still holds, which the clip reserves once.
   it('reserves the path the outline cache gives again once', () => {
-    expect([draws(readAgain, 49_152, 111_015, true), draws(readAgain, 49_152, 111_016, true)]).toStrictEqual([false, true]);
+    expect([draws(readAgain, 49_152, 110_995, true), draws(readAgain, 49_152, 110_996, true)]).toStrictEqual([false, true]);
   });
 
   // The clip's fonts count against the clipping paths' bound, 576 and 1,152 bytes at these keptStateScaleBytes, which the two fonts alone pass.

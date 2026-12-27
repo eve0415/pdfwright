@@ -84,7 +84,7 @@ export const DRAW_FONT_BYTES = 768;
 export const DRAW_FONT_VALUE_BYTES = 384;
 
 /**
- * What the renderer reads of a font for a glyph a draw handler is given, a text clip's included, copied out of the model when the font's first such glyph is made, so that a glyph keeps none of the model, which the content interpreter's font cache may drop: its key, identity and identity serial, what fontOutlines reads (`outline`), its BaseFont, the font dictionary's Subtype entry and the descendant CIDFont's CIDSystemInfo entry as written, a direct CIDSystemInfo dictionary kept as its Ordering entry alone, and its vertical extent.
+ * What the renderer reads of a font for a glyph a draw handler is given, a text clip's included, copied out of the model when the font's first such glyph is made, so that a glyph keeps none of the model, which the content interpreter's font cache may drop: its key, identity and identity serial, what fontOutlines reads (`outline`), its BaseFont, the font dictionary's Subtype entry and the descendant CIDFont's CIDSystemInfo entry as written, a direct CIDSystemInfo dictionary kept as its Ordering entry alone, and its vertical extent and CapHeight.
  * A reference is kept as written and read when the renderer reads the entry, so a DrawFont gives every read the model gives; an edit made during the call makes the font cache give a new model, with its own DrawFont, and leaves what a DrawFont copied from an earlier model as that model holds it.
  * `counted` is what the content interpreter counts against `maxClipPathBytes` for each text object that adds the font's glyphs to a clip, so that the bytes a clip's fonts hold are bounded with its paths and glyphs: DRAW_FONT_BYTES, a byte for each character of its key, and of its outlines' key when that is not its key, and for each byte of its BaseFont, what each value it keeps of the font's entries counts (`keptBytes`): its Subtype and CIDSystemInfo entries and its outlines' descriptor entry, and DRAW_FONT_VALUE_BYTES for the codes its outlines' encoding holds that a Differences array names.
  */
@@ -97,6 +97,7 @@ export interface DrawFont {
   readonly subtype: PdfDirectObject | undefined;
   readonly cidSystemInfo: PdfDirectObject | undefined;
   readonly verticalExtent: VerticalExtent;
+  readonly capHeight: number | undefined;
   readonly counted: number;
 }
 
@@ -143,6 +144,7 @@ export const drawFont = (font: FontModel): DrawFont => {
     subtype,
     cidSystemInfo,
     verticalExtent: font.verticalExtent,
+    capHeight: font.capHeight,
     counted: DRAW_FONT_BYTES + keys + (font.baseFont?.length ?? 0) + values,
   };
 };

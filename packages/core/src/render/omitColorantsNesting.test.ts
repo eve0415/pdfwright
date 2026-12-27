@@ -106,7 +106,7 @@ const separation = (name: string, alternate: string): string => `[/Separation/${
 const symbols = new Map([
   ['g', [0, 255, 0, 255]],
   ['p', [128, 128, 128, 255]],
-  ['b', [126, 223, 126, 255]],
+  ['b', [89, 233, 89, 255]],
   ['r', [255, 0, 0, 255]],
 ]);
 

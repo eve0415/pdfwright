@@ -164,9 +164,9 @@ const damagedPage = (content: string): LoadedDocument =>
     ],
   });
 
-// Damaged's two boxes at 10 points, 5 wide from Descent −100 to Ascent 300, y 0 to 4 about the baseline at 1, rows 2 to 5, at x 1 and 6, each pixel the symbol `box`.
+// Damaged's two boxes at 10 points, each of an A, 5 wide from the baseline at y 1 to Ascent 300, y 4, rows 2 to 4, at x 1 and 6, each pixel the symbol `box`.
 const damagedRows = (box: string): Array<number> =>
-  grid('............', '............', `.${box.repeat(10)}.`, `.${box.repeat(10)}.`, `.${box.repeat(10)}.`, `.${box.repeat(10)}.`);
+  grid('............', '............', `.${box.repeat(10)}.`, `.${box.repeat(10)}.`, `.${box.repeat(10)}.`, '............');
 
 const mincho = (): MissingFont => ({ name: 'Mincho', subtype: 'Type0', reason: 'not-embedded', flags: 4, ordering: 'Japan1' });
 
@@ -429,8 +429,28 @@ describe('glyph placement', () => {
   });
 });
 
+// The rows of a page 14 high, from the top, that the box of the glyph for `text` at 10 points covers, about the baseline at y 3, row 11: a box from Descent −300, y 0, to Ascent 1000, y 13, covers rows 1 to 13.
+const boxRows = (text: string, capHeight: string): ReadonlyArray<number> => {
+  const document = pageDocument({
+    content: `BT /F1 10 Tf 1 3 Td (${text}) Tj ET`,
+    fonts: '/F1 100 0 R',
+    box: '0 0 7 14',
+    objects: [
+      {
+        number: 100,
+        body: `<</Type/Font/Subtype/Type1/BaseFont/Mystery/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 255/Widths[${'500 '.repeat(224)}]/FontDescriptor 101 0 R>>`,
+      },
+      { number: 101, body: `<</Type/FontDescriptor/FontName/Mystery/Flags 32/Ascent 1000/Descent -300${capHeight}>>` },
+    ],
+  });
+  const page = renderPage(document, 0, { size: PPI_72 });
+  expect(page.warnings).toStrictEqual([warningMatching('font-not-drawn', /^Mystery: not-embedded: /u)]);
+  return Array.from({ length: 14 }, (_, row) => row).filter(row => page.rgba[(row * page.width + 3) * 4] !== 255);
+};
+const rowsFrom = (first: number, last: number): ReadonlyArray<number> => Array.from({ length: last - first + 1 }, (_, index) => first + index);
+
 describe('fonts without a program', () => {
-  it('draws each glyph as a grey box at the alpha of the part that paints, its width wide and from Descent to Ascent, else 500 wide from −200 to 800, with one warning per font', () => {
+  it('draws each glyph whose name says nothing of its shape as a grey box at the alpha of the part that paints, its width wide and from Descent to Ascent, else 500 wide from −200 to 800, with one warning per font', () => {
     // At 10 points, Mystery's box is its width 400 → 4 wide and its Descent −100 to Ascent 600 → y 2 to 9 about the baseline at 3, rows 12 − 9 = 3 to 9, at x 1 and 6.
     // Anonymous, with neither Widths nor a descriptor, is 5 wide from y −2 + 3 = 1 to 8 + 3 = 11, rows 1 to 10, at x 11 and 17.
     // Mode 2 fills and strokes; the box is drawn once at the larger of the fill alpha 0.6, 153 of 255, and the stroke alpha 0.3, and not in the red fill colour.
@@ -440,9 +460,12 @@ describe('fonts without a program', () => {
       box: '0 0 23 12',
       resources: '/ExtGState<</GS0<</ca 0.6/CA 0.3>>>>',
       objects: [
-        { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Mystery/FirstChar 65/LastChar 65/Widths[400]/FontDescriptor 101 0 R>>' },
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/Type1/BaseFont/Mystery/Encoding<</Differences[65/box1]>>/FirstChar 65/LastChar 65/Widths[400]/FontDescriptor 101 0 R>>',
+        },
         { number: 101, body: '<</Type/FontDescriptor/FontName/Mystery/Flags 32/Ascent 600/Descent -100>>' },
-        { number: 102, body: '<</Type/Font/Subtype/Type1/BaseFont/Anonymous>>' },
+        { number: 102, body: '<</Type/Font/Subtype/Type1/BaseFont/Anonymous/Encoding<</Differences[65/box1]>>>>' },
       ],
     });
     const page = renderPage(document, 0, { size: PPI_72 });
@@ -466,6 +489,39 @@ describe('fonts without a program', () => {
         '.......................',
       ),
     );
+  });
+
+  // ISO 32000-1:2008, Table 122, CapHeight: the top of flat capital letters. The rows below the baseline are 11 to 13.
+  it.each([
+    ['A, a capital, to the CapHeight', 'A', '/CapHeight 800', 3, 10],
+    ['x, a small letter, to seven tenths of it', 'x', '/CapHeight 1000', 4, 10],
+    ['Q, which descends, from the Descent', 'Q', '/CapHeight 800', 3, 13],
+    ['p, which descends and is small, from the Descent', 'p', '/CapHeight 1000', 4, 13],
+    ['A without a CapHeight, to 650, half of a row', 'A', '', 4, 10],
+    ['A with a CapHeight above the Ascent, to the Ascent', 'A', '/CapHeight 1200', 1, 10],
+    ['an asterisk, whose height is not known, from the Descent to the Ascent', '*', '/CapHeight 800', 1, 13],
+    ['a space, which has no ink, nowhere', ' ', '/CapHeight 800', 0, -1],
+    ['a no-break space, nowhere', String.raw`\240`, '/CapHeight 800', 0, -1],
+  ])('draws the box of %s', (_, text, capHeight, first, last) => {
+    expect(boxRows(text, capHeight)).toStrictEqual(rowsFrom(first, last));
+  });
+
+  // A Descent and an Ascent that both lie above the capitals leave none of the capitals' heights within them.
+  it('draws the box over the whole extent of a font that holds none of the heights of the character', () => {
+    const document = pageDocument({
+      content: 'BT /F1 10 Tf 1 3 Td (A) Tj ET',
+      fonts: '/F1 100 0 R',
+      box: '0 0 7 14',
+      objects: [
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/Type1/BaseFont/Mystery/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 101 0 R>>',
+        },
+        { number: 101, body: '<</Type/FontDescriptor/FontName/Mystery/Flags 32/FontBBox[0 700 1000 900]>>' },
+      ],
+    });
+    const { rgba } = renderPage(document, 0, { size: PPI_72 });
+    expect(Array.from({ length: 14 }, (_, row) => row).filter(row => rgba[(row * 7 + 3) * 4] !== 255)).toStrictEqual([2, 3]);
   });
 });
 
@@ -735,8 +791,8 @@ describe('fontProvider', () => {
     });
   });
 
-  // Mystery's boxes are 5 wide from y 0 to 4, rows 2 to 5, at x 1 and 6; Other's box is 4 wide from y 1 to 6, rows 0 to 4, at x 11.
-  const boxes = grid('...........KKKK.', '...........KKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKK.....');
+  // Each box is of an A, which stands on the baseline at y 1 and rises to its font's Ascent, lower than capitals: Mystery's are 5 wide up to y 4, rows 2 to 4, at x 1 and 6, and Other's is 4 wide up to y 6, rows 0 to 4, at x 11.
+  const boxes = grid('...........KKKK.', '...........KKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKKKKKK.', '................');
 
   it.each([
     ['gives nothing', (): undefined => undefined, 'fontProvider gave no program'],
@@ -1170,7 +1226,7 @@ describe('glyph outline limits', () => {
       [0x42, 19],
     ]);
     // At 10 points A covers x 1 to 3 and y 1 to 4, rows 7 − 4 = 3 to 5.
-    // Each B is a box its width 400 → 4 wide from Descent −100 to Ascent 500, y 0 to 6, rows 1 to 6, at x 4 and 8.
+    // Each B is a box its width 400 → 4 wide from the baseline to Ascent 500, y 1 to 6, rows 1 to 5, at x 4 and 8.
     const document = pageDocument({
       content: 'BT 1 0 0 rg /F1 10 Tf 1 1 Td (AB) Tj (B) Tj ET',
       fonts: '/F1 100 0 R',
@@ -1180,7 +1236,7 @@ describe('glyph outline limits', () => {
     const page = renderPage(document, 0, { size: PPI_72 });
     expect(page.warnings).toStrictEqual([warningMatching('paint-not-drawn', /drawn as a box/u, 'glyph-outline-depth')]);
     expect([...page.rgba]).toStrictEqual(
-      grid('.............', '....KKKKKKKK.', '....KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '....KKKKKKKK.'),
+      grid('.............', '....KKKKKKKK.', '....KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '.............'),
     );
   });
 
@@ -1217,7 +1273,7 @@ describe('glyph outline limits', () => {
 
   it('warns once for a glyph past a limit that three codes select through Differences, drawing each as a box', () => {
     // Differences names codes 1 to 3 B, which the (3, 1) subtable maps to glyph 19 (ISO 32000-1:2008, 9.6.6.4).
-    // Each box is its width 400 → 4 wide from Descent −100 to Ascent 500, y 0 to 6, rows 1 to 6, at x 1, 5 and 9.
+    // Each box is its width 400 → 4 wide from the baseline to Ascent 500, y 1 to 6, rows 1 to 5, at x 1, 5 and 9.
     const program = trueTypeProgram(chainGlyphs, [[0x42, 19]]);
     const document = pageDocument({
       content: 'BT 1 0 0 rg /F1 10 Tf 1 1 Td <010203> Tj ET',
@@ -1234,7 +1290,7 @@ describe('glyph outline limits', () => {
     });
     const page = renderPage(document, 0, { size: PPI_72 });
     expect(page.warnings).toStrictEqual([warningMatching('paint-not-drawn', /drawn as a box/u, 'glyph-outline-depth')]);
-    expect([...page.rgba]).toStrictEqual(grid('..............', ...Array.from({ length: 6 }, () => '.KKKKKKKKKKKK.')));
+    expect([...page.rgba]).toStrictEqual(grid('..............', ...Array.from({ length: 5 }, () => '.KKKKKKKKKKKK.'), '..............'));
   });
 
   it('draws a glyph past a limit as a box and another glyph whose code has the same value in a codespace of another length as its outline', () => {
