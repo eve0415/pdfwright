@@ -1,53 +1,53 @@
-import type { XY } from '../geometry/rampExtent.ts';
 import type { Coordinate, Gradient, GradientStop } from '../model/illustratorDocument.ts';
 
 import { coordinateNumber, writtenNumber } from '../geometry/coordinateNumber.ts';
-import { nativeLinear } from '../syntax/gradientRamp.ts';
+
+type Place = readonly [Coordinate, Coordinate];
+type Circle = readonly [Coordinate, Coordinate, Coordinate];
 
 /** The ends of a shading and the stops along it, which the page paints a gradient by. */
 export type PageRamp = { readonly stops: ReadonlyArray<GradientStop> } & (
-  | { readonly kind: 'axial'; readonly start: readonly [Coordinate, Coordinate]; readonly end: readonly [Coordinate, Coordinate] }
-  | {
-      readonly kind: 'radial';
-      readonly start: readonly [Coordinate, Coordinate, Coordinate];
-      readonly end: readonly [Coordinate, Coordinate, Coordinate];
-    }
+  | { readonly kind: 'axial'; readonly start: Place; readonly end: Place }
+  | { readonly kind: 'radial'; readonly start: Circle; readonly end: Circle }
 );
 
 // core places a stop to the nearest 1/100,000 of a shading.
 const place = (stop: GradientStop | undefined): number | undefined => (stop === undefined ? undefined : Math.round(stop.offset * 100_000));
 
-const numbers = ([x, y]: readonly [Coordinate, Coordinate]): XY => [coordinateNumber(x), coordinateNumber(y)];
-
 /**
- * The shading of a gradient, from the ramp the native copy holds, so that a gradient read back is drawn alike.
- * ISO 32000-1:2008, 7.10.4: of two stops at one end of a shading only the inner one shows, also past that end, so where two stops share an end the shading goes on one ramp length past it, and the outer colour with it. The centre of a radial gradient has nothing before it.
+ * The shading of a gradient, between the ends it gives.
+ * ISO 32000-1:2008, 7.10.4: of two stops at one end of a shading only the inner one shows, also past that end, so where two stops share an end the shading goes on past the ramp, and the outer colour with it.
+ * It is made two or four ramps long, which keeps the ramp's own ends at whole parts of it. A linear gradient goes on past both ends then, since a stop near the other end can come to share it at the smaller scale; the centre of a radial gradient has nothing before it.
  */
 export const pageRamp = ({ shape, stops }: Gradient): PageRamp => {
-  const before = shape.kind === 'linear' && place(stops[1]) === 0 ? 1 : 0;
-  const after = place(stops.at(-2)) === 100_000 ? 1 : 0;
-  const total = before + 1 + after;
-  const placed = total === 1 ? stops : stops.map(stop => ({ ...stop, offset: (before + stop.offset) / total }));
+  const last = place(stops.at(-2)) === 100_000;
   if (shape.kind === 'radial') {
+    const { center, radius } = shape;
     return {
       kind: 'radial',
-      start: [...shape.center, 0],
-      end: [...shape.center, after === 0 ? shape.radius : coordinateNumber(shape.radius) * total],
-      stops: placed,
+      start: [...center, 0],
+      end: [...center, last ? coordinateNumber(radius) * 2 : radius],
+      stops: last ? stops.map(stop => ({ ...stop, offset: stop.offset / 2 })) : stops,
     };
   }
-  const native = nativeLinear(shape.start, shape.end);
-  if (total === 1) {
-    return { kind: 'axial', start: native.start, end: native.end, stops };
+  const { start, end } = shape;
+  if (!last && place(stops[1]) !== 0) {
+    return { kind: 'axial', start, end, stops };
   }
-  const [x0, y0] = numbers(native.start);
-  const [x1, y1] = numbers(native.end);
+  const [x0, y0, x1, y1] = [coordinateNumber(start[0]), coordinateNumber(start[1]), coordinateNumber(end[0]), coordinateNumber(end[1])];
   const [dx, dy] = [x1 - x0, y1 - y0];
-  return { kind: 'axial', start: [x0 - before * dx, y0 - before * dy], end: [x1 + after * dx, y1 + after * dy], stops: placed };
+  return {
+    kind: 'axial',
+    start: [x0 - dx, y0 - dy],
+    end: [x1 + 2 * dx, y1 + 2 * dy],
+    stops: stops.map(stop => ({ ...stop, offset: (1 + stop.offset) / 4 })),
+  };
 };
 
-/** Whether the ends of a shading are one place as the page writes them, which paints nothing (ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4). */
-export const rampVanishes = ({ start, end }: PageRamp, fractionDigits: number): boolean => {
-  const written = (value: Coordinate | undefined): number | undefined => (value === undefined ? undefined : writtenNumber(value, fractionDigits));
-  return start.every((value, index) => written(value) === written(end[index]));
+/** Whether the ends of a gradient are one place as the page writes them, between which a shading paints nothing (ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4). */
+export const rampVanishes = ({ shape }: Gradient, fractionDigits: number): boolean => {
+  const written = (value: Coordinate): number => writtenNumber(value, fractionDigits);
+  return shape.kind === 'radial'
+    ? written(shape.radius) === 0
+    : written(shape.start[0]) === written(shape.end[0]) && written(shape.start[1]) === written(shape.end[1]);
 };

@@ -111,9 +111,14 @@ const drawStrokeStyle = (content: ContentBuilder, { cap, join, miterLimit, dash 
   }
 };
 
-// The colour of a gradient stop, with the tint of a spot in the native copy's precision, since the copy stores the tint counted down from full ink and reading it back can miss the tint given in the last binary digits.
-const stopInk = (color: GradientStopColor, separation: Separations): Pick<ShadingStop, 'color' | 'tint'> =>
-  color.kind === 'process' ? { color: cmyk(...color.cmyk) } : { color: separation.spot(color.spot), tint: roundSpotComponent(color.tint ?? 1) };
+// The colour of a gradient stop as the native copy holds it, its components at ten digits and a tint counted down from full ink, so that a gradient read back is drawn in the same colours.
+const stopInk = (color: GradientStopColor, separation: Separations): Pick<ShadingStop, 'color' | 'tint'> => {
+  if (color.kind === 'spot') {
+    return { color: separation.spot(color.spot), tint: roundSpotComponent(1 - roundSpotComponent(1 - (color.tint ?? 1))) };
+  }
+  const [c, m, y, k] = color.cmyk;
+  return { color: cmyk(roundSpotComponent(c), roundSpotComponent(m), roundSpotComponent(y), roundSpotComponent(k)) };
+};
 
 // The shading of a gradient, both of whose ends go on past the ramp as Illustrator draws them, made once however many paths and pages paint it. ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4.
 const shadingOf = (gradient: Gradient, { document, separation, shadings }: PageResources): PdfShading => {

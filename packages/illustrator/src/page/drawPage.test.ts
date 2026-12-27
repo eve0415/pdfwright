@@ -1282,7 +1282,7 @@ describe('gradient fills', () => {
     const square = '10 10 m\n40 10 l\n40 30 l\n10 30 l\nh\n';
     expect(pageContent(loaded)).toBe(layerPage(`q\n${square}W\nn\n/Sh1 sh\nQ\nq\n${square}W*\nn\n/Sh2 sh\nQ\n`));
     expect(shadingText(loaded, 'Sh1')).toBe(
-      '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[15 0 35 0]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 1]/C1[0 0 0 0]/N 2.40942>>/Extend[true true]>>',
+      '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[15 20 35 20]/Function<</FunctionType 2/Domain[0 1]/C0[0 0 0 1]/C1[0 0 0 0]/N 2.40942>>/Extend[true true]>>',
     );
     expect(shadingText(loaded, 'Sh2')).toMatch(
       /^<<\/ShadingType 3\/ColorSpace.*\/Coords\[25 20 0 25 20 8\]\/Function<<\/FunctionType 2\/Domain\[0 1\]\/C0\[0\.2\]\/C1\[1\]\/N 1>>\/Extend\[true true\]>>$/u,
@@ -1305,6 +1305,8 @@ describe('gradient fills', () => {
   it.each<{ case: string; shape: Gradient['shape']; offsets: readonly [number, number, number, number]; grays: ReadonlyArray<number> }>([
     { case: 'at both ends of a ramp', shape: linear.shape, offsets: [0, 0, 1, 1], grays: [0, 255, 255, 0] },
     { case: 'nearer the ends of a ramp than 1/100,000', shape: linear.shape, offsets: [0, 0.000004, 0.999996, 1], grays: [0, 255, 255, 0] },
+    { case: 'at the start, and at the end nearly', shape: linear.shape, offsets: [0, 0, 0.99999, 1], grays: [0, 255, 255, 0] },
+    { case: 'at the end, and at the start nearly', shape: linear.shape, offsets: [0, 0.000006, 1, 1], grays: [0, 255, 255, 0] },
     { case: 'on the circle', shape: radial.shape, offsets: [0, 0.1, 1, 1], grays: [0, 255, 255, 0] },
   ])('shows the outer colour past two stops $case', ({ shape, offsets, grays }) => {
     const stops = [1, 0, 0, 1].map<GradientStop>((black, index) => ({ offset: offsets[index] ?? 0, color: { kind: 'process', cmyk: [0, 0, 0, black] } }));

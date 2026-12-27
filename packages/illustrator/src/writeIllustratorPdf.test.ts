@@ -636,23 +636,33 @@ describe('gradient fills', () => {
     }
   });
 
-  it('draws a gradient read back from its native copy as it drew the one given, its tint and slanted ramp among them', () => {
-    const spots = [
-      { kind: 'spot', spot: gold, tint: 0.05 },
-      { kind: 'spot', spot: gold, tint: 1 },
+  // The native copy holds ten digits, and a tint counted down from full ink, so a colour beside the page's rounding boundary could fall on its other side when it is read back.
+  it.each<{ from: GradientStopColor; fractionDigits: number }>([
+    { from: { kind: 'spot', spot: gold, tint: 0.05 }, fractionDigits: 1 },
+    { from: { kind: 'spot', spot: gold, tint: 0.94999999995 }, fractionDigits: 1 },
+    { from: { kind: 'process', cmyk: [0, 0, 0, 0.50000000001] }, fractionDigits: 0 },
+  ])('draws a gradient read back from its native copy in the colours it drew before: $from at $fractionDigits digits', ({ from, fractionDigits }) => {
+    const to: GradientStopColor = from.kind === 'spot' ? { ...from, tint: 1 } : cyan;
+    const options = { fractionDigits, compatibility: 'illustrator-17' } as const;
+    const first = writeIllustratorPdf(holding(gradientItem([10, 0], [40, 0], from, to)), options);
+    expect(shadingText(first)).toMatch(/^<<\/ShadingType 2/u);
+    expect(shadingText(writeIllustratorPdf(readIllustratorPdf(first).document, options))).toBe(shadingText(first));
+  });
+
+  it('draws a slanted ramp between the ends it gives, where rounding moves it least', () => {
+    const written = writeIllustratorPdf(holding(gradientItem([20, 30], [24, 30.4], cyan, { kind: 'process', cmyk: [0, 0, 0, 1] })), { fractionDigits: 0 });
+    expect(shadingText(written)).toContain('/Coords[20 30 24 30]');
+  });
+
+  it('judges the area of a path by the points the page writes, not by the curve between those given', () => {
+    const [start, control1, control2, to] = [
+      [10, 10],
+      [20, 10.6],
+      [80, 10.6],
+      [90, 10],
     ] as const;
-    for (const document of [
-      holding(gradientItem([10.4, 20.4], [40.6, 28.6], ...spots)),
-      holding(gradientItem([50.4, 0.4], [51.2, 0.6], cyan, { kind: 'process', cmyk: [0, 0, 0, 1] })),
-    ]) {
-      for (const fractionDigits of [0, 1, 5]) {
-        const options = { fractionDigits, compatibility: 'illustrator-17' } as const;
-        const first = writeIllustratorPdf(document, options);
-        const again = writeIllustratorPdf(readIllustratorPdf(first).document, options);
-        expect(shadingText(first)).toMatch(/^<<\/ShadingType 2/u);
-        expect(shadingText(again)).toBe(shadingText(first));
-      }
-    }
+    const arched: Item = { ...shaded, geometry: { subpaths: [{ start, segments: [{ kind: 'curve', control1, control2, to }] }] } };
+    expect(() => writeIllustratorPdf(holding(arched), { fractionDigits: 0 })).not.toThrow();
   });
 
   it('refuses a path without area at fractionDigits, which would clip the gradient away', () => {

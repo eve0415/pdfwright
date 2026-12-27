@@ -61,9 +61,6 @@ export const linearVector = (start: Point, end: Point): XY => [
   stored(stored(end[1], 0) - stored(start[1], 0), 0),
 ];
 
-/** The ramp between two points as the native copy gives it back when it is read. */
-export const nativeLinear = (start: Point, end: Point): LinearGradient['shape'] => canonicalLinear(storedPoint(start, [0, 0]), linearVector(start, end));
-
 /** Files saved by Illustrator 28 to 31 give the displacement in Xm, so the precision of Bg no longer limits the outline extent. */
 export const gradientRamp = (subpath: Subpath, start: Point, end: Point, offset: NativeOffset): GradientRamp | undefined => {
   const [vx, vy] = linearVector(start, end);
