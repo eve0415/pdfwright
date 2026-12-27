@@ -5,16 +5,18 @@ import { allocateBytes } from '../error/allocation.ts';
 const INITIAL_CAPACITY = 256;
 
 /**
- * Bytes written in order into a buffer that doubles as it fills.
+ * Bytes written in order into a buffer that doubles as it fills, up to `limit`, the most bytes the caller writes, so that no capacity is taken past it.
  * Given `held`, the writer takes each buffer it allocates through it before allocating it, the old and the new buffer together while one is copied into the other, and the array toUint8Array returns; `release` gives back the buffer (CWE-770).
  */
 export class ByteWriter {
   private buffer: Uint8Array<ArrayBuffer>;
   private used = 0;
   private readonly held: HeldCount | undefined;
+  private readonly limit: number;
 
-  constructor(held?: HeldCount) {
+  constructor(held?: HeldCount, limit: number = Number.POSITIVE_INFINITY) {
     this.held = held;
+    this.limit = limit;
     held?.reserve(INITIAL_CAPACITY);
     this.buffer = new Uint8Array(INITIAL_CAPACITY);
   }
@@ -37,6 +39,7 @@ export class ByteWriter {
     while (capacity < needed) {
       capacity *= 2;
     }
+    capacity = Math.max(needed, Math.min(capacity, this.limit));
     this.held?.reserve(capacity);
     const grown = allocateBytes(capacity, 'the written bytes');
     grown.set(this.buffer);

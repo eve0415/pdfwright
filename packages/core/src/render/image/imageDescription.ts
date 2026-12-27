@@ -5,8 +5,7 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { LONGEST_FILTER_NAME, readStreamFilterChain } from '../../filter/decodeStream.ts';
-import { MAX_FILTER_STAGES } from '../../filter/streamedChunks.ts';
+import { LONGEST_FILTER_NAME, MAX_FILTER_ENTRIES, MAX_FILTER_STAGES, readStreamFilterChain } from '../../filter/decodeStream.ts';
 import { nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
@@ -29,9 +28,6 @@ const DECODE_PARMS = pdfName('DecodeParms').bytes;
 
 /** The processed bytes each item of an image's or its mask's Filter and DecodeParms entries is charged before the entry is read, a value that is not an array counting as one item and an absent or null one as none, and each item of a Decode, colour key Mask or Matte array before its items are read (NumberArray). A Filter item's charge covers comparing a name of up to LONGEST_FILTER_NAME bytes with the filters' names, and spelling it when it names none; a longer name names none and is charged the bytes of it that are spelled, at most 256, before they are read (filterNames). */
 export const DESCRIPTION_ENTRY_BYTES = 16;
-
-/** The most items a sample stream's Filter or DecodeParms array may hold: MAX_FILTER_STAGES filters that decode and the identity Crypt filter, which comes first (ISO 32000-1:2008, 7.4.10), so that one more is never a chain that decodes. */
-export const MAX_FILTER_ENTRIES: number = MAX_FILTER_STAGES + 1;
 
 /** The names of a stream's filters in decoding order, abbreviations expanded (ISO 32000-1:2008, 8.9.7, Table 94); their parameters are taken from DecodeParms by position when the stream is read (describeImage). */
 type FilterNames = ReadonlyArray<string>;

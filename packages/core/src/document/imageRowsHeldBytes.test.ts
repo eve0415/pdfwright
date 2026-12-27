@@ -148,10 +148,10 @@ describe('imageRows maxHeldBytes', () => {
     const before = opened(loaded(), FLATE_JPEG, { maxHeldBytes: own - 1 });
     const after = opened(loaded(), FLATE_JPEG, { maxHeldBytes: own + 512 + 144 - 1 });
     const at = opened(loaded(), FLATE_JPEG, { maxHeldBytes: own + 512 + 144 });
-    // The FlateDecode filter's input and output, the JPEG's 142 bytes, are charged only by the reads that decode it, and neither the coefficients nor a row by any.
-    const encoded = deflateZlib(JPEG).length;
+    // The FlateDecode filter's input and output, the JPEG's 142 bytes, and the two items of Filter, 128 each, which the decode reads again, are charged only by the reads that decode it, and neither the coefficients nor a row by any.
+    const decode = deflateZlib(JPEG).length + 256 + JPEG.length;
     expect([before.outcome, after.outcome, at.outcome]).toStrictEqual([REFUSED, REFUSED, own + 512 + 144]);
-    expect([after.spent - before.spent, at.spent - before.spent]).toStrictEqual([encoded + JPEG.length, encoded + JPEG.length]);
+    expect([after.spent - before.spent, at.spent - before.spent]).toStrictEqual([decode, decode]);
   });
 
   it('takes the smaller of its own bound and the document cap, which bounds a call that sets none', () => {

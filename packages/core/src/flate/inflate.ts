@@ -179,7 +179,7 @@ export class InflateOutput {
     refuseAfter(this.meter, produced);
   }
 
-  // Doubles the buffer until it holds `needed` bytes.
+  // Doubles the buffer until it holds `needed` bytes, at most `limit`, past which no byte is written.
   private grow(needed: number): void {
     if (needed <= this.buffer.length) {
       return;
@@ -188,6 +188,7 @@ export class InflateOutput {
     while (capacity < needed) {
       capacity *= 2;
     }
+    capacity = Math.min(capacity, this.limit);
     this.held?.reserve(capacity);
     const grown = allocateBytes(capacity, 'the inflated data');
     grown.set(this.buffer);
@@ -495,9 +496,9 @@ const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRa
   return { data: output.toUint8Array(), bytesConsumed: Math.ceil(reader.bitPosition / 8) };
 };
 
-/** Decodes a raw DEFLATE stream under the output limit. */
+/** Decodes a raw DEFLATE stream under the output limit. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array<ArrayBuffer> =>
-  decodeRaw(data, new InflateOutput(maxOutputBytes(options), undefined), 'oversubscribed').data;
+  decodeRaw(borrowBytes(data), new InflateOutput(maxOutputBytes(options), undefined), 'oversubscribed').data;
 
 // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
 const checkZlibHeader = (length: number, cmf: number, flg: number): void => {
@@ -568,9 +569,9 @@ export const inflateZlibInto = (data: Uint8Array, output: InflateOutput, check: 
 export const inflateStreamInto = (data: StreamBytes, output: InflateOutput): InflatedZlibWithEnd =>
   isUint8Array(data) ? inflateZlibInto(data, output) : inflateZlibSpans(data, output);
 
-/** Decodes a zlib stream and reports recoverable wrapper warnings. */
+/** Decodes a zlib stream and reports recoverable wrapper warnings. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const inflateZlib = (data: Uint8Array, options?: InflateOptions): InflatedZlib => {
-  const { data: inflated, warnings } = inflateZlibInto(data, new InflateOutput(maxOutputBytes(options), undefined));
+  const { data: inflated, warnings } = inflateZlibInto(borrowBytes(data), new InflateOutput(maxOutputBytes(options), undefined));
   return { data: inflated, warnings };
 };
 
@@ -720,7 +721,7 @@ const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, option
   yield* decodeChunks(data, limit, 'oversubscribed');
 };
 
-/** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated when called, before iteration starts. The input is copied by default; with copyInput: false it is borrowed until iteration ends. */
+/** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated when called, before iteration starts. The input is copied by default; with copyInput: false it is borrowed until iteration ends. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions): Generator<Uint8Array<ArrayBuffer>> => {
   const limit = maxOutputBytes(options);
   const input = borrowBytes(data);

@@ -659,10 +659,10 @@ describe('what building a transfer function may count', () => {
     expect(tableOf(charged(new TransferTables(atLimit), pdfReference(100, 0)).reading)).toStrictEqual(Array.from({ length: 256 }, () => 0));
     const past = documentOver(sampled(pad + 1));
     expect(sampledCount(past)).toBe(4_194_304 + 1);
-    // The build charges the object what it counts and each byte the filters write as they write it, decoding charges the 2 × compressed + 1 bytes of hex data it reads, and the walk of the evaluation cost 1; the function object, counted at 3,072 bytes once built, takes the count past 4 MiB, uncharged.
+    // The build charges the object what it counts and each byte the filters write as they write it, decoding charges the 2 × compressed + 1 bytes of hex data and the two items of Filter it reads, 128 each, and the walk of the evaluation cost 1; the function object, counted at 3,072 bytes once built, takes the count past 4 MiB, uncharged.
     expect(charged(new TransferTables(past), pdfReference(100, 0))).toStrictEqual({
       reading: functionFailed('ResourceLimitError', 'shading-function-bytes'),
-      bytes: 4_194_304 + 1 - 3072 + 2 * compressed.length + 1 + 1,
+      bytes: 4_194_304 + 1 - 3072 + 2 * compressed.length + 1 + 256 + 1,
     });
   });
 });

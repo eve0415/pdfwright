@@ -21,6 +21,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { isSourceStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
+import { MAX_FILTER_STAGES } from './decodeStream.ts';
 import { predictorRowBytes, undoPngBytes, undoTiffComponents, validatePredictor, wholeTiffComponents } from './predictor.ts';
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
@@ -48,8 +49,6 @@ export interface StreamedChunksOptions {
 }
 
 const CHUNK = 65_536;
-/** The most filters that decode a stream's data as a stream, so that the stages, which nest one in another, stay within any runtime's call stack. */
-export const MAX_FILTER_STAGES = 32;
 // What every decoding stage holds: the chunk it writes into and the full one the next stage is reading.
 const STAGE_BYTES = 2 * CHUNK;
 // FlateDecode: the 32 KiB window, and 128.25 KiB that covers the room for one longest match past the inflater's chunk (RFC 1951, 3.2.5) and a dynamic block's literal/length, distance and code-length tables (3.2.7) of at most 918, 662 and 128 four-byte entries.
@@ -812,7 +811,7 @@ const tiffRows = function* (source: ByteSource, writer: ChunkWriter, parameters:
       const read = source.read(row, filled, row.length - filled);
       filled += read;
       const whole = wholeTiffComponents(parameters, filled);
-      undoTiffComponents(row, colors, bits, undone, whole);
+      undoTiffComponents(row, 0, colors, bits, undone, whole);
       undone = whole;
       // The bytes of the components undone, and at the end of a row or of the data every byte read, the bits after the last component included.
       const end = filled === size || read === 0 ? filled : Math.floor((whole * bits) / 8);
@@ -1097,7 +1096,7 @@ export const chainHeldBytes = (filters: ReadonlyArray<StreamFilter>, predictors:
 /**
  * Decodes a stream's data through its filters as a sequence of chunks, stage by stage, each stage reading the chunks of the one before it as they are read: the concatenated chunks are the bytes decodeStream gives for the same stream, and with no limit on their total, since the caller reads rows and keeps none.
  * The filters are FlateDecode, LZWDecode with EarlyChange (ISO 32000-1:2008, 7.4.4), each with its own predictor (7.4.4.4, Table 8), RunLengthDecode (7.4.5), ASCIIHexDecode (7.4.2), ASCII85Decode (7.4.3) and the identity Crypt filter (7.4.10); their decode parameters are read through `deref` as decodeStream reads them, before any filter runs. Any other filter, DCTDecode, JPXDecode, JBIG2Decode and CCITTFaxDecode included, throws UnsupportedFeatureError `stream-filter`, and a Crypt filter that needs decryption UnsupportedFeatureError `crypt-filter`.
- * A chain of more than MAX_FILTER_STAGES filters that decode throws ResourceLimitError `render-filter-stages` before anything is read, where decodeStream decodes it.
+ * A chain of more than MAX_FILTER_STAGES filters that decode throws ResourceLimitError `render-filter-stages` before anything is read; decodeStream refuses only a Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items.
  * Each stage reserves against `memory`, from the first chunk asked for until the generator ends or is returned, the bytes it holds:
  * - every stage, its 64 KiB output chunk and the full one the next stage is reading, 128 KiB;
  * - FlateDecode, whose inflater's chunk is the stage's output chunk, besides them its 32 KiB window and a further 128.25 KiB, which covers room for one 258-byte match past the chunk and a dynamic block's Huffman tables of at most 6.7 KiB, 288.25 KiB in all;
@@ -1105,7 +1104,7 @@ export const chainHeldBytes = (filters: ReadonlyArray<StreamFilter>, predictors:
  * - RunLengthDecode, one literal run of at most 128 bytes; ASCIIHexDecode and ASCII85Decode hold no more than a digit or a group;
  * - a predictor, a stage of its own, also the rows it keeps: a PNG predictor's tagged row of rowBytes + 1 and, from the end of the first whole row, the row above, of rowBytes, and TIFF Predictor 2 one row, where rowBytes comes from the predictor's Colors, BitsPerComponent and Columns; a row grows from 256 bytes, doubling as its bytes arrive, so a long row of which only part arrives holds at most twice that part.
  * A reservation that does not fit throws ResourceLimitError `max-render-bytes`, so a chain can hold at most 32 × (288.25 + 128) KiB, 13 MiB, and its rows.
- * With no filter that decodes, the chunks are the spans of `data` itself and nothing is charged, where decodeStream charges a copy that joins segmented data. Each chunk a stage yields, a predictor's included, is charged to `meter` after it is decoded and before it is yielded, so that a stream read to its end is charged what decodeStream charges less the encoded length.
+ * With no filter that decodes, the chunks are the spans of `data` itself and nothing is charged, where decodeStream charges a copy that joins segmented data. Each chunk a stage yields, a predictor's included, is charged to `meter` after it is decoded and before it is yielded, so that a stream read to its end is charged what decodeStream charges less the encoded length and the items of Filter and DecodeParms.
  * Damaged data yields every byte each stage decoded before the damage and then throws the first failure in streaming order: a stage that fails or ends reads the output of the filter before it no further, as every reader that pulls a chain does, so a later filter that fails or ends before it has read an earlier filter's damage throws its own error, or none, where decodeStream, which decodes each filter whole before the next, throws the earlier filter's; ISO 32000-1:2008, 7.4 does not say which failure of a chain is reported. A filter refused for its parameters reads none of its input. The exceptions are FlateDecode, which reads one byte past its Adler-32 to detect data after it (RFC 1950, 2.2), and the stream's own data, which the first filter reads to its end after it ends or fails, since reading it decodes nothing and it is charged in full, so that a single filter without a predictor throws the error decodeStream throws, an ASCII85Decode final group's error at the length of the whole input included. Not decoding the rest of a highly compressed input once a filter after it has failed or ended keeps a small damaged stream from costing what its filters could output (CWE-409; OWASP Denial of Service Cheat Sheet), so a damaged stream is charged what its stages decoded up to the failure. A ResourceLimitError of the meter or of `memory` is thrown at once, without the bytes a stage holds and has not yielded.
  * The FlateDecode trailer warnings go to `warn`, in chain order as decodeStream reports them, when the generator ends, is returned or throws, for each stage that has read the rest of its input by then: its input has ended, is the stream's own data, or was read on. A stage that ends while `readOn` gives true reads the output of the filter before it on to its end, charging what that decodes and throwing its errors; one that ends while it gives false keeps its input unread, and once the last stage has ended, if `readOn` then gives true, the inputs kept are read on in turn, from the stage nearest the last filter toward the first. A stage whose input is never read on reports no warnings.
  */

@@ -1,6 +1,8 @@
+import { borrowBytes } from '../bytes/fixedBytes.ts';
+
 /** An MD5 hash fed its input in pieces, which gives the digest of the pieces joined in the order they were fed (RFC 1321, 3). */
 export interface Md5 {
-  /** Feeds the next piece of the input and returns the same hash. */
+  /** Feeds the next piece of the input and returns the same hash. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
   update: (bytes: Uint8Array) => Md5;
   /** Returns the 16-byte digest of every piece fed so far, and leaves the hash able to take more. */
   digest: () => Uint8Array<ArrayBuffer>;
@@ -190,7 +192,8 @@ export const createMd5 = (): Md5 => {
   let pendingLength = 0;
   let totalLength = 0;
   const hash: Md5 = {
-    update: bytes => {
+    update: piece => {
+      const bytes = borrowBytes(piece);
       totalLength += bytes.length;
       let offset = 0;
       if (pendingLength > 0) {
@@ -234,5 +237,5 @@ export const createMd5 = (): Md5 => {
   return hash;
 };
 
-/** Returns the 16-byte MD5 digest of the input bytes. */
+/** Returns the 16-byte MD5 digest of the input bytes. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
 export const md5 = (data: Uint8Array): Uint8Array<ArrayBuffer> => createMd5().update(data).digest();

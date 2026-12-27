@@ -959,8 +959,9 @@ describe('private-data block bytes', () => {
       expect(document.encodedStream(reference).data).toStrictEqual(stored);
       return document;
     };
-    const atLimit = load(stored.length + charged);
-    const pastOperationLimit = load(stored.length + charged - 1);
+    // The decode charges the two items of Filter 128 each beside the bytes.
+    const atLimit = load(stored.length + 256 + charged);
+    const pastOperationLimit = load(stored.length + 256 + charged - 1);
     const read = (document: typeof atLimit, remaining: number) => readPrivateStream(document, reference, block.key, remaining);
     const operation = () => read(pastOperationLimit, charged);
     expect(operation).toThrow(ResourceLimitError);

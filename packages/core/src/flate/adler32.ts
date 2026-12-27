@@ -1,3 +1,5 @@
+import { borrowBytes } from '../bytes/fixedBytes.ts';
+
 // RFC 1950, 2.2 and 9 define Adler-32 as two sums modulo 65521, initialized to 1 and 0.
 // The modulo can wait until the sums would overflow: zlib's adler32.c reduces every NMAX = 5552 bytes, the largest n with 255n(n+1)/2 + (n+1)(65521 − 1) ≤ 2^32 − 1, the second sum's largest value after n bytes of 255.
 // With 2^31 − 1 in place of 2^32 − 1 the largest n is 3854, so the sums stay within signed 32-bit integers, which engines keep in integer registers rather than as doubles.
@@ -42,5 +44,5 @@ export const updateAdler32 = (checksum: number, data: Uint8Array): number => {
   return second * 65_536 + first;
 };
 
-/** Returns the Adler-32 checksum of the input bytes. */
-export const adler32 = (data: Uint8Array): number => updateAdler32(1, data);
+/** Returns the Adler-32 checksum of the input bytes. A value that is not a Uint8Array or Uint8ClampedArray throws InvalidArgumentError with reason `invalid-stream-data`. */
+export const adler32 = (data: Uint8Array): number => updateAdler32(1, borrowBytes(data));

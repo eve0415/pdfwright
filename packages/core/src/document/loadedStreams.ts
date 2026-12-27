@@ -13,7 +13,7 @@ import type { EditedObjects } from './editedObjects.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
+import { copyFilters, decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -210,7 +210,7 @@ export const resolveStream = (objects: EditedObjects, reference: PdfReference, f
 
 export const readEncodedStream = (objects: EditedObjects, reference: PdfReference): EncodedStream => {
   const stream = objects.materializeStream(reference.objectNumber, resolveStream(objects, reference));
-  const filters = readStreamFilters(stream, value => objects.deref(value));
+  const filters = readStreamFilters(stream, value => objects.deref(value), currentMeter());
   // CWE-770: the copy of data across a paged source's pages is charged before it is allocated.
   chargeSourceCopy(stream.data, currentMeter());
   const data = memoryStreamBytes(stream.data);
@@ -319,5 +319,5 @@ const decodeResolved = (
     held,
   };
   const { data, remainingFilters } = decodeOwnedStream(stream, context, imageFilters === 'stop', generated);
-  return { data, filterOutputBytes: outputMeter.used, remainingFilters, warnings };
+  return { data, filterOutputBytes: outputMeter.used, remainingFilters: copyFilters(remainingFilters), warnings };
 };

@@ -4,6 +4,7 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { STOP_POLL_BYTES } from '../error/workBudget.ts';
 
 /** The predictor entries of ISO 32000-1:2008, 7.4.4.3, Table 8, with their defaults applied. */
 export interface PredictorParameters {
@@ -131,6 +132,17 @@ export const undoPngBytes = (
   }
 };
 
+// Runs the meter's stop checks each time the bytes undone pass a multiple of STOP_POLL_BYTES: a predictor charges its whole output before it allocates it, so no charge runs them while it undoes the rows.
+const stopChecks = (meter: WorkMeter | undefined): ((undone: number) => void) => {
+  let next = STOP_POLL_BYTES;
+  return undone => {
+    if (undone >= next) {
+      next = undone - (undone % STOP_POLL_BYTES) + STOP_POLL_BYTES;
+      meter?.poll();
+    }
+  };
+};
+
 // ISO 32000-1:2008, 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag", and the PNG group predicts each byte from the corresponding byte of earlier samples.
 const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined, held: HeldCount | undefined): Uint8Array<ArrayBuffer> => {
   const rowBytes = predictorRowBytes(parameters);
@@ -139,6 +151,7 @@ const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkM
   meter?.charge(data.length - rowCount);
   held?.reserve(data.length - rowCount);
   const output = allocateBytes(data.length - rowCount, 'the data a PNG predictor undoes');
+  const poll = stopChecks(meter);
   let previous = -1;
   for (let row = 0; row < rowCount; row++) {
     const input = row * (rowBytes + 1);
@@ -148,52 +161,61 @@ const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkM
     }
     const start = row * rowBytes;
     const width = Math.min(rowBytes, data.length - input - 1);
-    undoPngBytes(tag, data, input + 1, output, start, previous >= 0 ? output : undefined, previous, 0, width, bytesPerPixel);
+    const above = previous >= 0 ? output : undefined;
+    for (let from = 0; from < width; from += STOP_POLL_BYTES) {
+      const to = Math.min(width, from + STOP_POLL_BYTES);
+      undoPngBytes(tag, data, input + 1, output, start, above, previous, from, to, bytesPerPixel);
+      poll(start + to);
+    }
     previous = start;
   }
   return output;
 };
 
-// The components of a row, packed from the high-order bit (ISO 32000-1:2008, 7.4.4.4: "Samples and their components shall be packed into bytes from high-order to low-order bits"), read and written with integer operations.
-const readComponent = (row: Uint8Array, index: number, bits: number): number => {
-  if (bits === 8) {
-    return row[index] ?? 0;
-  }
-  if (bits === 16) {
-    return ((row[index * 2] ?? 0) << 8) | (row[index * 2 + 1] ?? 0);
-  }
-  const bit = index * bits;
-  return ((row[Math.floor(bit / 8)] ?? 0) >>> (8 - bits - (bit % 8))) & ((1 << bits) - 1);
-};
-
-const writeComponent = (row: Uint8Array, index: number, bits: number, value: number): void => {
-  if (bits === 8) {
-    row[index] = value;
-  } else if (bits === 16) {
-    row[index * 2] = value >>> 8;
-    row[index * 2 + 1] = value & 0xff;
-  } else {
-    const bit = index * bits;
-    const shift = 8 - bits - (bit % 8);
-    const byte = Math.floor(bit / 8);
-    row[byte] = ((row[byte] ?? 0) & ~(((1 << bits) - 1) << shift)) | (value << shift);
-  }
-};
-
 /**
- * Undoes TIFF Predictor 2 in place on the components `from` to `to` of `row`, each of `bits` bits, given that those before `from` are undone: ISO 32000-1:2008, 7.4.4.4, NOTE 1, each component of a sample is predicted from the same component of the sample to its left, so each is the sum of its own value and that one's, modulo 2^bits, and the first sample's `colors` components have nothing to their left.
- * The bits after the last component of a row are left as they are.
+ * Undoes TIFF Predictor 2 in place on the components `from` to `to` of the row that starts at byte `start` of `data`, each of `bits` bits, given that those before `from` are undone: ISO 32000-1:2008, 7.4.4.4, NOTE 1, each component of a sample is predicted from the same component of the sample to its left, so each is the sum of its own value and that one's, modulo 2^bits, and the first sample's `colors` components have nothing to their left.
+ * The components are packed from the high-order bit (7.4.4.4: "Samples and their components shall be packed into bytes from high-order to low-order bits"), and the bits after the last component of a row are left as they are.
  */
-export const undoTiffComponents = (row: Uint8Array, colors: number, bits: number, from: number, to: number): void => {
+export const undoTiffComponents = (data: Uint8Array, start: number, colors: number, bits: number, from: number, to: number): void => {
+  const first = Math.max(from, colors);
   if (bits === 8) {
-    for (let index = Math.max(from, colors); index < to; index++) {
-      row[index] = ((row[index] ?? 0) + (row[index - colors] ?? 0)) & 0xff;
+    for (let at = start + first; at < start + to; at++) {
+      data[at] = ((data[at] ?? 0) + (data[at - colors] ?? 0)) & 0xff;
     }
     return;
   }
-  const mask = bits === 16 ? 0xff_ff : (1 << bits) - 1;
-  for (let index = Math.max(from, colors); index < to; index++) {
-    writeComponent(row, index, bits, (readComponent(row, index, bits) + readComponent(row, index - colors, bits)) & mask);
+  if (bits === 16) {
+    for (let at = start + first * 2; at < start + to * 2; at += 2) {
+      const left = at - colors * 2;
+      const sum = (((data[at] ?? 0) + (data[left] ?? 0)) << 8) + (data[at + 1] ?? 0) + (data[left + 1] ?? 0);
+      data[at] = sum >>> 8;
+      data[at + 1] = sum;
+    }
+    return;
+  }
+  // Of 1, 2 or 4 bits: the byte that holds each component and the one to its left, and how far each is from the byte's low-order end.
+  const mask = (1 << bits) - 1;
+  const highest = 8 - bits;
+  const firstBit = first * bits;
+  const leftBit = (first - colors) * bits;
+  let at = start + Math.floor(firstBit / 8);
+  let shift = highest - (firstBit % 8);
+  let leftAt = start + Math.floor(leftBit / 8);
+  let leftShift = highest - (leftBit % 8);
+  for (let index = first; index < to; index++) {
+    const byte = data[at] ?? 0;
+    const sum = ((byte >>> shift) + ((data[leftAt] ?? 0) >>> leftShift)) & mask;
+    data[at] = (byte & ~(mask << shift)) | (sum << shift);
+    shift -= bits;
+    if (shift < 0) {
+      shift = highest;
+      at++;
+    }
+    leftShift -= bits;
+    if (leftShift < 0) {
+      leftShift = highest;
+      leftAt++;
+    }
   }
 };
 
@@ -208,9 +230,20 @@ const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: Work
   held?.reserve(data.byteLength);
   const output = allocateBytes(data.length, 'the data a TIFF predictor undoes');
   output.set(data);
+  // A row of one sample has nothing to its left.
+  if (parameters.columns === 1) {
+    return output;
+  }
+  const { colors, bitsPerComponent: bits } = parameters;
+  const poll = stopChecks(meter);
+  const piece = (STOP_POLL_BYTES * 8) / bits;
   for (let start = 0; start < output.length; start += rowBytes) {
-    const row = output.subarray(start, start + rowBytes);
-    undoTiffComponents(row, parameters.colors, parameters.bitsPerComponent, 0, wholeTiffComponents(parameters, row.length));
+    const components = wholeTiffComponents(parameters, Math.min(rowBytes, output.length - start));
+    for (let from = 0; from < components; from += piece) {
+      const to = Math.min(components, from + piece);
+      undoTiffComponents(output, start, colors, bits, from, to);
+      poll(start + (to * bits) / 8);
+    }
   }
   return output;
 };

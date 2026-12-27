@@ -1530,10 +1530,10 @@ describe('imageRows', () => {
       const reference = addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), encoded);
       const budget = createBudget([document]);
       const rows = budget.run(() => [document.imageRows(reference)] as const)[0];
-      // The call charges the FlateDecode input and output: 91 encoded bytes and the 230-byte JPEG.
-      expect([encoded.length, TEN_SCANS.length, budget.processedBytes.spent]).toStrictEqual([91, 230, 321]);
+      // The call charges the FlateDecode input and output, 91 encoded bytes and the 230-byte JPEG, and the two items of Filter at 128 each, when it reads the filters and when it decodes them.
+      expect([encoded.length, TEN_SCANS.length, budget.processedBytes.spent]).toStrictEqual([91, 230, 833]);
       // The rows charge 512 coefficient bytes for each of 10 scans and 16 rows of 16 bytes, and not the encoded data.
-      expect([budget.run(() => [...rows].length), budget.processedBytes.spent]).toStrictEqual([16, 321 + 512 * 10 + 16 * 16]);
+      expect([budget.run(() => [...rows].length), budget.processedBytes.spent]).toStrictEqual([16, 833 + 512 * 10 + 16 * 16]);
       expect(rows.jpeg).toStrictEqual({
         scans: 10,
         coefficientBytes: 512,
@@ -1544,7 +1544,7 @@ describe('imageRows', () => {
       });
     });
 
-    it('gives the header fields before the first row, charging nothing and following no more than before', () => {
+    it('gives the header fields before the first row, charging the item of Filter alone and following no more than before', () => {
       const document = load();
       // An indirect ColorTransform, which the call follows and reports (ISO 32000-1:2008, 7.4.8, Table 13).
       const transform = document.object(pdfInteger(0));
@@ -1555,10 +1555,14 @@ describe('imageRows', () => {
       expect([fields, numbers, budget.processedBytes.spent]).toStrictEqual([
         { scans: 1, coefficientBytes: 0, sofHeight: 8, hasDnl: false, frameComponents: CMYK_COMPONENTS, adobeColorTransform: 2 },
         [transform.objectNumber],
-        0,
+        128,
       ]);
       // The rows, read in the budget's entry, charge it the encoded bytes and 8 rows of 64 bytes, and follow nothing more.
-      expect([budget.run(() => [...rows]), numbers, budget.processedBytes.spent]).toStrictEqual([decoded(CMYK), [transform.objectNumber], CMYK.length + 512]);
+      expect([budget.run(() => [...rows]), numbers, budget.processedBytes.spent]).toStrictEqual([
+        decoded(CMYK),
+        [transform.objectNumber],
+        128 + CMYK.length + 512,
+      ]);
     });
 
     // The charge the header fields give for DCTDecode alone: the encoded bytes, then the coefficient bytes once per scan, then rowBytes for each row of an MCU row of 8 rows, each charged when its first row is read.
@@ -1678,8 +1682,8 @@ describe('imageRows', () => {
       const encoded = deflateZlib(GREY);
       const document = load();
       const reference = addImage(document, dct('DeviceGray', 16, 24, ['FlateDecode', 'DCTDecode']), encoded);
-      // The call processes the encoded bytes and the FlateDecode output, the JPEG; the rows, which the same option bounds again, are not read here.
-      const least = encoded.length + GREY.length;
+      // The call processes the encoded bytes, the two items of Filter at 128 each and the FlateDecode output, the JPEG; the rows, which the same option bounds again, are not read here.
+      const least = encoded.length + 256 + GREY.length;
       expect(() => document.imageRows(reference, { maxProcessedBytes: least })).not.toThrow();
       expect(() => document.imageRows(reference, { maxProcessedBytes: least - 1 })).toThrow(ResourceLimitError);
       expect(() => document.imageRows(reference, { maxProcessedBytes: least - 1 })).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
@@ -1949,28 +1953,34 @@ describe('imageRows', () => {
   });
 
   describe('charges', () => {
-    it.each<readonly [string, Entries, (rows: ReadonlyArray<Uint8Array>) => StreamBytes]>([
+    it.each<readonly [string, number, Entries, (rows: ReadonlyArray<Uint8Array>) => StreamBytes]>([
       [
         'FlateDecode with a PNG predictor',
+        0,
         flate({ Predictor: pdfInteger(15), Colors: pdfInteger(3), Columns: pdfInteger(4) }),
         rows => deflateZlib(pngEncode(rows, 3, row => row % 5)),
       ],
       [
         'LZWDecode with TIFF Predictor 2',
+        0,
         { Filter: pdfName('LZWDecode'), DecodeParms: pdfDictionary(dictionaryOf({ Predictor: pdfInteger(2), Colors: pdfInteger(3), Columns: pdfInteger(4) })) },
         rows => lzwLiterals(tiffEncode(rows, 3, 4, 8)),
       ],
       [
         'ASCIIHexDecode then FlateDecode',
+        2,
         { Filter: pdfArray([pdfName('ASCIIHexDecode'), pdfName('FlateDecode')]) },
         rows => new TextEncoder().encode(deflateZlib(concat(rows)).toHex()),
       ],
-    ])('charges a read of every row what decodeStream charges, for %s', (_name, entries, encode) => {
-      const document = load();
-      const reference = addImage(document, { ...rgb(4, 6), ...entries }, encode(sampleRows(12, 6, 43)));
-      const { decoded, rows } = charges(document, reference);
-      expect(rows).toBe(decoded);
-    });
+    ])(
+      'charges a read of every row what decodeStream charges, but for the items of a Filter array, which the call reads, for %s',
+      (_name, items, entries, encode) => {
+        const document = load();
+        const reference = addImage(document, { ...rgb(4, 6), ...entries }, encode(sampleRows(12, 6, 43)));
+        const { decoded, rows } = charges(document, reference);
+        expect(rows + 128 * items).toBe(decoded);
+      },
+    );
 
     // ISO 32000-1:2008, 7.4.10: the Identity crypt filter passes the data through unchanged, so with it alone, as with no filter, nothing decodes, and the read is charged the encoded bytes once, as a read through a filter that decodes is, and nothing for the rows it copies out of them.
     // An RGB image of 4 by 6 samples: 72 bytes of rows, followed by 29 bytes past the last row in the longer data.

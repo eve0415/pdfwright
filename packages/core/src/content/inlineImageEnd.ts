@@ -5,7 +5,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeWithEnds } from '../filter/decodeStream.ts';
+import { decodeWithEnds, MAX_FILTER_ENTRIES } from '../filter/decodeStream.ts';
 import { numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
@@ -229,6 +229,11 @@ export const endsWhereRenderersEnd = (
   if (filters.length === 0) {
     return length === found.length;
   }
+  const parms = inlineParameter(parameters, ['DP', 'DecodeParms']);
+  // A Filter or DecodeParms array longer than a decode reads is one this does not implement.
+  if (filters.length > MAX_FILTER_ENTRIES || (parms?.kind === 'array' && parms.items.length > MAX_FILTER_ENTRIES)) {
+    return false;
+  }
   const names = filters.flatMap(item => {
     const name = item.kind === 'name' ? INLINE_FILTERS.get(latin1(item.bytes)) : undefined;
     return name === undefined ? [] : [pdfName(name)];
@@ -237,13 +242,13 @@ export const endsWhereRenderersEnd = (
   if (names.length !== filters.length) {
     return false;
   }
-  const dictionary = new PdfDictionaryEntries([[pdfName('Filter').bytes, pdfArray(names)]]);
-  const parms = inlineParameter(parameters, ['DP', 'DecodeParms']);
+  const [outer] = names;
+  const dictionary = new PdfDictionaryEntries([[pdfName('Filter').bytes, filter?.kind === 'array' || outer === undefined ? pdfArray(names) : outer]]);
   if (parms !== undefined) {
     dictionary.set(pdfName('DecodeParms').bytes, parms);
   }
   // ISO 32000-1:2008, 7.4.2 and 7.4.3: the text of an outermost ASCIIHexDecode or ASCII85Decode layer ends at its own EOD marker, and so does what the filters inside it read.
-  const outerName = names[0] === undefined ? '' : latin1(names[0].bytes);
+  const outerName = outer === undefined ? '' : latin1(outer.bytes);
   const inText = outerName === 'ASCIIHexDecode' || outerName === 'ASCII85Decode';
   const encoded = byteView(data);
   let steps: ReturnType<typeof decodeWithEnds>;

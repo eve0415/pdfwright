@@ -10,6 +10,7 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { nameIs } from '../object/nameBytes.ts';
@@ -39,7 +40,7 @@ export interface DecodeContext {
   readonly maxDecodedBytes: number;
   /** Supplies contiguous identity data to an internal reader, charging a join when it needs to copy the spans. */
   readonly joinIdentity?: ((data: StreamBytes) => Uint8Array) | undefined;
-  /** The operation's processed-bytes budget: the stream's raw length and every filter's output are charged to it, failed decodes included. */
+  /** The operation's processed-bytes budget: the stream's raw length, VALUE_WEIGHT for each item of a Filter or DecodeParms array and every filter's output are charged to it, failed decodes included. */
   readonly meter: WorkMeter;
   /** Optional meter for filter and predictor output, which also charges the operation's meter. */
   readonly outputMeter?: WorkMeter;
@@ -70,7 +71,6 @@ const FILTER_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
   ['CCF', 'CCITTFaxDecode'],
   ['DCT', 'DCTDecode'],
 ];
-const NAMES: ReadonlyMap<string, string> = new Map(FILTER_SPELLINGS.filter(([spelling, name]) => spelling !== name));
 
 /** The bytes of the longest spelling of a filter Table 6 or Table 94 gives, RunLengthDecode: a filter name longer than this names no filter this library knows. */
 export const LONGEST_FILTER_NAME = 15;
@@ -83,16 +83,44 @@ export const knownFilterName = (bytes: Uint8Array): string | undefined => {
   return FILTER_SPELLINGS.find(([spelling]) => nameIs(bytes, spelling))?.[1];
 };
 
+/** The most filters that decode a stream's data as a stream, so that the stages, which nest one in another, stay within any runtime's call stack. */
+export const MAX_FILTER_STAGES = 32;
+
+/** The most items a stream's Filter or DecodeParms array may hold: MAX_FILTER_STAGES filters that decode and the identity Crypt filter, which comes first (ISO 32000-1:2008, 7.4.10). */
+export const MAX_FILTER_ENTRIES: number = MAX_FILTER_STAGES + 1;
+
+// The most bytes of a filter's name an error quotes.
+const MAX_QUOTED_NAME_BYTES = 256;
+
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 const direct: Deref = item => item;
 
-const asList = (value: PdfDirectObject | undefined, deref: Deref): Array<PdfObject | undefined> => {
+type ItemMeter = Pick<WorkMeter, 'charge'>;
+
+// CWE-770: any number of streams can name one Filter or DecodeParms array, and each decode reads every item of it again, so an array is refused past MAX_FILTER_ENTRIES before its items are read, and each item is charged as an item read again is.
+const asList = (
+  entry: 'Filter' | 'DecodeParms',
+  value: PdfDirectObject | undefined,
+  deref: Deref,
+  meter: ItemMeter | undefined,
+): Array<PdfObject | undefined> => {
   const resolved = deref(value);
   if (resolved === undefined || resolved.kind === 'null') {
     return [];
   }
-  return resolved.kind === 'array' ? resolved.items.map(item => deref(item)) : [resolved];
+  if (resolved.kind !== 'array') {
+    return [resolved];
+  }
+  const { items } = resolved;
+  if (items.length > MAX_FILTER_ENTRIES) {
+    throw new ResourceLimitError(
+      'render-filter-stages',
+      `a stream's ${entry} array has ${String(items.length)} items, more than ${String(MAX_FILTER_ENTRIES)}`,
+    );
+  }
+  meter?.charge(items.length * VALUE_WEIGHT);
+  return items.map(item => deref(item));
 };
 
 /** One filter of a stream's chain as its dictionary gives it: its item in Filter and the item at the same position in DecodeParms, each followed one step. */
@@ -103,11 +131,11 @@ interface FilterLink {
 
 /**
  * Reads through `deref`, one step each, Filter and its items, then DecodeParms and its items, surplus items included, which ISO 32000-1:2008, 7.3.8.2, Table 5 pairs by position.
- * Validation happens after resolving these entries.
+ * Validation happens after resolving these entries. The items are charged to `meter`, unless the caller has charged them.
  */
-const resolveFilterChain = (stream: PdfStream, deref: Deref): ReadonlyArray<FilterLink> => {
-  const filters = asList(stream.dictionary.get(FILTER), deref);
-  const parameters = asList(stream.dictionary.get(DECODE_PARMS), deref);
+const resolveFilterChain = (stream: PdfStream, deref: Deref, meter: ItemMeter | undefined): ReadonlyArray<FilterLink> => {
+  const filters = asList('Filter', stream.dictionary.get(FILTER), deref, meter);
+  const parameters = asList('DecodeParms', stream.dictionary.get(DECODE_PARMS), deref, meter);
   return filters.map((filter, index) => ({ filter, parameters: parameters[index] }));
 };
 
@@ -119,18 +147,18 @@ export interface StreamFilter {
   readonly parameters: PdfDictionaryEntries | undefined;
 }
 
-// A filter name as written, an abbreviation of Table 94 expanded.
-const writtenName = (bytes: Uint8Array): string => {
-  const written = latin1(bytes);
-  return NAMES.get(written) ?? written;
-};
+// How a filter name that names no filter is spelled.
+type Spell = (bytes: Uint8Array) => string;
 
-// The filter and its parameters, or the error that refuses them, its name read by `nameOf`. Decoding also checks the filter's position.
-const filterStep = ({ filter, parameters }: FilterLink, index?: number, nameOf: (bytes: Uint8Array) => string = writtenName): StreamFilter | ParseError => {
+// A decode only quotes such a name in the error that refuses it, and any number of streams can share one of any length, so its first bytes are enough.
+const quotedName: Spell = bytes => latin1(bytes.subarray(0, MAX_QUOTED_NAME_BYTES));
+
+// The filter and its parameters, or the error that refuses them, an abbreviation of Table 94 expanded and a name that names no filter spelled by `spell`. Decoding also checks the filter's position.
+const filterStep = ({ filter, parameters }: FilterLink, index?: number, spell: Spell = quotedName): StreamFilter | ParseError => {
   if (filter?.kind !== 'name') {
     return new ParseError('a stream filter is not a name', 0, 'stream-filter');
   }
-  const name = nameOf(filter.bytes);
+  const name = knownFilterName(filter.bytes) ?? spell(filter.bytes);
   // ISO 32000-1:2008, 7.4.10: "The Crypt filter shall be the first filter in the Filter array entry."
   if (name === 'Crypt' && index !== undefined && index !== 0) {
     return new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter');
@@ -159,7 +187,8 @@ const IMAGE_FILTERS: ReadonlySet<string> = new Set(['DCTDecode', 'JPXDecode', 'C
 const unsupportedFilter = (name: string): UnsupportedFeatureError =>
   new UnsupportedFeatureError(`the ${name} filter is not supported for decoding`, 'stream-filter');
 
-const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<StreamFilter> => {
+/** The filters with a copy of each parameter dictionary, one copy for the filters that share a dictionary, for a caller of the library to own. */
+export const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<StreamFilter> => {
   const copies = new Map<PdfDictionaryEntries, PdfDictionaryEntries>();
   return filters.map(step => {
     const { name, parameters } = step;
@@ -175,22 +204,30 @@ const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<Stream
   });
 };
 
-// The filters of the stream's chain, each name read by `nameOf`, each parameter dictionary the stream's own.
-const filterChain = (stream: PdfStream, deref: Deref, nameOf: (bytes: Uint8Array) => string): ReadonlyArray<StreamFilter> =>
-  resolveFilterChain(stream, deref).map(link => {
-    const step = filterStep(link, undefined, nameOf);
+const filterChain = (stream: PdfStream, deref: Deref, spell: Spell, meter: ItemMeter | undefined): ReadonlyArray<StreamFilter> =>
+  resolveFilterChain(stream, deref, meter).map(link => {
+    const step = filterStep(link, undefined, spell);
     if (step instanceof ParseError) {
       throw step;
     }
     return step;
   });
 
-/** Reads the stream's filter names and parameter dictionaries as readStreamFilters does, each parameter dictionary being the stream's own rather than a copy, and a name that names no filter spelled by `spell`. */
+/** Reads the stream's filter names and parameter dictionaries as readStreamFilters does, each parameter dictionary being the stream's own rather than a copy, and a name that names no filter spelled by `spell`. The caller charges the items of Filter and DecodeParms. */
 export const readStreamFilterChain = (stream: PdfStream, deref: Deref, spell: (bytes: Uint8Array) => string): ReadonlyArray<StreamFilter> =>
-  filterChain(stream, deref, bytes => knownFilterName(bytes) ?? spell(bytes));
+  filterChain(stream, deref, spell, undefined);
 
-/** Reads the stream's filter names and parameter dictionaries, without following values that a decoder would use. */
-export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> => copyFilters(filterChain(stream, deref, writtenName));
+/**
+ * Reads the stream's filter names and parameter dictionaries, without following values that a decoder would use.
+ * A Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items throws ResourceLimitError `render-filter-stages` before its items are read. Each item is charged VALUE_WEIGHT to `meter`, and a name that names no filter, which is given whole, its bytes.
+ */
+export const readStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> => {
+  const spell: Spell = bytes => {
+    meter.charge(bytes.length);
+    return latin1(bytes);
+  };
+  return copyFilters(filterChain(stream, deref, spell, meter));
+};
 
 type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
 
@@ -431,14 +468,14 @@ const chargeInput = (input: StreamBytes, context: DecodeContext): StreamBytes =>
 
 const decodeAllFilters = (stream: PdfStream, input: StreamBytes, context: DecodeContext): Uint8Array<ArrayBuffer> | undefined => {
   const deref = context.deref ?? direct;
-  return applyFilters(input, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
+  return applyFilters(input, resolveDecoderValues(resolveFilterChain(stream, deref, context.meter), deref), context);
 };
 
 /**
  * Decodes a stream's data through the filters its dictionary names; ISO 32000-1:2008, 7.3.8.2, Table 5, Filter: "Multiple filters shall be specified in the order in which they are to be applied."
  * Filter, DecodeParms, their items and the decode parameters are read through the context's `deref`, one step each, before any filter runs; a malformed filter throws ParseError `stream-filter` when the decode reaches it.
- * Filters that are not implemented throw UnsupportedFeatureError; decoded output above maxDecodedBytes throws ResourceLimitError.
- * The raw data and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
+ * Filters that are not implemented throw UnsupportedFeatureError; decoded output above maxDecodedBytes throws ResourceLimitError, and so does a Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items, `render-filter-stages`, before its items are read.
+ * The raw data, each item of such an array and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
  */
 export const decodeStreamBytes = (stream: PdfStream, context: DecodeContext): StreamBytes => {
   const input = chargeInput(stream.data, context);
@@ -453,6 +490,7 @@ export const decodeStream = (stream: PdfStream, context: DecodeContext): Uint8Ar
 
 interface FilteredData {
   readonly data: Uint8Array<ArrayBuffer>;
+  /** The filters from the first image filter on, each parameter dictionary the stream's own: any number of images can share one, so only what gives them to a caller of the library copies them. */
   readonly remainingFilters: ReadonlyArray<StreamFilter>;
 }
 
@@ -462,8 +500,8 @@ interface ImageChain {
 }
 
 // The filters before the first image filter, with their decode parameters, and the filters from it on; the whole chain is validated first.
-const imageChain = (stream: PdfStream, deref: Deref): ImageChain => {
-  const chain = resolveFilterChain(stream, deref);
+const imageChain = (stream: PdfStream, deref: Deref, meter: ItemMeter): ImageChain => {
+  const chain = resolveFilterChain(stream, deref, meter);
   const prefix: Array<DecoderStep> = [];
   const remaining: Array<StreamFilter> = [];
   for (const [index, link] of chain.entries()) {
@@ -494,11 +532,11 @@ const imageChain = (stream: PdfStream, deref: Deref): ImageChain => {
       remaining.push(step);
     }
   }
-  return { prefix, remainingFilters: copyFilters(remaining) };
+  return { prefix, remainingFilters: remaining };
 };
 
 const decodeImagePrefix = (stream: PdfStream, input: StreamBytes, context: DecodeContext) => {
-  const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
+  const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct, context.meter);
   return { data: applyFilters(input, prefix, context), remainingFilters };
 };
 
@@ -546,7 +584,7 @@ export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalL
   const input = memoryStreamBytes(readStreamBytes(stream.data));
   streamSpans(input);
   context.meter.charge(input.byteLength);
-  const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
+  const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct, context.meter);
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   const steps: Array<FilterStep> = [];
   let data = input;
@@ -570,9 +608,9 @@ export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalL
 };
 
 /**
- * Reads through `deref` the values decodeStream reads before it produces any output, in the same order, through the same two resolvers.
+ * Reads through `deref` the values decodeStream reads before it produces any output, in the same order, through the same two resolvers, charging the items of Filter and DecodeParms to `meter` as it does.
  * A caller that holds a stream's decoded data from an earlier decode calls it instead of decoding again, so that the objects it reads, and any cache of them, are left as a decode leaves them.
  */
-export const readDecodeInputs = (stream: PdfStream, deref: Deref): void => {
-  resolveDecoderValues(resolveFilterChain(stream, deref), deref);
+export const readDecodeInputs = (stream: PdfStream, deref: Deref, meter: Pick<WorkMeter, 'charge'>): void => {
+  resolveDecoderValues(resolveFilterChain(stream, deref, meter), deref);
 };
