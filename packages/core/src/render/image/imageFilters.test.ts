@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { deflateZlib } from '../../flate/deflate.ts';
 import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
-import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, segment, sof, sos } from '../../testing/jpegFixture.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an opaque image covers whole holds the image's colour as drawn.
 
@@ -49,6 +49,12 @@ const damagedWarning = (rows: 'partial' | 'placeholder', reason?: string): Damag
       : /^image \/Im1 \(100 0 R\) is damaged: (?!the rows after)/u,
   );
   return reason === undefined ? { kind: 'image-damaged', detail } : { kind: 'image-damaged', detail, reason };
+};
+
+// The warning of image /Im1 drawn whole though its JPEG's data, or that of the mask `mask` names, holds bytes no block codes.
+const passedOver = (mask: string): DamagedWarning => {
+  const detail: unknown = expect.stringContaining(`image /Im1 (100 0 R) is damaged: ${mask}invalid JPEG: its data holds bytes that none of its blocks codes`);
+  return { kind: 'image-damaged', detail, reason: 'image-invalid' };
 };
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -156,13 +162,15 @@ describe('filters that are not decoded', () => {
 });
 
 // A 16 by 24 grey JPEG of three MCU rows of two flat 8 by 8 blocks, greys 148 and 113, 163 and 151, 160 and 190; its entropy-coded data starts at offset 149, and its first 6 bytes hold MCU rows 0 and 1 whole but not row 2.
-const CUT_JPEG = dcJpeg({ width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] });
+const CUT_IMAGE = { width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] };
+const CUT_JPEG = dcJpeg(CUT_IMAGE);
 
-const drawJpeg = (data: Uint8Array) =>
+// The 16 by 24 JPEG `data` drawn over a whole page, at its size unless the page is given another.
+const drawJpeg = (data: Uint8Array, width = 16, height = 24) =>
   renderImagePage({
-    width: 16,
-    height: 24,
-    content: '16 0 0 24 0 0 cm /Im1 Do',
+    width,
+    height,
+    content: `${String(width)} 0 0 ${String(height)} 0 0 cm /Im1 Do`,
     objects: [imageObject(100, '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', data)],
   });
 
@@ -170,6 +178,21 @@ const drawJpeg = (data: Uint8Array) =>
 const band = (left: number, right: number): Array<Array<Rgba>> =>
   Array.from({ length: 8 }, () => [...Array.from({ length: 8 }, () => grey(left)), ...Array.from({ length: 8 }, () => grey(right))]);
 const CLEAR_BAND = Array.from({ length: 8 }, () => Array.from({ length: 16 }, () => CLEAR));
+
+// One 8 by 8 block of each of three components with the identifiers `ids`: 148, 128 and 128, which are grey 148 as YCbCr and (148, 128, 128) as RGB.
+const labelled = (ids: ReadonlyArray<number>): Uint8Array =>
+  jpeg(
+    [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 8, width: 8, components: ids.map(id => [id, 0x11, 0]) }), sos(ids.map(id => [id, 0x00]))],
+    entropyBytes([20, 0, 0].map(difference => `${dcBits(difference)}0`).join('')),
+  );
+// The pixel an 8 by 8 RGB JPEG draws over a page of one.
+const drawPixel = (data: Uint8Array) =>
+  renderImagePage({
+    width: 1,
+    height: 1,
+    content: '/Im1 Do',
+    objects: [imageObject(100, '/Width 8/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode', data)],
+  });
 
 describe('damaged data', () => {
   it.each([
@@ -228,17 +251,126 @@ describe('damaged data', () => {
       });
     });
 
-    it('draws the placeholder for a progressive JPEG cut inside its scan, since its rows come only after its last scan', () => {
-      // The same blocks in one progressive DC first scan, each block its DC difference's code alone (ITU-T T.81 (1992), G.1.2.1).
-      const bits = [20, -35, 50, -12, 9, 30].map(difference => dcBits(difference)).join('');
-      const progressive = jpeg(
-        [Q_EIGHT, DC_CATEGORIES, sof({ height: 24, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0x00]], [0, 0, 0])],
-        entropyBytes(bits),
+    it.each([
+      // ICC.1:2022, Annex B.4: chunk 1 of 2, with no chunk 2.
+      ['an ICC profile whose second chunk is missing', dcJpeg({ ...CUT_IMAGE, before: [segment(0xe2, [...text('ICC_PROFILE\0'), 1, 2, 7])] })],
+      // The blocks' codes end after 60 bits, so the last 4 bits of the 8 entropy-coded bytes are pad bits.
+      ['pad bits of 0 after its last block', Uint8Array.of(...CUT_JPEG.subarray(0, 156), (CUT_JPEG[156] ?? 0) & 0xf0, 0xff, 0xd9)],
+    ])('draws a JPEG with %s whole and with no warning, since its samples do not depend on it', (_name, data) => {
+      const page = drawJpeg(data);
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+      expect(page.warnings).toStrictEqual([]);
+    });
+
+    const TRAILED_JPEG = Uint8Array.of(...CUT_JPEG.subarray(0, 157), 0, 0, 0xff, 0xd9);
+    it('draws a JPEG with bytes after its last block whole, with a warning that names them', () => {
+      const page = drawJpeg(TRAILED_JPEG);
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+      expect(page.warnings).toStrictEqual([passedOver('')]);
+    });
+
+    it.each([
+      ['its size', 16, 24],
+      ['another size', 1, 1],
+    ])('draws an image of %s under a JPEG soft mask with bytes after its last block, with a warning that names the mask', (_name, width, height) => {
+      const masked = (mask: Uint8Array) =>
+        renderImagePage({
+          width: 16,
+          height: 24,
+          content: '16 0 0 24 0 0 cm /Im1 Do',
+          objects: [
+            imageObject(
+              100,
+              `/Width ${String(width)}/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R`,
+              new Uint8Array(width * height).fill(90),
+            ),
+            imageObject(101, '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', mask),
+          ],
+        });
+      const whole = masked(CUT_JPEG);
+      const page = masked(TRAILED_JPEG);
+      expect([whole.rgba[3], whole.warnings]).toStrictEqual([148, []]);
+      expect([...page.rgba]).toStrictEqual([...whole.rgba]);
+      expect(page.warnings).toStrictEqual([passedOver('its soft mask: ')]);
+    });
+
+    // The same blocks in one progressive DC first scan, each block its DC difference's code alone (ITU-T T.81 (1992), G.1.2.1), then, when `scans` is 2, an AC first scan of all six blocks, each an end of block, the one bit 0.
+    const progressive = (scans: 1 | 2): Uint8Array =>
+      jpeg(
+        [
+          Q_EIGHT,
+          DC_CATEGORIES,
+          AC_EOB,
+          sof({ height: 24, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }),
+          sos([[1, 0x00]], [0, 0, 0]),
+          entropyBytes(CUT_IMAGE.differences.map(difference => dcBits(difference)).join('')),
+          ...(scans === 2 ? [sos([[1, 0x00]], [1, 63, 0]), entropyBytes('000000')] : []),
+        ],
+        [],
       );
-      expect([...drawJpeg(progressive).rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
-      const page = drawJpeg(progressive.subarray(0, progressive.length - 4));
-      expect([...page.rgba]).toStrictEqual(rgbaRows(...Array.from({ length: 24 }, () => Array.from({ length: 16 }, () => PLACEHOLDER))));
-      expect(page.warnings).toStrictEqual([damagedWarning('placeholder', 'image-truncated')]);
+
+    it('draws the rows of a progressive JPEG whose blocks have DC coefficients before its data ends, and leaves the rest undrawn', () => {
+      const whole = progressive(1);
+      expect([...drawJpeg(whole).rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+      const page = drawJpeg(whole.subarray(0, whole.length - 4));
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...CLEAR_BAND));
+      expect(page.warnings).toStrictEqual([damagedWarning('partial', 'image-truncated')]);
+    });
+
+    it('draws every row of a progressive JPEG whose data ends before or inside its AC scan from its DC scan, with a warning that says so', () => {
+      const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: the scans its data lacks are not drawn: invalid JPEG: /u);
+      for (const data of [progressive(1).subarray(0, -2), progressive(2).subarray(0, -3)]) {
+        const page = drawJpeg(data);
+        expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+        expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail, reason: 'image-truncated' }]);
+      }
+    });
+
+    it.each([
+      // A mask of the image's size is opened before the image's rows are read, and one of another size after them.
+      ['its size', 16, 24, true],
+      ['another size', 1, 1, false],
+    ])(
+      'draws the placeholder for a progressive JPEG cut short under a soft mask of %s damaged before its first row, each warning naming only its damage',
+      (_name, width, height, maskFirst) => {
+        const page = renderImagePage({
+          width: 16,
+          height: 24,
+          content: '16 0 0 24 0 0 cm /Im1 Do',
+          objects: [
+            imageObject(100, '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/SMask 101 0 R', progressive(1).subarray(0, -2)),
+            imageObject(101, `/Width ${String(width)}/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode`, text('zzzz')),
+          ],
+        });
+        const imageDetail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: invalid JPEG: /u);
+        const maskDetail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: its soft mask: /u);
+        const ofImage = { kind: 'image-damaged', detail: imageDetail, reason: 'image-truncated' };
+        const ofMask = { kind: 'image-damaged', detail: maskDetail, reason: 'stream-data' };
+        expect([...page.rgba]).toStrictEqual(rgbaRows(...Array.from({ length: 24 }, () => Array.from({ length: 16 }, () => PLACEHOLDER))));
+        expect(page.warnings).toStrictEqual(maskFirst ? [ofMask, ofImage] : [ofImage, ofMask]);
+      },
+    );
+
+    it('draws a progressive JPEG whose data ends before its AC scan with no warning at an eighth of its size, which reads its DC scans alone', () => {
+      const page = drawJpeg(progressive(1).subarray(0, -2), 2, 3);
+      expect([...page.rgba]).toStrictEqual(rgbaRows([grey(148), grey(113)], [grey(163), grey(151)], [grey(160), grey(190)]));
+      expect(page.warnings).toStrictEqual([]);
+    });
+
+    it.each([
+      ['a comment after its last scan', Uint8Array.of(...progressive(2).subarray(0, -2), ...segment(0xfe, [104, 105]), 0xff, 0xd9)],
+      ['no EOI marker', progressive(2).subarray(0, -2)],
+    ])('draws a progressive JPEG with %s whole and with no warning', (_name, data) => {
+      const page = drawJpeg(data);
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+      expect(page.warnings).toStrictEqual([]);
+    });
+
+    it('warns that a JPEG whose components are labelled R, G and B is read as YCbCr when nothing gives its transform', () => {
+      const page = drawPixel(labelled([82, 71, 66]));
+      const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) has an ambiguous colour transform: .* where libjpeg reads RGB$/u);
+      expect([[...page.rgba], page.warnings]).toStrictEqual([[148, 148, 148, 255], [{ kind: 'image-color-ambiguous', detail }]]);
+      expect(drawPixel(labelled([1, 2, 3]))).toMatchObject({ rgba: page.rgba, warnings: [] });
     });
 
     it('draws the placeholder for a JPEG cut inside its headers', () => {

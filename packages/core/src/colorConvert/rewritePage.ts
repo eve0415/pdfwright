@@ -64,7 +64,7 @@ const oldReferences = (document: LoadedDocument, contents: PdfDirectObject | und
   return result;
 };
 
-const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<PreparedPage>): void => {
+const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<PreparedPage>, options: RewriteColorOptions): void => {
   const internals = internalsOf(document);
   if (internals === undefined) {
     throw new ValidationError('document internals are unavailable');
@@ -92,7 +92,7 @@ const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<Pr
       if (item.overprintAdjustments > 0) {
         addOverprintStates(document, item.resources, item.overprintNames);
       }
-      addInlineXObjects(document, item.resources, item.newInlineImages);
+      addInlineXObjects(document, item.resources, item.newInlineImages, options);
       page.entries.set(RESOURCES, pdfDictionary(item.resources));
     }
     document.set(item.reference, page);
@@ -156,6 +156,6 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
   if (prepared.length === 0) {
     return { operators, kOnly, overprintAdjustments, inlineImages };
   }
-  applyPreparedPages(document, prepared);
+  applyPreparedPages(document, prepared, options);
   return { operators, kOnly, overprintAdjustments, inlineImages };
 };

@@ -20,6 +20,14 @@ export interface CoefficientScan {
   readonly restartInterval: number;
 }
 
+/** How far decoding a scan came. */
+export interface ScanProgress {
+  /** The rows of the scan's own MCUs decoded whole. */
+  mcuRows: number;
+  /** The offset of the first byte a tolerant scan passed over because no block codes it, undefined when there is none. */
+  stray: number | undefined;
+}
+
 /** Bytes of one stored coefficient. */
 const COEFFICIENT_BYTES = 2;
 
@@ -85,12 +93,12 @@ export const readSequentialAc = (
     const run = Math.floor(symbol / 16);
     const size = symbol % 16;
     if (size === 0 && run !== 15) {
-      return invalid(0, 'AC run is invalid');
+      return reader.refuse('AC run is invalid');
     }
     index += size === 0 ? 16 : run;
     // ITU-T T.81 (1992), F.2.2.2: a final ZRL may cover coefficients through position 63.
     if (index > 64 || (index === 64 && size !== 0)) {
-      return invalid(0, 'AC run exceeds block');
+      return reader.refuse('AC run exceeds block');
     }
     if (size === 0) {
       continue;
@@ -107,10 +115,18 @@ export const readSequentialAc = (
 /**
  * Decodes one sequential scan (Ss 0, Se 63, Ah and Al 0) into the coefficient buffers of its components.
  * ITU-T T.81 (1992), E.2.3 to E.2.5 and F.2.1: MCUs in raster order, restart intervals counted in the scan's own MCUs with RSTm numbered modulo 8 from 0, and DC predictions reset at the scan's start and at each restart.
+ * With `tolerant`, bits and bytes that no block codes before a restart marker or at the scan's end are passed over. `progress` is filled in as the scan is decoded.
  */
-export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffers: ReadonlyArray<Int16Array>, coefficientsPerBlock: 1 | 64 = 64): void => {
+export const decodeSequentialScan = (
+  scan: CoefficientScan,
+  frame: Frame,
+  buffers: ReadonlyArray<Int16Array>,
+  coefficientsPerBlock: 1 | 64,
+  tolerant: boolean,
+  progress: ScanProgress,
+): void => {
   const grids = paddedGrids(frame);
-  const reader = entropyReader(scan.data, scan.start, scan.end);
+  const reader = entropyReader(scan.data, scan.start, scan.end, tolerant);
   const predictors = scan.components.map(() => 0);
   const [only] = scan.components;
   const interleaved = scan.components.length > 1 || only === undefined;
@@ -136,7 +152,7 @@ export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffer
             const dc = readSequentialDc(reader, scanned.dc, predictors[position] ?? 0);
             // A value outside the stored range is refused rather than wrapped; AC sizes of at most 15 bits always fit.
             if (dc < INT16_MIN || dc > INT16_MAX) {
-              return invalid(0, 'DC coefficient is out of range');
+              return reader.refuse('DC coefficient is out of range');
             }
             buffer[base] = dc;
             readSequentialAc(reader, scanned.ac, coefficientsPerBlock === 64 ? buffer : undefined, base);
@@ -146,6 +162,8 @@ export const decodeSequentialScan = (scan: CoefficientScan, frame: Frame, buffer
       }
       decodedMcus++;
     }
+    progress.mcuRows = mcuRow + 1;
   }
   reader.finish();
+  progress.stray = reader.stray;
 };

@@ -14,7 +14,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
-import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { decodeJpeg, labelledRgb } from '../jpeg/decodeJpeg.ts';
 import { defaultMaxProcessedBytes } from '../operation/operation.ts';
 
 import { createPreparedImage, encodeImage } from './image.ts';
@@ -215,11 +215,7 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
     if (jpeg.byteLength !== data.length) {
       throw new InvalidArgumentError('JPEG has bytes after its end-of-image marker', 'image-jpeg-trailing-data');
     }
-    if (
-      jpeg.adobeColorTransform === undefined &&
-      jpeg.frameComponents.length === 3 &&
-      jpeg.frameComponents.every((component, index) => component.id === [82, 71, 66][index])
-    ) {
+    if (jpeg.adobeColorTransform === undefined && labelledRgb(jpeg.frameComponents)) {
       throw new InvalidArgumentError('RGB component labels without Adobe APP14 have an ambiguous colour transform', 'image-jpeg-color-transform');
     }
     // libjpeg reads the Adobe APP14 transform of a four-component frame as 0, CMYK, or 2, YCCK, and warns on any other; the decoder accepts 1 there and refuses values above 2.

@@ -25,13 +25,14 @@ import { undoPredictor } from '../filter/predictor.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { inflateStreamChunks } from '../flate/inflate.ts';
-import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { chargeImage } from '../operation/operation.ts';
 import { walkResources } from '../resourceGraph/walkResources.ts';
 
+import { noteAmbiguousJpeg } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
@@ -59,6 +60,8 @@ interface ImagePlan {
   readonly outputBits: number | undefined;
   readonly explicitColorSpace: PdfDirectObject | undefined;
   readonly matte: SoftMaskMatte | undefined;
+  /** Whether the image was converted from a JPEG whose colour transform was assumed. */
+  readonly ambiguousTransform?: boolean;
 }
 
 interface ImageScan {
@@ -77,6 +80,7 @@ interface EncodedImageData {
   readonly bits: number;
   readonly stencil: StreamProducer | undefined;
   readonly matte: SoftMaskMatte | undefined;
+  readonly ambiguousTransform?: boolean;
 }
 
 interface ImageGeometry {
@@ -614,7 +618,7 @@ const transcodeJpegImage = (
   const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
   // Charged before the JPEG is parsed, so that a declared size past the budget is refused before any of it is decoded.
   chargeImage(read.image, read.declared);
-  const jpeg = decodeJpeg(
+  const { jpeg, ambiguousTransform } = decodeJpegRows(
     memoryStreamBytes(image.data),
     colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
   );
@@ -655,7 +659,7 @@ const transcodeJpegImage = (
           },
           { images: [read] },
         );
-  return { data, bits: 8, stencil, matte };
+  return { data, bits: 8, stencil, matte, ambiguousTransform };
 };
 
 const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }): void => {
@@ -710,6 +714,7 @@ const planCompressedRgb = (
       outputBits: converted.bits,
       explicitColorSpace: undefined,
       matte: converted.matte,
+      ambiguousTransform: converted.ambiguousTransform ?? false,
     });
     return;
   }
@@ -908,6 +913,9 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
       discarded.push(plan.matte.reference);
     }
     scan.internals.objects.setProduced(plan.reference, dictionary, plan.converted);
+    if (plan.ambiguousTransform === true) {
+      noteAmbiguousJpeg(scan.options, plan.reference);
+    }
     converted++;
     changed = true;
   }

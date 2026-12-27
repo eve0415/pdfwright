@@ -1,6 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { MetadataChange } from '../metadata/setMetadata.ts';
+import type { PdfReference } from '../object/pdfObject.ts';
 import type { PdfX4PageChange, PdfX4PageOptions } from '../pdfx/preparePages.ts';
 import type { PdfX4MetadataOptions } from '../pdfx/writeMetadata.ts';
 import type { OutputIntentChange, OutputIntentOptions } from '../pdfx/writeOutputIntent.ts';
@@ -22,7 +23,7 @@ import { preparePdfX4Pages } from '../pdfx/preparePages.ts';
 import { writePdfX4Metadata } from '../pdfx/writeMetadata.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 
-import { withConversionTransforms } from './conversionTransforms.ts';
+import { ambiguousJpegs, withConversionTransforms } from './conversionTransforms.ts';
 import { convertForms } from './convertForms.ts';
 import { convertTransparencyGroups } from './convertGroups.ts';
 import { convertImages } from './convertImages.ts';
@@ -52,6 +53,8 @@ export interface ConversionReport {
   readonly page: PageRewriteReport;
   readonly forms: FormConversionReport;
   readonly images: ImageConversionReport;
+  /** The converted image XObjects, those that inline images moved to included, whose JPEG labels its three components R, G and B with no Adobe segment, no JFIF segment and no ColorTransform. Their samples were converted from YCbCr, as ISO 32000-1:2008, 7.4.8, Table 13 has it, where readers built on libjpeg take them as RGB, so the colours may not be those a proof showed. */
+  readonly ambiguousJpegs: ReadonlyArray<PdfReference>;
   readonly indexed: IndexedConversionReport;
   readonly spots: SpotConversionReport;
   readonly shadings: ShadingConversionReport;
@@ -107,7 +110,21 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
         if (refusal !== undefined) {
           throw refusal;
         }
-        return { page, forms, images, indexed, spots, shadings, meshes, groups, otherCarriers, outputIntent, pageBoxes, metadata };
+        return {
+          page,
+          forms,
+          images,
+          ambiguousJpegs: ambiguousJpegs(conversion),
+          indexed,
+          spots,
+          shadings,
+          meshes,
+          groups,
+          otherCarriers,
+          outputIntent,
+          pageBoxes,
+          metadata,
+        };
       });
     } catch (error: unknown) {
       internals.objects.adopt(previous);
