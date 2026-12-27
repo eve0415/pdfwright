@@ -15,8 +15,8 @@ const FIRST_OPERAND: ReadonlyMap<string, ResourceCategory> = new Map([
   ['sh', 'Shading'],
 ]);
 
-// 8.6.8, Table 74: cs and CS take these names as the colour space family itself, not as a ColorSpace resource.
-const FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
+/** ISO 32000-1:2008, 8.6.8, Table 74: the names that cs and CS take as the colour space family itself, not as a ColorSpace resource. */
+export const NAMED_FAMILIES: ReadonlySet<string> = new Set(['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Pattern']);
 
 // 8.9.7, Table 93: an inline image's ColorSpace entry names a colour space in the ColorSpace resources unless it names one of these families, written in full or as an abbreviation of Table 94, which "always identify the corresponding colour spaces directly".
 const INLINE_FAMILIES: ReadonlySet<string> = new Set(['G', 'RGB', 'CMYK', 'I', 'DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'Indexed']);
@@ -37,7 +37,7 @@ export const forEachNameUse = (
       use(first, head.bytes);
     }
   } else if (operator === 'cs' || operator === 'CS') {
-    if (head?.kind === 'name' && !FAMILIES.has(latin1(head.bytes))) {
+    if (head?.kind === 'name' && !NAMED_FAMILIES.has(latin1(head.bytes))) {
       use('ColorSpace', head.bytes);
     }
   } else if (operator === 'scn' || operator === 'SCN') {

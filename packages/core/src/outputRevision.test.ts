@@ -58,7 +58,7 @@ const expectedInputs = {
   repeatedStateSource: 'cf5dced20c2b72f319e869c27ab82874844801c932783dc165d877cfefd006cb',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
-  cmykMeshToleranceSource: '1f0bbcae5c1dc7219dcd824cb65436e6b0c3d759e9055bbb1759e02c69a67391',
+  cmykMeshToleranceSource: '8f6dc3e5a2520b0cf57538b71ba22ad5f3080c274a1716209ac003843a85156a',
   cmykProfilesSource: '408854ba9a0cdea2b15bc112ed2ad9e3d27647b8f667861097d1517e1f3f3be7',
   cmykSharedSource: 'ea81450f3f7f1c1620d5474d9e33f1d13ebf2639a049336d1a5cca0ec4253538',
   cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
@@ -780,11 +780,13 @@ const cmykMeshSource = () => {
 };
 
 const cmykMeshToleranceSource = () => {
-  // ISO 32000-1:2008, 8.7.4.5.7: flag 0, twelve boundary points and four equal corner colours. Only the side from the first point to the fourth is curved, and its middle lies 0.1 units from that of its chord.
-  const points = [0, 5, 75, 45, 15, 105, 15, 105, 15, 105, 115, 124, 115, 124, 115, 124, 100, 24, 100, 24, 100, 24, 0, 5];
-  const patch = Uint8Array.of(0, ...points, ...[1, 2, 3, 4].flatMap(() => [200, 60, 70]));
-  const entries = '/ShadingType 6/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 0.8 0 0.8 0 1 0 1 0 1]';
-  return sourcePage('/Shading<</Mesh 5 0 R>>', '100 0 0 100 0 0 cm /Mesh sh', [{ number: 5, body: streamBody(entries, latin1Text(patch)) }]);
+  // ISO 32000-1:2008, 8.7.4.5.7: flag 0, twelve boundary points and four equal corner colours. Only the side from the first point to the fourth is curved, and its middle lies (33, 56) × 3/8, a length of 65 × 3/8, from that of its chord, a thousandth of the 24375 between the corners, all in steps of 1/1024 unit.
+  const end = 24_375;
+  const points = [0, 0, 16, 8028, 17, 16_403, 0, end, 0, end, end, end, end, end, end, end, end, 0, end, 0, end, 0, 0, 0];
+  const patch = Uint8Array.of(0, ...points.flatMap(value => [value >> 8, value & 255]), ...[1, 2, 3, 4].flatMap(() => [200, 60, 70]));
+  const entries =
+    '/ShadingType 6/ColorSpace/DeviceRGB/BitsPerCoordinate 16/BitsPerComponent 8/BitsPerFlag 8/Decode[0 63.9990234375 0 63.9990234375 0 1 0 1 0 1]';
+  return sourcePage('/Shading<</Mesh 5 0 R>>', '3 0 0 3 0 0 cm /Mesh sh', [{ number: 5, body: streamBody(entries, latin1Text(patch)) }]);
 };
 
 const optionalContent = (): Uint8Array<ArrayBuffer> => {

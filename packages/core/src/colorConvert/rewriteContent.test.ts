@@ -287,7 +287,7 @@ describe('inline images in a colour space of the resources', () => {
 
   // The names, and the profile kept with each, of the image XObjects that a JPEG in the space moves to; the data is not read.
   const keptJpeg = (space: string): ReadonlyArray<unknown> =>
-    rewrite(inline(2, ' /F /DCT'), `/ColorSpace<</C1${space}>>`).newInlineImages.map(image => [image.name, image.keptProfile]);
+    rewrite(inline(2, ' /F /DCT'), `/ColorSpace<</C1${space}>>`).newInlineImages.map(image => [image.name, image.keptProfile?.bytes]);
 
   it('moves a kept JPEG to an image XObject tagged with the ICC profile of its space, and leaves one that a calibrated space tags', () => {
     expect([keptJpeg('/DeviceRGB'), keptJpeg('[/ICCBased 5 0 R]'), keptJpeg(CAL_RGB), keptJpeg(CAL_GRAY)]).toStrictEqual([
@@ -305,5 +305,32 @@ describe('inline images in a colour space of the resources', () => {
     expect(() => rewrite(inline(2, ' /F /DCT'), `/ColorSpace<</C1${space}>>`, { compressedRgbImages })).toThrow(
       expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'compressed-rgb-image' }),
     );
+  });
+});
+
+const WIDE_RGB = '[/ICCBased 5 0 R]';
+const selected = (name: string, resources: string): string => latin1Text(rewrite(`/${name} cs 0 1 0 sc /${name} CS 0 1 0 SC`, resources).bytes);
+
+// ISO 32000-1:2008, 8.6.8, Table 74: cs and CS take a device space or Pattern by name and look any other name up in the ColorSpace resources; 8.9.7, Table 94: the names G, RGB and CMYK abbreviate a device space only in an inline image.
+describe('ColorSpace resources named like the abbreviation of a device space', () => {
+  it.each(['RGB', 'G', 'CMYK', 'Lab', 'I'])('are what cs and CS select by /%s', name => {
+    expect(selected(name, `/ColorSpace<</${name} ${WIDE_RGB}>>`)).toBe(selected('C1', `/ColorSpace<</C1 ${WIDE_RGB}>>`));
+  });
+
+  it('are not what an inline image selects by /RGB', () => {
+    const image = `BI /W 2 /H 2 /BPC 8 /CS /RGB ID\n${latin1Text(Uint8Array.of(18, 128, 192, 255, 0, 64, 0, 200, 57, 240, 90, 10))}\nEI`;
+    expect(latin1Text(rewrite(image, `/ColorSpace<</RGB ${WIDE_RGB}>>`).bytes)).toBe(latin1Text(rewrite(image).bytes));
+  });
+
+  it.each([
+    { name: 'RGB', family: 'DeviceRGB', operands: '0 1 0' },
+    { name: 'G', family: 'DeviceGray', operands: '0.5' },
+    { name: 'CMYK', family: 'DeviceCMYK', operands: '0 1 0 0' },
+  ])('leave /$name a spelling of $family where there is none', ({ name, family, operands }) => {
+    const options = { deviceGray: 'promote-to-cmyk' } as const;
+    const [short, full] = [name, family].map(space =>
+      latin1Text(rewrite(`/${space} cs ${operands} sc`, '', options).bytes).replace(`/${name} `, `/${family} `),
+    );
+    expect(short).toBe(full);
   });
 });

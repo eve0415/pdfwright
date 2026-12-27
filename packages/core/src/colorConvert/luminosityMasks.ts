@@ -19,6 +19,7 @@ import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
+import { NAMED_FAMILIES } from '../content/nameUses.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -28,7 +29,7 @@ import { decodedBytes } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { dictionaryOf, nameEquals, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameEquals, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, readName } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -214,6 +215,20 @@ const isDeviceRgb = (value: PdfObject | undefined): boolean => nameEquals(value,
 
 const spaceOf = (scan: MaskScan, color: PdfDirectObject, resources: PdfDictionaryEntries): SourceSpace =>
   resolveSourceSpace(scan.document, color, { resources, sourceRgbProfile: scan.options.sourceRgbProfile, cache: scan.spaces });
+
+/** The device space that cs or CS selects by `name`, or undefined for any other space. */
+const operandDeviceSpace = (scan: MaskScan, resources: PdfDictionaryEntries, name: Uint8Array): 'DeviceRGB' | 'DeviceGray' | undefined => {
+  const { objects } = scan.internals;
+  // ISO 32000-1:2008, 8.6.8, Table 74: any name but those of these families is one of a ColorSpace resource, and one that no resource defines is read as the device space it abbreviates.
+  const spaces = NAMED_FAMILIES.has(latin1(name)) ? undefined : dictionaryOf(objects.deref(resources.get(COLOR_SPACE_ENTRY)));
+  const resource = objects.deref(spaces?.get(name)) ?? { kind: 'name', bytes: name };
+  // 8.6.3: a space without parameters is its name alone or an array that holds it.
+  const space = resource.kind === 'array' && resource.items.length === 1 ? objects.deref(resource.items[0]) : resource;
+  if (isDeviceRgb(space)) {
+    return 'DeviceRGB';
+  }
+  return nameEquals(space, 'DeviceGray') || nameEquals(space, 'G') ? 'DeviceGray' : undefined;
+};
 
 const filterName = (value: PdfObject | undefined): string | undefined => {
   if (value?.kind === 'name') {
@@ -402,11 +417,9 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
       stencil.set(stencilRow(input, { width, channels: 3, bits, ranges }), row * stencilRowBytes);
     }
     for (let pixel = 0; pixel < width; pixel++) {
-      // A Decode array can map a sample outside the 0 to 1 range of an RGB component, so each component is clipped to that range before its luminosity is taken.
       const rgb = Array.from({ length: 3 }, (_, channel) => {
         const raw = readImageSample(input, pixel * 3 + channel, bits) / maximum;
-        const decoded = (decode[channel * 2] ?? 0) + raw * ((decode[channel * 2 + 1] ?? 1) - (decode[channel * 2] ?? 0));
-        return Math.min(1, Math.max(0, decoded));
+        return (decode[channel * 2] ?? 0) + raw * ((decode[channel * 2 + 1] ?? 1) - (decode[channel * 2] ?? 0));
       });
       const luminance = rgbToGray(rgb);
       const gray = Math.round(Math.min(1, Math.max(0, luminance)) * outputMaximum);
@@ -460,7 +473,7 @@ const cieLuminosity = (source: ColorSource, lut8LabEncoding: Lut8LabEncoding): T
   };
 };
 
-/** The luminosity of the colours of an RGB space by its colorimetry. */
+/** The luminosity of the colours of an RGB space by its colorimetry, whose evaluator clips each component to its range. */
 const colorimetricGray = (scan: MaskScan, space: Extract<SourceSpace, { kind: 'rgb' }>): Gray => {
   const key = spaceKey(space, scan.spaces);
   let gray = scan.grays.get(key);
@@ -609,9 +622,11 @@ const planGrayContent = (scan: MaskScan, walk: GrayWalk, planForms: typeof planG
   const scope = scopeFor(scan, resources, gray);
   const drawn = planForms(scan, scope, walk);
   const shaded = planGrayShadings(scan, scope, walk);
-  const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), gray.convert, image =>
-    grayInlineImage(image, gray.convert, scan.internals.maxDecodedBytes),
-  );
+  const rewritten = rewriteDeviceRgbLuminosity(memoryStreamBytes(bytes), {
+    deviceSpace: name => operandDeviceSpace(scan, resources.entries, name),
+    gray: gray.convert,
+    inline: image => grayInlineImage(image, gray.convert, scan.internals.maxDecodedBytes),
+  });
   if (rewritten.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted luminosity content exceeds maxDecodedBytes');
   }

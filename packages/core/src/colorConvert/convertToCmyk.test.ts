@@ -1286,6 +1286,34 @@ describe('luminosity soft masks', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 8.6.8, Table 74: cs and CS look any name but those of the device spaces and Pattern up in the ColorSpace resources. A name that no resource defines is read as the device space it abbreviates in an inline image (8.9.7, Table 94).
+  it.each([
+    { name: 'RGB and G where no resource has the name', spaces: '/Other[/ICCBased 9 0 R]', rgb: 'RGB', gray: 'G' },
+    { name: 'RGB and G as resources that are the device spaces', spaces: '/RGB/DeviceRGB/G[/DeviceGray]', rgb: 'RGB', gray: 'G' },
+    { name: 'resources of other names that are the device spaces', spaces: '/C1 9 0 R/C2/DeviceGray', rgb: 'C1', gray: 'C2' },
+    { name: 'resources whose names say the other device space', spaces: '/G/DeviceRGB/RGB/DeviceGray', rgb: 'G', gray: 'RGB' },
+    { name: 'the device spaces by name, whatever resource has it', spaces: '/DeviceRGB/DeviceGray/DeviceGray/DeviceRGB', rgb: 'DeviceRGB', gray: 'DeviceGray' },
+  ])('reads $name as the device spaces that the content of a mask selects', ({ spaces, rgb, gray }) => {
+    const content = `/${rgb} cs 1 0 0 sc /${gray} CS 0.4 SC 0 0 5 5 re B /${rgb} CS 0 1 0 SC /${gray} cs 0.2 sc 0 0 5 5 re B`;
+    const written = `/DeviceGray cs 0.3 g /${gray} CS 0.4 SC 0 0 5 5 re B /DeviceGray CS 0.59 G /${gray} cs 0.2 sc 0 0 5 5 re B`;
+    for (const luminosityGroups of ['keep', 'gray'] as const) {
+      const document = loadDocument(documentBytes([maskPage], [maskGroup(`/ColorSpace<<${spaces}>>`, content), { number: 9, body: '[/DeviceRGB]' }]));
+      convertToCmyk(document, { ...cmykOptions, luminosityGroups });
+      expect([maskGroupSpace(document), streamText(document, 6)]).toStrictEqual([pdfName('DeviceGray'), written]);
+    }
+  });
+
+  it.each([
+    { name: 'RGB', operands: '1 0 0' },
+    { name: 'G', operands: '0.4' },
+    { name: 'DeviceCMYK', operands: '0 0 0 1' },
+  ])('refuses content of a mask that selects /$name where it is no device space of RGB or gray, and leaves the document unchanged', ({ name, operands }) => {
+    const spaces = `/ColorSpace<</RGB[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/G${calGray}/DeviceCMYK/DeviceRGB>>`;
+    const bytes = documentBytes([maskPage], [maskGroup(spaces, `/${name} cs ${operands} sc 0 0 5 5 re f`)]);
+    const { error, before, after } = refusal(loadDocument(bytes), cmykOptions);
+    expect([error, after]).toStrictEqual([expect.any(UnsupportedFeatureError), before]);
+  });
+
   // A Decode array can map a sample outside the 0 to 1 range of an RGB component, and the component is clipped to that range before the mask takes its luminosity.
   it.each([
     { name: 'above 1', decode: '[0 2 0 1 0 1]', samples: [255, 0, 0], gray: 77 },
@@ -1309,6 +1337,22 @@ describe('luminosity soft masks', () => {
     convertToCmyk(document, cmykOptions);
     expect(maskResource(document, 'XObject', 'Im').data).toStrictEqual(Uint8Array.of(gray));
   });
+
+  it.each(['/DeviceRGB', '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 2.2 2.2]>>]'])(
+    'gives a backdrop component outside the range of %s the value nearest to it',
+    space => {
+      const backdrop = (components: string): PdfObject | undefined => {
+        const page = { ...maskPage, resources: maskPage.resources.replace('/G 6 0 R', `/G 6 0 R/BC[${components}]`) };
+        const group = maskGroup('', '');
+        const body = typeof group.body === 'string' ? group.body.replace('/DeviceRGB', space) : group.body;
+        const document = loadDocument(documentBytes([page], [{ ...group, body }]));
+        convertToCmyk(document, { ...cmykOptions, luminosityGroups: 'gray' });
+        return entryAt(document, pdfReference(100, 0), ['Resources', 'ExtGState', 'GS', 'SMask', 'BC']);
+      };
+      expect(backdrop('2 -1 0.5')).toStrictEqual(backdrop('1 0 0.5'));
+      expect(backdrop('1 0 0.5')).not.toStrictEqual(backdrop('0.9 0 0.5'));
+    },
+  );
 
   const maskImage = {
     number: 9,

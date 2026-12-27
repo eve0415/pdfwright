@@ -8,6 +8,8 @@
 
 It converts reachable RGB and calibrated paints in page content, forms, images, patterns, shadings, transparency groups and annotation appearances, and its report separates those changes.
 
+The RGB arrays of annotations (`C`, `IC`, and `BG` and `BC` of `MK`) are converted too. The colour operators of a default appearance string (`DA`), from which a viewer makes a new appearance when a field or note is edited, stay as they are, in annotations and in form fields.
+
 Exact black (every component 0) in RGB and calibrated-gray fill, stroke and annotation colours becomes K-only by default, and `pureBlack: 'convert'` converts it instead.
 
 Paint in a converted colour with a zero component that would leave a plate unpainted under overprint mode 1 is bracketed with graphics states that set mode 0 ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), and `overprintMode: 'refuse'` throws `ValidationError` with reason `overprint-mode-change` instead. One operator that fills and strokes, overprinting such a colour and a DeviceCMYK colour of the document with a zero component, throws the same error with either setting, because no mode suits both.
@@ -78,7 +80,7 @@ The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, 
 
 ## Shadings, meshes and tint transforms
 
-`convertToCmyk` turns RGB shading meshes of Types 4–7 into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. Shadings with triangles still above that error are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
+`convertToCmyk` turns RGB shading meshes of Types 4–7 into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. A patch with curved sides or an inward corner is first split, as deep at most, until its triangles are within 0.1 units of its shape, or within a thousandth of the mesh's extent where that is less and a ten-thousandth where that is more, because a mesh in small coordinates can be painted at any scale. Shadings with triangles still off by more than either are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
 
 Axial and radial RGB shadings use sampled CMYK functions with 2–4096 samples per segment. Type 3 stitching functions retain their boundaries. A segment starts with 2 samples when its function is exponential, with as many as the function has when it is sampled, and with 256 when it is a calculator or a further stitching function, with proportionally more where the shading's `Domain` is wider than that of the function or `Encode` runs past the function's samples, and the samples are doubled until the error at the midpoints between them is at most 0.5 ΔE2000 or the sample cap is reached. A function-based shading is sampled at 65 by 65 points, and a tint transform of several colorants at 17 along each. The error of every sampled function is measured between its samples, at 4,096 points at most, and one above 0.5 ΔE2000 in a shading, or above 0.1 in a mesh or tint transform, is listed in the `approximations` of its part of the report.
 
