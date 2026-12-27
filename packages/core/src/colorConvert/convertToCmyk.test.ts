@@ -975,6 +975,156 @@ describe('forms drawn from converted pages', () => {
       });
       expect(inner).toStrictEqual([colors, others].map(of => `/Rel gs\n${again('RelativeColorimetric', of)} ${paint}`));
     });
+
+    it.each([
+      { name: 'an inline image mask', content: 'BI /W 8 /H 1 /IM true /BPC 1 ID \u000F EI' },
+      { name: 'an image mask', content: '/Mask Do' },
+      { name: 'text', content: '(A) Tj' },
+      { name: 'a form', content: '/Plain Do' },
+    ])('give the colours again under it to $name', ({ content }) => {
+      const drawing = `/RelativeColorimetric ri ${content}`;
+      const objects = [
+        { number: 5, body: streamBody(`${FORM}<</XObject<</Mask 6 0 R/Plain 7 0 R>>>>`, drawing) },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1/ImageMask true', 'A') },
+        { number: 7, body: streamBody(`${FORM}<<>>`, paint) },
+      ];
+      const document = loadDocument(documentBytes([{ resources: '/XObject<</Fm 5 0 R>>', content: `/AbsoluteColorimetric ri ${colors} /Fm Do` }], objects));
+      convertToCmyk(document, cmykOptions);
+      const [fill = ''] = again('RelativeColorimetric', colors).split('\n');
+      expect(streamText(document, 5)).toContain(`/RelativeColorimetric ri\n${fill}`);
+    });
+
+    // Reading a form again costs its length twice, which is past the steps allowed here.
+    it.each([
+      { name: 'select the intent they start with', content: `/AbsoluteColorimetric ri ${paint}` },
+      { name: 'select it by a graphics state', content: `/Abs gs ${paint}` },
+      { name: 'return to it before they paint', content: `q /Perceptual ri Q /Perceptual ri /Abs gs ${paint}` },
+      { name: 'give colours of their own under another', content: `${paint} /Perceptual ri 0 g ${paint.replace('B', 'f')} 0 G ${paint}` },
+      { name: 'draw a form that does under another', content: `${paint} /Perceptual ri /Own Do` },
+      { name: 'draw an image under another', content: `${paint} /Perceptual ri /Im Do` },
+    ])('are read once for every colour that they start with where they $name', ({ content }) => {
+      const padded = `${content} %${'x'.repeat(400)}`;
+      const document = loadDocument(
+        documentBytes(
+          [
+            {
+              resources: '/XObject<</Fm 5 0 R>>',
+              content: `/AbsoluteColorimetric ri ${['.1', '.2', '.3', '.4'].map(red => `${red} .5 .7 rg .3 .6 ${red} RG /Fm Do`).join(' ')}`,
+            },
+          ],
+          [
+            { number: 5, body: streamBody(`${FORM}<</ExtGState<</Abs<</RI/AbsoluteColorimetric>>>>/XObject<</Own 6 0 R/Im 7 0 R>>>>`, padded) },
+            { number: 6, body: streamBody(`${FORM}<<>>`, `0 g 0 G ${paint}`) },
+            { number: 7, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', 'a') },
+          ],
+        ),
+      );
+      const { forms } = convertToCmyk(document, { ...cmykOptions, maxCarrierScanSteps: 400 });
+      expect([forms.clones, streamText(document, 5)]).toStrictEqual([0, padded]);
+    });
+
+    describe('and show text under it', () => {
+      const names = '/XObject<</Fm 5 0 R/Mask 6 0 R/Line 7 0 R/Shows 8 0 R>>/Font<</H 9 0 R/T 10 0 R>>/ExtGState<</Font<</Font[10 0 R 1]>>>>';
+      // Whether places that differ in the fill, and in the stroke, colour alone take copies of the form, which convert it again.
+      const convertedAgain = (show: string, { glyph = '', before = '', entries = '' } = {}): string => {
+        const copied = (operator: string): boolean => {
+          const uses = ['.1', '.2'].map(red => `${red} .5 .7 ${operator} /Fm Do`).join(' ');
+          const document = loadDocument(
+            documentBytes(
+              [{ resources: names, content: `/AbsoluteColorimetric ri ${before} .3 .4 .5 rg .3 .4 .5 RG ${uses}` }],
+              [
+                { number: 5, body: streamBody(`${FORM}<<${names}>>`, `/Perceptual ri ${show}`) },
+                { number: 6, body: streamBody('/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1/ImageMask true', 'A') },
+                { number: 7, body: streamBody(`${FORM}<<>>`, '0 0 10 10 re S') },
+                { number: 8, body: streamBody(`${FORM}<<>>`, '(A) Tj') },
+                { number: 9, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+                {
+                  number: 10,
+                  body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A 11 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]${entries}>>`,
+                },
+                { number: 11, body: streamBody('', glyph) },
+              ],
+            ),
+          );
+          return convertToCmyk(document, cmykOptions).forms.clones === 1;
+        };
+        return [copied('rg') ? 'fill' : '', copied('RG') ? 'stroke' : ''].join(' ').trim();
+      };
+      const modes = [0, 1, 2, 3, 4, 5, 6, 7];
+
+      // ISO 32000-1:2008, 9.3.6, Table 106: modes 4 to 7 paint as 0 to 3 do and add the text to the clipping path.
+      it.each([
+        { where: 'they select', shown: (mode: number) => convertedAgain(`${String(mode)} Tr /H 8 Tf (A) Tj`) },
+        { where: 'they start in', shown: (mode: number) => convertedAgain('/H 8 Tf (A) Tj', { before: `${String(mode)} Tr` }) },
+        { where: 'they start in through a form', shown: (mode: number) => convertedAgain('/H 8 Tf /Shows Do', { before: `${String(mode)} Tr` }) },
+        { where: 'Q restores', shown: (mode: number) => convertedAgain(`${String(mode)} Tr /H 8 Tf q 2 Tr /T 8 Tf Q (A) Tj`) },
+      ])('take again the colours that the text rendering mode $where paints with', ({ shown }) => {
+        expect(modes.map(mode => shown(mode))).toStrictEqual(['fill', 'stroke', 'fill stroke', '', 'fill', 'stroke', 'fill stroke', '']);
+      });
+
+      // 9.3.6: no mode but 3 has any effect on text in a Type 3 font, whose glyphs paint as their operators do (9.6.5).
+      it.each([
+        { name: 'a shape that fills', glyph: '1 0 0 0 1 1 d1 0 0 1 1 re f', paints: 'fill' },
+        { name: 'a shape that strokes', glyph: '1 0 0 0 1 1 d1 0 0 1 1 re S', paints: 'stroke' },
+        { name: 'a shape that draws an image mask', glyph: '1 0 0 0 1 1 d1 /Mask Do', paints: 'fill' },
+        { name: 'a glyph that fills under another intent', glyph: '1 0 d0 /Saturation ri 0 0 1 1 re f', paints: 'fill' },
+        { name: 'a glyph that draws a form that strokes', glyph: '1 0 d0 /Line Do', paints: 'stroke' },
+        { name: 'a glyph that shows stroked text', glyph: '1 0 d0 1 Tr /H 1 Tf (A) Tj', paints: 'stroke' },
+        { name: 'a glyph with colours of its own', glyph: '1 0 d0 0 g 0 G 0 0 1 1 re B', paints: '' },
+      ])('take again those that $name paints with, in every mode but 3', ({ glyph, paints }) => {
+        const shown = ['/T 1 Tf (A) Tj', '1 Tr /Font gs (A) Tj', '3 Tr /T 1 Tf (A) Tj'].map(show =>
+          convertedAgain(show, { glyph, entries: `/Resources<<${names}>>` }),
+        );
+        // A font without Resources takes the names of the page, and a form shows text in the font it starts with.
+        const started = convertedAgain('(A) Tj', { glyph, before: '/T 1 Tf' });
+        expect([...shown, started]).toStrictEqual([paints, paints, '', paints]);
+      });
+    });
+
+    it('take no colour of one of the places that share them where a Do operator in them is renamed', () => {
+      const drawing = `/Red Do /Saturation ri /Red Do /AbsoluteColorimetric ri ${paint}`;
+      const document = loadDocument(
+        documentBytes(
+          [{ resources: '/XObject<</Fm 5 0 R>>', content: `/AbsoluteColorimetric ri ${colors} /Fm Do 0.5 0.7 1 rg /Fm Do` }],
+          [
+            { number: 5, body: streamBody(`${FORM}<</XObject<</Red 6 0 R>>>>`, drawing) },
+            { number: 6, body: streamBody(`${FORM}<<>>`, '0.9 0.2 0.1 rg 0 0 10 10 re f') },
+          ],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      const { names, text } = drawnForms(document);
+      expect([names, text('Fm')]).toStrictEqual([['Fm', 'Fm'], drawing.replace('ri /Red', 'ri /PWFORM0')]);
+    });
+
+    // 7.8.3: Inner, without Resources, looks R up on the page, while Fm, which draws it, has Resources of its own that both pages share.
+    it('do so on the page alone whose resources select it for a form that pages draw, in whichever order', () => {
+      const states = ['<</LW 1>>', '<</RI/RelativeColorimetric>>'];
+      const expected = [`/R gs ${paint}`, `/R gs\n${again('RelativeColorimetric', colors)} ${paint}`];
+      for (const order of [
+        [0, 1, 0],
+        [1, 0, 1],
+      ]) {
+        const document = loadDocument(
+          documentBytes(
+            order.map(index => ({
+              resources: `/ExtGState<</R ${states[index] ?? ''}>>/XObject<</Fm 5 0 R>>`,
+              content: `/AbsoluteColorimetric ri ${colors} /Fm Do`,
+            })),
+            [
+              { number: 5, body: streamBody(`${FORM}<</XObject<</Inner 6 0 R>>>>`, '/Inner Do') },
+              { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', `/R gs ${paint}`) },
+            ],
+          ),
+        );
+        convertToCmyk(document, cmykOptions);
+        const inner = order.map((_, page) => {
+          const drawn = entryAt(document, document.page(page).reference, ['Resources', 'XObject', 'Fm', 'Resources', 'XObject', 'Inner']);
+          return drawn?.kind === 'reference' ? streamText(document, drawn.objectNumber) : undefined;
+        });
+        expect(inner).toStrictEqual(order.map(index => expected[index]));
+      }
+    });
   });
 
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space.
@@ -2537,9 +2687,22 @@ const streamsBy = (document: LoadedDocument, key: string): { having: Array<numbe
 // What conversion makes of an operator that needs overprint mode 0.
 const bracketed = (paint: string): string => `/PWOPM0 gs\n${paint}\n/PWOPM1 gs`;
 
-// A Font category whose F is a Type 3 font with the glyph procedure `glyph` for A.
-const oneGlyphFont = (glyph: number): string =>
-  `/Font<</F<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A ${String(glyph)} 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]/Resources<<>>>>>>`;
+// A Type 3 font with the glyph procedure `glyph` for A and the further entries `entries`.
+const oneGlyphFont = (glyph: number, entries = ''): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A ${String(glyph)} 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]${entries}>>`;
+
+// What form Fm of each page becomes.
+const pageForms = (document: LoadedDocument): ReadonlyArray<string | undefined> =>
+  Array.from({ length: document.pageCount }, (_, index) => {
+    const form = entryAt(document, document.page(index).reference, ['Resources', 'XObject', 'Fm']);
+    return form?.kind === 'reference' ? streamText(document, form.objectNumber) : undefined;
+  });
+
+const oneRowImage = (entries: string): string => streamBody(`/Type/XObject/Subtype/Image/Width 8/Height 1/BitsPerComponent 1${entries}`, 'A');
+
+// The XObject entry Im of page `index`, one of the equal masks 20 to 23, and the one that names an image that is no mask.
+const maskOf = (index: number): string => `/Im ${String(20 + index)} 0 R`;
+const PLAIN_IMAGE = '/Im 24 0 R';
 
 // ISO 32000-1:2008, 9.3.6: no text rendering mode but 3 has any effect on text in a Type 3 font, whose glyphs paint as their own operators do (9.6.5); 8.6.7: overprint mode 1 leaves the ink below a component written as 0, which a converted colour must not.
 describe('text in a Type 3 font under overprint mode 1', () => {
@@ -2591,21 +2754,207 @@ describe('text in a Type 3 font under overprint mode 1', () => {
     expect(() => shown(content, glyphs)).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'overprint-mode-change' }));
   });
 
-  it('is bracketed in a form without Resources on the page whose font of that name needs it alone', () => {
-    const pages = [6, 7].map(glyph => ({ resources: `${OVERPRINT}${oneGlyphFont(glyph)}/XObject<</Fm 5 0 R>>`, content: '/On gs 0 0 0 rg /Fm Do' }));
+  it.each([
+    { sharing: 'nothing', shared: '' },
+    { sharing: 'their ColorSpace category', shared: '/ColorSpace 8 0 R' },
+  ])('is bracketed in a form without Resources on the page whose font of that name needs it alone, where the pages share $sharing', ({ shared }) => {
+    const pages = [6, 7].map(glyph => ({
+      resources: `${OVERPRINT}/Font<</F${oneGlyphFont(glyph, '/Resources<<>>')}>>${shared}/XObject<</Fm 5 0 R>>`,
+      content: '/On gs 0 0 0 rg /Fm Do',
+    }));
     const document = loadDocument(
       documentBytes(pages, [
         { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]', '/F 1 Tf (A) Tj') },
         { number: 6, body: streamBody('', `1 0 d0 .2 0 0 0 k ${square} f`) },
         { number: 7, body: streamBody('', `1 0 d0 ${square} f`) },
+        { number: 8, body: '<<>>' },
       ]),
     );
     convertToCmyk(document, cmykOptions);
-    const forms = [0, 1].map(index => {
-      const form = entryAt(document, document.page(index).reference, ['Resources', 'XObject', 'Fm']);
-      return form?.kind === 'reference' ? streamText(document, form.objectNumber) : undefined;
+    expect(pageForms(document)).toStrictEqual(['/F 1 Tf (A) Tj', `/F 1 Tf ${bracketed('(A) Tj')}`]);
+  });
+
+  // ISO 32000-1:2008, 8.6.7, 8.10.1 and 9.6.5: what a glyph draws starts in the overprint mode of the text operator that shows it, which is the document's or the 0 that the glyph needs.
+  describe('whose glyphs draw', () => {
+    const page = { resources: `${OVERPRINT}/Font<</F 5 0 R>>`, content: '/On gs 0 0 0 rg 1 0 0 0 K /F 1 Tf (A) Tj' };
+    const cyan = `1 0 0 0 k ${square} f`;
+    const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources';
+    // What the text of the page and the stream 10 become where `glyph` draws, by name, things that each paint `paint`, or shows them by G.
+    const drawing = (glyph: string, paint: string, content = page.content): { readonly text: string; readonly drawn: string } => {
+      const document = loadDocument(
+        documentBytes(
+          [{ ...page, content }],
+          [
+            { number: 5, body: oneGlyphFont(6, `/Resources<<${OVERPRINT}/XObject<</Keep 10 0 R/Through 11 0 R>>/Font<</G 12 0 R>>/Pattern<</P 14 0 R>>>>`) },
+            { number: 6, body: streamBody('', glyph) },
+            { number: 10, body: streamBody(`${FORM}<<${OVERPRINT}>>`, paint) },
+            { number: 11, body: streamBody(`${FORM}<</XObject<</Keep 10 0 R>>>>`, '/Keep Do') },
+            { number: 12, body: oneGlyphFont(13, `/Resources<<${OVERPRINT}>>`) },
+            { number: 13, body: streamBody('', `1 0 d0 ${paint}`) },
+            { number: 14, body: streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<<${OVERPRINT}>>`, paint) },
+          ],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      const contents = entryAt(document, document.page(0).reference, ['Contents']);
+      const text = contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : '';
+      return { text: text.slice(text.indexOf(' Tf ') + 4), drawn: streamText(document, 10) };
+    };
+    const REFUSED = { name: 'ValidationError', reason: 'overprint-mode-change' };
+
+    it.each([
+      { name: 'a form', draw: '/Keep Do' },
+      { name: 'a form through another', draw: '/Through Do' },
+      { name: 'a glyph of another font', draw: '/G 1 Tf (A) Tj' },
+      { name: 'a pattern', draw: `/Pattern cs /P scn ${square} f` },
+    ])('$name are refused where that paints in DeviceCMYK beside their fill, unless it selects the mode itself', ({ draw }) => {
+      const glyph = `1 0 d0 ${square} f ${draw}`;
+      expect(() => drawing(glyph, cyan)).toThrow(expect.objectContaining(REFUSED));
+      expect(drawing(glyph, `/On gs ${cyan}`)).toStrictEqual({ text: bracketed('(A) Tj'), drawn: `/On gs ${cyan}` });
+      expect(drawing(glyph, `.1 .2 .3 .4 k ${square} f`).text).toBe(bracketed('(A) Tj'));
     });
-    expect(forms).toStrictEqual(['/F 1 Tf (A) Tj', `/F 1 Tf ${bracketed('(A) Tj')}`]);
+
+    it('a form are refused where they are shapes whose stroke needs mode 0 and the form fills in the DeviceCMYK colour of the text', () => {
+      const shape = `1 0 0 0 1 1 d1 ${square} S`;
+      const content = '/On gs 1 0 0 0 k 0 0 0 RG /F 1 Tf (A) Tj';
+      for (const draw of ['/Keep Do', '/Through Do']) {
+        expect(() => drawing(`${shape} ${draw}`, `${square} f`, content)).toThrow(expect.objectContaining(REFUSED));
+      }
+      expect(drawing(`${shape} /Through Do`, `${square} S`, content).text).toBe(bracketed('(A) Tj'));
+    });
+
+    it('a glyph of another font keep the mode where that paints in DeviceCMYK alone', () => {
+      expect(drawing('1 0 d0 /G 1 Tf (A) Tj', cyan).text).toBe('(A) Tj');
+    });
+
+    it('with an uncoloured pattern in black, or overprint by a state of their own, set mode 0 for the text', () => {
+      const document = loadDocument(
+        documentBytes(
+          [{ resources: '/ExtGState<</On<</OPM 1>>>>/Font<</F 5 0 R>>', content: '/On gs 0 0 0 rg /F 1 Tf (A) Tj' }],
+          [
+            { number: 5, body: oneGlyphFont(6, '/Resources<</ExtGState<</Op<</op true>>>>/ColorSpace<</U[/Pattern/DeviceRGB]>>/Pattern<</P 7 0 R>>>>') },
+            { number: 6, body: streamBody('', `1 0 d0 /Op gs /U cs 0 0 0 /P scn ${square} f`) },
+            { number: 7, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<<>>', `${square} f`) },
+          ],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      const contents = entryAt(document, document.page(0).reference, ['Contents']);
+      expect([contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : '', streamText(document, 6)]).toStrictEqual([
+        `/On gs 0 0 0 1 k /F 1 Tf ${bracketed('(A) Tj')}`,
+        `1 0 d0 /Op gs /PWPATTERN0 cs 0 0 0 1 /P scn ${square} f`,
+      ]);
+    });
+
+    // Table 112: a font without Resources takes those of the page.
+    it('an image mask that the page names set mode 0 for the text in a form that pages draw, on those alone where it is a mask', () => {
+      const plain = '/F 1 Tf (A) Tj';
+      const forms = { 7: `/F 1 Tf ${bracketed('(A) Tj')}`, 8: plain };
+      for (const order of [[7, 8, 7] as const, [8, 7, 8] as const]) {
+        for (const form of [`${FORM}<</Font<</F 5 0 R>>>>`, '/Type/XObject/Subtype/Form/BBox[0 0 9 9]']) {
+          const document = loadDocument(
+            documentBytes(
+              order.map(number => ({
+                resources: `${OVERPRINT}/Font<</F 5 0 R>>/XObject<</Fm 9 0 R/Im ${String(number)} 0 R>>`,
+                content: '/On gs 0 0 0 rg /Fm Do',
+              })),
+              [
+                { number: 5, body: oneGlyphFont(6) },
+                { number: 6, body: streamBody('', '1 0 d0 /Im Do') },
+                { number: 7, body: oneRowImage('/ImageMask true') },
+                { number: 8, body: oneRowImage('/ColorSpace/DeviceGray') },
+                { number: 9, body: streamBody(form, plain) },
+              ],
+            ),
+          );
+          convertToCmyk(document, cmykOptions);
+          expect(pageForms(document)).toStrictEqual(order.map(number => forms[number]));
+        }
+      }
+    });
+
+    it.each([
+      { name: 'DefaultRGB is missing', glyph: `1 0 d0 1 0 0 rg ${square} f`, alike: (index: number) => ({ rest: `/Font<</Unused${String(index)} 5 0 R>>` }) },
+      {
+        name: 'the black of the glyph is K in every DefaultRGB',
+        glyph: `1 0 d0 0 0 0 rg ${square} f`,
+        alike: (index: number) => ({
+          rest: `/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[.9505 1 1.089]/Gamma[${String(1 + index)} 1 1]>>]>>`,
+        }),
+      },
+      {
+        name: 'a font has glyphs that need the same',
+        glyph: '1 0 d0 /G 1 Tf (A) Tj',
+        alike: (index: number) => ({ objects: maskOf(index), rest: `/Font<</G ${String(40 + index)} 0 R>>` }),
+        other: { objects: PLAIN_IMAGE, rest: '/Font<</G 40 0 R>>' },
+      },
+      {
+        name: 'a colour space is equal',
+        glyph: `1 0 d0 /S cs 1 scn ${square} f`,
+        alike: (index: number) => ({ rest: `/ColorSpace<</S[/CalGray<</WhitePoint[.9505 1 1.089]>>]/Unused${String(index)}/DeviceGray>>` }),
+      },
+      {
+        name: 'a graphics state sets the same overprint',
+        glyph: `1 0 d0 /State gs ${square} f`,
+        alike: (index: number) => ({ rest: `/ExtGState<</State<</LW ${String(index)}>>>>` }),
+        other: { rest: '/ExtGState<</State<</op false>>>>' },
+      },
+      { name: 'an image is a mask', glyph: '1 0 d0 /Im Do', alike: (index: number) => ({ objects: maskOf(index) }), other: { objects: PLAIN_IMAGE } },
+      {
+        name: 'an image that a glyph of another font draws is a mask',
+        glyph: '1 0 d0 /G 1 Tf (A) Tj',
+        alike: (index: number) => ({ objects: maskOf(index), rest: '/Font<</G 7 0 R>>' }),
+        other: { objects: PLAIN_IMAGE, rest: '/Font<</G 7 0 R>>' },
+      },
+      {
+        // Of three components, the 96 bytes after ID are all samples.
+        name: 'an inline image takes as many bytes, and so leaves the glyph as much to paint',
+        glyph: `1 0 d0 BI /W 32 /H 1 /BPC 8 /CS /Z ID ${'a'.repeat(32)} EI ${square} f${' '.repeat(58 - square.length)}\nEI`,
+        alike: (index: number) => ({ rest: `/ColorSpace<</Z/DeviceGray/Unused${String(index)}/DeviceGray>>` }),
+        other: { rest: '/ColorSpace<</Z[/Lab<</WhitePoint[.9505 1 1.089]>>]>>' },
+      },
+      {
+        name: 'an image that a shape draws is a mask',
+        glyph: '1 0 0 0 1 1 d1 /Im Do',
+        alike: (index: number) => ({ objects: maskOf(index) }),
+        other: { objects: PLAIN_IMAGE },
+      },
+      {
+        name: 'a form that a shape draws, and what that draws, are equal',
+        glyph: '1 0 0 0 1 1 d1 /Drawn Do',
+        alike: (index: number) => ({ objects: `${maskOf(index)}/Drawn ${String(30 + index)} 0 R` }),
+        other: { objects: `${PLAIN_IMAGE}/Drawn 30 0 R` },
+      },
+    ])('from the names of pages with Resources of their own have a form that shows them read once for all on which $name', ({ glyph, alike, other }) => {
+      const padding = `%${'x'.repeat(2000)}`;
+      const converted = (names: ReadonlyArray<{ readonly objects?: string; readonly rest?: string }>, maxCarrierScanSteps: number) => {
+        const document = loadDocument(
+          documentBytes(
+            names.map(({ objects = '', rest = '' }) => ({ resources: `/XObject<</Fm 9 0 R${objects}>>${rest}`, content: '/Fm Do' })),
+            [
+              { number: 5, body: oneGlyphFont(6) },
+              { number: 6, body: streamBody('', glyph) },
+              ...[7, 40, 41, 42, 43].map(number => ({ number, body: oneGlyphFont(8) })),
+              { number: 8, body: streamBody('', '1 0 d0 /Im Do') },
+              { number: 9, body: streamBody(`${FORM}<<${OVERPRINT}/Font<</F 5 0 R>>>>`, `/On gs 0 0 0 rg /F 1 Tf (A) Tj ${padding}`) },
+              ...[20, 21, 22, 23].map(number => ({ number, body: oneRowImage('/ImageMask true') })),
+              { number: 24, body: oneRowImage('/ColorSpace/DeviceGray') },
+              ...[30, 31, 32, 33].map(number => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]', '/Im Do') })),
+            ],
+          ),
+        );
+        convertToCmyk(document, { ...cmykOptions, maxCarrierScanSteps });
+        return pageForms(document).map(text => text?.replace(`/On gs 0 0 0 1 k /F 1 Tf `, '').replace(` ${padding}`, ''));
+      };
+      const pages = [0, 1, 2, 3].map(index => alike(index));
+      const text = bracketed('(A) Tj');
+      // Reading the form again takes more than 4000 steps.
+      expect(converted(pages, 2000)).toStrictEqual(pages.map(() => text));
+      expect(converted([...pages, ...(other === undefined ? [] : [other])], 20_000)).toStrictEqual([
+        ...pages.map(() => text),
+        ...(other === undefined ? [] : ['(A) Tj']),
+      ]);
+    });
   });
 });
 

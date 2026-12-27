@@ -19,7 +19,7 @@ const SUBTYPE = pdfName('Subtype').bytes;
 const IMAGE_MASK = pdfName('ImageMask').bytes;
 
 /** What a d1 glyph paints with the colours of the text that shows it, and whether it looks a name up in the resources of the page. */
-interface StencilPaint extends Paints {
+export interface StencilPaint extends Paints {
   readonly readsPage: boolean;
 }
 

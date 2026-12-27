@@ -1,9 +1,11 @@
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
-import type { PlannedOutput } from './paintPlan.ts';
-import type { ColorEntryState, ContentUses, FormUse, TextFont } from './rewriteContent.ts';
+import type { Conversion } from './paintPlan.ts';
+import type { ColorEntryState, ContentUses, FormUse } from './rewriteContent.ts';
 import type { Paints } from './type3Glyphs.ts';
+
+import { referenceKey } from '../object/objectValues.ts';
 
 import { DEFAULT_STATE } from './rewriteContent.ts';
 
@@ -71,14 +73,30 @@ export interface Invocation {
   readonly follow: 'all' | 'forms' | 'none';
 }
 
+/** A stream that the content of `invocation` paints or shows, found on the same page and followed as that content is. */
+export const childOf = (
+  { page, fallback, follow }: Invocation,
+  spec: {
+    readonly kind: StreamKind;
+    readonly reference: PdfReference;
+    readonly stream: PdfStream;
+    readonly scope: Scope;
+    readonly ownResources: boolean;
+    readonly start: Start;
+    readonly owner: Start;
+  },
+): Invocation => ({ ...spec, id: referenceKey(spec.reference), page, fallback, follow });
+
 export interface Interpretation {
   readonly id: number;
   readonly uses: ContentUses;
-  /** The font the content was interpreted starting with; a use that holds it shows the font each invocation starts with. */
-  readonly startFont: TextFont | undefined;
-  readonly output: (PlannedOutput & { readonly id: number }) | undefined;
+  /** The state the content was interpreted starting in, which holds of the state each invocation starts in what conversion depends on, but for the font: a use that holds the font of this one shows the font each invocation starts with. */
+  readonly start: ColorEntryState;
+  readonly output: Conversion | undefined;
   /** A site's children depend on the font the content starts with. */
   readonly needsFont: boolean;
+  /** Its conversion depends on what glyphs of its text need where names of the page decide that, and so serves only the pages where they need the same. */
+  readonly readsPage: boolean;
   /** Its sites have been resolved once, so resolving them again, in another scope or for another page, is charged. */
   entered: boolean;
 }

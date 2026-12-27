@@ -1,6 +1,6 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { Interpretation, Reach } from './paintGraph.ts';
-import type { PlannedDo, PlannedForm } from './paintPlan.ts';
+import type { Conversion, PlannedDo, PlannedForm } from './paintPlan.ts';
 
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
@@ -15,7 +15,14 @@ interface PlannedScan {
   readonly footprint: (reach: Reach) => number;
   /** The decoded length of the stream with id `id`. */
   readonly lengthOf: (id: string) => number;
+  /** As `PaintScan.convertedKeeping` gives it. */
+  readonly convertedKeeping: (reach: Reach, keptImages: ReadonlySet<number>) => Conversion | undefined;
 }
+
+const NO_OWN_IMAGES: ReadonlyMap<number, string> = new Map();
+
+const sharedCarrier = (): UnsupportedFeatureError =>
+  new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently', 'shared-carrier');
 
 /** What `Planner.deep` follows from a reach: the forms its Do operators paint, except those that look their names up in the page's resources, and the patterns it paints with. */
 const children = (reach: Reach): Array<Reach> => [
@@ -40,6 +47,10 @@ export class Planner {
   /** As `deep` gives them. */
   private readonly deeps = new Map<Reach, number>();
   private readonly deepIds = new Map<string, number>();
+  /** The inline images of each stream, by their place in it, that keep the space they name. */
+  private readonly keptImages = new Map<string, Set<number>>();
+  /** What the interpretations of those streams write, with how many images they kept then. */
+  private readonly keeping = new Map<Interpretation, { readonly kept: number; readonly conversion: Conversion | undefined }>();
 
   constructor(scan: PlannedScan) {
     this.scan = scan;
@@ -65,6 +76,28 @@ export class Planner {
     return (this.streams.get(id) ?? []).some(reach => reach.invocation.kind === 'form');
   }
 
+  /** What the interpretation of `reach` writes, with the images of its stream that keep the space they name as they are. */
+  conversion(reach: Reach): Conversion | undefined {
+    const { invocation, interpretation } = reach;
+    const { output } = interpretation;
+    const images = this.keptImages.get(invocation.id);
+    if (output === undefined || images === undefined || [...output.ownImages.keys()].every(place => !images.has(place))) {
+      return output;
+    }
+    let known = this.keeping.get(interpretation);
+    if (known?.kept !== images.size) {
+      known = { kept: images.size, conversion: this.scan.convertedKeeping(reach, new Set(images)) };
+      this.keeping.set(interpretation, known);
+    }
+    return known.conversion;
+  }
+
+  /** Whether the conversion of `reach` adds overprint states or image XObjects to its resources. */
+  private addsResources(reach: Reach): boolean {
+    const conversion = this.conversion(reach);
+    return conversion !== undefined && (conversion.overprintAdjustments > 0 || conversion.newInlineImages.length > 0);
+  }
+
   /** The id that two reaches of a stream share exactly when they write the same conversion of it: the output of its interpretation and the conversions of the forms its Do operators paint, and, when its conversion takes its scope's resources with it, the values its content looks up there. */
   key(reach: Reach): number {
     // Do operators nest as deep as content does, so the forms they paint are keyed first from an explicit stack.
@@ -88,11 +121,10 @@ export class Planner {
         continue;
       }
       pending.pop();
-      const { invocation, interpretation, dos } = top.reach;
+      const { invocation, dos } = top.reach;
       const spans = this.pinned.has(invocation.id) && this.spansScopes(invocation.id);
-      const output = interpretation.output;
       // A form whose conversion adds overprint states or image XObjects is written with Resources made from one scope for every scope it is painted in, and paints through them the forms of that scope, so those are told apart by their conversions alone; any other form may keep looking its names up in each scope.
-      const written = spans && ((output?.overprintAdjustments ?? 0) > 0 || (output?.newInlineImages.length ?? 0) > 0);
+      const written = spans && this.addsResources(top.reach);
       // A form without Resources of its own that is given none looks each name up where it is painted, and a form painted there that took no copy keeps its original, which a form given none can only name, so the forms its Do operators paint tell its conversions nothing apart, whichever forms they are.
       const looksUp = !invocation.ownResources && !this.pinned.has(invocation.id);
       const children = looksUp
@@ -104,7 +136,7 @@ export class Planner {
             })
             .join(',');
       const pin = spans ? String(this.scan.footprint(top.reach)) : '';
-      const text = `${String(interpretation.output?.id ?? -1)}|${children}|${pin}`;
+      const text = `${String(this.conversion(top.reach)?.id ?? -1)}|${children}|${pin}`;
       let id = this.keyIds.get(text);
       if (id === undefined) {
         id = this.keyIds.size;
@@ -131,7 +163,61 @@ export class Planner {
     return groups;
   }
 
+  /** Decides which conversion each stream keeps, refusing a form that needs more than one where it cannot have copies, as `carrier` refuses a pattern, appearance or glyph. */
   plan(): void {
+    let conflicts = this.decide();
+    while (conflicts.length > 0 && this.keepNames(conflicts)) {
+      // Every reach is keyed again.
+      this.scan.budget.charge(this.scan.reaches.length);
+      conflicts = this.decide();
+    }
+    if (conflicts.some(([reach]) => reach !== undefined && this.isForm(reach.invocation.id))) {
+      throw sharedCarrier();
+    }
+  }
+
+  /**
+   * Has inline images keep the space they name, which the passes over the resources convert as a definition, in the streams of `conflicts` and of the forms and patterns that those paint: the images that the places which paint a stream convert differently, or when there are none every image, so that a document in which no other colour needs two conversions of one stream is not refused.
+   * Whether any image keeps its space that did not before.
+   */
+  private keepNames(conflicts: ReadonlyArray<ReadonlyArray<Reach>>): boolean {
+    const streams = new Set<string>();
+    const found = new Set(conflicts.flat());
+    // A set iterates over what is added to it on the way.
+    for (const reach of found) {
+      streams.add(reach.invocation.id);
+      for (const { child } of [...reach.dos, ...reach.patterns]) {
+        found.add(child);
+      }
+    }
+    for (const every of [false, true]) {
+      let changed = false;
+      for (const id of streams) {
+        const [first, ...others] = this.relevant(id).map(reach => this.conversion(reach)?.ownImages ?? NO_OWN_IMAGES);
+        const places = new Set([first, ...others].flatMap(images => [...(images?.keys() ?? [])]));
+        const kept = this.keptImages.get(id) ?? new Set();
+        for (const place of places) {
+          if (every || others.some(images => images.get(place) !== first?.get(place))) {
+            kept.add(place);
+            changed = true;
+          }
+        }
+        if (kept.size > 0) {
+          this.keptImages.set(id, kept);
+        }
+      }
+      if (changed) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Decides which forms take Resources of their own and which conversion each original keeps, and gives the reaches of each stream that must share one conversion and do not: of the forms or, where all of those do, of the patterns, appearances and glyphs. */
+  private decide(): ReadonlyArray<ReadonlyArray<Reach>> {
+    this.pinned.clear();
+    this.originals.clear();
+    this.deeps.clear();
     const forms = [...this.streams.keys()].filter(id => this.isForm(id));
     // A form without Resources that writes Resources of its own takes those of the scope it was converted in, so scopes that hold different values for the names it looks up get copies of their own; it writes them when it adds overprint states or image XObjects, or names a form that has more than one copy.
     // Each pass after the first follows one that pinned a form; a third pass or later follows pins that other pins caused, and keys every reach again, which is charged.
@@ -147,12 +233,7 @@ export class Planner {
         if (this.pinned.has(id) || reaches.some(reach => reach.invocation.ownResources)) {
           continue;
         }
-        const pin = reaches.some(
-          reach =>
-            (reach.interpretation.output?.overprintAdjustments ?? 0) > 0 ||
-            (reach.interpretation.output?.newInlineImages.length ?? 0) > 0 ||
-            reach.dos.some(({ child }) => this.groupsOf(child.invocation.id).size > 1),
-        );
+        const pin = reaches.some(reach => this.addsResources(reach) || reach.dos.some(({ child }) => this.groupsOf(child.invocation.id).size > 1));
         if (pin) {
           this.pinned.add(id);
           changed = true;
@@ -173,9 +254,16 @@ export class Planner {
         }
       }
     }
-    for (const id of forms) {
-      this.chooseOriginal(id, fixed.get(id) ?? []);
+    const conflicts = forms.flatMap(id => {
+      const required = this.chooseOriginal(id, fixed.get(id) ?? []);
+      return required.length === 0 ? [] : [required];
+    });
+    if (conflicts.length > 0) {
+      return conflicts;
     }
+    return [...this.streams].flatMap(([id, [reach]]) =>
+      reach === undefined || reach.invocation.kind === 'page' || this.isForm(id) || !this.disagrees(id) ? [] : [this.relevant(id)],
+    );
   }
 
   /**
@@ -214,21 +302,21 @@ export class Planner {
     return others.every(reach => this.scan.footprint(reach) === footprint);
   }
 
-  // A Do operator that cannot name a copy needs the original of the form it names, and an annotation, a Pattern category or CharProcs names its appearance, pattern or glyph by the original object, so those uses keep the original.
-  private chooseOriginal(id: string, fixed: ReadonlyArray<Reach>): void {
-    const required = new Set(fixed.map(child => this.key(child)));
-    for (const reach of this.relevant(id)) {
-      if (reach.invocation.kind !== 'form') {
-        required.add(this.key(reach));
-      }
-    }
+  /**
+   * Chooses the conversion that the original of form `id` keeps, or gives the reaches that need it when those convert it differently.
+   * A Do operator that cannot name a copy, as those of `fixed` cannot, needs the original of the form it names, and an annotation, a Pattern category or CharProcs names its appearance, pattern or glyph by the original object, so those uses keep the original.
+   */
+  private chooseOriginal(id: string, fixed: ReadonlyArray<Reach>): ReadonlyArray<Reach> {
+    const reaches = [...fixed, ...this.relevant(id).filter(({ invocation }) => invocation.kind !== 'form')];
+    const required = new Set(reaches.map(reach => this.key(reach)));
     if (required.size > 1) {
-      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently', 'shared-carrier');
+      return reaches;
     }
     const [original] = required.size === 0 ? this.groupsOf(id).keys() : required;
     if (original !== undefined) {
       this.originals.set(id, original);
     }
+    return [];
   }
 
   /** The planned form `reach` converts to, planned after the forms its Do operators paint. */
@@ -269,7 +357,7 @@ export class Planner {
     const key = this.key(reach);
     const representative = this.groupsOf(invocation.id).get(key) ?? reach;
     const { reference, stream } = invocation;
-    const { output } = interpretation;
+    const output = this.conversion(reach);
     if (reference === undefined || stream === undefined || output === undefined) {
       return invalid('planned form has no content');
     }
@@ -280,7 +368,8 @@ export class Planner {
       stream,
       resources: representative.invocation.scope.entries,
       scope: representative.invocation.scope.uid,
-      start: representative.invocation.start.state,
+      page: invocation.page.scope.entries,
+      start: interpretation.start,
       output,
       dos: this.dosOf(representative),
       clone: key !== this.originals.get(invocation.id),
@@ -301,25 +390,29 @@ export class Planner {
 
   /** The reach whose conversion a pattern, appearance or glyph stream keeps, refusing one that painted content converts in more than one way. */
   carrier(id: string): Reach | undefined {
+    if (this.disagrees(id)) {
+      throw sharedCarrier();
+    }
+    return this.relevant(id)[0];
+  }
+
+  /** Whether painted content converts the pattern, appearance or glyph stream `id` in more than one way. */
+  private disagrees(id: string): boolean {
     const reaches = this.relevant(id);
     const [first] = reaches;
     if (first === undefined || first.invocation.fallback) {
-      return first;
+      return false;
     }
-    const output = first.interpretation.output;
     // Overprint states and image XObjects that conversion adds are written into Resources of the carrier's own, made from the scope of the reach it keeps, and so is a Do renamed to name a copy.
-    const writesResources = (output?.overprintAdjustments ?? 0) > 0 || (output?.newInlineImages.length ?? 0) > 0;
+    const writesResources = this.addsResources(first);
     const carrier = first.invocation.kind !== 'glyph';
     if (carrier && writesResources && !this.takesResources(id)) {
-      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently', 'shared-carrier');
+      return true;
     }
     const renamed = this.renamable(id) && first.dos.some(({ child }) => this.copied(child));
     // Through such Resources every reach paints the forms and patterns of the first reach's scope, which must then paint what its own would.
     const written = carrier && !first.invocation.ownResources && this.spansScopes(id) && (writesResources || renamed);
-    if (new Set(reaches.map(reach => (written ? String(this.deep(reach)) : this.carrierKey(reach)))).size > 1) {
-      throw new UnsupportedFeatureError('a pattern, appearance or Type 3 glyph is painted in ways that convert it differently', 'shared-carrier');
-    }
-    return first;
+    return new Set(reaches.map(reach => (written ? String(this.deep(reach)) : this.carrierKey(reach)))).size > 1;
   }
 
   /** Whether a Do operator that reaches `child` paints a copy of the form, which takes a new name. */
@@ -359,7 +452,7 @@ export class Planner {
       const token = (reach: Reach): string => String(this.deeps.get(reach) ?? `@${String(reach.index)}`);
       const dos = top.reach.dos.map(({ child }) => (looksUpInPage(child.invocation) ? String(this.key(child)) : `${String(this.key(child))}:${token(child)}`));
       const patterns = top.reach.patterns.map(({ name, child }) => `${name}=${token(child)}`).toSorted();
-      const text = `${String(top.reach.interpretation.output?.id ?? -1)}|${dos.join(',')}|${patterns.join(',')}`;
+      const text = `${String(this.conversion(top.reach)?.id ?? -1)}|${dos.join(',')}|${patterns.join(',')}`;
       let id = this.deepIds.get(text);
       if (id === undefined) {
         id = this.deepIds.size;
@@ -379,6 +472,6 @@ export class Planner {
       const key = this.key(child);
       return key === this.originals.get(child.invocation.id) ? [] : [`${String(use.start)}:${child.invocation.id}:${String(key)}`];
     });
-    return `${String(reach.interpretation.output?.id ?? -1)}|${copies.join(',')}`;
+    return `${String(this.conversion(reach)?.id ?? -1)}|${copies.join(',')}`;
   }
 }

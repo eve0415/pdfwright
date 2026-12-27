@@ -58,13 +58,11 @@ const absolute = (input: PcsValue, sourceWhite: Xyz, destinationWhite: Xyz): Pcs
   };
 };
 
-// The largest distance on each XYZ axis at which a CalRGB colour counts as the white of its space: what rounding the three Matrix entries of an axis and its WhitePoint to three decimals can add up to, less than half an 8-bit step below white at gamma 2.2.
-const WHITE_TOLERANCE = 0.002;
+// The largest distance on each XYZ axis at which a CalRGB colour counts as the white of its space: above what the arithmetic of the Matrix and of the adaptation to D50 rounds, and thousands of times below the step of a 16-bit sample beside white.
+const WHITE_ROUNDING = 1e-9;
 
 const isPcsWhite = (xyz: Float64Array): boolean =>
-  Math.abs((xyz[0] ?? 0) - D50.x) <= WHITE_TOLERANCE &&
-  Math.abs((xyz[1] ?? 0) - D50.y) <= WHITE_TOLERANCE &&
-  Math.abs((xyz[2] ?? 0) - D50.z) <= WHITE_TOLERANCE;
+  Math.abs((xyz[0] ?? 0) - D50.x) <= WHITE_ROUNDING && Math.abs((xyz[1] ?? 0) - D50.y) <= WHITE_ROUNDING && Math.abs((xyz[2] ?? 0) - D50.z) <= WHITE_ROUNDING;
 
 /** Creates a colour transform from a supported source space to an ICC destination profile; the absolute intent to a destination whose media white point has a coordinate that is not positive throws InvalidProfileError with reason `bad-tag-data`. */
 export const createColorTransform = (source: ColorSource, destination: IccProfile, options: ColorTransformOptions): ColorTransform => {
