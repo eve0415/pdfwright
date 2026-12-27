@@ -1,4 +1,4 @@
-import { mkdir, mkdtempDisposable, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -118,5 +118,20 @@ describe('entry re-exports', () => {
 
   it('reports export statements of other forms', () => {
     expect(unreadExports(`${text}\nexport const eta = 1;\nexport * from './four.ts';`)).toStrictEqual(['export const eta = 1;', "export * from './four.ts';"]);
+  });
+});
+
+const packages = await workspacePackages(path.dirname(import.meta.dirname));
+const runtimeTypeChecks = packages.map(({ name, directory, entries }) => ({
+  name,
+  config: path.join(directory, 'tsconfig.runtime.json'),
+  sources: entries.map(entry => entry.source),
+}));
+
+describe('runtime type check', () => {
+  // A list of what ships, so that no test or test helper brings the declarations of its dependencies into the check.
+  it.each(runtimeTypeChecks)('checks $name from the source of each export and nothing beside', async ({ config, sources }) => {
+    const parsed: unknown = JSON.parse(await readFile(config, 'utf8'));
+    expect(parsed).toStrictEqual({ extends: './tsconfig.json', compilerOptions: { lib: ['ESNext'] }, files: sources, include: [] });
   });
 });

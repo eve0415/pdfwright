@@ -1,7 +1,5 @@
 import type { PlateFile } from '../../../../scripts/plateOracle.ts';
 
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import { readIllustratorExportManifest } from '../../../../scripts/illustratorExports.ts';
 import { readPlate, renderPlates } from '../../../../scripts/plateOracle.ts';
+import { runQpdf } from '../../../../scripts/readerOracle.ts';
 import { compareDocuments } from '../compare/compareDocuments.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { pt } from '../length/length.ts';
@@ -158,11 +157,9 @@ const edit = (source: Uint8Array, mode: (typeof modes)[number], updateDate: bool
   return document.save({ mode }).toBytes();
 };
 
+// runQpdf rejects with what qpdf printed unless qpdf finds no fault in the file.
 const checkQpdf = async (file: string): Promise<void> => {
-  const child = spawn('qpdf', ['--check', file]);
-  const events = await once(child, 'close');
-  const closed: unknown = events[0];
-  expect(closed).toBe(0);
+  await expect(runQpdf(['--check', file])).resolves.toMatchObject({ stderr: '' });
 };
 
 const assertAcceptance = (source: Uint8Array, saved: Uint8Array, updateDate: boolean): void => {

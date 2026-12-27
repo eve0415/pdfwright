@@ -196,12 +196,13 @@ describe('combining marks in show', () => {
         characters: [
           [0x61, 1],
           [0x1e_a1, 2],
-          [0x1a_cf, 3],
+          [0x1a_de, 3],
           [0x3_23, 4],
         ],
       }),
     );
-    const input = 'a\u1acf\u0323a';
+    // Unicode 18.0 assigned U+1ADE, of combining class 230, so NFC composes the a and U+0323 across it in a runtime that implements 18.0, such as Bun, and not in the others.
+    const input = 'a\u1ade\u0323a';
     const document = createDocument();
     const font = embedFont(document, face);
     document.addPage(PAGE).draw(content => {
@@ -212,7 +213,7 @@ describe('combining marks in show', () => {
     });
     const bytes = document.save().toBytes();
     expect(face.textWidth(input, 20)).toBe(20);
-    expect(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex()).toBe('bf7590cf8430190ec77673e1cb3ffe2221c77cea3e49b6f0594597dcfb31832b');
+    expect(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex()).toBe('b848f98c74ab18708e23c97b130ff4a5bb2b17a37fd9cbdc545dbece8656669c');
   });
 
   it('centres spacing and left-bearing mark ink above and below the same base with zero advance', () => {

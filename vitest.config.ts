@@ -15,7 +15,19 @@ const testTimeout = 30_000;
 
 const WORKERS_COMPATIBILITY_DATE = '2026-12-17';
 
+// The oldest compatibility date the library supports on Cloudflare Workers, which the workers-floor project runs the public entries at.
+const WORKERS_COMPATIBILITY_FLOOR = '2025-05-05';
+const workersFloorInclude = ['tests/publicApi.test.ts', 'tests/runtime.test.ts'];
+
 const project = (runtime: Runtime) => ({ name: runtime, include, exclude: [...oracleInclude, ...nodeInclude], provide: { runtime }, testTimeout });
+
+const workersProject = (
+  compatibilityDate: string,
+  overrides: { readonly name?: string; readonly include?: Array<string> } = {},
+): TestProjectInlineConfiguration => ({
+  plugins: [cloudflareTest({ miniflare: { compatibilityDate, compatibilityFlags: [] } })],
+  test: { ...project('workers'), ...overrides, provide: { runtime: 'workers', compatibilityDate } },
+});
 
 // Bun and Deno each run this config in their own process, and there the suite runs once, in that runtime.
 // Everywhere else the config runs in Node, which hosts the Node, browser, workerd and oracle projects.
@@ -37,10 +49,8 @@ const projects = (): Array<TestProjectInlineConfiguration> => {
         browser: { enabled: true, headless: true, provider: playwright(), instances: [{ browser: 'chromium' }] },
       },
     },
-    {
-      plugins: [cloudflareTest({ miniflare: { compatibilityDate: WORKERS_COMPATIBILITY_DATE, compatibilityFlags: [] } })],
-      test: { ...project('workers'), provide: { runtime: 'workers', compatibilityDate: WORKERS_COMPATIBILITY_DATE } },
-    },
+    workersProject(WORKERS_COMPATIBILITY_DATE),
+    workersProject(WORKERS_COMPATIBILITY_FLOOR, { name: 'workers-floor', include: workersFloorInclude }),
   ];
 };
 

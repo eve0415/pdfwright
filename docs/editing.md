@@ -151,15 +151,17 @@ The input stays in memory for as long as the document and its saves are in use, 
 
 ### Saving a large file
 
-`scripts/printMemory.node.test.ts` builds a ten-page A4 file of 80–90 MB, each page holding a 5000 × 5000 CMYK image, two stroked rectangles and a Separation colour space. It loads the file, adds a plate and a TrimBox, saves it in full and reads the save through `toStream()`. It asserts that `process.memoryUsage().heapUsed + process.memoryUsage().external` stays at or below 120,000,000 bytes throughout.
+`scripts/printMemory.node.test.ts` builds a ten-page A4 file of 80–90 MB, each page holding a 5000 × 5000 CMYK image, two stroked rectangles and a Separation colour space. It loads the file, adds a plate and a TrimBox, saves it in full and reads the save through `toStream()`. It asserts that what `process.memoryUsage().heapUsed + process.memoryUsage().external` keeps after a forced collection stays at or below 120,000,000 bytes.
 
 `external` is summed because Node counts `arrayBuffers` in it.
 
+A timer cannot run inside a synchronous call, so both measurements sample between the calls and also inside them, from the document's `shouldStop`. A buffer that a call holds across two asks of `shouldStop` is counted, and one that it allocates and releases between them is not, so each test also asserts that the process's peak resident size, garbage and code included, stays at or below a bound: 300,000,000 bytes for this one, which peaks at about 195 MB, and 450,000,000 bytes for the conversion below, which peaks at about 255 MB.
+
 ### Colour conversion
 
-A generated 81.7 MB file with ten A4 300 dpi RGB pages (2480 × 3508 pixels), vector strokes and a Separation plate is converted with `convertToCmyk` and `pdfx`, then consumed through the saved PDF's `toStream()`. A fresh process samples `heapUsed + external` during conversion and streaming, with two forced collections at live-memory samples.
+A generated 81.7 MB file with ten A4 300 dpi RGB pages (2480 × 3508 pixels), vector strokes and a Separation plate is converted with `convertToCmyk` and `pdfx`, then consumed through the saved PDF's `toStream()`. A fresh process measures it as above, through loading, conversion and streaming.
 
-The ten-page peak measured 110.3 MB against a 120 MB ceiling, and a smaller file runs the same conversion in workerd. The unconstrained allocation peak was 197.3 MB before collection, so the 120 MB check measures live memory rather than an enforced workerd isolate limit.
+The ten-page peak measured 110.9 MB against a 120 MB ceiling, and a smaller file runs the same conversion in workerd. Up to 139 MB was held before a collection, so the 120 MB check measures live memory rather than an enforced workerd isolate limit.
 
 ## Reading objects and streams
 

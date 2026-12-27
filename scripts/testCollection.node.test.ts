@@ -11,10 +11,12 @@ const REPO = path.dirname(import.meta.dirname);
 const VITEST = path.join(REPO, 'node_modules', 'vitest', 'vitest.mjs');
 const BIN = path.join(REPO, 'node_modules', '.bin');
 const RUNTIMES = ['browser', 'bun', 'deno', 'node', 'workers'];
+// The files the workers-floor project runs too, at the oldest compatibility date the library supports.
+const WORKERS_FLOOR_FILES: ReadonlySet<string> = new Set(['tests/publicApi.test.ts', 'tests/runtime.test.ts']);
 
 const run = promisify(execFile);
 
-// Under Node the config defines the node, oracle, browser and workers projects; under Bun and Deno it defines only that runtime's project.
+// Under Node the config defines the node, oracle, browser, workers and workers-floor projects; under Bun and Deno it defines only that runtime's project.
 const launchers: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
   [process.execPath, [VITEST]],
   [path.join(BIN, 'bun'), ['--bun', VITEST]],
@@ -29,7 +31,7 @@ const expectedProjects = (file: string): Array<string> => {
   if (file.endsWith('.node.test.ts')) {
     return ['node'];
   }
-  return RUNTIMES;
+  return WORKERS_FLOOR_FILES.has(file) ? [...RUNTIMES, 'workers-floor'] : RUNTIMES;
 };
 
 /** Every test file in the working tree that Git does not ignore, tracked or not. */

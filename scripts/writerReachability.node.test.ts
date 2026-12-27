@@ -174,6 +174,19 @@ const BUILDER_MARKER = 'which a cross-reference entry cannot hold';
 const sourceModules = (files: ReadonlyArray<string>): Array<string> =>
   files.flatMap(file => (file.startsWith(`${SOURCE}${path.sep}`) ? [path.relative(SOURCE, file).split(path.sep).join('/')] : [])).toSorted();
 
+const PACKAGES = await workspacePackages(ROOT);
+
+// Every export of every package but the one that publishes the fixture builder, so that a new subpath is checked as soon as an exports map names it.
+const SHIPPED = PACKAGES.flatMap(({ directory, entries }) =>
+  entries
+    .filter(({ specifier }) => specifier !== '@pdfwright/core/testing')
+    .map(({ specifier, source }) => ({ specifier, file: path.join(directory, source) })),
+);
+
+// The fixture builder's entry, and the directory of test support of each package.
+const isTestSupport = (module: string): boolean =>
+  module === path.join(SOURCE, 'testing.ts') || PACKAGES.some(({ directory }) => module.startsWith(path.join(directory, 'src', 'testing') + path.sep));
+
 describe('fixture builder reachability', () => {
   it('bundles the testing entry from the builder, the error classes and Flate compression with its input check only', async () => {
     const { modules, code } = await bundled('*', 'testing.ts');
@@ -198,10 +211,11 @@ describe('fixture builder reachability', () => {
     expect(code.includes(BUILDER_MARKER)).toBe(true);
   });
 
-  it.each(['index.ts', 'inspect.ts', 'print.ts'])('keeps the builder out of the module graph and the bundle of %s', async entry => {
-    const { modules, code } = await bundled('*', entry);
-    expect(modules).toContain(path.join(SOURCE, 'error', 'pdfwrightError.ts'));
-    expect(sourceModules(modules).filter(file => file === 'testing.ts' || file.startsWith('testing/'))).toStrictEqual([]);
+  it.each(SHIPPED)('keeps the builder and test support out of the module graph and the bundle of $specifier', async ({ file }) => {
+    const { modules, code } = await bundledFile('*', file);
+    // The entry itself shows that the bundler walked the graph from it.
+    expect(modules).toContain(file);
+    expect(modules.filter(module => isTestSupport(module))).toStrictEqual([]);
     expect(code.includes(BUILDER_MARKER)).toBe(false);
   });
 });

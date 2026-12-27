@@ -11,9 +11,9 @@ import { SOURCES, dataLines, header, hex, inputDirectory, joined, paddedHex, per
 const SCRIPT = path.basename(import.meta.filename);
 const OUTPUT = path.join(import.meta.dirname, '../packages/core/src/font/fontFile/combiningClasses.ts');
 
-// NFC agrees with Unicode 17.0 in Node 26.13.1, Bun 1.4.5, Chromium 159 and workerd 1.20261123.1.
-// Deno 2.9.6 reports 17.0 but its normalization agrees through 16.0, so cap the age at 16.0.
-const NFC_MAX_AGE = 16;
+// NFC gives the same result for every code point assigned by Unicode 17.0 in Node 26.15.1, Bun 1.5.0, Deno 2.9.10, Chromium 161 and workerd 1.20261217.1.
+// Bun implements Unicode 18.0 and the others 17.0, so cap the age at 17.0.
+const NFC_MAX_AGE = 17;
 
 // Unicode Standard Annex #44, 5.1: columns 0, 2 and 3 of UnicodeData.txt give the code point, General_Category and Canonical_Combining_Class. Each mark is a line whose field is its placement.
 const markLines = (unicodeData: string): Array<DataLine> =>
