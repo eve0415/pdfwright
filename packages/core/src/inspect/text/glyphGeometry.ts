@@ -52,15 +52,15 @@ const textY = ([, b, , d, , f]: Matrix, x: number, y: number): number => b * x +
 
 const hasArea = ([left, bottom, right, top]: Rectangle): boolean => right > left && top > bottom;
 
-/**
- * The vertical extent of a horizontal glyph's box in text space, and whether it is the default guess.
- * A Type 3 glyph takes its d1 bounding box (ISO 32000-1:2008, 9.6.5, Table 113), else the font's FontBBox (Table 112), both in glyph space; a d1 box without area, which Chromium writes for spaces, is not used. Other glyphs take the font's descent and ascent.
- */
 interface TextExtent {
   readonly range: readonly [number, number];
   readonly estimated: boolean;
 }
 
+/**
+ * The vertical extent of a horizontal glyph's box in text space, and whether it is the default guess.
+ * A Type 3 glyph takes its d1 bounding box (ISO 32000-1:2008, 9.6.5, Table 113), else the font's FontBBox (Table 112), both in glyph space; a d1 box without area, which Chromium writes for spaces, is not used. Other glyphs take the font's descent and ascent.
+ */
 const textExtent = (font: FontModel, glyph: FontGlyph | undefined): TextExtent => {
   const box = glyph?.type3Box !== undefined && hasArea(glyph.type3Box) ? glyph.type3Box : font.type3?.fontBBox;
   // The y range of the glyph-space corners in text space is put in order there, since a FontMatrix may flip the y axis or rotate.

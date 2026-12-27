@@ -13,7 +13,7 @@ import { align } from './alignment.ts';
 import { inPatternCell } from './extractText.ts';
 import { TEXT_FOLDS, foldText } from './folds.ts';
 import { isFullWidthOrWide } from './fullWidth.ts';
-import { cmapEvidence, namesText, variantConfirmed } from './glyphEvidence.ts';
+import { cmapEvidence, isSelector, namesText, variantConfirmed } from './glyphEvidence.ts';
 import { orderGlyphs } from './orderGlyphs.ts';
 import { hasVerticalAlternate } from './verticalAlternates.ts';
 
@@ -71,8 +71,8 @@ export type TextDifference =
   | { readonly kind: 'encoding-disagrees'; readonly toUnicode: string; readonly encodingText: string; readonly glyphs: ReadonlyArray<number> }
   /**
    * A glyph of an embedded TrueType font whose cmap maps the glyph's text to another glyph than the one drawn, `expectedGid`.
-   * `expectedGid` is undefined when the cmap does not list the glyph's folded text but maps its own text, before folds, to the glyph drawn: the font tells the two characters apart.
-   * The glyph also disagrees when the cmap cannot confirm it and its width is half an em while its ToUnicode character is full-width or wide, the width of a half-width form such as a half-width form.
+   * `expectedGid` is undefined when the cmap does not list the glyph's one folded character and so names no glyph for it.
+   * The glyph then disagrees when the cmap maps other characters to the glyph drawn, such as the glyph's text before folds, since the font tells them apart, or when it is half an em wide while its ToUnicode character is full-width or wide, as a half-width form is, in a font that does not show such characters at proportional widths.
    */
   | {
       readonly kind: 'glyph-disagrees';
@@ -116,7 +116,8 @@ export interface DuplicateRuns {
 export interface TextMatch {
   /**
    * `match` when every compared glyph is a real, painting glyph of its font whose text, after the folds listed, equals the intended text in the chosen order.
-   * `mismatch` when a glyph is missing or unmapped, the texts differ, or font evidence contradicts a glyph's text; `unverified` when they agree only through ActualText a glyph does not confirm, with glyphs a clip, a rectangle or the edge of the page hides in part, beside visible glyphs whose clip is unknown, or on a page whose content could not all be read, which a person must check.
+   * `mismatch` when a glyph is missing or unmapped, the texts differ, or font evidence contradicts a glyph's text.
+   * `unverified`, which a person must check, when none of those holds but `differences` lists some other: ActualText a glyph does not confirm, a glyph no cmap can check, a span none of whose glyphs is compared, glyphs a clip, a rectangle or the edge of the page hides in part, visible glyphs of unknown clip beside the text, or a page whose content could not all be read.
    */
   readonly status: 'match' | 'mismatch' | 'unverified';
   readonly intended: string;
@@ -132,9 +133,6 @@ export interface TextMatch {
   /** `glyph-checked` when the embedded cmap of every compared glyph's font maps the glyph's text to the glyph drawn; `glyph-text-only` when some glyph was checked by its text alone, as a Type 3 or simple font's is. */
   readonly evidence: 'glyph-checked' | 'glyph-text-only';
 }
-
-// Variation selectors: U+FE00–U+FE0F and U+E0100–U+E01EF.
-const isSelector = (codePoint: number): boolean => (codePoint >= 0xfe_00 && codePoint <= 0xfe_0f) || (codePoint >= 0xe_01_00 && codePoint <= 0xe_01_ef);
 
 const WHITE_SPACE = /\p{White_Space}/u;
 
@@ -221,8 +219,6 @@ const glyphFailure = (glyph: PageGlyph): GlyphFailure | null | undefined => {
 
 const isFailure = (failure: GlyphFailure | null | undefined): failure is GlyphFailure => failure !== undefined && failure !== null;
 
-const SELECTORS = /[\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu;
-
 // A CJK font draws full-width and wide characters one em wide and their half-width forms half an em wide, to within these many ems; Chromium's W arrays give 1 and 0.5 exactly for Noto Sans JP, with or without palt, halt, vpal, vhal and text-spacing-trim.
 const FULL_EM_TOLERANCE = 0.02;
 const HALF_EM_TOLERANCE = 0.1;
@@ -273,6 +269,10 @@ interface Settings {
   readonly proportional: ReadonlySet<string>;
 }
 
+// Whether a character is compared, the page's text and the intended text being filtered alike.
+const keeps = ({ whitespace, selectors }: Settings, character: string): boolean =>
+  !(whitespace === 'ignore' && WHITE_SPACE.test(character)) && !(selectors === 'ignore' && isSelector(character.codePointAt(0) ?? 0));
+
 // The UTF-16 code units one call reads past one for each glyph. A ToUnicode mapping gives one code up to 512 of them and any number of ActualText spans can name one string, while each character read is kept as a cluster of about 270 bytes on Node 26, so this bounds the text at about 18 MB beside what the glyphs take (CWE-770).
 const MAX_EXTRA_TEXT_UNITS = 65_536;
 
@@ -318,14 +318,6 @@ class FoundText {
         `matchText would read more than ${String(MAX_EXTRA_TEXT_UNITS)} UTF-16 code units of text past one for each glyph`,
       );
     }
-  }
-
-  private keep(character: string): boolean {
-    const codePoint = character.codePointAt(0) ?? 0;
-    if (this.settings.whitespace === 'ignore' && WHITE_SPACE.test(character)) {
-      return false;
-    }
-    return !(this.settings.selectors === 'ignore' && isSelector(codePoint));
   }
 
   // The page's reading of one glyph's text with folds applied, which is checked against the font's embedded cmap; the caller's equivalents come after.
@@ -387,38 +379,54 @@ class FoundText {
         this.notes.push({ kind: 'glyph-disagrees', text, expectedGid: evidence.expected, drawnGid: glyph.gid, glyphs: [glyph.index] });
       }
     } else if (single !== undefined && !alternate) {
-      this.unlisted(glyph, { text, cmap, character: single });
+      this.unlisted(glyph, { text, cmap });
     }
   }
 
   /**
-   * Checks a glyph whose one folded character the cmap does not list. When the cmap maps the glyph's own character, before folds, to the glyph drawn, the font tells the two apart, since Chromium's subset cmap lists every character of a retained glyph, so the glyph is not the folded character.
+   * Checks a glyph whose one folded character the cmap does not list. When the cmap maps another character to the glyph drawn, such as the glyph's own before folds, the font tells the two apart, since Chromium's subset cmap lists every character of a retained glyph, so the glyph is not the folded character.
    * When the glyph is half an em wide while its ToUnicode character is full-width or wide, it is a half-width form, as Chromium's hwid draws without a span, unless its font shows such characters at proportional widths.
    */
-  private unlisted(glyph: PageGlyph, { text, cmap, character }: { text: string; cmap: EmbeddedCmap; character: number }): void {
+  private unlisted(glyph: PageGlyph, { text, cmap }: { text: string; cmap: EmbeddedCmap }): void {
     if (glyph.gid === undefined) {
       return;
     }
-    const own = glyph.text !== null && glyph.text !== text && cmapEvidence(cmap, glyph.gid, glyph.text).kind === 'confirmed';
-    if (own || cmap.mapsGlyph(glyph.gid) || (halfWidthOfWide(glyph) && !this.settings.proportional.has(glyph.font))) {
-      this.notes.push({ kind: 'glyph-disagrees', text, expectedGid: own ? undefined : cmap.glyph(character), drawnGid: glyph.gid, glyphs: [glyph.index] });
+    if (cmap.mapsGlyph(glyph.gid) || (halfWidthOfWide(glyph) && !this.settings.proportional.has(glyph.font))) {
+      this.notes.push({ kind: 'glyph-disagrees', text, expectedGid: undefined, drawnGid: glyph.gid, glyphs: [glyph.index] });
     }
+  }
+
+  // The index and drawn glyph of a unit of one glyph, with the embedded cmap of its font; undefined for any other unit.
+  private drawnByCmap(glyphs: ReadonlyArray<PageGlyph>): { index: number; gid: number; cmap: EmbeddedCmap } | undefined {
+    const [glyph] = glyphs;
+    const cmap = glyph === undefined ? undefined : this.settings.cmaps.get(glyph.font);
+    if (glyphs.length !== 1 || glyph?.gid === undefined || cmap === undefined) {
+      return undefined;
+    }
+    return { index: glyph.index, gid: glyph.gid, cmap };
   }
 
   // Whether a selector a span gives a one-glyph unit is confirmed by the format 14 subtable of the glyph's font.
   private variantByCmap(glyphs: ReadonlyArray<PageGlyph>, cluster: string): boolean {
-    const [glyph] = glyphs;
-    const cmap = glyph === undefined ? undefined : this.settings.cmaps.get(glyph.font);
+    const drawn = this.drawnByCmap(glyphs);
     const [base, selector] = Array.from(cluster, character => character.codePointAt(0) ?? 0);
-    if (glyph?.gid === undefined || cmap === undefined || glyphs.length > 1 || base === undefined || selector === undefined) {
+    return drawn !== undefined && base !== undefined && selector !== undefined && variantConfirmed(drawn.cmap, drawn.gid, [base, selector]);
+  }
+
+  // Whether the embedded cmap of a one-glyph unit's font maps the one character of `to` to exactly the glyph drawn, which then shows that character whatever its own text, `from`, says; the fold is recorded.
+  private foldByCmap(glyphs: ReadonlyArray<PageGlyph>, { from, to }: { from: string; to: string }): boolean {
+    const drawn = this.drawnByCmap(glyphs);
+    const [character, ...rest] = Array.from(to, value => value.codePointAt(0) ?? 0);
+    if (drawn === undefined || character === undefined || rest.length > 0 || drawn.cmap.glyph(character) !== drawn.gid) {
       return false;
     }
-    return variantConfirmed(cmap, glyph.gid, [base, selector]);
+    this.recordFold('embedded-cmap', { from, to }, [drawn.index]);
+    return true;
   }
 
   // Adds the clusters of a text; `plainOf` gives a cluster without the variation selectors only ActualText gives it.
   private push(text: string, glyphs: ReadonlyArray<number>, plainOf: (cluster: string) => string): void {
-    for (const cluster of clusters(text, character => this.keep(character))) {
+    for (const cluster of clusters(text, character => keeps(this.settings, character))) {
       const plain = plainOf(cluster.text);
       const variantFromActualText = plain !== cluster.text;
       this.clusters.push({ text: cluster.text, plain, glyphs, variantFromActualText, failure: undefined });
@@ -441,32 +449,12 @@ class FoundText {
    */
   acceptByCmap(want: Cluster, have: FoundCluster): boolean {
     const [index] = have.glyphs;
+    // A cluster of several glyphs is not looked up, so that the clusters of a long span do not each collect its glyphs.
     const glyph = index === undefined || have.glyphs.length > 1 ? undefined : this.shown.get(index);
-    const cmap = glyph === undefined ? undefined : this.settings.cmaps.get(glyph.font);
-    const [character, ...rest] = Array.from(want.text, value => value.codePointAt(0) ?? 0);
-    if (have.failure !== undefined || glyph?.gid === undefined || cmap === undefined || character === undefined || rest.length > 0) {
+    if (have.failure !== undefined || glyph === undefined || !this.foldByCmap([glyph], { from: have.text, to: want.text })) {
       return false;
     }
-    if (cmap.glyph(character) !== glyph.gid) {
-      return false;
-    }
-    this.recordFold('embedded-cmap', { from: have.text, to: want.text }, have.glyphs);
     this.displayed.set(have, want.text);
-    return true;
-  }
-
-  // Whether the embedded cmap of a one-glyph span's font maps the span's one character to exactly the glyph drawn, which then shows that character whatever its own text says; the fold is recorded.
-  private spanByCmap(glyphs: ReadonlyArray<PageGlyph>, { glyphText, text }: { glyphText: string; text: string }): boolean {
-    const [glyph] = glyphs;
-    const cmap = glyph === undefined ? undefined : this.settings.cmaps.get(glyph.font);
-    const [character, ...rest] = Array.from(text, value => value.codePointAt(0) ?? 0);
-    if (glyphs.length !== 1 || glyph?.gid === undefined || cmap === undefined || character === undefined || rest.length > 0) {
-      return false;
-    }
-    if (cmap.glyph(character) !== glyph.gid) {
-      return false;
-    }
-    this.recordFold('embedded-cmap', { from: glyphText, to: text }, [glyph.index]);
     return true;
   }
 
@@ -510,27 +498,31 @@ class FoundText {
     }
     const folded = glyphs.map(glyph => (glyph.text === null ? '' : this.read(glyph, glyph.text)));
     const glyphText = folded.join('');
-    const glyphSelectors = new Set(glyphText.match(SELECTORS));
+    const glyphCharacters = new Set(glyphText);
     // ISO 32000-1:2008, 14.9.4 makes the span a character substitution; it is used only when its text equals the glyphs' own, apart from variation selectors the span has and the glyphs lack anywhere, which are set aside here and reported by the alignment.
-    const lacking = (character: string): boolean => isSelector(character.codePointAt(0) ?? 0) && !glyphSelectors.has(character);
+    const lacking = (character: string): boolean => isSelector(character.codePointAt(0) ?? 0) && !glyphCharacters.has(character);
     const comparable = (value: string, setAside: (character: string) => boolean): string =>
-      clusters(value, character => this.keep(character) && !setAside(character))
+      clusters(value, character => keeps(this.settings, character) && !setAside(character))
         .map(cluster => cluster.text)
         .join('');
-    if (comparable(text, lacking) === comparable(glyphText, () => false) || this.spanByCmap(glyphs, { glyphText, text: comparable(text, () => false) })) {
-      // The caller's equivalents apply after the check; where one applies, the glyphs' text with it takes the span's place.
-      const equivalents = glyphs.map((glyph, at) => (glyph.text === null ? '' : this.equivalent(glyph, folded[at] ?? ''))).join('');
-      if (equivalents !== glyphText) {
-        this.push(equivalents, indexes, cluster => cluster);
-        return;
-      }
+    const agrees =
+      comparable(text, lacking) === comparable(glyphText, () => false) || this.foldByCmap(glyphs, { from: glyphText, to: comparable(text, () => false) });
+    // The caller's equivalents apply after the check, which records its own fold first; where one applies, the glyphs' text with it takes the span's place.
+    const equivalents = glyphs.map((glyph, at) => (glyph.text === null ? '' : this.equivalent(glyph, folded[at] ?? ''))).join('');
+    if (agrees && equivalents === glyphText) {
       this.push(text, indexes, cluster =>
-        this.variantByCmap(glyphs, cluster) ? cluster : cluster.replaceAll(SELECTORS, selector => (lacking(selector) ? '' : selector)),
+        this.variantByCmap(glyphs, cluster)
+          ? cluster
+          : Array.from(cluster)
+              .filter(character => !lacking(character))
+              .join(''),
       );
       return;
     }
-    this.notes.push({ kind: 'actual-text-disagrees', actualText: text, glyphText, span: index, glyphs: indexes });
-    this.push(glyphs.map((glyph, at) => (glyph.text === null ? '' : this.equivalent(glyph, folded[at] ?? ''))).join(''), indexes, cluster => cluster);
+    if (!agrees) {
+      this.notes.push({ kind: 'actual-text-disagrees', actualText: text, glyphText, span: index, glyphs: indexes });
+    }
+    this.push(equivalents, indexes, cluster => cluster);
   }
 
   /** Notes a span of `glyphs` glyphs, none of them compared, between compared glyphs, unless its text is only white space that is ignored. */
@@ -689,7 +681,23 @@ const partlyHidden = (selected: ReadonlyArray<PageGlyph>, ignored: (glyph: PageG
   return runs.map(glyphs => ({ kind: 'partly-hidden', glyphs }));
 };
 
-const MISMATCHES = new Set<TextDifference['kind']>(['missing-glyph', 'unmapped', 'substituted', 'missing', 'extra', 'glyph-disagrees', 'encoding-disagrees']);
+// The status each kind of difference gives: `mismatch` where the glyphs or their fonts contradict the intended text, `unverified` where the evidence for it is incomplete.
+const STATUS_OF = {
+  'missing-glyph': 'mismatch',
+  unmapped: 'mismatch',
+  substituted: 'mismatch',
+  missing: 'mismatch',
+  extra: 'mismatch',
+  'actual-text-disagrees': 'unverified',
+  'variant-unverified': 'unverified',
+  'encoding-disagrees': 'mismatch',
+  'glyph-disagrees': 'mismatch',
+  'glyph-unchecked': 'unverified',
+  'no-glyph-evidence': 'unverified',
+  'page-incomplete': 'unverified',
+  'partly-hidden': 'unverified',
+  'clip-unknown': 'unverified',
+} as const satisfies Record<TextDifference['kind'], 'mismatch' | 'unverified'>;
 
 /** A glyph compared on its own, or the compared glyphs of an ActualText span, or a span none of whose glyphs is compared. */
 type Unit =
@@ -782,7 +790,7 @@ const choice = <T extends string>(name: string, value: T | undefined, allowed: r
 const settingsOf = (page: PageText, options: MatchTextOptions): Settings => ({
   actualText: choice('actualText', options.actualText, ['checked', 'ignore']),
   whitespace: choice('whitespace', options.whitespace, ['ignore', 'exact']),
-  folds: (options.folds ?? TEXT_FOLDS).map(fold => member('folds', fold, ['radicals', 'vertical-forms', 'ligatures', 'shared-glyphs'])),
+  folds: (options.folds ?? TEXT_FOLDS).map(fold => member('folds', fold, TEXT_FOLDS)),
   equivalents: new Map(options.equivalents),
   selectors: choice('variationSelectors', options.variationSelectors, ['require-glyph-evidence', 'ignore']),
   cmaps: new Map(page.fonts.flatMap(font => (font.cmap === undefined ? [] : [[font.key, font.cmap] as const]))),
@@ -844,9 +852,9 @@ const readUnits = (found: FoundText, page: PageText, units: ReadonlyArray<Unit>)
   }
 };
 
-// Font evidence that contradicts the text is a mismatch; incomplete evidence leaves an otherwise agreeing result unverified.
+// One difference that is a mismatch decides over any number that leave the text unverified.
 const statusOf = (differences: ReadonlyArray<TextDifference>): TextMatch['status'] => {
-  if (differences.some(difference => MISMATCHES.has(difference.kind))) {
+  if (differences.some(difference => STATUS_OF[difference.kind] === 'mismatch')) {
     return 'mismatch';
   }
   return differences.length > 0 ? 'unverified' : 'match';
@@ -878,9 +886,7 @@ export const matchText = (page: PageText, intended: string, options: MatchTextOp
   const selected = runs?.at(-1) ?? ordered;
   const found = new FoundText({ ...settings, upright: uprightInColumns(selected) });
   readUnits(found, page, unitsOf(page, selected, settings.actualText));
-  const keep = (character: string): boolean =>
-    !(settings.whitespace === 'ignore' && WHITE_SPACE.test(character)) && !(settings.selectors === 'ignore' && isSelector(character.codePointAt(0) ?? 0));
-  const wanted = clusters(intended, keep);
+  const wanted = clusters(intended, character => keeps(settings, character));
   const steps = align(wanted.length, found.clusters.length, (a, b) => {
     const have = found.clusters[b];
     const want = wanted[a]?.text;

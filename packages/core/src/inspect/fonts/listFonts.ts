@@ -9,6 +9,7 @@ import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { CidFontSubtype, FontEncodingSummary, FontModel, FontSubtype, FontWarningCode } from '../../font/fontModel.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { FontVisit } from '../../resourceGraph/walkResources.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
 import { hexText } from '../../bytes/hexText.ts';
@@ -48,7 +49,7 @@ const FONT_FILES = ['FontFile', 'FontFile2', 'FontFile3'] as const;
 export type FontEmbedding =
   | {
       readonly state: 'embedded';
-      /** The font descriptor entry that holds the program (ISO 32000-1:2008, ISO 32000-1:2008, Table 126). */
+      /** The font descriptor entry that holds the program (ISO 32000-1:2008, Table 126). */
       readonly file: 'FontFile' | 'FontFile2' | 'FontFile3';
       /** The Subtype of a FontFile3 stream: Type1C, CIDFontType0C or OpenType; undefined for the other entries. */
       readonly fileSubtype: Uint8Array | undefined;
@@ -152,7 +153,7 @@ export interface ListFontsOptions {
   readonly maxHeldBytes?: number;
 }
 
-// ISO 32000-1:2008, ISO 32000-1:2008, Table 126: the programs each font type's descriptor may hold.
+// ISO 32000-1:2008, Table 126: the programs each font type's descriptor may hold.
 const ACCEPTED: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   ['Type1', ['FontFile', 'FontFile3/Type1C', 'FontFile3/OpenType']],
   ['MMType1', ['FontFile', 'FontFile3/Type1C']],
@@ -176,6 +177,9 @@ const internals = (document: LoadedDocument): DocumentInternals => {
   }
   return parts;
 };
+
+// ISO 32000-1:2008, 9.6.2.2: the standard 14 fonts are Type 1 fonts, told by their BaseFont names.
+const isStandard14 = ({ subtype, baseFont }: FontModel): boolean => subtype === 'Type1' && baseFont !== undefined && STANDARD_14.has(latin1(baseFont));
 
 const UNREAD = Symbol('unread');
 
@@ -215,7 +219,6 @@ interface Program {
 
 // Table 122: "At most, only one of the FontFile, FontFile2, and FontFile3 entries shall be present"; the first present is taken.
 const programOf = (reader: EntryReader, font: FontModel, descriptor: PdfDictionaryEntries | undefined): Program => {
-  const standard14 = font.subtype === 'Type1' && font.baseFont !== undefined && STANDARD_14.has(latin1(font.baseFont));
   for (const file of FONT_FILES) {
     const value = descriptor?.get(pdfName(file).bytes);
     const stream = reader.read(value, `the ${file} program`);
@@ -232,7 +235,7 @@ const programOf = (reader: EntryReader, font: FontModel, descriptor: PdfDictiona
     const matchesFontType = ACCEPTED.get(type ?? '')?.includes(form) ?? false;
     return { embedding: { state: 'embedded', file, fileSubtype, matchesFontType }, stream: value?.kind === 'reference' ? value : undefined };
   }
-  return { embedding: { state: 'not-embedded', standard14 }, stream: undefined };
+  return { embedding: { state: 'not-embedded', standard14: isStandard14(font) }, stream: undefined };
 };
 
 interface SubsetReading {
@@ -290,8 +293,7 @@ const problemsOf = ({ model, descriptor, program, malformed, glyphs }: Described
     problems.push({ code: 'subset-tag-malformed', detail: 'the name has a plus sign after six characters that are not all uppercase letters' });
   }
   // Table 111, FontDescriptor: "Required except for the standard 14 fonts", which 9.6.2.2 names as Type 1 fonts; Table 117 requires it of every CIDFont; ISO 32000-1:2008, Table 112 only in Tagged PDF.
-  const standard14 = model.baseFont !== undefined && STANDARD_14.has(latin1(model.baseFont)) && model.subtype === 'Type1';
-  const required = model.subtype === 'Type0' ? model.descendant !== undefined : model.subtype !== 'Type3' && !standard14;
+  const required = model.subtype === 'Type0' ? model.descendant !== undefined : model.subtype !== 'Type3' && !isStandard14(model);
   if (descriptor === undefined && required) {
     problems.push({ code: 'descriptor-missing', detail: 'the font has no font descriptor' });
   }
@@ -572,6 +574,26 @@ const pageDictionary = (listing: Listing, index: number): PdfDictionaryEntries |
   return page === undefined ? undefined : resourcesOf(listing, page).dictionary;
 };
 
+// Reaches the font a resource walk visits and records `page` as one that reaches it. The AcroForm's default resources belong to no page: with `page` undefined none is recorded, and a font that cannot be read is reported on page -1.
+const visitFont = (
+  listing: Listing,
+  visit: FontVisit,
+  { page, pageResources }: { page: number | undefined; pageResources: () => PdfDictionaryEntries | undefined },
+): void => {
+  const key = fontKey(visit.value, visit.owner, visit.name);
+  try {
+    const { pages } = reach(listing, key, () => listing.fonts.font(visit.value, key), pageResources);
+    if (page !== undefined) {
+      addPage(listing, pages, page);
+    }
+  } catch (error: unknown) {
+    if (!unreadable(error)) {
+      throw error;
+    }
+    listing.problems.add(page ?? -1, `font ${key} cannot be read: ${error.message}`);
+  }
+};
+
 const walkPage = (listing: Listing, index: number, page: PageEntry): void => {
   const { document, problems } = listing;
   const { found, dictionary, problem } = resourcesOf(listing, page);
@@ -584,21 +606,7 @@ const walkPage = (listing: Listing, index: number, page: PageEntry): void => {
     resources: found?.value,
     owner: pageResourcesOwner(found, page),
     font: visit => {
-      const key = fontKey(visit.value, visit.owner, visit.name);
-      try {
-        const font = reach(
-          listing,
-          key,
-          () => listing.fonts.font(visit.value, key),
-          () => dictionary,
-        );
-        addPage(listing, font.pages, index);
-      } catch (error: unknown) {
-        if (!unreadable(error)) {
-          throw error;
-        }
-        problems.add(index, `font ${key} cannot be read: ${error.message}`);
-      }
+      visitFont(listing, visit, { page: index, pageResources: () => dictionary });
     },
   });
   for (const object of unread) {
@@ -610,20 +618,7 @@ const walkAcroForm = (listing: Listing): void => {
   const unread = walkAcroFormResources(listing.document, {
     resources: undefined,
     font: visit => {
-      const key = fontKey(visit.value, visit.owner, visit.name);
-      try {
-        reach(
-          listing,
-          key,
-          () => listing.fonts.font(visit.value, key),
-          () => pageDictionary(listing, 0),
-        );
-      } catch (error: unknown) {
-        if (!unreadable(error)) {
-          throw error;
-        }
-        listing.problems.add(-1, `font ${key} cannot be read: ${error.message}`);
-      }
+      visitFont(listing, visit, { page: undefined, pageResources: () => pageDictionary(listing, 0) });
     },
   });
   for (const object of unread) {
@@ -679,7 +674,8 @@ const showPage = (listing: Listing, index: number): void => {
 };
 
 /**
- * Lists every font dictionary the document's pages reach through their resources, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
+ * Lists every font dictionary the document's pages reach through their resources, and every one the AcroForm's default resources name, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
+ * A font only the AcroForm names has empty `pages`.
  * When it interprets content, each page can hold at most 65,536 colour values in arrays of more than 4 values created by content across its current and saved graphics states in all open streams, with shared arrays counted once. Past that it throws ResourceLimitError `graphics-state-operands`.
  * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations`, `maxContentBytes`, `maxProcessedBytes` or `maxHeldBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits or `maxProcessedBytes` and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, throw ResourceLimitError, as does a reservation that `maxHeldBytes`, the document's `LoadOptions.maxHeldBytes` or the bound of a call on the document this one runs inside refuses once the document's caches and the call's fonts have dropped what they keep, which throws ResourceLimitError `max-held-bytes`.
  */
