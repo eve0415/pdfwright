@@ -9,7 +9,8 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
-import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { Matrix } from '../../number/matrix.ts';
+import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfDirectObject } from '../../object/pdfObject.ts';
 import type { HeldAccount, HeldBytes } from '../../operation/heldBytes.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 
@@ -32,6 +33,8 @@ import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
+import { multiply } from '../../number/matrix.ts';
+import { cloneDictionaryCharged } from '../../object/cloneObject.ts';
 import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -45,6 +48,9 @@ import { isType3Text, markBeforeColour, ownSpaceCount, paintsInTextColour, patte
 import { SpellingStreams } from './spellingStreams.ts';
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const PATTERN_SHADING = pdfName('Shading').bytes;
+const PATTERN_MATRIX = pdfName('Matrix').bytes;
 // The colours a walk keeps resolved by value, and the most components a colour kept has, so that the keys they hold stay small.
 const MAX_KEPT_RESOLUTIONS = 4096;
 const MAX_KEYED_COMPONENTS = 32;
@@ -440,6 +446,18 @@ export interface PaintWalkHandle<E extends object> {
   readonly fullTintAlternate: (event: PaintEvent, owner: number) => PaintColor | undefined;
   /** How the Default colour spaces around an image event replace the device space its samples are in, their Indexed space's base is or their Separation or DeviceN space's alternate is, judged as a paint's are: the space, `unknown` where renderers would take different ones, and undefined where nothing replaces it or the image has no such space. */
   readonly imageSubstitute: (event: PaintEvent) => PaintColorSpace | 'unknown' | undefined;
+  /** The shading a paint event shows in its own space at `owner`: that of `sh`, or of the shading pattern that is the space's colour; undefined for any other colour and for a shading that cannot be read, neither of which gives a warning. */
+  readonly shading: (event: PaintEvent, shape: DrawShape | undefined, owner: number) => PaintShading | undefined;
+}
+
+/**
+ * A shading a paint shows (ISO 32000-1:2008, 8.7.4): `shading`, the reference of the shading dictionary or stream, or a copy of a dictionary written directly where the shading is named; `pattern`, whether it is the shading of a shading pattern (8.7.4.1), in which its Background applies, and not what `sh` paints (8.7.4.2); `transform`, which maps the space of its coordinates to the page's default user space, the current transformation matrix for `sh`, and for a pattern its Matrix followed by the matrix at the start of the pattern's parent content stream (8.7.2), undefined where that is not finite; and `substitute`, how the Default colour spaces around the paint replace the device space its ColorSpace is or is over, as `imageSubstitute` gives it for an image.
+ */
+export interface PaintShading {
+  readonly shading: ReadonlyPdfDirectObject;
+  readonly pattern: boolean;
+  readonly transform: PaintCommon['transform'];
+  readonly substitute: PaintColorSpace | 'unknown' | undefined;
 }
 
 /** What an extension does in a walk. */
@@ -516,6 +534,8 @@ class PaintWalker<G extends object, E extends object> {
   // What `imageSubstitute` gave for each resource chain, by the device family, dropped at an edit, which can change a Default space.
   private imageSubstitutes = new WeakMap<ResourceChain, Map<string, PaintColorSpace | 'unknown' | undefined>>();
   private imageSubstituteRevision = 0;
+  // The copy of each shading dictionary a paint shows that is no indirect object.
+  private readonly directShadings = new WeakMap<PdfDictionaryEntries, PaintShading['shading']>();
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
   private readonly type3 = new PendingType3Text();
   // The number of sources of a paint that draws a tiling pattern under a current transformation matrix that is not finite, while its cell's paints, one source deeper, follow: the area the cell is replicated over has no position (ISO 32000-1:2008, 8.7.3.1), so they are reported without a transform.
@@ -576,7 +596,8 @@ class PaintWalker<G extends object, E extends object> {
         return account;
       },
       fullTintAlternate: (event, owner) => this.fullTintAlternate(event, owner),
-      imageSubstitute: event => this.imageSubstitute(event),
+      imageSubstitute: event => this.defaultSubstitute(event, event.colorSpaces[0]),
+      shading: (event, shape, owner) => this.shading(event, shape, owner),
     });
   }
 
@@ -850,14 +871,13 @@ class PaintWalker<G extends object, E extends object> {
     return undefined;
   }
 
-  // See `PaintWalkHandle.imageSubstitute`. Kept by the device family and the resource chain, which images share, so that an image drawn again reads no dictionary again.
-  // `walkPaints` reads none of this for an image, so what cannot be read here gives no warning and the objects read do not count among those `written` judges.
-  private imageSubstitute(event: PaintEvent): PaintColorSpace | 'unknown' | undefined {
+  // Runs what `walkPaints` does not read, with a reader that adds what cannot be read to `unread`: it gives no warning and the objects read do not count among those `written` judges.
+  private aside<T>(run: (read: ObjectReader, unread: ReadonlyArray<unknown>) => T): T {
     return this.objects.store.watch(
       () => undefined,
       () => {
         const unread: Array<unknown> = [];
-        const read: ObjectReader = value => {
+        return run(value => {
           try {
             return value?.kind === 'stream' ? value : this.objects.deref(value);
           } catch (error: unknown) {
@@ -867,41 +887,100 @@ class PaintWalker<G extends object, E extends object> {
             unread.push(error);
             return undefined;
           }
-        };
-        const space = event.colorSpaces[0]?.space;
-        const family = colorSpaceFamily(read, space);
-        // 8.6.6.3 and 8.6.6.4: the base of an Indexed space is its second item, and the alternate of a Separation or DeviceN space its third.
-        const at = family === 'Indexed' ? 1 : family === 'Separation' || family === 'DeviceN' ? 2 : undefined;
-        const given = space?.kind === 'array' && at !== undefined ? read(space.items[at]) : space;
-        const name = withoutParameters(given) ? colorSpaceFamily(read, given) : undefined;
-        const device = name === undefined ? undefined : deviceFamily(name);
-        if (device === undefined) {
-          return undefined;
-        }
-        if (this.imageSubstituteRevision !== this.objects.objectRevision) {
-          this.imageSubstituteRevision = this.objects.objectRevision;
-          this.imageSubstitutes = new WeakMap();
-        }
-        let byDevice = this.imageSubstitutes.get(event.resourceChain);
-        if (byDevice === undefined) {
-          byDevice = new Map();
-          this.imageSubstitutes.set(event.resourceChain, byDevice);
-        }
-        if (byDevice.has(device)) {
-          return byDevice.get(device);
-        }
-        const under = underDefaults(read, new DefaultColorSpaces(read), given, event.resourceChain);
-        const components = colorSpaceFamily(read, under.space) === 'ICCBased' ? componentCount(read, under.space) : undefined;
-        const substitute =
-          under.agreed && under.space === given && unread.length === 0
-            ? undefined
-            : under.agreed && components !== undefined
-              ? Object.freeze({ family: 'ICCBased' as const, components })
-              : 'unknown';
-        byDevice.set(device, substitute);
-        return substitute;
+        }, unread);
       },
     );
+  }
+
+  // See `PaintWalkHandle.shading`. A shading written directly where it is painted is copied once, however many paints show it.
+  private shading(event: PaintEvent, shape: DrawShape | undefined, owner: number): PaintShading | undefined {
+    const { sources } = event.context;
+    if (shape?.kind === 'shading') {
+      const entries = dictionaryOf(shape.shading);
+      return entries === undefined
+        ? undefined
+        : Object.freeze({
+            shading: this.sharedShading(shape.reference, entries),
+            pattern: false,
+            transform: this.transformIn(sources, event.state.ctm),
+            substitute: this.defaultSubstitute(event, event.colorSpaces[0]),
+          });
+    }
+    const pattern = event.colorSpaces[owner]?.pattern;
+    if (pattern === undefined) {
+      return undefined;
+    }
+    return this.aside(read => {
+      const dictionary = dictionaryOf(read(pattern.value));
+      const written = dictionary?.get(PATTERN_SHADING);
+      const entries = dictionaryOf(read(written));
+      if (numberOf(read(dictionary?.get(PATTERN_TYPE))) !== 2 || entries === undefined) {
+        return undefined;
+      }
+      // ISO 32000-1:2008, 8.7.2: the pattern matrix maps pattern space to the default space of the pattern's parent content stream; an entry that is not a matrix is the identity, as a renderer reads it.
+      const matrix = read(dictionary?.get(PATTERN_MATRIX));
+      const [a, b, c, d, e, f] = matrix?.kind === 'array' && matrix.items.length === 6 ? matrix.items.map(item => numberOf(read(item))) : [];
+      const placed: Matrix =
+        a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined ? IDENTITY : [a, b, c, d, e, f];
+      // The space the shading paints in follows the paint's own spaces (`PaintEvent.colorSpaces`).
+      const listed = event.spaceOf.findIndex((own, at) => own === owner && at !== owner);
+      return Object.freeze({
+        shading: this.sharedShading(written?.kind === 'reference' ? written : undefined, entries),
+        pattern: true,
+        transform: this.transformIn(sources, multiply(placed, pattern.parentState.ctm)),
+        substitute: this.defaultSubstitute(event, listed < 0 ? undefined : event.colorSpaces[listed]),
+      });
+    });
+  }
+
+  private sharedShading(reference: PdfReference | undefined, entries: PdfDictionaryEntries): PaintShading['shading'] {
+    if (reference !== undefined) {
+      return Object.freeze({ kind: 'reference', objectNumber: reference.objectNumber, generation: reference.generation });
+    }
+    let copy = this.directShadings.get(entries);
+    if (copy === undefined) {
+      copy = Object.freeze({ kind: 'dictionary', entries: cloneDictionaryCharged(entries, 'the shading', currentMeter()) });
+      this.directShadings.set(entries, copy);
+    }
+    return copy;
+  }
+
+  // See `PaintWalkHandle.imageSubstitute`, for the space `use` of a paint whose colour the walk does not resolve. Kept by the device family and the resource chain, which such paints share, so that an image drawn again reads no dictionary again.
+  private defaultSubstitute(event: PaintEvent, use: ColorSpaceUse | undefined): PaintColorSpace | 'unknown' | undefined {
+    return this.aside((read, unread) => {
+      const space = use?.space;
+      const family = colorSpaceFamily(read, space);
+      // 8.6.6.3 and 8.6.6.4: the base of an Indexed space is its second item, and the alternate of a Separation or DeviceN space its third.
+      const at = family === 'Indexed' ? 1 : family === 'Separation' || family === 'DeviceN' ? 2 : undefined;
+      const given = space?.kind === 'array' && at !== undefined ? read(space.items[at]) : space;
+      const name = withoutParameters(given) ? colorSpaceFamily(read, given) : undefined;
+      const device = name === undefined ? undefined : deviceFamily(name);
+      if (device === undefined) {
+        return undefined;
+      }
+      if (this.imageSubstituteRevision !== this.objects.objectRevision) {
+        this.imageSubstituteRevision = this.objects.objectRevision;
+        this.imageSubstitutes = new WeakMap();
+      }
+      let byDevice = this.imageSubstitutes.get(event.resourceChain);
+      if (byDevice === undefined) {
+        byDevice = new Map();
+        this.imageSubstitutes.set(event.resourceChain, byDevice);
+      }
+      if (byDevice.has(device)) {
+        return byDevice.get(device);
+      }
+      const under = underDefaults(read, new DefaultColorSpaces(read), given, event.resourceChain);
+      const components = colorSpaceFamily(read, under.space) === 'ICCBased' ? componentCount(read, under.space) : undefined;
+      const substitute =
+        under.agreed && under.space === given && unread.length === 0
+          ? undefined
+          : under.agreed && components !== undefined
+            ? Object.freeze({ family: 'ICCBased' as const, components })
+            : 'unknown';
+      byDevice.set(device, substitute);
+      return substitute;
+    });
   }
 
   // A colour in a space that is not Indexed or Pattern: a device space replaced by its Default space, components clamped to the space's ranges, and a spot space's alternate colour; `alternate` is set for the alternate space itself, which 8.6.6.4 says "may be any device or CIE-based colour space but may not be another special colour space".

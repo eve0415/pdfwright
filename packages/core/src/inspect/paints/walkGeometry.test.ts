@@ -658,6 +658,7 @@ const withoutGeometry = ({
   alphaConstant: _alphaConstant,
   ownBlendMode: _ownBlendMode,
   glyphs: _glyphs,
+  shading: _shading,
   ...paint
 }: GeometryPaint): PagePaint => paint;
 
@@ -1731,6 +1732,46 @@ describe('full-tint alternates and alpha constants', () => {
       ['fill', undefined],
       ['image-mask', undefined],
     ]);
+  });
+
+  // ISO 32000-1:2008, 8.7.2 and 8.7.4: sh places a shading by the CTM, and a shading pattern by its Matrix and the space of the content stream that names it, whatever the CTM at the paint.
+  it('gives a paint that shows a shading its reference or a copy of its dictionary, its matrix to the page and the space that replaces its own', () => {
+    const direct = '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 1 0]/Function 220 0 R>>';
+    const { paints } = walked(
+      bytesOf(
+        {
+          content: 'q 2 0 0 3 10 5 cm /S sh /D sh /Pattern cs /P scn /Pattern CS /P SCN 0 0 1 1 re B Q /Pattern cs /T scn 0 0 1 1 re f 0 0 0 1 k 0 0 1 1 re f',
+          resources: `/Shading<</S 221 0 R/D ${direct}>>/Pattern<</P<</PatternType 2/Matrix[4 0 0 4 1 1]/Shading 221 0 R>>/T<</PatternType 2/Shading ${direct}>>>>/ColorSpace<</DefaultCMYK 201 0 R>>`,
+        },
+        [
+          ...DEFAULT_SPACES,
+          { number: 220, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>' },
+          { number: 221, body: '<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 1 0]/Function 220 0 R>>' },
+        ],
+      ),
+    );
+    const reference = { kind: 'reference', objectNumber: 221, generation: 0 };
+    const [ctm, placed] = [
+      [2, 0, 0, 3, 10, 5],
+      [4, 0, 0, 4, 1, 1],
+    ];
+    expect(paints.map(({ operation, shading }) => [operation, shading?.shading.kind, shading?.pattern, shading?.transform, shading?.substitute])).toStrictEqual(
+      [
+        ['shading', 'reference', false, ctm, iccSpace(4)],
+        ['shading', 'dictionary', false, ctm, iccSpace(4)],
+        ['fill', 'reference', true, placed, iccSpace(4)],
+        ['stroke', 'reference', true, placed, iccSpace(4)],
+        ['fill', 'dictionary', true, [1, 0, 0, 1, 0, 0], iccSpace(4)],
+        ['fill', undefined, undefined, undefined, undefined],
+      ],
+    );
+    expect(paints[0]?.shading?.shading).toStrictEqual(reference);
+  });
+
+  it('gives no shading for a pattern that names none, and no warning', () => {
+    const { paints, walk } = walked(bytesOf({ content: '/Pattern cs /P scn 0 0 1 1 re f', resources: '/Pattern<</P<</PatternType 2/Shading 999 0 R>>>>' }));
+    expect(paints.map(({ shading }) => shading)).toStrictEqual([undefined]);
+    expect(walk.warnings.map(({ code }) => code)).not.toContain('bad-operands');
   });
 
   // The DeviceN space has one colorant and the tint transform of the Separations, so that only its family tells it apart.
