@@ -55,7 +55,7 @@ import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
 import { colorantText } from '../colorantName.ts';
 
 import { KeptResolutions } from './keptResolutions.ts';
-import { markBeforeColour, patternMark } from './paintMark.ts';
+import { isType3Text, markBeforeColour, ownSpaceCount, paintsInTextColour, patternMark, PendingType3Text, useOf } from './paintMark.ts';
 import { SpellingStreams } from './spellingStreams.ts';
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
@@ -341,9 +341,6 @@ const IDENTITY: NonNullable<PaintCommon['transform']> = Object.freeze([1, 0, 0, 
 // Whether a paint is in the cell of a tiling pattern drawn by a paint with `depth` sources, or nested in one: the cell adds one source to those of the paint drawing it.
 const inUnplacedCell = (sources: ReadonlyArray<ContentSource>, depth: number): boolean => sources[depth]?.kind === 'tiling-pattern';
 
-// The paint kinds that paint in the current colour, which a d1 glyph procedure gives the fill colour of the text (Table 113).
-const CURRENT_COLOUR: ReadonlySet<PaintEvent['kind']> = new Set(['fill', 'stroke', 'fill-stroke', 'text', 'image-mask', 'inline-image-mask']);
-
 type ResourceChain = PaintEvent['resourceChain'];
 
 // A colour space as paints carry it, and the ranges of its components, flattened as `componentRanges` gives them.
@@ -518,7 +515,7 @@ class PaintWalker<G extends object, E extends object> {
   private fullTints = new WeakMap<PdfObject, WeakMap<ResourceChain, PaintColour | undefined>>();
   private fullTintRevision = 0;
   // A Type 3 text paint in the fill colour, which a d1 glyph procedure's paints follow; when no procedure runs for it, it is reported once the walk is past it.
-  private pending: PaintEvent | undefined = undefined;
+  private readonly type3 = new PendingType3Text();
   // The number of sources of a paint that draws a tiling pattern under a current transformation matrix that is not finite, while its cell's paints, one source deeper, follow: the area the cell is replicated over has no position (ISO 32000-1:2008, 8.7.3.1), so they are reported without a transform.
   private unplacedCells: number | undefined = undefined;
   readonly warnings = new PageWarnings('with-repeats');
@@ -599,7 +596,7 @@ class PaintWalker<G extends object, E extends object> {
   }
 
   private report(depth: number, make: () => E): InterpretControl {
-    if (this.pending !== undefined && depth <= this.pending.context.sources.length && this.flush() === 'stop') {
+    if (this.type3.endsAt(depth) && this.flush() === 'stop') {
       return 'stop';
     }
     const control = this.visit(make());
@@ -1032,75 +1029,9 @@ class PaintWalker<G extends object, E extends object> {
       this.complete = false;
     }
     const extra = this.extension.fields(operation, event, shape, sequence, transform, owner);
-    if (transform === undefined && outcome.mark !== 'none') {
-      const { colour } = outcome;
-      return {
-        sequence,
-        operation,
-        inline,
-        alpha,
-        blendMode,
-        softMasked,
-        transfer,
-        overprint,
-        overprintMode,
-        hidden,
-        transform,
-        sources,
-        markedContent,
-        optionalContentGroups,
-        mark: 'unknown',
-        unknownBecause: 'geometry-not-finite',
-        colour,
-        ...extra,
-      };
-    }
-    if (outcome.mark === 'none') {
-      const { mark, noMarkBecause } = outcome;
-      return {
-        sequence,
-        operation,
-        inline,
-        alpha,
-        blendMode,
-        softMasked,
-        transfer,
-        overprint,
-        overprintMode,
-        hidden,
-        transform,
-        sources,
-        markedContent,
-        optionalContentGroups,
-        mark,
-        noMarkBecause,
-        ...extra,
-      };
-    }
-    if (outcome.mark === 'unknown') {
-      const { mark, unknownBecause, colour } = outcome;
-      return {
-        sequence,
-        operation,
-        inline,
-        alpha,
-        blendMode,
-        softMasked,
-        transfer,
-        overprint,
-        overprintMode,
-        hidden,
-        transform,
-        sources,
-        markedContent,
-        optionalContentGroups,
-        mark,
-        unknownBecause,
-        colour,
-        ...extra,
-      };
-    }
-    const { mark, colour } = outcome;
+    // A paint that marks has no position to mark under a matrix that is not finite.
+    const marked: Outcome =
+      transform === undefined && outcome.mark !== 'none' ? { mark: 'unknown', unknownBecause: 'geometry-not-finite', colour: outcome.colour } : outcome;
     return {
       sequence,
       operation,
@@ -1116,8 +1047,7 @@ class PaintWalker<G extends object, E extends object> {
       sources,
       markedContent,
       optionalContentGroups,
-      mark,
-      colour,
+      ...marked,
       ...extra,
     };
   }
@@ -1200,11 +1130,6 @@ class PaintWalker<G extends object, E extends object> {
     return same;
   }
 
-  // The colour space use an event's own space at `owner` paints in: a d1 glyph procedure's paints in the current colour are in the fill colour of the text (Table 113).
-  private useOf(event: PaintEvent, owner: number): ColorSpaceUse | undefined {
-    return event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind) ? event.state.fill : event.colorSpaces[owner];
-  }
-
   // The alternate colours at tint 1.0 kept for a Separation space object, by resource chain; an edit drops them all.
   private fullTintsUnder(space: PdfObject): WeakMap<ResourceChain, PaintColour | undefined> {
     if (this.fullTintRevision !== this.objects.objectRevision) {
@@ -1222,14 +1147,8 @@ class PaintWalker<G extends object, E extends object> {
   // See `PaintWalkHandle.fullTintAlternate`. Only a space `outcomeOf` resolved is looked up, from the resolution it kept: the walk builds an image or shading paint without resolving its space, and a Type 3 text paint in `flush`.
   private fullTintAlternate(event: PaintEvent, owner: number): PaintColour | undefined {
     const operation = this.operationOf(event, owner);
-    const use = this.useOf(event, owner);
-    if (
-      this.fullTintOf === undefined ||
-      use === undefined ||
-      operation === 'image' ||
-      operation === 'shading' ||
-      (event.kind === 'text' && event.state.font?.selection.isType3 === true)
-    ) {
+    const use = useOf(event, owner);
+    if (this.fullTintOf === undefined || use === undefined || operation === 'image' || operation === 'shading' || isType3Text(event)) {
       return undefined;
     }
     const resolution = this.resolutions.get(use)?.get(event.resourceChain);
@@ -1267,8 +1186,7 @@ class PaintWalker<G extends object, E extends object> {
 
   // A Type 3 text paint no procedure followed: its glyph's procedure is missing or cannot be read.
   private flush(): InterpretControl {
-    const { pending } = this;
-    this.pending = undefined;
+    const pending = this.type3.take();
     if (pending === undefined) {
       return undefined;
     }
@@ -1276,8 +1194,7 @@ class PaintWalker<G extends object, E extends object> {
   }
 
   paint(event: PaintEvent, shape: DrawShape | undefined): InterpretControl {
-    // A paint inside the glyph procedure of the pending paint, nested deeper, shows that the procedure ran; any other means it did not.
-    if (this.pending !== undefined && event.context.sources.length <= this.pending.context.sources.length && this.flush() === 'stop') {
+    if (this.type3.endsAt(event.context.sources.length) && this.flush() === 'stop') {
       return 'stop';
     }
     if (this.unplacedCells !== undefined && !inUnplacedCell(event.context.sources, this.unplacedCells)) {
@@ -1288,21 +1205,15 @@ class PaintWalker<G extends object, E extends object> {
       return undefined;
     }
     // 9.6.5, Table 113: a Type 3 glyph is painted by its procedure, whose paints follow; for a d1 glyph they are in the colour of the text.
-    if (event.kind === 'text' && event.state.font?.selection.isType3 === true) {
-      if (event.colorSpaces.length > 0) {
-        this.pending = event;
-      }
+    if (isType3Text(event)) {
+      this.type3.wait(event);
       return undefined;
     }
-    // The operation's own spaces come first in `colorSpaces`; the spaces patterns paint in follow.
-    let own = 0;
-    while (own < event.spaceOf.length && event.spaceOf[own] === own) {
-      own++;
-    }
-    const d1 = event.context.colour === 'd1-glyph' && CURRENT_COLOUR.has(event.kind);
-    for (let owner = 0; owner < Math.max(own, 1); owner++) {
+    const d1 = paintsInTextColour(event);
+    const owners = ownSpaceCount(event);
+    for (let owner = 0; owner < owners; owner++) {
       const operation = this.operationOf(event, owner);
-      let outcome = this.outcomeOf(event, operation, owner, this.useOf(event, owner));
+      let outcome = this.outcomeOf(event, operation, owner, useOf(event, owner));
       // 9.3.6 has a d1 glyph painted in the fill colour in every mode, but MuPDF 1.25.1 strokes it in the stroke colour where the mode strokes; where the two differ, the colour is unknown.
       if (d1 && outcome?.mark === 'colour' && STROKING_MODES.has(event.state.renderMode)) {
         const stroked = this.outcomeOf(event, operation, owner, event.state.stroke);
@@ -1330,13 +1241,11 @@ class PaintWalker<G extends object, E extends object> {
 
   // Whether a paint event with `shallowest` sources would end the wait as `paint` does; a draw of a form whose first walk made such an event is walked rather than skipped, so that the wait ends, and `visit` runs, where every draw ends it.
   endsWait(shallowest: number): boolean {
-    return this.pending !== undefined && shallowest <= this.pending.context.sources.length;
+    return this.type3.endsAt(shallowest);
   }
 
   drawn(event: DrawnEvent): InterpretControl {
-    if (this.pending?.sequence === event.paint) {
-      this.pending = undefined;
-    }
+    this.type3.drawn(event.paint);
     return undefined;
   }
 

@@ -11,6 +11,9 @@ import { DEFAULT_FONT_PROGRAM_BYTES } from '../../font/glyph/fontPrograms.ts';
 import { copyBytes, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES } from '../../font/glyph/glyphOutlineCache.ts';
 import { glyphOutlineOf } from '../../font/glyph/glyphPath.ts';
 
+/** The default for the `maxPathPoints` of `walkGeometry` and of a glyph outline reader: 16,777,216 points, 16 times the points one path may hold. */
+export const DEFAULT_MAX_PATH_POINTS = 16_777_216;
+
 type Unavailable = Extract<PaintGlyphOutline, { readonly kind: 'unavailable' }>;
 
 // One frozen value for each reason, shared by every glyph given it.

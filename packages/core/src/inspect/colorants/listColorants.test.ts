@@ -159,6 +159,22 @@ describe('painted colorants', () => {
     ]);
   });
 
+  // Table 113: a d1 glyph procedure's image mask is painted in the colour of the text, as its paths are.
+  it.each([
+    ['an image mask XObject', '/M Do'],
+    ['an inline image mask', 'BI /W 1 /H 1 /IM true ID \u0000 EI'],
+  ])('counts only the colour of the text for %s in a d1 glyph', (_name, mask) => {
+    const objects: Array<TestObject> = [
+      { number: 110, body: type3Font(`${SPACES}/XObject<</M 121 0 R>>`) },
+      { number: 111, body: streamBody('', `1000 0 0 0 750 750 d1 /CS2 cs 1 scn ${mask}`) },
+      { number: 121, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true', 'a') },
+    ];
+    expect(colorants('BT /T3 12 Tf /CS1 cs 1 scn (a) Tj ET', { resources: '/Font<</T3 110 0 R>>', objects })).toStrictEqual([
+      'Gold spot p=text,type3-glyph s= d=',
+      'Silver spot p= s= d=resources,d1-glyph',
+    ]);
+  });
+
   it('counts the fill colour of Type 3 text in every render mode but 3, and never its stroke colour', () => {
     const objects: Array<TestObject> = [
       { number: 110, body: type3Font(SPACES) },
@@ -1140,7 +1156,7 @@ describe('optional content', () => {
     ]).toStrictEqual(['Gold spot p= s=colour-space-only d=resources,hidden-optional-content', 'Gold spot p= s=invisible-text d=resources']);
   });
 
-  // 8.7.3.3: an uncoloured pattern paints its cell's shape in the base colour, and Table 113 a d1 glyph's shape in the colour of the text; where the cell or procedure paints only hidden content, neither colour reaches the page.
+  // 8.7.3.3: an uncoloured pattern paints its cell's shape in the base colour, and Table 113 a d1 glyph's shape in the colour of the text; where the cell or procedure paints only hidden content, neither colour reaches the page, and one that makes no paints hides nothing.
   it.each([
     [
       'an uncoloured tiling pattern whose cell paints only in hidden content',
@@ -1170,6 +1186,8 @@ describe('optional content', () => {
       '/OC /Off BDC 0 0 500 500 re f EMC 0 0 1000 1000 re f',
       'p=text,type3-glyph s= d=',
     ],
+    ['an uncoloured tiling pattern whose cell makes no paints', 'Tile', '/CSp cs 1 /P2 scn 0 0 10 10 re f', '0 0 10 10 re n', 'p=fill,pattern s= d='],
+    ['a d1 glyph whose procedure makes no paints', 'Gold', '/CS1 cs 1 scn BT /D1 10 Tf (a) Tj ET', '0 0 1000 1000 re n', 'p=text,type3-glyph s= d='],
   ])('reports the colour of %s', (_name, colorant, content, procedure, expected) => {
     const objects: ReadonlyArray<TestObject> = [
       ...GROUPS,
