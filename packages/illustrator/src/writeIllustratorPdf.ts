@@ -30,6 +30,7 @@ export interface WriteIllustratorPdfOptions {
  * Use attachIllustratorData for gradients, non-neutral object transparency, gray rasters and RGB-alternate spot rasters.
  * These raise IllustratorUnsupportedFeatureError with reasons illustrator-gradient, illustrator-object-transparency, illustrator-raster-gray and illustrator-raster-spot-alternate respectively.
  * A shown layer with `printable` `false` raises IllustratorUnsupportedFeatureError with reason `illustrator-layer-print`, because the page cannot mark a layer as not printing; `attachIllustratorData` writes such a layer.
+ * Artwork nested deeper than the 28 graphics state levels of a PDF page allow raises IllustratorValidationError with reason `illustrator-page-nesting`: a path can be drawn inside 8 nested groups or 26 nested clipping groups.
  * `toStream()` gives the file in chunks, so that it can be sent on without one array that holds it; leave the chunks unchanged, as `BufferedSavedPdf` describes.
  */
 export const saveIllustratorPdf = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): BufferedSavedPdf =>

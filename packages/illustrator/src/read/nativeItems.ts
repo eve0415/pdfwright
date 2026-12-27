@@ -44,6 +44,14 @@ interface Appearance {
   readonly blendMode: CodedBlendMode;
 }
 
+/** What follows an object that ends as a group does. */
+interface ObjectEnd {
+  /** The appearance of the object, or the construct that leaves it out. */
+  readonly appearance: Appearance | Unholdable;
+  /** Whether a named appearance after it is not the object's: it had one already, or a line other than an art dictionary stands between them. */
+  readonly closed: boolean;
+}
+
 // Whether a line starts an object: a path, a group, clipping group, compound path or plugin art after its Ae flag, a raster, a text object, or a sublayer.
 const isObjectStart = (line: string): boolean =>
   isPathStart(line) || /^\d+ Ae$/u.test(line) || line === '%AI5_File:' || line === '/AI11Text :' || line === '%AI5_BeginLayer';
@@ -68,14 +76,12 @@ interface ItemScope {
 /**
  * Reads what follows a group's `U`, a clipping group's `Q` or another object that ends the same way: art dictionaries, then either `9 () XW`, or state lines and `0 0 Xd` with an `n () XW` line, in which case a transparency line among those state lines belongs to the object, as the writer's `0 a k 0 0 Xy` does. State lines not followed by `0 0 Xd` set state for the objects after the object, except ambiguous non-neutral transparency. The raster state before %AI5_File: belongs to the raster. A named appearance, `n (name) XW`, or a transparency a group cannot hold leaves the object out.
  */
-const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending'], first: boolean): Appearance | Unholdable => {
+const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip', scope: ItemScope['ending'], first: boolean): ObjectEnd => {
   const neutral = { opacity: 1, isolated: false, blendMode: 'Normal' } as const;
-  state.loose = false;
-  state.named = false;
   skipArtDictionaries(cursor);
   if (peekLine(cursor) === '9 () XW') {
     cursor.takeLine();
-    return neutral;
+    return { appearance: neutral, closed: false };
   }
   const before = state.graphic.transparency;
   const beforeAmbiguous = state.ambiguous.has('transparency');
@@ -83,6 +89,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
   const beforeUnused = state.unusedTransparency;
   state.unusedTransparency = undefined;
   let transparency: LineRecord | undefined;
+  let closed = false;
   // The writer's layer opacity lines end the layer, not the group.
   while (!isWriterLayerTrailer(cursor)) {
     const record = cursor.peek();
@@ -107,7 +114,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     if (!consumeStateLine(cursor, state)) {
       break;
     }
-    state.loose ||= line !== ART_DICTIONARY;
+    closed ||= line !== ART_DICTIONARY;
   }
   if (peekLine(cursor) !== '0 0 Xd') {
     // Without 0 0 Xd, a transparency line here may be the object's or the next object's, so only the neutral one is read, as state for the objects after it.
@@ -119,9 +126,8 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
       throw unsupported(`native transparency line ${beforeUnused.text} is used by no object`, beforeUnused.offset);
     }
     state.unusedTransparency ??= beforeUnused;
-    return neutral;
+    return { appearance: neutral, closed };
   }
-  state.loose = false;
   cursor.takeLine();
   const appearance = cursor.takeRecord();
   const named = isNamedAppearance(appearance.text);
@@ -140,7 +146,7 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     const clipOpacity = CLIP_OR_LAYER_OPACITY.exec(line.text)?.[1];
     if (clipOpacity !== undefined) {
       // The page applies ca and CA to a non-isolated, non-knockout transparency form containing the clip (ISO 32000-1:2008, 11.6.6).
-      return { opacity: unitOf(clipOpacity, line.offset, 'clipping group opacity'), isolated: false, blendMode: 'Normal' };
+      return { appearance: { opacity: unitOf(clipOpacity, line.offset, 'clipping group opacity'), isolated: false, blendMode: 'Normal' }, closed: false };
     }
   }
   // A line under a blend mode code other than 0 in the shape the writer gives the object's opacity is the object's own, as that line is under the code 0, so it leaves the object alone out.
@@ -152,17 +158,19 @@ const readGroupEnd = (cursor: Cursor, state: LayerState, kind: 'group' | 'clip',
     throw unsupported(`unsupported native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}`, line.offset);
   }
   if (named) {
-    state.named = true;
-    return { skip: 'appearance', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} with a named appearance` };
+    return { appearance: { skip: 'appearance', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} with a named appearance` }, closed: true };
   }
   if (line === undefined) {
-    return neutral;
+    return { appearance: neutral, closed: false };
   }
   const blendMode = kind === 'group' && group !== null ? blendModeOfCode(Number(group[1])) : undefined;
   if (group !== null && blendMode !== undefined) {
-    return { opacity: unitOf(group[2], line.offset, 'group opacity'), isolated: group[3] === '1', blendMode };
+    return { appearance: { opacity: unitOf(group[2], line.offset, 'group opacity'), isolated: group[3] === '1', blendMode }, closed: false };
   }
-  return { skip: 'object-transparency', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}` };
+  return {
+    appearance: { skip: 'object-transparency', description: `native ${kind === 'clip' ? 'clipping group' : 'group'} transparency ${line.text}` },
+    closed: false,
+  };
 };
 
 /** The clipping path that ends a clipping group's items, or the construct it is part of, which leaves the whole clipping group out. */
@@ -232,8 +240,11 @@ const isPluginSource = (cursor: Cursor): boolean => {
   return count >= 4 && beforeLast === '%_U' && last === '%_9 () XW' && !isNamedAppearance(after);
 };
 
-/** One object as read: an item, a clipping path with the offset a misplaced one is refused at, or a construct the model cannot hold. */
-type ObjectRead = { readonly item: Item<Uint8Array> } | { readonly clip: ClipRead; readonly at: number } | Unholdable;
+/** One object as read: a clipping path with the offset a misplaced one is refused at, or an item or a construct the model cannot hold, with `closed` as in ObjectEnd. */
+type ObjectRead =
+  | { readonly clip: ClipRead; readonly at: number }
+  | { readonly item: Item<Uint8Array>; readonly closed: boolean }
+  | (Unholdable & { readonly closed: boolean });
 
 // Reads the object that starts at the cursor, whole, with every state line in it; `first` tells whether no object precedes it in its run of items.
 const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerState, log: SkipLog, first: boolean): ObjectRead => {
@@ -253,24 +264,24 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
       const clipped = parseItems(cursor, { ending: 'clip', depth: depth + 1 }, state, log);
       expectLine(cursor, 'Q');
       closeClipState(state);
-      const end = readGroupEnd(cursor, state, 'clip', ending, first);
+      const { appearance, closed } = readGroupEnd(cursor, state, 'clip', ending, first);
       if (clipped.clip === undefined) {
         throw unsupported('native clipping group has no clipping path', opening.offset);
       }
       if ('skip' in clipped.clip) {
-        return clipped.clip;
+        return { ...clipped.clip, closed };
       }
-      if ('skip' in end) {
-        return end;
+      if ('skip' in appearance) {
+        return { ...appearance, closed };
       }
       const clip = { kind: 'clipGroup', locked, clip: clipped.clip.geometry, items: clipped.items } as const;
       // Return an emptied clip without an opacity group so the caller keeps its inner skip counts.
-      if (end.opacity === 1 || (clip.items.length === 0 && log.mark() !== mark)) {
-        return { item: clip };
+      if (appearance.opacity === 1 || (clip.items.length === 0 && log.mark() !== mark)) {
+        return { item: clip, closed };
       }
       state.wrapsClip = true;
       state.groupOffsets.set(clip, offset);
-      return { item: { kind: 'group', locked, ...end, items: [clip] } };
+      return { item: { kind: 'group', locked, ...appearance, items: [clip] }, closed };
     }
     if (opening.text === 'u') {
       const grouped = parseItems(cursor, { ending: 'group', depth: depth + 1, clipObject: ending === 'clip' }, state, log);
@@ -281,45 +292,47 @@ const readObject = (cursor: Cursor, { ending, depth }: ItemScope, state: LayerSt
         expectLine(cursor, '9 () XW');
         return { clip: grouped.clip, at: offset };
       }
-      const end = readGroupEnd(cursor, state, 'group', ending, first);
-      return 'skip' in end ? end : { item: { kind: 'group', locked, items: grouped.items, ...end } };
+      const { appearance, closed } = readGroupEnd(cursor, state, 'group', ending, first);
+      return 'skip' in appearance ? { ...appearance, closed } : { item: { kind: 'group', locked, items: grouped.items, ...appearance }, closed };
     }
     if (opening.text === '*u') {
       const compound = parseCompoundPath(cursor, state, depth);
       if ('skip' in compound) {
         return compound.clip
           ? { clip: { skip: compound.skip, description: compound.description }, at: offset }
-          : { skip: compound.skip, description: compound.description };
+          : { skip: compound.skip, description: compound.description, closed: false };
       }
       const { geometry, drawing } = compound;
-      return drawing.painting === undefined ? { clip: { geometry }, at: offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
+      return drawing.painting === undefined
+        ? { clip: { geometry }, at: offset }
+        : { item: pathItem(geometry, drawing.painting, drawing.locked), closed: false };
     }
     checkPluginLine(opening);
-    readGroupEnd(cursor, state, 'group', ending, first);
-    return PLUGIN;
+    return { ...PLUGIN, closed: readGroupEnd(cursor, state, 'group', ending, first).closed };
   }
   if (isPathStart(line)) {
     const object = parsePathObject(cursor, state);
     const drawing = drawingOf(object, state);
     // A 1 Xw between the anchor count and the first point hides the path it stands in, as a lock line there locks it.
     if (state.hidden) {
-      return isClipEnding(object.ending) ? { clip: HIDDEN, at: object.operator.offset } : HIDDEN;
+      return isClipEnding(object.ending) ? { clip: HIDDEN, at: object.operator.offset } : { ...HIDDEN, closed: false };
     }
     if ('skip' in drawing) {
       // A clipping path left out takes its clipping group with it.
-      return isClipEnding(object.ending) ? { clip: drawing, at: object.operator.offset } : drawing;
+      return isClipEnding(object.ending) ? { clip: drawing, at: object.operator.offset } : { ...drawing, closed: false };
     }
     const geometry: PathGeometry = { subpaths: [object.subpath], fillRule: drawing.fillRule };
-    return drawing.painting === undefined ? { clip: { geometry }, at: object.operator.offset } : { item: pathItem(geometry, drawing.painting, drawing.locked) };
+    return drawing.painting === undefined
+      ? { clip: { geometry }, at: object.operator.offset }
+      : { item: pathItem(geometry, drawing.painting, drawing.locked), closed: false };
   }
   if (line === '%AI5_File:') {
     const raster = parseRaster(cursor, state);
-    return 'skip' in raster ? raster : { item: raster };
+    return 'skip' in raster ? { ...raster, closed: false } : { item: raster, closed: false };
   }
   if (line === '/AI11Text :') {
     skipTextRecord(cursor);
-    readGroupEnd(cursor, state, 'group', ending, first);
-    return { skip: 'text', description: 'native text object' };
+    return { skip: 'text', description: 'native text object', closed: readGroupEnd(cursor, state, 'group', ending, first).closed };
   }
   throw unsupported(`unknown native layer operator ${line}`, offset);
 };
@@ -330,8 +343,6 @@ interface Previous {
   readonly mark: ReturnType<SkipLog['mark']>;
   readonly itemBytes: number;
   readonly kept: boolean;
-  /** Whether a named appearance followed it already. */
-  readonly named: boolean;
   /** Whether it is a group left out because skips emptied it, rather than for a kind of its own. */
   readonly emptied: boolean;
 }
@@ -341,12 +352,13 @@ export const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, 
   checkDepth(cursor.at(), depth);
   const items: Array<Item<Uint8Array>> = [];
   let previous: Previous | undefined;
-  // Whether a line other than an art dictionary stands between the previous object and the cursor.
-  let apart = false;
+  // Whether a named appearance at the cursor is not the previous object's, as in ObjectEnd.
+  let closed = false;
   let first: number | undefined;
   // A named appearance belongs to the object right before it, which is left out whole, with any construct counted inside it; an object already left out for a kind of its own stays counted under that kind.
   const leaveOutPrevious = (last: Previous): void => {
-    previous = { ...last, kept: false, named: true, emptied: false };
+    previous = { ...last, kept: false, emptied: false };
+    closed = true;
     if (!last.kept && !last.emptied) {
       return;
     }
@@ -367,7 +379,7 @@ export const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, 
       return { items, clip: undefined, first };
     }
     if (consumeStateLine(cursor, state)) {
-      apart ||= line !== ART_DICTIONARY;
+      closed ||= line !== ART_DICTIONARY;
       continue;
     }
     first ??= offset;
@@ -401,21 +413,19 @@ export const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, 
       checkPluginLine(cursor.takeRecord());
       skipArtDictionaries(cursor);
       expectLine(cursor, '9 () XW');
-      state.loose = false;
-      state.named = false;
-      apart = false;
+      closed = false;
       log.refuse(left.skip, offset, left.description);
       if (drawn.clip !== undefined) {
         finishClipItems(cursor, ending, drawnAt);
         return { items, clip: left, first };
       }
       log.skip(left.skip, offset, left.description);
-      previous = { offset, mark, itemBytes, kept: false, named: false, emptied: false };
+      previous = { offset, mark, itemBytes, kept: false, emptied: false };
       continue;
     }
     if (line.startsWith('%_') || isNamedAppearance(line)) {
       // An object with an effect is written as a group holding the art the effect draws, then its source art commented out with %_, then its named appearance, as observed in files saved by Illustrator 28 to 31; one without an effect has the named appearance right after it.
-      if (previous === undefined || previous.named || apart) {
+      if (previous === undefined || closed) {
         throw unsupported(line.startsWith('%_') ? `unknown native layer operator ${line}` : 'named native appearances are unsupported', offset);
       }
       while (peekLine(cursor)?.startsWith('%_') === true) {
@@ -436,10 +446,6 @@ export const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, 
     }
     holdItem(state, OBJECT_BYTES);
     const read = readObject(cursor, scope, state, log, previous === undefined);
-    apart = state.loose;
-    const { named } = state;
-    state.loose = false;
-    state.named = false;
     if ('clip' in read) {
       // A clipping group's clipping path may be the only object of a group that is the clipping group's last object.
       if (ending === 'group' && scope.clipObject === true && previous === undefined) {
@@ -453,23 +459,24 @@ export const parseItems = (cursor: Cursor, scope: ItemScope, state: LayerState, 
       // A clipping path is never left out alone: the clipping group goes with it.
       return { items, clip: hidden ? HIDDEN : read.clip, first };
     }
+    ({ closed } = read);
     if (hidden || 'skip' in read) {
       const { skip, description } = 'skip' in read && !hidden ? read : HIDDEN;
       releaseItems(state, itemBytes);
       log.rollback(mark);
       log.skip(skip, offset, description);
-      previous = { offset, mark, itemBytes, kept: false, named, emptied: false };
+      previous = { offset, mark, itemBytes, kept: false, emptied: false };
     } else if ((read.item.kind === 'group' || read.item.kind === 'clipGroup') && read.item.items.length === 0 && log.mark() !== mark) {
       releaseItems(state, itemBytes);
       // Keep the inner skip counts for a group emptied by skips.
       log.skip('emptied-group', offset, 'native group whose items were all left out');
-      previous = { offset, mark, itemBytes, kept: false, named: false, emptied: true };
+      previous = { offset, mark, itemBytes, kept: false, emptied: true };
     } else {
       if (read.item.kind === 'group' || read.item.kind === 'clipGroup') {
         state.groupOffsets.set(read.item, offset);
       }
       items.push(read.item);
-      previous = { offset, mark, itemBytes, kept: true, named: false, emptied: false };
+      previous = { offset, mark, itemBytes, kept: true, emptied: false };
     }
   }
 };

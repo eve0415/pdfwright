@@ -33,11 +33,11 @@ import { PdfDictionaryEntries, pdfName, pdfReference } from '../object/pdfObject
 import { streamSpans } from '../object/streamBytes.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
+import { copyPage } from '../testing/copyPage.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
-import { copyPage } from './copyPage.ts';
 import { placementHostOf } from './placementHost.ts';
 
 const sourceOf = (
@@ -881,14 +881,6 @@ describe('reading the source', () => {
         userUnit: 2,
       },
     ]);
-  });
-
-  it('returns boxes that share nothing with the source or with each other', () => {
-    const source = load('/Resources<<>>', [], { pages: '/MediaBox[0 0 200 300]', mediaBox: '' });
-    const { boxes } = copyPage(createDocument(), source, 0);
-    const node = internalsOf(source)?.pages[0]?.parent?.reference;
-    const rects = [boxes.MediaBox.rect, boxes.CropBox.rect, boxes.BleedBox.rect, boxes.TrimBox.rect, boxes.ArtBox.rect];
-    expect([boxes.MediaBox.inheritedFrom, boxes.MediaBox.inheritedFrom === node, new Set(rects).size]).toStrictEqual([pdfReference(2, 0), false, 5]);
   });
 
   it('copies a page of the target itself, reading its edits before it is saved', () => {

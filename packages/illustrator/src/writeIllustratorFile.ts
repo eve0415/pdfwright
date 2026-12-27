@@ -13,6 +13,7 @@ import { createRasterPlaneStore } from './model/rasterPlanes.ts';
 import { rasterVanishesOnPage, vanishesOnPage } from './model/validateDocument.ts';
 import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
+import { refuseDeepItems } from './page/pageNesting.ts';
 import { compositesNeutrally } from './syntax/blendModeCodes.ts';
 
 const checkFractionDigits = (fractionDigits: number | undefined): void => {
@@ -117,6 +118,7 @@ export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIl
   for (const layer of model.layers) {
     checkPageItems(layer.items, fractionDigits ?? 5);
   }
+  refuseDeepItems(model, fractionDigits ?? 5);
   const compatibility = options.compatibility ?? 'pdf';
   const planes = createRasterPlaneStore();
   const document = createDocument(documentOptions(model, options));

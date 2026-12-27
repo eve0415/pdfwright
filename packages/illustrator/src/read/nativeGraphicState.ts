@@ -62,10 +62,6 @@ export interface LayerState extends LayerHeld {
   lock: boolean;
   /** Set by an item-level `1 Xw` and cleared by `0 Xw`: an object that starts while it is set, or a path that has it set between its anchor count and its first point, is hidden. */
   hidden: boolean;
-  /** Whether the end of the object read last was followed by a state line other than an art dictionary that belongs to no object. */
-  loose: boolean;
-  /** Whether the object read last ended with a named appearance. */
-  named: boolean;
   fillRule: FillRule | undefined;
   /** The graphic state at each open `q` and the values ambiguous there, innermost last. */
   readonly saved: Array<{ readonly graphic: GraphicState; readonly ambiguous: ReadonlySet<GraphicKey> }>;
@@ -105,8 +101,6 @@ export const initialLayerState = (lock: boolean, registration: RegistrationNames
   },
   lock,
   hidden: false,
-  loose: false,
-  named: false,
   fillRule: undefined,
   saved: [],
   ambiguous: new Set(),

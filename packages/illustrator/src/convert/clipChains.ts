@@ -2,7 +2,7 @@ import type { RefusedConstruct } from './pageItems.ts';
 import type { PaintClip, PaintTransparencyGroup } from '@pdfwright/core/inspect';
 
 import { hasSegment } from '../geometry/pathGeometry.ts';
-import { PAGE_NESTING } from '../page/drawPage.ts';
+import { PAGE_NESTING } from '../page/pageNesting.ts';
 
 import { glyphRefusal, glyphsHaveSegment } from './convertText.ts';
 
