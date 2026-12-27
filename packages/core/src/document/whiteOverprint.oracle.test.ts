@@ -6,8 +6,10 @@ import { describe, expect, it } from 'vitest';
 
 import { readPlate, renderPlates, renderRgbPixel } from '../../../../scripts/plateOracle.ts';
 import { pt } from '../length/length.ts';
+import { buildPdf, streamBody } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
+import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -46,6 +48,24 @@ const makeStencilPdf = (mode: 0 | 1): Uint8Array => {
   return document.save().toBytes();
 };
 
+// A page in a DeviceCMYK group whose content is `contents`, or that has none, with the graphics state /G that turns overprint on in mode 1.
+const makeLoadedPdf = (contents: string): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 40 20]>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/Group<</S/Transparency/CS/DeviceCMYK>>/Resources<</ExtGState<</G<</op true/OP true/OPM 1>>>>>>${contents === '' ? '' : '/Contents 4 0 R'}>>`,
+        },
+        { number: 4, body: streamBody('', contents) },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
 describe('white overprint plates', () => {
   it('leaves cyan under an acknowledged white stencil in OPM 1 and knocks it out in OPM 0', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-white-stencil-'));
@@ -61,6 +81,40 @@ describe('white overprint plates', () => {
       expect(one.outside).toBeGreaterThan(250);
       expect(zero.inside).toBeLessThan(5);
       expect(zero.outside).toBeGreaterThan(250);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('knocks cyan out under white appended without isolation to a page with no content, and not after content that leaves OPM 1 on', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-white-append-'));
+    try {
+      const printed = async (contents: string): Promise<{ readonly cyan: number; readonly red: number }> => {
+        const document = loadDocument(makeLoadedPdf(contents));
+        document.page(0).appendContent(
+          content => {
+            content.fillColor(cmyk(1, 0, 0, 0));
+            content.path(p => p.rect(0, 0, 40, 20));
+            content.fill('nonzero');
+            content.fillColor(cmyk(0, 0, 0, 0));
+            content.path(p => p.rect(10, 0, 20, 20));
+            // The page's own content is not read, so white after it is written only when acknowledged.
+            content.fill('nonzero', { acknowledgeInvisibleOverprint: contents !== '' });
+          },
+          { isolate: false },
+        );
+        const name = contents === '' ? 'blank' : 'overprinting';
+        const file = path.join(directory, `${name}.pdf`);
+        await writeFile(file, document.save().toBytes());
+        const plate = await readPlate(await renderPlates(file, path.join(directory, name), true), new TextEncoder().encode('Cyan'));
+        const [red] = await renderRgbPixel(file, path.join(directory, `${name}.pam`), 20, 10);
+        return { cyan: plate.inkAt(20, 10), red };
+      };
+      const [blank, overprinting] = [await printed(''), await printed('/G gs')];
+      expect(blank.cyan).toBeLessThan(5);
+      expect(blank.red).toBeGreaterThan(250);
+      expect(overprinting.cyan).toBeGreaterThan(250);
+      expect(overprinting.red).toBeLessThan(5);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

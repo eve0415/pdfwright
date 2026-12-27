@@ -1,5 +1,5 @@
 {
-  "revision": 137,
+  "revision": 138,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -471,6 +471,8 @@
     "compareDocuments.contentAgain": 81719,
     "convertToCmyk.filterNames": 451332,
     "compareDocuments.editedWhileRead": 65534,
-    "compareDocuments.sharedAfterEdit": 18381
+    "compareDocuments.sharedAfterEdit": 18381,
+    "addResource.heldPages": 111525,
+    "addResource.editedElsewhere": 5422
   }
 }

@@ -512,7 +512,7 @@ class LoadedPdf implements LoadedDocument {
   };
   private readonly features: ContentFeatures = { transparency: false, optionalContentVersion: 0 };
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
-  private readonly settledStreams: ContentContext['settledStreams'] = new Map();
+  private readonly knownStreams: ContentContext['knownStreams'] = new Map();
   private readonly editKeys: ContentContext['editKeys'] = new WeakMap();
   private readonly softMasks: ContentContext['softMasks'] = new SoftMasks();
   private readonly layers: LoadedLayers = { groups: [], written: undefined };
@@ -748,7 +748,7 @@ class LoadedPdf implements LoadedDocument {
         placed: this.placed,
         fractionDigits: DEFAULT_FRACTION_DIGITS,
         features: this.features,
-        settledStreams: this.settledStreams,
+        knownStreams: this.knownStreams,
         editKeys: this.editKeys,
         softMasks: this.softMasks,
         isolation: items => isolationOf(this.internals, items),

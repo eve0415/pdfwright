@@ -660,6 +660,11 @@ export class ObjectStore {
     });
   }
 
+  /** What the two object streams used last cost, without which reading objects of two streams in turn, as pages and their Resources can be, decodes one for each object. `dropHeld` drops them after everything else. */
+  get lastUsedBytes(): number {
+    return [...this.pinned.values()].slice(-2).reduce((bytes, { cost }) => bytes + cost, 0);
+  }
+
   // Drops what the caches keep until they cost at most `limit` or keep nothing.
   private dropPast(limit: number): void {
     while (this.heldCost() > limit && this.dropOldest()) {
