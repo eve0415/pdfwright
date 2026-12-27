@@ -12,7 +12,7 @@ import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { PlannedSpace } from './shadingSpace.ts';
 import type { ConvertedCmykFunction, StitchedChildren } from './stitchCmykFunction.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -42,6 +42,7 @@ export interface ShadingConversionReport {
 
 interface ShadingContext {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly intent?: RenderingIntent | undefined;
@@ -60,6 +61,7 @@ interface PlannedFunction {
 /** What writing keeps: the new object of each converted function. */
 interface ShadingWriter {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly functions: Map<ConvertedCmykFunction, PdfReference>;
 }
 
@@ -115,8 +117,6 @@ const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
 };
 
-const documentInternals = (document: LoadedDocument): DocumentInternals => internalsOf(document) ?? invalid('document internals are unavailable');
-
 const intentOf = ({ options, intent }: ShadingContext): RenderingIntent =>
   options.intent === undefined || options.intent === 'document' ? (intent ?? 'relativeColorimetric') : options.intent;
 
@@ -125,7 +125,7 @@ const planShading = (
   reference: PdfReference | undefined,
   shading: Extract<PdfObject, { kind: 'dictionary' }>,
 ): ShadingPlan | undefined => {
-  const internals = documentInternals(context.document);
+  const { internals } = context;
   const type = integerIn(internals, shading.entries.get(SHADING_TYPE));
   if (type === undefined || type < 1 || type > 3) {
     return undefined;
@@ -185,10 +185,7 @@ const planShading = (
 };
 
 const scanResources = (context: ShadingContext, found: ShadingItems, plans: Map<number, ShadingPlan>, usage: ShadingIntents): void => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   for (const items of [found.shadings, found.patternShadings]) {
     for (const reference of items.take(context.resources)) {
       const shading = plans.has(reference.objectNumber) ? undefined : internals.objects.deref(reference);
@@ -213,10 +210,7 @@ const directPatternPlans = (
   plans: Map<number, PatternShadingPlan>,
   usage: ShadingIntents,
 ): void => {
-  const internals = internalsOf(context.document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const { internals } = context;
   for (const value of patterns.take(context.resources)) {
     const direct = plans.has(value.objectNumber) ? undefined : patternShading(internals.objects, value);
     if (direct?.kind !== 'dictionary') {
@@ -278,7 +272,7 @@ const planPageShadings = (context: ShadingContext, page: PageResources, state: D
   const { plans, found: known, walked, usage } = state;
   let found = known.get(page.key);
   if (found === undefined) {
-    found = directShadings(documentInternals(context.document), page.entries, walked);
+    found = directShadings(context.internals, page.entries, walked);
     known.set(page.key, found);
   } else {
     // Every page that shares the dictionary looks the intent of each up again.
@@ -304,7 +298,7 @@ const carrierShadingPlans = (
   page: { index: number; reference: PdfReference },
   state: { seen: CarrierSeen; usage: ShadingIntents; walked: Set<string> },
 ): Array<CarrierShadingPlans> => {
-  const internals = documentInternals(context.document);
+  const { internals } = context;
   return resourceCarriers(internals, { ...page, resources: context.resources }, state.seen).flatMap(carrier => {
     const { resources, key } = carrier;
     const plans = directShadings(internals, resources, state.walked).flatMap(direct =>
@@ -334,7 +328,7 @@ const convertedResources = (
   original: PdfDictionaryEntries,
   { plans, discarded }: { readonly plans: ReadonlyArray<DirectShadingPlan>; readonly discarded: Array<PdfReference> },
 ): PdfDictionaryEntries => {
-  const internals = documentInternals(writer.document);
+  const { internals } = writer;
   const resources = new PdfDictionaryEntries(original.entries());
   for (const key of [SHADING, PATTERN]) {
     const held = plans.filter(({ direct }) => (direct.pattern === undefined) === (key === SHADING));
@@ -398,10 +392,7 @@ export const convertShadings = (
   usage: ShadingIntents = shadingIntents(document, options),
   spots: SpotSpaces = spotSpaces(document),
 ): ShadingConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    return invalid('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const found = shadingItems(internals.objects, 'dictionary');
   const directPatterns = directPatternItems(internals.objects);
   const plans = new Map<number, ShadingPlan>();
@@ -409,7 +400,7 @@ export const convertShadings = (
   const direct: DirectShadings = { plans: new Map(), found: new Map(), walked: new Set() };
   const carrierDirect: Array<CarrierShadingPlans> = [];
   const seenCarriers = carrierSeen();
-  const shared = { document, options, functions: new Map<string, PlannedFunction>(), children: new Map(), spots };
+  const shared = { document, internals, options, functions: new Map<string, PlannedFunction>(), children: new Map(), spots };
   const visit = ({ resources }: ResourceVisit): void => {
     scanResources({ ...shared, resources }, found, plans, usage);
     directPatternPlans({ ...shared, resources }, directPatterns, patternPlans, usage);
@@ -435,7 +426,7 @@ export const convertShadings = (
     ...carrierDirect.flatMap(carrier => carrier.plans.map(item => item.shading)),
   ];
   const discarded: Array<PdfReference> = [];
-  const writer: ShadingWriter = { document, functions: new Map() };
+  const writer: ShadingWriter = { document, internals, functions: new Map() };
   for (const plan of plans.values()) {
     if (plan.reference === undefined) {
       return invalid('indirect shading reference is missing');

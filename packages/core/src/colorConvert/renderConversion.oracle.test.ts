@@ -86,7 +86,7 @@ const mesh = (colors: ReadonlyArray<ReadonlyArray<number>>): Uint8Array => {
     }
     writer.alignByte();
   }
-  return writer.finish(1024);
+  return writer.finish();
 };
 
 const meshPdf = (colorSpace: 'DeviceRGB' | 'DeviceCMYK', data: Uint8Array, bits?: { coordinate: number; flag: number }) =>

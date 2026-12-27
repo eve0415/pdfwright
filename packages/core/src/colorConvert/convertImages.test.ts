@@ -197,6 +197,114 @@ describe('maxImageBytes', () => {
   });
 });
 
+// Two rows of two RGB pixels, every byte different, so that a byte read out of place shows.
+const samples = Uint8Array.of(10, 200, 30, 90, 40, 250, 5, 60, 120, 220, 15, 80);
+const size = '/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceRGB';
+// The converted samples of an image of that size whose other entries are `entries`.
+const converted = (entries: string, data: Uint8Array): Uint8Array => {
+  const document = loadDocument(drawing(`${size}${entries}`, data));
+  convertToCmyk(document, CONVERSION);
+  return loadDocument(document.save().toBytes()).decodeStream(pdfReference(5, 0)).data;
+};
+
+// Rows of `length` bytes after the PNG Up predictor (tag 2), the first against a row of zeros.
+const up = (length: number): Uint8Array =>
+  Uint8Array.from(
+    Array.from({ length: samples.length / length }, (_, row) => [
+      2,
+      ...samples.subarray(row * length, (row + 1) * length).map((value, index) => value - (row === 0 ? 0 : (samples[(row - 1) * length + index] ?? 0))),
+    ]).flat(),
+  );
+
+// ISO 32000-1:2008, 7.4.4.3, Table 8: a predictor's Colors and Columns give its rows, which need not be the image's.
+describe('an image whose predictor rows differ in length from its own', () => {
+  const chains = [
+    { chain: 'Flate', filter: '/FlateDecode', parameters: (columns: string) => columns, encode: (data: Uint8Array) => deflateZlib(data) },
+    {
+      chain: 'ASCIIHex and Flate',
+      filter: '[/ASCIIHexDecode/FlateDecode]',
+      parameters: (columns: string) => `[null ${columns}]`,
+      encode: (data: Uint8Array) => latin1Bytes(`${deflateZlib(data).toHex()}>`),
+    },
+  ];
+
+  it.each(chains.flatMap(chain => [3, 12].map(length => ({ ...chain, length }))))(
+    'converts the same samples from predictor rows of $length bytes in a $chain chain',
+    ({ filter, parameters, encode, length }) => {
+      const columns = `<</Predictor 12/Colors 3/Columns ${String(length / 3)}>>`;
+      expect(converted(`/Filter${filter}/DecodeParms${parameters(columns)}`, encode(up(length)))).toStrictEqual(converted('', samples));
+    },
+  );
+
+  // ISO 32000-1:2008, 7.3.8.2, Table 5: DecodeParms holds the parameters of the filters, so without one there is nothing it applies to.
+  it('leaves the samples of an unfiltered image as they are whatever predictor its DecodeParms names', () => {
+    expect(converted('/DecodeParms<</Predictor 2/Colors 3/Columns 2>>', samples)).toStrictEqual(converted('', samples));
+  });
+
+  // TIFF Predictor 2 adds each component to the one a pixel to its left, and starts again at each of its own rows, here twice as long as the image's.
+  it('undoes TIFF prediction along the predictor rows rather than the image rows', () => {
+    const differences = samples.map((value, index) => value - (index < 3 ? 0 : (samples[index - 3] ?? 0)));
+    expect(converted('/Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 3/Columns 4>>', deflateZlib(differences))).toStrictEqual(converted('', samples));
+  });
+
+  // The data that decodes is what the dimensions call for: a tag with no byte of a row after it decodes to nothing, and one byte more does not.
+  it.each(chains)('accepts a tag after the last predictor row in a $chain chain, and refuses a byte after that tag', ({ filter, parameters, encode }) => {
+    const entries = `/Filter${filter}/DecodeParms${parameters('<</Predictor 12/Colors 3/Columns 2>>')}`;
+    expect(converted(entries, encode(Uint8Array.of(...up(6), 2)))).toStrictEqual(converted('', samples));
+    expect(() => converted(entries, encode(Uint8Array.of(...up(6), 2, 0)))).toThrow(
+      expect.objectContaining({ name: 'ValidationError', reason: 'color-space' }),
+    );
+  });
+});
+
+const hexed = (bytes: Uint8Array): Uint8Array => latin1Bytes(`${bytes.toHex()}>`);
+
+describe('an image whose data does not decode to its rows', () => {
+  it.each([
+    ['holds a byte too few', '/Filter/ASCIIHexDecode', hexed(samples.subarray(1)), 'ValidationError', 'color-space'],
+    ['holds a byte too many', '/Filter/ASCIIHexDecode', hexed(Uint8Array.of(...samples, 0)), 'ValidationError', 'color-space'],
+    ['holds a character that is no hexadecimal digit', '/Filter/ASCIIHexDecode', latin1Bytes('0g>'), 'ParseError', 'stream-data'],
+    ['ends inside a run', '/Filter/RunLengthDecode', Uint8Array.of(11, ...samples.subarray(1)), 'ParseError', 'stream-data'],
+    ['ends inside a deflate block', '/Filter/FlateDecode', deflateZlib(samples).subarray(0, 8), 'ParseError', 'stream-data'],
+    ['is behind a filter that is not decoded', '/Filter/CCITTFaxDecode', samples, 'UnsupportedFeatureError', 'stream-filter'],
+    ['is behind a Crypt filter that needs decryption', '/Filter/Crypt/DecodeParms<</Name/StdCF>>', samples, 'UnsupportedFeatureError', 'crypt-filter'],
+    ['has a Filter that is not a name', '/Filter 1', samples, 'ValidationError', 'color-space'],
+    ['has DecodeParms of another type', '/Filter/FlateDecode/DecodeParms false', deflateZlib(samples), 'ParseError', 'stream-filter'],
+    ['has a Columns that is not an integer', '/Filter/FlateDecode/DecodeParms<</Columns 1.5>>', deflateZlib(samples), 'ParseError', 'stream-filter'],
+  ])('is refused when it %s', (_, entries, data, name, reason) => {
+    expect(() => converted(entries, data)).toThrow(expect.objectContaining({ name, reason }));
+  });
+
+  it('is converted through 32 filters and refused behind 33', () => {
+    const through = (filters: number): Uint8Array => {
+      let data = samples;
+      for (let made = 0; made < filters; made++) {
+        data = deflateZlib(data);
+      }
+      return converted(`/Filter[${'/FlateDecode'.repeat(filters)}]`, data);
+    };
+    expect(through(32)).toStrictEqual(converted('', samples));
+    expect(() => through(33)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'render-filter-stages' }));
+  });
+
+  it('is converted from a predictor row of 4 MiB and refused with one a byte longer', () => {
+    const predicted = (columns: number): Uint8Array =>
+      converted(`/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns ${String(columns)}>>`, deflateZlib(Uint8Array.of(0, ...samples)));
+    expect(predicted(4_194_304)).toStrictEqual(converted('', samples));
+    expect(() => predicted(4_194_305)).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'predictor-row-bytes' }));
+  });
+
+  // The data holds a byte of that row, which only a predictor that is accepted finds too short.
+  it.each([
+    ['reads a predictor row as long as an image row of more than 4 MiB', 4_194_306, 'ValidationError', 'color-space'],
+    ['refuses a predictor row a byte longer than an image row of more than 4 MiB', 4_194_307, 'ResourceLimitError', 'predictor-row-bytes'],
+  ])('%s', (_, columns, name, reason) => {
+    const entries = `/Width 1398102/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns ${String(columns)}>>`;
+    const document = loadDocument(drawing(entries, deflateZlib(Uint8Array.of(0, 1))), { maxDecodedBytes: 2 ** 26 });
+    expect(() => convertToCmyk(document, CONVERSION)).toThrow(expect.objectContaining({ name, reason }));
+  });
+});
+
 // The calls that converting makes to shouldStop for an image whose zlib stream begins with `empty` empty stored blocks (RFC 1951, 3.2.4) before the one block that holds its samples.
 const asked = (empty: number): number => {
   const encoded = deflateZlib(Uint8Array.of(10, 20, 30));

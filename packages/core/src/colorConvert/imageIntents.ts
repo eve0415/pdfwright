@@ -6,7 +6,7 @@ import type { PdfReference } from '../object/pdfObject.ts';
 import type { PaintPlan } from './paintScan.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -50,10 +50,7 @@ const paintedIntents = ({ objects }: DocumentInternals, plan: PaintPlan): Painte
 
 /** Finds the intents of images: that of the options, or with `document` that of the image's Intent entry or else the one in force where the content that `plan` follows paints it, relativeColorimetric for an image that content does not paint. The content is followed when the first image is asked for. */
 export const imageIntents = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): ImageIntents => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const { intent } = options;
   if (intent !== undefined && intent !== 'document') {
     return () => intent;

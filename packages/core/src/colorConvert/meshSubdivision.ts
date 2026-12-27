@@ -5,15 +5,13 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import { deltaE2000 } from '../color/deltaE2000.ts';
 import { labEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
-import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { vectorLength } from '../number/vectorLength.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { MeshBitReader } from './meshBits.ts';
-import { MeshBitWriter } from './meshBitWriter.ts';
+import { MeshBitWriter, meshCeilingExceeded } from './meshBitWriter.ts';
 
-export const MAX_MESH_SUBDIVISION_DEPTH = 6;
-export const MAX_MESH_OUTPUT_BYTES: number = 4 * 1024 * 1024;
+const MAX_MESH_SUBDIVISION_DEPTH = 6;
 
 interface Vertex {
   readonly x: number;
@@ -47,6 +45,12 @@ interface VertexRecord {
 }
 
 type Triangle = readonly [Vertex, Vertex, Vertex];
+
+/** The most bytes a refined mesh is written in, and the triangles that fit in them. */
+interface Ceiling {
+  readonly bytes: number;
+  readonly triangles: number;
+}
 
 /** The control points of a cubic Bézier curve. */
 type Curve = readonly [Point, Point, Point, Point];
@@ -107,14 +111,14 @@ const readVertex = (reader: MeshBitReader, options: MeshSubdivisionOptions): Ver
   return { vertex: { x, y, rgb, cmyk: converted(options.transform, rgb) }, flag };
 };
 
-const pushTriangle = (triangles: Array<Triangle>, triangle: Triangle, maxTriangles: number): void => {
-  if (triangles.length >= maxTriangles) {
-    throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
+const pushTriangle = (triangles: Array<Triangle>, triangle: Triangle, ceiling: Ceiling): void => {
+  if (triangles.length >= ceiling.triangles) {
+    throw meshCeilingExceeded(ceiling.bytes);
   }
   triangles.push(triangle);
 };
 
-const latticeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<Triangle> => {
+const latticeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions, ceiling: Ceiling): ReadonlyArray<Triangle> => {
   const triangles: Array<Triangle> = [];
   const perRow = options.verticesPerRow;
   if (perRow === undefined || perRow < 2) {
@@ -123,8 +127,8 @@ const latticeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions
   const vertices: Array<Vertex> = [];
   while (reader.remainingBits > 0) {
     vertices.push(readVertex(reader, options).vertex);
-    if (vertices.length > maxTriangles + 2) {
-      throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
+    if (vertices.length > ceiling.triangles + 2) {
+      throw meshCeilingExceeded(ceiling.bytes);
     }
   }
   if (vertices.length < perRow * 2 || vertices.length % perRow !== 0) {
@@ -141,14 +145,14 @@ const latticeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions
         throw new ParseError('lattice mesh vertex is missing', 0);
       }
       // ISO 32000-1:2008, 8.7.4.5.6: each lattice cell uses these two vertex triplets.
-      pushTriangle(triangles, [a, b, c], maxTriangles);
-      pushTriangle(triangles, [b, c, d], maxTriangles);
+      pushTriangle(triangles, [a, b, c], ceiling);
+      pushTriangle(triangles, [b, c, d], ceiling);
     }
   }
   return triangles;
 };
 
-const freeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<Triangle> => {
+const freeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions, ceiling: Ceiling): ReadonlyArray<Triangle> => {
   const triangles: Array<Triangle> = [];
   let pending: Array<Vertex> = [];
   let previous: Triangle | undefined;
@@ -161,13 +165,13 @@ const freeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions, m
       pending.push(vertex);
       if (pending.length === 3) {
         previous = [pending[0] ?? vertex, pending[1] ?? vertex, pending[2] ?? vertex];
-        pushTriangle(triangles, previous, maxTriangles);
+        pushTriangle(triangles, previous, ceiling);
         pending = [];
       }
       continue;
     }
     previous = flag === 1 ? [previous[1], previous[2], vertex] : [previous[0], previous[2], vertex];
-    pushTriangle(triangles, previous, maxTriangles);
+    pushTriangle(triangles, previous, ceiling);
   }
   if (pending.length > 0 || triangles.length === 0) {
     throw new ParseError('free-form mesh has incomplete triangles', 0);
@@ -444,7 +448,7 @@ const patchTriangles = (
     });
 };
 
-const readPatches = (reader: MeshBitReader, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<Patch> => {
+const readPatches = (reader: MeshBitReader, options: MeshSubdivisionOptions, ceiling: Ceiling): ReadonlyArray<Patch> => {
   const read: Array<Patch> = [];
   let previous: Patch | undefined;
   while (reader.remainingBits > 0) {
@@ -464,8 +468,8 @@ const readPatches = (reader: MeshBitReader, options: MeshSubdivisionOptions, max
     reader.alignByte();
     previous = { points, colors };
     // Each patch becomes two triangles or more.
-    if ((read.length + 1) * 2 > maxTriangles) {
-      throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
+    if ((read.length + 1) * 2 > ceiling.triangles) {
+      throw meshCeilingExceeded(ceiling.bytes);
     }
     read.push(previous);
   }
@@ -475,19 +479,19 @@ const readPatches = (reader: MeshBitReader, options: MeshSubdivisionOptions, max
   return read;
 };
 
-const trianglesOf = (data: Uint8Array, options: MeshSubdivisionOptions, maxTriangles: number): ReadonlyArray<SourceTriangle> => {
+const trianglesOf = (data: Uint8Array, options: MeshSubdivisionOptions, ceiling: Ceiling): ReadonlyArray<SourceTriangle> => {
   const reader = new MeshBitReader(data);
   if (options.type === 4 || options.type === 5) {
     const read = options.type === 4 ? freeTriangles : latticeTriangles;
-    return read(reader, options, maxTriangles).map(triangle => ({ triangle, misshapen: false }));
+    return read(reader, options, ceiling).map(triangle => ({ triangle, misshapen: false }));
   }
-  const patches = readPatches(reader, options, maxTriangles);
+  const patches = readPatches(reader, options, ceiling);
   const tolerance = shapeTolerance(patches);
   const triangles: Array<SourceTriangle> = [];
   for (const patch of patches) {
     const refined = patchTriangles(patch, options, tolerance);
-    if (triangles.length + refined.length > maxTriangles) {
-      throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
+    if (triangles.length + refined.length > ceiling.triangles) {
+      throw meshCeilingExceeded(ceiling.bytes);
     }
     triangles.push(...refined);
   }
@@ -533,17 +537,17 @@ const encodeCoordinate = (value: number, bits: number, range: { low: number; hig
 export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions): SubdividedMesh => {
   const coordinateBits = Math.max(options.coordinateBits, 16);
   const componentBits = Math.max(options.componentBits, 8);
-  const writer = new MeshBitWriter();
+  const writer = new MeshBitWriter(options.maxBytes);
   const lab = labEvaluator(options.destination, 'relativeColorimetric', options.lut8LabEncoding ?? 'icc');
   const recordBytes = Math.ceil((8 + 2 * coordinateBits + 4 * componentBits) / 8);
-  const maxTriangles = Math.floor(options.maxBytes / (recordBytes * 3));
+  const ceiling: Ceiling = { triangles: Math.floor(options.maxBytes / (recordBytes * 3)), bytes: options.maxBytes };
   let outputBytes = 0;
   let triangleCount = 0;
   let cappedTriangles = 0;
   const emit = (triangle: Triangle): void => {
     outputBytes += recordBytes * 3;
     if (outputBytes > options.maxBytes) {
-      throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
+      throw meshCeilingExceeded(options.maxBytes);
     }
     for (const vertex of triangle) {
       writer.write(8, 0);
@@ -558,7 +562,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
     triangleCount++;
   };
   // ISO 32000-1:2008, 8.7.4.5.5: a later triangle is painted over an earlier one, so the next one to write is kept last.
-  const pending = trianglesOf(data, options, maxTriangles)
+  const pending = trianglesOf(data, options, ceiling)
     .map(source => ({ ...source, depth: 0 }))
     .toReversed();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
@@ -577,7 +581,7 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
     );
     if (error > 0.5 && depth < MAX_MESH_SUBDIVISION_DEPTH) {
       if ((pending.length + 4 + triangleCount) * recordBytes * 3 > options.maxBytes) {
-        throw new ResourceLimitError('mesh-working-bytes', 'mesh subdivision exceeds maxMeshOutputBytes');
+        throw meshCeilingExceeded(options.maxBytes);
       }
       pending.push(
         { triangle: [ca, bc, c], misshapen, depth: depth + 1 },
@@ -592,5 +596,5 @@ export const subdivideMesh = (data: Uint8Array, options: MeshSubdivisionOptions)
       emit(triangle);
     }
   }
-  return { data: writer.finish(options.maxBytes), coordinateBits, componentBits, triangles: triangleCount, cappedTriangles };
+  return { data: writer.finish(), coordinateBits, componentBits, triangles: triangleCount, cappedTriangles };
 };

@@ -2,10 +2,9 @@ import type { ColorSource } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { DeclaredImage, StreamProducer } from '../document/editedObjects.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { PredictorParameters } from '../filter/predictor.ts';
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { CategoryItems } from './categoryItems.ts';
 import type { ImageIntents } from './imageIntents.ts';
@@ -13,34 +12,35 @@ import type { RowMatte } from './imageRows.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { undoPredictor } from '../filter/predictor.ts';
-import { decodedBytes } from '../filter/readStream.ts';
+import { cutRows } from '../filter/cutRows.ts';
+import { readStreamFilterChain } from '../filter/decodeStream.ts';
+import { streamedChunks } from '../filter/streamedChunks.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
-import { inflateStreamChunksOnce } from '../flate/inflate.ts';
 import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { numberOf } from '../object/objectValues.ts';
+import { latin1, numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
-import { memoryStreamBytes, streamSpans } from '../object/streamBytes.ts';
-import { chargeImage, currentMeter } from '../operation/operation.ts';
+import { memoryStreamBytes } from '../object/streamBytes.ts';
+import { chargeImage, runningMeter } from '../operation/operation.ts';
 
 import { imageItems } from './categoryItems.ts';
 import { conversionTransform, noteAmbiguousJpeg } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chargedRows, chargeImageRead, drainRows } from './drainRows.ts';
 import { imageIntents } from './imageIntents.ts';
-import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
+import { convertImageRow, readImageSample } from './imageRows.ts';
 import { jpxColorFamily } from './jpxColor.ts';
 import { pageResources, pagesWalk } from './pageResources.ts';
 import { iccBasedRgb } from './profileObjects.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
+import { CONVERSION_WORKING_BYTES } from './workingBytes.ts';
 
 export interface ImageConversionReport {
   readonly converted: number;
@@ -59,19 +59,20 @@ export interface ResourceSurvey {
   shadings: boolean;
 }
 
-interface ImagePlan {
+interface ImageTarget {
   readonly reference: PdfReference;
   readonly image: PdfStream;
-  readonly source: SourceSpace;
-  readonly filter: 'DCTDecode' | 'JPXDecode' | undefined;
-  readonly converted: StreamProducer | undefined;
-  readonly stencil: StreamProducer | undefined;
-  readonly outputBits: number | undefined;
-  readonly explicitColorSpace: PdfDirectObject | undefined;
-  readonly matte: SoftMaskMatte | undefined;
-  /** Whether the image was converted from a JPEG whose colour transform was assumed. */
-  readonly ambiguousTransform?: boolean;
 }
+
+/** An image whose compressed data stays, tagged where it names no colour space of its own. */
+interface KeptImagePlan extends ImageTarget {
+  readonly kind: 'kept';
+  readonly source: SourceSpace;
+  readonly filter: 'DCTDecode' | 'JPXDecode';
+  readonly explicitColorSpace: PdfDirectObject | undefined;
+}
+
+type ImagePlan = KeptImagePlan | ConvertedImagePlan;
 
 interface ImageScan {
   readonly document: LoadedDocument;
@@ -92,7 +93,13 @@ interface EncodedImageData {
   readonly bits: number;
   readonly stencil: StreamProducer | undefined;
   readonly matte: SoftMaskMatte | undefined;
+  /** Whether the samples come from a JPEG whose colour transform was assumed. */
   readonly ambiguousTransform?: boolean;
+}
+
+/** An image whose samples are written anew in DeviceCMYK. */
+interface ConvertedImagePlan extends ImageTarget, EncodedImageData {
+  readonly kind: 'converted';
 }
 
 interface ImageGeometry {
@@ -132,7 +139,6 @@ const BITS = pdfName('BitsPerComponent').bytes;
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
-const MAX_IMAGE_WORKING_BYTES = 4 * 1024 * 1024;
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -326,116 +332,69 @@ const imageGeometry = (scan: ImageScan, image: PdfStream, space: SourceSpace): I
   return { width, height, bits, channels, inputRow, outputBits, ranges, matte };
 };
 
-const imagePredictor = (scan: ImageScan, image: PdfStream): PredictorParameters => {
-  const parameters = deref(scan, image.dictionary.get(DECODE_PARMS));
-  const parms = parameters?.kind === 'array' ? deref(scan, parameters.items[0]) : parameters;
-  const predictorValue = parms?.kind === 'dictionary' ? deref(scan, parms.entries.get(pdfName('Predictor').bytes)) : undefined;
-  const colorsValue = parms?.kind === 'dictionary' ? deref(scan, parms.entries.get(pdfName('Colors').bytes)) : undefined;
-  const bitsValue = parms?.kind === 'dictionary' ? deref(scan, parms.entries.get(pdfName('BitsPerComponent').bytes)) : undefined;
-  const columnsValue = parms?.kind === 'dictionary' ? deref(scan, parms.entries.get(pdfName('Columns').bytes)) : undefined;
-  return {
-    predictor: predictorValue?.kind === 'integer' ? predictorValue.value : 1,
-    colors: colorsValue?.kind === 'integer' ? colorsValue.value : 1,
-    bitsPerComponent: bitsValue?.kind === 'integer' ? bitsValue.value : 8,
-    columns: columnsValue?.kind === 'integer' ? columnsValue.value : 1,
-  };
+// The stages of a chain are at most MAX_FILTER_STAGES of a fixed size each, and a predictor's rows are bounded by maxPredictorRowBytes and grow only as bytes arrive, so nothing more is counted.
+const UNCOUNTED = { reserve: (): void => undefined, release: (): void => undefined };
+
+// Only the stop checks, for a read whose output is the rows themselves, which the image budget holds.
+const STOPS_ONLY: WorkMeter = {
+  get remaining(): number {
+    return runningMeter.remaining;
+  },
+  charge: (): void => undefined,
+  refuse: (): never => runningMeter.refuse(),
+  poll: (): void => {
+    runningMeter.poll();
+  },
+  pollWhenDue: (pending?: number): void => {
+    runningMeter.pollWhenDue(pending);
+  },
 };
 
-class ImageChunkCursor {
-  private readonly iterator: Iterator<Uint8Array>;
-  private current: IteratorResult<Uint8Array>;
-  private position = 0;
+const wrongLength = (): never => invalid('decoded image length does not match its dimensions');
 
-  constructor(chunks: Iterable<Uint8Array>) {
-    this.iterator = chunks[Symbol.iterator]();
-    this.current = this.iterator.next();
-  }
-
-  private advance(): void {
-    while (this.current.done !== true && this.position === this.current.value.length) {
-      this.current = this.iterator.next();
-      this.position = 0;
-    }
-  }
-
-  take(length: number): Uint8Array {
-    const output = allocateBytes(length, 'an encoded image row');
-    let filled = 0;
-    while (filled < length) {
-      this.advance();
-      if (this.current.done === true) {
-        return invalid('decoded image length does not match its dimensions');
-      }
-      const count = Math.min(this.current.value.length - this.position, length - filled);
-      output.set(this.current.value.subarray(this.position, this.position + count), filled);
-      this.position += count;
-      filled += count;
-    }
-    return output;
-  }
-
-  hasMore(): boolean {
-    this.advance();
-    return this.current.done !== true;
-  }
-}
-
-const flateImageChunks = function* (data: StreamBytes, expected: number): Generator<Uint8Array> {
+/** The rows of `image`, decoded as they are read, refusing data that does not decode to the bytes of `geometry.height` rows (ISO 32000-1:2008, 8.9.3). */
+const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageGeometry): Generator<Uint8Array> {
+  const size = geometry.inputRow;
+  const expected = size * geometry.height;
+  const lookUp = (value: PdfDirectObject | undefined) => deref(scan, value);
+  const filters = readStreamFilterChain(image, lookUp, latin1);
+  chargeImageRead({ image: geometry, declared: expected, encoded: image.data });
+  // No data, or a lone FlateDecode, gives the rows and nothing besides them but the tags of a predictor; any other chain is charged what each filter produces, which the rows do not bound.
+  const rowsAlone = filters.length === 0 || (filters.length === 1 && filters[0]?.name === 'FlateDecode');
+  const chunks = streamedChunks(image.data, filters, {
+    meter: rowsAlone ? STOPS_ONLY : runningMeter,
+    memory: UNCOUNTED,
+    deref: lookUp,
+    // The trailer warnings of FlateDecode leave the rows usable.
+    warn: () => undefined,
+    readOn: () => false,
+    // ISO 32000-1:2008, 7.4.4.3, Table 8: a predictor's rows come from its own parameters, so they need not be the image's.
+    maxPredictorRowBytes: Math.max(size, CONVERSION_WORKING_BYTES),
+  })[Symbol.iterator]();
+  let length = 0;
+  const pull = (): IteratorResult<Uint8Array> => {
+    const step = chunks.next();
+    length += step.done === true ? 0 : step.value.length;
+    return step;
+  };
   try {
-    // The rows are charged by chargeImageRead, so the meter here only runs the stop checks.
-    yield* inflateStreamChunksOnce(data, { maxOutputBytes: expected, meter: undefined, stops: currentMeter() });
+    // cutRows stops at the last row without closing the chunks, so that what follows it can be looked for.
+    yield* cutRows({ [Symbol.iterator]: () => ({ next: pull }) }, size, geometry.height);
+    // No further than the first chunk past the rows.
+    let ended = false;
+    while (!ended && length <= expected) {
+      ended = pull().done === true;
+    }
   } catch (error: unknown) {
-    // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
-    // Only the inflater's output limit means that; a failed or refused read of the source and a spent budget pass through.
-    if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
-      invalid('decoded image length does not match its dimensions');
+    if (error instanceof ParseError && error.reason === 'image-truncated') {
+      wrongLength();
     }
     throw error;
+  } finally {
+    chunks.return(undefined);
   }
-};
-
-const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageGeometry): Generator<Uint8Array> {
-  const filters = filterNames(scan, image);
-  const settings = imagePredictor(scan, image);
-  const encodedRow = geometry.inputRow + (settings.predictor >= 10 ? 1 : 0);
-  const expected = encodedRow * geometry.height;
-  // Other filters charge their encoded input through decodeStream.
-  const flate = filters.length === 1 && filters[0] === 'FlateDecode';
-  if (filters.length > 0 && !flate) {
-    chargeImage(geometry, geometry.inputRow * geometry.height);
-    const data = decodedBytes(scan.internals, image);
-    if (typeof data === 'string') {
-      throw new ValidationError(`image data cannot be decoded: ${data}`, 'color-space');
-    }
-    if (data.byteLength !== geometry.inputRow * geometry.height) {
-      invalid('decoded image length does not match its dimensions');
-    }
-    yield* imageByteRows(data, geometry.inputRow);
-    return;
-  }
-  chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
-  const chunks = flate ? flateImageChunks(image.data, expected) : streamSpans(image.data);
-  const cursor = new ImageChunkCursor(chunks);
-  let previous: Uint8Array = allocateBytes(geometry.inputRow, 'the row before the first image row');
-  for (let row = 0; row < geometry.height; row++) {
-    const encoded = cursor.take(encodedRow);
-    let decoded: Uint8Array = encoded;
-    if (settings.predictor >= 10) {
-      const pair = allocateBytes(geometry.inputRow + 1 + encodedRow, 'an image row and the row before it');
-      pair.set(previous, 1);
-      pair.set(encoded, geometry.inputRow + 1);
-      decoded = undoPredictor(pair, settings, undefined).subarray(geometry.inputRow);
-    } else if (settings.predictor !== 1) {
-      decoded = undoPredictor(encoded, settings, undefined);
-    }
-    if (decoded.length !== geometry.inputRow) {
-      invalid('decoded image row has the wrong width');
-    }
-    previous = decoded;
-    yield decoded;
-  }
-  if (cursor.hasMore()) {
-    invalid('decoded image length does not match its dimensions');
+  if (length !== expected) {
+    wrongLength();
   }
 };
 
@@ -559,7 +518,7 @@ const transcodeJpegImage = (
     return invalid('JPEG image BitsPerComponent must be 8');
   }
   // ISO 32000-1:2008, 7.4.8, Table 13: DecodeParms ColorTransform applies only when Adobe APP14 does not override it.
-  const maxRowBytes = Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES);
+  const maxRowBytes = Math.min(scan.internals.maxDecodedBytes, CONVERSION_WORKING_BYTES);
   const colorTransform = jpegColorTransform(scan, image);
   const { maxDecodedBytes } = scan.internals;
   const read = { image: geometry, declared: 3 * geometry.width * geometry.height, encoded: image.data };
@@ -619,7 +578,7 @@ const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; ima
   if (scan.seen.has(reference.objectNumber)) {
     return;
   }
-  const family = jpxColorFamily(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES));
+  const family = jpxColorFamily(image.data, Math.min(scan.internals.maxDecodedBytes, CONVERSION_WORKING_BYTES));
   if (family === undefined) {
     throw new UnsupportedFeatureError('JPX image has no classifiable colour space', 'jpx-color-space');
   }
@@ -630,17 +589,7 @@ const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; ima
   if (scan.options.compressedRgbImages === 'refuse' || scan.options.compressedRgbImages === 'transcode') {
     throw new UnsupportedFeatureError('compressed RGB image conversion is unavailable', 'compressed-rgb-image');
   }
-  scan.plans.push({
-    reference,
-    image,
-    source: { kind: 'untouched' },
-    filter: 'JPXDecode',
-    converted: undefined,
-    stencil: undefined,
-    outputBits: undefined,
-    explicitColorSpace: undefined,
-    matte: undefined,
-  });
+  scan.plans.push({ kind: 'kept', reference, image, source: { kind: 'untouched' }, filter: 'JPXDecode', explicitColorSpace: undefined });
 };
 
 const planCompressedRgb = (
@@ -662,39 +611,17 @@ const planCompressedRgb = (
     if (input.filter !== 'DCTDecode' || input.filters.length !== 1) {
       throw new UnsupportedFeatureError('only a single DCTDecode filter can be transcoded', 'compressed-rgb-image');
     }
-    const converted = transcodeJpegImage(scan, input);
-    scan.plans.push({
-      reference: input.reference,
-      image: input.image,
-      source: input.space,
-      filter: undefined,
-      converted: converted.data,
-      stencil: converted.stencil,
-      outputBits: converted.bits,
-      explicitColorSpace: undefined,
-      matte: converted.matte,
-      ambiguousTransform: converted.ambiguousTransform ?? false,
-    });
+    scan.plans.push({ kind: 'converted', reference: input.reference, image: input.image, ...transcodeJpegImage(scan, input) });
     return;
   }
-  if (input.space.kind === 'rgb' && input.space.source.kind === 'icc' && input.space.source.profile.bytes.length > MAX_IMAGE_WORKING_BYTES) {
-    throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(MAX_IMAGE_WORKING_BYTES)} bytes)`);
+  if (input.space.kind === 'rgb' && input.space.source.kind === 'icc' && input.space.source.profile.bytes.length > CONVERSION_WORKING_BYTES) {
+    throw new ResourceLimitError('image-working-bytes', `RGB image profile exceeds the in-memory ceiling (${String(CONVERSION_WORKING_BYTES)} bytes)`);
   }
   const explicitColorSpace =
     deref(scan, input.color)?.kind === 'name' && input.space.kind === 'rgb' && input.space.source.kind === 'calRGB'
       ? explicitDefaultRgb(scan, input.resources)
       : undefined;
-  scan.plans.push({
-    reference: input.reference,
-    image: input.image,
-    source: input.space,
-    filter: input.filter,
-    converted: undefined,
-    stencil: undefined,
-    outputBits: undefined,
-    explicitColorSpace,
-    matte: undefined,
-  });
+  scan.plans.push({ kind: 'kept', reference: input.reference, image: input.image, source: input.space, filter: input.filter, explicitColorSpace });
 };
 
 const planImage = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }, resources: PdfDictionaryEntries): void => {
@@ -743,18 +670,7 @@ const planImage = (scan: ImageScan, target: { reference: PdfReference; image: Pd
     planCompressedRgb(scan, { reference, image, space, filter: compressed, color, resources, filters });
     return;
   }
-  const converted = convertPixels(scan, image, { space, reference });
-  scan.plans.push({
-    reference,
-    image,
-    source: space,
-    filter: undefined,
-    converted: converted.data,
-    stencil: converted.stencil,
-    outputBits: converted.bits,
-    explicitColorSpace: undefined,
-    matte: converted.matte,
-  });
+  scan.plans.push({ kind: 'converted', reference, image, ...convertPixels(scan, image, { space, reference }) });
 };
 
 const scanResources = (scan: ImageScan, resources: PdfDictionaryEntries): void => {
@@ -770,7 +686,7 @@ const scanResources = (scan: ImageScan, resources: PdfDictionaryEntries): void =
   }
 };
 
-const addStencil = (scan: ImageScan, plan: ImagePlan): PdfReference | undefined => {
+const addStencil = (scan: ImageScan, plan: ConvertedImagePlan): PdfReference | undefined => {
   if (plan.stencil === undefined) {
     return undefined;
   }
@@ -807,7 +723,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
   let changed = false;
   for (const plan of scan.plans) {
     const dictionary = new PdfDictionaryEntries(plan.image.dictionary.entries());
-    if (plan.filter !== undefined) {
+    if (plan.kind === 'kept') {
       let tagged: 'added' | 'existing' | 'jpx-colr' = 'existing';
       if (plan.source.kind === 'rgb' && plan.source.source.kind === 'icc' && deref(scan, dictionary.get(COLOR_SPACE))?.kind === 'name') {
         dictionary.set(COLOR_SPACE, iccBasedRgb(scan.document, scan.internals, plan.source.source.profile));
@@ -826,11 +742,8 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
       keptRgbImages.push({ ref: plan.reference, filter: plan.filter, tagged });
       continue;
     }
-    if (plan.converted === undefined || plan.outputBits === undefined) {
-      throw new ValidationError('converted image has no data', 'color-space');
-    }
     dictionary.set(COLOR_SPACE, pdfName('DeviceCMYK'));
-    dictionary.set(BITS, pdfInteger(plan.outputBits));
+    dictionary.set(BITS, pdfInteger(plan.bits));
     setFlateEncoded(dictionary);
     dictionary.delete(DECODE);
     const stencil = addStencil(scan, plan);
@@ -841,7 +754,7 @@ const applyPlans = (scan: ImageScan): ImageConversionReport => {
       dictionary.set(SOFT_MASK, unblendedSoftMask(scan, plan.matte, softMaskCopies));
       discarded.push(plan.matte.reference);
     }
-    scan.internals.objects.setProduced(plan.reference, dictionary, plan.converted);
+    scan.internals.objects.setProduced(plan.reference, dictionary, plan.data);
     if (plan.ambiguousTransform === true) {
       noteAmbiguousJpeg(scan.options, plan.reference);
     }
@@ -864,10 +777,7 @@ export const convertImages = (
   intents: ImageIntents = imageIntents(document, options),
   survey?: ResourceSurvey,
 ): ImageConversionReport => {
-  const internals = internalsOf(document);
-  if (internals === undefined) {
-    throw new ValidationError('document internals are unavailable');
-  }
+  const internals = requireInternals(document);
   const scan: ImageScan = {
     document,
     internals,

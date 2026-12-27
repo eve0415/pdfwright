@@ -15,7 +15,7 @@ import type { SpotConversionReport } from './convertSpots.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { PageRewriteReport } from './rewritePage.ts';
 
-import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
+import { requireInternals, withDocumentOperation } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { preparePdfX4Pages } from '../pdfx/preparePages.ts';
@@ -81,10 +81,7 @@ export const convertToCmyk = (document: LoadedDocument, options: ConvertToCmykOp
     const checkProfiles = checkConversionRefusals(document, outputProfile, { outputIntent: policy });
     const conversion: RewriteColorOptions = { ...options, sourceRgbProfile, outputProfile };
     const pdfx = options.pdfx !== undefined && options.pdfx !== false;
-    const internals = internalsOf(document);
-    if (internals === undefined) {
-      throw new ValidationError('document internals are unavailable');
-    }
+    const internals = requireInternals(document);
     const previous = internals.objects.fork();
     const version = internals.pdfX4VersionState();
     try {

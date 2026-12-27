@@ -75,6 +75,8 @@ const expectedInputs = {
   convertedImageFallbackSource: '1d6212172f56eb73d28d043e864ce07166fadbb6abc6b443b0d74e973baeb3cc',
   sharedPagesSource: '3a5dffe53b82b3b0bdfb0f870c47d07a63c7e230f8833e4d0edba362677de1d1',
   matteSource: 'c6cc966fec570d5e23b88cc3742a36d64bffac69b506bb987b378e5300828307',
+  chainedConversionSource: '06ed019b5fbcf11f0730f9aa69012bc1146e4ac949b77faae14d144e84c608cc',
+  inlineNamesSource: '8db5e1569524a93e5cb24e6250f4bb2429732085a781d277ee267105ad563f19',
   sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
   conversionFunctionsSource: '9c29278a5eb8e9db97ea9c0a5b49f7132c15bd1bdb31f9594190a53dbf86f3d9',
   smallMeshSource: '3c2edc6e94b54ed2c630d9172ec68f2566fbfe74061d3aa398b83ad59f5a97ba',
@@ -722,6 +724,36 @@ const convertedImageObjects: ReadonlyArray<TestObject> = [
 // The page in a file whose trailer has an ID, so that a save derives the second identifier from a body that holds the converted image (ISO 32000-1:2008, 14.4).
 const convertedImageSource = (): Uint8Array<ArrayBuffer> =>
   buildPdf([{ xref: 'classic', trailer: `/Root 1 0 R/ID[<${'11'.repeat(16)}><${'22'.repeat(16)}>]`, objects: convertedImageObjects }]).bytes;
+
+// A page that draws a DeviceRGB image of 2 by 2 samples behind FlateDecode then ASCIIHexDecode, whose end-of-data marker comes before 1 MiB of spaces.
+const chainedConversionSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/XObject<</Im 5 0 R>>', '/Im Do', [
+    {
+      number: 5,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter[/FlateDecode/ASCIIHexDecode]',
+        latin1Text(deflateZlib(latin1Bytes(`0AC81E5A28FA053C78DC0F50>${' '.repeat(1_048_576)}`))),
+      ),
+    },
+  ]);
+
+// Two pages whose Resources name one XObject category of three images, and which each move an inline JPEG to an image XObject beside them.
+const inlineNamesSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</XObject 6 0 R>>/Contents 5 0 R>>' },
+        { number: 4, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</XObject 6 0 R>>/Contents 5 0 R>>' },
+        { number: 5, body: streamBody('', 'BI /W 1 /H 1 /BPC 8 /CS /RGB /F /DCT ID\nabc\nEI') },
+        { number: 6, body: '<</PWIM0 7 0 R/PWIM1 7 0 R/PWIM2 7 0 R>>' },
+        { number: 7, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a') },
+      ],
+    },
+  ]).bytes;
 
 const FAR_NUMBER = 70_000;
 // The page in a file without an ID whose update adds object FAR_NUMBER, so that a cross-reference stream numbered above it would pass the reader cutoff and a save asked to pack objects writes the unpacked layout instead.
@@ -4749,6 +4781,8 @@ const inputs = {
   smallMeshSource: smallMeshSource(),
   returningMeshSource: returningMeshSource(),
   sharedShadingsSource: sharedShadingsSource(),
+  chainedConversionSource: chainedConversionSource(),
+  inlineNamesSource: inlineNamesSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   sharedAppearancesSource: sharedAppearancesSource(),
   sharedAnnotsSource: sharedAnnotsSource('/Resources<<>>'),
@@ -6518,6 +6552,10 @@ const chargeMeasurements = () => {
       budget.run(() => convertToCmyk(document, conversionOptions));
       return budget.imageBytes.spent;
     },
+    // An image whose last filter ends before the output of the one before it, which decodes no further than its rows and one chunk past them.
+    'convertToCmyk.chainedImage': () => charged(inputs.chainedConversionSource, document => convertToCmyk(document, conversionOptions)),
+    // A category whose names two pages look through for a free one, whose entries are charged once for both.
+    'convertToCmyk.inlineNames': () => charged(inputs.inlineNamesSource, document => convertToCmyk(document, conversionOptions)),
     // An option the call refuses by itself is refused before the call reads the document or its profiles.
     'convertToCmyk.invalidScanSteps': () => {
       const document = loadDocument(paints);

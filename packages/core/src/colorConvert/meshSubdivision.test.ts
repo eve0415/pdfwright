@@ -102,7 +102,7 @@ const grayTriangle = (): Uint8Array => {
     writer.write(8, gray);
     writer.write(8, gray);
   }
-  return writer.finish(4096);
+  return writer.finish();
 };
 
 describe('mesh subdivision', () => {

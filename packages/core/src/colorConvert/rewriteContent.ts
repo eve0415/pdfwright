@@ -1,6 +1,7 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { Lut8LabEncoding } from '../color/pcs.ts';
 import type { ContentOperand, SpannedContentOperation } from '../content/contentOperations.ts';
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
@@ -14,7 +15,7 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { isTextRenderingMode } from '../content/operands.ts';
-import { internalsOf } from '../document/documentInternals.ts';
+import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -26,6 +27,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
+import { inlineNamesOf } from './inlineResources.ts';
 import { convertsToCmyk, resolveSourceSpace } from './sourceSpace.ts';
 
 export interface RewriteColorOptions {
@@ -175,6 +177,7 @@ interface ConvertedColors {
 
 interface RewriteContext {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   /** `convert` rewrites colours and records uses; `uses` only records uses and the graphics state they start in. */
   readonly mode: 'convert' | 'uses';
   readonly lookUp: LookUp;
@@ -189,7 +192,8 @@ interface RewriteContext {
   readonly newInlineImages: Array<ConvertedInlineImage & { readonly name: string }>;
   readonly overprintNames: OverprintNames | undefined;
   readonly patternSpace: PdfName | undefined;
-  readonly inlineNames: InlineNames | undefined;
+  /** Found when the first image that moves to an image XObject needs a name, unless the caller gave it. */
+  inlineNames: InlineNames | undefined;
   /** The index of the last name an image XObject that this content's inline images move to took, or -1. */
   lastImageName: number;
   kOnly: number;
@@ -479,20 +483,15 @@ const directGray = (context: RewriteContext, operation: SpannedContentOperation<
   return formatted(converted, operation.operator === 'G' ? 'K' : 'k');
 };
 
-const inlineResourceName = (context: RewriteContext): string => {
-  if (context.inlineNames !== undefined) {
-    // Names that earlier images of this content took are below the last one, so the first free index past both the images converted so far and that name is the one the search below finds.
-    return `PWIM${String(context.inlineNames(Math.max(context.inlineImages, context.lastImageName + 1)))}`;
-  }
+const categoryNames = (context: RewriteContext): InlineNames => {
   const category = deref(context, context.resources.get(XOBJECT));
-  const entries = category?.kind === 'dictionary' ? category.entries : undefined;
-  for (let index = context.inlineImages; ; index++) {
-    const name = `PWIM${String(index)}`;
-    if (entries?.has(pdfName(name).bytes) === true || context.newInlineImages.some(image => image.name === name)) {
-      continue;
-    }
-    return name;
-  }
+  return inlineNamesOf(context.internals.objects, category?.kind === 'dictionary' ? category.entries : undefined).free;
+};
+
+// Names that earlier images of this content took are no later than the last one, so the first free index past both that name and the images converted so far is the first that neither the category nor this content uses.
+const nextImageIndex = (context: RewriteContext): number => {
+  context.inlineNames ??= categoryNames(context);
+  return context.inlineNames(Math.max(context.inlineImages, context.lastImageName + 1));
 };
 
 const updateGraphicsState = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): void => {
@@ -621,25 +620,28 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
   }
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space, and paints with the current colour.
   if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert' && !isImageMask(operation)) {
-    const name = inlineResourceName(context);
     const converted = convertInlineImage({
       document: context.document,
+      internals: context.internals,
       image: operation.inlineImage,
       resolve: value => sourceFor(context, value),
       options: context.options,
       intent: context.state.intent,
-      xObjectName: name,
     });
     if (converted === undefined) {
       return undefined;
     }
+    // Named before this image counts as converted, and only when it moves: one that stays inline takes no name.
+    const index = converted.replacement === undefined ? nextImageIndex(context) : undefined;
     context.inlineImages++;
     context.inlineImageBytes += converted.decodedBytes ?? 0;
-    if (converted.asXObject) {
-      context.newInlineImages.push({ ...converted, name });
-      context.lastImageName = Number(name.slice('PWIM'.length));
+    if (index === undefined) {
+      return converted.replacement;
     }
-    return converted.replacement;
+    const name = `PWIM${String(index)}`;
+    context.newInlineImages.push({ ...converted, name });
+    context.lastImageName = index;
+    return `/${name} Do`;
   }
   return undefined;
 };
@@ -812,7 +814,7 @@ interface ContextConfig {
   readonly patternSpace?: PdfName | undefined;
   /** Skip images that the page rewrite converts separately. */
   readonly skipInlineImages?: boolean;
-  /** Finds the names of the image XObjects that inline images move to without searching the XObject category; it searches when absent. */
+  /** Finds the names of the image XObjects that inline images move to in an index of the XObject category that the caller shares between contents; without it, the index `inlineNamesOf` keeps. */
   readonly inlineNames?: InlineNames | undefined;
   readonly initialState?: ColorEntryState | undefined;
   /** Looks up the objects that content names; the document's own lookup when absent. */
@@ -821,7 +823,7 @@ interface ContextConfig {
   readonly cache?: SpaceCache | undefined;
 }
 
-const newContext = (document: LoadedDocument, config: ContextConfig, reading: { mode: RewriteContext['mode']; lookUp: LookUp }): RewriteContext => ({
+const newContext = (document: LoadedDocument, config: ContextConfig, reading: Pick<RewriteContext, 'internals' | 'mode' | 'lookUp'>): RewriteContext => ({
   document,
   ...reading,
   cache: config.cache,
@@ -860,7 +862,7 @@ export const contentUses = (
   bytes: StreamBytes,
   config: Omit<ContextConfig, 'overprintNames'> & { readonly lookUp: LookUp },
 ): ContentUses => {
-  const context = newContext(document, config, { mode: 'uses', lookUp: config.lookUp });
+  const context = newContext(document, config, { internals: requireInternals(document), mode: 'uses', lookUp: config.lookUp });
   for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
     rewriteOperation(context, operation);
   }
@@ -879,16 +881,9 @@ export const rewriteContentColors = <Data extends MemoryStreamBytes>(
   bytes: Data,
   config: ContextConfig,
 ): RewrittenContent<Data | Uint8Array> => {
-  const lookUp: LookUp =
-    config.lookUp ??
-    (value => {
-      const internals = internalsOf(document);
-      if (internals === undefined) {
-        return invalid('document internals are unavailable');
-      }
-      return internals.objects.deref(value);
-    });
-  const context = newContext(document, config, { mode: 'convert', lookUp });
+  const internals = requireInternals(document);
+  const lookUp: LookUp = config.lookUp ?? (value => internals.objects.deref(value));
+  const context = newContext(document, config, { internals, mode: 'convert', lookUp });
   let operators = 0;
   for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
     if (config.skipInlineImages === true && operation.inlineImage !== undefined) {

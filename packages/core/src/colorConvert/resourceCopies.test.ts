@@ -149,7 +149,7 @@ describe('ResourceCopies', () => {
   });
 
   it('gives each copy that adds an image XObject a dictionary of its own', () => {
-    const image = { name: 'PWIM0', replacement: '', width: 1, height: 1, bits: 8, data: new Uint8Array(), asXObject: true };
+    const image = { name: 'PWIM0', replacement: undefined, width: 1, height: 1, bits: 8, data: new Uint8Array() };
     const source = resources();
     const { document, values, charged } = written([copyOf(source, { images: [image] }), copyOf(source, { images: [image] })]);
     expect(values.map(value => value.kind)).toStrictEqual(['dictionary', 'dictionary']);

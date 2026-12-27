@@ -92,7 +92,7 @@ export const convertMeshSamples = (data: Uint8Array, options: MeshSampleOptions)
     throw new ResourceLimitError('mesh-working-bytes', `mesh conversion exceeds the in-memory ceiling (${String(options.maxBytes)} bytes)`);
   }
   const reader = new MeshBitReader(data);
-  const writer = new MeshBitWriter();
+  const writer = new MeshBitWriter(options.maxBytes);
   let records = 0;
   while (reader.remainingBits > 0) {
     if (options.type === 4 || options.type === 5) {
@@ -102,5 +102,5 @@ export const convertMeshSamples = (data: Uint8Array, options: MeshSampleOptions)
     }
     records++;
   }
-  return { data: writer.finish(options.maxBytes), records };
+  return { data: writer.finish(), records };
 };

@@ -1,3 +1,4 @@
+import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -21,6 +22,7 @@ export interface PlannedSpace {
 
 interface ShadingSpaceContext {
   readonly document: LoadedDocument;
+  readonly internals: DocumentInternals;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly spots: SpotSpaces;
@@ -28,7 +30,7 @@ interface ShadingSpaceContext {
 
 /** Plans the space in the place of `value`, the ColorSpace entry of a shading painted with `intent`, which resolves to `resolved`: a Separation, DeviceN or Indexed space (ISO 32000-1:2008, 8.7.4.3, Table 78) whose alternate or base is converted, or undefined for one that needs no conversion. */
 export const planShadingSpace = (
-  { document, resources, options, spots }: ShadingSpaceContext,
+  { document, internals, resources, options, spots }: ShadingSpaceContext,
   value: PdfDirectObject,
   { resolved, intent }: { readonly resolved: SourceSpace; readonly intent: RenderingIntent },
 ): PlannedSpace | undefined => {
@@ -39,7 +41,7 @@ export const planShadingSpace = (
   if (indexed !== undefined) {
     return { write: () => indexed, discarded: value.kind === 'reference' ? [value] : [], functions: [] };
   }
-  const spot = planSpot({ document, resources, options, memo: spots.memo, painted: () => intent }, new Uint8Array(), value);
+  const spot = planSpot({ document, internals, resources, options, memo: spots.memo, painted: () => intent }, new Uint8Array(), value);
   if (spot === undefined) {
     return undefined;
   }

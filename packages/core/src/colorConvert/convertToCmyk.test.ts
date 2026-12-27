@@ -26,6 +26,7 @@ import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
+import { renderPage } from '../render/renderPage.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { gammaCurveTag, iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -88,10 +89,10 @@ describe('RGB image sample length', () => {
       entries: '/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 3/Columns 2>>',
       prefix: [0],
     },
-  ])('accepts exactly one $filter row and refuses one excess byte', ({ encode, entries, prefix }) => {
+  ])('accepts exactly one $filter row and refuses one excess sample byte', ({ encode, entries, prefix }) => {
     const row = [...prefix, 0, 30, 90, 255, 128, 64];
     expect(convertRgbImage(encode(Uint8Array.from(row)), entries)).toStrictEqual({ converted: 1, keptRgbImages: [] });
-    const convertOverlong = () => convertRgbImage(encode(Uint8Array.of(...row, 0)), entries);
+    const convertOverlong = () => convertRgbImage(encode(Uint8Array.of(...row, ...prefix, 0)), entries);
     expect(convertOverlong).toThrow(ValidationError);
     expect(convertOverlong).toThrow(expect.objectContaining({ reason: 'color-space' }));
   });
@@ -1051,6 +1052,28 @@ describe('forms drawn from converted pages', () => {
     expect(forms[0]).not.toBe(forms[1]);
   });
 
+  // ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the data its dictionary describes, which conversion replaces.
+  it('writes converted page content to a stream that keeps no entry of the old one', () => {
+    const { bytes } = buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('/DL 28', '1 0 0 rg 0 0 10 10 re f') },
+        ],
+      },
+    ]);
+    const document = loadDocument(bytes);
+    expect(convertToCmyk(document, cmykOptions).page.operators).toBe(1);
+    const page = document.get(pdfReference(3, 0));
+    const contents = page.kind === 'dictionary' ? page.entries.get(pdfName('Contents').bytes) : undefined;
+    const stream = contents?.kind === 'reference' ? document.get(contents) : undefined;
+    expect(stream?.kind === 'stream' ? [...stream.dictionary.entries()].map(([key]) => latin1Text(key)) : []).toStrictEqual(['Filter']);
+  });
+
   // ISO 32000-1:2008, 7.7.3.3, Table 30: Contents is a stream or an array of streams, here an indirect array, which the converted page replaces with one stream.
   it('deletes the streams of an indirect Contents array when the page renames a form copy, keeping one another page uses', () => {
     const { bytes } = buildPdf([
@@ -1211,7 +1234,7 @@ const rgbTriangle = (): string => {
     }
     writer.alignByte();
   }
-  return latin1Text(writer.finish(1024));
+  return latin1Text(writer.finish());
 };
 
 const calGray = '[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]';
@@ -1261,6 +1284,40 @@ const preblendedImage = (entries: string, data: string): ReadonlyArray<TestObjec
     body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Matte[1 0 0]', String.fromCodePoint(128)),
   },
 ];
+
+const middlePixel = (document: LoadedDocument): Array<number> => {
+  const { width, height, rgba } = renderPage(document, 0);
+  const offset = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+  return [...rgba.subarray(offset, offset + 4)];
+};
+
+// The colour of an inline image of one pixel as the page is written and as conversion leaves it.
+const inlineColors = (parameters: string): { source: Array<number>; converted: Array<number> } => {
+  const content = `0 0 1 rg 100 0 0 100 0 0 cm BI /W 1 /H 1 /F /AHx ${parameters} ID FF0000> EI`;
+  const document = loadDocument(documentBytes([{ resources: '', content }], []));
+  const source = middlePixel(document);
+  convertToCmyk(document, cmykOptions);
+  return { source, converted: middlePixel(document) };
+};
+
+// ISO 32000-1:2008, 7.3.7 leaves the value of a repeated key undefined, and 8.9.7, Table 93 gives each key of an inline image two spellings.
+describe('inline images that write a key more than once', () => {
+  const inverted = '[1 0 1 0 1 0]';
+
+  it.each([
+    { twice: `/BPC 8 /CS /RGB /D [0 1 0 1 0 1] /D ${inverted}`, drawn: `/BPC 8 /CS /RGB /D ${inverted}`, other: '/BPC 8 /CS /RGB' },
+    { twice: `/BPC 8 /CS /RGB /D [0 1 0 1 0 1] /Decode ${inverted}`, drawn: `/BPC 8 /CS /RGB /D ${inverted}`, other: '/BPC 8 /CS /RGB' },
+    { twice: `/BPC 8 /CS /RGB /Decode [0 1 0 1 0 1] /D ${inverted}`, drawn: `/BPC 8 /CS /RGB /D ${inverted}`, other: '/BPC 8 /CS /RGB' },
+    { twice: '/BPC 8 /CS /RGB /CS /G', drawn: '/BPC 8 /CS /G', other: '/BPC 8 /CS /RGB' },
+    { twice: '/BPC 8 /ColorSpace /G /CS /RGB', drawn: '/BPC 8 /CS /RGB', other: '/BPC 8 /CS /G' },
+    { twice: '/BPC 1 /D [1 0] /IM false /IM true', drawn: '/BPC 1 /D [1 0] /IM true', other: '/BPC 1 /CS /G /D [1 0]' },
+    { twice: '/BPC 1 /CS /G /D [1 0] /IM true /ImageMask false', drawn: '/BPC 1 /CS /G /D [1 0]', other: '/BPC 1 /D [1 0] /IM true' },
+  ])('converts the value that renderPage draws of $twice', ({ twice, drawn, other }) => {
+    const alone = inlineColors(drawn);
+    expect(inlineColors(twice)).toStrictEqual(alone);
+    expect(inlineColors(other).source).not.toStrictEqual(alone.source);
+  });
+});
 
 describe('luminosity soft masks', () => {
   // ISO 32000-1:2008, 11.6.5.2, Table 144: a Luminosity soft mask derives its values from its group, which becomes DeviceGray, so red, green and blue paint becomes 0.3, 0.59 and 0.11 gray.
@@ -2156,6 +2213,63 @@ const convertedAnnotationColor = (color: string): PdfObject | undefined => {
 };
 
 // ISO 32000-1:2008, 7.3.10: "Any object in a PDF file may be labelled as an indirect object", so an array, one of its items or a number can be one.
+// The numbers of the streams of a document whose dictionary has `key`, and of those whose dictionary has not.
+const streamsBy = (document: LoadedDocument, key: string): { having: Array<number>; without: Array<number> } => {
+  const having: Array<number> = [];
+  const without: Array<number> = [];
+  for (let number = 1; number < 200; number++) {
+    const object = document.get(pdfReference(number, 0));
+    if (object.kind === 'stream') {
+      (object.dictionary.has(pdfName(key).bytes) ? having : without).push(number);
+    }
+  }
+  return { having, without };
+};
+
+// ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the data its dictionary describes.
+describe('streams that give the length of their decoded data', () => {
+  it('keeps no DL on a form, an image, a mesh, a pattern or a part of a soft mask that it converts', () => {
+    const red = '1 0 0 rg 0 0 10 10 re f';
+    const form = '/DL 23/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources';
+    const image = streamBody('/DL 3/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', String.fromCodePoint(255, 0, 0));
+    const mesh = streamBody(
+      '/DL 18/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 2/Decode[0 100 0 100 0 1 0 1 0 1]',
+      rgbTriangle(),
+    );
+    const document = loadDocument(
+      documentBytes(
+        [
+          {
+            resources: '/XObject<</Fm 5 0 R/Im 6 0 R>>/Shading<</Sh 7 0 R>>/Pattern<</P 8 0 R>>/ExtGState<</Masked<</SMask<</S/Luminosity/G 9 0 R>>>>>>',
+            content: '1 0 0 rg /Fm Do /Im Do /Sh sh /Pattern cs /P scn 0 0 10 10 re f /Masked gs 0 0 10 10 re f',
+          },
+        ],
+        [
+          { number: 5, body: streamBody(`${form}<<>>`, red) },
+          { number: 6, body: image },
+          { number: 7, body: mesh },
+          { number: 8, body: streamBody('/DL 23/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', red) },
+          {
+            number: 9,
+            body: streamBody(
+              `${form}<</XObject<</Fm 12 0 R/Im 10 0 R>>/Shading<</Sh 11 0 R>>>>/Group<</S/Transparency/CS/DeviceRGB>>`,
+              '/Fm Do /Im Do /Sh sh   ',
+            ),
+          },
+          { number: 10, body: image },
+          { number: 11, body: mesh },
+          { number: 12, body: streamBody(`${form}<<>>`, red) },
+        ],
+      ),
+    );
+    expect(streamsBy(document, 'DL').having).toStrictEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    convertToCmyk(document, cmykOptions);
+    // Conversion encodes what it writes, and nothing in the file was encoded, so no stream was left as it was.
+    expect(streamsBy(document, 'Filter').without).toStrictEqual([]);
+    expect(streamsBy(document, 'DL').having).toStrictEqual([]);
+  });
+});
+
 describe('indirect numbers and arrays', () => {
   const vertices = String.fromCodePoint(...[0, 0, 0, 100, 100, 0, 100, 100].flatMap((value, index) => (index % 2 === 0 ? [value] : [value, 255, 0, 0])));
   const paint = [

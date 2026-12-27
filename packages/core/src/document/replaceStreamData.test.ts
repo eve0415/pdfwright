@@ -18,7 +18,7 @@ const source = buildPdf([
     objects: [
       { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
       { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
-      { number: 3, body: streamBody('/Custom (kept)/Filter/ASCIIHexDecode/DecodeParms<</Columns 2>>', 'old') },
+      { number: 3, body: streamBody('/Custom (kept)/Filter/ASCIIHexDecode/DecodeParms<</Columns 2>>/DL 1', 'old') },
     ],
     trailer: '/Root 1 0 R',
   },
@@ -40,6 +40,8 @@ describe('replacing decoded stream data', () => {
     expect(changed.dictionary.get(pdfName('Custom').bytes)).toStrictEqual({ kind: 'string', bytes: latin1Bytes('kept'), encoding: 'literal' });
     expect(changed.dictionary.get(pdfName('Filter').bytes)).toStrictEqual(pdfName('FlateDecode'));
     expect(changed.dictionary.get(pdfName('DecodeParms').bytes)).toBeUndefined();
+    // ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the old data.
+    expect(changed.dictionary.get(pdfName('DL').bytes)).toBeUndefined();
     expect(inflateZlib(contiguousStreamBytes(changed.data)).data).toStrictEqual(latin1Bytes('new decoded content'));
     const saved = loadDocument(document.save({ mode: 'full' }).toBytes()).get(reference);
     expect(saved).toStrictEqual(changed);

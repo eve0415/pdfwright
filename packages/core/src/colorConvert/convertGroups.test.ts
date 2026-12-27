@@ -2,11 +2,12 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { GroupConversionReport } from './convertGroups.ts';
 
-import { readFile } from 'node:fs/promises';
-
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import displayP3Bytes from '../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { calibratedProfile } from '../color/calibratedSource.ts';
 import { labToXyz } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
@@ -32,11 +33,8 @@ import { MeshBitWriter } from './meshBitWriter.ts';
 const convertTransparencyGroups = inOperationOf(convertTransparencyGroupsRaw);
 const decodedData = inOperationOf(decodedDataRaw);
 
-const fixture = async (name: string): Promise<Uint8Array> =>
-  Uint8Array.from(await readFile(new URL(`../../../../tests/fixtures/icc/${name}`, import.meta.url)));
-const source = parseIccProfile(await fixture('sRGB.icm'));
-const destination = parseIccProfile(await fixture('fogra28l.icc'));
-const displayP3Bytes = await fixture('DisplayP3-v4.icc');
+const source = parseIccProfile(srgbBytes);
+const destination = parseIccProfile(fograBytes);
 const flateRgb = deflateZlib(Uint8Array.of(255, 0, 0));
 const corruptFlateRgb = flateRgb.map((byte, index) => (index === flateRgb.length - 1 ? byte ^ 0xff : byte));
 
@@ -273,7 +271,7 @@ const meshMaskPdf = (): Uint8Array => {
     }
     writer.alignByte();
   }
-  const meshBytes = latin1Text(writer.finish(1024));
+  const meshBytes = latin1Text(writer.finish());
   return buildPdf([
     {
       xref: 'classic',
@@ -1204,7 +1202,7 @@ describe('transparency group conversion', () => {
             number: 9,
             body: streamBody(
               `/ShadingType ${String(type)}/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8${entries}/Decode[0 10 0 10 0 1 0 1 0 1]`,
-              latin1Text(writer.finish(1024)),
+              latin1Text(writer.finish()),
             ),
           },
         ],
@@ -1212,6 +1210,29 @@ describe('transparency group conversion', () => {
     );
     convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination });
     expect(meshGrays(meshShadingData(document), layout)).toStrictEqual([77, 150, 28, 255]);
+  });
+
+  // Vertices of eight bytes: an edge flag, two coordinates of 16 bits and three components of 8 bits.
+  it.each([
+    { vertices: 262_144, result: 'converted 1' },
+    { vertices: 262_145, result: 'ResourceLimitError mesh-working-bytes' },
+  ])('holds twice the data of a mesh of $vertices vertices to 4 MiB, under a higher maxDecodedBytes', ({ vertices, result }) => {
+    const document = loadDocument(
+      maskPdf({
+        content: '/Sh1 sh',
+        resources: '<</Shading<</Sh1 9 0 R>>>>',
+        objects: [
+          {
+            number: 9,
+            body: streamBody(
+              '/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 16/BitsPerComponent 8/BitsPerFlag 8/Decode[0 10 0 10 0 1 0 1 0 1]/Filter/FlateDecode',
+              latin1Text(deflateZlib(new Uint8Array(vertices * 8))),
+            ),
+          },
+        ],
+      }),
+    );
+    expect(outcome(document)).toBe(result);
   });
 });
 
