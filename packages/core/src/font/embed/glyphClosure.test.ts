@@ -8,7 +8,7 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
-import { glyphClosure, MAX_COMPONENT_DEPTH } from './glyphClosure.ts';
+import { glyphClosure, MAX_SUBSET_COMPONENT_DEPTH } from './glyphClosure.ts';
 
 const box = (advance: number): SyntheticGlyph => ({ advance, box: [10, 0, advance - 10, 700] });
 
@@ -20,7 +20,7 @@ const read = (glyphs: ReadonlyArray<SyntheticGlyph>) => {
   }
   const loca = internals.tables.get('loca') ?? new Uint8Array();
   const offsets = Array.from({ length: font.glyphCount + 1 }, (_, index) => new DataView(loca.buffer, loca.byteOffset).getUint32(4 * index));
-  return { internals, glyphCount: font.glyphCount, offsets };
+  return { font, internals, glyphCount: font.glyphCount, offsets };
 };
 
 // A ParseError with reason font-invalid at an offset in glyf.
@@ -40,6 +40,19 @@ const chain = (top: number): Array<SyntheticGlyph> => [
   box(500),
   ...Array.from({ length: top - 1 }, (_, index): SyntheticGlyph => ({ advance: 500, components: [{ glyph: index + 1 }] })),
 ];
+
+// `done` when the call returns, or the reason of the ResourceLimitError it throws; any other error fails the test.
+const outcome = (run: () => object | undefined, done: string): string => {
+  try {
+    run();
+    return done;
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
+};
 
 describe('glyphClosure', () => {
   it('keeps the root glyphs and glyph 0, sorted, and leaves out glyphs nothing reaches', () => {
@@ -101,12 +114,25 @@ describe('glyphClosure', () => {
     expectInvalid(() => glyphClosure(internals, glyphCount, [2]), (offsets[2] ?? 0) + 10);
   });
 
-  it(`accepts composites nested ${String(MAX_COMPONENT_DEPTH)} deep and refuses one more level`, () => {
-    expect(MAX_COMPONENT_DEPTH).toBe(32);
+  it(`accepts composites nested ${String(MAX_SUBSET_COMPONENT_DEPTH)} deep and refuses one more level`, () => {
+    expect(MAX_SUBSET_COMPONENT_DEPTH).toBe(32);
     expect(closure(chain(33), [33])).toHaveLength(34);
     const { internals, glyphCount } = read(chain(34));
     expect(() => glyphClosure(internals, glyphCount, [34])).toThrow(ResourceLimitError);
     expect(() => glyphClosure(internals, glyphCount, [34])).toThrow(expect.objectContaining({ reason: 'glyph-component-depth' }));
+  });
+
+  it.for([
+    { levels: 17, subset: 'embedded', outline: 'read' },
+    { levels: 18, subset: 'embedded', outline: 'glyph-outline-depth' },
+    { levels: 32, subset: 'embedded', outline: 'glyph-outline-depth' },
+    { levels: 33, subset: 'glyph-component-depth', outline: 'glyph-outline-depth' },
+  ])('gives $subset for the subset and $outline for the outline of a glyph of $levels levels of composites, itself included', ({ levels, subset, outline }) => {
+    const { font, internals, glyphCount } = read(chain(levels + 1));
+    expect({
+      subset: outcome(() => glyphClosure(internals, glyphCount, [levels + 1]), 'embedded'),
+      outline: outcome(() => font.glyphOutline(levels + 1), 'read'),
+    }).toStrictEqual({ subset, outline });
   });
 
   it('counts the depth of a component reached first by a shorter path', () => {

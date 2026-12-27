@@ -2,33 +2,22 @@ import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts'
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { MORE_COMPONENTS, argumentBytes, transformBytes } from '../trueType/componentRecord.ts';
+import { glyphLocations } from '../trueType/glyphBounds.ts';
 
-/** The deepest nesting of composite glyphs a subset follows: a safety bound, not a limit the OpenType specification sets. */
-export const MAX_COMPONENT_DEPTH = 32;
+/** The deepest nesting of composite glyphs a subset follows: a safety bound, not a limit the OpenType specification sets. A subset copies glyph data for a reader to draw, so it follows deeper nesting than an outline read here does (MAX_OUTLINE_COMPONENT_DEPTH). */
+export const MAX_SUBSET_COMPONENT_DEPTH = 32;
 
 // OpenType glyf: every glyph description starts with numberOfContours, xMin, yMin, xMax and yMax.
 const HEADER_BYTES = 10;
 
-// OpenType glyf, composite glyph description, component flags.
-const ARG_1_AND_2_ARE_WORDS = 0x00_01;
-const WE_HAVE_A_SCALE = 0x00_08;
-const MORE_COMPONENTS = 0x00_20;
-const WE_HAVE_AN_X_AND_Y_SCALE = 0x00_40;
-const WE_HAVE_A_TWO_BY_TWO = 0x00_80;
+// The flag after whose last record instructions follow (OpenType glyf, composite glyph description).
 const WE_HAVE_INSTRUCTIONS = 0x01_00;
 
-/** The byte range of each glyph's data in `glyf`, from `loca`, which `parseOpenTypeFont` has checked to never decrease and to end within `glyf`. */
-export interface GlyphLocations {
-  readonly start: (glyph: number) => number;
-  readonly end: (glyph: number) => number;
-}
-
-// OpenType loca: numGlyphs + 1 offsets, Offset16 values holding half the offset or Offset32 values.
-export const glyphLocations = (internals: TrueTypeOutlineInternals): GlyphLocations => {
+/** Where `loca` puts each glyph's data in `glyf`, `loca` checked by `parseOpenTypeFont` to hold numGlyphs + 1 offsets that never decrease and end within `glyf`. */
+export const subsetLocations = (internals: TrueTypeOutlineInternals): ReturnType<typeof glyphLocations> => {
   const loca = internals.tables.get('loca') ?? new Uint8Array();
-  const view = new DataView(loca.buffer, loca.byteOffset, loca.byteLength);
-  const offset = internals.longOffsets ? (index: number): number => view.getUint32(4 * index) : (index: number): number => 2 * view.getUint16(2 * index);
-  return { start: offset, end: glyph => offset(glyph + 1) };
+  return glyphLocations(loca, internals.longOffsets, internals.tables.get('glyf')?.length ?? 0);
 };
 
 const invalid = (message: string, offset: number): ParseError => new ParseError(message, offset, 'font-invalid');
@@ -44,11 +33,8 @@ interface Frame {
   below: number;
 }
 
-// The byte length of a component record (OpenType glyf, composite glyph description): flags and glyphIndex, two arguments of one or two bytes, and at most one transform, read in the order FreeType tests the flags.
-const recordLength = (flags: number): number => {
-  const transform = (flags & WE_HAVE_A_SCALE) !== 0 ? 2 : (flags & WE_HAVE_AN_X_AND_Y_SCALE) !== 0 ? 4 : (flags & WE_HAVE_A_TWO_BY_TWO) !== 0 ? 8 : 0;
-  return 4 + ((flags & ARG_1_AND_2_ARE_WORDS) !== 0 ? 4 : 2) + transform;
-};
+// The byte length of a component record: flags and glyphIndex, then what its flags give.
+const recordLength = (flags: number): number => 4 + argumentBytes(flags) + transformBytes(flags);
 
 /** The walk's marks: 0 for a glyph not reached, 1 while it is on the walk's stack, 2 once its components are all read; and the nesting of each finished glyph, 0 for a simple or empty glyph and one more than its deepest component for a composite. */
 interface Marks {
@@ -59,18 +45,17 @@ interface Marks {
 /**
  * Walks from the roots and glyph 0 through every glyph their composite descriptions place, marking each in `marks`, and records in `touched` every glyph it marks.
  * The walk is depth first without recursion and expands each glyph once, so the work is linear in the glyph data it reads; a glyph already finished in `marks` is not read again.
- * Component records are read by their flags within the glyph's own `loca` range. A record or the instructions after the last one running past its glyph, a component glyph ID at or past numGlyphs, a composite that places itself, and a glyph shorter than its header throw ParseError reason `font-invalid` with the offset in `glyf`; nesting deeper than MAX_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
+ * Component records are read by their flags within the glyph's own `loca` range. A record or the instructions after the last one running past its glyph, a component glyph ID at or past numGlyphs, a composite that places itself, and a glyph shorter than its header throw ParseError reason `font-invalid` with the offset in `glyf`; nesting deeper than MAX_SUBSET_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
  */
 const walk = (internals: TrueTypeOutlineInternals, glyphCount: number, roots: Iterable<number>, marks: Marks, touched: Array<number>): void => {
   const glyf = internals.tables.get('glyf') ?? new Uint8Array();
   const view = new DataView(glyf.buffer, glyf.byteOffset, glyf.byteLength);
-  const locations = glyphLocations(internals);
+  const locations = subsetLocations(internals);
   const { state, depth } = marks;
   const stack: Array<Frame> = [];
   // Marks a glyph reached, finishing it at once unless it is a composite, which goes on the stack.
   const enter = (glyph: number): void => {
-    const start = locations.start(glyph);
-    const end = locations.end(glyph);
+    const [start, end] = locations(glyph);
     if (end > start && end - start < HEADER_BYTES) {
       throw invalid(`glyph ${String(glyph)} has ${String(end - start)} bytes, fewer than its 10-byte header`, start);
     }
@@ -91,10 +76,10 @@ const walk = (internals: TrueTypeOutlineInternals, glyphCount: number, roots: It
       if (frame.read) {
         stack.pop();
         const nesting = frame.below + 1;
-        if (nesting > MAX_COMPONENT_DEPTH) {
+        if (nesting > MAX_SUBSET_COMPONENT_DEPTH) {
           throw new ResourceLimitError(
             'glyph-component-depth',
-            `glyph ${String(frame.glyph)} nests composite glyphs ${String(nesting)} levels deep, more than ${String(MAX_COMPONENT_DEPTH)}`,
+            `glyph ${String(frame.glyph)} nests composite glyphs ${String(nesting)} levels deep, more than ${String(MAX_SUBSET_COMPONENT_DEPTH)}`,
           );
         }
         state[frame.glyph] = 2;

@@ -1,13 +1,13 @@
 import type { EditedObjects } from '../document/editedObjects.ts';
 import type { HeldCount, HeldMultiplier } from '../error/heldCount.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { CMapResolver } from './cmap/cmapResolver.ts';
 import type { DirectFontComparisons, KeptDirectValue } from './directFontValues.ts';
-import type { FontDiagnostics } from './fontCache.ts';
+import type { FontCacheHeld, FontDiagnostics } from './fontCache.ts';
+import type { FontDropListener, SharedLoadContext } from './fontKeeping.ts';
 import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
-import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency, StoredTables } from './loadFont.ts';
+import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency } from './loadFont.ts';
 
 import { HeldMirror, TakenCount } from '../error/heldCount.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -15,20 +15,18 @@ import { currentMeter } from '../operation/operation.ts';
 import { DirectFontValues } from './directFontValues.ts';
 import { instanceKey } from './drawFont.ts';
 import { DroppedFontRecords } from './droppedFontRecords.ts';
+import { DropListeners, sharedLoadContext } from './fontKeeping.ts';
 import { BYTES_OBJECT_BYTES, loadFont } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
 
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
 
-/** What a held-bytes ledger with a bound of its own counts a FontCache's `keptHeld` at: 1.15 times what it takes, above the 18.3 MiB the kept models were measured to hold at 16 MiB counted, 1.03 times their count beside the ReadSet and entry of each, which their count leaves out and which add up to 1.9 MiB in a cache full of fonts (FontCache; docs/rendering.md, Memory); the records of dropped fonts, measured at 1.03 times their count, are counted at the same figure, which covers them. */
+/** What a held-bytes ledger with a bound of its own counts what a FontCache takes through FontCacheHeld `kept` at: 1.15 times what it takes, above the 18.3 MiB the kept models were measured to hold at 16 MiB counted, 1.03 times their count beside the ReadSet and entry of each, which their count leaves out and which add up to 1.9 MiB in a cache full of fonts (BoundedFonts; docs/rendering.md, Memory); the records of dropped fonts, measured at 1.03 times their count, are counted at the same figure, which covers them. */
 export const FONT_CACHE_HELD: HeldMultiplier = { numerator: 115, denominator: 100 };
 
 /** Why a FontCache reads a font: `selection` for a selection by content and every other read, and `released` for the first read of a font again for a selection of the content interpreter after its reserve of dropped fonts let the font go, which the cache charges without the count of the font's record, since it makes again the reads of the Tf or gs that made the selection (see `FontCache`). */
 export type FontRead = 'selection' | 'released';
-
-/** A function a FontCache calls with each model it drops and the bytes the model counted then. */
-export type FontDropListener = (model: FontModel, bytes: number) => void;
 
 // The counted bytes of one model, reported at load and as it grows.
 interface Counted {
@@ -45,12 +43,19 @@ interface KeptFont extends KeptDirectValue {
   readonly sharedByEdits: Array<Uint8Array>;
 }
 
-/** The fonts of a `least-recently-used` FontCache: kept up to MAX_FONT_CACHE_BYTES counted bytes, each checked against the edits made since its last read (see `FontCache`). */
+/**
+ * The fonts of a `least-recently-used` FontCache: kept up to MAX_FONT_CACHE_BYTES counted bytes, each checked against the edits made since its last read.
+ * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
+ *
+ * A composite font's W and W2 lookups are built once for each identity serial of its key, each entry charged as it is built, and a TrueType program a model reads is decoded once for each identity serial of its key, its decoding charged.
+ * The cache keeps for the call, outside the count, the lookups each font last built and every program it decoded, so that only those charges bound them, though a cache given a `programs` count takes each program it keeps through it as it decodes, each buffer the decode writes before it is allocated, and keeps it taken at its decoded length unless it is a view of a file held in memory.
+ * The CMaps the resolver parses are kept for the call too, and charged as they are parsed.
+ *
+ * Beside what it counts, a model holds the ReadSet of the objects its reads decided it from, at most 336 bytes whatever it read and 96 bytes for one range, which a simple font's read gives, and its entry keeps the object revision of its last check and what it keeps of the value it was read from: measured on Node 26, these add about 140 bytes to a kept simple font whose set holds one range, 3 percent of its count, and about 370 to 400 bytes to a font whose set holds 16 ranges, 1.9 MiB in a cache full of such fonts.
+ */
 export class BoundedFonts implements ReadRecorder {
   private readonly source: FontSource & { readonly objects: EditedObjects };
-  private readonly cmaps: CMapResolver;
-  private readonly includeToUnicodeWarnings: boolean;
-  private readonly unicodeMaps: 'read' | 'skip';
+  private readonly shared: SharedLoadContext;
   // In order of use, least recent first.
   private readonly fonts = new Map<string, KeptFont>();
   // Whether the cache forgot a record, or dropped a model without keeping its record, so that a font read with no record may have been read before.
@@ -64,12 +69,8 @@ export class BoundedFonts implements ReadRecorder {
   // The cache's source, which records each dereference into the ReadSet of the read in progress, and that set.
   private readonly recordingSource: FontSource;
   private current: ReadSet | undefined;
-  // The embedded tables of each font, by key and identity serial.
-  private readonly tables = new Map<string, StoredTables>();
   // The W and W2 lookups of each composite font the cache has loaded, built at its last successful load, with the identity serial of that load.
   private readonly metrics = new Map<string, { readonly identitySerial: number; readonly metrics: CidMetrics }>();
-  // The mark the models of each font dictionary written with a direct W or W2 array in its descendant share (FontModel `written`): a weak map, so that a mark, a small object, is kept for the call while the dictionary as written is held.
-  private readonly origins = new WeakMap<PdfDictionaryEntries, object>();
   private readonly values = new DirectFontValues();
   private bytes = 0;
   // The object revision at the last revision of the kept models' counts (`revise`), and the kept fonts whose counts took an array as shared because an edit held it.
@@ -77,30 +78,21 @@ export class BoundedFonts implements ReadRecorder {
   private readonly sharing = new Set<KeptFont>();
   /** The comparisons of direct font values the cache has made (DirectFontValues `compared`). */
   readonly compared: DirectFontComparisons;
-  private readonly dropListeners = new Set<FontDropListener>();
+  private readonly dropListeners = new DropListeners();
   private readonly held: HeldCount | undefined;
-  // The bytes taken through `held` for the W and W2 lookups of every load that succeeded, kept until releaseHeld, since a lookup the map no longer keeps can still be held by a model the content draws with.
+  // The bytes taken through FontCacheHeld `metrics` for the W and W2 lookups of every load that succeeded, kept until releaseHeld, since a lookup the map no longer keeps can still be held by a model the content draws with.
   private heldMetrics = 0;
-  // What is taken through `keptHeld` for the kept models and the records of dropped fonts, moved to what they count as the cache grows and drops.
+  // What is taken through FontCacheHeld `kept` for the kept models and the records of dropped fonts, moved to what they count as the cache grows and drops.
   private readonly heldKept: HeldMirror;
-  // What is taken through `programsHeld` for the TrueType programs the store of embedded tables keeps for the call.
+  // What is taken through FontCacheHeld `programs` for the TrueType programs the store of embedded tables keeps for the call.
   private readonly heldPrograms: TakenCount | undefined;
 
-  constructor(
-    source: FontSource & { readonly objects: EditedObjects },
-    cmaps: CMapResolver,
-    diagnostics: FontDiagnostics,
-    held?: HeldCount,
-    keptHeld?: HeldCount,
-    programsHeld?: HeldCount,
-  ) {
+  constructor(source: FontSource & { readonly objects: EditedObjects }, cmaps: CMapResolver, diagnostics: FontDiagnostics, held: FontCacheHeld) {
     this.source = source;
-    this.held = held;
-    this.heldKept = new HeldMirror(keptHeld);
-    this.heldPrograms = programsHeld === undefined ? undefined : new TakenCount(programsHeld);
-    this.cmaps = cmaps;
-    this.includeToUnicodeWarnings = diagnostics === 'all';
-    this.unicodeMaps = diagnostics === 'glyph-outlines' ? 'skip' : 'read';
+    this.held = held.metrics;
+    this.heldKept = new HeldMirror(held.kept);
+    this.heldPrograms = held.programs === undefined ? undefined : new TakenCount(held.programs);
+    this.shared = sharedLoadContext(source.objects, cmaps, diagnostics);
     this.compared = this.values.compared;
     this.firstRevision = source.objects.objectRevision;
     this.revised = this.firstRevision;
@@ -124,7 +116,7 @@ export class BoundedFonts implements ReadRecorder {
     };
   }
 
-  /** Gives back what the cache took through `held` for the W and W2 lookups it keeps, through `keptHeld` for its models and records, and through `programsHeld` for the programs it keeps, when its call ends. */
+  /** Gives back what the cache took through the counts it was made with (FontCacheHeld), `metrics` for the W and W2 lookups it keeps, `kept` for its models and records and `programs` for the programs it keeps, when its call ends. */
   releaseHeld(): void {
     this.held?.release(this.heldMetrics);
     this.heldMetrics = 0;
@@ -134,10 +126,7 @@ export class BoundedFonts implements ReadRecorder {
 
   /** Calls `listener` with each model the cache drops, and the bytes the model counted then, until the function returned is called. */
   onDrop(listener: FontDropListener): () => void {
-    this.dropListeners.add(listener);
-    return () => {
-      this.dropListeners.delete(listener);
-    };
+    return this.dropListeners.add(listener);
   }
 
   /** Runs `read` on `args` with the dereferences of the cache's recording source recorded into `reads`. */
@@ -151,7 +140,7 @@ export class BoundedFonts implements ReadRecorder {
     }
   }
 
-  // Whether an edit since the entry's last check changed an object its model read; one that did not moves the check to the current object revision. It asks one question for each object edited since the last check, and none when no edit was made, and charges a processed byte for each entry of the edit log it reads.
+  // Whether an edit since the entry's last check changed an object its model read; one that did not moves the check to the current object revision. It asks one question for each object edited since the last check, and none when no edit was made, and charges a processed byte for each entry of the edit log it reads (EditedObjects `changedSince`), at most twice the objects changed since the document's last trailer edit or adoption, however few of them were edited since the check.
   private stale(entry: KeptFont): boolean {
     const { objects } = this.source;
     const { reads } = entry.model;
@@ -165,7 +154,7 @@ export class BoundedFonts implements ReadRecorder {
     return changed;
   }
 
-  // After an edit, compare a new direct value with the one the font was read from and remember each equal value for this entry.
+  // After an edit, compare a new direct value with the one the font was read from and remember each equal value for this entry. References are compared by object number and generation without following them, since the model's reads recorded what they name.
   private sameValue(entry: KeptFont, value: PdfDirectObject): boolean {
     return value.kind === 'reference' || this.source.objects.objectRevision === this.firstRevision || this.values.same(entry, value);
   }
@@ -258,22 +247,16 @@ export class BoundedFonts implements ReadRecorder {
     const metricsHeld = this.held === undefined ? undefined : new TakenCount(this.held);
     const mapHeld = this.held === undefined ? undefined : new TakenCount(this.held);
     const context: LoadContext = {
+      ...this.shared,
       source: this.recordingSource,
-      cmaps: this.cmaps,
       warnings: [],
-      includeToUnicodeWarnings: this.includeToUnicodeWarnings,
-      unicodeMaps: this.unicodeMaps,
-      chargesCMapProblems: this.includeToUnicodeWarnings,
       held,
       counts: true,
       compares: true,
-      sharesName: this.source.objects.sharesName,
       sharedByEdits: [],
       residency,
-      tables: this.tables,
       tablesKey,
       identity,
-      origins: this.origins,
       metrics,
       metricsHeld,
       mapHeld,
@@ -352,16 +335,10 @@ export class BoundedFonts implements ReadRecorder {
     this.bytes -= counted.bytes;
     // Given back before the drop listeners run, so that a model the selections' reserve takes is not counted by both at once.
     this.heldKept.to(this.bytes + this.records.size);
-    residency.kept = false;
-    for (const empty of residency.onDrop) {
-      empty();
-    }
-    for (const listener of this.dropListeners) {
-      listener(model, counted.bytes);
-    }
+    this.dropListeners.drop(model, counted.bytes, residency);
   }
 
-  // Drops the least recently read models other than `key` until the counted bytes are within the bound, then moves what is taken through `held` to what the models and records count.
+  // Drops the least recently read models other than `key` until the counted bytes are within the bound, then moves what is taken through FontCacheHeld `kept` to what the models and records count.
   private drop(key: string): void {
     for (const [oldest, kept] of this.fonts) {
       if (this.bytes <= MAX_FONT_CACHE_BYTES) {

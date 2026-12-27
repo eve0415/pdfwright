@@ -21,7 +21,7 @@
  * They include a walk once per state of a page that draws a form under a finite matrix and again under one that is not finite, a form whose own `cm` operators overflow under one placement and not under the next, and a form in the cell of a tiling pattern filled under a matrix that is not finite and then under a finite one, which walks every draw.
  * They include a direct Type 0 font with direct W and W2 arrays whose canonical form is counted and charged when the font is read again.
  * They include a page that shows text in fonts restored by Q after the content interpreter's font cache dropped them, past the 16 MiB of dropped fonts that graphics states keep, so that the oldest is read again, charged nothing past what the Tf that selected it charged and without the count a Tf selecting it again charges.
- * They include a text clip that fits with 512 reduced Differences items and is refused with `clip-paths` with 513, at a bound where every byte its font counts decides it.
+ * They include a text clip in a font that names a code in its Differences, which fits with a BaseFont of 33,224 bytes and is refused with `clip-paths` with 33,225, at a bound where every byte its font counts decides it.
  * They include a text clip in a Type 0 font that fits with an Ordering and a Flags string of 100 bytes each and is refused with `clip-paths` with 101.
  * They include a text clip of 100 glyphs, each shown twice, in a font written directly in the page's resources under a name of 60,000 bytes, whose outlines the default outline cache keeps.
  * They include a walk whose `visit` adds an object to a file whose cross-reference data lists object 2,147,483,647, so that the object takes the number past it that a font's Widths names, and the font selected again is read again, charged its count.
@@ -128,5 +128,6 @@
  * They include `extractText` of a page whose fonts name in pairs one Widths array, one CharProcs dictionary and one descendant CIDFont of more than 256 items each, the descendant's W written directly with a group that lists no width: the entries past the 256th are charged once for the call for the dictionaries, and the items of the Widths, of which each font reads the first 256, are not.
  * They include `extractText` of a page of two Type 3 fonts that name one CharProcs dictionary an edit gave 300 keys the file does not hold: the keys past the 256th that only the edit holds are charged at the load of each font.
  * They include `renderPage` of a page of two damaged TrueType glyphs, one whose glyf entry declares points it holds no coordinates of and a composite that fails after placing a component, charged the points they declare, read and copy.
+ * They include `renderPage` of a page of 1,025 fonts, whose last entry for finding glyphs is made in place of another and charges nothing for its Differences array.
  */
-export const CHARGE_REVISION: number = 108;
+export const CHARGE_REVISION: number = 109;

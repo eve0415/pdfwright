@@ -4,6 +4,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { CodespaceBudget } from './cmap/cmap.ts';
 import type { ReadSet } from './readSet.ts';
+import type { SimpleEncoding } from './simpleFont.ts';
 import type { CmapReading } from './trueType/cmapTable.ts';
 import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 
@@ -30,6 +31,9 @@ export interface DescendantFont {
 
 /** A rectangle [llx lly urx ury] with its corners ordered. */
 export type Rectangle = readonly [number, number, number, number];
+
+/** A glyph box wider or taller than this many ems is taken as damage rather than an outline, whether a `glyf` header, a charstring or a Type 3 glyph's d1 operator gives it. */
+export const MAX_GLYPH_EMS = 16;
 
 /** What a Type 3 font's glyphs are drawn from (Table 112). */
 export interface Type3Parts {
@@ -147,6 +151,8 @@ export interface FontModel {
   readonly verticalExtent: VerticalExtent;
   readonly toUnicode: 'present' | 'absent' | 'unreadable';
   readonly encoding: FontEncodingSummary;
+  /** What selecting a glyph of a font program reads of the Encoding entry of a simple or Type 3 font; undefined for a Type 0 font and for a font that is not a dictionary. */
+  readonly glyphEncoding: SimpleEncoding | undefined;
   /** The registry–ordering–UCS2 map a Type 0 font's encoding text comes from (ISO 32000-1:2008, 9.10.2), and whether the provider supplied it. */
   readonly collectionMap: { readonly name: string; readonly available: boolean } | undefined;
   readonly type3: Type3Parts | undefined;
@@ -155,7 +161,7 @@ export interface FontModel {
   readonly identity: object;
   /** The identity serial the font's cache gave the model: 0 for the first identity of its key, and shared by the identities of a key the cache reads again after it forgot the key's record in a call with no edit, which read the same objects, each until its next read after any edit, which reads it again with a new identity; any other new identity takes the next value of one count for the cache, from 1, so that a serial is never given to two identities that may differ, and what a caller keeps by key and serial is never served for another such identity. */
   readonly identitySerial: number;
-  /** A superset of the indirect objects whose reads decided the model (see FontCache), shared by the models of its identity, which its cache checks against the edits made since the model's last check; undefined with `whole-call` retention, which records none. */
+  /** A superset of the indirect objects whose reads decided the model (see `Recording` in loadFont.ts), shared by the models of its identity, which its cache checks against the edits made since the model's last check; undefined with `whole-call` retention, which records none. */
   readonly reads: ReadSet | undefined;
   /** The object revision before the model's load read its first object, from which an edit that changed an object in `reads` changed what the model was read from. */
   readonly loadRevision: number;

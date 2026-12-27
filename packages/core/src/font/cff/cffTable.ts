@@ -1,5 +1,29 @@
-import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+
+import {
+  CHARSET,
+  CHARSTRING_TYPE,
+  CHAR_STRINGS,
+  DEFAULT_WIDTH_X,
+  ENCODING,
+  ESCAPE,
+  FD_ARRAY,
+  FD_SELECT,
+  FONT_MATRIX,
+  NOMINAL_WIDTH_X,
+  PRIVATE,
+  ROS,
+  STANDARD_STRINGS,
+  SUBRS,
+  SYNTHETIC_BASE,
+  byteAt,
+  card16,
+  escaped,
+  forEachCharsetRange,
+  invalid,
+  offsetAt,
+  truncated,
+} from './cffFormat.ts';
 
 // The structure of a CFF table as Adobe Technical Note #5176 (The Compact Font Format Specification) lays it out. Every offset an error reports is in the table.
 
@@ -11,25 +35,6 @@ export const MAX_FONT_DICTS = 256;
 
 // Adobe Technical Note #5176, Appendix C: the predefined charsets ISOAdobe (0), Expert (1) and ExpertSubset (2) name 229, 166 and 87 glyphs, .notdef included.
 const PREDEFINED_CHARSET_GLYPHS = [229, 166, 87] as const;
-
-// Adobe Technical Note #5176, 10: SIDs 0 to 390 name the standard strings, and SID 391 is the first string of the String INDEX.
-const STANDARD_STRINGS = 391;
-
-const ESCAPE = 12;
-
-// The keys of two-byte operators are 1200 plus their second byte.
-const escaped = (operator: number): number => 1200 + operator;
-
-const CHARSET = 15;
-const ENCODING = 16;
-const CHAR_STRINGS = 17;
-const PRIVATE = 18;
-const SUBRS = 19;
-const CHARSTRING_TYPE = escaped(6);
-const SYNTHETIC_BASE = escaped(20);
-const ROS = escaped(30);
-const FD_ARRAY = escaped(36);
-const FD_SELECT = escaped(37);
 
 // The operand counts of the Top DICT, Font DICT and Private DICT operators that take a fixed number of operands (Adobe Technical Note #5176, Tables 9, 10 and 23); arrays of any length (XUID, BaseFontBlend, BlueValues, OtherBlues, FamilyBlues, FamilyOtherBlues, StemSnapH, StemSnapV) and unknown operators are not counted.
 // The two sets of one-byte and of escaped operators do not overlap, so one table serves every DICT.
@@ -43,7 +48,19 @@ const OPERAND_COUNTS = new Map<number, number>([
 ]);
 
 // Of those operators, the ones the renderer or the reading here takes operands from: charset, Encoding, CharStrings, Private, Subrs, defaultWidthX, nominalWidthX, CharstringType, FontMatrix, FDArray and FDSelect.
-const READ_OPERATORS = new Set([CHARSET, ENCODING, CHAR_STRINGS, PRIVATE, SUBRS, 20, 21, CHARSTRING_TYPE, escaped(7), FD_ARRAY, FD_SELECT]);
+const READ_OPERATORS = new Set([
+  CHARSET,
+  ENCODING,
+  CHAR_STRINGS,
+  PRIVATE,
+  SUBRS,
+  DEFAULT_WIDTH_X,
+  NOMINAL_WIDTH_X,
+  CHARSTRING_TYPE,
+  FONT_MATRIX,
+  FD_ARRAY,
+  FD_SELECT,
+]);
 
 /**
  * How checkCffTable treats faults in parts of a CFF table that no glyph's outline depends on: `strict` refuses them, for a font a caller embeds, and `lenient` passes over them, for a program that is only drawn, as FreeType, which MuPDF, Poppler and Ghostscript draw CFF fonts with, does.
@@ -53,22 +70,6 @@ const READ_OPERATORS = new Set([CHARSET, ENCODING, CHAR_STRINGS, PRIVATE, SUBRS,
  * - A CID-keyed font may name a predefined charset, or none, which readCffCharset reads as giving each glyph the CID equal to its index.
  */
 export type CffTableMode = 'strict' | 'lenient';
-
-const truncated = (what: string, offset: number): ParseError => new ParseError(`${what} runs past the end of the CFF table`, offset, 'font-truncated');
-
-const invalid = (message: string, offset: number): ParseError => new ParseError(message, offset, 'font-invalid');
-
-const byteAt = (table: Uint8Array, offset: number): number => table[offset] ?? 0;
-
-const card16 = (table: Uint8Array, offset: number): number => byteAt(table, offset) * 256 + byteAt(table, offset + 1);
-
-const offsetAt = (table: Uint8Array, offset: number, size: number): number => {
-  let value = 0;
-  for (let index = 0; index < size; index++) {
-    value = value * 256 + byteAt(table, offset + index);
-  }
-  return value;
-};
 
 /** An INDEX: where it starts, its count, where its offset array starts, the width of each offset, the byte before its object data that the offsets count from, and the end of its data. */
 export interface CffIndex {
@@ -299,26 +300,20 @@ const checkDisjoint = (ranges: ReadonlyArray<readonly [number, number, number]>,
   }
 };
 
-/** A Private DICT: its bytes, from `start` to before `end`, its operators by key, and its local Subr INDEX, if it has one. */
+/** A Private DICT: its operators by key and its local Subr INDEX, if it has one. */
 export interface CffPrivateDict {
-  readonly start: number;
-  readonly end: number;
   readonly operators: ReadonlyMap<number, CffOperator>;
   readonly subrs: CffIndex | undefined;
 }
 
 /** A Top DICT or Font DICT as read, with the Private DICT it names. */
 interface DictWithPrivate {
-  readonly start: number;
-  readonly end: number;
   readonly operators: ReadonlyMap<number, CffOperator>;
   readonly range: PrivateRange;
 }
 
 /** A Private DICT as read, before its local Subr INDEX is. */
 interface PrivateRead {
-  readonly start: number;
-  readonly end: number;
   readonly operators: ReadonlyMap<number, CffOperator>;
   readonly subrs: number | undefined;
 }
@@ -350,7 +345,7 @@ const checkPrivates = (table: Uint8Array, dicts: ReadonlyArray<DictWithPrivate>,
         }
         subrs.set(at, entry.at);
       }
-      part = { start: offset, end: offset + size, operators, subrs: at };
+      part = { operators, subrs: at };
       read.set(key, part);
     }
     return [dict, part] as const;
@@ -368,18 +363,18 @@ const checkPrivates = (table: Uint8Array, dicts: ReadonlyArray<DictWithPrivate>,
     'local Subr INDEXes',
   );
   const finished = new Map<PrivateRead, CffPrivateDict>();
-  return named.map(([{ start, end, operators }, part]) => {
+  return named.map(([{ operators }, part]) => {
     let privateDict = finished.get(part);
     if (privateDict === undefined) {
-      privateDict = { start: part.start, end: part.end, operators: part.operators, subrs: part.subrs === undefined ? undefined : indexes.get(part.subrs) };
+      privateDict = { operators: part.operators, subrs: part.subrs === undefined ? undefined : indexes.get(part.subrs) };
       finished.set(part, privateDict);
     }
-    return { start, end, operators, privateDict };
+    return { operators, privateDict };
   });
 };
 
 /**
- * Checks a charset (Adobe Technical Note #5176, 13): offsets 0 to 2 name a predefined charset, which must name every glyph and which "CID fonts must not use"; otherwise format 0 lists an identifier for each glyph after .notdef, and formats 1 and 2 cover them with ranges of a first identifier and a Card8 or Card16 count of those that follow, read "until all glyphs in the font are covered", so that only the identifiers of glyphs the font has are checked.
+ * Checks a charset (Adobe Technical Note #5176, 13): offsets 0 to 2 name a predefined charset, which must name every glyph and which "CID fonts must not use"; any other is walked by forEachCharsetRange, so that only the identifiers of glyphs the font has are checked.
  * A name-keyed font's identifiers are SIDs, which must name a standard string or one of the String INDEX, `sids` of them; a CID-keyed font's are CIDs, and it has no `sids`. `mode` lets both be otherwise (CffTableMode).
  */
 const checkCharset = (
@@ -402,42 +397,11 @@ const checkCharset = (
     }
     return;
   }
-  const checkId = (id: number, field: number): void => {
-    if (sids !== undefined && id >= sids && mode === 'strict') {
-      throw invalid(`the charset names SID ${String(id)}, which is past the last string`, field);
+  forEachCharsetRange(table, offset, glyphCount, (first, count, field) => {
+    if (sids !== undefined && first + count - 1 >= sids && mode === 'strict') {
+      throw invalid(`the charset names SID ${String(first + count - 1)}, which is past the last string`, field);
     }
-  };
-  const format = byteAt(table, offset);
-  const glyphs = glyphCount - 1;
-  if (format === 0) {
-    if (offset + 1 + 2 * glyphs > table.length) {
-      throw truncated('the charset', offset);
-    }
-    for (let glyph = 0; glyph < glyphs; glyph++) {
-      checkId(card16(table, offset + 1 + 2 * glyph), offset + 1 + 2 * glyph);
-    }
-    return;
-  }
-  if (format !== 1 && format !== 2) {
-    throw invalid(`charset format ${String(format)} is not 0, 1 or 2`, offset);
-  }
-  const width = format === 1 ? 1 : 2;
-  let covered = 0;
-  let field = offset + 1;
-  while (covered < glyphs) {
-    if (field + 2 + width > table.length) {
-      throw truncated('the charset', field);
-    }
-    const first = card16(table, field);
-    // A last range may run past the last glyph; only the identifiers of glyphs the font has count.
-    const used = Math.min(offsetAt(table, field + 2, width), glyphs - covered - 1);
-    if (first + used > 0xff_ff) {
-      throw invalid(`a charset range from ${String(first)} runs past identifier 65535`, field);
-    }
-    checkId(first + used, field);
-    covered += used + 1;
-    field += 2 + width;
-  }
+  });
 };
 
 /**
@@ -494,10 +458,8 @@ const checkFdSelect = (table: Uint8Array, offset: number, glyphCount: number, fo
   }
 };
 
-/** A Font DICT of a CID-keyed font, or the Top DICT of a name-keyed one: its bytes, from `start` to before `end`, its operators by key, and the Private DICT it names. */
+/** A Font DICT of a CID-keyed font, or the Top DICT of a name-keyed one: its operators by key and the Private DICT it names. */
 export interface CffFontDict {
-  readonly start: number;
-  readonly end: number;
   readonly operators: ReadonlyMap<number, CffOperator>;
   readonly privateDict: CffPrivateDict;
 }
@@ -598,7 +560,7 @@ export const checkCffTable = (table: Uint8Array, maxpGlyphs: number | undefined,
   if (maxpGlyphs !== undefined && charStrings.count !== maxpGlyphs) {
     throw invalid(`the CharStrings INDEX holds ${String(charStrings.count)} charstrings, not maxp numGlyphs (${String(maxpGlyphs)})`, charStringsAt);
   }
-  // Adobe Technical Note #5176, 14: a font has at least the .notdef glyph, whose charstring is the first; a bare program is held to that, while an OpenType font's count is checked against maxp alone, as before.
+  // Adobe Technical Note #5176, 14: a font has at least the .notdef glyph, whose charstring is the first. A bare program is held to that, since nothing else states its glyph count. An OpenType font states its own in maxp, so a count of 0 that maxp agrees with is not this table's fault: parseOpenTypeFont refuses such a font at hhea, whose numberOfHMetrics is from 1 to numGlyphs, and drawing it gives no glyph an outline.
   const glyphCount = charStrings.count;
   if (maxpGlyphs === undefined && glyphCount === 0) {
     throw invalid('the CharStrings INDEX holds no charstrings', charStringsAt);
@@ -616,11 +578,7 @@ export const checkCffTable = (table: Uint8Array, maxpGlyphs: number | undefined,
   if (!cidKeyed) {
     // Adobe Technical Note #5176, 12: Encoding offsets 0 and 1 name the predefined Standard and Expert encodings, and any other lies inside the table.
     offsetOperand(top, ENCODING, 'Encoding', table.length);
-    const fontDicts = checkPrivates(
-      table,
-      [{ start: topStart, end: topEnd, operators: top, range: privateRange(top, 'Top DICT', table.length, topStart) }],
-      mode,
-    );
+    const fontDicts = checkPrivates(table, [{ operators: top, range: privateRange(top, 'Top DICT', table.length, topStart) }], mode);
     return { keying: 'name', topDict: top, strings, charStrings, globalSubrs, fdSelect: undefined, fontDicts };
   }
   const fdArrayAt = offsetOperand(top, FD_ARRAY, 'FDArray', table.length);
@@ -635,7 +593,7 @@ export const checkCffTable = (table: Uint8Array, maxpGlyphs: number | undefined,
   const dicts = Array.from({ length: fonts.count }, (_, index) => {
     const [start, end] = objectAt(table, fonts, index);
     const operators = readDict(table, [start, end], 'Font DICT', mode);
-    return { start, end, operators, range: privateRange(operators, 'Font DICT', table.length, start) };
+    return { operators, range: privateRange(operators, 'Font DICT', table.length, start) };
   });
   checkFdSelect(table, fdSelectAt, glyphCount, fonts.count);
   const fontDicts = checkPrivates(table, dicts, mode);

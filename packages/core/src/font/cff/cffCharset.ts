@@ -4,19 +4,11 @@ import { ParseError } from '../../error/parseError.ts';
 import { latin1 } from '../../object/objectValues.ts';
 import { STANDARD_ENCODING } from '../encoding/simpleEncodings.ts';
 
+import { CHARSET, ENCODING, STANDARD_STRINGS, byteAt, card16, forEachCharsetRange, truncated } from './cffFormat.ts';
 import { CFF_STANDARD_STRINGS } from './cffStandardStrings.ts';
 import { objectAt } from './cffTable.ts';
 
 // The charset and Encoding of a CFF font (Adobe Technical Note #5176, 12 and 13), read from a table whose structure checkCffTable has checked; each offset and count is checked again here, and every offset a ParseError reports is in the table.
-
-const CHARSET = 15;
-const ENCODING = 16;
-
-const byteAt = (table: Uint8Array, offset: number): number => table[offset] ?? 0;
-
-const card16 = (table: Uint8Array, offset: number): number => byteAt(table, offset) * 256 + byteAt(table, offset + 1);
-
-const truncated = (what: string, offset: number): ParseError => new ParseError(`${what} runs past the end of the CFF table`, offset, 'font-truncated');
 
 /** Why a charset or Encoding is not read: the font names one of the predefined Expert or ExpertSubset charsets, or the predefined Expert encoding, whose tables pdfwright does not hold. */
 export interface CffPredefinedExpert {
@@ -24,12 +16,10 @@ export interface CffPredefinedExpert {
   readonly detail: string;
 }
 
-/** A CFF font's charset: the identifier of each glyph, a SID in a name-keyed font and a CID in a CID-keyed one, and the glyph an identifier or, in a name-keyed font, a glyph name selects. */
+/** A CFF font's charset, as the glyph that an identifier, a SID in a name-keyed font and a CID in a CID-keyed one, or, in a name-keyed font, a glyph name selects. */
 export interface CffCharset {
   readonly kind: 'charset';
   readonly glyphCount: number;
-  /** The glyph's SID or CID: 0 for glyph 0, .notdef, and undefined past the glyph count. */
-  readonly identifier: (glyph: number) => number | undefined;
   /** The first glyph whose SID or CID is `identifier`, or undefined when no glyph has it. */
   readonly glyphOf: (identifier: number) => number | undefined;
   /** In a name-keyed font, the first glyph whose SID names `name`; undefined for a name no glyph has and in a CID-keyed font. */
@@ -57,39 +47,12 @@ export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset
       identifiers[glyph] = glyph;
     }
   } else {
-    const format = byteAt(table, offset);
-    if (offset >= table.length) {
-      throw truncated('the charset', offset);
-    }
-    if (format === 0) {
-      if (offset + 1 + 2 * (glyphCount - 1) > table.length) {
-        throw truncated('the charset', offset);
+    let glyph = 1;
+    forEachCharsetRange(table, offset, glyphCount, (first, count) => {
+      for (let step = 0; step < count; step++) {
+        identifiers[glyph++] = first + step;
       }
-      for (let glyph = 1; glyph < glyphCount; glyph++) {
-        identifiers[glyph] = card16(table, offset + 1 + 2 * (glyph - 1));
-      }
-    } else if (format === 1 || format === 2) {
-      const width = format === 1 ? 1 : 2;
-      let glyph = 1;
-      let field = offset + 1;
-      while (glyph < glyphCount) {
-        if (field + 2 + width > table.length) {
-          throw truncated('the charset', field);
-        }
-        const first = card16(table, field);
-        // A last range may run past the last glyph; only the identifiers of glyphs the font has count.
-        const used = Math.min(width === 1 ? byteAt(table, field + 2) : card16(table, field + 2), glyphCount - glyph - 1);
-        if (first + used > 0xff_ff) {
-          throw new ParseError(`a charset range from ${String(first)} runs past identifier 65535`, field, 'font-invalid');
-        }
-        for (let step = 0; step <= used; step++) {
-          identifiers[glyph++] = first + step;
-        }
-        field += 2 + width;
-      }
-    } else {
-      throw new ParseError(`charset format ${String(format)} is not 0, 1 or 2`, offset, 'font-invalid');
-    }
+    });
   }
   const glyphs = new Map<number, number>();
   for (let glyph = glyphCount - 1; glyph >= 0; glyph--) {
@@ -109,8 +72,8 @@ export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset
         continue;
       }
       let name = CFF_STANDARD_STRINGS[sid];
-      if (name === undefined && sid - CFF_STANDARD_STRINGS.length < layout.strings.count) {
-        const [start, end] = objectAt(table, layout.strings, sid - CFF_STANDARD_STRINGS.length);
+      if (name === undefined && sid - STANDARD_STRINGS < layout.strings.count) {
+        const [start, end] = objectAt(table, layout.strings, sid - STANDARD_STRINGS);
         name = latin1(table.subarray(start, end));
       }
       if (name !== undefined && !built.has(name)) {
@@ -123,7 +86,6 @@ export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset
   return {
     kind: 'charset',
     glyphCount,
-    identifier: glyph => (Number.isInteger(glyph) && glyph >= 0 && glyph < glyphCount ? identifiers[glyph] : undefined),
     glyphOf: identifier => glyphs.get(identifier),
     glyphNamed: name => (layout.keying === 'name' ? namesOf().get(name) : undefined),
   };

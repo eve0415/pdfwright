@@ -850,20 +850,17 @@ export const pdfDocEncodingUnicode = (code: number): number | undefined => {
   return PDF_DOC_DIFFERENCES.get(code) ?? code;
 };
 
-/** The encoding a font's Encoding or BaseEncoding name selects: MacRomanEncoding, MacExpertEncoding or WinAnsiEncoding (ISO 32000-1:2008, Table 114), or undefined for any other name, StandardEncoding included (Annex D, Table D.1: "Conforming readers shall not have a predefined encoding named StandardEncoding"). */
-export const namedEncoding = (name: string): EncodingTable | undefined => {
-  switch (name) {
-    case 'MacRomanEncoding': {
-      return MAC_ROMAN_ENCODING;
-    }
-    case 'WinAnsiEncoding': {
-      return WIN_ANSI_ENCODING;
-    }
-    case 'MacExpertEncoding': {
-      return MAC_EXPERT_ENCODING;
-    }
-    default: {
-      return undefined;
-    }
-  }
-};
+/** The names of the predefined encodings (ISO 32000-1:2008, Table 114). StandardEncoding is not one (Annex D, Table D.1: "Conforming readers shall not have a predefined encoding named StandardEncoding"). */
+export type PredefinedEncodingName = 'MacRomanEncoding' | 'MacExpertEncoding' | 'WinAnsiEncoding';
+
+const PREDEFINED_ENCODINGS = {
+  MacRomanEncoding: MAC_ROMAN_ENCODING,
+  MacExpertEncoding: MAC_EXPERT_ENCODING,
+  WinAnsiEncoding: WIN_ANSI_ENCODING,
+} as const satisfies Record<PredefinedEncodingName, EncodingTable>;
+
+/** Whether an Encoding or BaseEncoding name is that of a predefined encoding. */
+export const isPredefinedEncodingName = (name: string): name is PredefinedEncodingName => Object.hasOwn(PREDEFINED_ENCODINGS, name);
+
+/** The encoding a font's Encoding or BaseEncoding name selects, or undefined for a name that is not predefined. */
+export const namedEncoding = (name: string): EncodingTable | undefined => (isPredefinedEncodingName(name) ? PREDEFINED_ENCODINGS[name] : undefined);

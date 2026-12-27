@@ -17,13 +17,13 @@ export interface DroppedRecord extends RecencyLinks<DroppedRecord> {
   readonly checked: number;
 }
 
-// What a record holds, in counted bytes: RECORD_OBJECT_BYTES for the record with its links, its identity object, its key's header and its other fields, RECORD_SLOT_BYTES for its place in the cache's map, whose table keeps two to four places of 28 bytes for each record as records are added and forgotten, RECORD_READS_BYTES for its ReadSet at the 336 bytes a set of 16 ranges holds, which a dropped model that still draws can grow it to, and one byte for each character of the key.
+// What a record holds, in counted bytes: RECORD_OBJECT_BYTES for the record with its links, its identity object, its key's header and its other fields, RECORD_SLOT_BYTES for its place in the cache's map, whose table keeps two to four places of 28 bytes for each record as records are added and forgotten, RECORD_READS_BYTES for its ReadSet at the 336 bytes a set of 16 ranges holds, which a dropped model that still draws can grow it to, and one byte for each character of the key: 592 bytes beside the key's characters, so that MAX_DROPPED_RECORD_BYTES holds about 6,850 records of keys of 20 characters.
 const RECORD_OBJECT_BYTES = 128;
 const RECORD_SLOT_BYTES = 128;
 const RECORD_READS_BYTES = 336;
 const droppedRecordBytes = (key: string): number => RECORD_OBJECT_BYTES + RECORD_SLOT_BYTES + RECORD_READS_BYTES + key.length;
 
-/** The records a least-recently-used FontCache keeps of the fonts it dropped, within MAX_DROPPED_RECORD_BYTES counted bytes (see `FontCache`). */
+/** The records a least-recently-used FontCache keeps of the fonts it dropped, within MAX_DROPPED_RECORD_BYTES counted bytes. Beside the kept models, only these records hold a ReadSet, counted with each record; the stores of W and W2 lookups and of program tables hold none. */
 export class DroppedFontRecords {
   // The record of each dropped font, in the order the fonts were dropped, oldest first, and the bytes the records count together.
   private readonly records = new RecencyMap<string, DroppedRecord>(record => record.key);

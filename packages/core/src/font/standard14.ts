@@ -4,22 +4,7 @@ import type { Rectangle } from './fontModel.ts';
 import { CORE14_FONTS, CORE14_LATIN_NAMES } from './core14Metrics.ts';
 
 // ISO 32000-1:2008, 9.6.2.2: "The PostScript names of 14 Type 1 fonts, known as the standard 14 fonts, are as follows: Times-Roman, Helvetica, Courier, Symbol, Times-Bold, Helvetica-Bold, Courier-Bold, ZapfDingbats, Times-Italic, Helvetica-Oblique, Courier-Oblique, Times-BoldItalic, Helvetica-BoldOblique, Courier-BoldOblique".
-export const STANDARD_14: ReadonlySet<string> = new Set([
-  'Times-Roman',
-  'Helvetica',
-  'Courier',
-  'Symbol',
-  'Times-Bold',
-  'Helvetica-Bold',
-  'Courier-Bold',
-  'ZapfDingbats',
-  'Times-Italic',
-  'Helvetica-Oblique',
-  'Courier-Oblique',
-  'Times-BoldItalic',
-  'Helvetica-BoldOblique',
-  'Courier-BoldOblique',
-]);
+export const STANDARD_14: ReadonlySet<string> = new Set(Object.keys(CORE14_FONTS));
 
 /** A standard 14 font's metrics from the bundled AFM data: each glyph name's width in glyph space, and the FontBBox. */
 export interface Standard14Metrics {
@@ -36,7 +21,7 @@ export const standard14Metrics = (name: string): Standard14Metrics | undefined =
   if (known !== undefined) {
     return known;
   }
-  const font = STANDARD_14.has(name) ? fonts.get(name) : undefined;
+  const font = fonts.get(name);
   if (font === undefined) {
     return undefined;
   }

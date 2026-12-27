@@ -1266,25 +1266,41 @@ describe('glyph outline limits', () => {
 });
 
 const range = (from: number, to: number): Array<number> => Array.from({ length: to - from }, (_, index) => from + index);
-// The length of each font's Differences array: `first` for F0, `second` for F1 and 1 for every other.
-const lengths = (first: number, second: number) => (index: number) => (index === 0 ? first : index === 1 ? second : 1);
-
-// 1,025 simple fonts, object 100 + i, each with no program and a Differences array of `length(i)` entries, shown in the order `order` names, each by one glyph.
-const fontsShown = (length: (index: number) => number, order: ReadonlyArray<number>): LoadedDocument =>
-  pageDocument({
-    content: `BT ${order.map(index => `/F${String(index)} 1 Tf (A) Tj`).join(' ')} ET`,
-    fonts: Array.from({ length: 1025 }, (_, index) => `/F${String(index)} ${String(100 + index)} 0 R`).join(''),
-    box: '0 0 20 12',
-    objects: Array.from({ length: 1025 }, (_, index) => ({
-      number: 100 + index,
-      body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]/Encoding<</Differences[65${Array.from({ length: length(index) }, (_, name) => `/N${String(name)}`).join('')}]>>>>`,
-    })),
+// How often rendering a page of 1,025 simple fonts, object 100 + i with descriptor 10,000 + i, each with no program, reads the descriptor of each font of `counted`, the fonts shown in the order `order` names, each by one glyph, in a document that keeps no parsed object, so that each entry made for a font reads its descriptor again.
+const descriptorReads = (order: ReadonlyArray<number>, counted: ReadonlyArray<number>): Array<number> => {
+  const reads = new Map<number, number>();
+  const bytes = textPdfBytes({
+    pages: [
+      {
+        content: `BT ${order.map(index => `/F${String(index)} 1 Tf (A) Tj`).join(' ')} ET`,
+        resources: `/Font<<${Array.from({ length: 1025 }, (_, index) => `/F${String(index)} ${String(100 + index)} 0 R`).join('')}>>`,
+        entries: '/CropBox[0 0 20 12]',
+      },
+    ],
+    objects: Array.from({ length: 1025 }, (_, index) => [
+      {
+        number: 100 + index,
+        body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor ${String(10_000 + index)} 0 R>>`,
+      },
+      { number: 10_000 + index, body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/Ascent 800/Descent -200>>' },
+    ]).flat(),
   });
+  const document = loadDocument(bytes, {
+    parsedObjectCacheBytes: 0,
+    beforeRead: read => {
+      if (read.kind === 'object') {
+        reads.set(read.objectNumber, (reads.get(read.objectNumber) ?? 0) + 1);
+      }
+    },
+  });
+  renderPage(document, 0, { size: PPI_72 });
+  return counted.map(index => reads.get(10_000 + index) ?? 0);
+};
 
 describe('the fonts a page keeps while it uses more than 1,024', () => {
   it('reads again the font used least recently, the first of two fonts used alternately and not the last, once 1,025 fonts have been used', () => {
-    // F0, F1, F0 and F1 make F0 the least recently used; F2 to F1024 fill the 1,024 kept, and F1024 drops F0, so that F1 stays kept and F0 is read again at the end. A font read again is charged the entries of its Differences array, 1 for a short array and 100 for a long one, so the page costs 99 more with F0 long than with F1 long; had F1 been dropped in its place, both pages would cost 2,906,676, the same.
+    // F0, F1, F0 and F1 make F0 the least recently used; F2 to F1024 fill the 1,024 kept, and F1024 drops F0, so that F1 stays kept and F0 is read again at the end. F0's descriptor is read for the entry made again, and F1's, whose entry stays kept, only as its model is loaded and first drawn.
     const used = [0, 1, 0, 1, ...range(2, 1025), 1, 0];
-    expect([lengths(100, 1), lengths(1, 100)].map(length => charged(fontsShown(length, used)))).toStrictEqual([2_906_674, 2_906_575]);
+    expect(descriptorReads(used, [0, 1])).toStrictEqual([3, 1]);
   });
 });

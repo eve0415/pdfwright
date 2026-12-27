@@ -1,11 +1,9 @@
 import type { Rectangle } from '../fontModel.ts';
 
 import { ParseError } from '../../error/parseError.ts';
+import { MAX_GLYPH_EMS } from '../fontModel.ts';
 
 import { findTable, sfntReader } from './sfnt.ts';
-
-// A glyph box wider or taller than this many ems is taken as damage rather than an outline.
-const MAX_GLYPH_EMS = 16;
 
 // The OpenType specification's head chapter: unitsPerEm is "Set to a value from 16 to 16384".
 export const MIN_UNITS_PER_EM = 16;

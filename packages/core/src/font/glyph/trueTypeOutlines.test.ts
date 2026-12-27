@@ -127,9 +127,9 @@ const outlinesWithBearings = (
 };
 
 // The outline of a glyph with the work it added, from a count of zero.
-const workedOutline = (outlines: TrueTypeOutlines, glyph: number) => {
+const workedOutline = (outlines: TrueTypeOutlines, glyph: number, keep?: (units: number) => boolean) => {
   const work = { points: 0, components: 0, steps: 0 };
-  const { path, advance } = outlines.outline(glyph, work);
+  const { path, advance } = outlines.outline(glyph, work, keep);
   const { points, components } = work;
   return { work: { points, components }, shape: contents(path), advance };
 };
@@ -682,6 +682,18 @@ describe('composite glyphs and the first phantom point', () => {
   });
 });
 
+// A `keep` for TrueTypeOutlines `outline` that admits every component asked about, and the units they count together.
+const keptUnits = () => {
+  let units = 0;
+  return {
+    keep: (count: number): boolean => {
+      units += count;
+      return true;
+    },
+    units: (): number => units,
+  };
+};
+
 // Glyph 1 has 65,501 points, so that keeping it counts 16 + 65,501 = 65,517 units, and glyph 2 is the component under test; glyph 3 places glyph 1, which a first call reads, and glyph 4 places glyph 2 twice.
 const readingWithComponent = (points: number) => {
   const outlines = outlinesOf([
@@ -691,9 +703,10 @@ const readingWithComponent = (points: number) => {
     { advance: 0, components: [place(1)] },
     { advance: 0, components: [place(2), place(2, [100, 0])] },
   ]);
-  outlines.outline(3);
-  const before = outlines.retained();
-  return { before, ...workedOutline(outlines, 4), after: outlines.retained() };
+  const kept = keptUnits();
+  outlines.outline(3, undefined, kept.keep);
+  const before = kept.units();
+  return { before, ...workedOutline(outlines, 4, kept.keep), after: kept.units() };
 };
 
 // Glyphs 1 to `count` have no data; glyph count + 1 places glyphs 1 to `kept` once each, and glyph count + 2 places glyphs kept + 1 to count.
@@ -845,20 +858,21 @@ describe('component glyphs read before', () => {
 
     it('keeps 4,096 components with no points, which count 16 units each, and not one more', () => {
       const outlines = emptyComponents(4097, 4096);
-      expect(outlines.retained()).toBe(0);
-      expect(workedOutline(outlines, 4098)).toEqual({ work: { points: 0, components: 4096 }, shape: { verbs: [], points: [] }, advance: 0 });
-      expect(outlines.retained()).toBe(65_536);
-      expect(workedOutline(outlines, 4099)).toEqual({ work: { points: 0, components: 1 }, shape: { verbs: [], points: [] }, advance: 0 });
-      expect(outlines.retained()).toBe(65_536);
+      const kept = keptUnits();
+      expect(workedOutline(outlines, 4098, kept.keep)).toEqual({ work: { points: 0, components: 4096 }, shape: { verbs: [], points: [] }, advance: 0 });
+      expect(kept.units()).toBe(65_536);
+      expect(workedOutline(outlines, 4099, kept.keep)).toEqual({ work: { points: 0, components: 1 }, shape: { verbs: [], points: [] }, advance: 0 });
+      expect(kept.units()).toBe(65_536);
     });
 
     it('keeps a component with no points that brings the total to 65,536 units after 4,095 others', () => {
       // 4,095 × 16 = 65,520, and the last of the 4,096 brings 16 more.
       const outlines = emptyComponents(4096, 4095);
-      outlines.outline(4097);
-      expect(outlines.retained()).toBe(65_520);
-      outlines.outline(4098);
-      expect(outlines.retained()).toBe(65_536);
+      const kept = keptUnits();
+      outlines.outline(4097, undefined, kept.keep);
+      expect(kept.units()).toBe(65_520);
+      outlines.outline(4098, undefined, kept.keep);
+      expect(kept.units()).toBe(65_536);
     });
   });
 

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../../error/parseError.ts';
 import { dictNumber, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { checkCffTable, objectAt } from '../cff/cffTable.ts';
 import { CharstringRefusalError } from '../cff/charstring.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
@@ -31,6 +32,12 @@ const outlinesOf = (options: Omit<SyntheticCffOptions, 'name' | 'characters'>): 
   readCffOutlines(syntheticCffTable({ name: 'Test', characters: [], ...options }).bytes);
 
 const NOTDEF = { advance: 300, box: [0, 0, 100, 200] } as const satisfies SyntheticCffGlyph;
+
+// The offset in the CFF table of the endchar that closes a glyph's charstring, its last byte.
+const endcharOf = (glyphs: ReadonlyArray<SyntheticCffGlyph>, glyph: number): number => {
+  const { bytes } = syntheticCffTable({ name: 'Test', characters: [], glyphs });
+  return objectAt(bytes, checkCffTable(bytes, glyphs.length).charStrings, glyph)[1] - 1;
+};
 
 // Two contours: a line and a cubic, then a moveto that closes the first contour, and a line closed by endchar.
 const TWO_CONTOURS = charstring(500, 10, 20, 'rmoveto', 30, 0, 'rlineto', 10, 10, 20, 30, 0, 40, 'rrcurveto', 50, 60, 'rmoveto', 0, 70, 'rlineto', 'endchar');
@@ -168,17 +175,21 @@ describe('seac', () => {
     ['an accent code StandardEncoding leaves undefined', 65, 1],
     ['a base code StandardEncoding leaves undefined', 1, 194],
   ])('refuses a seac naming %s the font lacks', (_, bchar, achar) => {
-    const cff = outlinesOf({ glyphs: [NOTDEF, base, accent, composite(bchar, achar)] });
+    const glyphs = [NOTDEF, base, accent, composite(bchar, achar)];
+    const cff = outlinesOf({ glyphs });
     expect(() => cff.outline(3)).toThrow(CharstringRefusalError);
-    expect(() => cff.outline(3)).toThrow(expect.objectContaining({ kind: 'seac' }));
+    // The composite's walk takes 12 steps and stops at its endchar.
+    expect(() => cff.outline(3)).toThrow(expect.objectContaining({ kind: 'seac', offset: endcharOf(glyphs, 3), steps: 12 }));
   });
 
   it('refuses a seac inside a seac accent, whose own characters the font has', () => {
     const nested = { advance: 300, sid: 125, data: charstring(300, 0, 0, 65, 65, 'endchar') };
-    const cff = outlinesOf({ glyphs: [NOTDEF, base, nested, composite(65, 194)] });
+    const glyphs = [NOTDEF, base, nested, composite(65, 194)];
+    const cff = outlinesOf({ glyphs });
     expect(cff.outline(2).path).toStrictEqual(path([MOVE, LINE, LINE, CLOSE, MOVE, LINE, LINE, CLOSE], [0, 0, 100, 0, 100, 200, 0, 0, 100, 0, 100, 200]));
     expect(() => cff.outline(3)).toThrow(CharstringRefusalError);
-    expect(() => cff.outline(3)).toThrow(expect.objectContaining({ kind: 'seac' }));
+    // The accent's walk of 6 steps follows the composite's 12, and the refusal is at the accent's endchar.
+    expect(() => cff.outline(3)).toThrow(expect.objectContaining({ kind: 'seac', offset: endcharOf(glyphs, 2), steps: 18 }));
   });
 
   it('refuses a seac inside a seac base, whose own characters the font has', () => {

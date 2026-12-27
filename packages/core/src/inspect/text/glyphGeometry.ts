@@ -5,6 +5,7 @@ import type { FontGlyph, FontModel, Rectangle } from '../../font/fontModel.ts';
 
 import { glyphDisplacement } from '../../content/interpreter.ts';
 import { multiply, multiplyAt, transformPoint } from '../../content/matrix.ts';
+import { MAX_GLYPH_EMS } from '../../font/fontModel.ts';
 
 /** Where a glyph is painted, in the page's default user space. */
 export interface GlyphGeometry {
@@ -97,10 +98,7 @@ const EM_TOP = 0.88;
 /** [left bottom right top] in text space. */
 type TextRectangle = readonly [number, number, number, number];
 
-// An ink box wider or taller than this many ems is taken as damage.
-const MAX_INK_EMS = 16;
-
-// The box of glyph-space corners in text space, through the font's glyph matrix, which may flip or rotate them; undefined past MAX_INK_EMS.
+// The box of glyph-space corners in text space, through the font's glyph matrix, which may flip or rotate them; undefined past MAX_GLYPH_EMS.
 const textBoxOf = (font: FontModel, [left, bottom, right, top]: Rectangle): TextRectangle | undefined => {
   const points = [
     transformPoint(font.glyphMatrix, left, bottom),
@@ -111,7 +109,7 @@ const textBoxOf = (font: FontModel, [left, bottom, right, top]: Rectangle): Text
   const xs = points.map(([x]) => x);
   const ys = points.map(([, y]) => y);
   const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as const;
-  return box[2] - box[0] > MAX_INK_EMS || box[3] - box[1] > MAX_INK_EMS ? undefined : box;
+  return box[2] - box[0] > MAX_GLYPH_EMS || box[3] - box[1] > MAX_GLYPH_EMS ? undefined : box;
 };
 
 /**

@@ -661,8 +661,8 @@ describe('fonts that saved graphics states select', () => {
   });
 
   it('counts the font of a text clip shown in a released font read again against maxClipPathBytes, as a Tf selecting it again does', () => {
-    // The glyph's 164 bytes and the 2,335 font A counts: 768, 4 for its key 10.0 and 4 for its BaseFont, 389 for its Subtype, 776 for its CIDSystemInfo kept as its Ordering, and 394 for its Encoding Identity-H.
-    const bound = 164 + 2335;
+    // The glyph's 164 bytes and the 1,941 font A counts: 768, 4 for its key 10.0 and 4 for its BaseFont, 389 for its Subtype and 776 for its CIDSystemInfo kept as its Ordering.
+    const bound = 164 + 1941;
     // The first read of A again, for the restored state, is charged only past what the Tf that selected A charged; the clip still counts the font it gives.
     const restored = `${NESTED} BT ${' '.repeat(8)}7 Tr 0 0 Td <0041> Tj ET`;
     const selected = `${NESTED} BT /A 1 Tf 7 Tr 0 0 Td <0041> Tj ET`;
