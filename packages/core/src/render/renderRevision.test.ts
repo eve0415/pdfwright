@@ -71,6 +71,7 @@ const expectedInputs = {
   tilingPatterns: 'dcb6d11c2b7a89a69e7f8c91bf70bebc00eab6dbce56e7a0cea887bd03b7811c',
   tintFunctions: '648c821e20b225d834b73a826697d77915352e7dc8f663fe7550c97856f04a70',
   inlineImageEnds: '4abebb1256d3234c01ffa1bfb944851bbbcf1e56d25301a227b72304a10b4293',
+  indirectPatternFamily: '2ec970a482f45ed8bac8297f703979079ba8c147d78d0c9ef543951608a6fcaa',
   providedSymbol: '7715d9c177eeeb2f043469c13f937c76e2abb92e1d4f3a13d5b2a93d216d6683',
   profileCurves: '670c07f6eee8c95cc1a09647cadec2d06ed7a68b3d8cc44972a70fbd5560af59',
   nonFiniteOutlines: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
@@ -1031,6 +1032,16 @@ const inlineImageEnds = (): Uint8Array<ArrayBuffer> =>
     ].join(' '),
   );
 
+// The uncoloured tiling pattern of tilingPatterns filling a rectangle in a Pattern space whose family name is an indirect object (7.3.10).
+const indirectPatternFamily = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 20 15]', '/Pattern<</T 11 0 R>>/ColorSpace<</U[10 0 R/DeviceRGB]>>', '/U cs 0.1 0.5 0.2 /T scn 2 2 15 11 re f', [
+    { number: 10, body: '/Pattern' },
+    {
+      number: 11,
+      body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 3 3]/XStep 3.5/YStep 3.25/Resources<<>>', '1 0 0 rg 0 0 3 1 re f 1 0 1 3 re f'),
+    },
+  ]);
+
 const addedPastListed = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
@@ -1170,6 +1181,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     tilingPatterns: tilingPatterns(),
     tintFunctions: tintFunctions(),
     inlineImageEnds: inlineImageEnds(),
+    indirectPatternFamily: indirectPatternFamily(),
     providedSymbol: providedSymbol(),
     profileCurves: profileCurves(),
     nonFiniteOutlines: nonFiniteOutlinePage(),

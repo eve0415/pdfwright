@@ -32,7 +32,7 @@ describe('results kept after the next content operation', () => {
   it('keeps each colour selection', () => {
     const tint = '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>';
     const resources = `/ColorSpace<</A[/Separation/Gold/DeviceGray ${tint}]/B[/Separation/Silver/DeviceGray ${tint}]>>`;
-    const alternates = [{ family: 'DeviceGray', definition: '4d907fa72e6138a86406f94b5969124c' }];
+    const alternates = [{ family: 'DeviceGray', definition: 'dc3c8ab72be0042e387c9de93415afdf' }];
     expect(listColorants(documentFor([{ content: '/A cs /B cs 0.25 scn 0.75 scn 0 0 5 5 re f', resources }]))).toStrictEqual([
       {
         page: 0,

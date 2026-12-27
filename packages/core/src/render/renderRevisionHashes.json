@@ -1,5 +1,5 @@
 {
-  "revision": 39,
+  "revision": 40,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -224,6 +224,10 @@
     "postNamedGlyph": {
       "rgba": "b1ce60679d989108981fa9e44c6f20788a4169e011e0b88fa2fddff7691efad2",
       "png": "9120f4ebd1c2abb603a3339340b8fc685046f7d2498c7fe6619cf7fadbdbc803"
+    },
+    "indirectPatternFamily": {
+      "rgba": "830fad4813fa0006e19cf0f2fd57191545aa491ee010b284296f1691f48669ff",
+      "png": "288754b1807676b4ef21634fa9055bbc51ec216169c96974d7458074cddd7a79"
     }
   },
   "resampleRows": "920943a39a01c1b005e42303cc1cf838e599bbb4bc6954919a01cb8bf475eac6",

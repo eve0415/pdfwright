@@ -9,7 +9,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { HeldBytes } from '../../operation/heldBytes.ts';
-import { streamBody } from '../../testing/pdfBuilder.ts';
+import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { extractText } from '../text/extractText.ts';
 
@@ -72,6 +72,31 @@ const drawn = (states: number): Uint8Array =>
     ],
     objects: [{ number: 100, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '') }],
   });
+
+// A page that fills in 6 Indexed spaces, S0 to S5, each a member of an object stream of its own beside a string of 100,000 bytes, so that each stream is decoded again to read how its space is written. Each counts 100,491 bytes: its header, the two members, 64 bytes for each and 320 for the stream. The one read last is still held for the operation, and is not decoded again.
+const packed: Uint8Array = buildPdf([
+  {
+    xref: 'stream',
+    trailer: '/Root 1 0 R',
+    objects: [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+      {
+        number: 3,
+        body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources<</ColorSpace<<${[0, 1, 2, 3, 4, 5].map(at => `/S${String(at)} 1${String(at)} 0 R`).join('')}>>>>>>`,
+      },
+      { number: 4, body: streamBody('', [0, 1, 2, 3, 4, 5].map(at => `/S${String(at)} cs 0 0 1 1 re f`).join(' ')) },
+    ],
+    objectStreams: [0, 1, 2, 3, 4, 5].map(at => ({
+      number: 20 + at,
+      encoding: 'flate',
+      members: [
+        { number: 10 + at, body: `[/Indexed/DeviceGray 0<${String(at)}0>]` },
+        { number: 30 + at, body: `(${'a'.repeat(100_000)})` },
+      ],
+    })),
+  },
+]).bytes;
 
 // A page whose font and colour space are missing from its resources, so that the walk warns.
 const damaged = textPdfBytes({ pages: [{ content: 'BT /F2 10 Tf 1 1 Td (a) Tj ET /Missing cs 0.5 scn 0 0 1 1 re f', resources: '/Font<</F2 999 0 R>>' }] });
@@ -190,6 +215,7 @@ const pageHolders = (
   'The font programs': [0, 0],
   'The optional content': [0, 0],
   'The tint transforms': [varying.tints, 0],
+  'The object streams read again': [0, 0],
   'The objects read': [varying.read, 0],
   'The content interpretation': [varying.interpretation, 0],
   'The clipping paths': [0, 0],
@@ -296,6 +322,22 @@ describe('walkPaints maxHeldBytes', () => {
     const early = chargedRefusal(sampled, 51_279);
     const late = chargedRefusal(sampled, 54_895);
     expect([early.refusal, late.refusal, late.processed - early.processed]).toStrictEqual([heldBy('The tint transforms'), heldBy('The tint transforms'), 3616]);
+  });
+
+  it('counts the object streams it reads again to check how objects are written, dropping those read before for another', () => {
+    const load = { ...UNCACHED, maxPinnedObjectStreamBytes: 0 };
+    const again = (maxBytes: number): readonly [number, number] | undefined => {
+      const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'walkPaints' });
+      expect(walked(packed, {}, held, load).walk).toStrictEqual(walked(packed, {}, undefined, load).walk);
+      const count = held.accounts.find(({ holder }) => holder === 'The object streams read again');
+      return count === undefined ? undefined : [count.peakBytes, count.rawBytes];
+    };
+    expect([again(2 ** 40), again(250_000), again(110_000)]).toStrictEqual([
+      [5 * 100_491, 0],
+      [2 * 100_491, 0],
+      [100_491, 0],
+    ]);
+    expect(refusal(packed, { maxHeldBytes: 100_000 }, load)).toStrictEqual(heldBy('The object streams read again'));
   });
 
   it('takes the smaller of its own bound and the document cap LoadOptions.maxHeldBytes sets', () => {

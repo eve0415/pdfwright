@@ -117,7 +117,7 @@
  * They include `convertToCmyk` of a page whose forms share its resource categories, each gone through once in each pass, and its image and shading read again beside another ColorSpace dictionary.
  * They include a full save, read with `toBytes`, of a file of classic tables that leaves 4,996 object numbers unused, each charged for its entry.
  * They include `renderPage` of a fill in an ICCBased space whose profile has a malformed copyright tag, which is drawn through the profile and leaves the space's indirect Alternate unread.
- * They include `walkPaints` of a page that selects a DeviceN space of five colorants, charged for the tints it starts with and once for its names, and fills in an Indexed space over another DeviceN space naming the same colorants.
+ * They include `walkPaints` of a page that selects a DeviceN space of five colorants, charged for the tints it starts with and once for its names, and fills in an Indexed space over another DeviceN space naming the same colorants, which are charged once for that space too.
  * They include `walkPaints` of a page that fills in a Separation space whose tint transform stitches three functions naming one C0 array, each read of which after the first is charged.
  * They include `walkPaints` of a page that fills twice in a DeviceN space of nine colorants whose tint transform is a sampled function, charged for the samples each evaluation reads.
  * They include `extractText` of a page that narrows its clip again and again without saving it, filling a rectangle flush with its corner after each, whose clip keeps only the rectangles no other holds.
@@ -132,5 +132,8 @@
  * They include `renderPage` of a glyph of a TrueType font whose name has an underscore and is in the program's post table alone, charged the points of that glyph's outline and not of the glyph of the character its name decomposes to.
  * They include two calls of `appendContent` on a page whose own content the first decodes to isolate and the second does not read, and `addResource` on each of four pages with resources of their own, each page's read once to tell that no other page shares them.
  * They include, at a `parsedObjectCacheBytes` of 0, two calls of `appendContent` that set the same graphics state, the second of which finds it named, and the default save of a file with bytes after its end, a form without a signature and a MediaBox moved past a box it had around it, which reads the form for signatures and the source's boxes; and a read of a page box after a refused read of every box, which decodes a damaged object stream again to report it.
+ * They include `listColorants` of two pages that share a ColorSpace dictionary, whose entries each page charges, with two Separation spaces of one tint transform, whose definition is read and charged once, one of a sampled tint transform, and an NChannel DeviceN space whose names, process components and Colorants entries are charged as they are read and whose components are charged for each way the page paints in it, with the bytes of each name read, that of the colorant a SeparationInfo names included.
+ * They include `walkPaints` of a page that selects twice a DeviceN space of 33 components that refer to one name, whose bytes are charged for each, compares the fill and stroke colours of a `d1` glyph once for its two paints, and fills with a tiling pattern in a Pattern space whose family name is indirect, whose cell it walks.
+ * They include `walkPaints` under a `maxHeldBytes` that holds one of two object streams, which the check of how objects are written decodes again for each object it reads from them in turn.
  */
-export const CHARGE_REVISION: number = 112;
+export const CHARGE_REVISION: number = 113;

@@ -36,10 +36,13 @@ const MAX_FIXED_COMPONENTS = 4;
 // 8.6.5.4, Table 65: a Lab space's Range for a* and b* defaults to [-100 100 -100 100].
 const LAB_RANGE: ReadonlyArray<number> = [-100, 100, -100, 100];
 
-/** The family name of a colour space: the name itself, or the first element of an array; undefined for anything else. */
+// ISO 32000-1:2008, 8.6.3, Table 62: no family name is longer than DeviceGray, DeviceCMYK and Separation.
+const LONGEST_FAMILY = 10;
+
+/** The family name of a colour space: the name itself, or the first element of an array; undefined for anything else, a name longer than any family's included, whose text is never built, since each operation in a space can ask for its family (CWE-770). */
 export const colorSpaceFamily = (read: ObjectReader, space: PdfObject | undefined): string | undefined => {
   const family = space?.kind === 'array' ? read(space.items[0]) : space;
-  return family?.kind === 'name' ? latin1(family.bytes) : undefined;
+  return family?.kind === 'name' && family.bytes.length <= LONGEST_FAMILY ? latin1(family.bytes) : undefined;
 };
 
 const parameter = (read: ObjectReader, space: PdfObject | undefined, index: number): PdfObject | undefined =>
@@ -152,7 +155,7 @@ export class DefaultColorSpaces {
     if (space?.kind !== 'name' || resources === undefined) {
       return undefined;
     }
-    const key = DEFAULT_SPACES.get(latin1(space.bytes));
+    const key = DEFAULT_SPACES.get(colorSpaceFamily(this.read, space) ?? '');
     if (key === undefined) {
       return undefined;
     }

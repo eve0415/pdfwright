@@ -4,9 +4,8 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
-import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { ObjectResolver } from './loadedPage.ts';
-import type { ObjectStore, Spelling } from './objectStore.ts';
+import type { DecodedStreams, ObjectStore, Spelling } from './objectStore.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { cloneDirect, cloneObject, copyObject } from '../object/cloneObject.ts';
@@ -466,7 +465,7 @@ export class EditedObjects implements ObjectResolver {
   /**
    * How the source writes an object (`ObjectStore.spelling`). An object that was set is judged by what the source wrote for its number, since a save copies the values a change left alone from the source as they are written; a new object has no written form until it is saved, and is regular.
    */
-  spelling(objectNumber: number, decoded?: Map<number, DecodedObjectStream>): Spelling {
+  spelling(objectNumber: number, decoded?: DecodedStreams): Spelling {
     if (this.changes.has(objectNumber) && this.store.index.get(objectNumber).type === ABSENT) {
       return { regular: true, carriageReturn: false };
     }
