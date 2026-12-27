@@ -637,14 +637,14 @@ describe('filterLayers', () => {
 
   it('writes the same bytes for content split into spans at any position as for the content in one array', () => {
     const content =
-      '/OC /A BDC 0 0 m 10 10 l S EMC  q /OC /A BDC 0 0 5 5 re f EMC Q\n/OC /B BDC 1 1 m 5 5 l S EMC q BX /OC /A BDC 1 1 3 3 re W f EMC EX Q q /OC /A BDC 1 1 3 3 re W f EMC /OC /B BDC 0 0 9 9 re f EMC Q BT /T3 8 Tf 12.50 Tr /OC /A BDC (A) Tj EMC ET';
+      '/OC /A BDC 0 0 m 10 10 l S EMC  q /OC /A BDC 0 0 5 5 re f EMC Q\n/OC /B BDC 1 1 m 5 5 l S EMC q BX /OC /A BDC 1 1 3 3 re W f EMC EX Q q /OC /A BDC 1 1 3 3 re W f EMC /OC /B BDC 0 0 9 9 re f EMC Q BT /T3 8 Tf 2.00 Tr /OC /A BDC (A) Tj EMC ET';
     const contiguous = filter(content);
     const run = filterIn(LAYERS);
     const bytes = latin1Bytes(content);
     const split = Array.from({ length: bytes.length - 1 }, (_, index) =>
       run(streamBytesFromSpans([bytes.subarray(0, index + 1), bytes.subarray(index + 1)], bytes.length)),
     );
-    expect(contiguous).toBe('1 1 m 5 5 l S BX EX q 1 1 3 3 re W n 0 0 9 9 re f Q BT /T3 8 Tf 12.50 Tr 3 Tr (A) Tj 12.50 Tr ET');
+    expect(contiguous).toBe('1 1 m 5 5 l S BX EX q 1 1 3 3 re W n 0 0 9 9 re f Q BT /T3 8 Tf 2.00 Tr 3 Tr (A) Tj 2.00 Tr ET');
     expect(split).toStrictEqual(split.map(() => contiguous));
   });
 
@@ -812,13 +812,13 @@ describe('filterLayers', () => {
       expect(render(filter(unclipped), 'ignore')).toStrictEqual(render(unclipped, 'default'));
     });
 
-    it('leaves unwrapped a hidden show in a render mode past either end of Table 106, except in a Type 3 font, and draws with optional content ignored what the original draws', () => {
+    it('keeps the render mode in force past a Tr outside Table 106, which it copies, and draws with optional content ignored what the original draws', () => {
       expect([
         filter('BT /TT 8 Tf 8 Tr /OC /A BDC (A) Tj EMC ET'),
-        filter('BT /TT 8 Tf -1 Tr /OC /A BDC (A) Tj EMC ET'),
-        filter('BT /T3 8 Tf 8 Tr /OC /A BDC (A) Tj EMC ET'),
-      ]).toStrictEqual(['BT /TT 8 Tf 8 Tr (A) Tj ET', 'BT /TT 8 Tf -1 Tr (A) Tj ET', 'BT /T3 8 Tf 8 Tr 3 Tr (A) Tj 8 Tr ET']);
-      const content = 'q BT /TT 8 Tf 8 Tr 2 50 Td /OC /A BDC (AA) Tj EMC ET 0 0 1 rg 0 0 64 64 re f Q';
+        filter('BT /TT 8 Tf 5 Tr -1 Tr /OC /A BDC (A) Tj EMC ET'),
+        filter('BT /TT 8 Tf 3 Tr 2.5 Tr /OC /A BDC (A) Tj EMC ET'),
+      ]).toStrictEqual(['BT /TT 8 Tf 8 Tr 3 Tr (A) Tj 0 Tr ET', 'BT /TT 8 Tf 5 Tr -1 Tr 7 Tr (A) Tj 5 Tr ET', 'BT /TT 8 Tf 3 Tr 2.5 Tr (A) Tj ET']);
+      const content = 'q BT /TT 8 Tf 5 Tr 8 Tr 2 50 Td /OC /A BDC (AA) Tj EMC ET 0 0 1 rg 0 0 64 64 re f Q';
       expect(render(filter(content), 'ignore')).toStrictEqual(render(content, 'default'));
     });
 
@@ -958,17 +958,16 @@ describe('filterLayers', () => {
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
     });
 
-    it('filters a form inheriting a render mode past either end of Table 106 or between its values as in mode 8, which draws as that mode does', () => {
+    it('filters a form drawn after a Tr outside Table 106 as inheriting the render mode in force before it, which draws as that mode does', () => {
       // Y shows hidden text and then kept text in the mode and font it inherits.
       const fixture = withForms('/Y 83 0 R', [form(83, LAYERED, 'BT 2 20 Td /OC /A BDC (A) Tj EMC (A) Tj ET')]);
-      const content =
-        'q 9 Tr /TT 8 Tf /Y Do Q q 9 Tr /T3 8 Tf 1 0 0 1 0 20 cm /Y Do Q q 10 Tr /T3 8 Tf 1 0 0 1 20 20 cm /Y Do Q q -1 Tr /T3 8 Tf 1 0 0 1 40 20 cm /Y Do Q q 2.5 Tr /T3 8 Tf 1 0 0 1 40 40 cm /Y Do Q';
+      const content = 'q 9 Tr /TT 8 Tf /Y Do Q q 1 Tr -1 Tr /T3 8 Tf 1 0 0 1 0 20 cm /Y Do Q q 1 Tr 2.5 Tr /T3 8 Tf 1 0 0 1 20 20 cm /Y Do Q';
       const filtered = filterPage(content, 'keep', {}, fixture);
       expect([latin1Text(filtered.content.bytes), variantsOf(filtered)]).toStrictEqual([
-        'q 9 Tr /TT 8 Tf /PWLAYER0 Do Q q 9 Tr /T3 8 Tf 1 0 0 1 0 20 cm /PWLAYER1 Do Q q 10 Tr /T3 8 Tf 1 0 0 1 20 20 cm /PWLAYER1 Do Q q -1 Tr /T3 8 Tf 1 0 0 1 40 20 cm /PWLAYER1 Do Q q 2.5 Tr /T3 8 Tf 1 0 0 1 40 40 cm /PWLAYER1 Do Q',
+        'q 9 Tr /TT 8 Tf /PWLAYER0 Do Q q 1 Tr -1 Tr /T3 8 Tf 1 0 0 1 0 20 cm /PWLAYER1 Do Q q 1 Tr 2.5 Tr /T3 8 Tf 1 0 0 1 20 20 cm /PWLAYER1 Do Q',
         [
-          [83, 'unlayered', 8, false, 'BT 2 20 Td (A) Tj (A) Tj ET'],
-          [83, 'unlayered', 8, true, 'BT 2 20 Td 3 Tr (A) Tj 8 Tr (A) Tj ET'],
+          [83, 'unlayered', 0, false, 'BT 2 20 Td 3 Tr (A) Tj 0 Tr (A) Tj ET'],
+          [83, 'unlayered', 1, true, 'BT 2 20 Td 3 Tr (A) Tj 1 Tr (A) Tj ET'],
         ],
       ]);
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));

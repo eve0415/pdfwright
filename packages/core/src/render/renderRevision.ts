@@ -49,4 +49,4 @@
  *
  * Raise this revision whenever identical input and options produce different pixels, PNG bytes or resampled codes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 34;
+export const RENDER_REVISION: number = 35;

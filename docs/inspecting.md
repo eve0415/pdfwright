@@ -93,14 +93,17 @@ Inherited codespace ranges are shared between CMaps instead of copied into each 
 `extractText` tests each glyph's boxes and each opaque rectangle fill against the clipping path in force, and charges the tests to the call's `maxProcessedBytes` in steps of 8 bytes.
 A glyph takes one box test and point tests at a grid of 5 by 5 points on its boxes: 27 for a glyph inside the clip that no later fill covers, and at most 75.
 
+Before any test, a curve of a path is charged 16 bytes for each of the up to 4,096 chords it is flattened into, and each clipping path 768 bytes and 32 for each edge it keeps.
+
 The steps a test costs are:
 
 - A point test takes one step for each path of the clip it visits and one for each edge it walks.
 - A box test takes one step for each path, 16 more for each path whose bounds the box meets, and 4 for each edge of that path it tests when the box's corners and centre agree.
 - A path of 16 edges or more lists its edges by horizontal band at its first test, at one step per edge, one per edge for each division into bands it tries, one per band and two per entry.
 - After that listing, a point test walks only the edges listed in its band, and a box with horizontal and vertical sides tests only the edges listed in the bands its height spans, at one more step for each band and entry it reads.
-- A point outside the bounds of any path of the clip, or farther than 10⁻⁶ inside an axis-aligned rectangle or inside every path of a clip made only of them, takes one step.
-- A subpath of one point, which has no edge and bounds no area, is left out of its path and of the path's bounds, so no test walks it; it still counts towards the 10,000 vertices below.
+- A point or box outside the bounds of any path of the clip, or farther than 10⁻⁶ inside every path of a clip made only of axis-aligned rectangles, takes one step, and so does a point that far inside one such rectangle beside other paths.
+- Of two axis-aligned rectangles set one after the other, one of which holds the other, only the smaller stays a path of the clip.
+- A subpath of one point, such as `m h` or a trailing `m` leaves, which has no edge and bounds no area, is left out of its path and of the path's bounds, so no test walks it; it still counts towards the 10,000 vertices below.
 
 Past the budget, the call throws `ResourceLimitError` with reason `max-processed-bytes`.
 A clip of more than 10,000 vertices is not tested: the glyphs under it are classified `unknown` and cost nothing, while a clip just under that size is charged for each test.
@@ -294,6 +297,13 @@ Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and
 - an empty glyph
 
 `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
+A fill painted with overprint on (`op true`) leaves the plates it does not paint, and the text on them prints ([ISO 32000-1:2008, 8.6.7 and 11.7.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so such a fill hides nothing when it is:
+
+- in a Separation or DeviceN space, such as a varnish, white or die plate
+- in DeviceCMYK or an ICCBased space of four components under overprint mode 1 (`OPM 1`), unless every component is above 0
+- in an Indexed space based on one of those, under the same mode
+
+Any other overprinting fill paints every process plate: it hides text in a device, CIE-based or ICCBased colour, and leaves text in a Pattern colour, Type 3 text, and text in a Separation or DeviceN colour that names a colorant other than Cyan, Magenta, Yellow, Black and None.
 
 ### Optional content and renderer differences
 

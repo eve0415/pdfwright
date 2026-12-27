@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
+import { inOperation } from '../testing/inOperation.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
@@ -73,7 +74,8 @@ const SEQUENCE = {
 describe('the key of a draw', () => {
   it('is the same for draws that differ only in the transformation matrix and the clip, and in no paint a later draw reports', () => {
     const memo = new FormMemo();
-    const moved: GraphicsState = { ...STATE, ctm: [2, 0, 0, 2, 5, 5], clip: Clip.NONE.intersect(rectanglePath([0, 0, 1, 1], IDENTITY), 'nonzero') };
+    const clip = inOperation(() => Clip.NONE.intersect(rectanglePath([0, 0, 1, 1], IDENTITY), 'nonzero'));
+    const moved: GraphicsState = { ...STATE, ctm: [2, 0, 0, 2, 5, 5], clip };
     expect(memo.key(draw({ state: moved }))).toBe(memo.key(draw()));
   });
 

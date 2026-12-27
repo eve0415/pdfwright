@@ -6,9 +6,9 @@ import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { currentMeter, withOperation } from '../operation/operation.ts';
-import { inOperationOf } from '../testing/inOperation.ts';
+import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
-import { Clip, rectanglePath } from './clip.ts';
+import { Clip, KeptClips, rectanglePath } from './clip.ts';
 import { IDENTITY, transformPoint } from './matrix.ts';
 import { PathBuilder } from './path.ts';
 
@@ -305,10 +305,10 @@ const measured = <T>(classify: () => T): readonly [T, number] => {
   return [answer, currentMeter().used - before];
 };
 
-// Rectangles 0…100, 1…99 and so on, each inside the one before, intersected in that order.
-const nested = (count: number): Clip =>
+// Rectangles 0…100, 1…99 and so on wide, intersected in that order, each higher than the one before, so that none holds another.
+const crossed = (count: number): Clip =>
   Array.from({ length: count }, (_, index) => index).reduce(
-    (clip, index) => clip.intersect(rectanglePath([index, index, 100 - index, 100 - index], IDENTITY), 'nonzero'),
+    (clip, index) => clip.intersect(rectanglePath([index, -index, 100 - index, 100 + index], IDENTITY), 'nonzero'),
     Clip.NONE,
   );
 
@@ -337,12 +337,23 @@ describe('clip work', () => {
   );
 
   it(
+    'charges a clip 768 bytes and 32 for each edge it keeps, and one past the vertex limit, which keeps none, 768',
+    inOperationOf(() => {
+      const charged = [new PathBuilder(IDENTITY), rectanglePath([0, 0, 9, 9], IDENTITY), manyVertices(10_000), manyVertices(10_001)].map(path => {
+        const [, bytes] = measured(() => Clip.NONE.intersect(path, 'nonzero'));
+        return bytes;
+      });
+      expect(charged).toStrictEqual([768, 768 + 4 * 32, 768 + 10_000 * 32, 768]);
+    }),
+  );
+
+  it(
     'answers a point farther than 1e-6 inside an axis-aligned rectangle, or a chain of them, without walking edges',
     inOperationOf(() => {
       const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
       const quarterTurn = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], [0, 1, -1, 0, 0, 0]), 'nonzero');
       const turned = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], TURN_30), 'nonzero');
-      const chain = nested(50);
+      const chain = crossed(50);
       expect([
         measured(() => square.classifyPoint(50, 50)),
         measured(() => quarterTurn.classifyPoint(-50, 50)),
@@ -364,12 +375,12 @@ describe('clip work', () => {
     'walks the edges of a rectangle for a point within 1e-6 of its sides, where a corner counts only within 1e-6 of the corner point',
     inOperationOf(() => {
       const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
-      const chain = nested(50);
+      const chain = crossed(50);
       expect([
         measured(() => square.classifyPoint(100 + 5e-7, 50)),
         measured(() => square.classifyPoint(100 + 5e-7, 100 + 5e-7)),
         measured(() => square.classifyPoint(100 + 9e-7, 100 + 9e-7)),
-        // Next to the innermost rectangle, 49…51, the chain walks that rectangle's 4 edges and answers each of the other 49 from its bounds.
+        // Next to the narrowest rectangle, 49…51, the chain walks that rectangle's 4 edges and answers each of the other 49 from its bounds.
         measured(() => chain.classifyPoint(51 + 5e-7, 50)),
       ]).toStrictEqual([
         ['inside', 40],
@@ -385,21 +396,60 @@ describe('clip work', () => {
     inOperationOf(() => {
       const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
       const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
-      // 1 for the bounds, 16 for the setup, 5 × 13 for the samples and 4 × 12 for the edges make 130 steps; the square's samples take 1 step each and its edges 4 × 4.
+      // 1 for the bounds, 16 for the setup, 5 × 13 for the samples and 4 × 12 for the edges make 130 steps; two of the samples in the square lie on its left side and take 5 steps, the others 1, and its edges 4 × 4.
       expect([
         measured(() => comb.classifyQuad(quad([40, 40, 60, 60]))),
         measured(() => comb.classifyQuad(quad([200, 200, 210, 210]))),
-        measured(() => square.classifyQuad(quad([40, 40, 60, 60]))),
+        measured(() => square.classifyQuad(quad([0, 40, 60, 60]))),
       ]).toStrictEqual([
         ['inside', 1040],
         ['outside', 8],
-        ['inside', 304],
+        ['inside', 368],
       ]);
     }),
   );
 
+  it(
+    'answers a quad farther than 1e-6 inside every one of a chain of rectangles, or outside one of the paths of any chain, in one step',
+    inOperationOf(() => {
+      const chain = crossed(50);
+      const curved = chain.intersect(roundedRectangle(), 'nonzero');
+      expect([
+        measured(() => chain.classifyQuad(quad([49.5, 1, 50.5, 99]))),
+        measured(() => chain.classifyQuad(quad([60, 1, 70, 99]))),
+        measured(() => curved.classifyQuad(quad([60, 1, 70, 99]))),
+      ]).toStrictEqual([
+        ['inside', 8],
+        ['outside', 8],
+        ['outside', 8],
+      ]);
+    }),
+  );
+
+  it(
+    'keeps only the smaller of two rectangles one of which holds the other, whichever comes first, and answers as with both',
+    inOperationOf(() => {
+      const [large, small] = [rectanglePath([0, 0, 100, 100], IDENTITY), rectanglePath([40, 40, 42, 42], IDENTITY)];
+      const [alone, narrowed, widened] = [
+        Clip.NONE.intersect(small, 'nonzero'),
+        Clip.NONE.intersect(large, 'nonzero').intersect(small, 'nonzero'),
+        Clip.NONE.intersect(small, 'nonzero').intersect(large, 'nonzero'),
+      ];
+      const flush = quad([40, 40, 41, 41]);
+      const answer = measured(() => alone.classifyQuad(flush));
+      expect([narrowed, widened].map(clip => [clip.vertices, measured(() => clip.classifyQuad(flush))])).toStrictEqual([
+        [4, answer],
+        [4, answer],
+      ]);
+      // The quad crosses the small rectangle alone; with the large one the grid of points over it, 12.5 apart, finds none inside both.
+      expect([alone, narrowed, widened].map(clip => clip.classifyQuad(quad([0, 0, 100, 100])))).toStrictEqual(['partial', 'outside', 'outside']);
+      // A rectangle that lies in several of the chain replaces them all, and one that crosses the last stays beside it.
+      expect([crossed(50).intersect(rectanglePath([49.5, 10, 50.5, 90], IDENTITY), 'nonzero').vertices, crossed(50).vertices]).toStrictEqual([4, 200]);
+    }),
+  );
+
   it('runs a test that the processed-bytes budget holds exactly and refuses it one byte short', () => {
-    const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
+    const comb = inOperation(() => Clip.NONE.intersect(manyVertices(12), 'nonzero'));
     const classify = (maxProcessedBytes: number): string =>
       withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => comb.classifyPoint(50, 50));
     expect(classify(104)).toBe('inside');
@@ -413,7 +463,8 @@ describe('clip work', () => {
       const path = new PathBuilder(IDENTITY);
       path.rectangle([0, 0, 100, 100]);
       path.moveTo(50, 50);
-      expect(measured(() => Clip.NONE.intersect(path, 'nonzero').classifyPoint(30, 30))).toStrictEqual(['inside', 8]);
+      const clip = Clip.NONE.intersect(path, 'nonzero');
+      expect(measured(() => clip.classifyPoint(30, 30))).toStrictEqual(['inside', 8]);
     }),
   );
 
@@ -421,7 +472,7 @@ describe('clip work', () => {
     'reads no vertex of a subpath of one point in a point or quad test',
     inOperationOf(() => {
       const plain = Clip.NONE.intersect(triangle(), 'nonzero');
-      // 1000 subpaths of one point, left open, closed, or followed by another, each counting the reads of its point.
+      // 1000 subpaths of one point, left open, closed, or followed by another.
       const scattered = triangle();
       for (let index = 0; index < 1000; index++) {
         scattered.moveTo(index % 97, index % 89);
@@ -429,38 +480,26 @@ describe('clip work', () => {
           scattered.close();
         }
       }
-      let reads = 0;
-      for (const polygon of scattered.polygons()) {
-        const [point] = polygon;
-        if (polygon.length === 1 && point !== undefined) {
-          Object.defineProperty(polygon, '0', {
-            get: () => {
-              reads++;
-              return point;
-            },
-          });
-        }
-      }
       const clip = Clip.NONE.intersect(scattered, 'nonzero');
-      reads = 0;
       const [scatteredAnswers, plainAnswers] = [clip, plain].map(tested => [
         measured(() => tested.classifyPoint(50, 20)),
         measured(() => tested.classifyPoint(10, 90)),
         measured(() => tested.classifyQuad(quad([40, 10, 60, 30]))),
         measured(() => tested.classifyQuad(quad([-10, 10, 10, 30]))),
       ]);
-      expect([scatteredAnswers, reads]).toStrictEqual([plainAnswers, 0]);
+      expect([scatteredAnswers, scattered.polygons()]).toStrictEqual([plainAnswers, triangle().polygons()]);
     }),
   );
 
   it(
-    'counts the points of subpaths of one point towards the 10,000 vertices past which a clip is not tested',
+    'counts the points of closed subpaths of one point towards the 10,000 vertices past which a clip is not tested',
     inOperationOf(() => {
-      // A triangle has 3 vertices, so 9,997 subpaths of one point make the limit and 9,998 pass it.
+      // A triangle has 3 vertices, so 9,997 closed subpaths of one point make the limit and 9,998 pass it.
       const clips = [9997, 9998].map(count => {
         const path = triangle();
         for (let index = 0; index < count; index++) {
           path.moveTo(index % 97, index % 89);
+          path.close();
         }
         return Clip.NONE.intersect(path, 'nonzero');
       });
@@ -781,6 +820,32 @@ describe('clip work', () => {
         Clip.NONE.intersect(spike, 'nonzero').classifyPoint(0, -0.25),
         Clip.NONE.intersect(wedge, 'nonzero').classifyQuad(far),
       ]).toStrictEqual(['inside', 'outside', 'partial']);
+    }),
+  );
+});
+
+describe('kept clips', () => {
+  it(
+    'counts each clip and each it was made from once, with the index of a path of 16 edges or more, and gives all of it back',
+    inOperationOf(() => {
+      const taken: Array<number> = [];
+      const kept = new KeptClips({
+        reserve: bytes => {
+          taken.push(bytes);
+        },
+        release: bytes => {
+          taken.push(-bytes);
+        },
+      });
+      const outer = Clip.NONE.intersect(manyVertices(15), 'nonzero');
+      const [inner, other] = [outer.intersect(manyVertices(16), 'nonzero'), outer.intersect(manyVertices(10_001), 'nonzero')];
+      for (const clip of [Clip.NONE, inner, outer, inner, other]) {
+        kept.keep(clip);
+      }
+      kept.releaseHeld();
+      kept.releaseHeld();
+      const [walked, indexed] = [768 + 15 * 32, 768 + 640 + 16 * 72];
+      expect(taken).toStrictEqual([indexed, walked, 768, -(indexed + walked + 768), -0]);
     }),
   );
 });

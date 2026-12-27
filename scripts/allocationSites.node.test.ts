@@ -144,15 +144,12 @@ const ALLOWED = {
   },
   'content/bands.ts: new Int32Array(count + 1)': { sites: 1, why: 'D: one offset for each band, at most as many bands as the intervals already held' },
   'content/bands.ts: new Int32Array(entries)': { sites: 1, why: 'D: at most maxEntries entries, checked just before' },
-  'content/clip.ts: Float64Array.from(edges, ([a, b]) => Math.max(a[1], b[1]) + margin)': {
+  'content/clip.ts: new Float64Array(EDGE_NUMBERS * edges)': {
     sites: 1,
-    why: 'D: one value for each edge of a clipping path already held and charged',
+    why: 'D: four values for each edge of a clipping path of at most MAX_CLIP_VERTICES (10,000) edges, already held and charged',
   },
-  'content/clip.ts: Float64Array.from(edges, ([a, b]) => Math.min(a[1], b[1]) - margin)': {
-    sites: 1,
-    why: 'D: one value for each edge of a clipping path already held and charged',
-  },
-  'content/clip.ts: new Int32Array(edges.length)': { sites: 1, why: 'D: one entry for each edge of a clipping path already held and charged' },
+  'content/clip.ts: new Float64Array(edges)': { sites: 2, why: 'D: one value for each edge of a clipping path already held and charged' },
+  'content/clip.ts: new Int32Array(edges)': { sites: 1, why: 'D: one entry for each edge of a clipping path already held and charged' },
   'content/inlineImageData.ts: new Int32Array(Math.ceil(bytes.length / BLOCK))': { sites: 1, why: 'D: one entry for each 64 bytes of content already held' },
   'content/inlineImageData.ts: new Uint8Array(Math.ceil(this.bytes.length / 8) + 1)': { sites: 1, why: 'D: one bit for each byte of content already held' },
   'content/interpreter.ts: Uint8Array.from(name, character => character.codePointAt(0) ?? 0)': {

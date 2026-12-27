@@ -11,9 +11,10 @@ import { inOperationOf } from '../../testing/inOperation.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 
-const fill = (rectangle: CoverEvent['rectangle'], sequence = 0, clip = Clip.NONE): CoverEvent => ({
+const fill = (rectangle: CoverEvent['rectangle'], sequence = 0, clip = Clip.NONE, leavesSpots = false): CoverEvent => ({
   rectangle,
   clip,
+  leavesSpots,
   sequence,
   context: { sources: [{ kind: 'page' }], colour: 'used' },
 });
@@ -38,6 +39,17 @@ const missesInCell = (index: CoverIndex, count: number): void => {
 };
 
 describe('cover index', () => {
+  it('hides a glyph in a spot colour only by a fill that leaves no spot colorant, though another of the same rectangle was added first', () => {
+    const index = new CoverIndex(BOUNDS, 1);
+    index.add(fill([0, 0, 50, 50], 2, Clip.NONE, true));
+    const first = [false, true].map(spot => index.hides(25, 25, spot));
+    index.add(fill([0, 0, 50, 50], 1));
+    expect([first, [false, true].map(spot => index.hides(25, 25, spot))]).toStrictEqual([
+      [true, false],
+      [true, true],
+    ]);
+  });
+
   it(
     'does not repeat comparisons for identical fills',
     inOperationOf(() => {

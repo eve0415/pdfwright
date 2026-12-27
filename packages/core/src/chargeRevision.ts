@@ -120,5 +120,8 @@
  * They include `walkPaints` of a page that selects a DeviceN space of five colorants, charged for the tints it starts with and once for its names, and fills in an Indexed space over another DeviceN space naming the same colorants.
  * They include `walkPaints` of a page that fills in a Separation space whose tint transform stitches three functions naming one C0 array, each read of which after the first is charged.
  * They include `walkPaints` of a page that fills twice in a DeviceN space of nine colorants whose tint transform is a sampled function, charged for the samples each evaluation reads.
+ * They include `extractText` of a page that narrows its clip again and again without saving it, filling a rectangle flush with its corner after each, whose clip keeps only the rectangles no other holds.
+ * They include `renderPage` of a page that selects twice a graphics state written directly in its resources, whose BM array and dash array are read at each selection, and twice a DeviceN space whose colorant names are read once for the fills in it.
+ * They include `extractText` of a page that shows text three times in a DeviceN space of process colorants alone and once in one that names a spot colorant, whose names are each read once for the text in it.
  */
-export const CHARGE_REVISION: number = 104;
+export const CHARGE_REVISION: number = 105;

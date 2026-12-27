@@ -126,6 +126,16 @@ export const componentCount = (read: ObjectReader, space: PdfObject | undefined)
 };
 
 /**
+ * How many components a space that paints process colorants alone has: a device, CIE-based or ICCBased space, or the one an Indexed space is based on, whose colours a device paints in its process colorants (ISO 32000-1:2008, 8.6.3, 8.6.6.3).
+ * Undefined for a Separation, DeviceN or Pattern space, which can paint spot colorants, and for a space that cannot be read.
+ */
+export const processComponents = (read: ObjectReader, space: PdfObject | undefined): number | undefined => {
+  const base = colorSpaceFamily(read, space) === 'Indexed' ? parameter(read, space, 1) : space;
+  const family = colorSpaceFamily(read, base);
+  return family === 'Separation' || family === 'DeviceN' || family === 'Indexed' ? undefined : componentCount(read, base);
+};
+
+/**
  * Default colour spaces (ISO 32000-1:2008, 8.6.5.6): "When a device colour space is selected, the ColorSpace subdictionary of the current resource dictionary … is checked for the presence of an entry designating a corresponding default colour space", whose value "shall be used as the colour space for the operation currently being performed".
  * A space comes back as given when nothing replaces it, so a caller tells a substitution by comparing; a space made by replacing part of another is made once for each space and resource dictionary, so that callers keying by the space see one object.
  */
