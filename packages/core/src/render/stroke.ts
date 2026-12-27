@@ -4,6 +4,7 @@ import type { CoverageMode } from './scan.ts';
 
 import { PATH_POINT_BYTES } from '../content/rawPath.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { vectorLength } from '../number/vectorLength.ts';
 import { optionalCurrentMeter } from '../operation/operation.ts';
 
 import { DASH_RUN_BYTES, DashPattern } from './dash.ts';
@@ -125,7 +126,7 @@ const arc = (emit: Emit, centre: Point, radius: number, a: Point, b: Point, dept
   const scale = Math.max(Math.abs(x), Math.abs(y));
   const scaledX = x / scale;
   const scaledY = y / scale;
-  const length = Math.sqrt(scaledX * scaledX + scaledY * scaledY);
+  const length = vectorLength(scaledX, scaledY);
   const middle = { x: scaledX / length, y: scaledY / length };
   arc(emit, centre, radius, a, middle, depth - 1);
   arc(emit, centre, radius, middle, b, depth - 1);

@@ -19,6 +19,7 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodedBytesOrError } from '../filter/readStream.ts';
 import { nameIs } from '../object/nameBytes.ts';
 import { latin1, numberOf } from '../object/objectValues.ts';
@@ -29,7 +30,6 @@ import { isSourceStreamBytes } from '../object/streamBytes.ts';
 import { currentMeter, pollStop } from '../operation/operation.ts';
 import { isRegular, isWhitespace } from '../parse/characterClass.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
-import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
 import { addName, categoryKey, forEachNameUse, prunedResources } from './resourceNames.ts';
 

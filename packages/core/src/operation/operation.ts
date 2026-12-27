@@ -15,9 +15,20 @@ export class OperationScopeError extends Error {
   }
 }
 
-/** Whether an error must pass through every tolerant reader of this library: one the exported `mustPropagate` lets through, or one of the internal errors of a defect in the library, work running outside an operation or an allocation asked for with a length that is not a non-negative safe integer. */
+/** Library code counted work or kept bytes with a number that is not a non-negative safe integer: a defect in that code, never a result of input. */
+export class WorkCountError extends Error {
+  readonly count: number;
+
+  constructor(count: number, what: string) {
+    super(`the count ${String(count)} given for ${what} is not a non-negative safe integer`);
+    this.name = 'WorkCountError';
+    this.count = count;
+  }
+}
+
+/** Whether an error must pass through every tolerant reader of this library: one the exported `mustPropagate` lets through, or one of the internal errors of a defect in the library, work running outside an operation, or an allocation length or a count of work that is not a non-negative safe integer. */
 export const mustPropagate = (error: unknown): boolean =>
-  error instanceof OperationScopeError || error instanceof AllocationLengthError || mustPropagatePublic(error);
+  error instanceof OperationScopeError || error instanceof WorkCountError || error instanceof AllocationLengthError || mustPropagatePublic(error);
 
 /** The limits of one operation: bytes processed, decoded image bytes that colour conversion reads, and bytes asked of a RandomAccessSource's read. */
 export interface OperationLimits {

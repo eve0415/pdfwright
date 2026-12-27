@@ -13,12 +13,12 @@ import { internalsOf, withDocumentOperation } from '../document/documentInternal
 import { versionNumber } from '../document/readStructure.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodeTextString, utf8Marked } from '../metadata/documentInfo.ts';
-import { dictionaryOf, latin1, nameOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 
 import { groupValue } from './groupValue.ts';
 import { layerArray, layerArrayLength } from './layerArray.ts';
@@ -102,7 +102,6 @@ const conflict = (detail: string): never => {
   throw new UnsupportedFeatureError(detail, 'optional-content-conflict');
 };
 
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 const view: ReadonlySet<string> = new Set(['View']);
 const events: ReadonlySet<string> = new Set(['View', 'Print', 'Export']);
 const categories: ReadonlySet<string> = new Set(['View', 'Print', 'Export', 'Zoom', 'User', 'Language']);

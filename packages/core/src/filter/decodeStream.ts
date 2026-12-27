@@ -13,6 +13,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { nameIs } from '../object/nameBytes.ts';
+import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView } from '../object/spanView.ts';
 import {
@@ -80,14 +81,6 @@ export const knownFilterName = (bytes: Uint8Array): string | undefined => {
     return undefined;
   }
   return FILTER_SPELLINGS.find(([spelling]) => nameIs(bytes, spelling))?.[1];
-};
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
 };
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;

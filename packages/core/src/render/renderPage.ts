@@ -30,6 +30,7 @@ import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperati
 import { inherited } from '../document/loadedPage.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { FONT_CACHE_HELD } from '../font/boundedFonts.ts';
@@ -159,47 +160,14 @@ const renderInterpretation = (keptStateScaleBytes: number): RenderInterpretation
   maxKeptGraphicsStates: scaledCount(KEPT_GRAPHICS_STATES, keptStateScaleBytes),
 });
 
-const BOXES: ReadonlySet<unknown> = new Set<RenderBox>(['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox']);
-const OPTIONAL_CONTENT: ReadonlySet<unknown> = new Set(['default', 'ignore', 'print']);
-const ANNOTATIONS: ReadonlySet<unknown> = new Set(['view', 'printable', 'none']);
-const OUTPUT_INTENT: ReadonlySet<unknown> = new Set(['honour', 'ignore']);
-const BACKGROUND: ReadonlySet<unknown> = new Set(['paper', 'transparent']);
-const PREDICTOR_ROWS: ReadonlySet<unknown> = new Set(['within-image-row', 'any']);
+const BOXES = ['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const satisfies Array<RenderBox>;
 // The coefficient bytes one JPEG image may hold while it is decoded, when the caller gives no maxCoefficientBytes.
 const DEFAULT_COEFFICIENT_BYTES = 41_943_040;
 
 const DEFAULT_SIZE: RenderSize = { kind: 'fit', width: 1024, height: 1024 };
 
-// An option refused, named by its path below the options, or the options themselves.
-const refused = (name: string, value: unknown, expected: string): InvalidArgumentError =>
-  new InvalidArgumentError(`renderPage: ${name} ${shownValue(value)} is not ${expected}`, 'render-options', name === 'options' ? name : `options.${name}`);
-
-const oneOf = <T extends string>(name: string, value: unknown, allowed: ReadonlySet<unknown>, fallback: T, isT: (value: unknown) => value is T): T => {
-  if (value === undefined) {
-    return fallback;
-  }
-  if (!allowed.has(value) || !isT(value)) {
-    throw refused(name, value, `one of ${[...allowed].join(', ')}`);
-  }
-  return value;
-};
-
-const count = (name: string, value: unknown): number | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw refused(name, value, 'a non-negative safe integer');
-  }
-  return value;
-};
-
-const positiveCount = (name: string, value: unknown): number => {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
-    throw refused(name, value, 'a positive safe integer');
-  }
-  return value;
-};
+const reader = optionReader('renderPage', 'render-options');
+const { refused } = reader;
 
 const sizeOf = (value: unknown): RenderSize => {
   if (value === undefined) {
@@ -218,8 +186,8 @@ const sizeOf = (value: unknown): RenderSize => {
   if (value.kind === 'fit') {
     return {
       kind: 'fit',
-      width: positiveCount('size.width', 'width' in value ? value.width : undefined),
-      height: positiveCount('size.height', 'height' in value ? value.height : undefined),
+      width: reader.requiredPositive('size.width', 'width' in value ? value.width : undefined),
+      height: reader.requiredPositive('size.height', 'height' in value ? value.height : undefined),
     };
   }
   throw refused('size.kind', value.kind, 'one of resolution, fit');
@@ -355,7 +323,7 @@ interface Checked {
 // The limits of the content interpretation a caller gave, each absent where the option is absent, so that the interpretation's default applies.
 type ContentLimits = Pick<InterpretOptions, 'maxOperations' | 'maxContentBytes' | 'maxGlyphs'>;
 
-const contentLimit = (options: RenderPageOptions, name: keyof ContentLimits): number | undefined => count(name, options[name]);
+const contentLimit = (options: RenderPageOptions, name: keyof ContentLimits): number | undefined => reader.nonNegative(name, options[name]);
 
 // ContentLimits as contentLimits builds it, one limit at a time.
 type GivenContentLimits = { -readonly [Name in keyof ContentLimits]: ContentLimits[Name] };
@@ -377,18 +345,11 @@ const contentLimits = (options: RenderPageOptions): ContentLimits => {
   return limits;
 };
 
-const isBox = (value: unknown): value is RenderBox => BOXES.has(value);
-const isOptionalContent = (value: unknown): value is 'default' | 'ignore' | 'print' => OPTIONAL_CONTENT.has(value);
-const isAnnotations = (value: unknown): value is 'view' | 'printable' | 'none' => ANNOTATIONS.has(value);
-const isOutputIntent = (value: unknown): value is 'honour' | 'ignore' => OUTPUT_INTENT.has(value);
-const isBackground = (value: unknown): value is 'paper' | 'transparent' => BACKGROUND.has(value);
-const isPredictorRows = (value: unknown): value is 'within-image-row' | 'any' => PREDICTOR_ROWS.has(value);
-
 // A selection is checked and copied before anything is drawn, as the inspectors do.
 const optionalContentOf = (value: unknown): 'ignore' | OptionalContentReading =>
   typeof value === 'object' && value !== null
     ? selectedGroups(value, refused)
-    : oneOf('optionalContent', value, OPTIONAL_CONTENT, 'default', isOptionalContent);
+    : (reader.oneOf('optionalContent', value, ['default', 'ignore', 'print']) ?? 'default');
 
 // A caller without type checking can pass anything, so every option is checked before anything is drawn.
 const checked = (options: RenderPageOptions): Checked => {
@@ -405,21 +366,20 @@ const checked = (options: RenderPageOptions): Checked => {
   }
   const result: Checked = {
     size: sizeOf(options.size),
-    box: oneOf('box', options.box, BOXES, 'CropBox', isBox),
+    box: reader.oneOf('box', options.box, BOXES) ?? 'CropBox',
     optionalContent: optionalContentOf(options.optionalContent),
-    annotations: oneOf('annotations', options.annotations, ANNOTATIONS, 'view', isAnnotations),
-    outputIntent: oneOf('outputIntent', options.outputIntent, OUTPUT_INTENT, 'honour', isOutputIntent),
-    background: oneOf('background', options.background, BACKGROUND, 'paper', isBackground),
+    annotations: reader.oneOf('annotations', options.annotations, ['view', 'printable', 'none']) ?? 'view',
+    outputIntent: reader.oneOf('outputIntent', options.outputIntent, ['honour', 'ignore']) ?? 'honour',
+    background: reader.oneOf('background', options.background, ['paper', 'transparent']) ?? 'paper',
     fontProvider: options.fontProvider,
-    maxPixels: count('maxPixels', options.maxPixels),
-    maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
+    maxPixels: reader.nonNegative('maxPixels', options.maxPixels),
+    maxRenderBytes: reader.nonNegative('maxRenderBytes', options.maxRenderBytes),
     // heldBytesCap reads maxHeldBytes once the call starts, and would read a null as absent, so it is checked here in its turn.
-    maxHeldBytes: count('maxHeldBytes', options.maxHeldBytes),
-    maxFontBytes: count('maxFontBytes', options.maxFontBytes),
-    maxCoefficientBytes:
-      options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
-    predictorRows: oneOf('predictorRows', options.predictorRows, PREDICTOR_ROWS, 'within-image-row', isPredictorRows),
-    keptStateScaleBytes: count('keptStateScaleBytes', options.keptStateScaleBytes) ?? DEFAULT_KEPT_STATE_SCALE_BYTES,
+    maxHeldBytes: reader.nonNegative('maxHeldBytes', options.maxHeldBytes),
+    maxFontBytes: reader.nonNegative('maxFontBytes', options.maxFontBytes),
+    maxCoefficientBytes: reader.positive('maxCoefficientBytes', options.maxCoefficientBytes) ?? DEFAULT_COEFFICIENT_BYTES,
+    predictorRows: reader.oneOf('predictorRows', options.predictorRows, ['within-image-row', 'any']) ?? 'within-image-row',
+    keptStateScaleBytes: reader.nonNegative('keptStateScaleBytes', options.keptStateScaleBytes) ?? DEFAULT_KEPT_STATE_SCALE_BYTES,
     content: contentLimits(options),
     omitColorants: omittedNames(options.omitColorants),
     defaultCmykProfile: undefined,
@@ -722,7 +682,7 @@ export const renderPageInterpreted = (
     throw refused('options', given, 'an object');
   }
   // An absent maxProcessedBytes takes the document's limit, as processedBytesCap reads it; every limit option refuses null, which is not an absent limit.
-  count('maxProcessedBytes', options.maxProcessedBytes);
+  reader.nonNegative('maxProcessedBytes', options.maxProcessedBytes);
   try {
     return withCappedDocumentOperation(document, processedBytesCap('renderPage', options), () => {
       const parts = internalsOf(document);

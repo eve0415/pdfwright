@@ -7,8 +7,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { LONGEST_FILTER_NAME, readStreamFilterChain } from '../../filter/decodeStream.ts';
 import { MAX_FILTER_STAGES } from '../../filter/streamedChunks.ts';
-import { nameIs } from '../../object/nameBytes.ts';
-import { numberOf } from '../../object/objectValues.ts';
+import { nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { MAX_QUOTED_NAME_BYTES } from '../page/renderWarnings.ts';
@@ -226,7 +225,7 @@ const isGrey = (space: PdfObject | undefined, deref: Deref): boolean => {
     return true;
   }
   const name = space.kind === 'array' && space.items.length === 1 ? deref(space.items[0]) : space;
-  return name?.kind === 'name' && nameIs(name.bytes, 'DeviceGray');
+  return nameEquals(name, 'DeviceGray');
 };
 
 const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskEntries | UndecodableMask => {

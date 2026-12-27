@@ -1,5 +1,7 @@
 import type { VerticalAlternates } from '../fontFile/verticalAlternates.ts';
 
+import { rangeTable } from '../../unicode/rangeTable.ts';
+
 import { SCRIPT_RANGES } from './unicodeScripts.ts';
 
 /** The OpenType script tags whose `vert` lookups vertical `show` applies, `DFLT` for text of any other script or of none. */
@@ -7,10 +9,12 @@ export const VERTICAL_SCRIPT_TAGS = ['DFLT', 'latn', 'grek', 'cyrl', 'hani', 'ka
 
 type VerticalScriptTag = (typeof VERTICAL_SCRIPT_TAGS)[number];
 
-// The OpenType script tag registry (OpenType 1.9.1, Script tags) gives each Unicode Script its tag: Hiragana and Katakana share `kana`. Common and Inherited characters have no script of their own and take one from the text around them (UAX #24, 5.2), which `undefined` stands for.
-const TAGS = new Map<string, VerticalScriptTag | undefined>([
-  ['Common', undefined],
-  ['Inherited', undefined],
+const NEUTRAL = 'neutral';
+
+// The OpenType script tag registry (OpenType 1.9.1, Script tags) gives each Unicode Script its tag: Hiragana and Katakana share `kana`. Common and Inherited characters have no script of their own and take one from the text around them (UAX #24, 5.2), which NEUTRAL stands for.
+const TAGS = new Map<string, VerticalScriptTag | typeof NEUTRAL>([
+  ['Common', NEUTRAL],
+  ['Inherited', NEUTRAL],
   ['Latin', 'latn'],
   ['Greek', 'grek'],
   ['Cyrillic', 'cyrl'],
@@ -21,35 +25,10 @@ const TAGS = new Map<string, VerticalScriptTag | undefined>([
   ['Bopomofo', 'bopo'],
 ]);
 
-// The ranges in increasing order, read once: 357 ranges in Unicode 18.0.
-const FIRSTS: Array<number> = [];
-const LASTS: Array<number> = [];
-const VALUES: Array<VerticalScriptTag | undefined> = [];
-for (const line of SCRIPT_RANGES.split('\n')) {
-  const [first = '', last = '', value = ''] = line.split(';');
-  FIRSTS.push(Number.parseInt(first, 16));
-  LASTS.push(Number.parseInt(last, 16));
-  VALUES.push(TAGS.get(value));
-}
-
-const NEUTRAL = 'neutral';
+const tagInTable = rangeTable(SCRIPT_RANGES, value => TAGS.get(value) ?? NEUTRAL);
 
 /** The script tag of a code point, `DFLT` for a script the tags above leave out or an unassigned code point, or `neutral` for a Common or Inherited character. */
-export const scriptTagOf = (codePoint: number): VerticalScriptTag | typeof NEUTRAL => {
-  let low = 0;
-  let high = FIRSTS.length - 1;
-  while (low <= high) {
-    const middle = (low + high) >> 1;
-    if (codePoint < (FIRSTS[middle] ?? 0)) {
-      high = middle - 1;
-    } else if (codePoint > (LASTS[middle] ?? 0)) {
-      low = middle + 1;
-    } else {
-      return VALUES[middle] ?? NEUTRAL;
-    }
-  }
-  return 'DFLT';
-};
+export const scriptTagOf = (codePoint: number): VerticalScriptTag | typeof NEUTRAL => tagInTable(codePoint) ?? 'DFLT';
 
 /**
  * The script tag of each character of a string, by the UTF-16 offset of its first code unit: its own, or for a Common or Inherited character the tag of the nearest character before it that has one, else of the nearest after it, else `DFLT`.

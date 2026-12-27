@@ -20,7 +20,7 @@ import { AllocationLengthError } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { structureBytesBudget } from '../error/workBudget.ts';
+import { structureBytesBudget, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
@@ -30,7 +30,6 @@ import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
-import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -54,6 +53,7 @@ import {
   withOperation,
   withRead,
   withScope,
+  WorkCountError,
 } from './operation.ts';
 
 const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
@@ -381,12 +381,13 @@ describe('mustPropagate', () => {
       [
         new AllocationLengthError(-1, 'a test array'),
         new OperationScopeError(),
+        new WorkCountError(-1, 'a test count'),
         new ResourceLimitError('stopped', 'a test stop'),
         new InvalidArgumentError('a test read', 'source-read-result'),
         new ResourceLimitError('max-decoded-bytes', 'a test limit'),
         new Error('a test array'),
       ].map(mustPropagate),
-    ).toStrictEqual([true, true, true, true, false, false]);
+    ).toStrictEqual([true, true, true, true, true, false, false]);
   });
 });
 

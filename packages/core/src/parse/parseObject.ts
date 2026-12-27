@@ -5,6 +5,7 @@ import type { LexLimits, Lexer, Token } from './lexer.ts';
 import { copiedBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 
 import { quotedBytes } from './loadWarning.ts';
@@ -352,9 +353,6 @@ class DirectObjectParser {
     }
   }
 }
-
-/** Work charged per value or dictionary key parsed, measured against the bytes of an inflated stream: 61 ns per integer to 2.7 µs per distinct-key entry is 0.5 to 11 ns per charged byte, against 5 ns per inflated byte. */
-export const VALUE_WEIGHT = 128;
 
 /** Charges a lexer's work to `meter`: VALUE_WEIGHT per value and key parsed from it plus every byte it scanned, and gives back what its strings took from a bounded load. Call it once per lexer, after its last token, also when parsing failed. */
 export const chargeLexer = (meter: WorkBudget, lexer: Lexer): void => {

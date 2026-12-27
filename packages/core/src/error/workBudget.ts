@@ -12,6 +12,9 @@ export type StopCheck = () => void;
 /** The bytes charged to a budget between two runs of its stop checks. */
 export const STOP_POLL_BYTES = 65_536;
 
+/** Work charged per value or dictionary key parsed, and per item read again of an array or dictionary already parsed, measured against the bytes of an inflated stream: 61 ns per integer to 2.7 µs per distinct-key entry is 0.5 to 11 ns per charged byte, against 5 ns per inflated byte. */
+export const VALUE_WEIGHT = 128;
+
 /** Counts work in steps and throws when charges exceed its limit. */
 export class WorkBudget {
   readonly limit: number;

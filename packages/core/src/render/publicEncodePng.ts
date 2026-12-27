@@ -2,6 +2,7 @@ import type { RenderedPage } from './renderPage.ts';
 
 import { isUint8ClampedArray } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { shownValue } from '../error/shownValue.ts';
 
 import { encodePng as encodeSamples } from './encodePng.ts';
@@ -23,19 +24,7 @@ const LEVELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 const refusedPage = (name: string, value: unknown, expected: string): InvalidArgumentError =>
   new InvalidArgumentError(`encodePng: ${name} ${shownValue(value)} is not ${expected}`, 'png-page', name === 'page' ? name : `page.${name}`);
 
-// An option refused, named by its path below the options, or the options themselves.
-const refusedOption = (name: string, value: unknown, expected: string): InvalidArgumentError =>
-  new InvalidArgumentError(`encodePng: ${name} ${shownValue(value)} is not ${expected}`, 'png-options', name === 'options' ? name : `options.${name}`);
-
-const count = (name: string, value: unknown): number | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw refusedOption(name, value, 'a non-negative safe integer');
-  }
-  return value;
-};
+const reader = optionReader('encodePng', 'png-options');
 
 /**
  * Encodes a rendered page as a PNG image (PNG Third Edition) of 8-bit sRGB samples, with an sRGB chunk: truecolour (colour type 2) when every alpha sample is 255, else truecolour with alpha (colour type 6), filtered row by row and compressed at `level`.
@@ -60,14 +49,14 @@ export const encodePng = (page: Pick<RenderedPage, 'width' | 'height' | 'rgba'>,
   }
   const optionsGiven: unknown = options;
   if (typeof optionsGiven !== 'object' || optionsGiven === null || Array.isArray(optionsGiven)) {
-    throw refusedOption('options', optionsGiven, 'an object');
+    throw reader.refused('options', optionsGiven, 'an object');
   }
   const level = LEVELS.find(candidate => candidate === (options.level === undefined ? 1 : options.level));
   if (level === undefined) {
-    throw refusedOption('level', options.level, 'an integer from 0 to 9');
+    throw reader.refused('level', options.level, 'an integer from 0 to 9');
   }
-  const maxPixels = count('maxPixels', options.maxPixels);
-  const maxRenderBytes = count('maxRenderBytes', options.maxRenderBytes);
+  const maxPixels = reader.nonNegative('maxPixels', options.maxPixels);
+  const maxRenderBytes = reader.nonNegative('maxRenderBytes', options.maxRenderBytes);
   const memory = new RenderMemory({ maxPixels, maxRenderBytes });
   return encodeSamples(width, height, samples, { opaque: true, level, memory });
 };

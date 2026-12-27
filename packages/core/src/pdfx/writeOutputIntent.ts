@@ -5,6 +5,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PrintingCondition } from './printingConditions.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { createInheritedCache, effectiveResources } from '../document/loadedPage.ts';
@@ -336,8 +337,6 @@ export const writeGtsPdfxOutputIntent = (document: LoadedDocument, options: Outp
 
 // ISO 32000-1:2008, 7.3.8.2, Table 5 and 8.6.5.5, Table 66: the entries of a stream that holds its profile in its own data, whose N an output intent reads too; Alternate applies only where the stream is a colour space. A stream with any other entry, such as Range, Metadata or F, is not shared.
 const sharedProfileKeys = new Set(['Length', 'Filter', 'DecodeParms', 'DL', 'N', 'Alternate']);
-
-const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((byte, index) => byte === right[index]);
 
 // A page or colour space that cannot be read, or a stream that cannot be decoded within the limits, gives no stream to share and leaves the call to embed the profile, as it did before it searched pages; an exhausted budget still ends the call.
 const tolerated = <T>(read: () => T): T | undefined => {

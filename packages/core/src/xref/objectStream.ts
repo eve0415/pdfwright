@@ -7,6 +7,7 @@ import type { XrefContext } from './xrefStream.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
+import { nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 import { Lexer } from '../parse/lexer.ts';
@@ -42,14 +43,6 @@ const N = pdfName('N').bytes;
 const FIRST = pdfName('First').bytes;
 const EXTENDS = pdfName('Extends').bytes;
 const OBJ_STM = 'ObjStm';
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
 
 const nonNegative = (value: PdfDirectObject | undefined): number | undefined => (value?.kind === 'integer' && value.value >= 0 ? value.value : undefined);
 
@@ -108,7 +101,7 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
   }
   const { dictionary } = stream;
   const type = dictionary.get(TYPE);
-  if (type?.kind !== 'name' || latin1(type.bytes) !== OBJ_STM) {
+  if (!nameEquals(type, OBJ_STM)) {
     throw new ParseError(`object ${String(objectNumber)} is not an object stream`, 0);
   }
   const count = nonNegative(dictionary.get(N));
