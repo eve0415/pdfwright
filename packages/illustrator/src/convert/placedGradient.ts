@@ -6,11 +6,13 @@ import type { PageShading } from './pageShadings.ts';
 
 import { DEFAULT_FRACTION_DIGITS } from '@pdfwright/core';
 
+import { pathBounds } from '../geometry/bounds.ts';
+import { writtenNumber } from '../geometry/coordinateNumber.ts';
 import { ACCURACY, singularValues } from '../geometry/transform.ts';
 import { clipVanishes } from '../page/pageRamp.ts';
 import { gradientRamp, radialRamp } from '../syntax/gradientRamp.ts';
 
-import { onCanvas, widened } from './outlineBounds.ts';
+import { onCanvas, ontoCanvas, widened } from './outlineBounds.ts';
 
 /** A gradient-filled path of a placement, in the clipping groups that bound it, and the outlines all of them hold. */
 export interface PlacedGradient {
@@ -96,13 +98,25 @@ const circle = ([cx, cy]: XY, radius: number): Subpath => {
   return { start: place(1, 0), segments };
 };
 
+const written = (value: number): number => writtenNumber(value, DEFAULT_FRACTION_DIGITS);
+
+// The least width and height, in points, of a path both writers find an extent of the ramp over, from either corner of the artboard.
+const LEAST_EXTENT = 1e-4;
+
 // The path filled with the gradient, inside the clipping groups of `clips`, outermost first, or its refusal where the path, or the extent of the ramp over it, rounds to nothing and a writer would refuse it.
 const placed = (geometry: PathGeometry, gradient: Gradient, clips: ReadonlyArray<PathGeometry>): PlacedGradient | RefusedConstruct => {
   const path: PathItem = { kind: 'path', geometry, fill: { paint: { kind: 'gradient', gradient } } };
   const { shape } = gradient;
   const [subpath] = geometry.subpaths;
+  // Before any number is formatted, since those far off the canvas have more digits than a writer takes.
+  if (subpath !== undefined && !onCanvas(geometry)) {
+    return 'off-canvas';
+  }
+  const { minX, minY, maxX, maxY } = pathBounds(geometry);
   if (
     subpath === undefined ||
+    maxX - minX < LEAST_EXTENT ||
+    maxY - minY < LEAST_EXTENT ||
     clipVanishes(path, DEFAULT_FRACTION_DIGITS) ||
     (shape.kind === 'linear' ? gradientRamp(subpath, shape.start, shape.end, [0, 0]) : radialRamp(subpath, shape, [0, 0])) === undefined
   ) {
@@ -134,17 +148,22 @@ const placeAxial = (
   if (background && !covered) {
     return 'shading';
   }
-  // A ramp moved along its lines of one colour is the same ramp, so of those through the centre of the area, the start and the end of the axis the first on the canvas is taken.
-  const [a, b, c, d, e, f] = matrix;
-  const ends = [start, end].map(([x, y]): XY => [a * x + c * y + e, b * x + d * y + f]);
-  const ramps = [[(area.minX + area.maxX) / 2, (area.minY + area.maxY) / 2] as const, ...ends].map((point): readonly [XY, XY] => {
-    const t = valueAt(along, point);
-    const from: XY = [point[0] - t * ramp[0], point[1] - t * ramp[1]];
-    return [from, [from[0] + ramp[0], from[1] + ramp[1]]];
-  });
-  const [from, to] = ramps.find(line => onCanvas(polygon(line))) ?? [];
-  if (from === undefined || to === undefined) {
+  // A ramp moved along its lines of one colour is the same ramp, so it goes through the centre of the area, where rounding moves it least, or as near to it as lies on the canvas.
+  const centre: XY = [(area.minX + area.maxX) / 2, (area.minY + area.maxY) / 2];
+  const t = valueAt(along, centre);
+  const through: XY = [centre[0] - t * ramp[0], centre[1] - t * ramp[1]];
+  const moved = ontoCanvas([through, [through[0] + ramp[0], through[1] + ramp[1]]], [-ramp[1], ramp[0]]);
+  if (moved === undefined) {
     return 'off-canvas';
+  }
+  const from: XY = [through[0] - moved * ramp[1], through[1] + moved * ramp[0]];
+  const to: XY = [from[0] + ramp[0], from[1] + ramp[1]];
+  // The page rounds the ends, which turns the lines of one colour about the ramp: by the part of the ramp's length its ends move aside, over the way to the farthest corner.
+  const [writtenX, writtenY] = [written(to[0]) - written(from[0]), written(to[1]) - written(from[1])];
+  const length = Math.sqrt(1 / steepness);
+  const farthest = Math.max(...rectangle(area).map(([x, y]) => Math.abs((x - from[0]) * -ramp[1] + (y - from[1]) * ramp[0]) / length));
+  if ((Math.abs(writtenX * ramp[1] - writtenY * ramp[0]) / (length * length)) * farthest > ACCURACY) {
+    return 'shading';
   }
   const gradient: Gradient = { shape: { kind: 'linear', start: from, end: to }, stops };
   if (fill?.subpaths.length === 1 && covered) {
@@ -168,8 +187,12 @@ const placeRadial = (
   const radius = (outer[2] * sum) / 2;
   if (
     inner[2] === outer[2] ||
-    !(radius >= ACCURACY && radius <= LARGEST_RADIUS) ||
+    // The shorter axis of the outer circle, which a matrix without area makes 0.
+    !((outer[2] * (sum - difference)) / 2 >= ACCURACY && radius <= LARGEST_RADIUS) ||
     (outer[2] * difference) / 2 > ACCURACY ||
+    // Each circle then lies inside the next with room to spare, so that past them the shading paints the whole plane as circles around one centre do.
+    (Math.sqrt(dx * dx + dy * dy) * sum) / 2 > ACCURACY ||
+    Math.sqrt(dx * dx + dy * dy) > (outer[2] - inner[2]) / 2 ||
     (!innerExtends && (inner[2] * sum) / 2 > ACCURACY)
   ) {
     return 'shading';
@@ -178,7 +201,8 @@ const placeRadial = (
   const centre: XY = [a * outer[0] + c * outer[1] + e, b * outer[0] + d * outer[1] + f];
   const planes = boxPlanes(box, matrix);
   const boxed = rectangle(area).some(corner => planes.some(plane => outside(plane, corner)));
-  if (background && (boxed || !outerExtends)) {
+  const encircled = outerExtends || rectangle(area).every(([x, y]) => (x - centre[0]) * (x - centre[0]) + (y - centre[1]) * (y - centre[1]) <= radius * radius);
+  if (background && (boxed || !encircled)) {
     return 'shading';
   }
   const corners = planes.reduce((rest, plane) => cut(rest, plane), around(area));
@@ -190,16 +214,13 @@ const placeRadial = (
     ...stop,
     offset: Math.min(1, part + stop.offset * (1 - part)),
   }));
-  // The writer needs the path centred on the gradient, so past the outer circle it is the square around the centre that covers the area.
-  const reach = Math.max(...corners.map(([x, y]) => Math.max(Math.abs(x - centre[0]), Math.abs(y - centre[1]))));
-  // The circles between and past the two move with their radii, so at the farthest place painted the centre is off by the distance of the centres times its radius over the difference of theirs.
-  const farthest = outerExtends ? Math.max(radius, reach * Math.SQRT2) : radius;
-  if ((Math.sqrt(dx * dx + dy * dy) * farthest) / (outer[2] - inner[2]) > ACCURACY) {
-    return 'shading';
-  }
-  const geometry: PathGeometry = outerExtends
-    ? polygon(rectangle({ minX: centre[0] - reach, minY: centre[1] - reach, maxX: centre[0] + reach, maxY: centre[1] + reach }))
-    : { subpaths: [circle(centre, radius)] };
+  // The writer needs the path centred on the gradient, so past the outer circle it is the square around the centre that covers the area, and the point around it where the canvas has room for that.
+  const [wide, narrow] = [corners, rectangle(area)].map(covered => {
+    const reach = Math.max(...covered.map(([x, y]) => Math.max(Math.abs(x - centre[0]), Math.abs(y - centre[1]))));
+    return polygon(rectangle({ minX: centre[0] - reach, minY: centre[1] - reach, maxX: centre[0] + reach, maxY: centre[1] + reach }));
+  });
+  const square = wide !== undefined && onCanvas(wide) ? wide : narrow;
+  const geometry: PathGeometry = outerExtends && square !== undefined ? square : { subpaths: [circle(centre, radius)] };
   return placed(geometry, { shape: { kind: 'radial', center: centre, radius }, stops: placedStops }, [
     ...(fill === undefined ? [] : [fill]),
     ...(boxed ? [polygon(corners)] : []),
@@ -217,5 +238,8 @@ export const placeGradient = (
   area: Bounds,
 ): PlacedGradient | RefusedConstruct | undefined => {
   const { coords } = shading;
+  if (fill !== undefined && !onCanvas(fill)) {
+    return 'off-canvas';
+  }
   return coords.kind === 'axial' ? placeAxial(shading, coords, { matrix, fill, area }) : placeRadial(shading, coords, { matrix, fill, area });
 };

@@ -1325,6 +1325,14 @@ describe('gradient fills', () => {
     }));
     const loaded = render(sheet([gradientFilled({ shape: linear.shape, stops })], board));
     expect(shadingText(loaded, 'Sh1')).toContain('/Bounds[1000 49999 50001 99000]');
+    // At 0.98 of the scale the first two would fall on one part, and so would the last two, which go back from the end.
+    const close = [0, 0, 0.0002501, 0.0002501, 0.0002601, 0.0002601, 0.99998, 0.99999, 1];
+    const crowded = [1, 0, 0, 1, 1, 0, 0, 1, 0].map<GradientStop>((black, index) => ({
+      offset: close[index] ?? 0,
+      color: { kind: 'process', cmyk: [0, 0, 0, black] },
+    }));
+    const both = render(sheet([gradientFilled({ shape: linear.shape, stops: crowded })], board));
+    expect(shadingText(both, 'Sh1')).toContain('/Bounds[1000 1025 1026 98998 98999 99000]');
   });
 
   it('draws one shading for a gradient that several paths and artboards paint, on each page in its own space', () => {

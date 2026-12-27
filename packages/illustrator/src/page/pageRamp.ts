@@ -14,7 +14,25 @@ export type PageRamp = { readonly stops: ReadonlyArray<GradientStop> } & (
 );
 
 // core places a stop to the nearest 1/100,000 of a shading.
-const place = (stop: GradientStop | undefined): number | undefined => (stop === undefined ? undefined : Math.round(stop.offset * 100_000));
+const PARTS = 100_000;
+const place = (stop: GradientStop | undefined): number | undefined => (stop === undefined ? undefined : Math.round(stop.offset * PARTS));
+
+// The stops on the parts from `first` to `last` of a longer shading, where two that core would tell apart on the ramp itself stay apart, though the ramp has fewer parts there.
+const within = (stops: ReadonlyArray<GradientStop>, first: number, last: number): ReadonlyArray<GradientStop> => {
+  const places: Array<number> = [];
+  for (const [index, stop] of stops.entries()) {
+    const own = Math.round(first + stop.offset * (last - first));
+    const before = places[index - 1];
+    places.push(before === undefined ? own : Math.max(own, place(stops[index - 1]) === place(stop) ? before : before + 1));
+  }
+  // Those pushed past the end go back from it by as little as keeps them apart.
+  let limit = last;
+  for (let index = places.length - 1; index >= 0; index--) {
+    places[index] = Math.min(places[index] ?? limit, limit);
+    limit = (places[index] ?? limit) - (place(stops[index - 1]) === place(stops[index]) ? 0 : 1);
+  }
+  return stops.map((stop, index) => ({ ...stop, offset: (places[index] ?? 0) / PARTS }));
+};
 
 /**
  * The shading of a gradient, between the ends it gives.
@@ -22,14 +40,14 @@ const place = (stop: GradientStop | undefined): number | undefined => (stop === 
  * The ramp then takes 98 or 99 hundredths of it, which keeps the ramp's own ends at whole parts of the 1/100,000 core places a stop to and moves the stops between them little. A linear gradient goes on past both ends then; the centre of a radial gradient has nothing before it.
  */
 export const pageRamp = ({ shape, stops }: Gradient): PageRamp => {
-  const last = place(stops.at(-2)) === 100_000;
+  const last = place(stops.at(-2)) === PARTS;
   if (shape.kind === 'radial') {
     const { center, radius } = shape;
     return {
       kind: 'radial',
       start: [...center, 0],
       end: [...center, last ? coordinateNumber(radius) / 0.99 : radius],
-      stops: last ? stops.map(stop => ({ ...stop, offset: stop.offset * 0.99 })) : stops,
+      stops: last ? within(stops, 0, 99_000) : stops,
     };
   }
   const { start, end } = shape;
@@ -42,7 +60,7 @@ export const pageRamp = ({ shape, stops }: Gradient): PageRamp => {
     kind: 'axial',
     start: [x0 - dx, y0 - dy],
     end: [x1 + dx, y1 + dy],
-    stops: stops.map(stop => ({ ...stop, offset: 0.01 + stop.offset * 0.98 })),
+    stops: within(stops, 1000, 99_000),
   };
 };
 

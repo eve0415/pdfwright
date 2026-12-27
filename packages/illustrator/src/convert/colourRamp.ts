@@ -26,8 +26,11 @@ const JUMP = 1e-6;
 const near = (left: ReadonlyArray<number>, right: ReadonlyArray<number>): boolean =>
   left.every((component, index) => Math.abs(component - (right[index] ?? Number.NaN)) <= TOLERANCE);
 
-const between = (left: RampPoint, right: RampPoint): ReadonlyArray<number> =>
-  left.components.map((component, index) => (component + (right.components[index] ?? Number.NaN)) / 2);
+const between = (left: RampPoint, right: RampPoint, part: number): ReadonlyArray<number> =>
+  left.components.map((component, index) => component + ((right.components[index] ?? Number.NaN) - component) * part);
+
+// Where between two points the colour is read besides their middle, which a change that is alike on its two sides leaves even: a component that leaves the range of its space on both, for one.
+const ASIDE = 0.3125;
 
 // The points a line drawn through the first keeps within TOLERANCE of every point left out: each point narrows the slopes the line may have, and a point outside them starts the next line at the one before it.
 const simplified = (points: ReadonlyArray<RampPoint>): ReadonlyArray<RampPoint> => {
@@ -72,7 +75,7 @@ class RampReader {
   }
 
   /** Whether the ramp took more evaluations than it may, after which nothing is read. */
-  get spent(): boolean {
+  spent(): boolean {
     return this.evaluations >= MAX_EVALUATIONS;
   }
 
@@ -105,14 +108,15 @@ class RampReader {
     }
   }
 
-  /** Adds the points between two, halving the way until its middle has the colour half way between its ends, or it is short enough for its change of colour to be a jump, and then the second. */
+  /** Adds the points between two, halving the way until its middle and a place aside from it have the colours an even run gives them, or it is short enough for its change of colour to be a jump, and then the second. */
   reach(from: RampPoint, to: RampPoint, tOf: (offset: number) => number): void {
-    if (!this.spent && !near(from.components, to.components) && to.offset - from.offset <= JUMP) {
+    if (!this.spent() && !near(from.components, to.components) && to.offset - from.offset <= JUMP) {
       this.add({ offset: to.offset, components: from.components });
-    } else if (!this.spent && to.offset - from.offset > JUMP) {
+    } else if (!this.spent() && to.offset - from.offset > JUMP) {
       const offset = (from.offset + to.offset) / 2;
       const middle = this.read(tOf(offset), offset);
-      if (!near(middle.components, between(from, to))) {
+      const aside = from.offset + (to.offset - from.offset) * ASIDE;
+      if (!near(middle.components, between(from, to, 0.5)) || !near(this.read(tOf(aside), aside).components, between(from, to, ASIDE))) {
         this.reach(from, middle, tOf);
         this.reach(middle, to, tOf);
         return;
@@ -152,11 +156,14 @@ export const rampStops = ({ at, breaks, parts }: RampFunction, start: number, en
     if (from === undefined) {
       continue;
     }
+    if (reader.spent()) {
+      return undefined;
+    }
     const beside = (to - from) * BESIDE;
     const offsetOf = (t: number): number => (t === end ? 1 : (t - start) / length);
     let last = reader.read(from + beside, offsetOf(from));
     reader.add(last);
-    for (let part = 1; part <= parts; part++) {
+    for (let part = 1; part <= parts && !reader.spent(); part++) {
       const t = part === parts ? to : from + ((to - from) * part) / parts;
       const next = reader.read(part === parts ? to - beside : t, offsetOf(t));
       reader.reach(last, next, tOf);
@@ -164,7 +171,7 @@ export const rampStops = ({ at, breaks, parts }: RampFunction, start: number, en
     }
   }
   reader.finish(reader.read(end, 1));
-  if (reader.spent) {
+  if (reader.spent()) {
     return undefined;
   }
   const stops = reader.runs.flatMap(run => simplified(run));

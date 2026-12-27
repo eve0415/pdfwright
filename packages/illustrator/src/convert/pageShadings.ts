@@ -89,15 +89,8 @@ const stopColours = (document: LoadedDocument, reads: ImageReads, entry: Readonl
     components: 1,
     spot,
     stop: ({ offset, components: [tint = 0] }) => ({ offset, color: { kind: 'spot', spot, tint: unit(tint) } }),
-    approximations: tints => {
-      // Every tint between two stops is shown, so each 8-bit level the stops span is judged beside the stops' own tints.
-      const levels = tints.map(tint => Math.round(unit(tint) * 255));
-      const [low, high] = [Math.min(...levels), Math.max(...levels)];
-      return tints.every(tint => transform.linearAtTint(reads, unit(tint))) &&
-        Array.from({ length: high - low + 1 }, (_, index) => low + index).every(level => transform.linearAt(reads, level))
-        ? []
-        : ['tint-transform-linearized'];
-    },
+    // Every tint between two stops is shown.
+    approximations: tints => (transform.linearOver(reads, tints) ? [] : ['tint-transform-linearized']),
   };
 };
 
