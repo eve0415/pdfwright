@@ -24,9 +24,9 @@ describe('manual-check raster alpha', () => {
   it('gives the artwork and spot plates the same feathered shape', () => {
     const design = raster('Design', 0);
     const white = raster('White', 0);
-    const primer = raster('Primer 30%', 0);
+    const gloss = raster('Gloss 30%', 0);
     expect(white.alpha).toStrictEqual(design.alpha);
-    expect(primer.alpha).toStrictEqual(design.alpha);
+    expect(gloss.alpha).toStrictEqual(design.alpha);
     expect(new Set(design.alpha).size).toBeGreaterThan(2);
     expect([design.alpha[0], design.alpha[10 * design.width + 15]]).toStrictEqual([0, 255]);
   });

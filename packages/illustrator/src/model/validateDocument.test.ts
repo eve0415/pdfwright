@@ -632,24 +632,24 @@ describe('illustrator document validation', () => {
     });
 
     it('accepts page colorant bytes that are no encoding of spot.name', () => {
-      // Illustrator on a Japanese system names the colorant Ｂｌｕｅ in Shift_JIS on the page.
-      const blue: SpotColor = { ...spot, name: 'Ｂｌｕｅ', nameBytes: Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85) };
-      expect(outcomeOf(withItems([spotPath(blue), spotPath({ ...spot, name: 'Blue', nameBytes: new TextEncoder().encode('Red') })]))).toBe('accepted');
+      // Illustrator on a Japanese system names the colorant Ｎａｖｙ in Shift_JIS on the page.
+      const navy: SpotColor = { ...spot, name: 'Ｎａｖｙ', nameBytes: Uint8Array.of(0x82, 0x6d, 0x82, 0x81, 0x82, 0x96, 0x82, 0x99) };
+      expect(outcomeOf(withItems([spotPath(navy), spotPath({ ...spot, name: 'Blue', nameBytes: new TextEncoder().encode('Red') })]))).toBe('accepted');
     });
 
     it('holds each spot name to one page colorant and each page colorant to one name', () => {
-      const blueBytes = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
-      const blue: SpotColor = { ...spot, name: 'Ｂｌｕｅ', nameBytes: blueBytes };
-      const red: SpotColor = {
+      const navyBytes = Uint8Array.of(0x82, 0x6d, 0x82, 0x81, 0x82, 0x96, 0x82, 0x99);
+      const navy: SpotColor = { ...spot, name: 'Ｎａｖｙ', nameBytes: navyBytes };
+      const ruby: SpotColor = {
         ...spot,
-        name: 'Ｒｅｄ',
-        nameBytes: Uint8Array.of(0x82, 0x71, 0x82, 0x85, 0x82, 0x84),
+        name: 'Ｒｕｂｙ',
+        nameBytes: Uint8Array.of(0x82, 0x71, 0x82, 0x95, 0x82, 0x82, 0x82, 0x99),
         alternate: { space: 'cmyk', components: [0, 1, 0, 0] },
       };
-      expect(outcomeOf(withItems([spotPath(blue), spotPath(red), spotPath({ ...blue })]))).toBe('accepted');
+      expect(outcomeOf(withItems([spotPath(navy), spotPath(ruby), spotPath({ ...navy })]))).toBe('accepted');
       const cases: ReadonlyArray<{ readonly pair: ReadonlyArray<SpotColor>; readonly message: RegExp }> = [
-        { pair: [blue, { ...blue, nameBytes: new TextEncoder().encode('Ｂｌｕｅ') }], message: /^spot name /u },
-        { pair: [blue, { ...red, nameBytes: blueBytes, alternate: blue.alternate }], message: /^spot colorant bytes /u },
+        { pair: [navy, { ...navy, nameBytes: new TextEncoder().encode('Ｎａｖｙ') }], message: /^spot name /u },
+        { pair: [navy, { ...ruby, nameBytes: navyBytes, alternate: navy.alternate }], message: /^spot colorant bytes /u },
         {
           pair: [
             { ...spot, name: 'Blue', nameBytes: new TextEncoder().encode('Red') },

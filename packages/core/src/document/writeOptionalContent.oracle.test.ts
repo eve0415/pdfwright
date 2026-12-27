@@ -15,7 +15,7 @@ it('writes optional content groups and a default configuration with a name, OFF 
   try {
     const document = createDocument();
     const artwork = document.optionalContentGroup('Café', { locked: true });
-    const white = document.optionalContentGroup('白ベタ', { visible: false });
+    const white = document.optionalContentGroup('白版', { visible: false });
     document.addPage({ mediaBox: rect(pt(0), pt(0), pt(20), pt(20)) }).draw(content => {
       content.optionalContent(white, drawing => {
         drawing.path(shape => shape.rect(2, 3, 4, 5));
@@ -47,7 +47,7 @@ it('writes optional content groups and a default configuration with a name, OFF 
         },
       },
       'obj:3 0 R': { value: { '/Type': '/OCG', '/Name': 'b:436166e9' } },
-      'obj:4 0 R': { value: { '/Type': '/OCG', '/Name': 'u:白ベタ' } },
+      'obj:4 0 R': { value: { '/Type': '/OCG', '/Name': 'u:白版' } },
       'obj:5 0 R': { value: { '/Resources': { '/Properties': { '/MC0': '4 0 R', '/MC1': '3 0 R' } } } },
     });
   } finally {
@@ -60,7 +60,7 @@ it('writes a nested layer order with a label that qpdf reads', async () => {
   try {
     const document = createDocument();
     const artwork = document.optionalContentGroup('Café');
-    const white = document.optionalContentGroup('白ベタ');
+    const white = document.optionalContentGroup('白版');
     const cut = document.optionalContentGroup('Cut');
     document.optionalContentGroup('Notes');
     document.optionalContentOrder([{ label: 'Plates', children: [{ group: white, children: [artwork] }] }, cut]);
@@ -89,7 +89,7 @@ it('writes a nested layer order with a label that qpdf reads', async () => {
           },
         },
       },
-      'obj:4 0 R': { value: { '/Type': '/OCG', '/Name': 'u:白ベタ' } },
+      'obj:4 0 R': { value: { '/Type': '/OCG', '/Name': 'u:白版' } },
       'obj:3 0 R': { value: { '/Type': '/OCG', '/Name': 'b:436166e9' } },
     });
   } finally {

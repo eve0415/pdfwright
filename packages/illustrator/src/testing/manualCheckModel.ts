@@ -138,7 +138,7 @@ export const manualCheckModel = (): IllustratorDocument<Uint8Array> => {
     alternate: { space: 'cmyk', components: [0, 1, 0, 0] },
   };
   const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0.2, 0, 0, 0] } };
-  const primer: SpotColor = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
+  const gloss: SpotColor = { name: 'Gloss', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
   const clip = roundedDie();
   const rasterWidth = 30;
   const rasterHeight = 20;
@@ -196,13 +196,13 @@ export const manualCheckModel = (): IllustratorDocument<Uint8Array> => {
         ],
       },
       {
-        name: 'Primer 30%',
+        name: 'Gloss 30%',
         opacity: 0.3,
         items: [
           {
             kind: 'clipGroup',
             clip,
-            items: [{ kind: 'raster', width: rasterWidth, height: rasterHeight, bounds, color: { space: 'spot', spot: primer }, alpha }],
+            items: [{ kind: 'raster', width: rasterWidth, height: rasterHeight, bounds, color: { space: 'spot', spot: gloss }, alpha }],
           },
         ],
       },
@@ -515,9 +515,9 @@ export const nonPrintingLayerManualCheckModel = (): IllustratorDocument<Uint8Arr
  */
 export const processRasterManualCheckModel = (): IllustratorDocument<Uint8Array> => {
   const swatch = { name: 'C=0 M=0 Y=0 K=100', cmyk: [0, 0, 0, 1] } as const;
-  const cut: SpotColor = {
-    name: 'Ｃｕｔ',
-    nameBytes: Uint8Array.of(0x82, 0x62, 0x82, 0x95, 0x82, 0x94),
+  const navy: SpotColor = {
+    name: 'Ｎａｖｙ',
+    nameBytes: Uint8Array.of(0x82, 0x6d, 0x82, 0x81, 0x82, 0x96, 0x82, 0x99),
     alternate: { space: 'rgb', components: [0, 0, 1], nativeCmyk: [0.92, 0.75, 0, 0] },
   };
   const size = 64;
@@ -550,11 +550,11 @@ export const processRasterManualCheckModel = (): IllustratorDocument<Uint8Array>
   return {
     artboards: [{ width: mm(60), height: mm(72) }],
     layers: [
-      { name: 'プライマー', opacity: 0.3, items: clipped(plate) },
-      { name: '白', items: clipped(plate) },
-      { name: 'デザイン', items: clipped({ ...plate, color: { space: 'cmyk', samples: cmyk } }) },
+      { name: '影', opacity: 0.3, items: clipped(plate) },
+      { name: '黒版', items: clipped(plate) },
+      { name: '絵柄', items: clipped({ ...plate, color: { space: 'cmyk', samples: cmyk } }) },
       { name: 'Ramp', items: [ramp] },
-      { name: 'Cut line', items: [{ kind: 'path', geometry: disc, stroke: { paint: { kind: 'spot', spot: cut }, width: 0.001 } }] },
+      { name: 'Outline', items: [{ kind: 'path', geometry: disc, stroke: { paint: { kind: 'spot', spot: navy }, width: 0.25 } }] },
     ],
     lastModified: pdfDate({ year: 2026, month: 12, day: 19, hour: 12, minute: 0, second: 0, offset: 'Z' }),
     title: 'Illustrator process raster check',

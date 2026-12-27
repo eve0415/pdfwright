@@ -58,7 +58,7 @@ describe('production page structure', () => {
       `/TrimBox[${expectedTrim}]`,
       `/BleedBox[${expectedBleed}]`,
       '/Separation /White',
-      '/Separation /Primer',
+      '/Separation /Gloss',
       '/#82b#82t#82s',
       '/#82e#82n#82k#82c',
       'stream\nprint page private data\nendstream',

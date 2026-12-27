@@ -42,7 +42,7 @@ const nested =
 describe('transparency groups', () => {
   it('writes a form with its own resources and group attributes', () => {
     const document = createDocument();
-    const spot = document.separation({ name: 'Primer', alternate: cmyk(0, 0, 0, 0.5) });
+    const spot = document.separation({ name: 'Gloss', alternate: cmyk(0, 0, 0, 0.5) });
     const group = document.group({ bbox: rect(pt(0), pt(0), pt(20), pt(20)), isolated: true, knockout: false, colorSpace: 'DeviceCMYK' }, content => {
       content.fillColor(spot, 1);
       content.graphicsState({ fillAlpha: 0.3 });
@@ -69,7 +69,7 @@ describe('transparency groups', () => {
       '<</ca 0.3>>',
       ['CS1'],
     ]);
-    expect(objectText(entry(saved, entry(saved, resources, 'ColorSpace'), 'CS1'))).toMatch(/^\[\/Separation \/Primer \/DeviceCMYK /u);
+    expect(objectText(entry(saved, entry(saved, resources, 'ColorSpace'), 'CS1'))).toMatch(/^\[\/Separation \/Gloss \/DeviceCMYK /u);
     expect(latin1Text(streamBytes(form))).toBe('/CS1 cs\n1 scn\n/GS1 gs\n0 0 20 20 re\nf\n');
   });
 

@@ -265,12 +265,12 @@ const attachedPage = (model: IllustratorDocument = plated): Uint8Array<ArrayBuff
   return document.save({ mode: 'full', fileIdentifier: [digest, digest] }).toBytes();
 };
 
-// A primer plate at full tint, and a curve whose highest x is 8, at t = 2/3.
+// A gloss plate at full tint, and a curve whose highest x is 8, at t = 2/3.
 const fullTint: IllustratorDocument = {
   ...artwork,
   layers: [
     {
-      name: 'Primer',
+      name: 'Gloss',
       items: [
         { kind: 'raster', width: 700, height: 500, bounds: { x: 10, y: 10, width: 14, height: 10 }, color: { space: 'spot', spot: varnish } },
         {
