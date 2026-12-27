@@ -357,9 +357,13 @@ interface PaintedGlyph {
 const coverTest = ({ inks, replaces }: PaintedPlates, later: CoverIndex, below: () => InkTest): PaintedGlyph['covered'] => {
   let inkAt: InkTest | undefined;
   return (x, y) => {
-    const left = later.left(x, y, inks | replaces);
-    if (left === 0 || (left & inks) !== 0) {
-      return left === 0;
+    const replaced = later.replaced(x, y, inks);
+    if (replaced === 0 || replaced === ALL_PLATES) {
+      return replaced !== 0;
+    }
+    const left = later.left(x, y, replaces & ~replaced);
+    if (left === 0) {
+      return true;
     }
     inkAt ??= below();
     return !inkAt(x, y, left);

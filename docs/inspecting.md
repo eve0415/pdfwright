@@ -322,6 +322,8 @@ Text painted without overprint also erases the ink below it on the plates it put
 So text is not hidden either where an opaque axis-aligned rectangle filled before it shows ink below it on a plate that it erases and the later fills leave, such as black text on a cyan panel under an overprinting tint of black.
 Ink that other shapes, images and shadings leave below text is not considered.
 
+No page is refused for fills that replace only some plates: once it has made 16,000,000 comparisons with them, those that are left are taken to hide nothing, and the text under them counts as shown.
+
 `coreHidden` also counts what the edge of the page hides, the `CropBox` reduced to the `MediaBox`.
 It is measured on the glyph's ink box where the font gives one, as embedded TrueType programs of Type 0 fonts and `d1` Type 3 glyphs do.
 Elsewhere, as with Type 1, CFF and standard 14 fonts, a box from 0.12 em below the baseline to 0.88 em above it stands in for the ink.

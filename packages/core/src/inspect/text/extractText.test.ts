@@ -68,6 +68,10 @@ const type3 = (number: number, procedure: string, font: string): Array<TestObjec
 // A tint transform from no ink to the DeviceCMYK colour.
 const inkTint = (colour: string): string => `<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[${colour}]/N 1>>`;
 
+// Rectangles over the whole page in one colour, each a little inside the one before it.
+const nestedFills = (count: number, colour: string): string =>
+  `${colour} ${Array.from({ length: count }, (_, at) => `${String(at / 10)} ${String(at / 10)} ${String(600 - at / 5)} ${String(800 - at / 5)} re f`).join(' ')}`;
+
 // A Type 3 font, object `number`, whose procedure for A starts with `operator` and fills a square.
 const squareFont = (number: number, operator: string): Array<TestObject> => [
   {
@@ -1539,6 +1543,17 @@ describe('text extraction', () => {
           under('0 0 0 1 k', [black], '1 0 0 0 k 0 0 90 800 re f'),
           under('0 0 0 1 k', [black], `${cyan} 1 1 1 rg 80 180 50 50 re f`),
         ]).toStrictEqual([shown, covered, covered, covered, shown, covered, covered]);
+      });
+
+      it('reads a page full of text under many overprinting fills, one inside another', () => {
+        // 3,000 glyphs in 30 lines, the first half in one colour and the second in another.
+        const lines = Array.from({ length: 30 }, (_, at) => `1 0 0 1 10 ${String(20 + at * 25)} Tm (${'A'.repeat(100)}) Tj`);
+        const page = `0 0 0 1 k BT /F1 8 Tf ${lines.slice(0, 15).join(' ')} 1 0 0 0 k ${lines.slice(15).join(' ')} ET`;
+        const [none, all] = [Array.from({ length: 1500 }, () => false), Array.from({ length: 1500 }, () => true)];
+        const coveredUnder = (fills: string): ReadonlyArray<boolean> => glyphs(`${page} /M1 gs ${fills}`, objects, resources).map(glyph => glyph.covered);
+        expect(coveredUnder(nestedFills(50, '0.4 0 0 0 k'))).toStrictEqual([...none, ...all]);
+        expect(coveredUnder(nestedFills(256, '/Varnish cs 0.35 sc'))).toStrictEqual([...none, ...none]);
+        expect(coveredUnder(`${nestedFills(50, '0 0.4 0 0 k')} ${nestedFills(1, '0 0 0 0.35 k')}`)).toStrictEqual([...all, ...none]);
       });
     });
 

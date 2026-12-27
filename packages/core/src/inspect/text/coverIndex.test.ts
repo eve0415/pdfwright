@@ -27,8 +27,10 @@ const fill = (
   context: { sources: [{ kind: 'page' }], colour: 'used' },
 });
 
+const [C, M, Y, K] = [0b0001, 0b0010, 0b0100, 0b1000];
+
 // Whether the fills added to an index replace every one of the plates at a point.
-const hides = (index: CoverIndex, x: number, y: number, plates: PlateSet = ALL_PLATES): boolean => index.left(x, y, plates) === 0;
+const hides = (index: CoverIndex, x: number, y: number, plates: PlateSet = ALL_PLATES): boolean => index.replaced(x, y, plates) !== 0;
 
 const BOUNDS = { left: 0, bottom: 0, right: 100, top: 100 };
 
@@ -44,21 +46,25 @@ const hiddenByOne = (rectangle: CoverEvent['rectangle'], [x, y]: readonly [numbe
 };
 
 // 10,000 glyphs over BOUNDS give one-unit cells. Each fill shares the cell of (12.5, 12.5), but starts right of the point, so that a query there compares it and finds it does not paint the point.
-const missesInCell = (index: CoverIndex, count: number): void => {
+const missesInCell = (index: CoverIndex, count: number, replaces = ALL_PLATES): void => {
   for (let sequence = 0; sequence < count; sequence++) {
-    index.add(fill([12.75 + sequence / 1_000_000, 10.25, 17.75, 17.75], sequence));
+    index.add(fill([12.75 + sequence / 1_000_000, 10.25, 17.75, 17.75], sequence, Clip.NONE, { replaces }));
   }
 };
 
 describe('cover index', () => {
   it('takes the plates that fills over a point replace together, though another fill of the same rectangle was added first', () => {
     const index = new CoverIndex(BOUNDS, 1);
-    index.add(fill([0, 0, 50, 50], 3, Clip.NONE, { replaces: 0b0001 }));
-    index.add(fill([0, 0, 50, 50], 2, Clip.NONE, { replaces: 0b0010 }));
-    index.add(fill([0, 0, 90, 20], 1, Clip.NONE, { replaces: 0b0100 }));
-    expect([index.left(25, 10, 0b1111), index.left(25, 30, 0b1111), index.left(75, 10, 0b1111), index.left(75, 30, 0b1111)]).toStrictEqual([
-      0b1000, 0b1100, 0b1011, 0b1111,
-    ]);
+    index.add(fill([0, 0, 50, 50], 3, Clip.NONE, { replaces: C }));
+    index.add(fill([0, 0, 50, 50], 2, Clip.NONE, { replaces: M }));
+    index.add(fill([0, 0, 90, 20], 1, Clip.NONE, { replaces: Y }));
+    const left = (): Array<PlateSet> => [index.left(25, 10, 0b1111), index.left(25, 30, 0b1111), index.left(75, 10, 0b1111), index.left(75, 30, 0b1111)];
+    expect(left()).toStrictEqual([K, Y | K, C | M | K, 0b1111]);
+    // What the fills replace is the plates asked about where some do so together, and none where one of them is left.
+    expect([index.replaced(25, 10, C | Y), index.replaced(25, 30, C | Y), index.replaced(25, 10, C | K)]).toStrictEqual([C | Y, 0, 0]);
+    index.add(fill([0, 0, 100, 25], 0));
+    expect(left()).toStrictEqual([0, Y | K, 0, 0b1111]);
+    expect([index.replaced(25, 10, C | Y), index.replaced(25, 10, C | K)]).toStrictEqual([C | Y, ALL_PLATES]);
   });
 
   it(
@@ -90,6 +96,54 @@ describe('cover index', () => {
     const away = { left: 20, bottom: 20, right: 30, top: 30 };
     const asked = Array.from({ length: 2001 }, () => below.inkWithin(2000, away)(25, 25, 0b0001));
     expect([asked.indexOf(true), asked.at(-1)]).toStrictEqual([2000, true]);
+  });
+
+  describe('of fills that replace only some plates', () => {
+    // 17,000,000 comparisons if each query compared each fill, past the 16,000,000 after which such fills hide nothing more.
+    const [FILLS, QUERIES] = [10_000, 1700];
+
+    it('compares a point with one fill of those over it that replace the same plates', () => {
+      const index = new CoverIndex(BOUNDS, 10_000);
+      for (let sequence = 0; sequence < FILLS; sequence++) {
+        index.add(fill([sequence / 1_000_000, 0, 100, 100], sequence, Clip.NONE, { replaces: C }));
+      }
+      expect(Array.from({ length: QUERIES }, () => index.left(50, 50, C | K))).toStrictEqual(Array.from({ length: QUERIES }, () => K));
+      expect(hides(index, 50, 50, C)).toBe(true);
+    });
+
+    it('does not compare a point with fills that replace none of the plates asked about, nor with any where they cannot replace all of them together', () => {
+      const index = new CoverIndex(BOUNDS, 10_000);
+      missesInCell(index, FILLS, C);
+      index.add(fill([10, 10, 20, 20], FILLS, Clip.NONE, { replaces: K }));
+      const asked = Array.from({ length: QUERIES }, () => [index.left(12.5, 12.5, K), index.replaced(12.5, 12.5, K), index.replaced(12.5, 12.5, C | M)]);
+      expect(asked).toStrictEqual(Array.from({ length: QUERIES }, () => [0, K, 0]));
+    });
+
+    it('takes them to hide nothing more once they have been compared 16,000,000 times, and still finds a fill that replaces every plate', () => {
+      const index = new CoverIndex(BOUNDS, 10_000);
+      missesInCell(index, 2000, C);
+      index.add(fill([50, 50, 60, 60], 2000, Clip.NONE, { replaces: C }));
+      index.add(fill([70, 70, 80, 80], 2001));
+      // Each query compares the 2000 misses, so that 7,999 of them leave room for one comparison more, and 8,000 do not.
+      const missed = Array.from({ length: 7999 }, () => index.replaced(12.5, 12.5, C));
+      expect([new Set(missed), hides(index, 55, 55, C)]).toStrictEqual([new Set([0]), true]);
+      expect([hides(index, 12.5, 12.5, C), hides(index, 55, 55, C), index.left(55, 55, C), hides(index, 75, 75, C)]).toStrictEqual([false, false, C, true]);
+    });
+
+    it('takes a fill of a 65th set of plates to hide nothing', () => {
+      const index = new CoverIndex(BOUNDS, 1);
+      // Every plate, which is the first set, and 62 others before the last two.
+      index.add(fill([0, 0, 100, 100], 0));
+      for (let set = 1; set <= 62; set++) {
+        index.add(fill([0, 0, 1, 1], set, Clip.NONE, { replaces: set << 5 }));
+      }
+      const [last, past] = [1 << 12, 1 << 13];
+      index.add(fill([0, 0, 200, 200], 63, Clip.NONE, { replaces: last }));
+      index.add(fill([0, 0, 200, 200], 64, Clip.NONE, { replaces: past }));
+      const alone = new CoverIndex(BOUNDS, 1);
+      alone.add(fill([0, 0, 200, 200], 64, Clip.NONE, { replaces: past }));
+      expect([index.replaced(50, 50, last), index.replaced(50, 50, past), alone.replaced(50, 50, past)]).toStrictEqual([last, ALL_PLATES, past]);
+    });
   });
 
   it(

@@ -1,4 +1,4 @@
-import type { Quad } from '../../content/clip.ts';
+import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { CoverEvent } from '../../content/contentEvents.ts';
 import type { PlateSet } from '../../content/plates.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
@@ -15,7 +15,12 @@ const MAX_CELLS_PER_COVER = 64;
 // The grid has at most this many columns and rows.
 const MAX_CELLS_PER_SIDE = 65_536;
 const LARGE_BANDS = 64;
+// The comparisons of points with fills that replace every plate that one page makes, past which it is refused.
 const MAX_COVER_COMPARISONS = 4_000_000;
+// Those with fills that replace only some plates, past which such fills are taken to hide nothing more, so that they never have a page refused; more of them, since a glyph can need fills of several sets of plates.
+const MAX_PARTIAL_COMPARISONS = 16_000_000;
+// The sets of plates, one for the fills that replace every plate among them, that the lists of an index are kept for, so that a point is tested against a bounded number of lists; a fill of any further set hides nothing.
+const MAX_PLATE_SETS = 64;
 // The comparisons with the fills below glyphs that one page makes, past which every glyph is taken to have ink below it.
 const MAX_BELOW_COMPARISONS = 4_000_000;
 
@@ -26,8 +31,11 @@ interface Bounds {
   readonly top: number;
 }
 
-const insideRectangle = ([left, bottom, right, top]: CoverEvent['rectangle'], x: number, y: number): boolean =>
-  x >= left - COVER_TOLERANCE && x <= right + COVER_TOLERANCE && y >= bottom - COVER_TOLERANCE && y <= top + COVER_TOLERANCE;
+// Where a point lies against the part of a fill's rectangle that the clip it was painted under shows, a point on the rectangle's edge being inside it.
+const placeIn = ({ rectangle: [left, bottom, right, top], clip }: CoverEvent, x: number, y: number): ClipClass =>
+  x >= left - COVER_TOLERANCE && x <= right + COVER_TOLERANCE && y >= bottom - COVER_TOLERANCE && y <= top + COVER_TOLERANCE
+    ? clip.classifyPoint(x, y)
+    : 'outside';
 
 // The one of `count` equal parts of low to high that the value falls in; a span that overflows to Infinity, as bounds from −1e308 to 1e308 give, has no finite part size, so the whole axis is part 0.
 const partOf = (value: number, low: number, high: number, count: number): number => {
@@ -108,20 +116,33 @@ export const quadBounds = (quads: Iterable<Quad>): Bounds | undefined => {
   return left <= right && bottom <= top ? { left, bottom, right, top } : undefined;
 };
 
+// The set of plates whose lists come first: every plate, replaced by one fill that needs no other.
+const WHOLE = 0;
+
 /**
  * Opaque rectangle fills in a grid over the area the glyphs occupy, so that a point is tested only against the fills near it.
+ * The fills that replace each set of plates have lists of their own, so that a point is tested only against fills that can replace what it is asked about, and against no more than one of a set that lies over it.
  * Fills are added in reverse content order while glyphs are visited from last to first, so that a query sees only the fills painted after the glyph it is made for.
  */
 export class CoverIndex {
   private readonly bounds: Bounds;
   private readonly columns: number;
   private readonly rows: number;
+  // The lists of the set at an index of `sets`, for a cell or a band, are under the index times the number of cells or bands plus that of the cell or band.
   private readonly cells = new Map<number, Array<CoverEvent>>();
   private readonly rowBands = new Map<number, Array<CoverEvent>>();
   private readonly columnBands = new Map<number, Array<CoverEvent>>();
+  private readonly sets: Array<PlateSet> = [ALL_PLATES];
+  // The plates that the set at each index and those after it replace together.
+  private readonly reach: Array<PlateSet> = [ALL_PLATES];
+  // Whether the lists of WHOLE hold a fill.
+  private whole = false;
+  // The fill of the set at each index that last lay over a point.
+  private readonly latest: Array<CoverEvent | undefined> = [];
   private readonly seen = new WeakMap<CoverEvent['clip'], Set<string>>();
   private readonly held: CoverIndexHeld | undefined;
   private comparisons = 0;
+  private partialComparisons = 0;
 
   /**
    * A grid over `bounds` with cells about the size that gives each of `count` glyphs one.
@@ -154,7 +175,39 @@ export class CoverIndex {
     if (right < bounds.left - tolerance || left > bounds.right + tolerance || top < bounds.bottom - tolerance || bottom > bounds.top + tolerance) {
       return;
     }
-    const rectangleKey = cover.rectangle.join(',') + (cover.replaces === ALL_PLATES ? '' : `,${String(cover.replaces)}`);
+    if (cover.replaces === ALL_PLATES) {
+      this.insert(cover, WHOLE);
+      this.whole = true;
+      return;
+    }
+    this.insert(cover, this.setOf(cover.replaces));
+  }
+
+  // The index in `sets` of a set of plates other than the first; undefined for a new one past MAX_PLATE_SETS.
+  private setOf(plates: PlateSet): number | undefined {
+    const known = this.sets.indexOf(plates, WHOLE + 1);
+    if (known !== -1) {
+      return known;
+    }
+    if (this.sets.length === MAX_PLATE_SETS) {
+      return undefined;
+    }
+    for (const at of this.reach.keys()) {
+      this.reach[at] = (this.reach[at] ?? 0) | plates;
+    }
+    this.reach.push(plates);
+    return this.sets.push(plates) - 1;
+  }
+
+  // Adds a fill to the lists of the set at an index, unless they hold one of the same rectangle under the same clip.
+  private insert(cover: CoverEvent, set: number | undefined): void {
+    if (set === undefined) {
+      return;
+    }
+    const [left, bottom, right, top] = cover.rectangle;
+    const { bounds } = this;
+    const tolerance = COVER_TOLERANCE;
+    const rectangleKey = cover.rectangle.join(',') + (set === WHOLE ? '' : `,${String(this.sets[set])}`);
     const rectangles = this.seen.get(cover.clip);
     if (rectangles?.has(rectangleKey) === true) {
       return;
@@ -170,16 +223,17 @@ export class CoverIndex {
     if ((lastColumn - firstColumn + 1) * (lastRow - firstRow + 1) > MAX_CELLS_PER_COVER) {
       const [firstBandRow, lastBandRow] = [band(bottom - tolerance, bounds.bottom, bounds.top), band(top + tolerance, bounds.bottom, bounds.top)];
       const [firstBandColumn, lastBandColumn] = [band(left - tolerance, bounds.left, bounds.right), band(right + tolerance, bounds.left, bounds.right)];
+      const bands = set * LARGE_BANDS;
       if (lastBandRow - firstBandRow <= lastBandColumn - firstBandColumn) {
-        addBand(this.rowBands, { first: firstBandRow, last: lastBandRow }, cover, this.held);
+        addBand(this.rowBands, { first: bands + firstBandRow, last: bands + lastBandRow }, cover, this.held);
       } else {
-        addBand(this.columnBands, { first: firstBandColumn, last: lastBandColumn }, cover, this.held);
+        addBand(this.columnBands, { first: bands + firstBandColumn, last: bands + lastBandColumn }, cover, this.held);
       }
       return;
     }
     for (let row = firstRow; row <= lastRow; row++) {
       for (let column = firstColumn; column <= lastColumn; column++) {
-        addTo(this.cells, row * this.columns + column, cover, this.held);
+        addTo(this.cells, (set * this.rows + row) * this.columns + column, cover, this.held);
       }
     }
   }
@@ -189,29 +243,75 @@ export class CoverIndex {
     this.held?.release();
   }
 
-  /** The plates among `plates` that no fill added so far replaces at the point: a fill replaces its own where the point lies in its rectangle and inside the clip it was painted under. */
-  left(x: number, y: number, plates: PlateSet): PlateSet {
-    const near = this.cells.get(this.row(y) * this.columns + this.column(x));
-    const rows = this.rowBands.get(band(y, this.bounds.bottom, this.bounds.top));
-    const columns = this.columnBands.get(band(x, this.bounds.left, this.bounds.right));
-    return this.leftBy(columns, x, y, this.leftBy(rows, x, y, this.leftBy(near, x, y, plates)));
-  }
-
-  // The plates the fills of the list leave, comparing them in order until they leave none; each comparison counts towards MAX_COVER_COMPARISONS.
-  private leftBy(covers: ReadonlyArray<CoverEvent> | undefined, x: number, y: number, plates: PlateSet): PlateSet {
+  /**
+   * What the fills added so far replace at the point, asked whether they hide `plates`: every plate where one fill replaces them all, `plates` where fills that replace some do so together, and otherwise none.
+   * A fill replaces plates where the point lies in its rectangle and inside the clip it was painted under. Each comparison with a fill that replaces every plate counts towards MAX_COVER_COMPARISONS, past which this throws ResourceLimitError.
+   */
+  replaced(x: number, y: number, plates: PlateSet): PlateSet {
     let left = plates;
-    for (const cover of covers ?? []) {
+    // The sets after one are asked only while they can still replace together what is left.
+    for (let set = WHOLE + 1; (left & ~(this.reach[set] ?? 0)) === 0; set++) {
+      left = this.leftBy(set, x, y, left);
       if (left === 0) {
-        break;
-      }
-      if (++this.comparisons > MAX_COVER_COMPARISONS) {
-        throw new ResourceLimitError('cover-comparisons', `cover queries exceed ${String(MAX_COVER_COMPARISONS)} comparisons`);
-      }
-      if ((cover.replaces & left) !== 0 && insideRectangle(cover.rectangle, x, y) && cover.clip.classifyPoint(x, y) === 'inside') {
-        left &= ~cover.replaces;
+        return plates;
       }
     }
+    for (const covers of this.whole ? this.lists(WHOLE, x, y) : []) {
+      for (const cover of covers ?? []) {
+        if (++this.comparisons > MAX_COVER_COMPARISONS) {
+          throw new ResourceLimitError('cover-comparisons', `cover queries exceed ${String(MAX_COVER_COMPARISONS)} comparisons`);
+        }
+        if (placeIn(cover, x, y) === 'inside') {
+          return ALL_PLATES;
+        }
+      }
+    }
+    return 0;
+  }
+
+  /** The plates among `plates` that no fill added so far replaces at the point. Once MAX_PARTIAL_COMPARISONS comparisons are made, no fill replaces any. */
+  left(x: number, y: number, plates: PlateSet): PlateSet {
+    let left = plates;
+    for (let set = this.sets.length - 1; set >= (this.whole ? WHOLE : WHOLE + 1) && left !== 0; set--) {
+      left = this.leftBy(set, x, y, left);
+    }
     return left;
+  }
+
+  // The lists of a set that hold the fills near a point.
+  private lists(set: number, x: number, y: number): ReadonlyArray<ReadonlyArray<CoverEvent> | undefined> {
+    const { bounds, cells, rowBands, columnBands } = this;
+    return [
+      cells.get((set * this.rows + this.row(y)) * this.columns + this.column(x)),
+      rowBands.get(set * LARGE_BANDS + band(y, bounds.bottom, bounds.top)),
+      columnBands.get(set * LARGE_BANDS + band(x, bounds.left, bounds.right)),
+    ];
+  }
+
+  // The plates among `plates` that the fills of a set leave at a point. Its lists are looked at only when the set holds one of the plates, which counts as a comparison when they are empty.
+  private leftBy(set: number, x: number, y: number, plates: PlateSet): PlateSet {
+    const replaces = this.sets[set] ?? 0;
+    if ((replaces & plates) === 0 || this.partialComparisons >= MAX_PARTIAL_COMPARISONS) {
+      return plates;
+    }
+    // The points of a glyph, and of the next, are often under one fill.
+    const latest = this.latest[set];
+    let lies = latest !== undefined && placeIn(latest, x, y) === 'inside';
+    let compared = latest === undefined ? 0 : 1;
+    for (const covers of this.lists(set, x, y)) {
+      for (const cover of covers ?? []) {
+        if (lies || this.partialComparisons + compared >= MAX_PARTIAL_COMPARISONS) {
+          break;
+        }
+        compared++;
+        if (placeIn(cover, x, y) === 'inside') {
+          lies = true;
+          this.latest[set] = cover;
+        }
+      }
+    }
+    this.partialComparisons += Math.max(1, compared);
+    return lies ? plates & ~replaces : plates;
   }
 }
 
@@ -248,13 +348,13 @@ export class FillsBelow {
         return true;
       }
       let open = plates;
-      for (const { rectangle, clip, inks, replaces } of near) {
-        const place = insideRectangle(rectangle, x, y) ? clip.classifyPoint(x, y) : 'outside';
-        if (place !== 'outside' && (inks & open) !== 0) {
+      for (const cover of near) {
+        const place = placeIn(cover, x, y);
+        if (place !== 'outside' && (cover.inks & open) !== 0) {
           return true;
         }
         if (place === 'inside') {
-          open &= ~replaces;
+          open &= ~cover.replaces;
         }
       }
       return false;
