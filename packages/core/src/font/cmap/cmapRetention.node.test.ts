@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { pdfReference } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { heldBytes } from '../../testing/heldHeap.ts';
+import { collect, heldBytes } from '../../testing/heldHeap.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { FontCache } from '../fontCache.ts';
@@ -14,11 +14,7 @@ import { parseCMap } from './parseCMap.ts';
 
 // heldBytes after collections that each run in a later task, so that what the work just released is not counted.
 const settledBytes = async (): Promise<number> => {
-  for (let pass = 0; pass < 5; pass += 1) {
-    await new Promise(resolve => {
-      setTimeout(resolve, 0);
-    });
-  }
+  await collect();
   return heldBytes();
 };
 
