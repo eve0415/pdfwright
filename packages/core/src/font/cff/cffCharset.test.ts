@@ -3,7 +3,7 @@ import type { SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { CffCharset, CffPredefinedExpert } from './cffCharset.ts';
 import type { CffLayout } from './cffTable.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ParseError } from '../../error/parseError.ts';
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
@@ -168,6 +168,20 @@ describe('readCffCharset', () => {
       expect(['B', 'F', 'glyph1', 'glyph8', ''].map(name => charset.glyphNamed(name))).toStrictEqual([undefined, undefined, undefined, undefined, undefined]);
     });
 
+    it('leaves a glyph whose SID is past the last string without a name, and names the others', () => {
+      const font = fontOf(NAME);
+      const charset = charsetIn(patched(font.table, sidAt(font, 1), [0xff, 0xff]), font.layout);
+      expect([charset.identifier(1), charset.glyphOf(65_535), ...['C', 'D', 'A', 'glyph6', 'glyph7'].map(name => charset.glyphNamed(name))]).toStrictEqual([
+        65_535,
+        1,
+        undefined,
+        2,
+        4,
+        6,
+        7,
+      ]);
+    });
+
     it('gives the CID of each glyph and the first glyph of each CID of a CID-keyed font, and names no glyph', () => {
       const { table, layout } = fontOf({ ...CID, charsetFormat: format });
       const charset = charsetIn(table, layout);
@@ -226,6 +240,25 @@ describe('readCffCharset', () => {
       const table = patched(patched(patched(font.table, start, dagger), sidAt(font, 5), [1, 0x87]), sidAt(font, 6), [0, 112]);
       const charset = charsetIn(table, font.layout);
       expect([charset.glyphNamed('dagger'), charset.glyphOf(112), charset.glyphOf(391)]).toStrictEqual([5, 6, 5]);
+    });
+
+    it('has its string read once, however many glyphs have it', () => {
+      const font = fontOf({ ...NAME, glyphs: range(100).map(() => ({ advance: 500 })) });
+      // Glyphs 1 to 98 have SID 391, whose string reads glyph1, and glyph 99 keeps SID 489, whose string reads glyph99.
+      const table = patched(
+        font.table,
+        sidAt(font, 1),
+        range(98).flatMap(() => [1, 0x87]),
+      );
+      const charset = charsetIn(table, font.layout);
+      const reads = vi.spyOn(Uint8Array.prototype, 'subarray');
+      try {
+        expect([charset.glyphNamed('glyph1'), charset.glyphNamed('glyph2'), charset.glyphNamed('glyph99')]).toStrictEqual([1, undefined, 99]);
+        const strings = reads.mock.calls.filter((_, call) => reads.mock.contexts[call] === table);
+        expect(strings).toStrictEqual([objectAt(table, font.layout.strings, 0), objectAt(table, font.layout.strings, 98)]);
+      } finally {
+        reads.mockRestore();
+      }
     });
   });
 

@@ -20,7 +20,7 @@ const widthsOf = (body: string, subtype: FontSubtype): SimpleWidths => {
   if (object.kind !== 'dictionary') {
     throw new Error('object 10 is not a dictionary');
   }
-  return simpleWidths({ source: document, font: object.entries, subtype, descriptor: readDescriptor(document, object.entries) });
+  return inOperation(() => simpleWidths({ source: document, font: object.entries, subtype, descriptor: readDescriptor(document, object.entries) }));
 };
 
 describe('Widths', () => {
@@ -49,6 +49,23 @@ describe('Widths', () => {
   it('gives no widths when one item of Widths is not a number, however far past the codes it lies', () => {
     const damaged = [...widths300.slice(0, 299), '/x'].join(' ');
     expect(widthsOf(`<</FirstChar 0/Widths[${damaged}]>>`, 'Type1')).toBeUndefined();
+  });
+});
+
+// What reading the widths of a font whose Widths holds `count` numbers, or a name as its last item, charges beyond parsing it.
+const chargeOf = (count: number, last = '5'): number => {
+  const { document, object } = objectIn(`<</FirstChar 0/Widths[${'5 '.repeat(count - 1)}${last}]>>`);
+  if (object.kind !== 'dictionary') {
+    throw new Error('object 10 is not a dictionary');
+  }
+  const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: 0 });
+  withBudgets(budgets, () => simpleWidths({ source: document, font: object.entries, subtype: 'Type1', descriptor: readDescriptor(document, object.entries) }));
+  return budgets.meter.used;
+};
+
+describe('the charge for Widths', () => {
+  it('is 128 bytes for each item past the 256 a font can use, each time a font reads the array', () => {
+    expect([chargeOf(1), chargeOf(256), chargeOf(257), chargeOf(1256), chargeOf(1256, '/x')]).toStrictEqual([0, 0, 128, 128_000, 128_000]);
   });
 });
 

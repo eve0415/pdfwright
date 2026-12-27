@@ -78,7 +78,7 @@ export class FontOutlineReader {
   // A selection keeps its answer as long as its font identity can still be drawn.
   private readonly selected = new WeakMap<object, ProvidedAnswer>();
   private readonly programs: FontPrograms<KeptProgram>;
-  private readonly work: OutlineWork = { points: 0, components: 0 };
+  private readonly work: OutlineWork = { points: 0, components: 0, steps: 0 };
   // The outline cache's bound in bytes and the most font entries kept.
   private readonly outlineBytes: number;
   private readonly maxFonts: number;

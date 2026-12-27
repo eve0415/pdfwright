@@ -75,6 +75,19 @@ describe('readCffOutlines', () => {
   });
 });
 
+describe('a program with a fault no outline depends on', () => {
+  it('is drawn as the program without it', () => {
+    const glyphs = [NOTDEF, { advance: 500, data: TWO_CONTOURS }, { advance: 250, data: ONE_LINE }] as const satisfies Array<SyntheticCffGlyph>;
+    const { bytes, layout } = syntheticCffTable({ name: 'Test', characters: [], glyphs, extraDict: { top: [139, 12, 5, 139, 139, 5], private: [22] } });
+    // The header offSize is 0 and the SID of glyph 2 is past the last string, beside a FontBBox of two operands and a reserved byte in the Private DICT.
+    bytes[3] = 0;
+    bytes.set([0xff, 0xff], layout.charset + 3);
+    const cff = readCffOutlines(bytes);
+    const clean = outlinesOf({ glyphs });
+    expect([0, 1, 2].map(glyph => cff.outline(glyph))).toStrictEqual([0, 1, 2].map(glyph => clean.outline(glyph)));
+  });
+});
+
 describe('the FontMatrix', () => {
   const glyphs = [NOTDEF, { advance: 500, box: [10, 20, 30, 40] }] as const satisfies Array<SyntheticCffGlyph>;
   const top = [0.5, 0, 0.25, 2, 5, -3] as const;
@@ -185,6 +198,55 @@ describe('seac', () => {
   });
 });
 
+describe('the steps of an outline', () => {
+  // Glyph 1 draws a line in 8 steps, its width, a rmoveto and a rlineto of two numbers each and an endchar; glyph 2 pushes and drops 1,000 numbers after the line, 2,007 steps; glyphs 3 and 4 are seacs of 5 steps of their own, of both and of a character the font lacks.
+  const line = charstring(0, 0, 'rmoveto', 100, 0, 'rlineto');
+  const cff = outlinesOf({
+    glyphs: [
+      NOTDEF,
+      { advance: 0, sid: 34, data: [...charstring(0), ...line, ...charstring('endchar')] },
+      { advance: 0, sid: 125, data: [...line, ...Array.from({ length: 1000 }, () => [139, 12, 18]).flat(), ...charstring('endchar')] },
+      { advance: 0, sid: 171, data: charstring(0, 0, 65, 194, 'endchar') },
+      { advance: 0, sid: 172, data: charstring(0, 0, 65, 200, 'endchar') },
+    ],
+  });
+  const stepsOf = (glyph: number, budget?: number): { readonly steps: number; readonly refused?: unknown } => {
+    const work = { points: 0, components: 0, steps: 0 };
+    try {
+      cff.outline(glyph, work, budget);
+      return { steps: work.steps };
+    } catch (error) {
+      return { steps: work.steps, refused: error instanceof CharstringRefusalError ? error.kind : error };
+    }
+  };
+
+  it('are added to the work, those of the glyphs a seac composes and of a glyph that is refused included', () => {
+    expect([1, 2, 3, 4].map(glyph => stepsOf(glyph))).toStrictEqual([{ steps: 8 }, { steps: 2007 }, { steps: 2020 }, { steps: 5, refused: 'seac' }]);
+  });
+
+  it('stop at the step past the budget, which the glyphs a seac composes share', () => {
+    expect([2020, 2019, 2012, 5, 4].map(budget => stepsOf(3, budget))).toStrictEqual([
+      { steps: 2020 },
+      { steps: 2020, refused: 'steps' },
+      { steps: 2013, refused: 'steps' },
+      { steps: 6, refused: 'steps' },
+      { steps: 5, refused: 'steps' },
+    ]);
+  });
+
+  it('are added when the path passes a limit of its own', () => {
+    // Each call draws 8 curves, 24 points, in 52 steps: the call's two, the 48 numbers, the rrcurveto and the return. After the moveto's point and 2,730 calls the path holds 65,521 points, and the sixth curve of the next call passes 65,536.
+    const curves = [...Array.from({ length: 48 }, () => 140), 8, 11];
+    const many = outlinesOf({
+      glyphs: [NOTDEF, { advance: 0, data: [...charstring(0, 0, 'rmoveto'), ...Array.from({ length: 3000 }, () => [32, 29]).flat(), 14] }],
+      globalSubrs: [curves],
+    });
+    const work = { points: 0, components: 0, steps: 0 };
+    expect(() => many.outline(1, work)).toThrow(expect.objectContaining({ reason: 'glyph-outline-points' }));
+    expect(work).toStrictEqual({ points: 0, components: 0, steps: 3 + 2730 * 52 + 51 });
+  });
+});
+
 describe('the built-in encoding', () => {
   it('maps each code of a name-keyed program to its glyph, supplements included, and reads it once', () => {
     const cff = outlinesOf({
@@ -241,6 +303,93 @@ describe('the lenient charstring walk', () => {
       charstring(100, -50, 'rlineto', 'endchar'),
       path([MOVE, LINE, CLOSE], [0, 0, 100, -50]),
       0,
+    ],
+    [
+      'a moveto of three arguments before the width is read, by its last two and the width',
+      charstring(250, 99, -5, 7, 'rmoveto', 100, -50, 'rlineto', 'endchar'),
+      ONE_LINE_PATH,
+      250,
+    ],
+    [
+      'movetos with an argument to spare after the width is read, by their last ones',
+      charstring(250, 0, 0, 'rmoveto', 99, -5, 7, 'rmoveto', 100, -50, 'rlineto', 'endchar'),
+      ONE_LINE_PATH,
+      250,
+    ],
+    [
+      // The hstem (1) declares seven stems and the hintmask (19) an eighth beside the spare 9, so its mask is one byte, the 5; a ninth stem would make it two.
+      'stem hints with an argument to spare, by the pairs after it',
+      [
+        ...charstring(250),
+        ...charstring(...Array.from({ length: 14 }, () => 1)),
+        1,
+        ...charstring(9, 1, 1),
+        19,
+        5,
+        ...charstring(-5, 7, 'rmoveto', 100, -50, 'rlineto', 'endchar'),
+      ],
+      ONE_LINE_PATH,
+      250,
+    ],
+    [
+      'an hvcurveto of 4n + 3 arguments, by four after the first two',
+      [...charstring(0, 0, 'rmoveto', 98, 99, 1, 2, 3, 4, 97), 31, 14],
+      path([MOVE, CUBIC, CLOSE], [0, 0, 1, 0, 3, 3, 3, 7]),
+      0,
+    ],
+    [
+      'an rrcurveto of 6n + 1 arguments, by the first six',
+      [...charstring(0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 97, 'rrcurveto', 'endchar')],
+      path([MOVE, CUBIC, CLOSE], [0, 0, 1, 2, 4, 6, 9, 12]),
+      0,
+    ],
+    [
+      'an hmoveto and a vmoveto with an argument to spare, by their last one',
+      [...charstring(250, 0, 0, 'rmoveto', 99, -5), 22, ...charstring(98, 7), 4, ...charstring(100, -50, 'rlineto', 'endchar')],
+      ONE_LINE_PATH,
+      250,
+    ],
+    [
+      'an hhcurveto of 4n + 2 arguments, by the last four',
+      [...charstring(0, 0, 'rmoveto', 98, 99, 1, 2, 3, 4), 27, 14],
+      path([MOVE, CUBIC, CLOSE], [0, 0, 1, 0, 3, 3, 7, 3]),
+      0,
+    ],
+    [
+      // The first of the five it uses, 5, moves the first control point across the curve.
+      'a vvcurveto of 4n + 3 arguments, by the last five',
+      [...charstring(0, 0, 'rmoveto', 98, 99, 5, 1, 2, 3, 4), 26, 14],
+      path([MOVE, CUBIC, CLOSE], [0, 0, 5, 1, 7, 4, 7, 8]),
+      0,
+    ],
+    [
+      'an rcurveline of 6n + 3 arguments, by all but the last',
+      [...charstring(0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 7, 8, 97), 24, 14],
+      path([MOVE, CUBIC, LINE, CLOSE], [0, 0, 1, 2, 4, 6, 9, 12, 16, 20]),
+      0,
+    ],
+    [
+      'an hflex of eight arguments, by the first seven',
+      [...charstring(0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 7, 97), 12, 34, 14],
+      path([MOVE, CUBIC, CUBIC, CLOSE], [0, 0, 1, 0, 3, 3, 7, 3, 12, 3, 18, 0, 25, 0]),
+      0,
+    ],
+    [
+      // hstem (1), then rlineto, hlineto (6), rrcurveto, hhcurveto (27) and hvcurveto (31).
+      'nothing for a stem hint, line or curve operator with too few arguments for one stem, line or curve',
+      [
+        ...charstring(250),
+        1,
+        ...charstring(-5, 7, 'rmoveto', 'rlineto'),
+        6,
+        ...charstring(1, 2, 3, 4, 5, 'rrcurveto', 1, 2, 3),
+        27,
+        ...charstring(1, 2, 3),
+        31,
+        ...charstring(100, -50, 'rlineto', 'endchar'),
+      ],
+      ONE_LINE_PATH,
+      250,
     ],
   ] as const)('draws %s', (_, data, expected, advance) => {
     const cff = outlinesOf({ glyphs: [NOTDEF, { advance, data }] });

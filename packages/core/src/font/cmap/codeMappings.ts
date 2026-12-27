@@ -233,6 +233,8 @@ export class UnicodeMappings {
   readonly length: number;
   /** The entries a usecmap chain counts: each array destination's strings, and each other mapping one. */
   readonly count: number;
+  /** The lengths in bytes of the codes mapped, bit n − 1 set for codes of n bytes. */
+  readonly codeLengths: number;
   private readonly table: MappingTable;
   private readonly starts: Uint32Array;
   private readonly counts: Uint16Array;
@@ -250,6 +252,7 @@ export class UnicodeMappings {
   private constructor(columns: UnicodeColumns, table: MappingTable, order: Uint32Array) {
     this.length = columns.lengths.length;
     this.count = columns.count;
+    this.codeLengths = columns.lengths.reduce((lengths, length) => lengths | (1 << (length - 1)), 0);
     this.table = table;
     const packed = columns.packed(order);
     this.starts = packed.starts;

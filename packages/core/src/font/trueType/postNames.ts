@@ -1,4 +1,5 @@
 import { ParseError } from '../../error/parseError.ts';
+import { latin1 } from '../../object/objectValues.ts';
 
 import { sfntReader } from './sfnt.ts';
 
@@ -35,7 +36,8 @@ export const MAC_GLYPH_NAMES: ReadonlyArray<string> = MAC_NAMES.split(/\s+/u);
 
 /**
  * The glyph index each glyph name of a `post` table names, the first glyph winning when two share a name, for a program of `glyphCount` glyphs (the OpenType specification's post chapter): version 1.0 names glyphs 0 to 257 in Macintosh standard order, version 2.0 gives each glyph an index into that order or, from 258 on, into the Pascal strings that follow, and version 2.5 gives each glyph a signed offset into that order. Version 3.0 and any other version name no glyph.
- * The work is one read of each index and of each string byte. A table too short for the counts and offsets it gives throws ParseError with the offset in the table.
+ * A glyph whose index names no string, or one the table does not hold whole, or whose offset leaves the standard order, has no name here, and the other glyphs keep theirs. A table too short for its header or for the indexes or offsets its count calls for throws ParseError with the offset in the table.
+ * The work is two reads of each index, one of the length of each string up to the last one a glyph names, and one of each string that names a glyph; it holds 4 bytes for each of those strings and the map.
  */
 export const readPostNames = (table: Uint8Array, glyphCount: number): ReadonlyMap<string, number> => {
   const read = sfntReader(table);
@@ -58,10 +60,9 @@ export const readPostNames = (table: Uint8Array, glyphCount: number): ReadonlyMa
       const offset = read.u8(34 + glyph);
       const index = glyph + (offset >= 128 ? offset - 256 : offset);
       const text = MAC_GLYPH_NAMES[index];
-      if (text === undefined) {
-        throw new ParseError(`the post offset of glyph ${String(glyph)} names no standard glyph name`, 34 + glyph, 'font-invalid');
+      if (text !== undefined) {
+        name(text, glyph);
       }
-      name(text, glyph);
     }
     return names;
   }
@@ -74,23 +75,36 @@ export const readPostNames = (table: Uint8Array, glyphCount: number): ReadonlyMa
   if (stringsAt > table.length) {
     throw new ParseError('the post glyph name indexes run past the end of the table', indexes, 'font-truncated');
   }
-  // Each Pascal string is a length byte and that many bytes; they are read once, in order, until the table ends.
-  const strings: Array<string> = [];
-  for (let at = stringsAt; at < table.length;) {
-    const length = read.u8(at);
-    if (at + 1 + length > table.length) {
-      throw new ParseError('a post glyph name runs past the end of the table', at, 'font-truncated');
-    }
-    strings.push(String.fromCodePoint(...table.subarray(at + 1, at + 1 + length)));
-    at += 1 + length;
+  const count = Math.min(declared, glyphCount);
+  // The strings up to the last one a glyph names, at most 65,278, since the strings are found only by reading each before it and a table can hold any number that no glyph names.
+  let strings = 0;
+  for (let glyph = 0; glyph < count; glyph++) {
+    strings = Math.max(strings, read.u16(indexes + 2 * glyph) + 1 - MAC_GLYPH_NAMES.length);
   }
-  for (let glyph = 0; glyph < Math.min(declared, glyphCount); glyph++) {
-    const index = read.u16(indexes + 2 * glyph);
-    const text = index < MAC_GLYPH_NAMES.length ? MAC_GLYPH_NAMES[index] : strings[index - MAC_GLYPH_NAMES.length];
-    if (text === undefined) {
-      throw new ParseError(`the post name index of glyph ${String(glyph)} names no string`, indexes + 2 * glyph, 'font-invalid');
+  // Where the length byte of each of them is, 0 for the first one the table does not hold whole and for every one after it, which cannot be found.
+  const starts = new Uint32Array(strings);
+  for (let string = 0, at = stringsAt; string < strings && at < table.length; string++) {
+    const end = at + 1 + read.u8(at);
+    if (end > table.length) {
+      break;
     }
-    name(text, glyph);
+    starts[string] = at;
+    at = end;
+  }
+  for (let glyph = 0; glyph < count; glyph++) {
+    const index = read.u16(indexes + 2 * glyph);
+    const standard = MAC_GLYPH_NAMES[index];
+    if (standard !== undefined) {
+      name(standard, glyph);
+      continue;
+    }
+    const string = index - MAC_GLYPH_NAMES.length;
+    const start = starts[string] ?? 0;
+    if (start !== 0) {
+      name(latin1(table.subarray(start + 1, start + 1 + read.u8(start))), glyph);
+      // The first glyph that names a string has its name, so the string is not read for another.
+      starts[string] = 0;
+    }
   }
   return names;
 };

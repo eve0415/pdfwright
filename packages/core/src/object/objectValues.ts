@@ -30,6 +30,10 @@ export const dictionaryOf = (value: PdfObject | undefined): PdfDictionaryEntries
   return value?.kind === 'stream' ? value.dictionary : undefined;
 };
 
+/** A dereferenced value, or undefined when it is null: ISO 32000-1:2008, 7.3.9 makes an entry whose value is null equivalent to an absent one, and 7.3.10 makes a reference to an undefined object a reference to null. */
+export const presentValue = (value: PdfObject | undefined): Exclude<PdfObject, { readonly kind: 'null' }> | undefined =>
+  value?.kind === 'null' ? undefined : value;
+
 /** The text of a name, by `latin1`. */
 export const nameOf = (value: PdfObject | undefined): string | undefined => (value?.kind === 'name' ? latin1(value.bytes) : undefined);
 
@@ -53,10 +57,10 @@ export const numberOf = (value: PdfObject | undefined): number | undefined => {
   return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
 };
 
-/** The numbers of an array, resolving references to its items, or undefined when it is not an array of numbers. */
-export const numbersOf = (source: Dereferencer, value: PdfDirectObject | undefined): Array<number> | undefined => {
+/** The numbers of an array, resolving references to its items, or undefined when it is not an array of numbers. Given `length`, the count the format fixes, an array of any other length gives undefined without any of its items being read. */
+export const numbersOf = (source: Dereferencer, value: PdfDirectObject | undefined, length?: number): Array<number> | undefined => {
   const array = source.objects.deref(value);
-  if (array?.kind !== 'array') {
+  if (array?.kind !== 'array' || (length !== undefined && array.items.length !== length)) {
     return undefined;
   }
   const numbers: Array<number> = [];

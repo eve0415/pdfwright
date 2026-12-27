@@ -2620,8 +2620,7 @@ class Interpreter {
   // The numbers of an array of `length` items; undefined, none of its items read, for one of another length, which can be as long as a file makes it.
   private numbers(value: PdfDirectObject | undefined, length: number): Array<number> | undefined {
     try {
-      const array = this.document.objects.deref(value);
-      return array?.kind === 'array' && array.items.length === length ? numbersOf(this.document, array) : undefined;
+      return numbersOf(this.document, value, length);
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;

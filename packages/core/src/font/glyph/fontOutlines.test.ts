@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { currentMeter } from '../../operation/operation.ts';
+import { currentMeter, operationBudgets, withBudgets } from '../../operation/operation.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { charstringPowerOfTwo, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
@@ -588,14 +588,18 @@ describe('the cache', () => {
   it('keeps each result under the font key and glyph index, and returns it on the next call without reading the glyph again', () => {
     const loaded = load(simpleFont('Type1', `/Encoding/WinAnsiEncoding${WIDTHS}`), type1C(bytes));
     const cache = new GlyphOutlineCache();
-    const work = { points: 0, components: 0 };
+    const work = { points: 0, components: 0, steps: 0 };
     const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), cache, work));
     const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
     const first = inOperation(() => outlines.outline(a));
     const size = cache.size;
-    expect([first, cache.get({ instance: '10.0' }, 1), { ...work }]).toStrictEqual([widthOf(CFF_OUTLINES[1], 500), first, { points: 5, components: 0 }]);
+    expect([first, cache.get({ instance: '10.0' }, 1), { ...work }]).toStrictEqual([
+      widthOf(CFF_OUTLINES[1], 500),
+      first,
+      { points: 5, components: 0, steps: 14 },
+    ]);
     const again = inOperation(() => outlines.outline(a));
-    expect([again, work, cache.size]).toStrictEqual([first, { points: 5, components: 0 }, size]);
+    expect([again, work, cache.size]).toStrictEqual([first, { points: 5, components: 0, steps: 14 }, size]);
     expect(pathOf(again)).toBe(pathOf(first));
     // A result placed in the cache for glyph 2 is what the next call for B returns, with B's width.
     const placed = outline(2, cffBox(1, 2, 3, 4), 7, 8);
@@ -797,7 +801,7 @@ describe('widths', () => {
     // Codes 0x41 and 0x42 both select glyph 1, whose advance in the program is 500, the second through a supplement; the widths give them 750 and 250.
     const bytes = cffTable({ glyphs: [CFF_GLYPHS[0], { ...CFF_GLYPHS[1], sid: 34 }], keying: { kind: 'name', encoding: [0x41], supplements: [[0x42, 34]] } });
     const loaded = load(simpleFont('Type1', '/FirstChar 65/LastChar 66/Widths[750 250]'), type1C(bytes));
-    const work = { points: 0, components: 0 };
+    const work = { points: 0, components: 0, steps: 0 };
     const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work));
     const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
     const first = inOperation(() => outlines.outline(a));
@@ -805,7 +809,7 @@ describe('widths', () => {
     expect([first, second, work]).toStrictEqual([
       outline(1, CFF_OUTLINES[1].path, 500, 750),
       outline(1, CFF_OUTLINES[1].path, 500, 250),
-      { points: 5, components: 0 },
+      { points: 5, components: 0, steps: 14 },
     ]);
     expect(pathOf(second)).toBe(pathOf(first));
   });
@@ -814,7 +818,7 @@ describe('widths', () => {
 // The result for each glyph of `shown` and the work after each, through one fontOutlines value.
 const readWithWork = (font: string, objects: ReadonlyArray<TestObject>, shown: Uint8Array): Array<readonly [GlyphOutlineResult, OutlineWork]> => {
   const loaded = load(font, objects);
-  const work = { points: 0, components: 0 };
+  const work = { points: 0, components: 0, steps: 0 };
   const outlines = inOperation(() => fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work));
   return glyphsOf(loaded.font, shown).map(glyph => [inOperation(() => outlines.outline(glyph)), { ...work }]);
 };
@@ -836,9 +840,9 @@ describe('the work counter', () => {
         latin1Bytes('BAB'),
       ),
     ).toStrictEqual([
-      [CFF_OUTLINES[2], { points: 5, components: 0 }],
-      [CFF_OUTLINES[1], { points: 10, components: 0 }],
-      [CFF_OUTLINES[2], { points: 10, components: 0 }],
+      [CFF_OUTLINES[2], { points: 5, components: 0, steps: 14 }],
+      [CFF_OUTLINES[1], { points: 10, components: 0, steps: 28 }],
+      [CFF_OUTLINES[2], { points: 10, components: 0, steps: 28 }],
     ]);
   });
 
@@ -851,22 +855,22 @@ describe('the work counter', () => {
       1000,
     );
     expect(readWithWork(font, fontFile2(4, bytes), codes(4, 4))).toStrictEqual([
-      [composite, { points: 21, components: 2 }],
-      [composite, { points: 21, components: 2 }],
+      [composite, { points: 21, components: 2, steps: 0 }],
+      [composite, { points: 21, components: 2, steps: 0 }],
     ]);
   });
 
   it('adds the points of a simple TrueType glyph as read and as copied into the outline', () => {
     expect(readWithWork(font, fontFile2(4, bytes), codes(1, 1))).toStrictEqual([
-      [widthOf(TRUE_TYPE_OUTLINES[1], 1000), { points: 8, components: 0 }],
-      [widthOf(TRUE_TYPE_OUTLINES[1], 1000), { points: 8, components: 0 }],
+      [widthOf(TRUE_TYPE_OUTLINES[1], 1000), { points: 8, components: 0, steps: 0 }],
+      [widthOf(TRUE_TYPE_OUTLINES[1], 1000), { points: 8, components: 0, steps: 0 }],
     ]);
   });
 
   it('adds only the points copied into the outline for a glyph read before as a component', () => {
     expect(readWithWork(font, fontFile2(4, bytes), codes(4, 1)).map(([, work]) => work)).toStrictEqual([
-      { points: 21, components: 2 },
-      { points: 25, components: 2 },
+      { points: 21, components: 2, steps: 0 },
+      { points: 25, components: 2, steps: 0 },
     ]);
   });
 });
@@ -1281,6 +1285,7 @@ interface Charged {
   readonly charged: number;
   readonly points: number;
   readonly components: number;
+  readonly steps: number;
   readonly outcome: GlyphOutlineResult['kind'] | ResourceLimitError['reason'];
 }
 
@@ -1293,15 +1298,21 @@ const chargesOf = (font: string, objects: ReadonlyArray<TestObject>, warm: Uint8
     throw new Error('the warming string has no code');
   }
   return inOperation(() => {
-    const work = { points: 0, components: 0 };
+    const work = { points: 0, components: 0, steps: 0 };
     const outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work);
     outlines.outline(first);
     return glyphs.map(glyph => {
       const before = currentMeter().used;
-      const { points, components } = work;
+      const { points, components, steps } = work;
       const result = outlines.outline(glyph);
       const outcome = result.kind === 'refused' ? result.error.reason : result.kind;
-      return { charged: currentMeter().used - before, points: work.points - points, components: work.components - components, outcome };
+      return {
+        charged: currentMeter().used - before,
+        points: work.points - points,
+        components: work.components - components,
+        steps: work.steps - steps,
+        outcome,
+      };
     });
   });
 };
@@ -1309,11 +1320,74 @@ const chargesOf = (font: string, objects: ReadonlyArray<TestObject>, warm: Uint8
 describe('the charge for outline work', () => {
   const cidFontType2 = type0Font('/Identity-H', cidFont('/CIDToGIDMap/Identity'));
 
-  it('charges 16 bytes for each point a CFF glyph adds, and nothing for a result from the cache', () => {
+  it('charges 16 bytes for each point and each charstring step a CFF glyph adds, and nothing for a result from the cache', () => {
+    // The charstring of B is its width, a rmoveto of two numbers, a rlineto of eight and endchar, 14 steps, and it draws five points.
     const bytes = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
     expect(chargesOf(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), type1C(bytes), latin1Bytes('A'), latin1Bytes('BB'))).toStrictEqual([
-      { charged: 80, points: 5, components: 0, outcome: 'outline' },
-      { charged: 0, points: 0, components: 0, outcome: 'outline' },
+      { charged: 304, points: 5, components: 0, steps: 14, outcome: 'outline' },
+      { charged: 0, points: 0, components: 0, steps: 0, outcome: 'outline' },
+    ]);
+  });
+
+  // A name-keyed program whose glyph A draws nothing in 2,001 steps, 1,000 pairs of a number and a drop and an endchar, and whose glyphs B and C are the seac of A and A at 0, 0, five steps of their own; its glyph D is damaged, three steps and the reserved operator 2.
+  const blank = Array.from({ length: 1000 }, () => [139, 12, 18]).flat();
+  const seac = [139, 139, 204, 204, 14];
+  const composed = type1C(
+    cffTable({
+      glyphs: [
+        { advance: 0, data: [14] },
+        { advance: 0, sid: 34, data: [...blank, 14] },
+        { advance: 0, sid: 35, data: seac },
+        { advance: 0, sid: 36, data: seac },
+        { advance: 0, sid: 37, data: [139, 139, 21, 2] },
+      ],
+    }),
+  );
+  const winAnsi = simpleFont('Type1', '/Encoding/WinAnsiEncoding');
+
+  it('charges the steps of a CFF glyph that draws nothing, of every glyph a seac composes each time one does, and of a refused glyph', () => {
+    expect(chargesOf(winAnsi, composed, latin1Bytes('?'), latin1Bytes('ABCD'))).toStrictEqual([
+      { charged: 2001 * 16, points: 0, components: 0, steps: 2001, outcome: 'outline' },
+      { charged: 4007 * 16, points: 0, components: 0, steps: 4007, outcome: 'outline' },
+      { charged: 4007 * 16, points: 0, components: 0, steps: 4007, outcome: 'outline' },
+      { charged: 4 * 16, points: 0, components: 0, steps: 4, outcome: 'cannot-draw' },
+    ]);
+  });
+
+  it('ends the operation at the first charstring step past the processed bytes left', () => {
+    const loaded = load(winAnsi, composed);
+    const [notdef, , b] = glyphsOf(loaded.font, latin1Bytes('?AB'));
+    if (notdef === undefined || b === undefined) {
+      throw new Error('the string has no codes');
+    }
+    // The bytes charged and the steps walked when the operation has room for `left` bytes once the program is read.
+    const readWithin = (left: number) => {
+      const work = { points: 0, components: 0, steps: 0 };
+      const read = (maxProcessedBytes: number, glyphs: ReadonlyArray<FontGlyph>): number => {
+        const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: 0 });
+        withBudgets(budgets, () => {
+          const outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work);
+          for (const glyph of glyphs) {
+            outlines.outline(glyph);
+          }
+        });
+        return budgets.meter.used;
+      };
+      // The first read parses the objects the document then keeps.
+      read(Number.MAX_SAFE_INTEGER, [notdef]);
+      const program = read(Number.MAX_SAFE_INTEGER, [notdef]);
+      work.steps = 0;
+      try {
+        return { charged: read(program + left, [notdef, b]) - program, steps: work.steps };
+      } catch (error) {
+        return { refused: error instanceof ResourceLimitError ? error.reason : error, steps: work.steps };
+      }
+    };
+    // Glyph 0 takes one step and B 4,007.
+    expect([readWithin(4007 * 16), readWithin(4007 * 16 - 1), readWithin(100 * 16)]).toStrictEqual([
+      { charged: 4007 * 16, steps: 4008 },
+      { refused: 'max-processed-bytes', steps: 4008 },
+      { refused: 'max-processed-bytes', steps: 102 },
     ]);
   });
 
@@ -1324,7 +1398,9 @@ describe('the charge for outline work', () => {
       glyphs: [TRUE_TYPE_GLYPHS[0], { advance: 0 }, { advance: 0, components: [{ glyph: 1 }, { glyph: 1 }, { glyph: 1 }] }],
       characters: [],
     });
-    expect(chargesOf(cidFontType2, fontFile2(4, bytes), codes(0), codes(2))).toStrictEqual([{ charged: 48, points: 0, components: 3, outcome: 'outline' }]);
+    expect(chargesOf(cidFontType2, fontFile2(4, bytes), codes(0), codes(2))).toStrictEqual([
+      { charged: 48, points: 0, components: 3, steps: 0, outcome: 'outline' },
+    ]);
   });
 
   it('charges the points and records a read that is refused for glyph-outline-points added', () => {
@@ -1340,7 +1416,7 @@ describe('the charge for outline work', () => {
       characters: [],
     });
     expect(chargesOf(cidFontType2, fontFile2(4, bytes), codes(0), codes(2))).toStrictEqual([
-      { charged: 3_145_760, points: 196_608, components: 2, outcome: 'glyph-outline-points' },
+      { charged: 3_145_760, points: 196_608, components: 2, steps: 0, outcome: 'glyph-outline-points' },
     ]);
   });
 });
@@ -1355,7 +1431,7 @@ describe('an outline past a glyph-outline limit', () => {
   it('gives refused with the glyph index, and gives it again for another code selecting that glyph without reading it or charging anything', () => {
     const loaded = load(type0Font('/Identity-H', cidFont('/CIDToGIDMap 13 0 R/W[1[400]]')), [...fontFile2(4, bytes), map]);
     const reads = inOperation(() => {
-      const work = { points: 0, components: 0 };
+      const work = { points: 0, components: 0, steps: 0 };
       const outlines = fontOutlines(loaded.source, outlineFont(loaded.font), new GlyphOutlineCache(), work);
       // Reading glyph 0 first decodes the program, so that what follows charges outline work alone.
       const [warm] = glyphsOf(loaded.font, codes(0));

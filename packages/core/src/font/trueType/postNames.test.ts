@@ -119,15 +119,47 @@ describe('readPostNames', () => {
       expect([...readPostNames(post(VERSION_2, [...u16(1, 258), 3, 0x61, 0xe9, 0x7a]), 1)]).toStrictEqual([['aéz', 0]]);
     });
 
-    it('refuses an index that names no string at its position, and only for a glyph it reads', () => {
-      // Three strings follow, so 261 names none.
-      const table = post(VERSION_2, named([0, 36, 261], ['a', 'b', 'c']));
-      expect(failure(table, 3)).toStrictEqual({ reason: 'font-invalid', offset: 38 });
-      expect([...readPostNames(table, 2)]).toStrictEqual([
+    it('leaves a glyph whose index names no string without a name, and names the others', () => {
+      // Three strings follow, so 261 names none and 260 the last.
+      expect([...readPostNames(post(VERSION_2, named([0, 261, 36, 65_535, 260], ['a', 'b', 'c'])), 5)]).toStrictEqual([
         ['.notdef', 0],
-        ['A', 1],
+        ['A', 2],
+        ['c', 4],
       ]);
-      expect(readPostNames(post(VERSION_2, named([0, 36, 260], ['a', 'b', 'c'])), 3).size).toBe(3);
+    });
+
+    it('reads the strings no further than the last one a glyph names, and each once however many glyphs name it', () => {
+      // Of the strings foo, bar, baz and many empty ones, the 60 glyphs name bar alone.
+      const strings = 34 + 2 * 60;
+      const table = post(VERSION_2, [
+        ...named(
+          Array.from({ length: 60 }, () => 259),
+          ['foo', 'bar', 'baz'],
+        ),
+        ...Array.from({ length: 5000 }, () => 0),
+      ]);
+      const read: Array<number | readonly [number, number]> = [];
+      const counted = new Proxy(table, {
+        get(target, property): number | ((start: number, end: number) => Uint8Array) | undefined {
+          if (property === 'subarray') {
+            return (start: number, end: number): Uint8Array => {
+              read.push([start, end]);
+              return target.subarray(start, end);
+            };
+          }
+          if (property === 'length') {
+            return target.length;
+          }
+          const offset = Number(property);
+          if (offset >= strings) {
+            read.push(offset);
+          }
+          return target[offset];
+        },
+      });
+      expect([...readPostNames(counted, 60)]).toStrictEqual([['bar', 0]]);
+      // The lengths of foo and bar, then bar with its length again.
+      expect(read).toStrictEqual([strings, strings + 4, strings + 4, [strings + 5, strings + 8]]);
     });
 
     it('accepts indexes that fit the table exactly and refuses ones that do not', () => {
@@ -138,14 +170,21 @@ describe('readPostNames', () => {
       expect(readPostNames(post(VERSION_2, [...u16(3, 0, 3, 36)]), 3).size).toBe(3);
     });
 
-    it('accepts a string that ends at the end of the table and refuses one that ends a byte later', () => {
+    it('names a glyph by a string that ends at the end of the table, and by none that ends a byte later', () => {
       const indexes = named([258, 259]).slice(0, 6);
       expect([...readPostNames(post(VERSION_2, [...indexes, ...pascal('ab'), 3, 0x63, 0x64, 0x65]), 2)]).toStrictEqual([
         ['ab', 0],
         ['cde', 1],
       ]);
-      // The second string starts at 34 + 4 + 3.
-      expect(failure(post(VERSION_2, [...indexes, ...pascal('ab'), 3, 0x63, 0x64]), 2)).toStrictEqual({ reason: 'font-truncated', offset: 41 });
+      expect([...readPostNames(post(VERSION_2, [...indexes, ...pascal('ab'), 3, 0x63, 0x64]), 2)]).toStrictEqual([['ab', 0]]);
+    });
+
+    it('keeps the names read before a stray byte at the end of the table', () => {
+      expect([...readPostNames(post(VERSION_2, [...named([0, 258, 259], ['foo', 'bar']), 9]), 3)]).toStrictEqual([
+        ['.notdef', 0],
+        ['foo', 1],
+        ['bar', 2],
+      ]);
     });
 
     it('refuses a table cut off inside its header or its count', () => {
@@ -185,11 +224,10 @@ describe('readPostNames', () => {
       expect(readPostNames(post(VERSION_2_5, offsets([0, 0])), 4).size).toBe(2);
     });
 
-    it('accepts an index of 257 and refuses 258, and refuses −1, at the glyph', () => {
+    it('names a glyph by the index 257 and by neither 258 nor −1, and names the others', () => {
       expect(readPostNames(post(VERSION_2_5, offsets(Array.from({ length: 258 }, () => 0))), 258).get('dcroat')).toBe(257);
-      expect(failure(post(VERSION_2_5, offsets(Array.from({ length: 259 }, () => 0))), 259)).toStrictEqual({ reason: 'font-invalid', offset: 34 + 258 });
-      expect(failure(post(VERSION_2_5, offsets([-1])), 1)).toStrictEqual({ reason: 'font-invalid', offset: 34 });
-      expect(failure(post(VERSION_2_5, offsets([0, -2])), 2)).toStrictEqual({ reason: 'font-invalid', offset: 35 });
+      expect(readPostNames(post(VERSION_2_5, offsets(Array.from({ length: 259 }, () => 0))), 259).size).toBe(258);
+      expect([...readPostNames(post(VERSION_2_5, offsets([-1, 2, -3])), 3)]).toStrictEqual([['space', 1]]);
       expect([...readPostNames(post(VERSION_2_5, offsets([1, -1])), 2)]).toStrictEqual([
         ['.null', 0],
         ['.notdef', 1],

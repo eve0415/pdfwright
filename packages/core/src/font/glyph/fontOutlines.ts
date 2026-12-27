@@ -61,6 +61,12 @@ export const chargeOutlinePoints = (path: GlyphPath): void => {
 export const OUTLINE_COMPONENT_BYTES = 16;
 
 /**
+ * The processed bytes each charstring step an outline read adds to OutlineWork `steps` is charged: 16, so that a processed byte stands for no more time in a charstring walk than in the other work a render charges.
+ * On Node 26 a step took 18 to 72 ns in walks of calls, lines and curves, and up to 290 ns in one of rolls of 46 arguments.
+ */
+export const OUTLINE_STEP_BYTES = 16;
+
+/**
  * Why a glyph cannot be drawn from the font's program:
  * - `not-embedded`: the font descriptor holds no font program, as for the standard 14 fonts;
  * - `type1`: the program is a Type 1 program (FontFile), which is not read;
@@ -534,7 +540,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * Of the font descriptor, read once when the returned value is made, it keeps the symbolic and nonsymbolic Flags, the references of FontFile, FontFile2 and FontFile3, and whether the font is a standard 14 font that embeds no program and whose built-in encoding Annex D gives (`knownStandardEncoding`), worked out from the descriptor and the BaseFont, not the dictionary, so that what a font keeps does not grow with its descriptor.
  * A program the descriptor embeds whose stream states its decoded length, Length1 for FontFile2 or else DL, as a direct positive integer no greater than that limit, has the store make room for that length and PROGRAM_BYTES before it is decoded, dropping unpinned programs least recently used first, and nothing when the length does not fit beside the pinned programs; a length that understates leaves the rest to be dropped once the program is counted, and one that overstates drops programs that are then read again when needed, charged again.
  * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font. A component glyph of a TrueType program is kept for reuse only once the store counts REUSED_UNIT_BYTES for each unit it counts against MAX_REUSED_POINTS, dropping other programs to make room; one that does not fit beside the pinned programs is not kept, and its glyph is drawn all the same, the component read again, charged again, wherever it is placed again.
- * Each glyph's result is kept in `cache` under the font's instance key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
+ * Each glyph's result is kept in `cache` under the font's instance key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point, OUTLINE_COMPONENT_BYTES per component record and OUTLINE_STEP_BYTES per charstring step, also when the read throws or is refused, a charstring walk ending at the step past those the meter has room for; a result taken from the cache charges nothing.
  * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read or whose outline has a point no double holds once mapped to glyph space, give `cannot-draw`. An outline past the limits of GlyphPathBuilder and readTrueTypeOutlines gives `refused`, and the glyph index is kept with the program, with the limit it passed, which gives `refused` for it again without reading it or charging anything, whatever code or font selects it, with the error of the first glyph the program refused for that limit, while the store keeps the program and has room for them; these are kept apart from `cache`, whose evictions would read the glyph again, and number at most the glyphs of the program.
  * Only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for the processed-bytes meter. Only when the bytes the store holds are less than `maxDecodedBytes`, so that the program is decoded under the store's bound, are the objects its Filter and DecodeParms name read before the decode, under the document's limits, so that a limit met reading them, such as an object stream decoding past maxDecodedBytes, is thrown rather than taken for the program passing the store's bound; where the document's cache has dropped those objects by the time the decode reads them, parsing them again is charged again. Under `maxDecodedBytes` itself the decode alone reads them, once.
  */
@@ -542,7 +548,7 @@ export const fontOutlines = (
   source: FontSource,
   font: OutlineFont,
   cache: GlyphOutlineCache,
-  work: OutlineWork = { points: 0, components: 0 },
+  work: OutlineWork = { points: 0, components: 0, steps: 0 },
   replacement?: Uint8Array,
   programs: FontPrograms<KeptProgram> = new FontPrograms(),
 ): FontOutlines => {
@@ -769,6 +775,7 @@ export const fontOutlines = (
     let result: GlyphOutlineResult;
     const points = work.points;
     const components = work.components;
+    const steps = work.steps;
     try {
       const { path, advance, matrix } = draw();
       const placed = transformPath(path, matrix);
@@ -797,7 +804,9 @@ export const fontOutlines = (
       }
     } finally {
       // A read that ends in ResourceLimitError can add far more than a returned outline holds, so the work is charged whichever way the read ends.
-      currentMeter().charge((work.points - points) * OUTLINE_POINT_BYTES + (work.components - components) * OUTLINE_COMPONENT_BYTES);
+      currentMeter().charge(
+        (work.points - points) * OUTLINE_POINT_BYTES + (work.components - components) * OUTLINE_COMPONENT_BYTES + (work.steps - steps) * OUTLINE_STEP_BYTES,
+      );
     }
     if (result.kind !== 'refused') {
       cache.set(font, index, result);
@@ -834,7 +843,8 @@ export const fontOutlines = (
         }
         const index = found >= 0 && found < cff.glyphCount ? found : 0;
         return read(kept, cff.glyphCount, glyph, index, () => {
-          const drawn = cff.outline(index, work);
+          // A walk past the steps the meter has room for ends there, and charging its steps then ends the operation.
+          const drawn = cff.outline(index, work, Math.floor(currentMeter().remaining / OUTLINE_STEP_BYTES));
           return { ...drawn, matrix: toGlyphSpace(drawn.matrix) };
         });
       }

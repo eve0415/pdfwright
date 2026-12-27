@@ -128,9 +128,10 @@ const outlinesWithBearings = (
 
 // The outline of a glyph with the work it added, from a count of zero.
 const workedOutline = (outlines: TrueTypeOutlines, glyph: number) => {
-  const work = { points: 0, components: 0 };
+  const work = { points: 0, components: 0, steps: 0 };
   const { path, advance } = outlines.outline(glyph, work);
-  return { work, shape: contents(path), advance };
+  const { points, components } = work;
+  return { work: { points, components }, shape: contents(path), advance };
 };
 
 // USE_MY_METRICS, the flag of a component record whose glyph places the composite and gives its advance.

@@ -386,7 +386,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
   return {
     unitsPerEm,
     glyphCount,
-    outline: (glyph, work = { points: 0, components: 0 }, keep = () => true) => {
+    outline: (glyph, work = { points: 0, components: 0, steps: 0 }, keep = () => true) => {
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
         throw fail(`glyph ${String(glyph)} is not one of the program's ${String(glyphCount)} glyphs`, 0);
       }

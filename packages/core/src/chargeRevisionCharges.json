@@ -1,5 +1,5 @@
 {
-  "revision": 106,
+  "revision": 107,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -92,7 +92,7 @@
     "walkPaints.directFontPastBound": 1094484,
     "walkPaints.directFontFormPastBound": 73082644,
     "walkPaints.incomparableDirectFont": 301225,
-    "walkPaints.readRangeGap": 13344,
+    "walkPaints.readRangeGap": 18368,
     "walkPaints.addedPastListed": 8006,
     "walkPaints.everyDraw": 36408,
     "walkPaints.oncePerState": 36196,
@@ -104,7 +104,7 @@
     "glyphOutlineReader.heldRefusal": 4483,
     "walkGeometry.clipGroups": 26742,
     "walkGeometry.lostTextClip": 1882,
-    "walkGeometry.nonFiniteOutlines": 19042,
+    "walkGeometry.nonFiniteOutlines": 29138,
     "walkPaints.optionalContentGroups": 32226,
     "walkPaints.overprint": 16874,
     "walkPaints.shadingOverprint": 27110,
@@ -222,9 +222,9 @@
     "renderPage.trueTypeText": 7234,
     "renderPage.compositeGlyph": 8482,
     "renderPage.textClip": 9924,
-    "renderPage.cffText": 6468,
+    "renderPage.cffText": 6916,
     "renderPage.providedFont": 6885,
-    "renderPage.providedSymbol": 2513,
+    "renderPage.providedSymbol": 2961,
     "renderPage.tintTransforms": 5619,
     "renderPage.shading": 125469,
     "renderPage.radialShading": 125469,
@@ -400,6 +400,8 @@
     "extractText.colorantText": 1184,
     "renderPage.operatorArrays": 9354,
     "extractText.lineWithoutCurrentPoint": 1755,
-    "renderPage.overriddenMove": 627
+    "renderPage.overriddenMove": 627,
+    "extractText.sharedFontValues": 245616,
+    "extractText.editedCharProcs": 13633
   }
 }

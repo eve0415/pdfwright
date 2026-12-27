@@ -192,7 +192,32 @@ describe('charges', () => {
     const numbers = Array.from({ length: 100 }, (_, index) => ({ number: 100 + index, body: String(index) }));
     const array = { number: 11, body: `[/x ${references}]` };
     const [bare] = read(parsedFont('<</DW 1>>', [array], numbers), 0);
-    expect(read(parsedFont(`<</W[${'0 11 0 R '.repeat(2000)}]/DW 1>>`, [array], numbers), 0)).toStrictEqual([bare, 1, { w1: -1000, vx: 500, vy: 880 }]);
+    // Each of the 2,000 groups gives no entry and is charged as one.
+    expect(read(parsedFont(`<</W[${'0 11 0 R '.repeat(2000)}]/DW 1>>`, [array], numbers), 0)).toStrictEqual([
+      bare + 2000 * 144,
+      1,
+      { w1: -1000, vx: 500, vy: 880 },
+    ]);
+  });
+
+  it('reads no item of W past the one that ends its reading', () => {
+    // The name ends the reading at a starting CID, a last CID below the first ends it at a range, and references to objects 100 to 199, which reading them would parse and charge, follow each.
+    const references = Array.from({ length: 100 }, (_, index) => `${String(100 + index)} 0 R`).join(' ');
+    const numbers = Array.from({ length: 100 }, (_, index) => ({ number: 100 + index, body: String(index) }));
+    const [bare] = read(parsedFont('<</DW 1>>', [], numbers), 0);
+    expect(
+      [`[0[7]/x ${references}]`, `[0[7]5 4 ${references}]`].map(array => read(parsedFont(`<</W 11 0 R/DW 1>>`, [{ number: 11, body: array }], numbers), 0)),
+    ).toStrictEqual([
+      [bare + 144, 7, { w1: -1000, vx: 500, vy: 880 }],
+      [bare + 144, 7, { w1: -1000, vx: 500, vy: 880 }],
+    ]);
+  });
+
+  it('reads no item of a DW2 that does not hold two numbers', () => {
+    const references = Array.from({ length: 100 }, (_, index) => `${String(100 + index)} 0 R`).join(' ');
+    const numbers = Array.from({ length: 100 }, (_, index) => ({ number: 100 + index, body: String(index) }));
+    const [bare] = read(parsedFont('<</DW 1>>', [], numbers), 0);
+    expect(read(parsedFont(`<</DW2[${references}]/DW 1>>`, [], numbers), 0)).toStrictEqual([bare, 1, { w1: -1000, vx: 500, vy: 880 }]);
   });
 
   it('reads no item of a c [ … ] array past the one that gives CID 65,535', () => {

@@ -46,7 +46,8 @@
  * - `nonFiniteOutlines` fills A in three CFF fonts, whose outline has a point no double holds in each, from a charstring whose lines add up past it, a FontMatrix and a seac accent offset, and then clips with each A in render mode 7 and fills the page, so that each glyph is drawn as the box of a font that cannot be drawn.
  * - `damagedStreams` draws a form followed by another keyword in place of endobj, a form whose endobj runs into the header of the next object, and the form that header begins.
  * - `profileCurves` fills in an ICCBased space whose profile has a malformed copyright tag and a parametric curve that takes a power of a negative base, in one whose Gray profile holds RGB TRC tags beside its grayTRC tag, in a Separation space whose type 4 tint transform truncates a base-10 logarithm, and in an ICCBased space whose CMY profile's full ink is not black.
+ * - `irregularFonts` shows A in two CFF fonts with faults no outline depends on, a TrueType font that finds A by a post name beside an index that names no string, and a CIDFontType2 font whose CIDToGIDMap refers to null.
  *
  * Raise this revision whenever identical input and options produce different pixels, PNG bytes or resampled codes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 36;
+export const RENDER_REVISION: number = 37;
