@@ -28,14 +28,19 @@ export interface PairPlace {
   component: Component | undefined;
 }
 
+/** What a finding rests on: `unlessRead`, where given, is the key of a pair of contents that the walk could not read with the resources of its page, or of none, so that nothing differs there if a page reads the pair, which then tells what does. */
+export interface Resting {
+  readonly unlessRead?: string | undefined;
+}
+
 /** A value that cannot be read, or a key that a dictionary holds more than once in one document and not in the other, at a place in the compared values. */
 export type GraphFinding =
-  | { readonly kind: 'undecodable'; readonly place: Place; readonly document: 'a' | 'b'; readonly reason: string }
-  | { readonly kind: 'ambiguous-duplicate-key'; readonly place: Place; readonly document: 'a' | 'b'; readonly key: Uint8Array };
+  | ({ readonly kind: 'undecodable'; readonly place: Place; readonly document: 'a' | 'b'; readonly reason: string } & Resting)
+  | ({ readonly kind: 'ambiguous-duplicate-key'; readonly place: Place; readonly document: 'a' | 'b'; readonly key: Uint8Array } & Resting);
 
 /** What a component's values lead to that differs: a difference, or a pair of another component that differs. */
 export type Found =
-  | { readonly kind: 'mismatch'; readonly place: Place; readonly a: ValueSummary; readonly b: ValueSummary }
+  | ({ readonly kind: 'mismatch'; readonly place: Place; readonly a: ValueSummary; readonly b: ValueSummary } & Resting)
   | GraphFinding
   | { readonly kind: 'pair'; readonly place: Place; readonly to: PairPlace };
 

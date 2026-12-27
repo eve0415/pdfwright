@@ -786,6 +786,24 @@ describe('pdfx page preparation', () => {
     },
   );
 
+  // ISO 32000-1:2008, 8.9.7: the size of the space the Resources name decides where an inline image's data ends. Of one component a sample, this one ends at the first EI, and a string holds the gs after it; of three, the string is data.
+  it.each<[string, string, string, Array<number>]>([
+    ['one CharProcs dictionary', '5 0 R', '/DeviceRGB', [0]],
+    ['two CharProcs dictionaries', '<</a 6 0 R>>', '/DeviceRGB', [0]],
+    ['one CharProcs dictionary', '5 0 R', '/CalGray', []],
+  ])('reads a glyph procedure again for a font that shares it through %s (%s) and gives the space of its inline image as %s', (_, charProcs, space, groups) => {
+    const image = 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI(xxxx\nEI';
+    const [gray, other] = ['/DeviceGray', space].map(each => type3Font(charProcs, `<</ExtGState<</GS 7 0 R>>/ColorSpace<</Z ${each}>>>>`));
+    const shown = ['/A 12 Tf (a) Tj /B 12 Tf (a) Tj', '/B 12 Tf (a) Tj /A 12 Tf (a) Tj'].map(text =>
+      single(`<</Font<</A ${String(gray)}/B ${String(other)}>>>>`, streamBody('', `BT ${text} ET`), [
+        { number: 5, body: '<</a 6 0 R>>' },
+        { number: 6, body: streamBody('', `0 0 d0 ${image} /GS gs 0 0 1 1 re f %)`) },
+        { number: 7, body: '<</ca 0.5>>' },
+      ]),
+    );
+    expect(shown.map(document => addedGroups(document))).toStrictEqual([groups, groups]);
+  });
+
   it.each<[string, string]>([
     ['A, then B', 'BT /A 12 Tf (a) Tj /B 12 Tf (b) Tj ET'],
     ['B, then A', 'BT /B 12 Tf (b) Tj /A 12 Tf (a) Tj ET'],

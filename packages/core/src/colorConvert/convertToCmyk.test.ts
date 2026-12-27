@@ -14,6 +14,7 @@ import { internalsOf, withDocumentOperation } from '../document/documentInternal
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -1053,6 +1054,171 @@ describe('forms drawn from converted pages', () => {
       return [contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : undefined, streamText(document, 5)];
     });
     expect(named).toStrictEqual(device);
+  });
+
+  // ISO 32000-1:2008, 7.8.3 and 8.9.7: a form without Resources names spaces in those of the page, and the size of one decides where an inline image's data ends, and so what follows it.
+  it('converts a form for each page that gives a space its inline image names another size, or what follows the image other colours', () => {
+    // Of one component a sample, the image ends at the first EI, and a string runs from there to the end.
+    const form = 'q 40 0 0 40 10 50 cm BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI(xxxx\nEI Q /C cs 0.6 0.3 0.1 sc 0 0 50 40 re f %)';
+    const converted = (resources: ReadonlyArray<string>): Array<Uint8ClampedArray> => {
+      const document = loadDocument(
+        documentBytes(
+          resources.map(each => ({ resources: `${each}/XObject<</Fm 5 0 R>>`, content: '/Fm Do' })),
+          [{ number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', form) }],
+        ),
+      );
+      convertToCmyk(document, cmykOptions);
+      return resources.map((_, page) => renderPage(document, page, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba);
+    };
+    const pages = (['DeviceGray 1', 'DeviceRGB 1', 'DeviceRGB 2.2'] as const).map(each => {
+      const [device, gamma] = each.split(' ');
+      return `/ColorSpace<</Z/${String(device)}/C[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[${String(gamma)} ${String(gamma)} ${String(gamma)}]>>]>>`;
+    });
+    const alone = pages.flatMap(page => converted([page]));
+    expect(new Set(alone.map(rgba => rgba.join())).size).toBe(3);
+    expect([converted(pages), converted(pages.toReversed()).toReversed()]).toStrictEqual([alone, alone]);
+  });
+
+  // Reading each form with the resources of every page would take more than the default maxProcessedBytes.
+  it('converts thousands of pages that each paint a form of their own without Resources', () => {
+    const count = 3000;
+    const document = loadDocument(
+      documentBytes(
+        Array.from({ length: count }, (_, page) => ({
+          resources: `/ColorSpace<</Z/DeviceRGB>>/XObject<</Fm ${String(10_000 + page)} 0 R>>`,
+          content: '/Fm Do',
+        })),
+        Array.from({ length: count }, (_, page) => ({
+          number: 10_000 + page,
+          body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcdefghijkl EI'),
+        })),
+      ),
+    );
+    expect(convertToCmyk(document, cmykOptions).forms.forms).toBe(count);
+  });
+
+  // ISO 32000-1:2008, 7.8.3, 8.9.7 and 11.6.5.2, Table 144: the group of a soft mask that has no Resources names spaces in those of the content that selects the mask.
+  describe('with an alpha mask whose group has no Resources', () => {
+    // Twenty pixels, whose samples of one component end at the first EI, before a path that the samples of three components spell.
+    const hiding = `BI /W 20 /H 1 /BPC 8 /CS /Z ID ${`${'A'.repeat(20)} EI 0 0 1 rg 0 20 60 40 re f `.padEnd(60)} EI`;
+    // Samples of one component leave a hexadecimal string that cannot be read.
+    const unreadable = 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI 0 20 60 40 re f';
+    const plain = 'BI /W 1 /H 1 /BPC 8 /CS /Z ID abc EI 0 20 60 40 re f';
+    const [one, three] = ['DeviceGray', 'DeviceRGB'];
+    const paint = '/G1 gs 1 0 0 rg 0 0 100 100 re f';
+
+    interface MaskedPages {
+      readonly group: string;
+      /** The space /Z of each page, and its content; /Fm is a form without Resources that paints under the mask. */
+      readonly pages: ReadonlyArray<readonly [space: string, content: string]>;
+      /** Whether one dictionary of graphics states serves every page. */
+      readonly sharedState?: boolean;
+    }
+    const masked = ({ group, pages, sharedState = false }: MaskedPages): LoadedDocument => {
+      const states = '<</G1<</SMask<</S/Alpha/G 5 0 R>>>>>>';
+      return loadDocument(
+        documentBytes(
+          pages.map(([space, content]) => ({
+            resources: `/ColorSpace<</Z/${space}>>/XObject<</Fm 6 0 R>>/ExtGState ${sharedState ? '7 0 R' : states}`,
+            content,
+          })),
+          [
+            { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceRGB>>', group) },
+            { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', paint) },
+            { number: 7, body: states },
+          ],
+        ),
+      );
+    };
+    const converted = (input: MaskedPages) => {
+      const document = masked(input);
+      const { groups } = convertToCmyk(document, cmykOptions).groups;
+      return { groups, pages: input.pages.map((_, page) => renderPage(document, page, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba) };
+    };
+
+    it.each([
+      ['the page', paint],
+      ['a form without Resources', '/Fm Do'],
+    ])('converts the group for each page that gives a space its inline image names another size, selected by %s', (_, content) => {
+      const pages = [one, three].map(space => [space, content] as const);
+      const [masking, blank] = pages.map(page => converted({ group: hiding, pages: [page] }).pages[0]);
+      expect(masking).not.toStrictEqual(blank);
+      expect([converted({ group: hiding, pages }), converted({ group: hiding, pages: pages.toReversed() })]).toStrictEqual([
+        { groups: 2, pages: [masking, blank] },
+        { groups: 2, pages: [blank, masking] },
+      ]);
+    });
+
+    it('refuses pages that select one mask dictionary only where they draw what needs two groups', () => {
+      const pages = [
+        [one, '/Fm Do'],
+        [three, '/Fm Do'],
+      ] as const;
+      expect(refusal(masked({ group: hiding, pages, sharedState: true }), cmykOptions).error).toStrictEqual(
+        expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'shared-carrier' }),
+      );
+      for (const drawing of [0, 1]) {
+        const drawn = pages.map(([space, content], page) => [space, page === drawing ? content : ''] as const);
+        const alone = converted({ group: hiding, pages: pages.slice(drawing, drawing + 1) });
+        expect(converted({ group: hiding, pages: drawn, sharedState: true }).pages[drawing]).toStrictEqual(alone.pages[0]);
+      }
+      // The mask takes none of the group's colours, so the group of the page whose samples fill the image serves another that ends it alike.
+      const { groups, pages: rendered } = converted({ group: plain, pages, sharedState: true });
+      expect([groups, rendered]).toStrictEqual([1, pages.map(page => converted({ group: plain, pages: [page] }).pages[0])]);
+    });
+
+    // The other page asks for more samples than there are, so readers disagree on where the image ends, and no RGB image can be converted.
+    it.each([
+      ['DeviceCMYK', hiding],
+      ['DeviceRGB', 'BI /W 1 /H 1 /BPC 8 /CS /Z ID a EI 0 20 60 40 re f'],
+    ])('converts the group as the page that draws it reads it, not one that names it and has too few samples in %s', (short, group) => {
+      const exact = [one, '/Fm Do'] as const;
+      const alone = converted({ group, pages: [exact] }).pages[0];
+      const pages = [[short, ''], exact] as const;
+      expect([converted({ group, pages }).pages[1], converted({ group, pages: pages.toReversed() }).pages[0]]).toStrictEqual([alone, alone]);
+    });
+
+    it('refuses one mask dictionary for a page with too few samples and another only where both draw it', () => {
+      const pages = (['DeviceCMYK', one] as const).map(space => [space, '/Fm Do'] as const);
+      const drawing = refusal(masked({ group: hiding, pages, sharedState: true }), cmykOptions).error;
+      expect(drawing).toStrictEqual(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'shared-carrier' }));
+      const undrawn = pages.map(([space]) => [space, ''] as const);
+      expect(converted({ group: hiding, pages: undrawn, sharedState: true }).groups).toBe(1);
+    });
+
+    it('leaves a group that a page names and cannot read to the pages that can, and refuses one that none can', () => {
+      const pages = [
+        [one, ''],
+        [three, '/Fm Do'],
+      ] as const;
+      const alone = converted({ group: unreadable, pages: pages.slice(1) }).pages[0];
+      expect(converted({ group: unreadable, pages }).pages[1]).toStrictEqual(alone);
+      expect(converted({ group: unreadable, pages: pages.toReversed() }).pages[0]).toStrictEqual(alone);
+      expect(refusal(masked({ group: unreadable, pages: [[one, '/Fm Do']] }), cmykOptions).error).toBeInstanceOf(ParseError);
+    });
+  });
+
+  it('converts a form, a pattern and d0 and d1 glyphs whose inline image holds an EI that a smaller space ends it at', () => {
+    // Read from the first EI, what follows is a hexadecimal string with digits it cannot have.
+    const image = 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI';
+    const spaces = '/Resources<</ColorSpace<</Z/DeviceRGB>>>>';
+    const type3 =
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 10 10]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 8 0 R/b 9 0 R>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[10 10]';
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/XObject<</Fm 5 0 R>>/Pattern<</P 6 0 R>>/Font<</T 7 0 R>>', content: '/Fm Do /Pattern cs /P scn 0 0 9 9 re f BT /T 1 Tf (ab) Tj ET' }],
+        [
+          { number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]${spaces}`, `${image} 1 0 0 rg`) },
+          { number: 6, body: streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9${spaces}`, `${image} 1 0 0 rg`) },
+          { number: 7, body: `${type3}${spaces}>>` },
+          { number: 8, body: streamBody('', `10 0 d0 ${image} 1 0 0 rg`) },
+          { number: 9, body: streamBody('', `10 0 0 0 10 10 d1 ${image}`) },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    expect([5, 6, 8].map(number => streamText(document, number).trimEnd().endsWith(' k'))).toStrictEqual([true, true, true]);
+    expect(streamText(document, 9)).toBe(`10 0 0 0 10 10 d1 ${image}`);
   });
 
   it('gives forms without Resources that paint one copy of a form one Resources object that names it', () => {

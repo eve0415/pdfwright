@@ -14,8 +14,8 @@ const IMAGE = streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpac
 const FORM = streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', '0 0 1 1 re f');
 const GLYPH_NAMES = ['a', 'b', 'c', 'd', 'e', 'f'];
 
-// A Type 3 font (object 110) whose glyphs a to f are the procedures given, with the font's own Resources entry when one is given; object 120 is an image and 121 a form.
-const type3 = (procedures: ReadonlyArray<string>, resources = '', pageResources = ''): FontEntry => {
+// A Type 3 font (object 110) whose glyphs a to f are the procedures given, with the font's own Resources entry when one is given, which one page reaches, or one with each of the resources given; object 120 is an image and 121 a form.
+const type3 = (procedures: ReadonlyArray<string>, resources = '', pageResources: string | ReadonlyArray<string> = ''): FontEntry => {
   const names = GLYPH_NAMES.slice(0, procedures.length);
   const charProcs = names.map((name, index) => `/${name} ${String(111 + index)} 0 R`).join('');
   const objects: Array<TestObject> = [
@@ -27,7 +27,8 @@ const type3 = (procedures: ReadonlyArray<string>, resources = '', pageResources 
     { number: 120, body: IMAGE },
     { number: 121, body: FORM },
   ];
-  const [font] = listFonts(loadDocument(textPdfBytes({ pages: [{ resources: `/Font<</T3 110 0 R>>${pageResources}` }], objects }))).fonts;
+  const pages = [pageResources].flat().map(each => ({ resources: `/Font<</T3 110 0 R>>${each}` }));
+  const [font] = listFonts(loadDocument(textPdfBytes({ pages, objects }))).fonts;
   if (font === undefined) {
     throw new Error('the page has no font');
   }
@@ -50,6 +51,41 @@ describe('glyph procedures of Type 3 fonts', () => {
       { glyphs: 'image', procedures: 1, colored: 1 },
       { glyphs: 'image', procedures: 1, colored: 0 },
     ]);
+  });
+
+  // Twelve bytes of four RGB samples, which one component a sample ends at the first EI, leaving a hexadecimal string that cannot be read.
+  it.each([
+    ['the font', '/Resources<</ColorSpace<</Z/DeviceRGB>>>>', '/ColorSpace<</Z/DeviceGray>>'],
+    ['the page of a font without Resources', '', '/ColorSpace<</Z/DeviceRGB>>'],
+  ])('reads an inline image by the components of the space that the resources of %s name', (_, resources, pageResources) => {
+    const procedure = streamBody('', '1000 0 d0 BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI');
+    expect(type3([procedure], resources, pageResources).type3).toStrictEqual({ glyphs: 'image', procedures: 1, colored: 1 });
+  });
+
+  // ISO 32000-1:2008, 9.6.5, Table 112: glyph a names an image, and b a space whose size decides whether what follows its first EI is samples or cannot be read.
+  describe('of a font without Resources that several pages reach', () => {
+    const glyphs = [IMAGE_DO, streamBody('', '1000 0 d0 BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI'), VECTOR];
+    const [image, form, one, three] = ['/XObject<</Im0 120 0 R>>', '/XObject<</Im0 121 0 R>>', '/ColorSpace<</Z/DeviceGray>>', '/ColorSpace<</Z/DeviceRGB>>'];
+
+    it('reads each procedure as any of the pages does, in either order of them, and reports one that none can read', () => {
+      const summaries = [
+        [image, three, one],
+        [`${image}${one}`, one],
+      ].flatMap(pages => [pages, pages.toReversed()].map(order => type3(glyphs, '', order)));
+      const read = [{ glyphs: 'mixed', procedures: 3, colored: 2 }, ['type3-resources-inherited']];
+      const unread = [{ glyphs: 'unreadable', procedures: 3, colored: 1 }, ['type3-resources-inherited']];
+      expect(summaries.map(font => [font.type3, font.problems.map(({ code }) => code)])).toStrictEqual([read, read, unread, unread]);
+    });
+
+    it('takes a procedure for an image where any page names one, and for vector where the pages name a form or nothing', () => {
+      const summaries = [
+        ['', image],
+        [image, form],
+        [form, image],
+        ['', form],
+      ].map(pages => type3([IMAGE_DO], '', pages).type3?.glyphs);
+      expect(summaries).toStrictEqual(['image', 'image', 'image', 'vector']);
+    });
   });
 
   it('classifies a font with both kinds of procedure as mixed', () => {

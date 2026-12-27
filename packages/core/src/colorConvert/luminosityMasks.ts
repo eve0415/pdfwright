@@ -7,7 +7,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfName, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { SpaceComponents } from '../parse/inlineImageData.ts';
-import type { CarrierContent, CarrierVisitor } from './carrierContents.ts';
+import type { CarrierContent, CarrierVisitor, Selection } from './carrierContents.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { GrayFunctionPlan } from './luminosityShading.ts';
 import type { Place, PlacedResources } from './resourcePlace.ts';
@@ -21,8 +21,10 @@ import { sourceEvaluator } from '../color/profilePipeline.ts';
 import { chargeEvaluations } from '../color/rowConversion.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { NAMED_FAMILIES } from '../content/nameUses.ts';
+import { SpaceReadings } from '../content/spaceReadings.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -38,8 +40,10 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { chargeImage } from '../operation/operation.ts';
 import { directValues, readContentByteSpans } from '../parse/contentOperations.ts';
+import { unfilteredImageLengths } from '../parse/inlineImageData.ts';
 import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 
+import { selections } from './carrierContents.ts';
 import { imageEncoding } from './compressedFilter.ts';
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
@@ -53,7 +57,7 @@ import { grayFunctionShading } from './luminosityShading.ts';
 import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
 import { addPatternSpace, patternSpaceIn } from './patternSpaces.ts';
 import { dictionaryAt, placeKey, placeOf, PlaceEdits } from './resourcePlace.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
+import { REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
 import { bareSpace, resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 type ToGray = (values: ReadonlyArray<number>) => number;
@@ -71,6 +75,8 @@ interface GroupForm {
   readonly group: PdfDictionaryEntries;
   /** The resources its names resolve in: its own, or those of the content that selects the mask. */
   readonly resources: PlacedResources;
+  /** Whether they are not its own. */
+  readonly inherits: boolean;
 }
 
 /** A mask group whose content becomes DeviceGray, for a luminosity mask in RGB. */
@@ -91,6 +97,19 @@ interface CmykGroup extends GroupForm {
   readonly patternSpace: PdfName | undefined;
   readonly overprintNames: OverprintNames | undefined;
   readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
+}
+
+/** How the inline images of a group read with the sizes that its resources give the spaces they name. */
+interface ImageReading {
+  /** Where the data of each ends, which is all that the sizes decide about the operators of the content. */
+  readonly ends: string;
+  /** Whether every image has as many samples as its size asks for, so that every reader ends its data there, or some have too many, or too few or no known size, so that readers can take what follows for samples. */
+  readonly fit: 'exact' | 'long' | 'short';
+}
+
+/** The group of an alpha mask with the resources that its names resolve in, as it reads with them. */
+interface AlphaReading extends ImageReading {
+  readonly groupForm: GroupForm;
 }
 
 type MaskGroup = GrayGroup | CmykGroup;
@@ -134,6 +153,13 @@ interface GrayScope {
   users: number;
 }
 
+/** A selection of an alpha mask, which the content with object number `content` makes with the resources at `place`, by `placeKey`, and how its group reads with them. */
+interface MaskSelection {
+  readonly content: number;
+  readonly place: string;
+  readonly reading: AlphaReading;
+}
+
 /** A soft-mask dictionary, whose entries follow what becomes of its group. */
 interface MaskUse {
   readonly place: Place;
@@ -163,15 +189,23 @@ interface MaskScan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
-  /** The planned groups, by `groupKey`. */
+  /** The planned groups, by `groupKey`, the first of each object. */
   readonly groups: Map<string, MaskGroup>;
+  /**
+   * How the group of each alpha mask reads, by its object number, or what kept it from being read.
+   * A group without resources of its own takes those of the content that selects the mask, and the sizes they give the spaces its inline images name decide where those end (ISO 32000-1:2008, 8.9.7), so it is read once for each. A luminosity group with an image in a named space is refused whatever its size.
+   */
+  readonly alphaReadings: Map<number, SpaceReadings<AlphaReading | ParseError>>;
+  /** What selects each dictionary of an alpha mask whose group reads apart with other sizes, by `placeKey`. */
+  readonly selected: Map<string, Array<MaskSelection>>;
   /** Every soft-mask dictionary met, by `placeKey`, so that each one that names a converted group follows it, whether or not content selects it. */
   readonly masks: Map<string, MaskUse>;
   readonly kept: Set<number>;
   readonly approximated: Set<number>;
   /** The object numbers of the tiling patterns, glyphs and appearances visited. */
   readonly carriers: Set<number>;
-  readonly pages: Array<number>;
+  /** The object number of each page visited, with the `placeKey` of its resources. */
+  readonly pages: Map<number, string>;
   /** The XObjects each visited page, form or carrier draws with Do, by object number. */
   readonly draws: Map<number, Set<number>>;
   readonly refusals: Array<UnsupportedFeatureError>;
@@ -724,7 +758,7 @@ const groupFormOf = (scan: MaskScan, mask: PdfDictionaryEntries, fallback: Place
   const value = form.dictionary.get(RESOURCES);
   const own = scan.internals.objects.deref(value);
   const resources = own?.kind === 'dictionary' ? { entries: own.entries, place: placeOf({ kind: 'object', reference }, RESOURCES, value) } : fallback;
-  return { reference, form, group: group.entries, resources };
+  return { reference, form, group: group.entries, resources, inherits: resources === fallback };
 };
 
 /** The RGB space that `group` blends in and the value that names it, or undefined for a group that blends in another space or names none. */
@@ -737,20 +771,44 @@ const rgbGroupSpace = (
   return color === undefined || space?.kind !== 'rgb' ? undefined : { color, space };
 };
 
-const planAlphaMask = (scan: MaskScan, groupForm: GroupForm): void => {
-  const { reference, form, resources: placed } = groupForm;
-  const key = groupKey(reference.objectNumber, 'DeviceCMYK');
-  if (scan.groups.has(key) || rgbGroupSpace(scan, groupForm) === undefined) {
-    return;
+const readImages = (bytes: StreamBytes, components: SpaceComponents): ImageReading | ParseError => {
+  const ends: Array<number> = [];
+  const fits = new Set<ImageReading['fit']>();
+  try {
+    for (const { inlineImage, end } of readContentByteSpans(bytes, REWRITE_MAX_NESTING, undefined, components)) {
+      if (inlineImage === undefined) {
+        continue;
+      }
+      ends.push(end);
+      const [length, ...others] = unfilteredImageLengths(directValues(inlineImage.parameters), components);
+      if (length !== undefined && inlineImage.data.byteLength !== length) {
+        fits.add(others.length > 0 || inlineImage.data.byteLength < length ? 'short' : 'long');
+      }
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof ParseError)) {
+      throw error;
+    }
+    return error;
   }
-  if (scan.options.blendingSpace === 'refuse') {
-    throw new ValidationError('RGB alpha mask group would change blending space', 'blend-space-change');
-  }
+  const [fit = 'exact'] = (['short', 'long'] as const).filter(each => fits.has(each));
+  return { ends: ends.join(' '), fit };
+};
+
+// The images of a group with resources of its own, which every page reads alike.
+const OWN_IMAGES: ImageReading = { ends: '', fit: 'exact' };
+
+const alphaContent = (scan: MaskScan, { form }: GroupForm): StreamBytes => {
   const bytes = decodedBytes(scan.internals, form);
   if (typeof bytes === 'string') {
     throw new ValidationError(`alpha mask content cannot be read: ${bytes}`, 'color-operator');
   }
-  const resources = placed.entries;
+  return bytes;
+};
+
+/** Plans the conversion of the group of an alpha mask, whose content is `bytes`, with the resources its names resolve in. */
+const planAlphaGroup = (scan: MaskScan, groupForm: GroupForm, bytes: StreamBytes): CmykGroup => {
+  const resources = groupForm.resources.entries;
   const names = chooseOverprintNames(scan.document, resources);
   const patternSpace = patternSpaceIn({ document: scan.document, internals: scan.internals, options: scan.options, cache: spaceCache() }, resources);
   const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), { resources, options: scan.options, overprintNames: names, patternSpace });
@@ -765,14 +823,41 @@ const planAlphaMask = (scan: MaskScan, groupForm: GroupForm): void => {
   if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'converted alpha mask exceeds maxDecodedBytes');
   }
-  scan.groups.set(key, {
+  return {
     ...groupForm,
     outputSpace: 'DeviceCMYK',
     data: deflateStreamBytes(rewritten.bytes),
     patternSpace,
     overprintNames: rewritten.overprintAdjustments > 0 ? names : undefined,
     newInlineImages: rewritten.newInlineImages,
-  });
+  };
+};
+
+/** Reads the group of an alpha mask that blends in RGB with the resources its names resolve in, or gives what kept it from being read with them. One that reads the same with any is planned at once, and another once every content is visited, as a page can name content that it does not draw. */
+const readAlphaGroup = (scan: MaskScan, groupForm: GroupForm): AlphaReading | ParseError | undefined => {
+  const { reference, resources, inherits } = groupForm;
+  const readings = scan.alphaReadings.get(reference.objectNumber) ?? new SpaceReadings<AlphaReading | ParseError>();
+  const components = spaceComponents(scan, resources.entries);
+  const known = readings.kept(components);
+  if (known !== undefined || rgbGroupSpace(scan, groupForm) === undefined) {
+    return known?.value;
+  }
+  if (scan.options.blendingSpace === 'refuse') {
+    throw new ValidationError('RGB alpha mask group would change blending space', 'blend-space-change');
+  }
+  const bytes = alphaContent(scan, groupForm);
+  const reading = readings.begin(components);
+  const images = inherits ? readImages(bytes, reading.components) : OWN_IMAGES;
+  const read = images instanceof ParseError ? images : { ...images, groupForm };
+  reading.keep(read);
+  scan.alphaReadings.set(reference.objectNumber, readings);
+  if (!readings.dependent) {
+    if (read instanceof ParseError) {
+      throw read;
+    }
+    scan.groups.set(groupKey(reference.objectNumber, 'DeviceCMYK'), planAlphaGroup(scan, groupForm, bytes));
+  }
+  return read;
 };
 
 const planLuminosityGroup = (scan: MaskScan, groupForm: GroupForm): GrayGroup | undefined => {
@@ -819,27 +904,66 @@ const maskSubtype = (scan: MaskScan, mask: PdfDictionaryEntries): MaskUse['subty
   return subtype === 'Luminosity' || subtype === 'Alpha' ? subtype : undefined;
 };
 
-/** Plans the group of the mask that content selects with the graphics state `state`. */
-const planMask = (scan: MaskScan, state: PdfDictionaryEntries, resources: PlacedResources): void => {
-  const mask = scan.internals.objects.deref(state.get(MASK));
+/** What became of a mask that content selects with some resources: whether its group is planned, now or once every content is visited, or what kept it from being read with them; and whether the sizes that they give spaces decided it, so that others can need another plan. */
+interface MaskPlan {
+  readonly outcome: 'planned' | 'none' | ParseError;
+  readonly dependent: boolean;
+}
+
+const NO_PLAN: MaskPlan = { outcome: 'none', dependent: false };
+
+/** Plans the group of the mask of the graphics state `name` that the content with object number `content` selects with `resources`. */
+const planMask = (scan: MaskScan, { name, content }: { readonly name: Uint8Array; readonly content: number }, resources: PlacedResources): MaskPlan => {
+  const { objects } = scan.internals;
+  const category = resources.entries.get(EXT_G_STATE);
+  const states = objects.deref(category);
+  const value = states?.kind === 'dictionary' ? states.entries.get(name) : undefined;
+  const state = objects.deref(value);
+  const mask = state?.kind === 'dictionary' ? objects.deref(state.entries.get(MASK)) : undefined;
   const subtype = mask?.kind === 'dictionary' ? maskSubtype(scan, mask.entries) : undefined;
-  if (mask?.kind !== 'dictionary' || subtype === undefined) {
-    return;
+  if (state?.kind !== 'dictionary' || mask?.kind !== 'dictionary' || subtype === undefined) {
+    return NO_PLAN;
   }
   const groupForm = groupFormOf(scan, mask.entries, resources);
-  if (subtype === 'Alpha') {
-    planAlphaMask(scan, groupForm);
-    return;
+  if (subtype === 'Luminosity') {
+    const planned = planLuminosityGroup(scan, groupForm);
+    if (planned !== undefined && mask.entries.has(BACKDROP) && grayBackdrop(scan.internals, mask.entries, planned.backdrop) === undefined) {
+      throw new ValidationError('RGB soft-mask backdrop needs three components', 'color-space');
+    }
+    return planned === undefined ? NO_PLAN : { outcome: 'planned', dependent: false };
   }
-  const planned = planLuminosityGroup(scan, groupForm);
-  if (planned !== undefined && mask.entries.has(BACKDROP) && grayBackdrop(scan.internals, mask.entries, planned.backdrop) === undefined) {
-    throw new ValidationError('RGB soft-mask backdrop needs three components', 'color-space');
+  const reading = readAlphaGroup(scan, groupForm);
+  const dependent = scan.alphaReadings.get(groupForm.reference.objectNumber)?.dependent === true;
+  if (reading === undefined || reading instanceof ParseError) {
+    return { outcome: reading ?? 'none', dependent };
+  }
+  if (dependent) {
+    const key = placeKey(placeOf(placeOf(placeOf(resources.place, EXT_G_STATE, category), name, value), MASK, state.entries.get(MASK)));
+    const selected = scan.selected.get(key) ?? [];
+    selected.push({ content, place: placeKey(resources.place), reading });
+    scan.selected.set(key, selected);
+  }
+  return { outcome: 'planned', dependent };
+};
+
+/** Plans the group of the mask of the graphics state `name` that the content with object number `content` selects with each of its resources; one that cannot be read with some of them is left to the others, since a page can name content that it does not paint. */
+const planMasks = (scan: MaskScan, use: { readonly name: Uint8Array; readonly content: number }, { resources, pages }: Omit<Selection, 'names'>): void => {
+  const plans = resources.map(each => planMask(scan, use, each));
+  if (plans.some(({ dependent }) => dependent)) {
+    for (const each of pages()) {
+      plans.push(planMask(scan, use, each));
+    }
+  }
+  const unread = plans.find(({ outcome }) => outcome instanceof ParseError)?.outcome;
+  if (unread instanceof ParseError && plans.every(({ outcome }) => outcome !== 'planned')) {
+    throw unread;
   }
 };
 
-const visitContent = (scan: MaskScan, { kind, owner, resources, content }: CarrierContent): void => {
+const visitContent = (scan: MaskScan, visited: CarrierContent): void => {
+  const { kind, owner, resources } = visited;
   if (kind === 'page') {
-    scan.pages.push(owner.objectNumber);
+    scan.pages.set(owner.objectNumber, placeKey(resources.place));
   } else if (kind === 'carrier') {
     scan.carriers.add(owner.objectNumber);
   }
@@ -851,22 +975,17 @@ const visitContent = (scan: MaskScan, { kind, owner, resources, content }: Carri
   const draws = scan.draws.get(owner.objectNumber) ?? new Set();
   scan.draws.set(owner.objectNumber, draws);
   // A state that the content selects again selects the same mask.
-  const selected = new Set<string>();
-  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting, undefined, spaceComponents(scan, resources.entries))) {
-    const [operand] = operands;
-    if (operand?.kind !== 'name') {
-      continue;
-    }
-    if (operator === 'Do' && xobjects?.kind === 'dictionary') {
-      const drawn = xobjects.entries.get(operand.bytes);
-      if (drawn?.kind === 'reference') {
-        draws.add(drawn.objectNumber);
+  for (const selection of selections(scan.internals, visited)) {
+    for (const { operator, name } of selection.names) {
+      if (operator === 'gs') {
+        planMasks(scan, { name, content: owner.objectNumber }, selection);
+        continue;
       }
-    } else if (operator === 'gs' && states?.kind === 'dictionary' && !selected.has(hexText(operand.bytes))) {
-      selected.add(hexText(operand.bytes));
-      const state = scan.internals.objects.deref(states.entries.get(operand.bytes));
-      if (state?.kind === 'dictionary') {
-        planMask(scan, state.entries, resources);
+      for (const { entries } of selection.resources) {
+        const drawn = dictionaryOf(scan.internals.objects.deref(entries.get(XOBJECT)))?.get(name);
+        if (drawn?.kind === 'reference') {
+          draws.add(drawn.objectNumber);
+        }
       }
     }
   }
@@ -884,10 +1003,10 @@ const visitState = (scan: MaskScan, { entries, place }: PlacedResources): void =
   scan.masks.set(placeKey(maskPlace), { place: maskPlace, group: group.objectNumber, subtype });
 };
 
-// The objects that pages and carriers draw with Do, directly or through the forms they draw; a form that a resource dictionary only lists is not drawn. Each object is visited once.
-const drawnObjects = (scan: MaskScan): Set<number> => {
+// The objects that `contents`, pages and carriers by object number, draw with Do, directly or through the forms they draw; a form that a resource dictionary only lists is not drawn. Each object is visited once.
+const drawnObjects = (scan: MaskScan, contents: Iterable<number>): Set<number> => {
   const drawn = new Set<number>();
-  const pending = [...scan.pages, ...scan.carriers];
+  const pending = [...contents];
   for (let number = pending.pop(); number !== undefined; number = pending.pop()) {
     for (const target of scan.draws.get(number) ?? []) {
       if (!drawn.has(target)) {
@@ -897,6 +1016,53 @@ const drawnObjects = (scan: MaskScan): Set<number> => {
     }
   }
   return drawn;
+};
+
+/**
+ * The one of `readings` whose conversion serves the pages of them all, or undefined when there is none.
+ * ISO 32000-1:2008, 11.5.2: the mask takes the alpha of its group and none of its colours, so where every reader ends the images alike, the group converted for the page whose sizes they have serves the others.
+ */
+const readingForAll = (readings: ReadonlySet<AlphaReading>): AlphaReading | undefined => {
+  const [first, ...others] = readings;
+  if (first === undefined || others.length === 0) {
+    return first;
+  }
+  const alike = [...readings].every(({ ends, fit }) => ends === first.ends && fit !== 'short');
+  return alike ? ([...readings].find(({ fit }) => fit === 'exact') ?? first) : undefined;
+};
+
+/**
+ * The reading of its group that each dictionary of an alpha mask takes, by `placeKey`, where the group reads apart with other sizes.
+ * One dictionary names one group, so it takes the reading of the pages that draw the content selecting the mask, and is refused where they need more than one; one that no page draws anything with is left out, since a page can name a form that it does not draw.
+ */
+const chosenReadings = (scan: MaskScan): ReadonlyMap<string, AlphaReading> => {
+  const chosen = new Map<string, AlphaReading>();
+  const pagesAt = new Map<string, Array<number>>();
+  for (const [page, place] of scan.selected.size === 0 ? [] : scan.pages) {
+    const pages = pagesAt.get(place) ?? [];
+    pages.push(page);
+    pagesAt.set(place, pages);
+  }
+  // What the pages with the resources at each place draw, and what the patterns, glyphs and appearances do, which can be painted on any page.
+  const drawnAt = new Map<string, ReadonlySet<number>>();
+  const drawn = (place: string, contents: Iterable<number>): ReadonlySet<number> => {
+    const known = drawnAt.get(place) ?? drawnObjects(scan, contents);
+    drawnAt.set(place, known);
+    return known;
+  };
+  for (const [key, selected] of scan.selected) {
+    const drawing = selected.filter(
+      ({ content, place }) =>
+        scan.pages.has(content) || scan.carriers.has(content) || drawn('', scan.carriers).has(content) || drawn(place, pagesAt.get(place) ?? []).has(content),
+    );
+    const reading = readingForAll(new Set(drawing.map(each => each.reading)));
+    if (reading !== undefined) {
+      chosen.set(key, reading);
+    } else if (drawing.length > 0) {
+      throw new UnsupportedFeatureError('a soft mask is selected with resources that convert its group differently', 'shared-carrier');
+    }
+  }
+  return chosen;
 };
 
 /** The object of `plan`, which is written once with each of its subfunctions, as `written` holds the objects written so far. */
@@ -938,14 +1104,14 @@ class MaskWriter {
   }
 
   /**
-   * Makes every mask dictionary follow its group where the document holds it, so that whatever selects it reads it changed, a glyph through the resources of its font as well as a page.
+   * Makes every mask dictionary follow its group where the document holds it, the one that `selected` gives it by `placeKey` or else the first of its object, so that whatever selects it reads it changed, a glyph through the resources of its font as well as a page.
    * ISO 32000-1:2008, 11.6.5.2, Table 144: G names the group and BC is a colour in its colour space.
    */
-  masks(copies: ReadonlyMap<MaskGroup, PdfReference>): void {
+  masks(copies: ReadonlyMap<MaskGroup, PdfReference>, selected: ReadonlyMap<string, CmykGroup | undefined>): void {
     const { document, internals, groups } = this.scan;
     const edits = new PlaceEdits(document, internals);
-    for (const { place, group, subtype } of this.scan.masks.values()) {
-      const planned = groups.get(groupKey(group, subtype === 'Alpha' ? 'DeviceCMYK' : 'DeviceGray'));
+    for (const [key, { place, group, subtype }] of this.scan.masks) {
+      const planned = selected.get(key) ?? groups.get(groupKey(group, subtype === 'Alpha' ? 'DeviceCMYK' : 'DeviceGray'));
       const copy = planned === undefined ? undefined : copies.get(planned);
       const current = planned === undefined ? undefined : dictionaryAt(internals, place);
       if (planned === undefined || current === undefined) {
@@ -1101,7 +1267,7 @@ class MaskWriter {
     return resources;
   }
 
-  // A group stream that is also drawn with Do or as a carrier keeps its own content for that use, so the mask gets the converted group as a new object; copies are written first, from the entries that the group itself then loses.
+  // A group stream that is also drawn with Do or as a carrier keeps its own content for that use, so the mask gets the converted group as a new object; so does one that converts in more than one way, but for the first. Copies are written first, from the entries that the group itself then loses.
   groups(copies: ReadonlyMap<MaskGroup, PdfReference>): void {
     const inPlace = [...this.scan.groups.values()].filter(plan => !copies.has(plan));
     for (const plan of [...copies.keys(), ...inPlace]) {
@@ -1127,13 +1293,38 @@ class MaskWriter {
 }
 
 const preparation = (scan: MaskScan): LuminosityPreparation => {
-  const groups = [...scan.groups.values()];
-  const drawn = drawnObjects(scan);
-  // The object itself becomes the group of its luminosity masks unless something draws it, and of its alpha masks unless a luminosity mask also reads it.
-  const copied = ({ reference: { objectNumber }, outputSpace }: MaskGroup): boolean =>
-    drawn.has(objectNumber) ||
-    scan.carriers.has(objectNumber) ||
-    (outputSpace === 'DeviceCMYK' && (scan.kept.has(objectNumber) || scan.groups.has(groupKey(objectNumber, 'DeviceGray'))));
+  const plan = ({ groupForm }: AlphaReading): CmykGroup => planAlphaGroup(scan, groupForm, alphaContent(scan, groupForm));
+  const chosen = chosenReadings(scan);
+  const plans = new Map(Array.from(new Set(chosen.values()), reading => [reading, plan(reading)] as const));
+  const others = new Set<MaskGroup>();
+  for (const planned of plans.values()) {
+    const key = groupKey(planned.reference.objectNumber, 'DeviceCMYK');
+    if (scan.groups.has(key)) {
+      others.add(planned);
+    } else {
+      scan.groups.set(key, planned);
+    }
+  }
+  // An object that no page draws anything with is converted as what first selects it reads it.
+  for (const [first] of scan.selected.values()) {
+    const key = first === undefined ? undefined : groupKey(first.reading.groupForm.reference.objectNumber, 'DeviceCMYK');
+    if (first !== undefined && key !== undefined && !scan.groups.has(key)) {
+      scan.groups.set(key, plan(first.reading));
+    }
+  }
+  const selected = new Map(Array.from(chosen, ([key, reading]) => [key, plans.get(reading)] as const));
+  const groups = [...scan.groups.values(), ...others];
+  const drawn = drawnObjects(scan, [...scan.pages.keys(), ...scan.carriers]);
+  // The object itself becomes the group of its luminosity masks unless something draws it, and of its alpha masks, or of those that its first plan serves, unless a luminosity mask also reads it.
+  const copied = (plan: MaskGroup): boolean => {
+    const { objectNumber } = plan.reference;
+    return (
+      drawn.has(objectNumber) ||
+      scan.carriers.has(objectNumber) ||
+      others.has(plan) ||
+      (plan.outputSpace === 'DeviceCMYK' && (scan.kept.has(objectNumber) || scan.groups.has(groupKey(objectNumber, 'DeviceGray'))))
+    );
+  };
   return {
     groupNumbers: new Set([...groups.flatMap(plan => (copied(plan) ? [] : [plan.reference.objectNumber])), ...scan.kept]),
     changed: groups.length,
@@ -1147,7 +1338,7 @@ const preparation = (scan: MaskScan): LuminosityPreparation => {
       const copies = new Map(groups.flatMap(plan => (copied(plan) ? [[plan, scan.document.object({ kind: 'null' })] as const] : [])));
       const writer = new MaskWriter(scan);
       // The masks inside a group are changed before its resources are copied, so that the copies hold them changed.
-      writer.masks(copies);
+      writer.masks(copies, selected);
       writer.grayObjects();
       writer.groups(copies);
       writer.finish();
@@ -1163,11 +1354,13 @@ export const luminosityScan = (document: LoadedDocument, internals: DocumentInte
     internals,
     options,
     groups: new Map(),
+    alphaReadings: new Map(),
+    selected: new Map(),
     masks: new Map(),
     kept: new Set(),
     approximated: new Set(),
     carriers: new Set(),
-    pages: [],
+    pages: new Map(),
     draws: new Map(),
     refusals: [],
     spaces: spaceCache(),

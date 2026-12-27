@@ -175,6 +175,11 @@ const info = ['Info', pdfLiteralString('x')] as const;
 
 const lzwImage = 'BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW ID\nX\nEI';
 
+// The ColorSpace resources that name `space` /Z, and a Type 3 font whose glyph descriptions object 7 names, with `resources` in its dictionary.
+const spaces = (space: string): string => `/ColorSpace<</Z/${space}>>`;
+const type3 = (resources: string): string =>
+  `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs 7 0 R/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]${resources}>>`;
+
 describe('pdfx structural checker', () => {
   it('checks a stream at the resolution limit and reports an over-deep stream as unreadable', () => {
     const catalog = '/Private 10 0 R';
@@ -916,6 +921,107 @@ describe('pdfx structural checker', () => {
     ])('finds LZW in an inline image inside %s', (_, page, extra) => {
       // ISO 32000-1:2008, 8.9.7: inline images occur in any content stream, including forms, patterns, appearances and glyph descriptions.
       expect(statusOf(prepared({ page, extra }), 'X4-LZW')).toBe('violation');
+    });
+
+    // ISO 32000-1:2008, 7.8.3, 8.9.3 and 8.9.7: the size of the space the resources name /Z measures the data of an inline image. Twelve bytes of four RGB samples hold an EI after the fourth, where one component a sample ends them.
+    describe('after an inline image in a space the resources name', () => {
+      // Of one component, a comment hides the LZW image after the data.
+      const hiding = `BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI%xxxx EI ${lzwImage.replaceAll('\n', ' ')} 1 0 0 rg`;
+      // Of one component, the data ends before a hexadecimal string that cannot be read.
+      const unreadable = 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI';
+      const form = '/Type/XObject/Subtype/Form/BBox[0 0 1 1]';
+
+      it.each<[string, string, ReadonlyArray<TestObject>]>([
+        ['a page', `/Resources<<${spaces('DeviceRGB')}>>/Contents 4 0 R`, [{ number: 4, body: streamBody('', hiding) }]],
+        [
+          'a form with Resources of its own',
+          `/Resources<<${spaces('DeviceGray')}/XObject<</F 5 0 R>>>>`,
+          [{ number: 5, body: streamBody(`${form}/Resources<<${spaces('DeviceRGB')}>>`, hiding) }],
+        ],
+        ['a form without Resources', `/Resources<<${spaces('DeviceRGB')}/XObject<</F 5 0 R>>>>`, [{ number: 5, body: streamBody(form, hiding) }]],
+        ...[
+          ['5 0 R/G 6 0 R', 'the last'],
+          ['6 0 R/G 5 0 R', 'the first'],
+        ].map(([fonts, which]): [string, string, ReadonlyArray<TestObject>] => [
+          `a glyph description of two fonts, ${String(which)} giving the space three components`,
+          `/Resources<<${spaces('DeviceGray')}/Font<</F ${String(fonts)}>>>>`,
+          [
+            { number: 5, body: type3('') },
+            { number: 6, body: type3(`/Resources<<${spaces('DeviceRGB')}>>`) },
+            { number: 7, body: '<</a 8 0 R>>' },
+            { number: 8, body: streamBody('', `1 0 d0 ${hiding}`) },
+          ],
+        ]),
+      ])('finds the LZW filter in %s', (_, page, extra) => {
+        expect(statusOf(raw({ page, extra }), 'X4-LZW')).toBe('violation');
+      });
+
+      // Two pages, of which the first gives the space one component and the second three, and form 9, which takes the resources of the page that names it.
+      const pages = (first: string, second: string, content: string): LoadedDocument =>
+        loadDocument(
+          buildPdf([
+            {
+              xref: 'classic',
+              objects: [
+                { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+                { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 9 9]>>' },
+                { number: 3, body: `<</Type/Page/Parent 2 0 R/Resources<<${spaces('DeviceGray')}${first}>>/Next 4 0 R>>` },
+                { number: 4, body: `<</Type/Page/Parent 2 0 R/Resources<<${spaces('DeviceRGB')}${second}>>/Previous 3 0 R>>` },
+                { number: 9, body: streamBody(form, content) },
+              ],
+              trailer: '/Root 1 0 R',
+            },
+          ]).bytes,
+        );
+
+      it.each<[string, string, string, string, 'passed' | 'violation' | 'not-checked']>([
+        ['an LZW image that only the page of three shows', '', '/XObject<</F 9 0 R>>', hiding, 'violation'],
+        ['an LZW image that only the page of three would show', '/XObject<</F 9 0 R>>', '', hiding, 'passed'],
+        ['content that only the page of one cannot read', '/XObject<</F 9 0 R>>', '', unreadable, 'not-checked'],
+        ['content that only the page of one could not read', '', '/XObject<</F 9 0 R>>', unreadable, 'passed'],
+        ['content that the page of one names and cannot read', '/XObject<</F 9 0 R>>', '/XObject<</F 9 0 R>>', unreadable, 'passed'],
+        ['an LZW image that no page can show and the page of three would', '/Properties<</F 9 0 R>>', '', hiding, 'violation'],
+      ])('reads a form without Resources as the pages that reach it do, with %s', (_, first, second, content, status) => {
+        expect(statusOf(pages(first, second, content), 'X4-LZW')).toBe(status);
+      });
+
+      // The page of three components reaches the glyph through the font with Resources alone, which give the space one.
+      it('reads a glyph description that fonts with and without Resources share as the pages with the latter do', () => {
+        const [own = '', inherited = ''] = [`/Resources<<${spaces('DeviceGray')}>>`, ''].map(
+          resources => `/Font<</F ${type3(resources).replace('7 0 R', '<</a 9 0 R>>')}>>`,
+        );
+        expect([statusOf(pages(inherited, own, `1 0 d0 ${hiding}`), 'X4-LZW'), statusOf(pages(own, inherited, `1 0 d0 ${hiding}`), 'X4-LZW')]).toStrictEqual([
+          'passed',
+          'violation',
+        ]);
+      });
+
+      // Reading each form with the resources of every page would take more than the default maxProcessedBytes.
+      it('checks thousands of pages that each paint a form of their own without Resources', () => {
+        const count = 3000;
+        const numbers = Array.from({ length: count }, (_, page) => 10 + 2 * page);
+        const lastOf = (last: string): LoadedDocument =>
+          loadDocument(
+            buildPdf([
+              {
+                xref: 'classic',
+                objects: [
+                  { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+                  {
+                    number: 2,
+                    body: `<</Type/Pages/Kids[${numbers.map(number => `${String(number)} 0 R`).join(' ')}]/Count ${String(count)}/MediaBox[0 0 9 9]>>`,
+                  },
+                  ...numbers.flatMap((number, page) => [
+                    { number, body: `<</Type/Page/Parent 2 0 R/Resources<<${spaces('DeviceRGB')}/XObject<</F ${String(number + 1)} 0 R>>>>>>` },
+                    { number: number + 1, body: streamBody(form, page === count - 1 ? last : 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcdefghijkl EI') },
+                  ]),
+                ],
+                trailer: '/Root 1 0 R',
+              },
+            ]).bytes,
+          );
+        expect([statusOf(lastOf('0 0 1 1 re f'), 'X4-LZW'), statusOf(lastOf(hiding), 'X4-LZW')]).toStrictEqual(['passed', 'violation']);
+      });
     });
 
     it.each<[string, string, 'not-checked' | 'passed']>([

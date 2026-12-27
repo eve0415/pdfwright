@@ -6,12 +6,16 @@ import type { DocumentMetadata } from '../metadata/readMetadata.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { pageContent } from '../content/pageContent.ts';
+import { PageScopes } from '../content/pageScopes.ts';
+import { SpaceReadings } from '../content/spaceReadings.ts';
 import { requireInternals, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
-import { readPageRectangle, statedBox } from '../document/loadedPage.ts';
+import { effectiveResources, readPageRectangle, statedBox } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -22,6 +26,7 @@ import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { dictionaryOf, nameEquals, nameOf, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { directValues, readContentByteSpans } from '../parse/contentOperations.ts';
 import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
@@ -350,6 +355,13 @@ type Forbidden = (value: PdfObject, name: NameReader) => boolean;
 type Stream = Extract<PdfObject, { kind: 'stream' }>;
 type Dictionary = Extract<PdfObject, { kind: 'dictionary' }>;
 
+/** A content stream other than a page's, as it is named, and the Resources entry its names are looked up in, its own or its font's; where that names no dictionary, they are looked up in the page's (ISO 32000-1:2008, 7.8.3 and 9.6.5, Table 112). */
+interface ContentStream {
+  readonly stream: Stream;
+  readonly reference: PdfDirectObject | undefined;
+  readonly resources: PdfDirectObject | undefined;
+}
+
 // Whether a rule found a forbidden value among the reachable objects, and how many references the loader refused while it looked.
 interface Scan {
   readonly found: boolean;
@@ -396,8 +408,8 @@ const hasName = (context: Context, value: PdfDirectObject | undefined, expected:
   return nameOf(resolved) === expected;
 };
 
-const inlineLzw = (context: Context, bytes: StreamBytes | ReadonlyArray<StreamBytes>): boolean => {
-  for (const operation of readContentByteSpans(bytes, context.internals.maxNesting)) {
+const inlineLzw = (context: Context, bytes: StreamBytes | ReadonlyArray<StreamBytes>, components: SpaceComponents): boolean => {
+  for (const operation of readContentByteSpans(bytes, context.internals.maxNesting, undefined, components)) {
     if (operation.inlineImage === undefined) {
       continue;
     }
@@ -429,8 +441,15 @@ const visitValues = (object: PdfObject | undefined, visit: (value: PdfObject) =>
   }
 };
 
+const withOwnResources = (reference: PdfDirectObject | undefined, stream: Stream): ContentStream => ({
+  stream,
+  reference,
+  resources: stream.dictionary.get(key('Resources')),
+});
+
 // ISO 32000-1:2008, 7.8.2 and 8.9.7: inline images occur in content streams, which are page contents, form XObjects, tiling patterns, annotation appearance streams and Type 3 glyph descriptions.
 // Glyph descriptions are found through the CharProcs of a Type 3 font (9.6.5, Table 112), and appearance streams through an annotation's AP entry (12.5.5, Table 168), whether or not their own dictionary carries a Subtype.
+// Each comes with the resource dictionary its names are looked up in: its own, or for a glyph description its font's. One that fonts with different Resources share comes once with each.
 // The walk keeps only the numbers of the objects that are, or hold a dictionary that may name, a content stream, and reads those objects again one at a time when the LZW rule asks, so that the content streams of a large file are never in memory together: forms and tiling patterns in the order of the reachable objects, then glyphs and appearances from the last object to the first.
 const contentStreams = (context: Context) => {
   const { objects } = context.internals;
@@ -448,9 +467,10 @@ const contentStreams = (context: Context) => {
   const forms: Array<PdfReference> = [];
   // By object number, since one object can hold several such dictionaries.
   const holders = new Map<number, PdfReference>();
-  const streams = function* (): Generator<Stream> {
+  const resourcesKey = key('Resources');
+  const streams = function* (): Generator<ContentStream> {
     // The objects read already in each place that names one, so that an object many dictionaries name is read once there. One dictionary can stand in several places, each of which reaches other streams through it.
-    const read = { glyphs: new Set<number>(), appearances: new Set<number>(), appearance: new Set<number>(), entry: new Set<number>() };
+    const read = { appearances: new Set<number>(), appearance: new Set<number>(), entry: new Set<number>() };
     // A stream is a content stream both as an appearance and as an entry, so one read in either place, or as a form, is read in neither again.
     const readStream = (objectNumber: number): void => {
       read.appearance.add(objectNumber);
@@ -470,11 +490,28 @@ const contentStreams = (context: Context) => {
       }
       return object;
     };
-    const streamsIn = function* (entries: PdfDictionaryEntries | undefined): Generator<Stream> {
-      for (const [, entry] of entries?.entries() ?? []) {
-        const object = once('entry', entry);
-        if (object?.kind === 'stream') {
-          yield object;
+    // The CharProcs dictionaries walked, by object number, each with the object numbers of the Resources of the fonts that name it, or `page` for fonts without any; one that a font holds directly is of no other font.
+    const walked = new Map<number, Set<number | 'page' | undefined>>();
+    const glyphs = function* (font: PdfDictionaryEntries): Generator<ContentStream> {
+      const charProcs = font.get(charProcsKey);
+      const resources = font.get(resourcesKey);
+      const own = resources?.kind === 'reference' ? resources.objectNumber : undefined;
+      const place = own ?? (resources?.kind === 'dictionary' ? undefined : 'page');
+      const places = charProcs?.kind === 'reference' ? walked.get(charProcs.objectNumber) : undefined;
+      if (place !== undefined && places?.has(place) === true) {
+        return;
+      }
+      const procedures = dictionaryOf(objects.deref(charProcs));
+      if (places !== undefined) {
+        chargeItems(procedures?.size ?? 0);
+      }
+      if (charProcs?.kind === 'reference') {
+        walked.set(charProcs.objectNumber, (places ?? new Set()).add(place));
+      }
+      for (const [, entry] of procedures?.entries() ?? []) {
+        const stream = objects.deref(entry);
+        if (stream?.kind === 'stream') {
+          yield { stream, reference: entry, resources };
         }
       }
     };
@@ -482,7 +519,7 @@ const contentStreams = (context: Context) => {
       const object = objects.deref(form);
       if (object?.kind === 'stream' && isFormOrPattern(object.dictionary)) {
         readStream(form.objectNumber);
-        yield object;
+        yield withOwnResources(form, object);
       }
     }
     for (const holder of [...holders.values()].toReversed()) {
@@ -494,16 +531,21 @@ const contentStreams = (context: Context) => {
       });
       for (const entries of dictionaries) {
         if (subtypeOf(entries) === 'Type3') {
-          yield* streamsIn(dictionaryOf(once('glyphs', entries.get(charProcsKey))));
+          yield* glyphs(entries);
         }
         const appearances = dictionaryOf(once('appearances', entries.get(appearanceKey)));
         for (const name of ['N', 'R', 'D']) {
           // Table 168: each appearance is a stream, or a subdictionary of streams keyed by appearance state.
-          const appearance = once('appearance', appearances?.get(key(name)));
+          const named = appearances?.get(key(name));
+          const appearance = once('appearance', named);
           if (appearance?.kind === 'stream') {
-            yield appearance;
-          } else if (appearance?.kind === 'dictionary') {
-            yield* streamsIn(appearance.entries);
+            yield withOwnResources(named, appearance);
+          }
+          for (const [, entry] of appearance?.kind === 'dictionary' ? appearance.entries.entries() : []) {
+            const state = once('entry', entry);
+            if (state?.kind === 'stream') {
+              yield withOwnResources(entry, state);
+            }
           }
         }
       }
@@ -547,7 +589,7 @@ interface Walk {
   readonly embedded: Scan;
   readonly external: Scan;
   // Throws what reading them throws.
-  readonly contentStreams: () => Iterable<Stream>;
+  readonly contentStreams: () => Iterable<ContentStream>;
 }
 
 // Every rule that searches the reachable objects does so in this one walk, which resolves each object once and keeps none of them.
@@ -620,30 +662,112 @@ const globalCheck = (context: Context, scanOf: (walk: Walk) => Scan, what: strin
   return passed(`no ${what} was found in reachable objects`);
 };
 
+/** What reading a content stream finds: an inline image with an LZW filter or none, that its data cannot be decoded, or the error that stopped it. */
+type LzwReading = 'found' | 'none' | 'undecodable' | PdfwrightError;
+
+// The dictionary a value names, or undefined where it names none or cannot be read, which leaves names to the page's resources as content interpretation does.
+const readableEntries = (read: () => PdfDictionaryEntries | undefined): PdfDictionaryEntries | undefined => {
+  try {
+    return read();
+  } catch (error: unknown) {
+    if (!isUnreadableObject(error)) {
+      throw error;
+    }
+    return undefined;
+  }
+};
+
+/**
+ * Finds whether content streams hold an inline image with an LZW filter, each read once for each size that the resources its names are looked up in give a space its inline images name (ISO 32000-1:2008, 8.9.7).
+ * A stream that takes its resources from the page (7.8.3) is read as the pages that reach it read it, or one that none reaches as any page would. A page can name a form it does not paint, so an LZW filter that one of them finds counts first, and one that cannot read the stream counts only where none can.
+ */
+const lzwReader = (context: Context): ((content: ContentStream) => LzwReading) => {
+  const { internals } = context;
+  const { objects, pages } = internals;
+  // By object number, since fonts with different Resources can share a glyph description.
+  const known = new Map<number, SpaceReadings<LzwReading>>();
+  let scopes: PageScopes | undefined;
+  return ({ stream, reference, resources }) => {
+    const target = reference?.kind === 'reference' ? reference : undefined;
+    const readings = (target === undefined ? undefined : known.get(target.objectNumber)) ?? new SpaceReadings<LzwReading>();
+    if (target !== undefined) {
+      known.set(target.objectNumber, readings);
+    }
+    const read = (components: SpaceComponents): LzwReading => {
+      try {
+        const bytes = decodedBytes(internals, stream);
+        if (typeof bytes === 'string') {
+          return 'undecodable';
+        }
+        return inlineLzw(context, bytes, components) ? 'found' : 'none';
+      } catch (error: unknown) {
+        if (error instanceof PdfwrightError && !mustPropagate(error)) {
+          return error;
+        }
+        throw error;
+      }
+    };
+    const own = (): PdfDictionaryEntries | undefined => readableEntries(() => dictionaryOf(objects.deref(resources)));
+    const [firstPage] = pages;
+    const first = readings.read(
+      inlineSpaceComponents(
+        value => objects.deref(value),
+        () => own() ?? (firstPage === undefined ? undefined : effectiveResources(objects, firstPage)),
+      ),
+      read,
+    );
+    if (!readings.dependent || own() !== undefined) {
+      return first;
+    }
+    scopes ??= new PageScopes(internals);
+    const reaching = (target === undefined ? undefined : scopes.of(target)) ?? scopes.every;
+    let found: LzwReading | undefined;
+    for (const { value } of reaching === undefined ? [] : readings.each(reaching, read)) {
+      if (value === 'found') {
+        return value;
+      }
+      if (found === undefined || value === 'none') {
+        found = value;
+      }
+    }
+    return found ?? first;
+  };
+};
+
 const lzw: Check = context => {
   const streams = globalCheck(context, walk => walk.lzw, 'LZWDecode filter');
   if (streams.status !== 'passed') {
     return streams;
   }
+  const { internals } = context;
+  const { objects } = internals;
   try {
-    for (const page of context.internals.pages) {
-      const content = pageContent(context.internals, page);
+    for (const page of internals.pages) {
+      const content = pageContent(internals, page);
       if (content.problems.length > 0) {
         return unchecked('PDF/X-4 prohibits LZW, and this rule cannot check inline images because page content could not be read');
       }
-      if (inlineLzw(context, content.streams)) {
+      const components = inlineSpaceComponents(
+        value => objects.deref(value),
+        () => effectiveResources(objects, page),
+      );
+      if (inlineLzw(context, content.streams, components)) {
         return violation('LZW filter was found in an inline image');
       }
     }
-    for (const object of context.walk().contentStreams()) {
-      const bytes = decodedBytes(context.internals, object);
-      if (typeof bytes === 'string') {
+    const read = lzwReader(context);
+    for (const content of context.walk().contentStreams()) {
+      const found = read(content);
+      if (found === 'undecodable') {
         return unchecked(
           'PDF/X-4 prohibits LZW, and this rule cannot check inline images because form, pattern, glyph or appearance content could not be read',
         );
       }
-      if (inlineLzw(context, bytes)) {
+      if (found === 'found') {
         return violation('LZW filter was found in an inline image');
+      }
+      if (found !== 'none') {
+        throw found;
       }
     }
   } catch (error: unknown) {

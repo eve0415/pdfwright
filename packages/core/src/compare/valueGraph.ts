@@ -1,15 +1,17 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
+import type { PageEntry } from '../document/pageTree.ts';
 import type { StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
-import type { Found, GraphFinding, LinkPlace, PairPlace, Place } from './valuePlace.ts';
+import type { Found, GraphFinding, LinkPlace, PairPlace, Place, Resting } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
+import { inherited } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { unsupportedFilter } from '../filter/filterPlan.ts';
 import { createMd5 } from '../hash/md5.ts';
@@ -32,7 +34,7 @@ import { followReferences } from './followReferences.ts';
 import { untilEdited } from './untilEdited.ts';
 import { linkPlace, rootPlace } from './valuePlace.ts';
 
-export interface Mismatch {
+export interface Mismatch extends Resting {
   readonly place: Place;
   readonly a: ValueSummary;
   readonly b: ValueSummary;
@@ -61,6 +63,7 @@ const DATA_COMPARED_ELSEWHERE = new Set(['LastModified']);
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const RESOURCES = pdfName('Resources').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const CHAR_PROCS = 'CharProcs';
@@ -178,8 +181,18 @@ const scalarEqual = (left: Value, right: Value): boolean => {
 // The outcome of a pair whose whole graph compared equal.
 const EQUAL: unique symbol = Symbol('equal');
 
-/** The outcomes of pairs compared since the last edit, by what names their values. One that differs is kept as its place, whose component tells how. */
-type Outcomes = Map<string, PairPlace | typeof EQUAL>;
+/** The outcome of a pair. One that differs is kept as its place, whose component tells how. */
+type Outcome = PairPlace | typeof EQUAL;
+
+/** The outcomes of pairs compared since the last edit, by what names their values. */
+type Outcomes = Map<string, Outcome>;
+
+/** A colour space that an inline image names in the resources of the page, and the number of components they give it. */
+interface AskedSpace {
+  readonly side: 'a' | 'b';
+  readonly space: PdfDirectObject;
+  readonly count: number | undefined;
+}
 
 /** A pair of values under comparison. */
 interface Pair {
@@ -193,7 +206,21 @@ interface Pair {
   readonly foundBefore: number;
   /** The lowest index of an unfinished pair that it leads back to. */
   lowest: number;
+  readonly onPage: OnPage | undefined;
+  /** Where it leads to content that names spaces in the resources of a page, those of the walk's page, by document and name; what comparing it finds depends on their sizes. */
+  asked: Map<string, AskedSpace> | undefined;
 }
+
+/**
+ * What comparing a pair found on a page, which holds for every page whose resources give each space asked for the same number of components.
+ * Inline images of content without Resources of its own name spaces in those of the page, whose sizes decide where their data ends (ISO 32000-1:2008, 7.8.3 and 8.9.7).
+ */
+interface PageOutcome {
+  readonly asked: ReadonlyMap<string, AskedSpace>;
+  readonly outcome: Outcome;
+}
+
+const NOTHING_ASKED: ReadonlyMap<string, AskedSpace> = new Map<string, AskedSpace>();
 
 /**
  * What a walk asks of two values:
@@ -267,6 +294,10 @@ export interface GraphContext {
   readonly pagesB: ReadonlyMap<string, number>;
   /** The outcomes in each mode of the pairs compared since either document was last edited, so that an object many pages share is compared once. */
   readonly outcomes: () => Readonly<Record<GraphMode, Outcomes>>;
+  /** Those of them that depend on the page, by the key of the pair and how it belongs to the page. */
+  readonly pageOutcomes: () => Map<string, Array<PageOutcome>>;
+  /** The pairs of contents that take their resources from the page and that some page read in both documents, by key and by the edits made before: a page can name content that it does not paint, so where another cannot read a pair, only a pair that is not among these differs there. */
+  readonly readPairs: Set<string>;
   /** The pairs of content streams found stored the same since either document was last edited, by the references to them, so that a stream many pages share is compared once. */
   readonly storedContent: () => Set<string>;
   readonly sites: SiteNames;
@@ -280,6 +311,8 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   pagesA: pageNumbers(a),
   pagesB: pageNumbers(b),
   outcomes: untilEdited([a.objects, b.objects], () => ({ value: new Map(), raw: new Map(), exact: new Map() })),
+  pageOutcomes: untilEdited([a.objects, b.objects], () => new Map<string, Array<PageOutcome>>()),
+  readPairs: new Set(),
   storedContent: untilEdited([a.objects, b.objects], () => new Set<string>()),
   sites: new SiteNames(),
   storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
@@ -287,12 +320,25 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
 
 type StreamObject = Extract<PdfObject, { kind: 'stream' }>;
 
-// The components of the spaces that inline images of a form or tiling pattern name in its own Resources (ISO 32000-1:2008, 7.8.3 and 8.9.7).
-const ownSpaceComponents = ({ objects }: DocumentInternals, stream: StreamObject): SpaceComponents =>
+/** The sizes of the colour spaces that the page's resources name, read only at an inline image that names one (ISO 32000-1:2008, 7.7.3.4 and 8.9.7). */
+export const pageSpaceComponents = ({ objects }: DocumentInternals, page: PageEntry): SpaceComponents =>
   inlineSpaceComponents(
     value => objects.deref(value),
-    () => dictionaryOf(objects.deref(stream.dictionary.get(RESOURCES))),
+    () => dictionaryOf(objects.deref(inherited(objects, page, { key: RESOURCES })?.value)),
   );
+
+/** The sizes of the colour spaces that the resources of a page name in each document. */
+type PageComponents = Readonly<Record<'a' | 'b', SpaceComponents>>;
+
+/** Whether the sizes that reading content asked the resources of the page for were known, none being asked when empty. */
+type PageSizes = Set<'known' | 'unknown'>;
+
+/** The Resources that the glyph procedures of a pair of Type 3 fonts look names up in, undefined where a font has none and they take the page's (ISO 32000-1:2008, 9.6.5, Table 112), and a key that two pairs of fonts share only when theirs name the same colour spaces. */
+interface FontResources {
+  readonly a: PdfDictionaryEntries | undefined;
+  readonly b: PdfDictionaryEntries | undefined;
+  readonly key: string;
+}
 
 interface EntryPair {
   readonly left: PdfDictionaryEntries;
@@ -301,14 +347,41 @@ interface EntryPair {
   readonly skip?: ReadonlySet<string>;
   /** The role of the value under a key. */
   readonly roleOf?: ((key: string) => Role | undefined) | undefined;
+  /** For a font or its CharProcs dictionary, what the glyph procedures look names up in. */
+  readonly font?: FontResources | undefined;
+  readonly onPage: OnPage | undefined;
 }
 
 /** What a value is only by where it is: a Type 3 font's CharProcs dictionary, or a glyph procedure in one; an owner's PieceInfo, or the data dictionary of an application in one, whose LastModified is left out. */
 type Role = 'glyphs' | 'glyph' | 'pieceInfo' | 'pieceData';
 
+/** How a value belongs to the page a walk is for: the page's dictionary, its Annots array, an annotation in it, or what the page paints, its resources and the appearances of its annotations (ISO 32000-1:2008, 12.5.5, Table 168). An annotation leads to others, such as those of its field on other pages, whose appearances this page does not paint. */
+type OnPage = 'page' | 'annotations' | 'annotation' | 'painted';
+
+/** What a value is by where it is: its role, with the role `glyphs` or `glyph` the Resources of the font, and how it belongs to the page. */
+interface Standing {
+  readonly role?: Role | undefined;
+  readonly font?: FontResources | undefined;
+  readonly onPage?: OnPage | undefined;
+}
+
+// How the entry of a dictionary under `key`, or without one the item of an array, belongs to the page.
+const within = (onPage: OnPage | undefined, key?: string): OnPage | undefined => {
+  if (onPage === 'painted') {
+    return onPage;
+  }
+  if (key === undefined) {
+    return onPage === 'annotations' ? 'annotation' : undefined;
+  }
+  if (onPage === 'page' && key === 'Annots') {
+    return 'annotations';
+  }
+  return onPage === 'annotation' && key === 'AP' ? 'painted' : undefined;
+};
+
 type Task =
-  | { readonly kind: 'compare'; readonly left: Value; readonly right: Value; readonly place: Place; readonly role?: Role | undefined }
-  | { readonly kind: 'data'; readonly left: StreamObject; readonly right: StreamObject; readonly place: Place; readonly role: Role | undefined }
+  | ({ readonly kind: 'compare'; readonly left: Value; readonly right: Value; readonly place: Place } & Standing)
+  | ({ readonly kind: 'data'; readonly left: StreamObject; readonly right: StreamObject; readonly place: Place } & Standing)
   | { readonly kind: 'close' };
 
 const UNREADABLE = Symbol('unreadable');
@@ -329,7 +402,7 @@ interface Visit {
 
 /**
  * Compares two value graphs after resolving references, never by object number; dictionaries compare as key sets with null values absent.
- * Each pair of values of which one at least is an indirect object is compared once in a comparison, which ends cycles: a pair already under comparison counts as equal, and pairs that lead to each other are finished together, by Tarjan's algorithm for strongly connected components.
+ * Each pair of values of which one at least is an indirect object is compared once in a comparison, or, where content it leads to names a colour space in the resources of its page, once for each number of components pages give the space (PageOutcome), which ends cycles: a pair already under comparison counts as equal, and pairs that lead to each other are finished together, by Tarjan's algorithm for strongly connected components.
  * Every walk that reaches a difference reports it once, so each page that shares an object with others reports the differences in it, from what the first of them found.
  * The walk keeps its own work list, so deep reference chains such as long outlines need no call stack.
  */
@@ -351,24 +424,33 @@ export class ValueGraph {
   private opened = 0;
   /** What names the values this walk started from. */
   private start: readonly [string, string] = ['', ''];
+  /** The sizes of the spaces that the resources of the page the walk is for name, which content without Resources of its own names. */
+  private readonly page: PageComponents | undefined;
 
-  constructor(context: GraphContext, report: GraphReport, mode: GraphMode = 'value') {
+  /** `pages` gives the page of each document that the values belong to. */
+  constructor(context: GraphContext, report: GraphReport, mode: GraphMode = 'value', pages?: readonly [PageEntry, PageEntry]) {
     this.context = context;
     this.mode = mode;
     this.report = report;
+    if (pages !== undefined) {
+      const [a, b] = pages;
+      this.page = { a: pageSpaceComponents(context.a, a), b: pageSpaceComponents(context.b, b) };
+    }
   }
 
+  /** Compares two values; those of a walk for a page are what the page paints. */
   compare(left: Value, right: Value, path: ValuePath, role?: Role): void {
     const { sites } = this.context;
     this.start = [isContainer(left) ? sites.ofStart(left) : '', isContainer(right) ? sites.ofStart(right) : ''];
-    this.tasks.push({ kind: 'compare', left, right, place: rootPlace(path), role });
+    this.tasks.push({ kind: 'compare', left, right, place: rootPlace(path), role, onPage: this.page === undefined ? undefined : 'painted' });
     this.run();
   }
 
-  /** Compares two dictionaries entry by entry, leaving out keys listed in `skip`. */
+  /** Compares two dictionaries entry by entry, leaving out keys listed in `skip`; those of a walk for a page are the page's. */
   entries({ left, right, path, skip }: DictionaryPair): void {
     this.start = [this.context.sites.ofStart(left), this.context.sites.ofStart(right)];
-    this.pushEntries({ left, right, place: rootPlace(path), ...(skip === undefined ? null : { skip }) });
+    const onPage = this.page === undefined ? undefined : 'page';
+    this.pushEntries({ left, right, place: rootPlace(path), onPage, ...(skip === undefined ? null : { skip }) });
     this.run();
   }
 
@@ -377,21 +459,74 @@ export class ValueGraph {
       if (task.kind === 'close') {
         this.close();
       } else if (task.kind === 'data') {
-        this.data([task.left, task.right], task.place, task.role);
+        this.data([task.left, task.right], task.place, task);
       } else {
-        this.step([task.left, task.right], task.place, task.role);
+        this.step([task.left, task.right], task.place, task);
       }
     }
   }
 
+  // The outcome that depends on the page kept for the pair `key` names where this page gives the spaces it asked for the same sizes; a pair that belongs to no page takes that of the last page to find one.
+  private keptForPage(key: string, onPage: OnPage | undefined): Outcome | undefined {
+    const pageOutcomes = this.context.pageOutcomes();
+    if (this.mode !== 'value' || pageOutcomes.size === 0) {
+      return undefined;
+    }
+    const kept = pageOutcomes.get(`${key}|${onPage ?? ''}`)?.find(({ asked }) => {
+      chargeItems(asked.size + 1);
+      return Array.from(asked.values()).every(({ side, space, count }) => this.page?.[side](space) === count);
+    });
+    // Asking the page for the sizes reads its resources, during which an edit can be made that puts what was kept out of use.
+    if (kept === undefined || this.context.pageOutcomes() !== pageOutcomes) {
+      return undefined;
+    }
+    this.asks(kept.asked);
+    return kept.outcome;
+  }
+
+  private keepForPage({ key, onPage }: Pair, { asked, outcome }: PageOutcome): void {
+    const pageOutcomes = this.context.pageOutcomes();
+    pageOutcomes.set(`${key}|`, [{ asked: NOTHING_ASKED, outcome }]);
+    if (onPage !== undefined) {
+      const kept = `${key}|${onPage}`;
+      const outcomes = pageOutcomes.get(kept);
+      if (outcomes === undefined) {
+        pageOutcomes.set(kept, [{ asked, outcome }]);
+      } else {
+        outcomes.push({ asked, outcome });
+      }
+    }
+  }
+
+  // Notes that the innermost open pair leads to content that names the spaces given in the resources of the page, or, where none are, that belongs to no page.
+  private asks(spaces: ReadonlyMap<string, AskedSpace>): void {
+    const top = this.open.at(-1);
+    if (top === undefined) {
+      return;
+    }
+    top.asked ??= new Map<string, AskedSpace>();
+    chargeItems(spaces.size);
+    for (const [name, space] of spaces) {
+      top.asked.set(name, space);
+    }
+  }
+
   // Entries are pushed in reverse so that they are compared, and reported, in order.
-  private pushEntries({ left, right, place, skip = NONE_SKIPPED, roleOf }: EntryPair): void {
+  private pushEntries({ left, right, place, skip = NONE_SKIPPED, roleOf, font, onPage }: EntryPair): void {
     chargeItems(Math.max(entryCount(left), entryCount(right)));
     const tasks: Array<Task> = [];
     const add = (key: Uint8Array, pair: { readonly left: Value; readonly right: Value }): void => {
       const name = latin1(key);
       if (!holdsName(skip, name)) {
-        tasks.push({ kind: 'compare', ...pair, place: linkPlace(place, name), role: roleOf?.(name) });
+        const role = roleOf?.(name);
+        tasks.push({
+          kind: 'compare',
+          ...pair,
+          place: linkPlace(place, name),
+          role,
+          font: role === undefined ? undefined : font,
+          onPage: within(onPage, name),
+        });
       }
     };
     const { storedBytes } = this.context;
@@ -441,7 +576,7 @@ export class ValueGraph {
 
   private tell(found: Exclude<Found, { kind: 'pair' }>, place: Place): void {
     if (found.kind === 'mismatch') {
-      this.report.mismatch({ place, a: found.a, b: found.b });
+      this.report.mismatch({ place, a: found.a, b: found.b, unlessRead: found.unlessRead });
     } else {
       this.report.found({ ...found, place });
     }
@@ -492,7 +627,7 @@ export class ValueGraph {
   }
 
   // The place from which to compare a pair, or undefined when it needs no comparing; a pair that many places can lead to is opened, and closed once everything it leads to has been compared.
-  private enter([left, right]: readonly [Value, Value], place: Place, role: Role | undefined): Place | undefined {
+  private enter([left, right]: readonly [Value, Value], place: Place, { role, font, onPage }: Standing): Place | undefined {
     const sites = this.sites(left, right, place);
     if (sites === undefined) {
       return place;
@@ -500,14 +635,14 @@ export class ValueGraph {
     const outcomes = this.context.outcomes()[this.mode];
     const read = this.readWith([left, right], outcomes);
     // The name of a direct value says only where it is written, so a value read there before an edit is told from the one there now.
-    // A stream is compared as content in one role and by its bytes in another, and a dictionary with its LastModified or without it.
-    const key = [...sites.map((site, side) => (read[side] === outcomes ? site : `~${site}`)), role].join('|');
+    // A stream is compared as content in one role and by its bytes in another, a glyph procedure with the spaces its font's Resources name, and a dictionary with its LastModified or without it.
+    const key = [...sites.map((site, side) => (read[side] === outcomes ? site : `~${site}`)), role, font?.key].join('|');
     const unfinished = this.unfinishedByKey.get(key);
     if (unfinished !== undefined) {
       this.leadsBack(place, unfinished, unfinished.index);
       return undefined;
     }
-    const known = outcomes.get(key);
+    const known = outcomes.get(key) ?? this.keptForPage(key, onPage);
     if (known === EQUAL) {
       return undefined;
     }
@@ -522,6 +657,8 @@ export class ValueGraph {
       read,
       foundBefore: this.found.length,
       lowest: this.opened,
+      onPage,
+      asked: undefined,
     };
     this.opened++;
     this.open.push(pair);
@@ -581,6 +718,9 @@ export class ValueGraph {
     if (pair === undefined) {
       return;
     }
+    if (pair.asked !== undefined) {
+      this.asks(pair.asked);
+    }
     if (pair.lowest < pair.index) {
       this.leadsBack(pair.place.from, pair, pair.lowest);
       return;
@@ -596,8 +736,12 @@ export class ValueGraph {
       if (!equal) {
         member.place.component = component;
       }
-      if (current) {
-        outcomes.set(member.key, equal ? EQUAL : member.place);
+      const outcome = equal ? EQUAL : member.place;
+      // Every pair of the component leads to its first, which leads to whatever any of them does.
+      if (current && pair.asked !== undefined) {
+        this.keepForPage(member, { asked: pair.asked, outcome });
+      } else if (current) {
+        outcomes.set(member.key, outcome);
       }
     }
     if (equal) {
@@ -628,11 +772,11 @@ export class ValueGraph {
     }
   }
 
-  private step([left, right]: readonly [Value, Value], at: Place, role: Role | undefined): void {
+  private step([left, right]: readonly [Value, Value], at: Place, { role, font, onPage }: Standing): void {
     if (this.mode !== 'exact' && this.samePage(left, right, at)) {
       return;
     }
-    const place = this.enter([left, right], at, role);
+    const place = this.enter([left, right], at, { role, font, onPage });
     if (place === undefined) {
       return;
     }
@@ -646,13 +790,22 @@ export class ValueGraph {
     }
     if (a?.kind === 'dictionary' && b?.kind === 'dictionary') {
       const skip = role === 'pieceData' ? DATA_COMPARED_ELSEWHERE : NONE_SKIPPED;
-      this.pushEntries({ left: a.entries, right: b.entries, place, skip, roleOf: this.rolesIn(a.entries, role) });
+      const roleOf = this.rolesIn(a.entries, role);
+      this.pushEntries({
+        left: a.entries,
+        right: b.entries,
+        place,
+        skip,
+        roleOf,
+        font: font ?? (this.mode === 'value' && role === undefined && roleOf !== undefined ? this.fontResources([a.entries, b.entries], place) : undefined),
+        onPage,
+      });
     } else if (a?.kind === 'array' && b?.kind === 'array') {
-      this.items([a.items, b.items], place);
+      this.items([a.items, b.items], place, within(onPage));
     } else if (a?.kind === 'stream' && b?.kind === 'stream') {
       // Streams compare by dictionary, apart from the keys that describe the encoding unless the mode asks for them, then by data.
-      this.tasks.push({ kind: 'data', left: a, right: b, place, role });
-      this.pushEntries({ left: a.dictionary, right: b.dictionary, place, skip: this.mode === 'exact' ? LENGTH_KEY : STREAM_KEYS });
+      this.tasks.push({ kind: 'data', left: a, right: b, place, role, font, onPage });
+      this.pushEntries({ left: a.dictionary, right: b.dictionary, place, skip: this.mode === 'exact' ? LENGTH_KEY : STREAM_KEYS, onPage });
     } else if (!this.sameScalar(a, b)) {
       this.mismatch({ place, a: summarize(a), b: summarize(b) });
     }
@@ -667,6 +820,49 @@ export class ValueGraph {
       return () => 'pieceData';
     }
     return nameEquals(this.readable('a', entries.get(SUBTYPE)), 'Type3') ? key => (key === CHAR_PROCS ? 'glyphs' : undefined) : undefined;
+  }
+
+  // What the glyph procedures of the pair of fonts at `place` look names up in. Resources that name no colour space are alike for every font, and any others are told apart by what names them.
+  private fontResources([left, right]: readonly [PdfDictionaryEntries, PdfDictionaryEntries], place: Place): FontResources {
+    const own = (side: 'a' | 'b', font: PdfDictionaryEntries): { readonly entries: PdfDictionaryEntries | undefined; readonly key: string } => {
+      const value = font.get(RESOURCES);
+      const entries = dictionaryOf(this.readable(side, value));
+      if (entries === undefined) {
+        return { entries, key: 'page' };
+      }
+      return { entries, key: entries.has(COLOR_SPACE) ? (this.site(side === 'a' ? 0 : 1, value, linkPlace(place, 'Resources')) ?? '') : 'none' };
+    };
+    const [a, b] = [own('a', left), own('b', right)];
+    return { a: a.entries, b: b.entries, key: `${a.key}/${b.key}` };
+  }
+
+  // The sizes of the spaces that inline images of a stream name in its own Resources, those of the font that holds a glyph procedure, or without either those of the page that paints it (ISO 32000-1:2008, 7.8.3, 8.9.7 and 9.6.5, Table 112), none being known where no page does; `sizes` takes whether the page gave what was asked of it.
+  private componentsIn(side: 'a' | 'b', stream: StreamObject, { role, font, onPage }: Standing, sizes: PageSizes): SpaceComponents {
+    const { objects } = this.context[side];
+    const page = onPage === 'painted' ? this.page : undefined;
+    const own = role === 'glyph' ? font?.[side] : dictionaryOf(this.readable(side, stream.dictionary.get(RESOURCES)));
+    if (own !== undefined) {
+      return inlineSpaceComponents(
+        value => objects.deref(value),
+        () => own,
+      );
+    }
+    return space => {
+      const count = page?.[side](space);
+      if (space.kind === 'name') {
+        this.asks(page === undefined ? NOTHING_ASKED : new Map([[`${side}${latin1(space.bytes)}`, { side, space, count }]]));
+        sizes.add(count === undefined ? 'unknown' : 'known');
+      }
+      return count;
+    };
+  }
+
+  // What names the pair of contents being compared among those that a page read: its key and the edits made to each document, or nothing where an edit was made since the contents were read. A stream is an indirect object, so the innermost open pair is that of the two streams.
+  private contentsKey(): string | undefined {
+    const pair = this.open.at(-1);
+    const outcomes = this.context.outcomes()[this.mode];
+    const { a, b } = this.context;
+    return pair?.read.every(kept => kept === outcomes) === true ? [a.objects.objectRevision, b.objects.objectRevision, pair.key].join('|') : undefined;
   }
 
   // Whether a stream's data is a content stream: a form's (ISO 32000-1:2008, 8.10.1), a tiling pattern's (8.7.3.1) or a glyph procedure's (9.6.5).
@@ -707,7 +903,7 @@ export class ValueGraph {
     });
   }
 
-  private items([left, right]: readonly [ReadonlyArray<PdfDirectObject>, ReadonlyArray<PdfDirectObject>], place: Place): void {
+  private items([left, right]: readonly [ReadonlyArray<PdfDirectObject>, ReadonlyArray<PdfDirectObject>], place: Place, onPage: OnPage | undefined): void {
     if (left.length !== right.length) {
       this.mismatch({
         place,
@@ -719,23 +915,24 @@ export class ValueGraph {
     chargeItems(left.length);
     // Pushed one at a time, in reverse, since a call takes only so many arguments.
     for (let index = left.length - 1; index >= 0; index--) {
-      this.tasks.push({ kind: 'compare', left: left[index], right: right[index], place: linkPlace(place, index) });
+      this.tasks.push({ kind: 'compare', left: left[index], right: right[index], place: linkPlace(place, index), onPage });
     }
   }
 
   // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes, or operation by operation where both are content streams.
-  private data([left, right]: readonly [StreamObject, StreamObject], place: Place, role: Role | undefined): void {
+  private data([left, right]: readonly [StreamObject, StreamObject], place: Place, standing: Standing): void {
     const { a, b } = this.context;
-    const mismatch = (lengthA: number, lengthB: number, bytes: string): void => {
+    const mismatch = (lengthA: number, lengthB: number, bytes: string, unlessRead?: string): void => {
       this.find({
         kind: 'mismatch',
         place,
         a: { kind: 'stream', text: `${String(lengthA)} ${bytes}` },
         b: { kind: 'stream', text: `${String(lengthB)} ${bytes}` },
+        unlessRead,
       });
     };
-    const undecodable = (document: 'a' | 'b', reason: string): void => {
-      this.find({ kind: 'undecodable', place, document, reason });
+    const undecodable = (document: 'a' | 'b', reason: string, unlessRead?: string): void => {
+      this.find({ kind: 'undecodable', place, document, reason, unlessRead });
     };
     const stored = storedData(this.context, [left, right]);
     // In the `exact` mode the filters are entries of the dictionaries, compared with them: asking `sameEncoding` here would take a call for each stream nested in another's parameters.
@@ -773,21 +970,30 @@ export class ValueGraph {
     if (sameStreamBytes(decodedA.data, decodedB.data)) {
       return;
     }
-    if (imageA === undefined && this.isContent('a', left, role) && this.isContent('b', right, role)) {
-      const walkA = new OperationWalk({ bytes: byteView(decodedA.data), components: ownSpaceComponents(a, left) }, a.maxNesting);
-      const walkB = new OperationWalk({ bytes: byteView(decodedB.data), components: ownSpaceComponents(b, right) }, b.maxNesting);
+    let unlessRead: string | undefined;
+    if (imageA === undefined && this.isContent('a', left, standing.role) && this.isContent('b', right, standing.role)) {
+      const sizes: PageSizes = new Set();
+      const walkA = new OperationWalk({ bytes: byteView(decodedA.data), components: this.componentsIn('a', left, standing, sizes) }, a.maxNesting);
+      const walkB = new OperationWalk({ bytes: byteView(decodedB.data), components: this.componentsIn('b', right, standing, sizes) }, b.maxNesting);
       const same = sameOperations(walkA, walkB);
+      const pair = sizes.size === 0 ? undefined : this.contentsKey();
+      const unread = walkA.error !== undefined || walkB.error !== undefined;
+      if (pair !== undefined && !unread && !sizes.has('unknown')) {
+        this.context.readPairs.add(pair);
+      }
       if (walkA.error !== undefined) {
-        undecodable('a', walkA.error);
+        undecodable('a', walkA.error, pair);
       }
       if (walkB.error !== undefined) {
-        undecodable('b', walkB.error);
+        undecodable('b', walkB.error, pair);
       }
-      if (same || walkA.error !== undefined || walkB.error !== undefined) {
+      if (unread || (same && !sizes.has('unknown'))) {
         return;
       }
+      // Without a size, the reader guesses where the image ends, and bytes that differ can be samples though the operations read the same.
+      unlessRead = same ? pair : undefined;
     }
-    mismatch(decodedA.data.byteLength, decodedB.data.byteLength, imageA === undefined ? 'decoded bytes' : 'encoded bytes');
+    mismatch(decodedA.data.byteLength, decodedB.data.byteLength, imageA === undefined ? 'decoded bytes' : 'encoded bytes', unlessRead);
   }
 }
 

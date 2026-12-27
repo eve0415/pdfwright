@@ -751,7 +751,7 @@ class LoadedPdf implements LoadedDocument {
         knownStreams: this.knownStreams,
         editKeys: this.editKeys,
         softMasks: this.softMasks,
-        isolation: items => isolationOf(this.internals, items),
+        isolation: (items, components) => isolationOf(this.internals, items, components),
         updateCatalog: this.updateCatalog,
         fontBuilds: this.fontBuilds,
       },

@@ -10,11 +10,9 @@ import type { Differences } from './differenceList.ts';
 import type { GraphContext } from './valueGraph.ts';
 
 import { isWhitespace } from '../bytes/characterClass.ts';
-import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
-import { inherited } from '../document/loadedPage.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { dictionaryOf, referenceKey } from '../object/objectValues.ts';
+import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, SpanView } from '../object/spanView.ts';
 import { streamSpans } from '../object/streamBytes.ts';
@@ -25,11 +23,10 @@ import { lexerForView } from '../parse/lexer.ts';
 import { OperationWalk, sameOperation } from './contentTokens.ts';
 import { decodeForComparison } from './decodedStream.ts';
 import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
-import { sameEncoding, sameStoredData, sameValues, StoredBytes } from './valueGraph.ts';
+import { pageSpaceComponents, sameEncoding, sameStoredData, sameValues, StoredBytes } from './valueGraph.ts';
 import { rootPlace } from './valuePlace.ts';
 
 const CONTENTS = pdfName('Contents').bytes;
-const RESOURCES = pdfName('Resources').bytes;
 const STREAM_BREAK = Uint8Array.of(0x0a);
 
 type Side = 'a' | 'b';
@@ -322,13 +319,6 @@ const sharedTail = (a: OperationWalk, b: OperationWalk, offset: number, comparab
   }
   return suffix;
 };
-
-// The page's Resources are read only at an inline image that names a space in them (ISO 32000-1:2008, 7.7.3.4 and 8.9.7).
-const pageSpaceComponents = ({ objects }: DocumentInternals, page: PageEntry): SpaceComponents =>
-  inlineSpaceComponents(
-    value => objects.deref(value),
-    () => dictionaryOf(objects.deref(inherited(objects, page, { key: RESOURCES })?.value)),
-  );
 
 const reportOperations = (page: number, sequences: readonly [ContentSequence, ContentSequence], sides: PageSides, differences: Differences): void => {
   const nestingA = sides.a.maxNesting;

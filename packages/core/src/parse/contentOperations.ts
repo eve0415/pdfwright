@@ -643,13 +643,21 @@ export const readContent = (
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
   withoutSpans(spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', heldContiguousBytes), Number.POSITIVE_INFINITY);
 
-/** Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`; its readers keep no operand, so it shares the arrays of at most 128 names. */
+/**
+ * Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`; its readers keep no operand, so it shares the arrays of at most 128 names.
+ * `held` and `components`, where given, are used as readTransientContent uses them.
+ */
 export const readMeteredContent = (
   content: StreamBytes,
   maxNesting: number,
   meter: WorkBudget,
+  held?: HeldCount,
+  components?: SpaceComponents,
 ): Generator<ContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> =>
-  withoutSpans(spannedOperations(content, maxNesting, meter, 'bounded', 'fresh', borrowedImage), Number.POSITIVE_INFINITY);
+  withoutSpans(
+    spannedOperations(content, maxNesting, meter, 'bounded', 'fresh', borrowedImage, undefined, undefined, held, components),
+    Number.POSITIVE_INFINITY,
+  );
 
 /** Options for `readContentOperations`; a value outside its type throws InvalidArgumentError when it is called. */
 export interface ReadContentOptions {

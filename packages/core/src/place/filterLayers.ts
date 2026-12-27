@@ -26,10 +26,10 @@ import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { pollStop } from '../operation/operation.ts';
-import { MAX_CONTENT_DEPTH, MAX_STATE_DEPTH, PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../parse/contentOperations.ts';
+import { MAX_CONTENT_DEPTH, MAX_STATE_DEPTH, PATH_CONSTRUCTION, STOP_POLL_OPERATIONS } from '../parse/contentOperations.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 
-import { ownResources, tooManyBytes, tooManyOperations } from './layerPlan.ts';
+import { ownResources, tooManyBytes, tooManyOperations, transientOperations } from './layerPlan.ts';
 import { addName, categoryKey } from './resourceNames.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
@@ -919,7 +919,7 @@ const filterStream = (
   }
   const bytes = byteView(content);
   const filtering = new Filter(filter, resources, bytes, start, !isSourceStreamBytes(content));
-  for (const operation of readTransientContent([content], filter.document.maxNesting)) {
+  for (const operation of transientOperations(filter.document, content, resources)) {
     if (++budget.operations > budget.maxOperations) {
       throw tooManyOperations(budget.maxOperations);
     }

@@ -104,6 +104,14 @@ const expectedInputs = {
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   unknownFilterSource: 'b454bf4a8ee3239cb575a848c48e6a4eda71e51651fe4726050f0b50cec94a10',
   sharedParametersSource: '5b1abccda17fc06a9ac11af9b2b05e48fe2c491a47f8f1d2dbe5196c15f01429',
+  parameterStringSource: 'c72be473929759463ebc7e87a4b7b6cc92761d692ddbb2188adb509c5b2feab0',
+  unreachedSpaceSource: '9e99ff28a2024d3e3eb58fccc250063b381adbacea719a61d6c4cc6275398c97',
+  comparedSpacesSourceA: '14387ab917e5ce529e0326443082799c446e4468caa0ee38e1d28093f51f1195',
+  comparedSpacesSourceB: '77e2f2517d316a19857fa0472b374e648b0ff964b504938f47709d12c0009336',
+  readElsewhereSourceA: '108a09085d9296e936bb7c019a4f73c44f8c80976be737a289b7f0741cf38fa1',
+  readElsewhereSourceB: 'b35fffb2c27cef49044091f7ca8ee4cb4591072349265aaba28fed20e9cbb499',
+  sharedMaskSource: 'b635dd1ffe2f0d08a8daf93061e786eb74892d7ec75e5e9f4a11f9a1016b3fa2',
+  inheritingGlyphsSource: 'df03a68a677d49edc86f5c730c2d7f1a58c67fdf578bb7f1ecb1351568515109',
   refusedPredictorSource: 'd812d9035f0af286070888c3df593eff7ac5c414f99cef7de62ce57aba84afa7',
   arrayFilterObjectStreamSource: '53e853232b0829b90ba843df90987243e1f6354d33ef818741971c28d9b380cf',
   arrayFilterFontSource: 'd5b38a810e76a2bc4ae283e5005b7ab98194ec805183398b4d305a444edec975',
@@ -1553,6 +1561,87 @@ const sharedParametersSource = (): Uint8Array<ArrayBuffer> =>
     { number: 10, body: streamBody('/Filter[/ASCIIHexDecode/RunLengthDecode]/DecodeParms[11 0 R 11 0 R]', '80>') },
     { number: 11, body: '<</Predictor 1/Private[1 2<</K 3>>]>>' },
   ]);
+
+// The same stream with a string of 300 bytes and a null in its parameter dictionary.
+const parameterStringSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [
+    { number: 10, body: streamBody('/Filter[/ASCIIHexDecode/RunLengthDecode]/DecodeParms[11 0 R 11 0 R]', '80>') },
+    { number: 11, body: `<</Predictor 1/Absent null/Private(${'x'.repeat(300)})>>` },
+  ]);
+
+// Two pages of one content, which draws form /F, whose Resources, given for each, name one indirect space of one and of three components /Z; form 9, whose data is given and which takes the page's Resources, and Type 3 fonts 6 and 7, which share the glyph procedure of CharProcs 8 and name each space.
+const namedSpacesSource = (resources: readonly [string, string], data: string): Uint8Array<ArrayBuffer> => {
+  const type3 =
+    '/Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs 8 0 R/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 200 200]>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<</ColorSpace<</Z 12 0 R>>${resources[0]}>>>>` },
+        { number: 4, body: `<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<</ColorSpace<</Z 13 0 R>>${resources[1]}>>>>` },
+        { number: 5, body: streamBody('', '/F Do') },
+        { number: 6, body: `<<${type3}/Resources<</ColorSpace<</Z 12 0 R>>>>>>` },
+        { number: 7, body: `<<${type3}/Resources<</ColorSpace<</Z 13 0 R>>>>>>` },
+        { number: 8, body: '<</a 10 0 R>>' },
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', data) },
+        { number: 10, body: streamBody('', `1 0 d0 ${data}`) },
+        { number: 12, body: '/DeviceGray' },
+        { number: 13, body: '/DeviceRGB' },
+      ],
+    },
+  ]).bytes;
+};
+
+// Two pages of one content, which draws form /F, whose Resources give /Z one component and three and name one dictionary of graphics states. The form and the group of the alpha mask it selects have no Resources and each paint an image in /Z that ends alike with both. The first page has an annotation.
+const sharedMaskSource = (): Uint8Array<ArrayBuffer> => {
+  const image = 'BI /W 1 /H 1 /BPC 8 /CS /Z ID abc EI';
+  const annotation = '/Annots[<</Type/Annot/Subtype/Square/Rect[0 0 1 1]/AP<</N 9 0 R>>>>]';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 200 200]>>' },
+        ...['DeviceGray', 'DeviceRGB'].map((space, index) => ({
+          number: 3 + index,
+          body: `<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<</ColorSpace<</Z/${space}>>/XObject<</F 6 0 R>>/ExtGState 7 0 R>>${index === 0 ? annotation : ''}>>`,
+        })),
+        { number: 5, body: streamBody('', '/F Do') },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', `${image} /G gs 0 0 1 1 re f`) },
+        { number: 7, body: '<</G<</SMask<</S/Alpha/G 8 0 R>>>>>>' },
+        { number: 8, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Group<</S/Transparency/CS/DeviceRGB>>', `${image} 0 0 1 1 re f`) },
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', '0 0 1 1 re f') },
+      ],
+    },
+  ]).bytes;
+};
+
+// Two pages that name a Type 3 font without Resources, whose glyphs draw the XObject /I, a form on the first page and an image on the second, and paint an image in /Z, which the first page's one component does not let be read.
+const inheritingGlyphsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 200 200]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<</ColorSpace<</Z/DeviceGray>>/XObject<</I 9 0 R>>/Font<</T 6 0 R>>>>>>' },
+        { number: 4, body: '<</Type/Page/Parent 2 0 R/Resources<</ColorSpace<</Z/DeviceRGB>>/XObject<</I 10 0 R>>/Font<</T 6 0 R>>>>>>' },
+        {
+          number: 6,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 7 0 R/b 8 0 R>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[1 1]>>',
+        },
+        { number: 7, body: streamBody('', '1 0 d0 /I Do') },
+        { number: 8, body: streamBody('', '1 0 d0 BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI') },
+        { number: 9, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', '0 0 1 1 re f') },
+        { number: 10, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', 'A') },
+      ],
+    },
+  ]).bytes;
 
 // A file with a cross-reference stream whose object stream 90, whose Filter is an array of the Identity crypt filter alone (ISO 32000-1:2008, 7.4.10), holds objects 20 and 21.
 const arrayFilterObjectStreamSource = (): Uint8Array<ArrayBuffer> =>
@@ -5162,6 +5251,25 @@ const inputs = {
   filtersSource: filtersSource(),
   unknownFilterSource: unknownFilterSource(),
   sharedParametersSource: sharedParametersSource(),
+  parameterStringSource: parameterStringSource(),
+  // Of one component, the image that names /Z ends at the first EI; of three, a second one follows it.
+  unreachedSpaceSource: namedSpacesSource(
+    ['/XObject<</F 9 0 R>>/Font<</A 6 0 R/B 7 0 R>>', ''],
+    'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI%xxxx EI BI /W 1 /H 1 /BPC 8 /CS /G ID a EI',
+  ),
+  comparedSpacesSourceA: namedSpacesSource(['/XObject<</F 9 0 R>>/Font<</A 6 0 R/B 7 0 R>>', '/XObject<</F 9 0 R>>'], 'BI /W 1 /H 1 /BPC 8 /CS /Z ID ab\nEI'),
+  comparedSpacesSourceB: namedSpacesSource(['/XObject<</F 9 0 R>>/Font<</A 6 0 R/B 7 0 R>>', '/XObject<</F 9 0 R>>'], 'BI /W 1 /H 1 /BPC 8 /CS /Z ID ab\rEI'),
+  // Of one component, the data of the image ends before a hexadecimal string that cannot be read.
+  readElsewhereSourceA: namedSpacesSource(
+    ['/XObject<</F 9 0 R>>', '/XObject<</F 9 0 R>>/Properties<</A 1>>'],
+    'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI',
+  ),
+  readElsewhereSourceB: namedSpacesSource(
+    ['/XObject<</F 9 0 R>>', '/XObject<</F 9 0 R>>/Properties<</A 2>>'],
+    'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\rEI',
+  ),
+  sharedMaskSource: sharedMaskSource(),
+  inheritingGlyphsSource: inheritingGlyphsSource(),
   refusedPredictorSource: refusedPredictorSource(),
   arrayFilterObjectStreamSource: arrayFilterObjectStreamSource(),
   arrayFilterFontSource: arrayFilterFontSource(trueTypeProgram()),
@@ -6263,6 +6371,7 @@ const chargeMeasurements = () => {
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.unknownFilter': () => charged(inputs.unknownFilterSource, document => document.encodedStream(pdfReference(10, 0))),
     'encodedStream.sharedParameters': () => charged(inputs.sharedParametersSource, document => document.encodedStream(pdfReference(10, 0))),
+    'encodedStream.parameterString': () => charged(inputs.parameterStringSource, document => document.encodedStream(pdfReference(10, 0))),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
     'decodeStream.pagedReadRefused': refusedPagedRead,
     'decodeStream.pagedReadSpent': spentDuringPagedRead,
@@ -6852,6 +6961,11 @@ const chargeMeasurements = () => {
     'listFonts.reusedTags': () => charged(inputs.reusedTagsSource, document => listFonts(document)),
     // The page of reloadedFontSource under a maxHeldBytes that holds one of its fonts of 90,000 values and not two, so that each font is dropped for the next, charged its count, and read again when the content selects it.
     'listFonts.heldFonts': () => charged(inputs.reloadedFontSource, document => listFonts(document, { maxHeldBytes: 12_000_000 })),
+    // Each glyph is looked at on the second page too, where one draws an image and the other can be read.
+    'listFonts.inheritingGlyphs': () =>
+      charged(inputs.inheritingGlyphsSource, document => {
+        expect(listFonts(document, { shownOn: false }).fonts[0]?.type3?.glyphs, 'Both pages must tell of the glyphs.').toBe('image');
+      }),
     // Reads the names of the three Type 0 fonts of the file for the subset tags they hold, and neither of the CMaps they share.
     'embedFont.fontNames': () =>
       charged(inputs.sharedCMapProblemsSource, document =>
@@ -6984,6 +7098,10 @@ const chargeMeasurements = () => {
     'convertToCmyk.inlineNames': () => charged(inputs.inlineNamesSource, document => convertToCmyk(document, conversionOptions)),
     // Images that conversion leaves encoded, whose Filter arrays the image pass reads for each, the paint scan for one in a form and the mask pass for one in a mask, each read charging every item.
     'convertToCmyk.filterNames': () => charged(inputs.filterNamesSource, document => convertToCmyk(document, conversionOptions)),
+    // The form is read and converted for each page, whose resources give the space its inline image names another size.
+    'convertToCmyk.namedSpaces': () => charged(inputs.comparedSpacesSourceA, document => convertToCmyk(document, conversionOptions)),
+    // The mask group is read with the resources of both pages, which convert it alike, and the state of the form's mask is looked up once for the two.
+    'convertToCmyk.sharedMask': () => charged(inputs.sharedMaskSource, document => convertToCmyk(document, conversionOptions)),
     // An option the call refuses by itself is refused before the call reads the document or its profiles.
     'convertToCmyk.invalidScanSteps': () => {
       const document = loadDocument(paints);
@@ -7208,6 +7326,11 @@ const chargeMeasurements = () => {
           },
         };
       }),
+    // The form is read with the resources of both pages, which read it apart, and the second page, whose reading holds the LZW image, is searched for it in vain; the glyph procedure is read with those of both fonts.
+    'checkPdfX4.unreachedSpace': () =>
+      charged(inputs.unreachedSpaceSource, document => {
+        expect(checkPdfX4(document).findings.find(({ rule }) => rule === 'X4-LZW')?.status, 'No page must show an LZW image.').toBe('passed');
+      }),
     'readMetadata.xmpPacket': () =>
       charged(inputs.xmpPacketSource, document => {
         expect(readMetadata(document, { scope: 'catalog' }).xmp, 'The packet must be read.').toHaveProperty('packet');
@@ -7348,6 +7471,30 @@ const chargeMeasurements = () => {
           documents: [a, b],
           call: () => {
             compareDocuments(a, b);
+          },
+        };
+      }),
+    // The form is compared for each page and the glyph procedure for each font, since the third byte of their images is a sample in the space of three components alone.
+    'compareDocuments.namedSpaces': () =>
+      chargedOn(() => {
+        const a = loadDocument(inputs.comparedSpacesSourceA);
+        const b = loadDocument(inputs.comparedSpacesSourceB);
+        return {
+          documents: [a, b],
+          call: () => {
+            expect(compareDocuments(a, b).differences, 'The second page and font must differ alone.').toHaveLength(2);
+          },
+        };
+      }),
+    // The two differences that say the first page cannot read the form fill maxDifferences, and are gone through for one more once the second page has read it.
+    'compareDocuments.readElsewhere': () =>
+      chargedOn(() => {
+        const a = loadDocument(inputs.readElsewhereSourceA);
+        const b = loadDocument(inputs.readElsewhereSourceB);
+        return {
+          documents: [a, b],
+          call: () => {
+            expect(compareDocuments(a, b, { maxDifferences: 2 }).differences, 'The second page must differ in its Properties alone.').toHaveLength(1);
           },
         };
       }),

@@ -143,6 +143,8 @@ The `path` and `where` of a difference are getters that spell the path as a new 
 
 Stream data in resources and attributes compares by its decoded bytes, and the content streams among it, those of forms, tiling patterns and Type 3 glyph procedures, by their operations. Data behind an image filter such as `DCTDecode` compares as encoded, so another JPEG file is a difference of the resource; it is `undecodable` only where the two documents encode it with different image filters or parameters.
 
+A form, or a glyph procedure of a font, without `Resources` of its own compares with those of each page that leads to it, which tell where the data of an inline image in a colour space it names ends. Where the page's do not let it be read, or do not name the space, its difference, `undecodable` or in its decoded bytes, is reported only when no other page reads it in both documents, since a page can name content that it does not paint.
+
 Page comparison reads spans directly and treats the division between content streams as white space, inserting a line feed that also ends comments. When differing content needs lexing, the content reader's limits apply: 16,384 pending operands and 16,384 values in one operand, with `ResourceLimitError` past either limit.
 
 ## Memory
@@ -235,7 +237,7 @@ DCTDecode, JPXDecode, CCITTFaxDecode and JBIG2Decode throw `UnsupportedFeatureEr
 
 In `'stop'` mode the whole chain is checked before any filter is applied. The same checks apply to the filters before and after the image filter.
 
-In either mode a chain can name any number of filters. Each item of a `Filter` or `DecodeParms` array is charged 128 processed bytes before it is read, as is each value of a parameter dictionary that `encodedStream` copies into `filters` or `decodeStream` into `remainingFilters`. Only image data read as rows, in `imageRows`, `renderPage` and a conversion, is limited to 32 filters that decode, past which it throws `ResourceLimitError` with reason `render-filter-stages`.
+In either mode a chain can name any number of filters. Each item of a `Filter` or `DecodeParms` array is charged 128 processed bytes before it is read, as is each value of a parameter dictionary that `encodedStream` copies into `filters` or `decodeStream` into `remainingFilters`, whose names and strings are charged their bytes as well. Only image data read as rows, in `imageRows`, `renderPage` and a conversion, is limited to 32 filters that decode, past which it throws `ResourceLimitError` with reason `render-filter-stages`.
 
 ### Errors
 

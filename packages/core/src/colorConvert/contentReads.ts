@@ -1,6 +1,7 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ContentOperand } from '../parse/contentOperations.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { Mode, StreamKind } from './paintGraph.ts';
 
 import { hexText } from '../bytes/hexText.ts';
@@ -105,15 +106,19 @@ export interface StreamReads {
  * The names whose values in its scope a stream's conversion depends on, taken from the operators that resolve them: the colour spaces cs, CS and inline images name, DefaultRGB where content reaches DeviceRGB, the graphics states gs selects, and, for content whose conversion adds overprint states or image XObjects, the names those take.
  * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all; the names that Do and Tf select are given apart, because under overprint mode 1 an image mask, which paints with the nonstroking colour, is converted as a path is, and what text in a Type 3 font paints depends on its glyphs.
  * In plan mode it also gives every name the operators look up in the stream's resources, those reads and the names Do, Tf, scn, SCN, sh, BDC and DP look up (ISO 32000-1:2008, Table 33), which Resources written for the stream from its scope must hold.
+ * `components` gives the sizes of the spaces inline images name in its scope, which decide what is read as operators after them (8.9.7).
  */
-export const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): StreamReads => {
-  const { mode, kind, maxNesting, intern } = config;
+export const readsOf = (
+  bytes: StreamBytes,
+  config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern; components: SpaceComponents },
+): StreamReads => {
+  const { mode, kind, maxNesting, intern, components } = config;
   const reads = new Map<string, Read>();
   const masks = new Map<string, Read>();
   const lookups = new Map<string, Lookup>();
   let shows = false;
   let selectsIntent = false;
-  for (const operation of readContentByteSpans(bytes, maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, maxNesting, undefined, components)) {
     const { operator, operands } = operation;
     const [operand] = operands;
     if (operator === 'gs' && operand?.kind === 'name') {

@@ -3,11 +3,14 @@ import type { OptionalContent } from '../content/optionalContent.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { UsedNames } from './resourceNames.ts';
 
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { interpreterLimits } from '../content/interpreterLimits.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { referenceKey } from '../object/objectValues.ts';
+import { readTransientContent } from '../parse/contentOperations.ts';
 
 import { ResourceNameKeys } from './resourceNames.ts';
 
@@ -106,6 +109,19 @@ export interface LayerFilter {
 export const layerFilterBudget = (caller: string, options: Pick<ContentLimits, 'maxContentBytes' | 'maxOperations'>): LayerFilterBudget => {
   const { maxOperations, maxContentBytes } = interpreterLimits(caller, options);
   return { maxOperations, maxContentBytes, operations: 0, contentBytes: 0 };
+};
+
+/** The operations of one decoded content stream whose names `resources` resolves, the spaces that measure its inline images among them (ISO 32000-1:2008, 8.9.7). */
+export const transientOperations = (
+  { objects, maxNesting }: LayerFilter['document'],
+  content: StreamBytes,
+  resources: PdfDictionaryEntries | undefined,
+): ReturnType<typeof readTransientContent> => {
+  const components = inlineSpaceComponents(
+    value => objects.deref(value),
+    () => resources,
+  );
+  return readTransientContent([content], maxNesting, undefined, undefined, undefined, components);
 };
 
 export const tooManyOperations = (limit: number): ResourceLimitError =>

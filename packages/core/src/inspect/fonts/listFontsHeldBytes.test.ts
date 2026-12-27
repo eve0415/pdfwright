@@ -33,18 +33,28 @@ const paddedFonts = (count: number, pages = 1): Uint8Array => {
   });
 };
 
+// A page that shows the one glyph of a Type 3 font whose procedure is the stream object given.
+const type3With = (glyph: string, content = ''): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content, resources: '/Font<</T 100 0 R>>' }],
+    objects: [
+      {
+        number: 100,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</g 101 0 R>>/Encoding<</Differences[97/g]>>/FirstChar 97/LastChar 97/Widths[1]>>',
+      },
+      { number: 101, body: glyph },
+    ],
+  });
+
 // A Type 3 font whose one glyph procedure is hex-encoded and decodes to 20,024 bytes: a rectangle after a comment.
 const procedure = `1000 0 d0 %${'x'.repeat(20_000)}\n0 0 1 1 re f`;
-const type3 = textPdfBytes({
-  pages: [{ resources: '/Font<</T 100 0 R>>' }],
-  objects: [
-    {
-      number: 100,
-      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</g 101 0 R>>/Encoding<</Differences[97/g]>>/FirstChar 97/LastChar 97/Widths[1]>>',
-    },
-    { number: 101, body: streamBody('/Filter/ASCIIHexDecode', `${hexText(latin1Bytes(procedure))}>`) },
-  ],
-});
+const type3 = type3With(streamBody('/Filter/ASCIIHexDecode', `${hexText(latin1Bytes(procedure))}>`));
+
+// A glyph procedure of `length` bytes that draws an inline image whose data white space separates from EI.
+const spacedImage = (length: number): string => {
+  const image = '1000 0 d0 BI /W 1 /H 1 /BPC 8 /CS /G ID A';
+  return streamBody('', `${image}${' '.repeat(length - image.length - 2)}EI`);
+};
 
 interface Listed {
   readonly inventory: FontInventory;
@@ -166,6 +176,30 @@ describe('listFonts under a held-bytes ledger with a bound', () => {
       1024 * 2 * kept,
       1024 * 2 * kept + kept + 256 + 2 * reason.length,
     ]);
+  });
+
+  it('counts the operands and the table that finding the end of an inline image needs while it reads a Type 3 glyph procedure', () => {
+    // Five names of eight bytes together at 336 bytes each and three integers at 96, beside four bytes for each 64 of the procedure; unfiltered data counts nothing.
+    const operands = 5 * 336 + 8 + 3 * 96;
+    const lengths = [128_000, 256_000];
+    expect(lengths.map(length => holders(type3With(spacedImage(length)), { shownOn: false }).holders['The Type 3 glyph procedures'])).toStrictEqual(
+      lengths.map(length => operands + 4 * (length / 64)),
+    );
+    // The font reads the procedure once more to tell what showing the glyph paints.
+    const shown = lengths.map(length => holders(type3With(spacedImage(length), 'BT /T 1 Tf (a) Tj ET')).holders);
+    const [short = {}, long = {}] = shown;
+    expect(
+      ['The Type 3 glyph procedures', 'The font cache', 'The content interpretation'].map(holder => (long[holder] ?? 0) - (short[holder] ?? 0)),
+    ).toStrictEqual(Array.from({ length: 3 }, () => 4 * (128_000 / 64)));
+  });
+
+  it('counts what it keeps of a glyph procedure that the resources of another page can tell more of', () => {
+    // Each names a resource: a font, an XObject the page has none of, and a space whose size would let the procedure be read.
+    const [settled = 0, ...open] = ['/F1 1 Tf', '/Im0 Do', 'BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI<ggg>\nEI'].map(
+      operations => holders(type3With(streamBody('', `1000 0 d0 ${operations}`)), { shownOn: false }).holders['The font inventory'] ?? 0,
+    );
+    // A reading counts 1,024 bytes, and a name it draws 192 and three for each of its three characters.
+    expect(open.map(bytes => bytes - settled)).toStrictEqual([1024 + 192 + 9, 1024]);
   });
 
   it('takes nothing without a bound', () => {

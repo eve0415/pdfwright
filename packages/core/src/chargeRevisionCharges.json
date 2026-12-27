@@ -1,5 +1,5 @@
 {
-  "revision": 138,
+  "revision": 139,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -425,7 +425,7 @@
     "compareDocuments.sharedObjects": 53780,
     "compareDocuments.storedBytesAgain": 67843,
     "compareDocuments.filtersAndEncodings": 58297,
-    "checkPdfX4.sharedAppearancesWithoutCache": 52143,
+    "checkPdfX4.sharedAppearancesWithoutCache": 54545,
     "readMetadata.xmpPacket": 7719,
     "readMetadata.packetHeadersInOneObject": 674,
     "setMetadata.xmpPacket": 36668,
@@ -461,7 +461,7 @@
     "renderPage.maskImageInBuffer": 17692,
     "renderPage.directTransferPastBuild": 4200484,
     "walkGeometry.imageDefaults": 19375,
-    "encodedStream.sharedParameters": 4124,
+    "encodedStream.sharedParameters": 4141,
     "walkPaints.cubicTint": 7721,
     "convertToCmyk.defaultShadings": 546831,
     "convertToCmyk.calibratedMask": 417367,
@@ -473,6 +473,13 @@
     "compareDocuments.editedWhileRead": 65534,
     "compareDocuments.sharedAfterEdit": 18381,
     "addResource.heldPages": 111525,
-    "addResource.editedElsewhere": 5422
+    "addResource.editedElsewhere": 5422,
+    "encodedStream.parameterString": 3973,
+    "checkPdfX4.unreachedSpace": 14855,
+    "compareDocuments.namedSpaces": 54884,
+    "convertToCmyk.namedSpaces": 426898,
+    "convertToCmyk.sharedMask": 421397,
+    "listFonts.inheritingGlyphs": 14485,
+    "compareDocuments.readElsewhere": 17698
   }
 }

@@ -97,6 +97,8 @@ A shading mesh in such a mask that has no Function has its colours converted to 
 
 The group of an alpha mask in an RGB blending space is converted to DeviceCMYK, and its images as those of a page are. A form that such a group draws throws `UnsupportedFeatureError` with reason `alpha-mask-form`.
 
+A group without Resources of its own takes those of the content that selects the mask. Where they give a colour space that its inline images name another number of components, which decides where an image's data ends, and so read other operators after it, the group is converted for each reading, and each mask dictionary names the group that the content selecting it needs.
+
 ## Shadings, meshes and tint transforms
 
 `convertToCmyk` turns RGB shading meshes of Types 4–7 that have no Function into DeviceCMYK Type 4 triangles, splitting a triangle into four while its colour error exceeds 0.5 ΔE2000, at most six levels deep. A patch with curved sides or an inward corner is first split, as deep at most, until its triangles are within 0.1 units of its shape, or within a thousandth of the mesh's extent where that is less and a ten-thousandth where that is more, because a mesh in small coordinates can be painted at any scale. A patch whose sides are not parallel is split too, as deep at most, until the colours of its triangles lie within 0.25 ΔE2000 of where the patch has them, unless the mesh would then pass the limit on its converted stream. Shadings with triangles still off by more than either are listed in `meshes.approximations`, as is a calibrated gray mesh, whose vertices alone are converted and whose error is not measured, and the converted stream is limited to `maxDecodedBytes` or 4 MiB, whichever is smaller.
@@ -174,6 +176,7 @@ Each of these throws `UnsupportedFeatureError` with reason `shared-carrier` befo
 - a pattern, appearance or glyph that painted content converts to different content, or whose `Do` operators need different copies of the forms their names resolve to, while a name that resolves to a form that keeps its own conversion, or to nothing, needs no copy, whichever form that is
 - a form needed in two conversions by `Do` operators that cannot name a copy, which are those of glyphs and those of an appearance or pattern without Resources of its own that content paints in resource dictionaries that do not name equal objects for the names it looks up
 - such an appearance or pattern whose conversion adds overprint states or image XObjects
+- one dictionary of an alpha mask that pages select with resources that read its group, which has no Resources of its own, in different ways
 
 Other refusals:
 
@@ -205,8 +208,8 @@ With the `document` intent:
 
 Content is read once for each start state and set of resource values that convert it differently. Repeated work costs these steps:
 
-- Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode.
-- Reaching it again costs a step and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` and `Tf` operators select, since an image mask is converted there as a path is, and text in a Type 3 font as its glyphs are.
+- Reading a stream again costs its encoded and decoded length and the bytes of samples its inline images decode. It is read again, too, where the resources give a colour space its inline images name another number of components, since that decides where their data ends.
+- Reaching it again costs a step, one for each colour space its inline images name and one for each resource name it reads, among them, where it can paint in overprint mode 1, the names its `Do` and `Tf` operators select, since an image mask is converted there as a path is, and text in a Type 3 font as its glyphs are.
 - Resolving such a name again in another resource dictionary costs a step for each colour space it reaches and the bytes of their colorant names and lookup data.
 - Searching there for the free overprint state or image names costs a step for each pair of state names or each XObject entry it examines.
 - Looking up again in another resource dictionary the objects that content without Resources of its own names costs a step for each name it looks up and each tiling pattern without Resources it paints.
@@ -351,10 +354,10 @@ A selected font, or its CharProcs, glyph procedure or Resources, that the loader
 
 A page whose glyph reads take more than `maxDecodedBytes` steps throws `ResourceLimitError`. Each of these counts one step:
 
-- an entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends
+- an entry of a CharProcs dictionary each time it is walked, which is once unless a glyph selects another font that shares it before the walk ends or holds an inline image that names a colour space
 - a name that the glyph procedure of an entry selects and that is looked up again, when that glyph was read before
 - a later font that reads a walked CharProcs dictionary with other Resources, and each resource name that font looks up again, up to the first that uses transparency
-- a byte of a glyph procedure read again before its first read ends
+- a byte of a glyph procedure read again before its first read ends, or with Resources that give a colour space its inline images name another number of components
 
 Page boxes and transparency group entries follow [ISO 32000-1:2008, Table 30 and 14.11.2 for page boxes, and 11.4.7 and 11.6.6, Table 147, for the page group](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf).
 
@@ -377,6 +380,8 @@ On readable objects it checks for:
 - matching XMP `pdf:Trapped`, as a separate house-policy rule
 - one print-area box per page within its MediaBox, BleedBox and CropBox
 - the absence of JavaScript actions, XFA and form fields, LZW filters in reachable streams and inline images, embedded files and file attachments, reference XObjects, alternate images, OPI entries and streams whose data is in another file
+
+Inline images are found in content without Resources of its own as the pages that reach it through their resources and annotations read it, or as any page would where none does.
 
 It reports the presence of `xmpMM:DocumentID`, `VersionID` and `RenditionClass` but does not check their PDF/X-4 requirement.
 

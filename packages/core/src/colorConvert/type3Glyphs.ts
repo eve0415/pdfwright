@@ -3,6 +3,7 @@ import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
 import type { Descriptor } from '../font/fontDescriptor.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 
 import { hexText } from '../bytes/hexText.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
@@ -30,11 +31,20 @@ export interface Shape {
 }
 
 // ISO 32000-1:2008, Table 113: a d1 glyph "specifies only shape", which its paths, image masks and anything it paints draw in the colours of the text that shows it; what text in it paints is not followed, so it counts as painting with both.
+// An inline image that names a colour space is no mask, which a d1 glyph alone may paint, and where its data ends depends on the resources the name is looked up in, so content that holds one counts as painting with both whatever resources it is read with.
 export const shapeOf = (bytes: StreamBytes, maxNesting: number): Shape => {
   let fill = false;
   let stroke = false;
+  let spaces = 0;
   const names = new Map<string, Uint8Array>();
-  for (const { operator, operands } of readContentByteSpans(bytes, maxNesting)) {
+  const components: SpaceComponents = space => {
+    spaces += space.kind === 'name' ? 1 : 0;
+    return undefined;
+  };
+  for (const { operator, operands } of readContentByteSpans(bytes, maxNesting, undefined, components)) {
+    if (spaces > 0) {
+      return { paints: { fill: true, stroke: true }, names: [] };
+    }
     fill ||= SHAPE_FILL.has(operator);
     stroke ||= SHAPE_STROKE.has(operator);
     const [name] = operands;
