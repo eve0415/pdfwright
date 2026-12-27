@@ -19,7 +19,7 @@ export interface ImagePlaneLayout {
 }
 
 /** The samples of one image or soft mask, compressed once. Holds the compressed bytes and at most one pixel of the samples, and belongs to no document. */
-export interface ImagePlaneextends ImagePlaneLayout {
+export interface ImagePlane extends ImagePlaneLayout {
   readonly kind: 'ImagePlane';
   /** The samples as a run, which `joinFlateRuns` can put in other streams that hold the same samples. */
   readonly run: FlateRun;
