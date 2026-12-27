@@ -1,5 +1,6 @@
 import type {
   Coordinate,
+  Gradient,
   IllustratorDocument,
   Item,
   Layer,
@@ -14,7 +15,19 @@ import type {
 import type { PreparedDocument } from '../model/prepareDocument.ts';
 import type { RasterPlaneStore } from '../model/rasterPlanes.ts';
 import type { NativeCompatibility } from '../native/nativeCompatibility.ts';
-import type { ContentBuilder, PageOptions, PathBuilder, PdfDocument, PdfImage, PdfOptionalContentGroup, PdfPage, PdfRect, Separation } from '@pdfwright/core';
+import type {
+  ContentBuilder,
+  PageOptions,
+  PathBuilder,
+  PdfDocument,
+  PdfImage,
+  PdfOptionalContentGroup,
+  PdfPage,
+  PdfRect,
+  PdfShading,
+  Separation,
+  ShadingStop,
+} from '@pdfwright/core';
 
 import { UnsupportedFeatureError, add, cmyk, pt, rect, rgb, subtract } from '@pdfwright/core';
 import { isUint8Array } from '@pdfwright/core/codec';
@@ -55,6 +68,8 @@ interface PageResources {
   readonly bbox: PdfRect;
   /** The image of each raster drawn so far, which the pages of several artboards share; undefined for one artboard. */
   readonly images: Map<RasterItem, PdfImage> | undefined;
+  /** The shading of each gradient drawn so far, which every page shares. */
+  readonly shadings: Map<Gradient, PdfShading>;
 }
 
 const number = coordinateNumber;
@@ -94,11 +109,40 @@ const drawStrokeStyle = (content: ContentBuilder, { cap, join, miterLimit, dash 
   }
 };
 
-const drawPath = (content: ContentBuilder, item: PathItem, separation: Separations): void => {
+// The colour of a process or spot paint, with the tint of a spot.
+const inkOf = (paint: Exclude<Paint, { readonly kind: 'registration' }>, separation: Separations): Pick<ShadingStop, 'color' | 'tint'> =>
+  paint.kind === 'process' ? { color: cmyk(...paint.cmyk) } : { color: separation.spot(paint.spot), tint: paint.tint ?? 1 };
+
+// The shading of a gradient, both of whose ends go on past the ramp as Illustrator draws them, made once however many paths and pages paint it. ISO 32000-1:2008, 8.7.4.5.3 and 8.7.4.5.4.
+const shadingOf = (gradient: Gradient, { document, separation, shadings }: PageResources): PdfShading => {
+  let shading = shadings.get(gradient);
+  if (shading === undefined) {
+    const { shape, stops } = gradient;
+    const ramp = {
+      stops: stops.map(({ offset, midpoint, color }) => ({ offset, ...inkOf(color, separation), ...(midpoint === undefined ? null : { midpoint }) })),
+      extend: [true, true],
+    } as const;
+    shading = document.shading(
+      shape.kind === 'linear'
+        ? { kind: 'axial', start: shape.start, end: shape.end, ...ramp }
+        : { kind: 'radial', start: [...shape.center, 0], end: [...shape.center, shape.radius], ...ramp },
+    );
+    shadings.set(gradient, shading);
+  }
+  return shading;
+};
+
+const drawPath = (content: ContentBuilder, item: PathItem, resources: PageResources): void => {
+  const { separation } = resources;
   const fillPaint = item.fill?.paint;
-  // The content builder has no shading operator to paint a gradient with.
+  // ISO 32000-1:2008, 8.7.4.2: sh paints the whole clip, so the path, which has no stroke, clips to the area its fill would paint.
   if (fillPaint?.kind === 'gradient') {
-    throw new IllustratorUnsupportedFeatureError('a drawn page cannot paint a gradient fill', 'illustrator-gradient');
+    content.save();
+    drawGeometry(content, item.geometry);
+    content.clip(item.geometry.fillRule ?? 'nonzero');
+    content.shading(shadingOf(fillPaint.gradient, resources));
+    content.restore();
+    return;
   }
   const setPaint = (paint: Paint, channel: 'fill' | 'stroke'): void => {
     const color = paint.kind === 'process' ? cmyk(...paint.cmyk) : paint.kind === 'spot' ? separation.spot(paint.spot) : separation.registration();
@@ -197,7 +241,7 @@ const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageRe
 const drawItem = (content: ContentBuilder, item: Item, resources: PageResources): void => {
   switch (item.kind) {
     case 'path': {
-      drawPath(content, item, resources.separation);
+      drawPath(content, item, resources);
       break;
     }
     case 'clipGroup': {
@@ -292,6 +336,7 @@ export const drawPage = (
   // Each item is measured once, however many artboards there are.
   const measured = several ? model.layers.map(layer => (layer.visible === false ? [] : measureItems(layer.items, fractionDigits))) : [];
   const images = several ? new Map<RasterItem, PdfImage>() : undefined;
+  const shadings = new Map<Gradient, PdfShading>();
   const pages = boardPages(model, fractionDigits).map(({ x, y, width, height, mediaWidth, mediaHeight, move, frame }): PdfPage => {
     const mediaBox = rect(pt(0), pt(0), mediaWidth, mediaHeight);
     // The layers with only the items the page draws.
@@ -325,7 +370,7 @@ export const drawPage = (
       add(add(x, width), coordinateLength(right)),
       add(add(y, height), coordinateLength(top)),
     );
-    const resources: PageResources = { document, separation, planes, compatibility, bbox, images };
+    const resources: PageResources = { document, separation, planes, compatibility, bbox, images, shadings };
     pdfPage.draw(content => {
       content.transform(1, 0, 0, 1, move[0], move[1]);
       for (const [index, layer] of pageLayers.entries()) {

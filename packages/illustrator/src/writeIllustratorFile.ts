@@ -1,4 +1,4 @@
-import type { IllustratorDocument, Item } from './model/illustratorDocument.ts';
+import type { Coordinate, Gradient, IllustratorDocument, Item } from './model/illustratorDocument.ts';
 import type { WriteNativeOptions } from './native/writeNative.ts';
 import type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 import type { BufferedSavedPdf, DocumentOptions } from '@pdfwright/core';
@@ -8,8 +8,10 @@ import { InvalidArgumentError, createDocument } from '@pdfwright/core';
 import { attachCompatibility17Data, attachPrivateData } from './container/privateData.ts';
 import { IllustratorUnsupportedFeatureError } from './error/illustratorUnsupportedFeatureError.ts';
 import { IllustratorValidationError } from './error/illustratorValidationError.ts';
+import { writtenNumber } from './geometry/coordinateNumber.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
 import { createRasterPlaneStore } from './model/rasterPlanes.ts';
+import { pageColorantBytes, spotNameKey } from './model/spotName.ts';
 import { rasterVanishesOnPage, vanishesOnPage } from './model/validateDocument.ts';
 import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
@@ -71,6 +73,22 @@ const refuseNonPrintingLayers = (model: IllustratorDocument): void => {
   }
 };
 
+// ISO 32000-1:2008, 8.7.4.3, Table 78: a shading has one ColorSpace, which holds process colours or the tints of one spot, and paints nothing where its ends are one point as written.
+const checkPageGradient = ({ shape, stops }: Gradient, fractionDigits: number): void => {
+  const spaces = new Set(stops.map(({ color }) => (color.kind === 'process' ? 'process' : `spot ${spotNameKey(pageColorantBytes(color.spot))}`)));
+  if (spaces.size > 1) {
+    throw new IllustratorUnsupportedFeatureError('a drawn page paints a gradient in process colours alone or in tints of one spot', 'illustrator-gradient');
+  }
+  const written = (value: Coordinate): number => writtenNumber(value, fractionDigits);
+  const vanishes =
+    shape.kind === 'radial'
+      ? written(shape.radius) === 0
+      : written(shape.start[0]) === written(shape.end[0]) && written(shape.start[1]) === written(shape.end[1]);
+  if (vanishes) {
+    throw new IllustratorValidationError('the ends of a gradient must differ at fractionDigits', 'illustrator-model');
+  }
+};
+
 // Check hidden layers too, before creating the page.
 const checkPageItems = (items: ReadonlyArray<Item>, fractionDigits: number): void => {
   for (const item of items) {
@@ -83,7 +101,7 @@ const checkPageItems = (items: ReadonlyArray<Item>, fractionDigits: number): voi
     }
     if (item.kind === 'path') {
       if (item.fill?.paint.kind === 'gradient') {
-        throw new IllustratorUnsupportedFeatureError('writing a gradient fill with a drawn page is unsupported', 'illustrator-gradient');
+        checkPageGradient(item.fill.paint.gradient, fractionDigits);
       }
       if (item.stroke !== undefined && vanishesOnPage(item.stroke.width, fractionDigits)) {
         throw new IllustratorValidationError('a positive stroke width cannot round to 0 at fractionDigits', 'illustrator-model');

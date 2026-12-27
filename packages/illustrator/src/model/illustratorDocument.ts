@@ -163,7 +163,7 @@ export type Gradient = LinearGradient | RadialGradient;
 /**
  * A gradient fill, which only a path of one subpath takes, with no stroke and no overprint.
  *
- * `writeIllustratorPdf` refuses it with `IllustratorUnsupportedFeatureError` reason `illustrator-gradient`, because the page it draws cannot paint a shading, and so does any other form the native copy cannot hold: a gradient stroke, a stroke beside a gradient fill, a gradient on a path of two or more subpaths, and an overprinting gradient fill. `attachIllustratorData` writes it into the native copy.
+ * `IllustratorUnsupportedFeatureError` with reason `illustrator-gradient` refuses the forms the native copy cannot hold: a gradient stroke, a stroke beside a gradient fill, a gradient on a path of two or more subpaths, and an overprinting gradient fill. `writeIllustratorPdf` also refuses with it stops that are not all process colours or all tints of one spot, because the shading it draws on the page has one colour space; `attachIllustratorData` writes them.
  *
  * For a linear gradient the extent of the path along the ramp, measured on its outline and not on its control points, must stay positive at native precision. Between two stops of colours a and b with midpoint m, the colour at a fraction u of the way from one to the other mixes them as a + (b − a)·w, with w = u^(ln 0.5 / ln m) for m from 0.5 up and w = 1 − (1 − u)^(ln 0.5 / ln(1 − m)) below, so that w is 0.5 at u = m.
  */
