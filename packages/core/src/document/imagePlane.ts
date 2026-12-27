@@ -25,6 +25,8 @@ export interface ImagePlane extends ImagePlaneLayout {
   readonly run: FlateRun;
   /** For each component, whether any of its samples is above 0: for CMYK samples, the process colorants the plane puts ink on. */
   readonly nonzero: ReadonlyArray<boolean>;
+  /** The pixel every pixel equals, one sample for each component, of a plane `uniformImagePlane` made. Any other plane leaves it out, even one whose samples are all equal. */
+  readonly pixel?: ReadonlyArray<number>;
 }
 
 /** Compresses an image plane whose samples are pushed in pieces. */
@@ -87,8 +89,16 @@ const nonzeroSamples = (components: number): NonzeroSamples => {
   };
 };
 
-const imagePlane = ({ width, height, components }: CheckedLayout, run: FlateRun, nonzero: Array<boolean>): ImagePlane => {
-  const plane: ImagePlane = Object.freeze({ kind: 'ImagePlane', width, height, components, run, nonzero: Object.freeze(nonzero) });
+const imagePlane = ({ width, height, components }: CheckedLayout, run: FlateRun, nonzero: Array<boolean>, pixel?: Array<number>): ImagePlane => {
+  const plane: ImagePlane = Object.freeze({
+    kind: 'ImagePlane',
+    width,
+    height,
+    components,
+    run,
+    nonzero: Object.freeze(nonzero),
+    ...(pixel === undefined ? null : { pixel: Object.freeze(pixel) }),
+  });
   planes.add(plane);
   return plane;
 };
@@ -153,6 +163,7 @@ export const uniformImagePlane = (layout: ImagePlaneLayout, pixel: ReadonlyArray
     checked,
     repeatedFlateRun(unit, count, options),
     samples.map(sample => sample > 0),
+    samples,
   );
 };
 

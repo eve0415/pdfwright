@@ -594,7 +594,7 @@ describe('uniformImagePlane', () => {
     for (const level of [0, 1, 6] as const) {
       const plane = uniformImagePlane(layout, pixel, { level });
       expect(isImagePlane(plane)).toBe(true);
-      expect({ ...plane, run: undefined }).toEqual({ ...encoded, run: undefined });
+      expect({ ...plane, run: undefined }).toStrictEqual({ ...encoded, run: undefined, pixel });
       expect([plane.run.byteLength, plane.run.adler32, plane.run.md5()]).toEqual([encoded.run.byteLength, encoded.run.adler32, encoded.run.md5()]);
       expect(inflateZlib(contiguousStreamBytes(joinFlateRuns([plane.run, encoded.run]))).data).toEqual(concat([bytes, bytes]));
     }

@@ -16,4 +16,4 @@
  * `linearGradient` attaches a diagonal gradient over a curved outline.
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 12;
+export const OUTPUT_REVISION: number = 13;

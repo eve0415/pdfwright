@@ -1,7 +1,7 @@
 import type { ImagePlane } from '@pdfwright/core';
 import type { FlateRun, FlateRunOptions } from '@pdfwright/core/codec';
 
-import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, imagePlaneFromFlate } from '@pdfwright/core';
+import { ResourceLimitError, ValidationError, contiguousStreamBytes, createImagePlaneEncoder, imagePlaneFromFlate, uniformImagePlane } from '@pdfwright/core';
 import { deflateZlib, inflateZlib, isUint8Array, joinFlateRuns, md5 } from '@pdfwright/core/codec';
 import { assert, describe, expect, it } from 'vitest';
 
@@ -177,6 +177,17 @@ describe('the planes of one write', () => {
     const run = store.inverted(plane);
     expect(inflateZlib(contiguousStreamBytes(joinFlateRuns([run]))).data).toStrictEqual(Uint8Array.of(255, 214, 52, 0, 248, 246));
     expect(store.inverted(plane)).toBe(run);
+  });
+
+  it('invert a plane of one repeated pixel from one stretch compressed once', () => {
+    const size = { width: 512, height: 512, components: 4 } as const;
+    const pixel = [255, 0, 41, 203];
+    const joined = joinFlateRuns([createRasterPlaneStore().inverted(uniformImagePlane(size, pixel))]);
+    assert(!isUint8Array(joined));
+    // The 1 MiB of samples is four copies of 256 KiB, whose bytes are shared.
+    expect(new Set(joined.spans.slice(1, -1)).size * 4).toBe(joined.spans.length - 2);
+    const complement = Uint8Array.from({ length: 2 ** 20 }, (_, index) => 255 - (pixel[index % 4] ?? 0));
+    expect(inflateZlib(contiguousStreamBytes(joined), { maxOutputBytes: 2 ** 20 }).data).toStrictEqual(complement);
   });
 
   it('compress planes and inverted runs at the level the options give, stored at level 0 and compressed by default', () => {
