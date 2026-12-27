@@ -266,7 +266,7 @@ describe('illustrator PDF writer', () => {
     };
     const read = readIllustratorPdf(writeIllustratorPdf(model, { compression: { zstandard } }));
     expect(received).toStrictEqual([read.native]);
-    expect([read.frameHeaderDescriptor, read.windowDescriptor]).toStrictEqual([0, 0x58]);
+    expect(read.compression).toStrictEqual({ kind: 'zstandard', frameHeaderDescriptor: 0, windowDescriptor: 0x58 });
     expect(read.document).toStrictEqual(normalizeModel(model));
   });
 

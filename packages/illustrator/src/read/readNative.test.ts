@@ -152,6 +152,19 @@ const moved = (bytes: Uint8Array, edges: readonly [number, number, number, numbe
   return withArtboards(bytes, [artboardEntry({ left, bottom, right, top })], edges);
 };
 
+const planeRaster = (size: number): RasterItem => ({
+  kind: 'raster',
+  width: size,
+  height: size,
+  bounds: { x: 5, y: 6, width: 8, height: 2 },
+  color: { space: 'spot', spot: white, samples: new Uint8Array(size * size).fill(7) },
+  alpha: new Uint8Array(size * size).fill(9),
+});
+const planeNative = (size: number): Uint8Array =>
+  writeNative({ artboards: [{ width: 100, height: 70 }], layers: [{ name: 'White', items: [planeRaster(size)] }], lastModified: date }).bytes;
+// The reader inverts the planes of a kind 2 raster.
+const asKindTwo = (bytes: Uint8Array): Uint8Array => edited(bytes, ' 3 Xh', ' 2 Xh');
+
 const thrown = (action: () => void): Error | undefined => {
   try {
     action();
@@ -1310,6 +1323,27 @@ describe('grammar of files saved by Illustrator', () => {
         locked: false,
         color: { ...raster.color, samples: Uint8Array.of(255, 214, 52, 0), samplesAre: 'ink' },
       });
+    });
+
+    it('gives the planes of a raster as plain views of the native data, whatever array holds it', () => {
+      class DecoderOutput extends Uint8Array {}
+      const native = new DecoderOutput(planeNative(3));
+      const item = readNative(native, date).document.layers[0]?.items[0];
+      const planes = item?.kind === 'raster' && item.color.space === 'spot' ? [item.color.samples, item.alpha] : [];
+      const start = offsetOf(native, 'XI\n') + 3;
+      expect(
+        planes.map(plane => [plane !== undefined && Object.getPrototypeOf(plane) === Uint8Array.prototype, plane?.buffer === native.buffer, plane?.byteOffset]),
+      ).toStrictEqual([
+        [true, true, start],
+        [true, true, start + 9],
+      ]);
+      expect(planes).toStrictEqual([new Uint8Array(9).fill(7), new Uint8Array(9).fill(9)]);
+    });
+
+    it('holds nothing for the planes it gives as views, and the samples it inverts', () => {
+      const small = heldBy(planeNative(1)).end;
+      expect(heldBy(planeNative(200)).end).toBe(small);
+      expect(heldBy(asKindTwo(planeNative(200))).end).toBe(small + 40_000);
     });
 
     it('refuses a spot raster whose name bytes differ from the fill even when both decode to the same text', () => {
@@ -4638,19 +4672,20 @@ describe('what the native read holds at its end', () => {
     expect(one).toBe(heldAtEnd([]));
   });
 
-  it('holds nothing of the objects and planes in a clipping group left out', () => {
+  it('holds nothing of the objects in a clipping group left out', () => {
     const filledClip = edited(nativeBytes, 'h\rW\rn\r', 'h\rW\rf\r');
     expect(readNative(filledClip, date).skipped).toMatchObject([{ kind: 'filled-clip', count: 1 }]);
-    // The group, its clipping path of four segments and its raster, with four samples and one byte of alpha.
-    expect(heldBy(nativeBytes).end - heldBy(filledClip).end).toBe(3 * 768 + 4 * 144 + 5);
+    // The group, its clipping path of four segments and its raster.
+    expect(heldBy(nativeBytes).end - heldBy(filledClip).end).toBe(3 * 768 + 4 * 144);
   });
 });
 
-// Recorded from the implementation: the least each limit may be for the read of the document above, with its spots, groups and rasters, and of the shaded artwork, a gradient of spots and an opaque path. They move when a charge or a held size of the native read, or a byte the writer writes for these models, does.
+// Recorded from the implementation: the least each limit may be for the read of the document above, with its spots, groups and rasters, of the shaded artwork, a gradient of spots and an opaque path, and of a spot raster of 200 by 200 samples whose colour plane the read inverts. They move when a charge or a held size of the native read, or a byte the writer writes for these models, does.
 describe('the limits of the native read', () => {
   it.each([
-    { name: 'the document', native: nativeBytes, processed: 31_149, held: 27_662 },
+    { name: 'the document', native: nativeBytes, processed: 31_142, held: 27_655 },
     { name: 'a gradient path', native: encoder.encode(shadedText), processed: 15_300, held: 19_119 },
+    { name: 'an inverted raster', native: asKindTwo(planeNative(200)), processed: 53_324, held: 54_515 },
   ])('reads $name under $processed processed and $held held bytes and refuses one less of either', ({ native, processed, held }) => {
     expect(readUnder(native, { maxProcessedBytes: processed, maxHeldBytes: held })()).toStrictEqual(readNative(native, date));
     for (const [limits, reason] of [

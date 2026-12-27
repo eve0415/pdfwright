@@ -9,7 +9,7 @@ import { comparison } from '../../../core/src/testing/byteComparison.ts';
 import { createMatchFinder } from './matchFinder.ts';
 
 const reconstruct = (parse: MatchParse, history: Uint8Array = new Uint8Array()): Uint8Array => {
-  const { literals, sequences, trailingLiterals } = parse;
+  const { literals, sequences } = parse;
   const output: Array<number> = [...history];
   let literalPosition = 0;
   for (const sequence of sequences) {
@@ -20,7 +20,7 @@ const reconstruct = (parse: MatchParse, history: Uint8Array = new Uint8Array()):
       output.push(output[output.length - sequence.offset] ?? 0);
     }
   }
-  for (let index = 0; index < trailingLiterals; index++) {
+  while (literalPosition < literals.length) {
     output.push(literals[literalPosition++] ?? 0);
   }
   return new Uint8Array(output.slice(history.length));
@@ -30,7 +30,7 @@ const reconstruct = (parse: MatchParse, history: Uint8Array = new Uint8Array()):
 const reconstructAll = (parses: ReadonlyArray<MatchParse>, length: number): Uint8Array => {
   const output = new Uint8Array(length);
   let position = 0;
-  for (const { literals, sequences, trailingLiterals } of parses) {
+  for (const { literals, sequences } of parses) {
     let literalPosition = 0;
     for (const { literalLength, matchLength, offset } of sequences) {
       output.set(literals.subarray(literalPosition, literalPosition + literalLength), position);
@@ -40,8 +40,9 @@ const reconstructAll = (parses: ReadonlyArray<MatchParse>, length: number): Uint
         output[position] = output[position - offset] ?? 0;
       }
     }
-    output.set(literals.subarray(literalPosition, literalPosition + trailingLiterals), position);
-    position += trailingLiterals;
+    const rest = literals.subarray(literalPosition);
+    output.set(rest, position);
+    position += rest.length;
   }
   return output.subarray(0, position);
 };
@@ -93,14 +94,16 @@ const chainedPattern = (distance: number): Uint8Array => {
 /** Each sequence with the input position where its match starts, across consecutive parses. */
 const placed = (parses: ReadonlyArray<MatchParse>): Array<MatchSequence & { readonly start: number }> => {
   let position = 0;
-  return parses.flatMap(({ sequences, trailingLiterals }) => {
+  return parses.flatMap(({ literals, sequences }) => {
+    let rest = literals.length;
     const found = sequences.map(sequence => {
       position += sequence.literalLength;
       const start = position;
       position += sequence.matchLength;
+      rest -= sequence.literalLength;
       return { ...sequence, start };
     });
-    position += trailingLiterals;
+    position += rest;
     return found;
   });
 };
@@ -159,10 +162,9 @@ const referenceParse = (input: Uint8Array, blocks: ReadonlyArray<readonly [start
     }
     for (; position < end; position++) {
       literals.push(input[position] ?? 0);
-      literalLength++;
       insert(position);
     }
-    return { literals: Uint8Array.from(literals), sequences, trailingLiterals: literalLength };
+    return { literals: Uint8Array.from(literals), sequences };
   });
 };
 
@@ -227,11 +229,10 @@ describe('zstandard match finder', () => {
 
   it('emits a four-byte match but not three bytes at the block end', () => {
     const input = new TextEncoder().encode('abcdabcd');
-    expect(createMatchFinder(input).parseBlock(0, 7)).toStrictEqual({ literals: input.subarray(0, 7), sequences: [], trailingLiterals: 7 });
+    expect(createMatchFinder(input).parseBlock(0, 7)).toStrictEqual({ literals: input.subarray(0, 7), sequences: [] });
     expect(createMatchFinder(input).parseBlock(0, 8)).toStrictEqual({
       literals: input.subarray(0, 4),
       sequences: [{ literalLength: 4, matchLength: 4, offset: 4 }],
-      trailingLiterals: 0,
     });
   });
 
@@ -242,14 +243,13 @@ describe('zstandard match finder', () => {
     expect(finder.parseBlock(10, input.length)).toStrictEqual({
       literals: new TextEncoder().encode('Dqrs'),
       sequences: [{ literalLength: 4, matchLength: 7, offset: 7 }],
-      trailingLiterals: 0,
     });
   });
 
   it('parses an empty block and continues after it', () => {
     const input = new TextEncoder().encode('abcdabcd');
     const finder = createMatchFinder(input);
-    expect(finder.parseBlock(0, 0)).toStrictEqual({ literals: new Uint8Array(), sequences: [], trailingLiterals: 0 });
+    expect(finder.parseBlock(0, 0)).toStrictEqual({ literals: new Uint8Array(), sequences: [] });
     expect(finder.parseBlock(0, 8).sequences).toStrictEqual([{ literalLength: 4, matchLength: 4, offset: 4 }]);
   });
 
@@ -334,7 +334,7 @@ describe('zstandard match finder', () => {
     const input = new Uint8Array(131_073);
     const finder = createMatchFinder(input);
     expect(finder.parseBlock(0, 131_072).sequences).toStrictEqual([{ literalLength: 1, matchLength: 131_071, offset: 1 }]);
-    expect(finder.parseBlock(131_072, 131_073)).toStrictEqual({ literals: new Uint8Array(1), sequences: [], trailingLiterals: 1 });
+    expect(finder.parseBlock(131_072, 131_073)).toStrictEqual({ literals: new Uint8Array(1), sequences: [] });
   });
 });
 
@@ -350,8 +350,7 @@ describe('properties', () => {
       fc.property(input, blockSizes, (bytes, sizes) => {
         const parses = parseAll(bytes, sizes);
         expect(comparison(reconstructAll(parses, bytes.length), bytes)).toStrictEqual([bytes.byteLength, -1]);
-        for (const { literals, sequences, trailingLiterals } of parses) {
-          expect(literals.length).toBe(sequences.reduce((sum, sequence) => sum + sequence.literalLength, trailingLiterals));
+        for (const { sequences } of parses) {
           for (const { matchLength, offset } of sequences) {
             expect([matchLength >= 4 && matchLength <= 131_074, offset >= 1 && offset <= 2_097_151]).toStrictEqual([true, true]);
           }

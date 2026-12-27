@@ -51,7 +51,7 @@ describe('illustrator PDF structure', () => {
       'RoundtripVersion',
     ]);
     expect(facts.versions()).toStrictEqual({ containerVersion: 9, creatorVersion: 30, roundtripStreamType: 2, roundtripVersion: 30 });
-    expect([facts.frameHeaderDescriptor, facts.windowDescriptor]).toStrictEqual([0, 0x58]);
+    expect(facts.compression).toStrictEqual({ kind: 'zstandard', frameHeaderDescriptor: 0, windowDescriptor: 0x58 });
     expect(facts.pageDate).toStrictEqual(facts.applicationDate);
   });
 

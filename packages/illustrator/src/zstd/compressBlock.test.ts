@@ -36,7 +36,7 @@ const manySequences = () => {
 };
 const sizeFormat = (body: Uint8Array): number => (body[0] ?? 0) & 12;
 
-const encodeLiteralsOnly = (size: number): Uint8Array => encodeCompressedBlock({ literals: new Uint8Array(size), sequences: [], trailingLiterals: size });
+const encodeLiteralsOnly = (size: number): Uint8Array => encodeCompressedBlock({ literals: new Uint8Array(size), sequences: [] });
 
 const pseudoRandom = (length: number): Uint8Array => {
   const output = new Uint8Array(length);
@@ -63,7 +63,7 @@ const parseOf = (lengths: ReadonlyArray<{ readonly literalLength: number; readon
       content[position] = content[position - offset] ?? 0;
     }
   }
-  return { parse: { literals, sequences, trailingLiterals: 0 }, content };
+  return { parse: { literals, sequences }, content };
 };
 
 /** A parse with the given lengths in its second sequence, both sequences copying four bytes back, and the content it describes. */
@@ -83,7 +83,7 @@ const secondSequence = (literalLength: number, matchLength: number) => {
       content.push(content[content.length - sequence.offset] ?? 0);
     }
   }
-  return { parse: { literals, sequences, trailingLiterals: 0 }, content: Uint8Array.from(content) };
+  return { parse: { literals, sequences }, content: Uint8Array.from(content) };
 };
 
 /** The first and last length of each code in RFC 8878, 3.1.1.3.2.1.1, Tables 16 and 17. */
@@ -141,14 +141,14 @@ describe('predefined-table Zstandard blocks', () => {
 
   it('encodes a two-byte sequence count and a three-byte raw-literals header', () => {
     const { sequences, literals, input } = manySequences();
-    const body = encodeCompressedBlock({ literals, sequences, trailingLiterals: 0 });
+    const body = encodeCompressedBlock({ literals, sequences });
     expect(sizeFormat(body)).toBe(12);
     expect(decompress(frameWithBlock(body))).toStrictEqual(input);
   });
 
   it('writes no symbol compression modes byte for a block without sequences', () => {
     const literals = new TextEncoder().encode('abc');
-    const body = encodeCompressedBlock({ literals, sequences: [], trailingLiterals: 3 });
+    const body = encodeCompressedBlock({ literals, sequences: [] });
     // RFC 8878, 3.1.1.3.2.1: Number_of_Sequences 0 ends the sequences section.
     expect(body).toStrictEqual(new Uint8Array([3 << 3, ...literals, 0]));
     expect(decompress(frameWithBlock(body))).toStrictEqual(literals);
@@ -162,7 +162,7 @@ describe('predefined-table Zstandard blocks', () => {
     { size: 4096, header: [0x0c, 0x00, 0x01] },
   ])('writes a $header.length-byte literals header for $size literals', ({ size, header }) => {
     const literals = pseudoRandom(size);
-    const body = encodeCompressedBlock({ literals, sequences: [], trailingLiterals: size });
+    const body = encodeCompressedBlock({ literals, sequences: [] });
     expect(body).toStrictEqual(new Uint8Array([...header, ...literals, 0]));
     expect(decompress(frameWithBlock(body))).toStrictEqual(literals);
   });
@@ -199,7 +199,7 @@ describe('predefined-table Zstandard blocks', () => {
     { name: 'literal length 131,071', sequence: { literalLength: 131_071, matchLength: 4, offset: 1 } },
     { name: 'match length 131,074', sequence: { literalLength: 1, matchLength: 131_074, offset: 1 } },
   ])('encodes the largest $name', ({ sequence }) => {
-    expect(() => encodeCompressedBlock({ literals: new Uint8Array(sequence.literalLength), sequences: [sequence], trailingLiterals: 0 })).not.toThrow();
+    expect(() => encodeCompressedBlock({ literals: new Uint8Array(sequence.literalLength), sequences: [sequence] })).not.toThrow();
   });
 
   it.each([
@@ -207,7 +207,7 @@ describe('predefined-table Zstandard blocks', () => {
     { name: 'match length 131,075', sequence: { literalLength: 1, matchLength: 131_075, offset: 1 } },
     { name: 'match length 2', sequence: { literalLength: 1, matchLength: 2, offset: 1 } },
   ])('refuses $name, which no predefined code covers', ({ sequence }) => {
-    const encode = () => encodeCompressedBlock({ literals: new Uint8Array(sequence.literalLength), sequences: [sequence], trailingLiterals: 0 });
+    const encode = () => encodeCompressedBlock({ literals: new Uint8Array(sequence.literalLength), sequences: [sequence] });
     expect(encode).toThrow(InvalidArgumentError);
     expect(encode).toThrow(/exceeds predefined code range/u);
   });
