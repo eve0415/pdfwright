@@ -23,10 +23,11 @@
  * - `cmykMesh` converts Coons patch shading to CMYK.
  * - `cmykProfiles` converts to CMYK fills in a CalRGB space whose (1, 1, 1) is not its white, in an ICCBased space whose profile has a malformed copyright tag and a parametric curve that takes a power of a negative base, and in a Separation space whose type 4 tint transform truncates a base-10 logarithm.
  * - `cmykMeshTolerance` converts a Coons patch one of whose curves lies as far from its chord as an undivided patch may, 0.1 units, so that its triangles depend on how that distance is rounded.
+ * - `cmykShared` converts a page to CMYK that names one DeviceN space twice, whose forms and appearances take the same new Resources, and whose inline image names a ColorSpace resource, with a second page that shares its Resources, in which a Separation space and a shading are written directly.
  * - `cffFont` embeds a CID-keyed CFF font as CIDFontType0C, with text shown and positioned glyphs that copy a glyph under a second CID.
  * - `refusedCffFont` embeds a CID-keyed CFF font whose shown glyph A draws past the largest double, so that its walk is refused and the program keeps its global subroutines whole.
  * - `verticalText` shows text with the horizontal and vertical handles of one TrueType font, whose Type 0 fonts share a CIDFont with DW2 and W2, and shows and positions vertical text with a CFF font whose vertical metrics are fractions in glyph space.
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 28;
+export const OUTPUT_REVISION: number = 29;

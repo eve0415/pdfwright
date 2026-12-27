@@ -331,6 +331,50 @@ const stitchedGraph = (outputs: string): Array<TestObject> => [
   { number: 12, body: `<</FunctionType 2/Domain[0 1]/C0[${outputs}]/C1[${outputs}]/N 1>>` },
 ];
 
+// The number of subfunctions the function of the converted shading that `shadings` holds has, or undefined when it is not a stitching function.
+const subfunctions = (document: LoadedDocument, shadings: PdfObject | undefined): number | undefined => {
+  const shading = shadings?.kind === 'dictionary' ? resolved(document, shadings.entries.get(pdfName('Sh').bytes)) : undefined;
+  const dictionary = shading?.kind === 'stream' ? shading.dictionary : shading?.kind === 'dictionary' ? shading.entries : undefined;
+  const written = resolved(document, dictionary?.get(pdfName('Function').bytes));
+  const functions = written?.kind === 'dictionary' ? resolved(document, written.entries.get(pdfName('Functions').bytes)) : undefined;
+  return functions?.kind === 'array' ? functions.items.length : undefined;
+};
+
+// ISO 32000-1:2008, 7.10.4: a stitching function selects its subfunctions at its Bounds, so one kept as it is keeps a step there exact.
+describe('a stitching function with an indirect FunctionType', () => {
+  const step: ReadonlyArray<TestObject> = [
+    { number: 6, body: '<</FunctionType 7 0 R/Domain[0 1]/Functions[8 0 R 9 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
+    { number: 7, body: '3' },
+    { number: 8, body: '<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>' },
+    { number: 9, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 1]/C1[0 0 1]/N 1>>' },
+  ];
+  const axialStep = { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function 6 0 R>>' };
+  const meshStep = {
+    number: 5,
+    body: streamBody(
+      '/ShadingType 4/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 100 0 100 0 1]/Function 6 0 R',
+      triangle,
+    ),
+  };
+  const group = streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</Shading<</Sh 5 0 R>>>>', '/Sh sh');
+  const mask = { resources: '/ExtGState<</GS<</SMask<</S/Luminosity/G 10 0 R>>>>>>', content: '/GS gs 1 0 0 rg 0 0 10 10 re f' };
+
+  it.each([
+    ['an axial shading', axialStep],
+    ['a mesh', meshStep],
+  ])('stays a stitching function in %s', (_, shading) => {
+    const { document } = converted('/Shading<</Sh 5 0 R>>', '/Sh sh', [shading, ...step]);
+    expect(subfunctions(document, resolved(document, document.page(0).resources().get(pdfName('Shading').bytes)))).toBe(2);
+  });
+
+  it('stays a stitching function in a shading of a luminosity mask', () => {
+    const { document } = converted(mask.resources, mask.content, [axialStep, ...step, { number: 10, body: group }]);
+    const form = document.get(pdfReference(10, 0));
+    const resources = form.kind === 'stream' ? resolved(document, form.dictionary.get(pdfName('Resources').bytes)) : undefined;
+    expect(subfunctions(document, resources?.kind === 'dictionary' ? resolved(document, resources.entries.get(pdfName('Shading').bytes)) : undefined)).toBe(2);
+  });
+});
+
 describe('replaced function objects', () => {
   it('deletes every object of an axial shading function graph', () => {
     const shading = { number: 5, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 100 0]/Function 6 0 R>>' };
@@ -743,6 +787,80 @@ describe('forms drawn from converted pages', () => {
     expect(new Set(names).size).toBe(2);
     expect(forms).toStrictEqual([expect.stringMatching(/^(?:[\d.]+ ){4}sc 0 0 10 10 re f$/u), `${pageCmyk('rg', '0.9 0.5 0.1')}sc 0 0 10 10 re f`]);
     expect(forms[0]).not.toBe(forms[1]);
+  });
+
+  // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space.
+  it('converts a page and a form that each paint an inline image mask, which stays as it is', () => {
+    const mask = 'BI /W 8 /H 1 /IM true /BPC 1 ID \u000F EI';
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/XObject<</Fm 5 0 R>>', content: `0.2 0.4 0.6 rg ${mask} /Fm Do` }],
+        [{ number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', `0.9 0.5 0.1 rg ${mask}`) }],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const page = document.get(document.page(0).reference);
+    const contents = page.kind === 'dictionary' ? page.entries.get(pdfName('Contents').bytes) : undefined;
+    expect([contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : undefined, streamText(document, 5)]).toStrictEqual([
+      `${pageCmyk('rg', '0.2 0.4 0.6')}k ${mask} /Fm Do`,
+      `${pageCmyk('rg', '0.9 0.5 0.1')}k ${mask}`,
+    ]);
+  });
+
+  it('leaves no RGB in inline images that name DeviceRGB, CalRGB and Indexed resources in a page and a form', () => {
+    const spaces = '/ColorSpace<</C1/DeviceRGB/C2[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]/C3[/Indexed/DeviceRGB 0<804020>]>>';
+    const images = ['/C1', '/C2', '/C3'].map(name => `BI /W 1 /H 1 /BPC 8 /CS ${name} ID \u0000@\u0080 EI`).join(' ');
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: `${spaces}/XObject<</Fm 5 0 R>>`, content: `${images} /Fm Do` }],
+        [{ number: 5, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<${spaces}>>`, images) }],
+      ),
+    );
+    const report = convertToCmyk(document, cmykOptions);
+    expect([report.page.inlineImages, report.indexed.indexed]).toStrictEqual([2, 2]);
+    const page = document.get(document.page(0).reference);
+    const contents = page.kind === 'dictionary' ? page.entries.get(pdfName('Contents').bytes) : undefined;
+    const spacesOf = (number: number): Array<string | undefined> => [...streamText(document, number).matchAll(/\/CS (\/\w+)/gu)].map(match => match[1]);
+    expect([spacesOf(contents?.kind === 'reference' ? contents.objectNumber : 0), spacesOf(5)]).toStrictEqual([
+      ['/CMYK', '/CMYK', '/C3'],
+      ['/CMYK', '/CMYK', '/C3'],
+    ]);
+  });
+
+  it('gives forms without Resources that paint one copy of a form one Resources object that names it', () => {
+    const form = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]';
+    const document = loadDocument(
+      documentBytes(
+        [
+          {
+            resources: '/ColorSpace<</CR[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>/XObject<</Fm 5 0 R/A 6 0 R/B 7 0 R>>',
+            content: '0.2 0.4 0.6 rg /Fm Do /CR cs 0.1 0.2 0.3 sc /A Do /B Do',
+          },
+        ],
+        [
+          { number: 5, body: streamBody(`${form}/Resources<<>>`, '0.9 0.5 0.1 sc 0 0 10 10 re f') },
+          { number: 6, body: streamBody(form, '/Fm Do') },
+          { number: 7, body: streamBody(form, 'q /Fm Do Q') },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const [first, second] = [6, 7].map(number => {
+      const stream = document.get(pdfReference(number, 0));
+      return stream.kind === 'stream' ? stream.dictionary.get(pdfName('Resources').bytes) : undefined;
+    });
+    expect(first?.kind).toBe('reference');
+    expect(second).toStrictEqual(first);
+    const name = /^\/(\w+) Do$/u.exec(streamText(document, 6))?.[1] ?? '';
+    expect(streamText(document, 7)).toBe(`q /${name} Do Q`);
+    const resources = resolved(document, first);
+    const forms = resources?.kind === 'dictionary' ? resolved(document, resources.entries.get(pdfName('XObject').bytes)) : undefined;
+    const copy = forms?.kind === 'dictionary' ? forms.entries.get(pdfName(name).bytes) : undefined;
+    const original = streamText(document, 5);
+    const drawn = copy?.kind === 'reference' ? streamText(document, copy.objectNumber) : 'no form';
+    expect(original).toBe(`${pageCmyk('rg', '0.9 0.5 0.1')}sc 0 0 10 10 re f`);
+    expect(drawn).toMatch(/^(?:[\d.]+ ){4}sc 0 0 10 10 re f$/u);
+    expect(drawn).not.toBe(original);
   });
 
   // Operands left on the stack before BI are discarded with the inline image.

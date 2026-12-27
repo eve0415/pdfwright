@@ -1,5 +1,5 @@
 {
-  "revision": 28,
+  "revision": 29,
   "hashes": {
     "classic": "b7a482bc6ac6fddbffcc353ae531fe3857f38d4750ae32781419716bbbcb10eb",
     "packed": "0a326d70a7c38c3367725e045bf65a9c81c3c7860f7ce3a2e429ab7f388e67e4",
@@ -30,6 +30,7 @@
     "repeatedState": "1daa577ad02a71c842b6942619542edae50b37912b344babf285d10ceffaef68",
     "cmykMeshTolerance": "014d7aebcf3d42663ff70aa9964e7157010200ba90af5431c7ad010da2588e62",
     "placedSharedResources": "05284d2bfac52635032db2896178b4936219b8089b458a32ed9bb10f1cabe0a3",
-    "placedSharedCategories": "0e084b6c61d3ddff1173138ea489141e8a2dab800c8bb2471c682d2af7b13937"
+    "placedSharedCategories": "0e084b6c61d3ddff1173138ea489141e8a2dab800c8bb2471c682d2af7b13937",
+    "cmykShared": "f349686000b2decb9d9a7007a20ddf38ee5331e984d95b908a17390c78bd8487"
   }
 }

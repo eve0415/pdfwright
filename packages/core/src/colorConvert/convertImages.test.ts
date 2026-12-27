@@ -1,4 +1,5 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
+import type { PdfObject } from '../object/pdfObject.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -196,6 +197,30 @@ describe('maxImageBytes', () => {
   });
 });
 
+// The calls that converting makes to shouldStop for an image whose zlib stream begins with `empty` empty stored blocks (RFC 1951, 3.2.4) before the one block that holds its samples.
+const asked = (empty: number): number => {
+  const encoded = deflateZlib(Uint8Array.of(10, 20, 30));
+  const block = [0x00, 0x00, 0x00, 0xff, 0xff];
+  const data = Uint8Array.of(...encoded.subarray(0, 2), ...Array.from({ length: empty }, () => block).flat(), ...encoded.subarray(2));
+  let calls = 0;
+  const document = loadDocument(drawing('/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/FlateDecode', data), {
+    shouldStop: () => {
+      calls++;
+      return false;
+    },
+  });
+  calls = 0;
+  convertToCmyk(document, CONVERSION);
+  return calls;
+};
+
+describe('the stop checks of image conversion', () => {
+  it('asks after every 256 deflate blocks of an image, which conversion inflates once', () => {
+    const base = asked(254);
+    expect([asked(255) - base, asked(510) - base, asked(511) - base]).toStrictEqual([1, 1, 2]);
+  });
+});
+
 // ITU-T T.81 (1992), B.2: one 8 × 8 MCU with three components and one bit each for DC category zero and AC end-of-block, with an ICC profile segment.
 const table = (selector: number): Array<number> => dht(selector, [1], [0]);
 const UNIT_STEPS = dqt(
@@ -254,6 +279,96 @@ it('reads, transcodes and retains segmented JPEG data without caching a join', (
     ).toBe(jpeg.length);
     expect(split.save().toBytes()).toStrictEqual(contiguous.save().toBytes());
   }
+});
+
+// The report's tag, and the colour space that the saved image names with every reference in it resolved: its family, and the length of the profile it refers to.
+const keptJpeg = (space: string, resources: string): readonly [string | undefined, ReadonlyArray<unknown>] => {
+  const source = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</Im 5 0 R>>${resources}>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', '/Im Do') },
+        {
+          number: 5,
+          body: streamBody(`/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace ${space}/Filter/DCTDecode`, latin1Text(jpeg)),
+        },
+        { number: 6, body: '/DeviceRGB' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+  const document = loadDocument(source);
+  const [image] = convertToCmyk(document, CONVERSION).images.keptRgbImages;
+  const saved = loadDocument(document.save().toBytes());
+  const resolved = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? resolved(saved.get(value)) : value);
+  const stream = saved.get(pdfReference(5, 0));
+  const written = stream.kind === 'stream' ? resolved(stream.dictionary.get(pdfName('ColorSpace').bytes)) : undefined;
+  const [family, detail] = written?.kind === 'array' ? written.items : [];
+  const length = detail?.kind === 'reference' ? saved.decodeStream(detail).data.length : undefined;
+  return [image?.tagged, [family, length]];
+};
+
+describe('the colour space of a kept RGB JPEG', () => {
+  it.each(['/DeviceRGB', '6 0 R'])('is made the source profile when the image gives it as %s', space => {
+    expect(keptJpeg(space, '')).toStrictEqual(['added', [pdfName('ICCBased'), srgbBytes.length]]);
+  });
+
+  it.each(['/DeviceRGB', '6 0 R'])('is made the CalRGB DefaultRGB of the resources when the image gives it as %s', space => {
+    expect(keptJpeg(space, '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>')).toStrictEqual(['added', [pdfName('CalRGB'), undefined]]);
+  });
+});
+
+// A JP2 file (ISO/IEC 15444-1, Annex I) that holds only its signature and a colr box naming enumerated colour space `space`.
+const jp2 = (space: number): Uint8Array =>
+  latin1Bytes(
+    `\u0000\u0000\u0000\u000CjP  \r\n\u0087\n\u0000\u0000\u0000\u0017jp2h\u0000\u0000\u0000\u000Fcolr\u0001\u0000\u0000\u0000\u0000\u0000${String.fromCodePoint(space)}`,
+  );
+
+// What converting two pages that draw one JPX image without a ColorSpace reports, and whether it leaves the image's data as it was.
+const untaggedJpx = (space: number, options: { readonly compressedRgbImages?: 'refuse' } = {}) => {
+  const data = jp2(space);
+  const pageBody = '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R>>';
+  const document = loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>' },
+          { number: 3, body: pageBody },
+          { number: 4, body: streamBody('', '/Im Do') },
+          { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/Filter/JPXDecode', latin1Text(data)) },
+          { number: 6, body: pageBody },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+  const report = convertToCmyk(document, { ...CONVERSION, ...options });
+  expect(document.encodedStream(pdfReference(5, 0)).data).toStrictEqual(data);
+  return report.images;
+};
+
+// ISO 32000-1:2008, 7.4.9: a JPX image without a ColorSpace takes the colour space its data names.
+describe('a JPX image without a ColorSpace', () => {
+  it('is reported once as kept when it holds sRGB, however many pages draw it', () => {
+    expect(untaggedJpx(16)).toStrictEqual({ converted: 0, keptRgbImages: [{ ref: pdfReference(5, 0), filter: 'JPXDecode', tagged: 'jpx-colr' }] });
+  });
+
+  it.each([
+    ['gray', 17],
+    ['CMYK', 12],
+  ] as const)('needs no conversion when it holds %s, also where compressed RGB images are refused', (_, space) => {
+    const none = { converted: 0, keptRgbImages: [] };
+    expect([untaggedJpx(space), untaggedJpx(space, { compressedRgbImages: 'refuse' })]).toStrictEqual([none, none]);
+  });
+
+  it('is refused when its colour space is not one of those', () => {
+    expect(() => untaggedJpx(18)).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'jpx-color-space' }));
+  });
 });
 
 // A page that runs `content` with the image XObjects `names` gives, beside `objects`.

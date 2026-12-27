@@ -2,8 +2,9 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
-import type { InlineNameIndex, NamedInlineImage } from './inlineResources.ts';
+import type { InlineNameIndex } from './inlineResources.ts';
 import type { PaintPlan, PlannedCarrier } from './paintScan.ts';
+import type { ResourceCopy } from './resourceCopies.ts';
 import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 import type { SpaceCache } from './sourceSpace.ts';
 
@@ -20,11 +21,12 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
-import { addInlineXObjects, inlineNameIndex } from './inlineResources.ts';
-import { addOverprintStates, chooseOverprintNames } from './overprintResources.ts';
+import { inlineNameIndex } from './inlineResources.ts';
+import { chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { referenceKey } from './resourceCarriers.ts';
+import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
 export interface OtherCarrierReport {
@@ -38,10 +40,8 @@ interface StreamPlan {
   readonly reference: PdfReference;
   readonly stream: PdfStream;
   readonly data: Uint8Array;
-  readonly resources: PdfDictionaryEntries;
-  readonly names: OverprintNames;
-  readonly overprintAdjustments: number;
-  readonly inlineImages: ReadonlyArray<NamedInlineImage>;
+  /** The Resources it is given, when its conversion adds overprint states or image XObjects. */
+  readonly copy: ResourceCopy | undefined;
   readonly kind: 'appearance' | 'pattern' | 'glyph';
 }
 
@@ -115,10 +115,7 @@ const planOutput = (scan: Scan, carrier: PlannedCarrier, stream: PdfStream = car
     reference: carrier.reference,
     stream,
     data: deflateStreamBytes(output.bytes),
-    resources: carrier.resources,
-    names: output.overprintNames,
-    overprintAdjustments: 0,
-    inlineImages: [],
+    copy: undefined,
     kind: carrier.kind,
   });
 };
@@ -146,7 +143,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
     throw new ValidationError(`${carrier.kind} content cannot be read: ${bytes}`, 'color-operator');
   }
   const names = remembered(scan.overprintNames, categoryKey(named, resources, EXT_G_STATE), () => chooseOverprintNames(scan.document, resources));
-  const images = (): InlineNameIndex =>
+  const imageNames = (): InlineNameIndex =>
     remembered(scan.imageNames, categoryKey(named, resources, XOBJECT), () => {
       const category = scan.internals.objects.deref(resources.get(XOBJECT));
       return inlineNameIndex(category?.kind === 'dictionary' ? category.entries : undefined);
@@ -156,7 +153,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
     options: scan.options,
     initialState: carrier.start,
     overprintNames: names,
-    inlineNames: start => images().free(start),
+    inlineNames: start => imageNames().free(start),
     cache: place.cache,
   });
   if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
@@ -165,14 +162,16 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
   if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
     return;
   }
+  const overprint = rewritten.overprintAdjustments > 0 ? names : undefined;
+  const images = rewritten.newInlineImages;
   scan.streams.push({
     reference: carrier.reference,
     stream,
     data: deflateStreamBytes(rewritten.bytes),
-    resources,
-    names,
-    overprintAdjustments: rewritten.overprintAdjustments,
-    inlineImages: rewritten.newInlineImages,
+    copy:
+      overprint === undefined && images.length === 0
+        ? undefined
+        : { resources, identity: named?.kind === 'reference' ? referenceKey(named) : undefined, forms: [], overprint, images },
     kind: carrier.kind,
   });
 };
@@ -243,20 +242,21 @@ const planAnnotations = (scan: Scan, page: PdfReference): void => {
 
 const apply = (scan: Scan): OtherCarrierReport => {
   const discarded: Array<PdfReference> = [];
+  const copies = new ResourceCopies(scan.document, scan.internals, scan.options);
+  for (const { copy } of scan.streams) {
+    if (copy !== undefined) {
+      copies.plan(copy);
+    }
+  }
   for (const plan of scan.streams) {
     const dictionary = new PdfDictionaryEntries(plan.stream.dictionary.entries());
     setFlateEncoded(dictionary);
-    if (plan.overprintAdjustments > 0 || plan.inlineImages.length > 0) {
-      const resources = new PdfDictionaryEntries(plan.resources.entries());
-      if (plan.overprintAdjustments > 0) {
-        addOverprintStates(scan.document, resources, plan.names);
-      }
-      addInlineXObjects(scan.document, resources, plan.inlineImages, scan.options);
+    if (plan.copy !== undefined) {
       const oldResources = dictionary.get(RESOURCES);
       if (oldResources?.kind === 'reference') {
         discarded.push(oldResources);
       }
-      dictionary.set(RESOURCES, pdfDictionary(resources));
+      dictionary.set(RESOURCES, copies.write(plan.copy));
     }
     scan.document.set(plan.reference, { kind: 'stream', dictionary, data: plan.data });
   }

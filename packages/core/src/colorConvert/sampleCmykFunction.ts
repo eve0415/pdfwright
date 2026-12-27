@@ -8,6 +8,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 export interface SampledCmykFunction {
   readonly kind: 'sampled';
@@ -40,6 +41,8 @@ const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
   if (!Number.isSafeInteger(count) || count > 100_000) {
     throw new ResourceLimitError('color-function-samples', 'colour function table exceeds the sampling limit');
   }
+  // CWE-770: each sample evaluates the function and converts a colour, however few bytes describe the function.
+  chargeItems(count);
   const values = new Float64Array(count * 4);
   for (let index = 0; index < count; index++) {
     const inputs: Array<number> = [];
@@ -55,6 +58,7 @@ const gridValues = (config: CmykFunctionConfig, grid: number): Float64Array => {
 const midpointError = (config: CmykFunctionConfig, values: Float64Array, grid: number): number => {
   const { domain, evaluate, destination } = config;
   const lab = labEvaluator(destination, 'relativeColorimetric', config.lut8LabEncoding ?? 'icc');
+  chargeItems(grid - 1);
   let maximum = 0;
   for (let index = 0; index < grid - 1; index++) {
     const input = (domain[0] ?? 0) + ((index + 0.5) / (grid - 1)) * ((domain[1] ?? 1) - (domain[0] ?? 0));

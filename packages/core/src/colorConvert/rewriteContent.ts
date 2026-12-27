@@ -1,4 +1,4 @@
-import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
+import type { ColorSource } from '../color/createColorTransform.ts';
 import type { Lut8LabEncoding } from '../color/pcs.ts';
 import type { ContentOperand, SpannedContentOperation } from '../content/contentOperations.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
@@ -11,7 +11,6 @@ import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { createColorTransform } from '../color/createColorTransform.ts';
 import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { isTextRenderingMode } from '../content/operands.ts';
@@ -23,6 +22,7 @@ import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
 
+import { conversionTransform } from './conversionTransforms.ts';
 import { convertInlineImage } from './convertInlineImage.ts';
 import { resolveSourceSpace } from './sourceSpace.ts';
 
@@ -161,7 +161,6 @@ interface RewriteContext {
   readonly cache: SpaceCache | undefined;
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
-  readonly transforms: Map<string, ColorTransform>;
   readonly edits: Array<ContentEdit>;
   readonly formUses: Array<FormUse>;
   readonly shadingUses: Array<ShadingUse>;
@@ -275,34 +274,14 @@ const updateOverprint = (context: RewriteContext, entries: PdfDictionaryEntries)
   };
 };
 
-const keyFor = (source: ColorSource, intent: RenderingIntent, options: RewriteColorOptions): string => {
-  const identity = source.kind === 'icc' ? [...source.profile.identity].map(byte => byte.toString(16).padStart(2, '0')).join('') : JSON.stringify(source);
-  return `${identity}:${intent}:${String(options.blackPointCompensation !== false)}:${options.lut8LabEncoding ?? 'icc'}`;
-};
-
-const transformFor = (context: RewriteContext, source: ColorSource): ColorTransform => {
-  const intent = context.options.intent === undefined || context.options.intent === 'document' ? context.state.intent : context.options.intent;
-  const key = keyFor(source, intent, context.options);
-  const cached = context.transforms.get(key);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const transform = createColorTransform(source, context.options.outputProfile, {
-    intent,
-    blackPointCompensation: context.options.blackPointCompensation !== false,
-    lut8LabEncoding: context.options.lut8LabEncoding ?? 'icc',
-  });
-  context.transforms.set(key, transform);
-  return transform;
-};
-
 const deviceCmyk = (context: RewriteContext, source: ColorSource, values: ReadonlyArray<number>): Array<number> => {
   if (context.options.pureBlack !== 'convert' && values.every(value => value === 0)) {
     context.kOnly++;
     return [0, 0, 0, 1];
   }
   const output = new Float64Array(4);
-  transformFor(context, source).convert(Float64Array.from(values), output);
+  const intent = context.options.intent === undefined || context.options.intent === 'document' ? context.state.intent : context.options.intent;
+  conversionTransform(context.options, source, intent).convert(Float64Array.from(values), output);
   return [...output];
 };
 
@@ -494,6 +473,11 @@ const recordText = (context: RewriteContext, operation: SpannedContentOperation<
   markCodes(use.codes, operation.operands.at(-1));
 };
 
+const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boolean => {
+  const mask = inlineImageParameters(directValues(operation.inlineImage?.parameters ?? [])).get('ImageMask');
+  return mask?.kind === 'boolean' && mask.value;
+};
+
 const objectOperation = (context: RewriteContext, operation: SpannedContentOperation<MemoryStreamBytes>): string | undefined => {
   const { operator } = operation;
   if (operator === 'Do') {
@@ -519,12 +503,13 @@ const objectOperation = (context: RewriteContext, operation: SpannedContentOpera
     });
     return undefined;
   }
-  if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert') {
+  // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space, and paints with the current colour.
+  if (operator === 'BI' && operation.inlineImage !== undefined && context.mode === 'convert' && !isImageMask(operation)) {
     const name = inlineResourceName(context);
     const converted = convertInlineImage({
       document: context.document,
       image: operation.inlineImage,
-      resources: context.resources,
+      resolve: value => sourceFor(context, value),
       options: context.options,
       intent: context.state.intent,
       xObjectName: name,
@@ -551,11 +536,6 @@ const selectPattern = (context: RewriteContext, operation: SpannedContentOperati
   const last = operation.operands.at(-1);
   const pattern = (operator === 'scn' || operator === 'SCN') && last?.kind === 'name' ? copiedBytes(last.bytes, 'the bytes of a name') : undefined;
   context.colors = operator === operator.toUpperCase() ? { ...context.colors, stroke: pattern } : { ...context.colors, fill: pattern };
-};
-
-const isImageMask = (operation: SpannedContentOperation<MemoryStreamBytes>): boolean => {
-  const mask = inlineImageParameters(directValues(operation.inlineImage?.parameters ?? [])).get('ImageMask');
-  return mask?.kind === 'boolean' && mask.value;
 };
 
 const paintWith = (context: RewriteContext, channel: 'fill' | 'stroke'): void => {
@@ -709,7 +689,6 @@ const newContext = (document: LoadedDocument, config: ContextConfig, reading: { 
   cache: config.cache,
   resources: config.resources,
   options: config.options,
-  transforms: new Map(),
   edits: [],
   formUses: [],
   shadingUses: [],

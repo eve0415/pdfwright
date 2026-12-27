@@ -1,4 +1,4 @@
-import type { ColorSource, ColorTransform } from '../color/createColorTransform.ts';
+import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { WorkBudget } from '../error/workBudget.ts';
@@ -23,12 +23,13 @@ import { CategoryItems, patternShading, shadingItems } from './categoryItems.ts'
 import { conversionTransform } from './conversionTransforms.ts';
 import { decodedFunctionObject } from './decodedFunctionObject.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
+import { functionText } from './functionText.ts';
 import { carrierScanBudget, scanShadingIntents, useKey } from './paintScan.ts';
 import { checkConversionRefusals } from './preflight.ts';
 import { CarrierReplacement, carrierSeen, referenceKey, resourceCarriers } from './resourceCarriers.ts';
 import { sampleCmykFunction } from './sampleCmykFunction.ts';
-import { resolveSourceSpace } from './sourceSpace.ts';
-import { stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
+import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
+import { isStitchingFunction, stitchCmykFunction, writeCmykFunction } from './stitchCmykFunction.ts';
 
 export interface ShadingConversionReport {
   readonly shadings: number;
@@ -40,6 +41,14 @@ interface ShadingContext {
   readonly resources: PdfDictionaryEntries;
   readonly options: RewriteColorOptions;
   readonly intent?: RenderingIntent | undefined;
+  /** The converted functions, by the text of the function and all that sampling it depends on, so that a shading that several pages or names reach costs its sampling once. Nothing is written until every shading is planned, so what a reference names stays the same. */
+  readonly functions: Map<string, ConvertedCmykFunction>;
+}
+
+/** What writing keeps: the new object of each converted function. */
+interface ShadingWriter {
+  readonly document: LoadedDocument;
+  readonly functions: Map<ConvertedCmykFunction, PdfReference>;
 }
 
 interface ShadingPlan {
@@ -107,11 +116,8 @@ const evaluator = (document: LoadedDocument, value: PdfDirectObject, channels: n
   return input => functions.map(fn => fn(input)[0] ?? 0);
 };
 
-const transformFor = (context: ShadingContext, source: ColorSource): ColorTransform => {
-  const intent =
-    context.options.intent === undefined || context.options.intent === 'document' ? (context.intent ?? 'relativeColorimetric') : context.options.intent;
-  return conversionTransform(context.options, source, intent);
-};
+const intentOf = ({ options, intent }: ShadingContext): RenderingIntent =>
+  options.intent === undefined || options.intent === 'document' ? (intent ?? 'relativeColorimetric') : options.intent;
 
 const backgroundFor = (value: PdfDirectObject | undefined, channels: number, transform: ColorTransform): PdfDirectObject | undefined => {
   if (value === undefined) {
@@ -155,14 +161,7 @@ const sampledShading = (config: {
 }): ConvertedCmykFunction => {
   const { context, value, transform, channels, dimensions, domain } = config;
   const sourceFunction = decodedFunction(context.document, value);
-  let entries: PdfDictionaryEntries | undefined;
-  if (sourceFunction.kind === 'dictionary') {
-    ({ entries } = sourceFunction);
-  } else if (sourceFunction.kind === 'stream') {
-    ({ dictionary: entries } = sourceFunction);
-  }
-  const functionType = entries?.get(pdfName('FunctionType').bytes);
-  if (functionType?.kind === 'integer' && functionType.value === 3 && dimensions === 1) {
+  if (dimensions === 1 && isStitchingFunction(internalsOf(context.document), sourceFunction)) {
     return stitchedShading(context, sourceFunction, transform);
   }
   const fn = evaluator(context.document, value, channels);
@@ -214,8 +213,11 @@ const planShading = (
   if (functionValue === undefined) {
     return invalid('function shading has no Function');
   }
-  const transform = transformFor(context, space.source);
-  const sampled = sampledShading({ context, value: functionValue, transform, channels, dimensions, domain });
+  const intent = intentOf(context);
+  const transform = conversionTransform(context.options, space.source, intent);
+  const key = `${functionText(functionValue)}|${String(dimensions)}|${domain.join(' ')}|${intent}|${spaceKey(space)}`;
+  const sampled = context.functions.get(key) ?? sampledShading({ context, value: functionValue, transform, channels, dimensions, domain });
+  context.functions.set(key, sampled);
   return {
     reference,
     shading,
@@ -311,11 +313,7 @@ const carrierShadingPlans = (
       if (entry.kind !== 'dictionary') {
         continue;
       }
-      const shading = planShading(
-        { document: context.document, resources: carrier.resources, options: context.options, intent: state.usage.direct.get(useKey(carrier.key, name)) },
-        undefined,
-        entry,
-      );
+      const shading = planShading({ ...context, resources: carrier.resources, intent: state.usage.direct.get(useKey(carrier.key, name)) }, undefined, entry);
       if (shading !== undefined) {
         plans.push({ carrier, resources: carrier.resources, name, shading });
       }
@@ -324,8 +322,9 @@ const carrierShadingPlans = (
   return plans;
 };
 
-const convertedDictionary = (document: LoadedDocument, plan: ShadingPlan): PdfDictionaryEntries => {
-  const functionReference = writeCmykFunction(document, plan.sampled);
+const convertedDictionary = ({ document, functions }: ShadingWriter, plan: ShadingPlan): PdfDictionaryEntries => {
+  const functionReference = functions.get(plan.sampled) ?? writeCmykFunction(document, plan.sampled);
+  functions.set(plan.sampled, functionReference);
   const dictionary = new PdfDictionaryEntries(plan.shading.entries.entries());
   dictionary.set(COLOR_SPACE, pdfName('DeviceCMYK'));
   dictionary.set(FUNCTION, functionReference);
@@ -335,7 +334,8 @@ const convertedDictionary = (document: LoadedDocument, plan: ShadingPlan): PdfDi
   return dictionary;
 };
 
-const applyDirectPages = (document: LoadedDocument, plans: ReadonlyArray<DirectShadingPlan>): Array<PdfReference> => {
+const applyDirectPages = (writer: ShadingWriter, plans: ReadonlyArray<DirectShadingPlan>): Array<PdfReference> => {
+  const { document } = writer;
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -362,7 +362,7 @@ const applyDirectPages = (document: LoadedDocument, plans: ReadonlyArray<DirectS
     }
     const mapped = new PdfDictionaryEntries(category.entries.entries());
     for (const plan of group) {
-      mapped.set(plan.name, { kind: 'dictionary', entries: convertedDictionary(document, plan.shading) });
+      mapped.set(plan.name, { kind: 'dictionary', entries: convertedDictionary(writer, plan.shading) });
       discarded.push(...plan.shading.discarded);
     }
     const resources = new PdfDictionaryEntries(first.resources.entries());
@@ -381,7 +381,8 @@ const applyDirectPages = (document: LoadedDocument, plans: ReadonlyArray<DirectS
   return discarded;
 };
 
-const applyDirectCarriers = (document: LoadedDocument, plans: ReadonlyArray<CarrierShadingPlan>, seen: CarrierSeen): Array<PdfReference> => {
+const applyDirectCarriers = (writer: ShadingWriter, plans: ReadonlyArray<CarrierShadingPlan>, seen: CarrierSeen): Array<PdfReference> => {
+  const { document } = writer;
   const internals = internalsOf(document);
   if (internals === undefined) {
     return invalid('document internals are unavailable');
@@ -405,7 +406,7 @@ const applyDirectCarriers = (document: LoadedDocument, plans: ReadonlyArray<Carr
     }
     const mapped = new PdfDictionaryEntries(category.entries.entries());
     for (const plan of group) {
-      mapped.set(plan.name, { kind: 'dictionary', entries: convertedDictionary(document, plan.shading) });
+      mapped.set(plan.name, { kind: 'dictionary', entries: convertedDictionary(writer, plan.shading) });
       discarded.push(...plan.shading.discarded);
     }
     const resources = new PdfDictionaryEntries(first.resources.entries());
@@ -451,6 +452,7 @@ export const convertShadings = (
   const direct: Array<DirectShadingPlan> = [];
   const carrierDirect: Array<CarrierShadingPlan> = [];
   const seenCarriers = carrierSeen();
+  const shared = { document, options, functions: new Map<string, ConvertedCmykFunction>() };
   for (let page = 0; page < document.pageCount; page++) {
     const entry = internals.pages[page];
     if (entry === undefined) {
@@ -458,22 +460,18 @@ export const convertShadings = (
     }
     const effective = document.page(page).resources();
     // Plans are appended one at a time, because a page can hold more of them than one call takes arguments.
-    for (const plan of directPagePlans({ document, resources: effective, options }, entry.reference, usage)) {
+    for (const plan of directPagePlans({ ...shared, resources: effective }, entry.reference, usage)) {
       direct.push(plan);
     }
-    for (const plan of carrierShadingPlans(
-      { document, resources: effective, options },
-      { index: page, reference: entry.reference },
-      { seen: seenCarriers, usage },
-    )) {
+    for (const plan of carrierShadingPlans({ ...shared, resources: effective }, { index: page, reference: entry.reference }, { seen: seenCarriers, usage })) {
       carrierDirect.push(plan);
     }
     const resources: PdfDirectObject = { kind: 'dictionary', entries: effective };
     const unreadable = walkResources(internals, entry, {
       resources,
       visit: visit => {
-        scanResources({ document, resources: visit.resources, options }, found, plans, usage);
-        directPatternPlans({ document, resources: visit.resources, options }, directPatterns, patternPlans, usage);
+        scanResources({ ...shared, resources: visit.resources }, found, plans, usage);
+        directPatternPlans({ ...shared, resources: visit.resources }, directPatterns, patternPlans, usage);
       },
     });
     if (unreadable.length > 0) {
@@ -481,11 +479,12 @@ export const convertShadings = (
     }
   }
   const discarded: Array<PdfReference> = [];
+  const writer: ShadingWriter = { document, functions: new Map() };
   for (const plan of plans.values()) {
     if (plan.reference === undefined) {
       return invalid('indirect shading reference is missing');
     }
-    document.set(plan.reference, { kind: 'dictionary', entries: convertedDictionary(document, plan) });
+    document.set(plan.reference, { kind: 'dictionary', entries: convertedDictionary(writer, plan) });
     discarded.push(...plan.discarded);
   }
   for (const plan of patternPlans.values()) {
@@ -494,11 +493,11 @@ export const convertShadings = (
       return invalid('shading pattern is missing');
     }
     const dictionary = new PdfDictionaryEntries(pattern.entries.entries());
-    dictionary.set(SHADING, pdfDictionary(convertedDictionary(document, plan.shading)));
+    dictionary.set(SHADING, pdfDictionary(convertedDictionary(writer, plan.shading)));
     document.set(plan.pattern, pdfDictionary(dictionary));
     discarded.push(...plan.shading.discarded);
   }
-  for (const reference of [...applyDirectPages(document, direct), ...applyDirectCarriers(document, carrierDirect, seenCarriers)]) {
+  for (const reference of [...applyDirectPages(writer, direct), ...applyDirectCarriers(writer, carrierDirect, seenCarriers)]) {
     discarded.push(reference);
   }
   if (plans.size > 0 || patternPlans.size > 0 || direct.length > 0 || carrierDirect.length > 0) {

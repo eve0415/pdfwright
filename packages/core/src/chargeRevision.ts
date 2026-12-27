@@ -151,5 +151,6 @@
  * They include `placePage` under a selection of a page painting a tiling pattern whose Resources give one graphics state several names, the state holding a Type 3 font whose Resources change, which is copied once.
  * They include `placePage` under a selection of a page painting two tiling patterns whose Resources name one Font dictionary and drawing two forms whose Resources name one XObject dictionary, each dictionary copied once.
  * They include `placePage`, into a loaded target and drawn there, of a page whose groups three usage applications of different signatures name in one array, as three of the target do, each application charged for the groups it applies to.
+ * They include `convertToCmyk` of a page with two names for one DeviceN space, whose tint transform is sampled once at a charge of one value a sample; with forms and appearances that take the same new Resources, whose entries are copied once at a charge of one value an entry; and with a Separation space and a shading written directly in Resources that a second page shares, whose functions are sampled once for both pages at a charge of each byte of a function's text wherever it is named.
  */
-export const CHARGE_REVISION: number = 120;
+export const CHARGE_REVISION: number = 121;
