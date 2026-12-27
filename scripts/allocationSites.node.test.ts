@@ -135,14 +135,6 @@ const ALLOWED = {
     sites: 1,
     why: 'A: four values for each of at most 100,000 samples of a colour function table, checked just before',
   },
-  'compare/documentFonts.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'D: one byte for each code point of a JS string already held',
-  },
-  'compare/resolvedText.ts: Uint8Array.from(text, character => character.codePointAt(0) ?? 0)': {
-    sites: 1,
-    why: 'D: one byte for each code point of a JS string already held',
-  },
   'content/bands.ts: new Int32Array(count + 1)': { sites: 1, why: 'D: one offset for each band, at most as many bands as the intervals already held' },
   'content/bands.ts: new Int32Array(entries)': { sites: 1, why: 'D: at most maxEntries entries, checked just before' },
   'content/clip.ts: new Float64Array(EDGE_NUMBERS * edges)': {

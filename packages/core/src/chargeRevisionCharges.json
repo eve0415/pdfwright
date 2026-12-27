@@ -1,5 +1,5 @@
 {
-  "revision": 116,
+  "revision": 117,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -423,6 +423,7 @@
     "extractText.pageEdgeClip": 2239,
     "extractText.capHeight": 5861,
     "compareDocuments.sharedObjects": 53780,
-    "compareDocuments.storedBytesAgain": 67843
+    "compareDocuments.storedBytesAgain": 67843,
+    "compareDocuments.filtersAndEncodings": 58294
   }
 }

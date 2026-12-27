@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { cmyk } from '../document/color.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -34,6 +35,9 @@ const helvetica = { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvet
 const courier = { number: 9, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' };
 const form = (data: string, filter = ''): TestObject => ({ number: 10, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]${filter}`, data) });
 
+// A page with one form of the given content, in a document with the given maxNesting.
+const nestedForm = (data: string, maxNesting: number): LoadedDocument => loadDocument(pdfBytes('<</XObject<</X1 10 0 R>>>>', [form(data)]), { maxNesting });
+
 const flate = (data: string): string => latin1Text(deflateZlib(latin1Bytes(data)));
 
 const image = (data: string, filter = '/DCTDecode'): ReturnType<typeof load> =>
@@ -42,6 +46,13 @@ const image = (data: string, filter = '/DCTDecode'): ReturnType<typeof load> =>
 // JPEG image data in a document that decodes at most 3 bytes.
 const jpegPastLimit = (data: string): LoadedDocument =>
   loadDocument(pdfBytes('<</XObject<</I1 10 0 R>>>>', [{ number: 10, body: streamBody('/Subtype/Image/Filter/DCTDecode', data) }]), { maxDecodedBytes: 3 });
+
+// A JBIG2 image whose DecodeParms names a globals stream with the given data.
+const withGlobals = (data: string): LoadedDocument =>
+  load('<</XObject<</I1 10 0 R>>>>', [
+    { number: 10, body: streamBody('/Subtype/Image/Filter/JBIG2Decode/DecodeParms<</JBIG2Globals 11 0 R>>', 'aa') },
+    { number: 11, body: streamBody('', data) },
+  ]);
 
 const filtered = (filter: string): ReturnType<typeof load> =>
   load('<</XObject<</X1 10 0 R>>>>', [form('302030206D>', '/Filter 6 0 R'), { number: 6, body: filter }]);
@@ -66,11 +77,11 @@ const expectReplacedFont = (differences: ReadonlyArray<PdfDifference>, part: 'en
   ]);
 };
 
-// A Type 1 font whose descriptor embeds the given program data.
-const embedded = (data: string, filter = ''): LoadedDocument =>
+// A Type 1 font whose descriptor embeds the given program data under `key`.
+const embedded = (data: string, filter = '', key = 'FontFile'): LoadedDocument =>
   load('<</Font<</F1 6 0 R>>>>', [
     { number: 6, body: '<</Type/Font/Subtype/Type1/BaseFont/Custom/FontDescriptor 7 0 R>>' },
-    { number: 7, body: '<</Type/FontDescriptor/FontName/Custom/FontFile 11 0 R>>' },
+    { number: 7, body: `<</Type/FontDescriptor/FontName/Custom/${key} 11 0 R>>` },
     { number: 11, body: streamBody(filter, data) },
   ]);
 
@@ -91,6 +102,39 @@ const cyclicEncodings = (order: string, second = 'b'): LoadedDocument =>
     { number: 7, body: '<</Type/Font/Subtype/Type1/BaseFont/B/Encoding 21 0 R>>' },
     { number: 20, body: '<</Type/Encoding/Differences[32/a]/X 21 0 R>>' },
     { number: 21, body: `<</Type/Encoding/Differences[32/${second}]/X 20 0 R>>` },
+  ]);
+
+// A Type 1 font whose encoding leads to object 10 through one reference, or with `chained` through a reference to a reference.
+const encodedThrough = (encoding: string, end: string, chained: boolean): LoadedDocument =>
+  encoded(
+    encoding.replace('REF', '9 0 R'),
+    chained
+      ? [
+          { number: 9, body: '10 0 R' },
+          { number: 10, body: end },
+        ]
+      : [{ number: 9, body: end }],
+  );
+
+// A page of 40 fonts that share an encoding dictionary, whose 1,000 Differences items are charged 128,000 each time they are read, so that reading them for each font would pass the limit twice over.
+const sharedEncoding = (): LoadedDocument => {
+  const names = Array.from({ length: 40 }, (_, index) => `/F${String(index)} ${String(20 + index)} 0 R`);
+  const fonts = names.map((_, index): TestObject => ({
+    number: 20 + index,
+    body: `<</Type/Font/Subtype/Type1/BaseFont/F${String(index)}/Encoding 9 0 R>>`,
+  }));
+  return loadDocument(pdfBytes(`<</Font<<${names.join('')}>>>>`, [{ number: 9, body: `<</Differences[0${'/a'.repeat(999)}]>>` }, ...fonts]), {
+    maxProcessedBytes: 2_500_000,
+  });
+};
+
+// A Type 1 font whose descriptor leads to its program through a reference to a reference.
+const chainedProgram = (data: string): LoadedDocument =>
+  load('<</Font<</F1 6 0 R>>>>', [
+    { number: 6, body: '<</Type/Font/Subtype/Type1/BaseFont/Custom/FontDescriptor 7 0 R>>' },
+    { number: 7, body: '<</Type/FontDescriptor/FontName/Custom/FontFile 11 0 R>>' },
+    { number: 11, body: '12 0 R' },
+    { number: 12, body: streamBody('', data) },
   ]);
 
 describe('resource and font comparison', () => {
@@ -159,9 +203,39 @@ describe('resource and font comparison', () => {
   it('identifies a font encoding by value, however ordered or numbered', () => {
     const one = encoded('<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[32/space/a#00b]>>');
     const two = encoded('<</Differences 12 0 R/BaseEncoding/WinAnsiEncoding/Type/Encoding>>', [{ number: 12, body: '[32/space/a#00b]' }]);
-    const other = encoded('<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[32/space/b]>>');
     expect(compareDocuments(one, two, { include: ['fonts'] }).differences).toStrictEqual([]);
-    expectReplacedFont(compareDocuments(one, other, { include: ['fonts'] }).differences, 'encoding');
+  });
+
+  // ISO 32000-1:2008, 9.6.6.1, Table 114.
+  it.each([
+    { name: 'glyph name', other: '<</BaseEncoding/WinAnsiEncoding/Differences[32/space/b]>>' },
+    { name: 'character code', other: '<</BaseEncoding/WinAnsiEncoding/Differences[33/space/a]>>' },
+    { name: 'BaseEncoding', other: '<</BaseEncoding/MacRomanEncoding/Differences[32/space/a]>>' },
+  ])('tells apart fonts whose encoding dictionaries differ in one $name', ({ other }) => {
+    const one = encoded('<</BaseEncoding/WinAnsiEncoding/Differences[32/space/a]>>');
+    expect(kinds(compareDocuments(encoded(other), one, { include: ['fonts'] }).differences)).toStrictEqual(['font-set', 'font-set']);
+    expectReplacedFont(compareDocuments(one, encoded(other), { include: ['fonts'] }).differences, 'encoding');
+  });
+
+  it.each([
+    { name: 'an encoding dictionary', encoding: ' REF', end: '<</Differences[32/a]>>', other: '<</Differences[32/b]>>' },
+    { name: 'a predefined encoding', encoding: ' REF', end: '/WinAnsiEncoding', other: '/MacRomanEncoding' },
+    { name: 'a BaseEncoding', encoding: '<</BaseEncoding REF>>', end: '/WinAnsiEncoding', other: '/MacRomanEncoding' },
+    { name: 'a Differences array', encoding: '<</Differences REF>>', end: '[32/a]', other: '[32/b]' },
+    { name: 'an item of Differences', encoding: '<</Differences[32 REF]>>', end: '/a', other: '/b' },
+  ])('identifies a font by $name at the end of a chain of references', ({ encoding, end, other }) => {
+    const [chained, direct, changed] = [encodedThrough(encoding, end, true), encodedThrough(encoding, end, false), encodedThrough(encoding, other, true)];
+    expect(compareDocuments(chained, direct, { include: ['fonts'] }).differences).toStrictEqual([]);
+    expectReplacedFont(compareDocuments(chained, changed, { include: ['fonts'] }).differences, 'encoding');
+  });
+
+  it('reads a chain of references that returns to itself in an encoding dictionary as null', () => {
+    const looped = encodedThrough('<</Differences[32 REF/a]>>', '9 0 R', true);
+    expect(compareDocuments(looped, encoded('<</Differences[32 null/a]>>'), { include: ['fonts'] }).differences).toStrictEqual([]);
+  });
+
+  it('reads an encoding dictionary once however many fonts share it', () => {
+    expect(compareDocuments(sharedEncoding(), sharedEncoding(), { include: ['fonts'] }).differences).toStrictEqual([]);
   });
 
   // ISO 32000-1:2008, 7.3.7: the order of dictionary entries carries no meaning.
@@ -216,6 +290,13 @@ describe('resource and font comparison', () => {
     ]);
   });
 
+  it.each(['a', 'b'] as const)('reads the content of a form in each document within the maxNesting of that document, refused by %s', side => {
+    const [deep, limited] = [nestedForm('[[[[[1]]]]] Tj', 8), nestedForm('[[[[[1]]]]] TJ', 4)];
+    const compare = () => (side === 'a' ? compareDocuments(limited, deep) : compareDocuments(deep, limited));
+    expect(compare).toThrow(ResourceLimitError);
+    expect(compare).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
+  });
+
   it('treats a form recompressed or respaced as equal', () => {
     const plain = load('<</XObject<</X1 10 0 R>>>>', [form('0 0 m 1 1 l S')]);
     const deflated = latin1Text(deflateZlib(latin1Bytes('0  0 m\n1 1 l S')));
@@ -243,6 +324,14 @@ describe('resource and font comparison', () => {
 
   it('compares encoded image data longer than maxDecodedBytes', () => {
     expect(kinds(compareDocuments(jpegPastLimit('aaaa'), jpegPastLimit('aaab'), { include: ['resources'] }).differences)).toStrictEqual(['page-resources']);
+  });
+
+  // ISO 32000-1:2008, 7.4.7, Table 12: JBIG2Globals is a stream that the filter reads with the image data.
+  it('compares a stream among the parameters of a filter by its stored data', () => {
+    expect([
+      compareDocuments(withGlobals('x'), withGlobals('x')).differences,
+      kinds(compareDocuments(withGlobals('x'), withGlobals('y'), { include: ['resources'] }).differences),
+    ]).toStrictEqual([[], ['undecodable', 'undecodable']]);
   });
 
   it.each([
@@ -293,11 +382,23 @@ describe('resource and font comparison', () => {
     ]);
   });
 
-  // ISO 32000-1:2008, 9.9, Table 126: FontFile holds the embedded program, which compares by its decoded bytes.
-  it('identifies a font by its embedded program, however the program is compressed', () => {
+  // ISO 32000-1:2008, 9.9, Table 126: FontFile, FontFile2 and FontFile3 hold the embedded program, which compares by its decoded bytes.
+  it.each(['FontFile', 'FontFile2', 'FontFile3'])('identifies a font by the program embedded as %s, however the program is compressed', key => {
     const deflated = latin1Text(deflateZlib(latin1Bytes('AAAA')));
-    expect(compareDocuments(embedded('AAAA'), embedded(deflated, '/Filter/FlateDecode'), { include: ['fonts'] }).differences).toStrictEqual([]);
-    expectReplacedFont(compareDocuments(embedded('AAAA'), embedded('BBBB'), { include: ['fonts'] }).differences, 'program');
+    const plain = embedded('AAAA', '', key);
+    expect(compareDocuments(plain, embedded(deflated, '/Filter/FlateDecode', key), { include: ['fonts'] }).differences).toStrictEqual([]);
+    expectReplacedFont(compareDocuments(plain, embedded('BBBB', '', key), { include: ['fonts'] }).differences, 'program');
+  });
+
+  it('identifies a font whose embedded program cannot be decoded by its stored bytes', () => {
+    const [first, same, other] = [embedded('AAAA', '/Filter/Unknown'), embedded('AAAA', '/Filter/Unknown'), embedded('BBBB', '/Filter/Unknown')];
+    expect(compareDocuments(first, same, { include: ['fonts'] }).differences).toStrictEqual([]);
+    expectReplacedFont(compareDocuments(first, other, { include: ['fonts'] }).differences, 'program');
+  });
+
+  it('identifies a font by an embedded program at the end of a chain of references', () => {
+    expect(compareDocuments(chainedProgram('AAAA'), embedded('AAAA'), { include: ['fonts'] }).differences).toStrictEqual([]);
+    expectReplacedFont(compareDocuments(chainedProgram('AAAA'), chainedProgram('BBBB'), { include: ['fonts'] }).differences, 'program');
   });
 
   // ISO 32000-1:2008, 9.7.5 and 9.9: an embedded CMap compares by its decoded bytes, and a Type 0 font's program is embedded through the font descriptor of its descendant font.

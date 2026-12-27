@@ -375,8 +375,6 @@ const propagatedLimits = {
   stopped: true,
   'source-read-failed': true,
   'source-read-allocation-failed': true,
-  'reference-cycle-steps': false,
-  'reference-depth': false,
   'render-dash-steps': false,
   'render-filter-stages': false,
   'render-image-weights': false,
