@@ -9,7 +9,7 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { createInheritedCache, effectiveResources } from '../document/loadedPage.ts';
-import { versionNumber } from '../document/readStructure.ts';
+import { PDF_X4_VERSION, PDF_X4_VERSION_NAME, versionNumber } from '../document/readStructure.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
@@ -283,9 +283,9 @@ const place = ({ document, prepared, sameGts, removed, profile, options }: Place
   }
   catalog.set(key('OutputIntents'), pdfArray(items));
   const catalogVersion = nameOf(internals.objects.deref(catalog.get(key('Version'))));
-  const catalogLowered = options.pdfx !== false && catalogVersion !== undefined && versionNumber(catalogVersion) > 16;
+  const catalogLowered = options.pdfx !== false && catalogVersion !== undefined && versionNumber(catalogVersion) > PDF_X4_VERSION;
   if (catalogLowered) {
-    catalog.set(key('Version'), pdfName('1.6'));
+    catalog.set(key('Version'), pdfName(PDF_X4_VERSION_NAME));
   }
   document.set(root, pdfDictionary(catalog));
   // Intents may list one intent twice or share a profile, and a reference to a free object or another generation names no object (ISO 32000-1:2008, 7.3.10); delete refuses those, and an object stream that holds objects in use (7.5.7), which those objects still need, so each of them is kept.

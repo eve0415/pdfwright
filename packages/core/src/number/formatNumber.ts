@@ -6,6 +6,9 @@ import { decimalRational, formatRational } from './decimal.ts';
 /** The default of five digits after the decimal point for newly written PDF reals. */
 export const DEFAULT_FRACTION_DIGITS = 5;
 
+/** The steps of the last default fraction digit in 1, ten to the power DEFAULT_FRACTION_DIGITS, written out because geometry uses no `**`. */
+export const DEFAULT_FRACTION_SCALE = 100_000;
+
 // ISO 32000-1:2008, Annex C, Table C.1 gives the integer range; this writer uses the symmetric bound.
 export const MAX_INTEGER = 2_147_483_647;
 

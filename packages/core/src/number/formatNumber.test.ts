@@ -5,7 +5,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 
 import { decimalRational, formatRational } from './decimal.ts';
-import { DEFAULT_FRACTION_DIGITS, formatInteger, formatNumber, formatShortestReal } from './formatNumber.ts';
+import { DEFAULT_FRACTION_DIGITS, DEFAULT_FRACTION_SCALE, formatInteger, formatNumber, formatShortestReal } from './formatNumber.ts';
 
 // The exact rational of the shortest round-trip text, rounded with BigInt arithmetic: the result and the refusal formatNumber must match for every input.
 const reference = (value: number, fractionDigits: number): string => formatRational(decimalRational(value), fractionDigits);
@@ -73,7 +73,7 @@ describe('number formatting', () => {
   });
 
   it('rejects invalid values and integer tokens outside the PDF range', () => {
-    expect(DEFAULT_FRACTION_DIGITS).toBe(5);
+    expect([DEFAULT_FRACTION_DIGITS, DEFAULT_FRACTION_SCALE]).toStrictEqual([5, 100_000]);
     for (const value of [Number.NaN, Infinity, -Infinity]) {
       expect(() => formatNumber(value, 5)).toThrow(InvalidArgumentError);
     }

@@ -7,13 +7,13 @@ import type { MetadataState } from './readMetadata.ts';
 import type { ReadProperty, XmpValue } from './xmp/readXmp.ts';
 import type { ManagedValues } from './xmp/writeXmp.ts';
 
-import { parsePdfDate, pdfDateObject } from '../date/pdfDate.ts';
+import { parsePdfDate, pdfDateObject, pdfDateText } from '../date/pdfDate.ts';
 import { PdfDictionaryEntries, pdfName, pdfString } from '../object/pdfObject.ts';
 
 import { pdfTextString } from './documentInfo.ts';
 import { MAPPED_ROWS, comparableText, isMappable, textAgrees, textItems } from './mapping.ts';
 import { representable } from './xmp/writeXmp.ts';
-import { finerThan, parseXmpDate, pdfDateText, xmpDateString, xmpDateText } from './xmp/xmpDate.ts';
+import { finerThan, parseXmpDate, xmpDateString, xmpDateText } from './xmp/xmpDate.ts';
 
 /** Values to reconcile across Info and XMP: modificationDate is required, omitted optional values keep stored data, and null or empty text removes it under ISO 32000-1:2008, 14.3.2 and XMP Part 3, Table 20. */
 export interface MetadataInput {

@@ -3,9 +3,9 @@ import type { ParsedPdfDate } from '../../date/pdfDate.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { parsePdfDate, pdfDate, pdfDateString } from '../../date/pdfDate.ts';
+import { parsePdfDate, pdfDate, pdfDateString, pdfDateText } from '../../date/pdfDate.ts';
 
-import { compareDates, finerThan, instant, parseXmpDate, pdfDateText, xmpDateString, xmpDateText } from './xmpDate.ts';
+import { compareDates, finerThan, instant, parseXmpDate, xmpDateString, xmpDateText } from './xmpDate.ts';
 
 const described = (text: string): ReadonlyArray<unknown> | undefined => {
   const parsed = parseXmpDate(text);

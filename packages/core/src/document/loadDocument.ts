@@ -93,7 +93,7 @@ import { readDecodedStream, readEncodedStream } from './loadedStreams.ts';
 import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
 import { enumeratePages } from './pageTree.ts';
-import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
+import { PDF_X4_VERSION, PDF_X4_VERSION_NAME, readFromChain, reconstruct, versionNumber } from './readStructure.ts';
 import { ResourceSharing } from './resourceSharing.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
 import { optionalContentGroupObject, optionalContentGroupState, optionalContentOrderRecord } from './writeOptionalContent.ts';
@@ -1060,9 +1060,9 @@ class LoadedPdf implements LoadedDocument {
     refuseObjectNumber(this.objects.size + this.objects.producedStreams.size - 1);
     const changes = new Map(this.objects.changes);
     const warnings: Array<SaveWarning> = recoverySaveWarnings(this.unreadableObjects);
-    const lowerVersion = this.pdfx4Version && versionNumber(this.sourceStructure.headerVersion) > 16;
+    const lowerVersion = this.pdfx4Version && versionNumber(this.sourceStructure.headerVersion) > PDF_X4_VERSION;
     if (lowerVersion || this.pdfx4CatalogLowered) {
-      warnings.push({ code: 'version-lowered', detail: 'the PDF version was lowered to 1.6 for PDF/X-4 output' });
+      warnings.push({ code: 'version-lowered', detail: `the PDF version was lowered to ${PDF_X4_VERSION_NAME} for PDF/X-4 output` });
     }
     this.versionChange(changes, warnings);
     const fractionDigits = options.fractionDigits ?? DEFAULT_FRACTION_DIGITS;
@@ -1076,7 +1076,7 @@ class LoadedPdf implements LoadedDocument {
       trailerChanges: this.objects.trailerChanges,
       size: this.objects.size + produced.size,
       produced,
-      structure: lowerVersion ? { ...this.sourceStructure, headerVersion: '1.6' } : this.sourceStructure,
+      structure: lowerVersion ? { ...this.sourceStructure, headerVersion: PDF_X4_VERSION_NAME } : this.sourceStructure,
       base: this.base,
       fractionDigits,
       maxTableGapEntries: count(options.maxTableGapEntries, 100_000, 'maxTableGapEntries'),
