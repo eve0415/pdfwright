@@ -152,6 +152,10 @@ const expectedInputs = {
   compareAgainSourceB: '8201c988afc2a3b7d916dc3b17032e80f7ca6a8dd8ad418661fd7c5b10709b1f',
   comparePairedSourceA: 'a51ecd024f0236ba038b30d1e846ecaf18a3c8b7ea0e2165a5335311e0b26f23',
   comparePairedSourceB: '4d58b47bd6257347370c7238980bcfeaa69a5b2aef7658d019efd4956103f5d9',
+  compareEditedSourceA: '4255b96fc82c124c535dd26ad9ddceed67aa3ac32a866b87e145c957a6e362c2',
+  compareEditedSourceB: '93fb9d70ae57f20046c78d0da23a56365b96951a9e158179791c20ac55f073c8',
+  compareSharedAfterEditSourceA: '105ea7080b15c51dc3ac5ec31ddf6c5cfe3b7ac2843c67b1fe64d83d8688e182',
+  compareSharedAfterEditSourceB: '5d1d399eeae794489f31cba731e4ee5da009c0f4ce8c0f825aa2cfcc73b5ace9',
   compareEncodedSourceA: 'a42c8a616a662d66c4c283e7cc222eade2bfe8ba1cc96b9a66acba7685914c50',
   compareEncodedSourceB: 'ebdac799b74fe6aa63533d0c92a74b5940a6bc1ec7b8bbec23aac5873b3dca63',
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
@@ -2724,6 +2728,46 @@ const comparePairedSource = (second: boolean): Uint8Array<ArrayBuffer> => {
   ]).bytes;
 };
 
+// Three pages that share Resources, which hold a font and then graphics states, written in the Resources themselves or in object 12.
+const compareEditedSource = (direct: boolean): Uint8Array<ArrayBuffer> => {
+  const states = '<</G<</CA 1/ca 1/LW 2>>>>';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 100 100]/Resources 10 0 R>>' },
+        ...[3, 4, 5].map(number => ({ number, body: '<</Type/Page/Parent 2 0 R>>' })),
+        { number: 10, body: `<</Font<</F 11 0 R>>/ExtGState ${direct ? states : '12 0 R'}>>` },
+        { number: 11, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[65/A/B/C/D]>>>>' },
+        { number: 12, body: states },
+      ],
+    },
+  ]).bytes;
+};
+
+// A catalog that leads past object 4 to six objects that each lead twice to the next, the last to one that leads back to the first. Of each two values the files lead to together, one writes in place what the other refers to.
+const compareSharedAfterEditSource = (second: boolean): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Data 10 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+        { number: 4, body: '[]' },
+        { number: 5, body: '0' },
+        { number: 10, body: `<</E 4 0 R/F ${second ? '<</K 11 0 R>>' : '11 0 R'}>>` },
+        ...[12, 13, 14, 15, 16, 17].map(next => ({
+          number: next - 1,
+          body: second ? `[<</K ${String(next)} 0 R>><</K ${String(next)} 0 R>>]` : `<</K[${String(next)} 0 R ${String(next)} 0 R]>>`,
+        })),
+        { number: 17, body: '<</K<</K 11 0 R>>>>' },
+      ],
+    },
+  ]).bytes;
+
 // A page whose content stream names a filter with parameters, whose font's encoding names one glyph of 2,000 bytes eight times through a reference to a reference, and whose image is behind a DCTDecode filter with parameters and, ahead of it, ASCIIHexDecode data written as given.
 const compareEncodedSource = (hex: string): Uint8Array<ArrayBuffer> =>
   buildPdf([
@@ -5184,6 +5228,10 @@ const inputs = {
   compareAgainSourceB: compareAgainSource(true),
   comparePairedSourceA: comparePairedSource(false),
   comparePairedSourceB: comparePairedSource(true),
+  compareEditedSourceA: compareEditedSource(true),
+  compareEditedSourceB: compareEditedSource(false),
+  compareSharedAfterEditSourceA: compareSharedAfterEditSource(false),
+  compareSharedAfterEditSourceB: compareSharedAfterEditSource(true),
   compareEncodedSourceA: compareEncodedSource('616263>'),
   compareEncodedSourceB: compareEncodedSource('61 6263>'),
   pngRows: Uint8Array.from(pngRows),
@@ -7214,6 +7262,59 @@ const chargeMeasurements = () => {
           documents: [a, b],
           call: () => {
             expect(compareDocuments(a, b, { include: ['content'] }).equal, 'All of the content must be compared.').toBe(true);
+          },
+        };
+      }),
+    // The second read of the font sets the Resources the first document read before it, so the second page compares the graphics states again, and the seventh, for the fonts of that page, sets the font, so the third page works out its identity again.
+    'compareDocuments.editedWhileRead': () =>
+      chargedOn(() => {
+        let reads = 0;
+        const edits = new Map<number, () => void>();
+        const options: LoadOptions = {
+          parsedObjectCacheBytes: 0,
+          beforeRead: ({ objectNumber }) => {
+            if (objectNumber === 11) {
+              reads++;
+              edits.get(reads)?.();
+            }
+          },
+        };
+        const a = loadDocument(inputs.compareEditedSourceA, options);
+        const b = loadDocument(inputs.compareEditedSourceB, options);
+        const [resources, font] = [a.get(pdfReference(10, 0)), a.get(pdfReference(11, 0))];
+        return {
+          documents: [a, b],
+          call: () => {
+            reads = 0;
+            edits.set(2, () => {
+              a.set(pdfReference(10, 0), resources);
+            });
+            edits.set(7, () => {
+              a.set(pdfReference(11, 0), font);
+            });
+            const { equal } = compareDocuments(a, b, { include: ['resources', 'fonts'] });
+            expect([equal, reads], 'Every page must read the font of each document that no edit has set.').toStrictEqual([true, 10]);
+          },
+        };
+      }),
+    // The second document's read of object 4 sets an object of the first that nothing leads to, after which each two values the files lead to together are still compared once.
+    'compareDocuments.sharedAfterEdit': () =>
+      chargedOn(() => {
+        let edits = 0;
+        const a = loadDocument(inputs.compareSharedAfterEditSourceA);
+        const b = loadDocument(inputs.compareSharedAfterEditSourceB, {
+          beforeRead: ({ objectNumber }) => {
+            if (objectNumber === 4) {
+              edits++;
+              a.set(pdfReference(5, 0), pdfInteger(1));
+            }
+          },
+        });
+        return {
+          documents: [a, b],
+          call: () => {
+            const { equal } = compareDocuments(a, b, { include: ['documentAttributes'] });
+            expect([equal, edits], 'The first document must be edited once.').toStrictEqual([true, 1]);
           },
         };
       }),
