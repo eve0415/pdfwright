@@ -3,10 +3,9 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { NamedInlineImage } from './inlineResources.ts';
-import type { PaintPlan, PlannedForm } from './paintPlan.ts';
+import type { PaintPlan, PlannedCarrier, PlannedForm, PlannedOutput } from './paintPlan.ts';
 import type { ResourceCopy } from './resourceCopies.ts';
-import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
+import type { FormUse, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { hexText } from '../bytes/hexText.ts';
@@ -25,10 +24,11 @@ import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
+import { pageNames } from './nameReads.ts';
 import { scanPaint } from './paintScan.ts';
 import { replacePageContents } from './replacePageContents.ts';
 import { ResourceCopies } from './resourceCopies.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
+import { keptGlyphs, rewriteContentColors } from './rewriteContent.ts';
 
 /** The form XObjects converted, and the copies made of forms that different content paints with different colours in force. */
 export interface FormConversionReport {
@@ -70,23 +70,13 @@ interface PageScope extends Scope {
   readonly reference: PdfReference;
 }
 
+/** A pattern or appearance. */
 interface CarrierScope extends Scope {
-  readonly reference: PdfReference;
-  readonly stream: PdfStream;
-  /** It has no Resources of its own and its conversion adds overprint states or image XObjects, which the carrier pass installs in Resources that this pass gives it. */
-  readonly copiesResources: boolean;
+  readonly planned: PlannedCarrier;
 }
 
 interface FormPlan extends Scope {
   readonly planned: PlannedForm;
-  readonly original: PdfReference;
-  readonly stream: PdfStream;
-  readonly data: StreamBytes;
-  readonly entry: ColorEntryState;
-  readonly overprintNames: OverprintNames;
-  readonly overprintAdjustments: number;
-  readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
-  readonly clone: boolean;
   output?: PdfReference;
 }
 
@@ -105,7 +95,7 @@ const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: 
   const key = hexText(use.name);
   const existing = scope.assignments.get(key);
   // A copy takes a generated name where the name already names another conversion, or where other content looks the name up for the original.
-  if ((existing !== undefined && existing.plan !== plan) || (existing === undefined && plan.clone && scope.kept.has(key))) {
+  if ((existing !== undefined && existing.plan !== plan) || (existing === undefined && plan.planned.clone && scope.kept.has(key))) {
     const reused = scope.generated.names.get(plan);
     if (reused !== undefined) {
       scope.nameEdits.push({ start: use.start, end: use.end, text: `/${latin1(reused)} Do` });
@@ -171,6 +161,7 @@ class FormWriter {
   /** The Resources that forms, pages and carriers are given, for those that need new ones. */
   private readonly copies = new Map<Scope, ResourceCopy>();
   private readonly resourceCopies: ResourceCopies;
+  private readonly glyphs = keptGlyphs();
 
   constructor(document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions, plan: PaintPlan) {
     this.document = document;
@@ -183,14 +174,6 @@ class FormWriter {
       const form: FormPlan = {
         ...newScope(planned, () => this.decoded(planned.stream), plan),
         planned,
-        original: planned.reference,
-        stream: planned.stream,
-        data: planned.output.bytes,
-        entry: planned.start,
-        overprintNames: planned.output.overprintNames,
-        overprintAdjustments: planned.output.overprintAdjustments,
-        newInlineImages: planned.output.newInlineImages,
-        clone: planned.clone,
       };
       byPlanned.set(planned, form);
       this.plans.push(form);
@@ -215,17 +198,14 @@ class FormWriter {
       this.pages.push(scope);
     }
     // A glyph names only the original of a form, which the plan keeps for it, so only patterns and appearances name copies.
-    // A pattern or appearance without Resources whose conversion adds overprint states or image XObjects is given a copy of the resources it converts in, here, before the Indexed and spot passes, so that they convert that copy as its own and the carrier pass installs what it adds there.
+    // Their conversions are written here as those of forms are, before the passes over images and colour spaces, which convert the image XObjects and the Resources that they are given, and change the definitions that their conversion took their colours from.
     for (const carrier of plan.carriers) {
-      const copiesResources = !carrier.ownResources && (carrier.output.overprintAdjustments > 0 || carrier.output.newInlineImages.length > 0);
-      if (carrier.kind === 'glyph' || (carrier.dos.length === 0 && !copiesResources)) {
+      if (carrier.kind === 'glyph' || (carrier.dos.length === 0 && !carrier.output.changed)) {
         continue;
       }
       const scope: CarrierScope = {
         ...newScope(carrier, () => this.decoded(carrier.stream), plan),
-        reference: carrier.reference,
-        stream: carrier.stream,
-        copiesResources,
+        planned: carrier,
       };
       for (const { use, form } of carrier.dos) {
         assign(internals, scope, use, planOf(form));
@@ -273,66 +253,75 @@ class FormWriter {
     });
   }
 
-  /** Plans new Resources for `scope` when a name in it must name another form, or when `needed`. */
-  private planResources(scope: Scope, needed: boolean, added: Partial<Pick<ResourceCopy, 'overprint' | 'images'>> = {}): void {
+  /** Plans new Resources for `scope` when a name in it must name another form, or when its conversion `output` adds overprint states or image XObjects to them. */
+  private planResources(scope: Scope, output?: PlannedOutput): void {
     const forms = this.remapped(scope);
-    if (forms.length === 0 && !needed) {
+    const overprint = output !== undefined && output.overprintAdjustments > 0 ? output.overprintNames : undefined;
+    const images = output?.newInlineImages ?? [];
+    if (forms.length === 0 && overprint === undefined && images.length === 0) {
       return;
     }
-    const copy: ResourceCopy = {
-      resources: scope.resources,
-      identity: String(scope.scope),
-      forms,
-      overprint: added.overprint,
-      images: added.images ?? [],
-    };
+    const copy: ResourceCopy = { resources: scope.resources, identity: String(scope.scope), forms, overprint, images };
     this.copies.set(scope, copy);
     this.resourceCopies.plan(copy);
   }
 
-  private finalFormData(plan: FormPlan): StreamBytes {
-    let data = plan.data;
+  /** The converted content of `scope` with its Do operators renamed. */
+  private finalData(scope: FormPlan | CarrierScope): StreamBytes {
+    const { planned, nameEdits } = scope;
+    let data = planned.output.bytes;
     let images = 0;
-    if (plan.nameEdits.length > 0) {
-      const rewritten = rewriteContentColors(this.document, applyNameEdits(plan.source(), plan.nameEdits), {
-        resources: plan.resources,
+    if (nameEdits.length > 0) {
+      const { cache, patternSpace } = this.plan;
+      const rewritten = rewriteContentColors(this.document, applyNameEdits(scope.source(), nameEdits), {
+        resources: scope.resources,
+        page: pageNames(this.document, { entries: planned.page, options: this.options, lookUp: value => this.internals.objects.deref(value), cache }),
+        glyphs: this.glyphs,
         options: this.options,
-        initialState: plan.entry,
-        overprintNames: plan.overprintNames,
-        patternSpace: this.plan.patternSpace,
-        cache: this.plan.cache,
+        initialState: planned.start,
+        overprintNames: planned.output.overprintNames,
+        keptImages: planned.output.keptImages,
+        patternSpace,
+        cache,
       });
       data = rewritten.bytes;
       images = rewritten.inlineImageBytes;
     }
+    const kind = 'kind' in planned ? planned.kind : 'form';
     if (data.byteLength > this.internals.maxDecodedBytes) {
-      throw new ResourceLimitError('max-decoded-bytes', 'converted form exceeds maxDecodedBytes');
+      throw new ResourceLimitError('max-decoded-bytes', `converted ${kind} exceeds maxDecodedBytes`);
     }
     // A copy that one conversion of a form gives more than one scope repeats that conversion's writing, which costs the content it converts, the samples of the inline images it converts again, and the content it writes.
-    if (plan.planned.repeated) {
-      this.plan.budget.charge(plan.planned.decodedLength + images + data.byteLength);
+    if ('repeated' in planned && planned.repeated) {
+      this.plan.budget.charge(planned.decodedLength + images + data.byteLength);
     }
     return data;
   }
 
-  private writeForm(plan: FormPlan, data: StreamBytes): PdfReference | undefined {
-    const dictionary = new PdfDictionaryEntries(plan.stream.dictionary.entries());
-    const copy = this.copies.get(plan);
-    let discarded: PdfReference | undefined;
+  /** Writes the stream of `scope` as `reference`, with the content `data` unless its own stays, and gives the Resources that it no longer names. */
+  private writeStream(scope: FormPlan | CarrierScope, reference: PdfReference, data: StreamBytes | undefined): Array<PdfReference> {
+    const { stream } = scope.planned;
+    const dictionary = new PdfDictionaryEntries(stream.dictionary.entries());
+    const copy = this.copies.get(scope);
+    const discarded: Array<PdfReference> = [];
     if (copy !== undefined) {
       const old = dictionary.get(RESOURCES);
       if (old?.kind === 'reference') {
-        discarded = old;
+        discarded.push(old);
       }
-      // ISO 32000-1:2008, 7.3.7: an entry whose value is null, as a reference to a missing object is (7.3.10), is treated as absent, so such a form looked its names up in its painter's resources.
+      // ISO 32000-1:2008, 7.3.7: an entry whose value is null, as a reference to a missing object is (7.3.10), is treated as absent, so such a stream looked its names up in its painter's resources.
       if (this.internals.objects.deref(old)?.kind !== 'dictionary') {
-        this.plan.inherited.add(referenceKey(outputReference(plan)));
+        this.plan.inherited.add(referenceKey(reference));
       }
       dictionary.set(RESOURCES, this.resourceCopies.write(copy));
     }
+    if (data === undefined) {
+      this.document.set(reference, { kind: 'stream', dictionary, data: memoryStreamBytes(stream.data) });
+      return discarded;
+    }
     setFlateEncoded(dictionary);
     dictionary.delete(LENGTH);
-    this.document.set(outputReference(plan), { kind: 'stream', dictionary, data: deflateStreamBytes(data) });
+    this.document.set(reference, { kind: 'stream', dictionary, data: deflateStreamBytes(data) });
     return discarded;
   }
 
@@ -362,92 +351,58 @@ class FormWriter {
     return discarded;
   }
 
-  private writeCarrier(scope: CarrierScope, renamed: Uint8Array | undefined): Array<PdfReference> {
-    const copy = this.copies.get(scope);
-    if (copy === undefined && renamed === undefined) {
-      return [];
-    }
-    const dictionary = new PdfDictionaryEntries(scope.stream.dictionary.entries());
-    const discarded: Array<PdfReference> = [];
-    if (copy !== undefined) {
-      const old = dictionary.get(RESOURCES);
-      if (old?.kind === 'reference') {
-        discarded.push(old);
-      }
-      dictionary.set(RESOURCES, this.resourceCopies.write(copy));
-    }
-    let { data } = scope.stream;
-    if (renamed !== undefined) {
-      data = deflateStreamBytes(renamed);
-      setFlateEncoded(dictionary);
-      dictionary.delete(LENGTH);
-    }
-    this.document.set(scope.reference, { kind: 'stream', dictionary, data: memoryStreamBytes(data) });
-    return discarded;
-  }
-
-  private renamed(scope: Scope, what: string): Uint8Array | undefined {
+  private renamedPage(scope: PageScope): Uint8Array | undefined {
     if (scope.nameEdits.length === 0) {
       return undefined;
     }
     const data = applyNameEdits(scope.source(), scope.nameEdits);
     if (data.byteLength > this.internals.maxDecodedBytes) {
-      throw new ResourceLimitError('max-decoded-bytes', `renamed ${what} content exceeds maxDecodedBytes`);
+      throw new ResourceLimitError('max-decoded-bytes', 'renamed page content exceeds maxDecodedBytes');
     }
     return data;
   }
 
   write(): FormConversionReport {
     // Every refusal of writing is decided before the first write, so a refused conversion leaves the document as it was.
-    const formData = new Map(this.plans.map(plan => [plan, this.finalFormData(plan)] as const));
-    const pageData = new Map(this.pages.map(page => [page, this.renamed(page, 'page')] as const));
-    const carrierData = new Map(this.carriers.map(carrier => [carrier, this.renamed(carrier, 'carrier')] as const));
+    const formData = this.plans.map(plan => ({ plan, data: this.finalData(plan) }));
+    const pageData = this.pages.map(page => ({ page, renamed: this.renamedPage(page) }));
+    const carrierData = this.carriers.map(carrier => ({
+      carrier,
+      data: carrier.planned.output.changed || carrier.nameEdits.length > 0 ? this.finalData(carrier) : undefined,
+    }));
     for (const plan of this.plans) {
-      plan.output = plan.clone ? this.document.object({ kind: 'null' }) : plan.original;
+      plan.output = plan.planned.clone ? this.document.object({ kind: 'null' }) : plan.planned.reference;
     }
     for (const plan of this.plans) {
-      this.planResources(plan, plan.overprintAdjustments > 0 || plan.newInlineImages.length > 0, {
-        overprint: plan.overprintAdjustments > 0 ? plan.overprintNames : undefined,
-        images: plan.newInlineImages,
-      });
+      this.planResources(plan, plan.planned.output);
     }
     for (const page of this.pages) {
-      this.planResources(page, false);
+      this.planResources(page);
     }
     for (const carrier of this.carriers) {
-      this.planResources(carrier, carrier.copiesResources);
+      this.planResources(carrier, carrier.planned.output);
     }
-    const discarded: Array<PdfReference> = [];
-    for (const plan of this.plans) {
-      const data = formData.get(plan);
-      if (data === undefined) {
-        throw new ValidationError('converted form has no content', 'color-operator');
-      }
-      const oldResources = this.writeForm(plan, data);
-      if (oldResources !== undefined) {
-        discarded.push(oldResources);
-      }
-    }
-    for (const page of this.pages) {
-      for (const reference of this.writePage(page, pageData.get(page))) {
-        discarded.push(reference);
-      }
-    }
-    for (const carrier of this.carriers) {
-      for (const reference of this.writeCarrier(carrier, carrierData.get(carrier))) {
-        discarded.push(reference);
-      }
-    }
+    const discarded = [
+      ...formData.flatMap(({ plan, data }) => this.writeStream(plan, outputReference(plan), data)),
+      ...pageData.flatMap(({ page, renamed }) => this.writePage(page, renamed)),
+      ...carrierData.flatMap(({ carrier, data }) =>
+        data === undefined && !this.copies.has(carrier) ? [] : this.writeStream(carrier, carrier.planned.reference, data),
+      ),
+    ];
     deleteDiscarded(this.document, this.internals, discarded);
-    if (this.plans.length > 0 || this.carriers.some(carrier => carrier.copiesResources)) {
+    for (const { planned } of this.carriers) {
+      this.plan.written.add(planned);
+    }
+    if (this.plans.length > 0 || this.carriers.length > 0) {
       this.internals.objects.requireFullRewrite('color-conversion');
     }
-    return { forms: this.plans.length, clones: this.plans.filter(plan => plan.clone).length };
+    return { forms: this.plans.length, clones: this.plans.filter(({ planned }) => planned.clone).length };
   }
 }
 
 /**
- * Converts each form XObject that pages, annotation appearances, coloured tiling patterns and shown Type 3 glyphs paint, once for each graphics state inherited at Do (ISO 32000-1:2008, 8.10.1) and resource scope that converts it differently, giving a copy to every painter beyond the first, as `scanPaint` plans it, and gives a pattern or appearance without Resources of its own whose conversion adds overprint states or image XObjects Resources made from those it is painted in, so that the later passes convert them as its own.
+ * Converts each form XObject that pages, annotation appearances, coloured tiling patterns and shown Type 3 glyphs paint, once for each graphics state inherited at Do (ISO 32000-1:2008, 8.10.1) and resource scope that converts it differently, giving a copy to every painter beyond the first, as `scanPaint` plans it, and each coloured tiling pattern and appearance once, giving one without Resources of its own whose conversion adds overprint states or image XObjects Resources made from those it is painted in.
+ * The passes over images and colour spaces come after it, since they convert the image XObjects that the conversions add and replace the definitions that they were made with.
  * Throws every refusal of the plan before writing anything.
  */
 export const convertForms = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): FormConversionReport => {

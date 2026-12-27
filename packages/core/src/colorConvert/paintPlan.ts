@@ -15,6 +15,14 @@ export interface PlannedOutput {
   readonly overprintAdjustments: number;
   readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
   readonly overprintNames: OverprintNames;
+  /** The inline images, by their place in the content, that keep the space they name because places that share the conversion paint them with different intents or in different spaces. */
+  readonly keptImages: ReadonlySet<number>;
+}
+
+/** What one conversion of a stream makes of it, with a small integer for what it writes, and the images that `RewrittenContent.ownImages` tells. */
+export interface Conversion extends PlannedOutput {
+  readonly id: number;
+  readonly ownImages: ReadonlyMap<number, string>;
 }
 
 /** A Do operator of planned content and the converted form it paints. */
@@ -31,6 +39,9 @@ export interface PlannedForm {
   readonly resources: PdfDictionaryEntries;
   /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
   readonly scope: number;
+  /** The resources of a page that its conversion serves. */
+  readonly page: PdfDictionaryEntries;
+  /** The state that `output` was converted from, which holds no colour that its conversion does not depend on, since places that paint it with other colours share it. */
   readonly start: ColorEntryState;
   readonly output: PlannedOutput;
   readonly dos: ReadonlyArray<PlannedDo>;
@@ -55,12 +66,12 @@ export interface PlannedCarrier {
   readonly kind: 'pattern' | 'appearance' | 'glyph';
   readonly reference: PdfReference;
   readonly stream: PdfStream;
-  /** The resource dictionary its names resolve in when the plan was made: its own Resources, or its painter's or its page's. */
+  /** The resource dictionary its names resolve in: its own Resources, or its painter's or its page's, of which the form pass gives a pattern or appearance without them a copy when its conversion adds overprint states or image XObjects. */
   readonly resources: PdfDictionaryEntries;
-  /** Whether `resources` is its own Resources; the form pass gives a carrier without them a copy of `resources` when its conversion adds overprint states or image XObjects, so that the Indexed and spot passes convert that copy as the carrier's own. */
-  readonly ownResources: boolean;
   /** The identity of `resources` that `PaintPlan.borrowed` is keyed by. */
   readonly scope: number;
+  /** The resources of a page that its conversion serves. */
+  readonly page: PdfDictionaryEntries;
   readonly start: ColorEntryState;
   readonly output: PlannedOutput;
   readonly dos: ReadonlyArray<PlannedDo>;
@@ -77,8 +88,10 @@ export interface PaintPlan {
   readonly painted: ReadonlyArray<{ readonly resources: PdfDictionaryEntries; readonly uses: ReadonlyArray<FormUse> }>;
   readonly budget: WorkBudget;
   readonly cache: SpaceCache;
-  /** The forms, by `referenceKey`, that had no Resources and to which the form pass gave Resources made from those of the content that paints them; a pattern found in them was defined in that content's resources, so it keeps starting in the state of their painter's owner. */
+  /** The forms, patterns and appearances, by `referenceKey`, that had no Resources and to which the form pass gave Resources made from those of the content that paints them; a pattern found in them was defined in that content's resources, so it keeps starting in the state of their painter's owner. */
   readonly inherited: Set<string>;
+  /** The patterns and appearances whose conversion the form pass wrote. */
+  readonly written: Set<PlannedCarrier>;
   /** The name of the Pattern space over DeviceCMYK that converted content selects, as `rewriteContentColors` takes it. */
   readonly patternSpace: PdfName | undefined;
 }

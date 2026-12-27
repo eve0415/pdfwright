@@ -3,27 +3,22 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { PaintPlan, PlannedCarrier } from './paintPlan.ts';
-import type { ResourceCopy } from './resourceCopies.ts';
-import type { OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
+import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { requireInternals } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { dictionaryOf, latin1, numbersOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, numbersOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
-import { memoryStreamBytes } from '../object/streamBytes.ts';
 
 import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
+import { convertForms } from './convertForms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
-import { chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
-import { ResourceCopies } from './resourceCopies.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
 
 /** The carriers of colour outside page content that were converted. */
 export interface OtherCarrierReport {
@@ -33,13 +28,10 @@ export interface OtherCarrierReport {
   readonly glyphs: number;
 }
 
-interface StreamPlan {
+interface GlyphPlan {
   readonly reference: PdfReference;
   readonly stream: PdfStream;
   readonly data: Uint8Array;
-  /** The Resources it is given, when its conversion adds overprint states or image XObjects. */
-  readonly copy: ResourceCopy | undefined;
-  readonly kind: 'appearance' | 'pattern' | 'glyph';
 }
 
 interface AnnotationPlan {
@@ -61,113 +53,22 @@ interface Scan {
   readonly document: LoadedDocument;
   readonly internals: DocumentInternals;
   readonly options: RewriteColorOptions;
-  readonly streams: Array<StreamPlan>;
+  readonly glyphs: Array<GlyphPlan>;
   readonly annotations: Array<AnnotationPlan>;
   readonly arrays: Array<AnnotationArrayPlan>;
   /** The objects that directly held annotations no longer name. */
   readonly discarded: Array<PdfReference>;
-  /** The free overprint state names of each ExtGState category that carriers share, by `categoryKey`. */
-  readonly overprintNames: Map<string, OverprintNames>;
 }
 
-const RESOURCES = pdfName('Resources').bytes;
-const EXT_G_STATE = pdfName('ExtGState').bytes;
 const ANNOTS = pdfName('Annots').bytes;
 const MK = pdfName('MK').bytes;
 
-/** The identity of category `key` of `resources`, which `value` names, when carriers can share it: an indirect category, or a direct one in an indirect resource dictionary. */
-const categoryKey = (value: PdfDirectObject | undefined, resources: PdfDictionaryEntries, key: Uint8Array): string | undefined => {
-  const category = resources.get(key);
-  if (category?.kind === 'reference') {
-    return referenceKey(category);
-  }
-  return value?.kind === 'reference' ? `${referenceKey(value)} ${latin1(key)}` : undefined;
-};
-
-const remembered = <T>(memo: Map<string, T>, key: string | undefined, find: () => T): T => {
-  const known = key === undefined ? undefined : memo.get(key);
-  if (known !== undefined) {
-    return known;
-  }
-  const found = find();
-  if (key !== undefined) {
-    memo.set(key, found);
-  }
-  return found;
-};
-
-/** Plans a glyph, or a pattern or appearance without Resources of its own, from the conversion the paint plan made: no pass renames its content, and the Indexed and spot passes leave the operands its conversion reads as they are. */
-const planOutput = (scan: Scan, carrier: PlannedCarrier, stream: PdfStream = carrier.stream): void => {
-  const { output } = carrier;
-  if (!output.changed) {
-    return;
-  }
-  if (output.overprintAdjustments > 0 || output.newInlineImages.length > 0) {
-    throw new ValidationError(
-      `a ${carrier.kind} without Resources whose conversion adds resources needs the form pass of the same plan to give it Resources first`,
-    );
-  }
+/** Plans a glyph from the conversion the paint plan made: no pass renames its content, and the Indexed and spot passes leave the operands its conversion reads as they are. */
+const planGlyph = (scan: Scan, { reference, stream, output }: PlannedCarrier): void => {
   if (output.bytes.byteLength > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError('max-decoded-bytes', `converted ${carrier.kind} exceeds maxDecodedBytes`);
+    throw new ResourceLimitError('max-decoded-bytes', 'converted glyph exceeds maxDecodedBytes');
   }
-  scan.streams.push({
-    reference: carrier.reference,
-    stream,
-    data: deflateStreamBytes(output.bytes),
-    copy: undefined,
-    kind: carrier.kind,
-  });
-};
-
-/**
- * Plans a pattern or appearance with the start state the paint plan gives it, from its content and Resources as earlier passes left them: the form pass renames its Do operators and gives it Resources of its own when it renames them or when its conversion adds overprint states or image XObjects, and the Indexed and spot passes replace its Resources.
- * A carrier that still has no Resources of its own takes the conversion the plan made, because no earlier pass changes its content or what its operators convert to; when the plan was made for this pass alone, the resources it was made in are still those its names resolve in.
- */
-const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { plan: PaintPlan; current: boolean }): void => {
-  const stream = scan.document.get(carrier.reference);
-  if (stream.kind !== 'stream') {
-    throw new ValidationError(`${carrier.kind} is not a stream`, 'color-space');
-  }
-  const value = stream.dictionary.get(RESOURCES);
-  const own = scan.internals.objects.deref(value);
-  if (own?.kind !== 'dictionary' && !place.current) {
-    planOutput(scan, carrier, stream);
-    return;
-  }
-  const resources = own?.kind === 'dictionary' ? own.entries : carrier.resources;
-  // Carriers that share a resource dictionary search its ExtGState category for free names once.
-  const named = own?.kind === 'dictionary' ? value : undefined;
-  const bytes = decodedBytes(scan.internals, stream);
-  if (typeof bytes === 'string') {
-    throw new ValidationError(`${carrier.kind} content cannot be read: ${bytes}`, 'color-operator');
-  }
-  const names = remembered(scan.overprintNames, categoryKey(named, resources, EXT_G_STATE), () => chooseOverprintNames(scan.document, resources));
-  const rewritten = rewriteContentColors(scan.document, memoryStreamBytes(bytes), {
-    resources,
-    options: scan.options,
-    initialState: carrier.start,
-    overprintNames: names,
-    patternSpace: place.plan.patternSpace,
-    cache: place.plan.cache,
-  });
-  if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
-    throw new ResourceLimitError('max-decoded-bytes', `converted ${carrier.kind} exceeds maxDecodedBytes`);
-  }
-  if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
-    return;
-  }
-  const overprint = rewritten.overprintAdjustments > 0 ? names : undefined;
-  const images = rewritten.newInlineImages;
-  scan.streams.push({
-    reference: carrier.reference,
-    stream,
-    data: deflateStreamBytes(rewritten.bytes),
-    copy:
-      overprint === undefined && images.length === 0
-        ? undefined
-        : { resources, identity: named?.kind === 'reference' ? referenceKey(named) : undefined, forms: [], overprint, images },
-    kind: carrier.kind,
-  });
+  scan.glyphs.push({ reference, stream, data: deflateStreamBytes(output.bytes) });
 };
 
 const annotationColor = (scan: Scan, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
@@ -261,24 +162,11 @@ const planAnnotations = (scan: Scan, page: PdfReference, seen: Set<string>): voi
   }
 };
 
-const apply = (scan: Scan): OtherCarrierReport => {
+const apply = (scan: Scan): number => {
   const { discarded } = scan;
-  const copies = new ResourceCopies(scan.document, scan.internals, scan.options);
-  for (const { copy } of scan.streams) {
-    if (copy !== undefined) {
-      copies.plan(copy);
-    }
-  }
-  for (const plan of scan.streams) {
+  for (const plan of scan.glyphs) {
     const dictionary = new PdfDictionaryEntries(plan.stream.dictionary.entries());
     setFlateEncoded(dictionary);
-    if (plan.copy !== undefined) {
-      const oldResources = dictionary.get(RESOURCES);
-      if (oldResources?.kind === 'reference') {
-        discarded.push(oldResources);
-      }
-      dictionary.set(RESOURCES, copies.write(plan.copy));
-    }
     scan.document.set(plan.reference, { kind: 'stream', dictionary, data: plan.data });
   }
   for (const plan of scan.annotations) {
@@ -294,47 +182,37 @@ const apply = (scan: Scan): OtherCarrierReport => {
       scan.document.set(holder.reference, pdfDictionary(page));
     }
   }
-  if (scan.streams.length > 0 || scan.annotations.length > 0 || scan.arrays.length > 0) {
+  if (scan.glyphs.length > 0 || scan.annotations.length > 0 || scan.arrays.length > 0) {
     deleteDiscarded(scan.document, scan.internals, discarded);
     scan.internals.objects.requireFullRewrite('color-conversion');
   }
-  const kinds = scan.streams.map(plan => plan.kind);
-  return {
-    annotations: scan.annotations.length + scan.arrays.reduce((sum, { converted }) => sum + converted, 0),
-    appearances: kinds.filter(kind => kind === 'appearance').length,
-    patterns: kinds.filter(kind => kind === 'pattern').length,
-    glyphs: kinds.filter(kind => kind === 'glyph').length,
-  };
+  return scan.annotations.length + scan.arrays.reduce((sum, { converted }) => sum + converted, 0);
 };
 
 /**
- * Converts colours in the C, IC, BG and BC arrays of annotations, whose DA strings stay as they are, and in the appearance streams, coloured tiling patterns and d0 Type 3 glyphs that `scanPaint` plans, each in the graphics state it starts in where content paints it, or in the default state when nothing paints it.
- * Plans every conversion before writing anything, and throws the plan's refusals: UnsupportedFeatureError with reason `shared-carrier` when painted content converts one carrier in more than one way, or would give a carrier without Resources of its own Resources that do not serve every resource dictionary that paints it, and ValidationError `overprint-mode-change` or `color-operator` when a converted glyph that text shows would need an overprint state or an image XObject; a glyph that nothing shows and whose conversion would need one is left as it is.
- * A carrier without Resources of its own after the form pass is written as the plan converted it; one whose conversion adds overprint states or image XObjects throws ValidationError unless the plan was made by this call, because the form pass of the same plan gives such a carrier Resources of its own.
+ * Converts colours in the C, IC, BG and BC arrays of annotations, whose DA strings stay as they are, and in the d0 Type 3 glyphs that `scanPaint` plans, each in the graphics state it starts in where text shows it, or in the default state when nothing shows it, and counts them with the appearance streams and coloured tiling patterns that the form pass of `plan` converted.
+ * Without `plan` it makes one, whose refusals `scanPaint` gives, and runs the form pass of it first.
  */
 export const convertOtherCarriers = (document: LoadedDocument, options: RewriteColorOptions, plan?: PaintPlan): OtherCarrierReport => {
   const internals = requireInternals(document);
   const painted = plan ?? scanPaint(document, options);
-  const scan: Scan = {
-    document,
-    internals,
-    options,
-    streams: [],
-    annotations: [],
-    arrays: [],
-    discarded: [],
-    overprintNames: new Map(),
-  };
-  for (const carrier of painted.carriers) {
+  const scan: Scan = { document, internals, options, glyphs: [], annotations: [], arrays: [], discarded: [] };
+  const converted = painted.carriers.filter(({ output }) => output.changed);
+  const counted = (kind: PlannedCarrier['kind']): number => converted.filter(carrier => carrier.kind === kind).length;
+  for (const carrier of converted) {
     if (carrier.kind === 'glyph') {
-      planOutput(scan, carrier);
-    } else {
-      planCurrent(scan, carrier, { plan: painted, current: plan === undefined });
+      planGlyph(scan, carrier);
+    } else if (plan !== undefined && !plan.written.has(carrier)) {
+      throw new ValidationError(`a ${carrier.kind} needs the form pass of the same plan to write its conversion first`);
     }
   }
   const annotated = new Set<string>();
   for (const entry of internals.pages) {
     planAnnotations(scan, entry.reference, annotated);
   }
-  return apply(scan);
+  if (plan === undefined) {
+    convertForms(document, options, painted);
+  }
+  const annotations = apply(scan);
+  return { annotations, appearances: counted('appearance'), patterns: counted('pattern'), glyphs: counted('glyph') };
 };

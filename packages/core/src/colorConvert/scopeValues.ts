@@ -3,6 +3,7 @@ import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Lookup, Read } from './contentReads.ts';
 import type { InlineNameIndex } from './inlineResources.ts';
+import type { PageNames } from './nameReads.ts';
 import type { OverprintSearch } from './overprintResources.ts';
 import type { Mode, Scope } from './paintGraph.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
@@ -10,19 +11,18 @@ import type { ScanScopes } from './scanScopes.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
-import { hexText } from '../bytes/hexText.ts';
-import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 
 import { CanonicalValues } from './canonicalValues.ts';
 import { imageEncoding } from './compressedFilter.ts';
+import { lookupText } from './contentReads.ts';
 import { inlineNameIndex } from './inlineResources.ts';
+import { readKey, readValue, spaceSteps } from './nameReads.ts';
 import { searchOverprintNames } from './overprintResources.ts';
-import { drawsImageMask } from './rewriteContent.ts';
 import { integerIs } from './scanScopes.ts';
-import { resolveSourceSpace, spaceKey } from './sourceSpace.ts';
-import { type3Font } from './type3Glyphs.ts';
+import { convertsDefinition, convertsSamples, convertsTint, resolveSourceSpace, spaceKey } from './sourceSpace.ts';
 
 const XOBJECT = pdfName('XObject').bytes;
 const PATTERN = pdfName('Pattern').bytes;
@@ -45,36 +45,12 @@ interface ResolvedValue {
   readonly steps: number;
 }
 
-/** One step for each colour space that `space` holds and one for each byte of its colorant names and lookup data, which is what resolving it and keying it read. */
-const spaceSteps = (space: SourceSpace): number => {
-  if (space.kind === 'separation' || space.kind === 'deviceN') {
-    return 1 + space.names.reduce((bytes, name) => bytes + name.length, 0) + spaceSteps(space.alternate);
-  }
-  if (space.kind === 'indexed') {
-    return 1 + space.lookup.length + spaceSteps(space.base);
-  }
-  if (space.kind === 'pattern') {
-    return 1 + (space.underlying === undefined ? 0 : spaceSteps(space.underlying));
-  }
-  return 1;
-};
-
 /** What `ScopeValues.entryValue` finds for an entry. */
 interface EntryValue {
   readonly id: number;
   /** It is an image whose samples the intent at the Do that paints it converts. */
   readonly image: boolean;
 }
-
-const isConvertible = ({ kind }: SourceSpace): boolean => kind === 'rgb' || kind === 'gray';
-
-/** Whether conversion gives an image in `space` another lookup or tint transform, which takes the intent that the image is painted with. */
-const convertsDefinition = (space: SourceSpace): boolean => {
-  if (space.kind === 'indexed') {
-    return isConvertible(space.base) || convertsDefinition(space.base);
-  }
-  return (space.kind === 'separation' || space.kind === 'deviceN') && isConvertible(space.alternate);
-};
 
 /** The values that the names content reads and looks up take in each resource dictionary, each found once for the scan. */
 export class ScopeValues {
@@ -147,6 +123,19 @@ export class ScopeValues {
     return value;
   }
 
+  /** The space that `value` is in `scope`, with everything that the later passes convert of its definition there, which includes the Colorants of a DeviceN space (ISO 32000-1:2008, 8.6.6.5). */
+  private definitionIn(scope: Scope, value: PdfDirectObject, operand = false): SourceSpace {
+    return resolveSourceSpace(this.document, value, {
+      resources: scope.entries,
+      sourceRgbProfile: this.options.sourceRgbProfile,
+      options: { iccGray: this.options.iccGray ?? 'convert' },
+      operand,
+      colorants: true,
+      cache: this.cache,
+      lookUp: object => this.scopes.lookUp(object),
+    });
+  }
+
   /**
    * For a shading that `entry` names, or a shading pattern that names one, the text of the colour space its ColorSpace entry takes in `scope` with the steps of resolving it, as `spaceSteps` counts them, which reads the DefaultRGB of `scope` only where it reaches DeviceRGB (ISO 32000-1:2008, 8.6.5.6); undefined for anything else.
    * ISO 32000-1:2008, Table 76: a shading pattern (PatternType 2) names its shading in its Shading entry; Table 78: a shading dictionary has a ShadingType and a ColorSpace.
@@ -162,13 +151,7 @@ export class ScopeValues {
       return { space: '', steps: 0 };
     }
     try {
-      const space = resolveSourceSpace(this.document, color, {
-        resources: scope.entries,
-        sourceRgbProfile: this.options.sourceRgbProfile,
-        options: { iccGray: this.options.iccGray ?? 'convert' },
-        cache: this.cache,
-        lookUp: value => this.scopes.lookUp(value),
-      });
+      const space = this.definitionIn(scope, color);
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space) };
     } catch (error) {
       // The shading pass raises the same error for the shading in this dictionary.
@@ -195,18 +178,12 @@ export class ScopeValues {
     }
     const intent = image.dictionary.get(INTENT) === undefined;
     try {
-      const space = resolveSourceSpace(this.document, color, {
-        resources: scope.entries,
-        sourceRgbProfile: this.options.sourceRgbProfile,
-        options: { iccGray: this.options.iccGray ?? 'convert' },
-        cache: this.cache,
-        lookUp: value => this.scopes.lookUp(value),
-      });
+      const space = this.definitionIn(scope, color);
       // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, while the Indexed and spot passes convert the lookup or tint transform of an image over either.
       const keepsSamples = (): boolean =>
         this.options.compressedRgbImages !== 'transcode' &&
         imageEncoding(image.dictionary.get(FILTER), value => this.scopes.lookUp(value)).compressed !== undefined;
-      const converted = convertsDefinition(space) || (isConvertible(space) && !keepsSamples());
+      const converted = convertsDefinition(space) || (convertsSamples(space) && !keepsSamples());
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.
@@ -245,8 +222,10 @@ export class ScopeValues {
     let category = COLOR_SPACE;
     if (read.kind === 'state' || read.kind === 'overprint-names') {
       category = EXT_G_STATE;
-    } else if (read.kind === 'image-names' || read.kind === 'image-mask') {
+    } else if (read.kind === 'image-names' || read.kind === 'image-mask' || read.kind === 'drawn') {
       category = XOBJECT;
+    } else if (read.kind === 'type3-font') {
+      category = FONT;
     }
     const key = `${this.scopes.categoryId(scope, category)}|${String(read.slot)}`;
     const known = this.values.get(key);
@@ -270,69 +249,37 @@ export class ScopeValues {
     return integerIs(this.scopes.lookUp(state?.get(OVERPRINT_MODE)), 1);
   }
 
-  /** The text of the value `read` takes in `scope`, and the steps of resolving it: one for each colour space and each byte of the colorant names and lookup data they hold, or one and the bytes of the intent name of a graphics state. */
+  /** The text of the value `read` takes in `scope`, and the steps of resolving it, as `readValue` counts them. */
   private computeValue(scope: Scope, read: Read): ResolvedValue {
-    if (read.kind === 'space' || read.kind === 'default-rgb') {
-      const name = read.kind === 'space' ? read.name : pdfName('DeviceRGB').bytes;
-      try {
-        const space = resolveSourceSpace(
-          this.document,
-          { kind: 'name', bytes: name },
-          {
-            resources: scope.entries,
-            sourceRgbProfile: this.options.sourceRgbProfile,
-            options: { iccGray: this.options.iccGray ?? 'convert' },
-            // An inline image gives a read only a name that abbreviates nothing, which resolves alike in either.
-            operand: true,
-            cache: this.cache,
-            lookUp: value => this.scopes.lookUp(value),
-          },
-        );
-        return { text: spaceKey(space, this.cache), steps: spaceSteps(space) };
-      } catch (error) {
-        // Converting the content raises the same error when it reaches this name, so the error tells the scopes that raise it apart.
-        if (error instanceof Error && !mustPropagate(error)) {
-          return { text: `!${error.name} ${error.message}`, steps: 1 };
-        }
-        throw error;
-      }
-    }
-    if (read.kind === 'state') {
-      const state = this.scopes.dictionary(this.scopes.dictionary(scope.entries.get(EXT_G_STATE))?.get(read.name));
-      if (state === undefined) {
-        return { text: '-', steps: 1 };
-      }
-      let steps = 1;
-      const part = (key: string): string => {
-        const found = this.scopes.lookUp(state.get(pdfName(key).bytes));
-        if (found?.kind === 'name') {
-          steps += found.bytes.length;
-          return `/${hexText(found.bytes)}`;
-        }
-        return found?.kind === 'boolean' || found?.kind === 'integer' ? String(found.value) : '-';
-      };
-      // ISO 32000-1:2008, Table 58: Font is an array whose first element is an indirect reference to a font, which text after gs shows.
-      const font = this.scopes.lookUp(state.get(FONT));
-      const [selected] = font?.kind === 'array' ? font.items : [];
-      const fontPart = selected?.kind === 'reference' ? referenceKey(selected) : '-';
-      const text = [...(this.mode === 'intents' ? ['RI'] : ['RI', 'op', 'OP', 'OPM']).map(key => part(key)), fontPart].join(',');
-      return { text, steps };
-    }
-    if (read.kind === 'image-mask') {
-      return { text: String(drawsImageMask(value => this.scopes.lookUp(value), scope.entries, { kind: 'name', bytes: read.name })), steps: 1 };
-    }
-    if (read.kind === 'type3-font') {
-      const font = this.scopes.dictionary(scope.entries.get(FONT))?.get(read.name);
-      if (type3Font(value => this.scopes.lookUp(value), font) === undefined) {
-        return { text: '-', steps: 1 };
-      }
-      return { text: font?.kind === 'reference' ? referenceKey(font) : `${this.scopes.categoryId(scope, FONT)} ${hexText(read.name)}`, steps: 1 };
-    }
     if (read.kind === 'overprint-names') {
       const { names, steps } = this.overprintNamesIn(scope);
       return { text: names.off, steps };
     }
-    const { held, steps } = this.imageNamesIn(scope);
-    return { text: held.join(','), steps };
+    if (read.kind === 'image-names') {
+      const { held, steps } = this.imageNamesIn(scope);
+      return { text: held.join(','), steps };
+    }
+    const { value, steps, space } = readValue(read, {
+      resources: scope.entries,
+      lookUp: object => this.scopes.lookUp(object),
+      spaceOf: operand => this.definitionIn(scope, operand, true),
+      cache: this.cache,
+      intentsOnly: this.mode === 'intents',
+    });
+    if (typeof value !== 'string') {
+      // A Type 3 font stored directly has no reference, so the category that holds it and its name there tell it.
+      return { text: `${this.scopes.categoryId(scope, FONT)} ${readKey(read)}`, steps };
+    }
+    if (read.kind === 'image-space' && space !== undefined && convertsTint(space)) {
+      // An inline image that moves to an image XObject takes the whole definition with it.
+      const lookup = { category: COLOR_SPACE, name: read.name, slot: this.scopes.intern(lookupText(COLOR_SPACE, read.name)) };
+      return { text: `${value} of ${String(this.entryValue(scope, lookup).id)}`, steps };
+    }
+    return { text: value, steps };
+  }
+
+  /** The names of `scope`, the resources of a page, as a conversion that depends on what they mean there reads them. */
+  pageNames(scope: Scope): PageNames {
+    return { entries: scope.entries, valueOf: read => this.value(scope, { ...read, slot: this.scopes.intern(readKey(read)) }) };
   }
 }

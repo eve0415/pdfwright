@@ -37,6 +37,10 @@ const patch = (bulge: number, colors: ReadonlyArray<number>): Uint8Array =>
     ].flat(),
   );
 
+/** `data`, one Type 6 patch with 8-bit fields, with x and y in each other's place. */
+const transposed = (data: Uint8Array): Uint8Array =>
+  Uint8Array.from(data, (value, index) => (index >= 1 && index <= 24 ? (data[index % 2 === 1 ? index + 1 : index - 1] ?? 0) : value));
+
 const WHITE = Array.from({ length: 12 }, () => 255);
 const CORNERS = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
 
@@ -224,6 +228,36 @@ describe('the shape of a curved patch', () => {
     expect(mesh).toStrictEqual(curved(large));
   });
 
+  // The first side is 100 - 270t(1 - t) along the axis it bulges in and about 100 + 99t along the other.
+  it.each([
+    { axis: 'x', data: patch(90, WHITE), decode: [0, 0.25, 0, 64], at: (across: number, along: number) => ({ x: across, y: along }) },
+    { axis: 'y', data: transposed(patch(90, WHITE)), decode: [0, 64, 0, 0.25], at: (across: number, along: number) => ({ x: along, y: across }) },
+  ])('is followed where its coordinates are far smaller along $axis, in which it curves', ({ data, decode, at }) => {
+    const mesh = subdivided(data, { type: 6, decode: [...decode, 0, 1, 0, 1, 0, 1] });
+    const painted = [0.2, 0.5, 0.8].map(t =>
+      [1, -1].map(inwards =>
+        colorAt(mesh, at(100 - 270 * t * (1 - t) + inwards, 100 * (1 - t) ** 3 + 399 * t * (1 - t) ** 2 + 498 * t * t * (1 - t) + 199 * t ** 3)),
+      ),
+    );
+    expect(painted.map(sides => sides.map(color => color !== undefined))).toStrictEqual([
+      [true, false],
+      [true, false],
+      [true, false],
+    ]);
+    expect(mesh.cappedTriangles).toBe(0);
+  });
+
+  it('is followed as the larger side of the mesh allows, and counted as still off, where following it in a narrow one would pass the most bytes', () => {
+    const narrow = { type: 6, decode: [0, 4, 0, 64, 0, 1, 0, 1, 0, 1] } as const;
+    const full = subdivided(patch(90, WHITE), narrow);
+    // A triangle is three vertices of a flag byte, two coordinates of 16 bits and four components of 8.
+    const bytes = full.triangles * 3 * 9;
+    expect(subdivided(patch(90, WHITE), { ...narrow, maxBytes: bytes })).toStrictEqual(full);
+    const coarse = subdivided(patch(90, WHITE), { ...narrow, maxBytes: bytes - 1 });
+    expect([coarse.triangles > 2, coarse.triangles < full.triangles, coarse.cappedTriangles > 0]).toStrictEqual([true, true, true]);
+    expect(full.cappedTriangles).toBe(0);
+  });
+
   // The points of each side from the lower left corner on, of which the first of a side is the last of the one before.
   const sides = [
     { name: 'sides that are an S', points: [26, 77, 52, 111, 0, 145, 26, 179, 94, 255, 162, 103, 230, 179, 210, 145, 250, 111, 230, 77, 162, 1, 94, 153] },
@@ -313,8 +347,11 @@ const colorAt = (mesh: SubdividedMesh, place: { readonly x: number; readonly y: 
   return color;
 };
 
-// ISO 32000-1:2008, 8.7.4.5.7: the colour of a patch is bilinear in its parameters u and v, and between sides that are not parallel its place is too, unlike that of a triangle.
-describe('the colours of a patch whose straight sides are not parallel', () => {
+/** Coordinates up to 240 slanted into a strip 240 wide across a run of 61,200, which a cm with a slant takes back. */
+const slanted = ({ x, y }: { readonly x: number; readonly y: number }) => ({ x: x + 255 * y, y: 255 * y });
+
+// ISO 32000-1:2008, 8.7.4.5.7: the colour of a patch is bilinear in its parameters u and v, and its place is linear in them, as that of a triangle is, only between parallel sides whose control points are at their thirds.
+describe('the colours of a patch with straight sides', () => {
   // The corners (0, 0), (0, 240), (36, 240) and (240, 0), each side's control points at its thirds.
   const POINTS = [0, 0, 0, 80, 0, 160, 0, 240, 12, 240, 24, 240, 36, 240, 104, 160, 172, 80, 240, 0, 160, 0, 80, 0];
   const LEFT = [255, 255, 96];
@@ -322,22 +359,61 @@ describe('the colours of a patch whose straight sides are not parallel', () => {
   const trapezoid = (colors: ReadonlyArray<number>, maxBytes = 4 * 1024 * 1024): SubdividedMesh =>
     subdivided(Uint8Array.from([0, ...POINTS, ...colors]), { type: 6, transform, maxBytes });
   const COLORS = [...LEFT, ...LEFT, ...RIGHT, ...RIGHT];
-
-  it('are those of the patch at each place', () => {
-    const mesh = trapezoid(COLORS);
+  // How far, in ΔE2000, the colours that `mesh` paints are from those that a patch with COLORS has at the places that `placeOf` gives for u and v.
+  const errorsOf = (mesh: SubdividedMesh, placeOf: (u: number, v: number) => { readonly x: number; readonly y: number }): ReadonlyArray<number> => {
     const lab = labEvaluator(destination, 'relativeColorimetric', 'icc');
-    const errors = [0.13, 0.37, 0.57, 0.83].flatMap(u =>
+    return [0.13, 0.25, 0.37, 0.57, 0.83].flatMap(u =>
       [0.11, 0.43, 0.71, 0.9].map(v => {
         const color = new Float64Array(4);
         transform.convert(
           Float64Array.from(LEFT, (value, channel) => (value + u * ((RIGHT[channel] ?? 0) - value)) / 255),
           color,
         );
-        const found = colorAt(mesh, { x: u * (240 - 204 * v), y: 240 * v });
+        const found = colorAt(mesh, placeOf(u, v));
         return found === undefined ? Number.POSITIVE_INFINITY : deltaE2000(lab([...color]), lab(found));
       }),
     );
+  };
+
+  it('are those of the patch at each place between sides that are not parallel', () => {
+    const mesh = trapezoid(COLORS);
+    expect(errorsOf(mesh, (u, v) => ({ x: u * (240 - 204 * v), y: 240 * v })).filter(error => error > 0.5)).toStrictEqual([]);
+    expect(mesh.cappedTriangles).toBe(0);
+  });
+
+  // 8.7.4.5.1: cm or the Matrix of a pattern can stretch the coordinates of a mesh along one axis, so what is a hair's breadth in them can be painted as wide as a page.
+  it.each([
+    { axis: 'x', data: Uint8Array.from([0, ...POINTS, ...COLORS]), decode: [0, 0.25, 0, 256] },
+    { axis: 'y', data: transposed(Uint8Array.from([0, ...POINTS, ...COLORS])), decode: [0, 256, 0, 0.25] },
+  ])('are as near to them in coordinates that are far smaller along $axis alone', ({ data, decode }) => {
+    const at = (box: ReadonlyArray<number>): SubdividedMesh => subdivided(data, { type: 6, transform, decode: [...box, 0, 1, 0, 1, 0, 1] });
+    expect(at([0, 256, 0, 256]).triangles).toBeGreaterThan(8);
+    expect(at(decode)).toStrictEqual(at([0, 256, 0, 256]));
+  });
+
+  it('are those of the patch at each place where it is slanted into a narrow strip', () => {
+    const points = Array.from({ length: 12 }, (_, index) => slanted({ x: POINTS[2 * index] ?? 0, y: POINTS[2 * index + 1] ?? 0 }));
+    const mesh = subdivided(Uint8Array.from([0, ...points.flatMap(({ x, y }) => [x >> 8, x & 255, y >> 8, y & 255]), ...COLORS]), {
+      type: 6,
+      transform,
+      coordinateBits: 16,
+      decode: [0, 65_535, 0, 65_535, 0, 1, 0, 1, 0, 1],
+    });
+    const errors = errorsOf(mesh, (u, v) => {
+      const { x, y } = slanted({ x: u * (240 - 204 * v), y: 240 * v });
+      return { x: x / 257, y: y / 257 };
+    });
     expect(errors.filter(error => error > 0.5)).toStrictEqual([]);
+    expect(mesh.cappedTriangles).toBe(0);
+  });
+
+  // Along the lower and the upper side x is 255(3u² - 2u³), which is 255u at the ends and in the middle alone.
+  it('are those of the patch at each place where the control points of a side are not at its thirds', () => {
+    const mesh = subdivided(Uint8Array.from([0, 0, 0, 0, 85, 0, 170, 0, 255, 0, 255, 255, 255, 255, 255, 255, 170, 255, 85, 255, 0, 255, 0, 0, 0, ...COLORS]), {
+      type: 6,
+      transform,
+    });
+    expect(errorsOf(mesh, (u, v) => ({ x: 255 * (3 * u * u - 2 * u ** 3), y: 255 * v })).filter(error => error > 0.5)).toStrictEqual([]);
     expect(mesh.cappedTriangles).toBe(0);
   });
 

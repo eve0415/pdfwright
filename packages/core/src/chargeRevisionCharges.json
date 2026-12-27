@@ -1,5 +1,5 @@
 {
-  "revision": 139,
+  "revision": 140,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -439,10 +439,10 @@
     "placePage.selectionSharedCategories": 110237,
     "placePage.sharedObjects": 21785,
     "placePage.sharedApplications": 20854,
-    "convertToCmyk.shared": 784469,
+    "convertToCmyk.shared": 784651,
     "listColorants.sharedPages": 54541,
     "listFonts.sharedPages": 41737,
-    "convertToCmyk.sharedPages": 459031,
+    "convertToCmyk.sharedPages": 458989,
     "convertToCmyk.maskImageBytes": 36,
     "convertToCmyk.matteImageBytes": 48,
     "convertToCmyk.functions": 4135261,
@@ -450,7 +450,7 @@
     "convertToCmyk.smallMesh": 1216982,
     "convertToCmyk.returningMesh": 1802363,
     "convertToCmyk.chainedImage": 477600,
-    "convertToCmyk.filteredImages": 430862,
+    "convertToCmyk.filteredImages": 430849,
     "convertToCmyk.inlineNames": 417868,
     "renderPage.tallCombFill": 5244,
     "renderPage.wideCombFill": 8441,
@@ -478,8 +478,9 @@
     "checkPdfX4.unreachedSpace": 14855,
     "compareDocuments.namedSpaces": 54884,
     "convertToCmyk.namedSpaces": 426898,
-    "convertToCmyk.sharedMask": 421397,
+    "convertToCmyk.sharedMask": 421385,
     "listFonts.inheritingGlyphs": 14485,
-    "compareDocuments.readElsewhere": 17698
+    "compareDocuments.readElsewhere": 17698,
+    "convertToCmyk.shadingColorants": 1049401
   }
 }

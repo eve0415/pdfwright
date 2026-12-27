@@ -2,15 +2,26 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
-import type { PdfStream } from '../object/objectValues.ts';
-import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { Lookup, Read } from './contentReads.ts';
+import type { StencilPaint } from './glyphStencils.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
-import type { Interpretation, Invocation, Mode, PageRoot, Reach, Scope, Start, StreamKind } from './paintGraph.ts';
-import type { PaintPlan, PlannedCarrier } from './paintPlan.ts';
-import type { ColorEntryState, ContentUses, ConvertedColor, FormUse, OverprintNames, RewriteColorOptions, SiteColor } from './rewriteContent.ts';
+import type { NotedReads, PageNames } from './nameReads.ts';
+import type { Interpretation, Invocation, Mode, PageRoot, Reach, Scope, Start } from './paintGraph.ts';
+import type { Conversion, PaintPlan, PlannedCarrier } from './paintPlan.ts';
+import type {
+  ColorEntryState,
+  ContentUses,
+  ConvertedColor,
+  FormUse,
+  OverprintNames,
+  PageNeed,
+  RewriteColorOptions,
+  SiteColor,
+  StartUse,
+} from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import type { Paints, Shape } from './type3Glyphs.ts';
 
@@ -40,15 +51,17 @@ import { asReadText } from './functionText.ts';
 import { GlyphStencils, pageStencil } from './glyphStencils.ts';
 import { movedImageEntries } from './inlineResources.ts';
 import { namedIntent } from './namedIntent.ts';
-import { BOTH_PAINT, looksUpInPage, NO_PAINT, PAGE_START } from './paintGraph.ts';
+import { PageMemo } from './nameReads.ts';
+import { BOTH_PAINT, childOf, looksUpInPage, NO_PAINT, PAGE_START } from './paintGraph.ts';
 import { Planner } from './paintPlanner.ts';
 import { pageHolderKey } from './resourceCarriers.ts';
-import { contentUses, rewriteContentColors, withoutColors } from './rewriteContent.ts';
+import { contentUses, keptGlyphs, rewriteContentColors, withoutColors } from './rewriteContent.ts';
 import { decoded, invalid, pageDiscoveryContent } from './scanContent.ts';
 import { integerIs, ScanScopes } from './scanScopes.ts';
 import { ScopeValues } from './scopeValues.ts';
-import { ShownFonts } from './shownFonts.ts';
+import { paintsText, ShownFonts } from './shownFonts.ts';
 import { spaceCache, spaceKey } from './sourceSpace.ts';
+import { StartIntents } from './startIntents.ts';
 import { shapeOf } from './type3Glyphs.ts';
 import { UnpaintedCarriers } from './unpaintedCarriers.ts';
 
@@ -82,6 +95,7 @@ const PAGE_OVERPRINT_NAMES = { off: 'PWOPM0', on: 'PWOPM1' } as const satisfies 
 // A converted glyph that needs overprint states is refused, so the names those states would take never reach its content.
 const GLYPH_OVERPRINT_NAMES = PAGE_OVERPRINT_NAMES;
 const NULL = { kind: 'null' } as const satisfies PdfDirectObject;
+const NO_IMAGES: ReadonlySet<number> = new Set();
 
 // A scope is a page or form reference, or a carrier key, which for an indirect carrier is the same `referenceKey`. Scopes and names can both contain spaces, so the name is written in hexadecimal, which has none, and the key's last space separates the two.
 export const useKey = (scope: string, name: Uint8Array): string => `${scope} ${hexText(name)}`;
@@ -98,6 +112,8 @@ interface Facts {
   readonly shows: boolean;
   /** Whether an ri operator selects a rendering intent. */
   readonly selectsIntent: boolean;
+  /** In plan mode, the uses it makes of the colours it starts with, without the intents that its operators select and the fonts that its graphics states do. */
+  readonly startUses: ReadonlyArray<StartUse>;
   /** In plan mode, every name its operators look up in its resources, which Resources written for it from its scope must hold as that scope does. */
   readonly lookups: ReadonlyArray<Lookup>;
   bytes: StreamBytes | undefined;
@@ -188,6 +204,7 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceI
     state.fillOverprint,
     state.strokeOverprint,
     state.overprintMode === 1,
+    state.modeReplaced,
     state.fillConvertedZero,
     state.strokeConvertedZero,
     fills,
@@ -198,9 +215,6 @@ const startKey = (start: Start, mode: Mode, options: RewriteColorOptions, spaceI
 
 // A glyph procedure is read as a glyph, which only d0 content paints, and converted with fixed overprint state names, while the same stream painted as a form or pattern is read as content of its own, so the two are kept apart.
 const factsKey = (invocation: Invocation): string => `${invocation.id}\u0001${invocation.kind === 'glyph' ? 'glyph' : 'content'}`;
-
-/** The key under which `PaintScan.selectsIntent` remembers its answer for a form in one scope. */
-const intentKey = ({ id, scope }: Invocation): string => `${id}|${String(scope.uid)}`;
 
 /** The reaches that following content from the pages finds: every stream it paints, in each state and resource scope that converts it differently. */
 export class PaintScan {
@@ -224,16 +238,17 @@ export class PaintScan {
   private readonly facts = new Map<string, SpaceReadings<Facts>>();
   /** The decoded length of each stream read, by `factsKey`. */
   private readonly lengths = new Map<string, number>();
-  /** Whether each form, in each scope, or a form it paints selects a rendering intent. */
-  private readonly intentForms = new Map<string, boolean>();
-  private readonly interpretations = new Map<string, Interpretation>();
+  private readonly startIntents: StartIntents<Facts>;
+  /** The interpretations of streams, by what their conversion depends on beside the page. */
+  private readonly interpretations = new Map<string, PageMemo<Interpretation, PageNeed>>();
+  private readonly keptGlyphs = keptGlyphs();
   private readonly reachKeys = new Map<string, Reach>();
   /** For each interpretation, the intents in force at the Do operators of each name, in hexadecimal. */
   private readonly doIntents = new WeakMap<Interpretation, ReadonlyMap<string, string>>();
   private readonly spaceIds = new WeakMap<SourceSpace, number>();
   private readonly shadingKeys = new Map<string, string>();
   private readonly outputs = new Map<string, Array<{ readonly bytes: StreamBytes; readonly id: number }>>();
-  /** The next of the numbers that planned outputs are told apart by. */
+  /** The next of the numbers that readings, interpretations and planned outputs are told apart by. */
   private nextNumber = 0;
   private readonly inherited: ReadonlySet<string>;
   private readonly patternSpace: PdfName | undefined;
@@ -261,6 +276,17 @@ export class PaintScan {
     this.scopeValues = new ScopeValues(document, this.scopes, run);
     this.stencils = new GlyphStencils(this.scopes, internals, run.budget);
     this.fonts = new ShownFonts(this.scopes, internals, run.budget);
+    this.startIntents = new StartIntents({
+      document,
+      options: run.options,
+      scopes: this.scopes,
+      stencils: this.stencils,
+      fonts: this.fonts,
+      shapes: this.shapes,
+      factsOf: invocation => this.factsOf(invocation, undefined),
+      contentOf: (invocation, facts) => facts.bytes ?? this.decodedAgain(invocation, facts),
+      shownText: (invocation, codes, start) => this.shownText(invocation, codes, start),
+    });
     this.inherited = run.inherited ?? new Set();
     this.patternSpace = run.patternSpace;
   }
@@ -322,7 +348,7 @@ export class PaintScan {
       pending.pop();
       active.delete(top.reach);
       const { invocation, inheriting } = top.reach;
-      const facts = this.facts.get(factsKey(invocation))?.kept(this.components(invocation.scope))?.value;
+      const facts = this.knownFacts(invocation);
       const lookups = facts?.lookups ?? [];
       if (facts?.footprinted === true) {
         this.budget.charge(lookups.length + inheriting.length);
@@ -345,68 +371,17 @@ export class PaintScan {
     return reach.footprint ?? -1;
   }
 
-  /** The forms that the Do operators of `invocation` name, each as an invocation from which only its content is read. */
-  private namedForms(invocation: Invocation, facts: Facts): Array<Invocation> {
-    const { scope } = invocation;
-    const forms = this.scopes.dictionary(scope.entries.get(XOBJECT));
-    return facts.masks.flatMap(read => {
-      const reference = read.kind === 'image-mask' ? forms?.get(read.name) : undefined;
-      const stream = this.scopes.lookUp(reference);
-      if (reference?.kind !== 'reference' || stream?.kind !== 'stream' || !nameEquals(this.scopes.lookUp(stream.dictionary.get(SUBTYPE)), 'Form')) {
-        return [];
-      }
-      const own = this.scopes.resourcesScope(stream.dictionary.get(RESOURCES), referenceKey(reference));
-      const painted = { reference, stream, scope: own ?? (invocation.fallback ? scope : invocation.page.scope), ownResources: own !== undefined };
-      return [this.child(invocation, { kind: 'form', ...painted, start: PAGE_START, owner: PAGE_START })];
-    });
-  }
-
-  /**
-   * Whether the content of `root`, or of a form that it paints at any depth, can select a rendering intent, under which the colours it starts with are then converted again.
-   * What a pattern or glyph that it paints with selects does not count, as those keep the colours they start with.
-   */
-  private selectsIntent(root: Invocation): boolean {
-    // Forms nest as deep as content does, so they are followed from an explicit stack, which holds the forms that paint one another down to the one reached.
-    const stack: Array<{ readonly key: string; readonly forms: Array<Invocation> }> = [];
-    const enter = (invocation: Invocation): boolean => {
-      const key = intentKey(invocation);
-      const known = this.intentForms.get(key);
-      if (known !== undefined) {
-        return known;
-      }
-      // Until a form it paints is found to select one; a form that paints itself is refused where the scan meets it again.
-      this.intentForms.set(key, false);
-      const facts = this.factsOf(invocation, undefined);
-      if (facts === undefined) {
-        return false;
-      }
-      const states = this.scopes.dictionary(invocation.scope.entries.get(EXT_G_STATE));
-      stack.push({ key, forms: this.namedForms(invocation, facts) });
-      return (
-        facts.selectsIntent || facts.reads.some(read => read.kind === 'state' && this.scopes.dictionary(states?.get(read.name))?.has(RENDERING_INTENT) === true)
-      );
-    };
-    let found = enter(root);
-    while (!found && stack.length > 0) {
-      const next = stack.at(-1)?.forms.pop();
-      if (next === undefined) {
-        stack.pop();
-      } else {
-        found = enter(next);
-      }
-    }
-    for (const { key } of found ? stack : []) {
-      this.intentForms.set(key, true);
-    }
-    return found;
-  }
-
   /** The sizes of the spaces that inline images name in `scope`. */
   private components(scope: Scope): SpaceComponents {
     return inlineSpaceComponents(
       value => this.scopes.lookUp(value),
       () => scope.entries,
     );
+  }
+
+  /** What `factsOf` found for `invocation` before. */
+  private knownFacts(invocation: Invocation): Facts | undefined {
+    return this.facts.get(factsKey(invocation))?.kept(this.components(invocation.scope))?.value;
   }
 
   /**
@@ -458,7 +433,7 @@ export class PaintScan {
       encoded: invocation.stream?.data.byteLength ?? data.byteLength,
       decoded: data.byteLength,
       ...(invocation.kind === 'page'
-        ? { reads: [], masks: [], lookups: [], shows: false, selectsIntent: false }
+        ? { reads: [], masks: [], lookups: [], shows: false, selectsIntent: false, startUses: [] }
         : readsOf(data, {
             mode: this.mode,
             kind: invocation.kind,
@@ -478,11 +453,12 @@ export class PaintScan {
 
   private bytesFor(invocation: Invocation, facts: Facts): StreamBytes {
     const { bytes } = facts;
-    if (bytes !== undefined) {
-      facts.bytes = undefined;
-      return bytes;
-    }
-    // A stream converted again under another key is decoded again, which costs its encoded and its decoded length.
+    facts.bytes = undefined;
+    return bytes ?? this.decodedAgain(invocation, facts);
+  }
+
+  private decodedAgain(invocation: Invocation, facts: Facts): StreamBytes {
+    // A stream read again after its first conversion is decoded again, which costs its encoded and its decoded length.
     this.budget.charge(facts.encoded + facts.decoded);
     const { stream } = invocation;
     const read = stream === undefined ? 'content stream is missing' : decoded(this.internals, stream, value => this.scopes.lookUp(value));
@@ -510,65 +486,88 @@ export class PaintScan {
     return id;
   }
 
-  /** Reads the content of `invocation` as content that starts in `state`. */
-  private interpret(invocation: Invocation, facts: Facts, state: ColorEntryState): Interpretation {
+  /** Converts the content of `invocation` as content that starts in `state`, noting in `pageNeeds` what its conversion depends on of the page, while its inline images in `keptImages` keep the space they name; without the output for a page, whose content the page rewrite converts. */
+  private convert(
+    invocation: Invocation,
+    facts: Facts,
+    { state, pageNeeds, keptImages }: { readonly state: ColorEntryState; readonly pageNeeds?: NotedReads<PageNeed>; readonly keptImages: ReadonlySet<number> },
+  ): { readonly uses: ContentUses; readonly output: Conversion | undefined } {
+    const { kind, scope } = invocation;
     const again = facts.bytes === undefined;
     const bytes = this.bytesFor(invocation, facts);
-    const lookUp = (value: PdfDirectObject | undefined): PdfObject | undefined => this.scopes.lookUp(value);
-    let uses: ContentUses;
-    let output: Interpretation['output'];
-    if (this.mode === 'intents') {
-      uses = contentUses(this.document, bytes, { resources: invocation.scope.entries, options: this.options, initialState: state, lookUp });
-    } else {
-      let names: OverprintNames = PAGE_OVERPRINT_NAMES;
-      if (invocation.kind === 'glyph') {
-        names = GLYPH_OVERPRINT_NAMES;
-      } else if (invocation.kind !== 'page') {
-        names = this.scopeValues.overprintNamesIn(invocation.scope).names;
-      }
-      const { scope } = invocation;
-      const content =
-        invocation.kind === 'page'
-          ? pageDiscoveryContent(
-              bytes,
-              this.internals.maxNesting,
-              inlineSpaceComponents(lookUp, () => scope.entries),
-            )
-          : bytes;
-      const rewritten = rewriteContentColors(this.document, memoryStreamBytes(content), {
-        skipInlineImages: invocation.kind === 'page',
-        resources: scope.entries,
-        options: this.options,
-        initialState: state,
-        overprintNames: names,
-        patternSpace: this.patternSpace,
-        inlineNames: start => this.scopeValues.imageNamesIn(scope).free(start),
-        lookUp,
-        cache: this.cache,
-      });
-      uses = rewritten;
-      // Converting the content again decodes and converts its inline images again.
-      if (again) {
-        this.budget.charge(rewritten.inlineImageBytes);
-      }
-      if (invocation.kind !== 'page') {
-        output = {
-          changed: rewritten.operators > 0 || rewritten.overprintAdjustments > 0,
-          bytes: rewritten.bytes,
-          overprintAdjustments: rewritten.overprintAdjustments,
-          newInlineImages: rewritten.newInlineImages,
-          overprintNames: names,
-          id: this.outputId(rewritten.bytes, rewritten.overprintAdjustments, rewritten.newInlineImages),
-        };
-      }
+    let names: OverprintNames = PAGE_OVERPRINT_NAMES;
+    if (kind === 'glyph') {
+      names = GLYPH_OVERPRINT_NAMES;
+    } else if (kind !== 'page') {
+      ({ names } = this.scopeValues.overprintNamesIn(scope));
     }
-    const font = state.font;
+    const content = kind === 'page' ? pageDiscoveryContent(bytes, this.internals.maxNesting, this.components(scope)) : bytes;
+    const rewritten = rewriteContentColors(this.document, memoryStreamBytes(content), {
+      skipInlineImages: kind === 'page',
+      resources: scope.entries,
+      page: this.scopeValues.pageNames(invocation.page.scope),
+      pageNeeds,
+      glyphs: this.keptGlyphs,
+      options: this.options,
+      initialState: state,
+      overprintNames: names,
+      patternSpace: this.patternSpace,
+      inlineNames: start => this.scopeValues.imageNamesIn(scope).free(start),
+      movesImages: kind !== 'glyph',
+      keptImages,
+      lookUp: value => this.scopes.lookUp(value),
+      cache: this.cache,
+    });
+    // Converting the content again decodes and converts its inline images again.
+    if (again) {
+      this.budget.charge(rewritten.inlineImageBytes);
+    }
+    if (kind === 'page') {
+      return { uses: rewritten, output: undefined };
+    }
+    const { operators, overprintAdjustments, newInlineImages, ownImages } = rewritten;
+    return {
+      uses: rewritten,
+      output: {
+        changed: operators > 0 || overprintAdjustments > 0,
+        bytes: rewritten.bytes,
+        overprintAdjustments,
+        newInlineImages,
+        overprintNames: names,
+        keptImages,
+        ownImages,
+        id: this.outputId(rewritten.bytes, overprintAdjustments, newInlineImages),
+      },
+    };
+  }
+
+  /** What the interpretation of `reach` writes when its inline images in `keptImages` keep the space they name, which reads its content again. */
+  convertedKeeping({ invocation, interpretation }: Reach, keptImages: ReadonlySet<number>): Conversion | undefined {
+    const facts = this.knownFacts(invocation);
+    return facts === undefined ? undefined : this.convert(invocation, facts, { state: interpretation.start, keptImages }).output;
+  }
+
+  /** Reads the content of `invocation` as content that starts in `state`, noting in `pageNeeds` what its conversion depends on of the page. */
+  private interpret(invocation: Invocation, facts: Facts, state: ColorEntryState, pageNeeds: NotedReads<PageNeed>): Interpretation {
+    const { uses, output } =
+      this.mode === 'intents'
+        ? {
+            uses: contentUses(this.document, this.bytesFor(invocation, facts), {
+              resources: invocation.scope.entries,
+              options: this.options,
+              initialState: state,
+              lookUp: value => this.scopes.lookUp(value),
+            }),
+            output: undefined,
+          }
+        : this.convert(invocation, facts, { state, pageNeeds, keptImages: NO_IMAGES });
+    const { font } = state;
     // A pattern that the content or what it paints paints with starts with the start of the content's owner, its font included.
     const needsFont =
       uses.patternUses.length > 0 ||
       uses.textUses.some(use => use.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke)) ||
       uses.formUses.some(use => use.entry.font === font || isPattern(use.colors.fill) || isPattern(use.colors.stroke));
-    return { id: this.interpretations.size, uses, startFont: font, output, needsFont, entered: false };
+    return { id: this.nextNumber++, uses, start: state, output, needsFont, readsPage: pageNeeds.size > 0, entered: false };
   }
 
   private rememberIntent<Key>(values: Map<Key, RenderingIntent>, key: Key, intent: RenderingIntent): void {
@@ -577,19 +576,6 @@ export class PaintScan {
       throw new ValidationError('one shading is used with different rendering intents', 'color-space');
     }
     values.set(key, intent);
-  }
-
-  private child(
-    invocation: Invocation,
-    spec: { kind: StreamKind; reference: PdfReference; stream: PdfStream; scope: Scope; ownResources: boolean; start: Start; owner: Start },
-  ): Invocation {
-    return {
-      ...spec,
-      id: referenceKey(spec.reference),
-      page: invocation.page,
-      fallback: invocation.fallback,
-      follow: invocation.follow,
-    };
   }
 
   /**
@@ -644,7 +630,7 @@ export class PaintScan {
         edge: 'do',
         use,
         site,
-        invocation: this.child(invocation, {
+        invocation: childOf(invocation, {
           kind: 'form',
           reference: value,
           stream,
@@ -713,7 +699,7 @@ export class PaintScan {
         children.push({
           edge: 'pattern',
           name,
-          invocation: this.child(invocation, {
+          invocation: childOf(invocation, {
             kind: 'pattern',
             reference: value,
             stream: pattern,
@@ -763,57 +749,63 @@ export class PaintScan {
     for (const [index, use] of textUses.entries()) {
       const site = formUses.length + index;
       charge(1);
-      // ISO 32000-1:2008, 9.3.6: "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font", and it paints no glyph; and text that shows no character code paints nothing in any font (9.4.3).
-      if (use.entry.textRenderMode === 3 || use.codes.every(byte => byte === 0)) {
+      if (!paintsText(use.entry.textRenderMode, use.codes)) {
         continue;
       }
       charge(this.fonts.bindCost(interpretation, use.font));
-      const font = this.fonts.bind(invocation, interpretation, use.font);
-      const type3 = font.type3;
-      if (type3 === undefined) {
-        // Other text fills and strokes as its rendering mode selects.
-        sink.paints[site] = { fill: FILLING_MODES.has(use.entry.textRenderMode), stroke: STROKING_MODES.has(use.entry.textRenderMode) };
-        continue;
-      }
-      if (type3.charProcs === undefined) {
-        continue;
-      }
-      const start: Start = {
-        state: withoutColors(use.neutralised ? { ...use.entry, overprintMode: 0 } : use.entry),
-        font,
+      const { paints, glyphs } = this.shownText(invocation, use.codes, {
+        state: withoutColors(use.neutralised ? { ...use.entry, overprintMode: 0, modeReplaced: true } : use.entry),
+        font: this.fonts.bind(invocation, interpretation, use.font),
         intentKnown: invocation.start.intentKnown || !use.inherited,
-      };
-      const scope = type3.scope ?? invocation.page.scope;
-      for (const value of this.fonts.glyphsShown(font, type3.entries, type3.charProcs, use.codes)) {
-        // A procedure already found to start with d1 is not looked up again.
-        const id = referenceKey(value);
-        const shape = this.shapes.get(id);
-        if (shape !== undefined) {
-          const paints = this.stencils.shapePaint(id, shape, scope, invocation.page.scope);
-          sink.paints[site] = { fill: (sink.paints[site]?.fill ?? false) || paints.fill, stroke: (sink.paints[site]?.stroke ?? false) || paints.stroke };
-          sink.pageDependent ||= pageStencil(paints, invocation.page.scope, invocation.scope);
-          continue;
-        }
-        const stream = this.scopes.lookUp(value);
-        if (stream?.kind !== 'stream') {
-          continue;
-        }
-        children.push({
-          edge: 'glyph',
-          site,
-          invocation: this.child(invocation, {
-            kind: 'glyph',
-            reference: value,
-            stream,
-            scope,
-            ownResources: type3.scope !== undefined,
-            start,
-            // A glyph of a font without Resources looks its names up in the page's resources, whose owner is the page.
-            owner: type3.scope === undefined ? PAGE_START : start,
-          }),
-        });
+      });
+      sink.paints[site] = paints;
+      sink.pageDependent ||= pageStencil(paints, invocation.page.scope, invocation.scope);
+      for (const glyph of glyphs) {
+        children.push({ edge: 'glyph', site, invocation: glyph });
       }
     }
+  }
+
+  /** What text of `invocation` with the character codes `codes`, shown in the state `start`, paints with its colours, itself or by the glyphs already found to start with d1, and its other glyphs. */
+  private shownText(invocation: Invocation, codes: Uint8Array, start: Start): { readonly paints: StencilPaint; readonly glyphs: ReadonlyArray<Invocation> } {
+    const { font, state } = start;
+    const { type3 } = font;
+    const glyphs: Array<Invocation> = [];
+    if (type3 === undefined) {
+      // Other text fills and strokes as its rendering mode selects.
+      return { paints: { fill: FILLING_MODES.has(state.textRenderMode), stroke: STROKING_MODES.has(state.textRenderMode), readsPage: false }, glyphs };
+    }
+    let [fill, stroke, readsPage] = [false, false, false];
+    const scope = type3.scope ?? invocation.page.scope;
+    for (const value of type3.charProcs === undefined ? [] : this.fonts.glyphsShown(font, type3.entries, type3.charProcs, codes)) {
+      // A procedure already found to start with d1 is not looked up again.
+      const id = referenceKey(value);
+      const shape = this.shapes.get(id);
+      if (shape !== undefined) {
+        const paints = this.stencils.shapePaint(id, shape, scope, invocation.page.scope);
+        fill ||= paints.fill;
+        stroke ||= paints.stroke;
+        readsPage ||= paints.readsPage;
+        continue;
+      }
+      const stream = this.scopes.lookUp(value);
+      if (stream?.kind !== 'stream') {
+        continue;
+      }
+      glyphs.push(
+        childOf(invocation, {
+          kind: 'glyph',
+          reference: value,
+          stream,
+          scope,
+          ownResources: type3.scope !== undefined,
+          start,
+          // A glyph of a font without Resources looks its names up in the page's resources, whose owner is the page.
+          owner: type3.scope === undefined ? PAGE_START : start,
+        }),
+      );
+    }
+    return { paints: { fill, stroke, readsPage }, glyphs };
   }
 
   /** The reach of `invocation`, interpreting its stream when no earlier invocation converts alike, or undefined for a glyph the scan does not follow. */
@@ -824,10 +816,12 @@ export class PaintScan {
     }
     const { state } = invocation.start;
     const startsWithZero = state.fillKeptZero || state.strokeKeptZero;
-    // Whether a Do operator draws an image mask, which Type 3 font text is shown in, and whether a DeviceCMYK colour the content starts with has a zero component matter only under overprint mode 1, which the content starts in or a graphics state it selects sets.
+    // Whether a Do operator draws an image mask, which Type 3 font text is shown in, and whether a DeviceCMYK colour the content starts with has a zero component matter only under overprint mode 1, which the content starts in or a graphics state it selects sets, and where conversion replaced it.
     const overprinted =
       (facts.masks.length > 0 || facts.shows || startsWithZero) &&
-      (state.overprintMode === 1 || facts.reads.some(read => read.kind === 'state' && this.scopeValues.setsOverprintMode(invocation.scope, read.name)));
+      (state.overprintMode === 1 ||
+        state.modeReplaced ||
+        facts.reads.some(read => read.kind === 'state' && this.scopeValues.setsOverprintMode(invocation.scope, read.name)));
     const reads = overprinted ? [...facts.reads, ...facts.masks] : facts.reads;
     // What its Do operators draw can also select such a state.
     const keptZeros = startsWithZero && (overprinted || facts.masks.length > 0);
@@ -840,16 +834,31 @@ export class PaintScan {
     const kept = keptZeros ? `|${String(state.fillKeptZero)}|${String(state.strokeKeptZero)}` : '';
     const shown = overprinted && facts.shows ? `|${String(invocation.start.font.uid)}` : '';
     // The colours it starts with matter one by one only where they are converted again.
-    const documentIntent = takesDocumentIntent(this.options);
-    const startsConverted = state.fillColor !== undefined || state.strokeColor !== undefined;
-    const recolored = documentIntent && startsConverted && this.selectsIntent(invocation);
-    const colors = recolored ? `|${colorKey(state.fillColor)}|${colorKey(state.strokeColor)}` : '';
+    const again = this.startIntents.convertedAgain(invocation);
+    const recolored: ColorEntryState = {
+      ...state,
+      fillColor: again.fill ? state.fillColor : undefined,
+      strokeColor: again.stroke ? state.strokeColor : undefined,
+    };
+    const colors = again.fill || again.stroke ? `|${colorKey(recolored.fillColor)}|${colorKey(recolored.strokeColor)}` : '';
     const conversion = `${String(facts.id)}|${values}|${startKey(invocation.start, this.mode, this.options, space => this.spaceId(space))}${kept}${shown}${colors}`;
-    let interpretation = this.interpretations.get(conversion);
+    const known = this.interpretations.get(conversion) ?? new PageMemo<Interpretation, PageNeed>();
+    this.interpretations.set(conversion, known);
+    const { entries, valueOf } = this.scopeValues.pageNames(invocation.page.scope);
+    // As the names of its own resources are, those of the page behind the conversion are looked up again.
+    const charged: PageNames = {
+      entries,
+      valueOf: read => {
+        this.budget.charge(1);
+        return valueOf(read);
+      },
+    };
+    let interpretation = known.find(need => need(charged));
     if (interpretation === undefined) {
-      const start = keptZeros ? state : { ...state, fillKeptZero: false, strokeKeptZero: false };
-      interpretation = this.interpret(invocation, facts, recolored ? start : withoutColors(start));
-      this.interpretations.set(conversion, interpretation);
+      const start = keptZeros ? recolored : { ...recolored, fillKeptZero: false, strokeKeptZero: false };
+      const pageNeeds: NotedReads<PageNeed> = new Map();
+      interpretation = this.interpret(invocation, facts, start, pageNeeds);
+      known.keep(pageNeeds, interpretation);
     }
     const key = [
       // An annotation names its appearance by the original object, which a form that Do paints alike need not keep, so the two are kept apart.
@@ -864,9 +873,9 @@ export class PaintScan {
       invocation.fallback ? 'fallback' : '',
       invocation.follow,
     ].join('|');
-    const known = this.reachKeys.get(key);
-    if (known !== undefined) {
-      return { reach: known, fresh: false };
+    const reached = this.reachKeys.get(key);
+    if (reached !== undefined) {
+      return { reach: reached, fresh: false };
     }
     const reach: Reach = {
       index: this.reaches.length,
@@ -877,7 +886,7 @@ export class PaintScan {
       patterns: [],
       footprint: undefined,
       pages: new Set(),
-      pageDependent: false,
+      pageDependent: interpretation.readsPage && invocation.scope.uid !== invocation.page.scope.uid,
       complete: false,
       visited: false,
       paints: new Map(),
@@ -1303,7 +1312,7 @@ export const scanPaint = (
     }
     const chosen = planner.carrier(id);
     const invocation = chosen?.invocation;
-    const output = chosen?.interpretation.output;
+    const output = chosen === undefined ? undefined : planner.conversion(chosen);
     if (chosen === undefined || invocation === undefined || output === undefined || invocation.reference === undefined || invocation.stream === undefined) {
       continue;
     }
@@ -1327,9 +1336,9 @@ export const scanPaint = (
       reference: invocation.reference,
       stream: invocation.stream,
       resources: invocation.scope.entries,
-      ownResources: invocation.ownResources,
       scope: invocation.scope.uid,
-      start: invocation.start.state,
+      page: invocation.page.scope.entries,
+      start: chosen.interpretation.start,
       output,
       // A carrier whose Do operators cannot name a copy keeps every name, which then names an original that the plan keeps.
       dos: planner.renamable(id) ? planner.dosOf(chosen) : [],
@@ -1357,5 +1366,5 @@ export const scanPaint = (
   const painted = scan.reaches.flatMap(({ invocation, interpretation }) =>
     invocation.fallback ? [] : [{ resources: invocation.scope.entries, uses: interpretation.uses.formUses }],
   );
-  return { forms: planner.forms, pages, carriers, borrowed, painted, budget, cache, inherited: new Set(), patternSpace };
+  return { forms: planner.forms, pages, carriers, borrowed, painted, budget, cache, inherited: new Set(), written: new Set(), patternSpace };
 };

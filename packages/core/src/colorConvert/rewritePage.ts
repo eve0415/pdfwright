@@ -17,7 +17,7 @@ import { chooseOverprintNames } from './overprintResources.ts';
 import { pageResources } from './pageResources.ts';
 import { replacePageContents } from './replacePageContents.ts';
 import { ResourceCopies } from './resourceCopies.ts';
-import { rewriteContentColors } from './rewriteContent.ts';
+import { keptGlyphs, rewriteContentColors } from './rewriteContent.ts';
 import { spaceCache } from './sourceSpace.ts';
 
 interface PreparedPage {
@@ -76,6 +76,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
   let overprintAdjustments = 0;
   let inlineImages = 0;
   const cache = spaceCache();
+  const glyphs = keptGlyphs();
   for (const { entry, entries: resources, key } of pageResources(internals)) {
     const content = pageContent(internals, entry);
     if (content.problems.length > 0) {
@@ -83,7 +84,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
     }
     const decoded = combineContentStreams(content.streams);
     const names = chooseOverprintNames(document, resources);
-    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names, patternSpace, cache });
+    const rewritten = rewriteContentColors(document, memoryStreamBytes(decoded), { resources, options, overprintNames: names, patternSpace, cache, glyphs });
     if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
       continue;
     }

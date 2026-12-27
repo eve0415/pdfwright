@@ -19,6 +19,7 @@ const calRgb = (gamma: string): string =>
 const DEFAULTS = ['', `/DefaultRGB ${calRgb('1 1 1')}`, `/DefaultRGB ${calRgb('2.2 1.8 2.6')}`];
 
 const RAMP = '<</FunctionType 2/Domain[0 1]/C0[.3 .5 .8]/C1[.9 .2 .4]/N 1>>';
+const INK_DEVICE_N = `[/DeviceN[/Ink]/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>><</Colorants<</Ink[/Separation/Ink/DeviceRGB ${RAMP}]>>>>]`;
 const axial = (space: string, ramp = RAMP): string => `<</ShadingType 2/ColorSpace ${space}/Coords[0 0 9 0]/Function ${ramp}>>`;
 // Three vertices of an 8-bit flag, x, y and red, green and blue.
 const mesh = streamBody(
@@ -98,6 +99,14 @@ describe('a shading that pages with different DefaultRGB spaces share', () => {
       held: 'Shading',
       objects: [{ number: 5, body: axial(`[/Separation/Ink/DeviceRGB ${RAMP}]`, '<</FunctionType 2/Domain[0 1]/N 1>>') }],
     },
+    // ISO 32000-1:2008, 8.6.6.5, Table 71: the Colorants of a DeviceN space describe each ink by a Separation space of its own.
+    ...[INK_DEVICE_N, `[/Indexed ${INK_DEVICE_N} 1<00FF>]`].map(space => ({
+      name: `a shading in ${space.startsWith('[/Indexed') ? 'an Indexed space over ' : ''}a DeviceN over DeviceCMYK whose Colorants are over DeviceRGB`,
+      resources: '/Shading<</Sh 5 0 R>>',
+      content: '/Sh sh',
+      held: 'Shading',
+      objects: [{ number: 5, body: axial(space, '<</FunctionType 2/Domain[0 1]/N 1>>') }],
+    })),
     { name: 'a mesh', resources: '/Shading<</Sh 5 0 R>>', content: '/Sh sh', held: 'Shading', objects: [{ number: 5, body: mesh }] },
     {
       name: 'a shading in a Shading category that they share too',

@@ -15,7 +15,8 @@ import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../icc/iccStructure.ts';
 import { latin1, numberOf, referenceKey } from '../object/objectValues.ts';
-import { pdfName } from '../object/pdfObject.ts';
+import { pdfArray, pdfName } from '../object/pdfObject.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 
 /** How deep colour spaces may nest within one another, in conversion to CMYK and in rendering. */
 export const MAX_SPACE_DEPTH = 32;
@@ -31,7 +32,14 @@ export type SourceSpace =
       /** The colours that conversion reads, those of an RGB or gray base: the bytes that `hival` asks for, one more of a lookup that is longer, by which it is refused, and none for any other base. */
       readonly lookup: Uint8Array;
     }
-  | { readonly kind: 'separation' | 'deviceN'; readonly names: ReadonlyArray<Uint8Array>; readonly alternate: SourceSpace; readonly tint: PdfObject }
+  | {
+      readonly kind: 'separation' | 'deviceN';
+      readonly names: ReadonlyArray<Uint8Array>;
+      readonly alternate: SourceSpace;
+      readonly tint: PdfObject;
+      /** The Separation spaces that the Colorants entry of a DeviceN space holds, where the caller asked for them and there are any. */
+      readonly colorants?: ReadonlyArray<Colorant>;
+    }
   | { readonly kind: 'pattern'; readonly underlying?: SourceSpace }
   | { readonly kind: 'deviceCmyk' }
   | { readonly kind: 'untouched' };
@@ -39,9 +47,27 @@ export type SourceSpace =
 /** The source a colour of an RGB or gray space is converted from, or undefined for a space of another kind. */
 export const colorSource = (space: SourceSpace): ColorSource | undefined => (space.kind === 'rgb' || space.kind === 'gray' ? space.source : undefined);
 
+/** A colorant that the Colorants entry of a DeviceN attributes dictionary describes, and the Separation space it gives it. */
+interface Colorant {
+  readonly name: Uint8Array;
+  readonly space: SourceSpace;
+}
+
 /** Whether conversion turns the components of a colour in `space` into those of a DeviceCMYK colour, where `deviceGray` is the option of that name in `RewriteColorOptions`. */
 export const convertsToCmyk = (deviceGray: 'keep' | 'promote-to-cmyk' | undefined, space: SourceSpace): boolean =>
   space.kind === 'rgb' || space.kind === 'gray' || (space.kind === 'deviceGray' && deviceGray === 'promote-to-cmyk');
+
+/** Whether conversion gives an image in `space` other samples. */
+export const convertsSamples = ({ kind }: SourceSpace): boolean => kind === 'rgb' || kind === 'gray';
+
+/** Whether conversion gives an image in `space`, or in an Indexed space over one, another tint transform. */
+export const convertsTint = (space: SourceSpace): boolean => {
+  const base = space.kind === 'indexed' ? space.base : space;
+  return (base.kind === 'separation' || base.kind === 'deviceN') && convertsSamples(base.alternate);
+};
+
+/** Whether conversion gives an image in `space` another lookup or tint transform, which takes the intent that the image is painted with. */
+export const convertsDefinition = (space: SourceSpace): boolean => (space.kind === 'indexed' && convertsSamples(space.base)) || convertsTint(space);
 
 export interface SourceSpaceOptions {
   readonly iccGray?: 'convert' | 'keep';
@@ -66,11 +92,14 @@ interface ResolveContext {
   readonly allowDefault: boolean;
   /** Whether the name to resolve is an operand of cs or CS. */
   readonly operand: boolean;
+  /** Whether the Colorants of a DeviceN space are resolved. */
+  readonly colorants: boolean;
   readonly cache: SpaceCache | undefined;
   readonly lookUp: ((value: PdfDirectObject | undefined) => PdfObject | undefined) | undefined;
 }
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
+const COLORANTS = pdfName('Colorants').bytes;
 const DEFAULT_RGB = pdfName('DefaultRGB').bytes;
 const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1] as const;
 /** ISO 32000-1:2008, 8.9.7, Table 94: what inline images call the device spaces, instead of a ColorSpace resource. */
@@ -310,18 +339,33 @@ const colorantNames = (context: ResolveContext, value: PdfDirectObject | undefin
   return bytes;
 };
 
+/** The Separation spaces that the Colorants of the DeviceN attributes dictionary `value` holds (ISO 32000-1:2008, 8.6.6.5, Table 71), whose alternates are converted as that of the DeviceN space itself is. */
+const colorantSpaces = (context: ResolveContext, value: PdfDirectObject | undefined, visitSpace: Resolver): ReadonlyArray<Colorant> => {
+  const entries = dictionary(context, dictionary(context, value)?.get(COLORANTS));
+  // CWE-770: each dictionary that names the space for its own DefaultRGB resolves every colorant again.
+  chargeItems(entries?.size ?? 0);
+  return [...(entries?.entries() ?? [])].flatMap(([name, item]) => {
+    // ISO 32000-1:2008, 7.3.7: an entry whose value is null is treated as absent.
+    const space = deref(context, item)?.kind === 'null' ? undefined : visitSpace(child(context), item);
+    return space?.kind === 'separation' ? [{ name, space }] : [];
+  });
+};
+
 const special = (
   context: ResolveContext,
   spec: { items: ReadonlyArray<PdfDirectObject>; family: 'Separation' | 'DeviceN' },
   visitSpace: Resolver,
 ): SourceSpace => {
   const names = colorantNames(context, spec.items[1], spec.family);
-  const alternate = visitSpace(child(context), spec.items[2]);
+  // No pass converts the Colorants of a space below this one.
+  const below = { ...context, colorants: false };
+  const alternate = visitSpace(child(below), spec.items[2]);
   const tint = deref(context, spec.items[3]);
   if (tint === undefined) {
     return invalid(`${spec.family} tint transform is missing`);
   }
-  return { kind: spec.family === 'Separation' ? 'separation' : 'deviceN', names, alternate, tint };
+  const colorants = context.colorants && spec.family === 'DeviceN' ? colorantSpaces(below, spec.items[4], visitSpace) : [];
+  return { kind: spec.family === 'Separation' ? 'separation' : 'deviceN', names, alternate, tint, ...(colorants.length === 0 ? null : { colorants }) };
 };
 
 const resolve: Resolver = (context, value) => {
@@ -376,6 +420,8 @@ export const resolveSourceSpace = (
     readonly options?: SourceSpaceOptions | undefined;
     /** Whether `value` is the operand of cs or CS, which abbreviates no device space (ISO 32000-1:2008, 8.6.8, Table 74). */
     readonly operand?: boolean;
+    /** Whether to resolve the Colorants of a DeviceN space too, which converting the space as a definition reads and converting colours in it does not. */
+    readonly colorants?: boolean;
     readonly cache?: SpaceCache | undefined;
     /** Looks up the objects the space names; the document's own lookup when absent. */
     readonly lookUp?: ((value: PdfDirectObject | undefined) => PdfObject | undefined) | undefined;
@@ -390,11 +436,36 @@ export const resolveSourceSpace = (
       depth: 0,
       allowDefault: true,
       operand: config.operand ?? false,
+      colorants: config.colorants ?? false,
       cache: config.cache,
       lookUp: config.lookUp,
     },
     value,
   );
+
+/**
+ * The colour space `value` written so that it takes no ColorSpace resource by its name but in the definitions it holds: a name that is one of `resources` as what that names, and an Indexed space over such a name as one over what that names.
+ * A value whose names cannot be followed is given as it is.
+ */
+export const writtenOut = (
+  value: PdfDirectObject,
+  place: { readonly resources: PdfDictionaryEntries; readonly lookUp: (value: PdfDirectObject | undefined) => PdfObject | undefined },
+  depth = 0,
+): PdfDirectObject => {
+  const found = place.lookUp(value);
+  if (found?.kind === 'name') {
+    const spaces = place.lookUp(place.resources.get(COLOR_SPACE));
+    const followed = depth < MAX_SPACE_DEPTH && !NAMED_FAMILIES.has(latin1(found.bytes));
+    const named = spaces?.kind === 'dictionary' && followed ? spaces.entries.get(found.bytes) : undefined;
+    return named === undefined ? value : writtenOut(named, place, depth + 1);
+  }
+  const [family, base, ...rest] = found?.kind === 'array' ? found.items : [];
+  const holder = place.lookUp(family);
+  if (base === undefined || holder?.kind !== 'name' || !['Indexed', 'I'].includes(latin1(holder.bytes))) {
+    return value;
+  }
+  return pdfArray([pdfName('Indexed'), writtenOut(base, place, depth + 1), ...rest]);
+};
 
 // ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", and conversion reads only those bytes of an RGB or gray lookup and none of any other, so bytes past them do not tell spaces apart; whether there are any does, because conversion refuses a lookup of another length.
 const lookupKey = ({ base, hival, lookup }: Extract<SourceSpace, { kind: 'indexed' }>): string =>
@@ -409,7 +480,8 @@ const computeSpaceKey = (space: SourceSpace, cache: SpaceCache | undefined): str
     return `indexed:${spaceKey(space.base, cache)}:${String(space.hival)}:${lookupKey(space)}`;
   }
   if (space.kind === 'separation' || space.kind === 'deviceN') {
-    return `${space.kind}:${space.names.map(name => hexText(name)).join(',')}:${spaceKey(space.alternate, cache)}`;
+    const colorants = (space.colorants ?? []).map(colorant => `${hexText(colorant.name)}=${spaceKey(colorant.space, cache)}`);
+    return `${space.kind}:${space.names.map(name => hexText(name)).join(',')}:${spaceKey(space.alternate, cache)}${colorants.length === 0 ? '' : `<${colorants.join(',')}>`}`;
   }
   if (space.kind === 'pattern') {
     return `pattern:${space.underlying === undefined ? '' : spaceKey(space.underlying, cache)}`;
@@ -417,7 +489,7 @@ const computeSpaceKey = (space: SourceSpace, cache: SpaceCache | undefined): str
   return space.kind;
 };
 
-/** Text that two resolved spaces share exactly when converting content colours, inline images and Indexed lookups in them gives the same result; a key computed once is kept in `cache`. */
+/** Text that two resolved spaces share exactly when converting content colours, inline images and Indexed lookups in them gives the same result, and, for spaces resolved with their Colorants, those too; a key computed once is kept in `cache`. */
 export const spaceKey = (space: SourceSpace, cache?: SpaceCache): string => {
   const known = cache?.keys.get(space);
   if (known !== undefined) {
