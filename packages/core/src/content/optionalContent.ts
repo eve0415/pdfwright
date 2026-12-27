@@ -516,17 +516,16 @@ export const readConfiguration = (reads: Reads, value: PdfDirectObject | undefin
     }
   }
   // 8.11.4.5: BaseState applies to all the groups, then the ON and OFF arrays adjust them; OFF is applied last, so a group both arrays list is off.
-  for (const [array, state] of [
-    [ON, 'on'],
-    [OFF, 'off'],
-  ] as const) {
-    if (selection !== undefined) {
-      break;
-    }
-    for (const group of arrayItems(entries?.get(array))) {
-      const key = group.kind === 'reference' ? keyOf(group.objectNumber, group.generation) : undefined;
-      if (key !== undefined && states.has(key)) {
-        states.set(key, state);
+  if (selection === undefined) {
+    for (const [array, state] of [
+      [ON, 'on'],
+      [OFF, 'off'],
+    ] as const) {
+      for (const group of arrayItems(entries?.get(array))) {
+        const key = group.kind === 'reference' ? keyOf(group.objectNumber, group.generation) : undefined;
+        if (key !== undefined && states.has(key)) {
+          states.set(key, state);
+        }
       }
     }
   }
@@ -544,37 +543,23 @@ export const readConfiguration = (reads: Reads, value: PdfDirectObject | undefin
     shape.malformed ||= autoState !== undefined && autoState.kind !== 'array';
   }
   const printCategoriesOf = entries === undefined || selection !== undefined ? new Map<string, number>() : printCategories(reads, entries, states, failed);
-  if (selection !== undefined) {
-    return {
-      readable: true,
-      entryCount: reads.entryCount,
-      states,
-      intents: intents.includes('All') ? 'all' : new Set(intents),
-      printCategories: printCategoriesOf,
-      warnings: [
-        ...warnings,
-        ...(shape.groupsMalformed ? [recovery('OCProperties OCGs is not an array, so which groups are listed is not known')] : []),
-        ...unreadableWarnings(),
-      ],
-      complete: failures === 0 && !shape.groupsMalformed,
-      repeated: repeatsKeys(properties.entries) || (entries !== undefined && repeatsKey(entries, 'Intent')),
-    };
-  }
+  // Under a selection only OCGs and D's Intent are read, so only an OCGs of another type, or a repeated key among those read, leaves the reading in doubt, and a missing D does not.
+  const malformed =
+    selection === undefined
+      ? {
+          found: shape.malformed,
+          detail: 'the optional content configuration has an OCGs, ON, OFF or AS entry that is not an array, so which groups are off is not known',
+        }
+      : { found: shape.groupsMalformed, detail: 'OCProperties OCGs is not an array, so which groups are listed is not known' };
   return {
     readable: true,
     entryCount: reads.entryCount,
     states,
     intents: intents.includes('All') ? 'all' : new Set(intents),
     printCategories: printCategoriesOf,
-    warnings: [
-      ...warnings,
-      ...(shape.malformed
-        ? [recovery('the optional content configuration has an OCGs, ON, OFF or AS entry that is not an array, so which groups are off is not known')]
-        : []),
-      ...unreadableWarnings(),
-    ],
-    complete: failures === 0 && entries !== undefined && !shape.malformed,
-    repeated: repeatsKeys(properties.entries) || (entries !== undefined && repeatsKeys(entries)),
+    warnings: [...warnings, ...(malformed.found ? [recovery(malformed.detail)] : []), ...unreadableWarnings()],
+    complete: failures === 0 && !malformed.found && (selection !== undefined || entries !== undefined),
+    repeated: repeatsKeys(properties.entries) || (entries !== undefined && (selection === undefined ? repeatsKeys(entries) : repeatsKey(entries, 'Intent'))),
   };
 };
 

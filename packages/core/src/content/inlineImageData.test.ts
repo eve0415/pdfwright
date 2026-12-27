@@ -9,7 +9,7 @@ import { DEFAULT_MAX_TOKEN_BYTES, Lexer, lexerForView } from '../parse/lexer.ts'
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
-import { endsAtFirstEi, InlineImageEnds, inlineImageData, inlineImageExtent } from './inlineImageData.ts';
+import { endsAtFirstEi, InlineImageEnds, inlineImageExtent } from './inlineImageData.ts';
 
 const integer = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 
@@ -27,8 +27,8 @@ const readWith = (bytes: Uint8Array, ends: InlineImageEnds, parameters: Readonly
     names: new Map(),
   });
   lexer.seek(latin1Text(bytes).indexOf('ID', from) + 2);
-  const data = inlineImageData(lexer, parameters, ends);
-  return [latin1Text(data), latin1Text(bytes.subarray(lexer.position))];
+  const { start, end } = inlineImageExtent(lexer, parameters, ends);
+  return [latin1Text(bytes.subarray(start, end)), latin1Text(bytes.subarray(lexer.position))];
 };
 
 const read = (text: string, parameters: ReadonlyArray<PdfDirectObject>): readonly [string, string] => {
@@ -291,6 +291,12 @@ describe('inline image data', () => {
       ['a COM segment, DCT first in a filter array', jpeg('\nEI\n', 'A'), pdfArray([pdfName('DCT'), pdfName('Fl')])],
     ] as const)('ends the data at the end of the JPEG, past an EI sequence inside %s', (_, data, filter) => {
       expect(read(`ID ${data}\nEI Q`, dct(filter))).toStrictEqual([data, ' Q']);
+    });
+
+    // ITU-T T.81 (1992), B.1.1.2 allows any number of 0xFF fill bytes before a marker: one before the COM segment and one before EOI here.
+    it('ends the data at the end of a JPEG with a fill byte before a segment and before EOI', () => {
+      const data = `ÿØÿ${segment(0xfe, ' EI ')}ÿÿÙ`;
+      expect(read(`ID ${data}\nEI Q`, dct(pdfName('DCT')))).toStrictEqual([data, ' Q']);
     });
 
     // As for other data, only the one white-space character before EI is left out.

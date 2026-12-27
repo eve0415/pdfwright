@@ -1,3 +1,4 @@
+import { readBits } from '../bytes/readBits.ts';
 import { ParseError } from '../error/parseError.ts';
 
 export const validateMeshBits = (bits: number): void => {
@@ -24,12 +25,7 @@ export class MeshBitReader {
     if (bits > this.remainingBits) {
       throw new ParseError('truncated mesh record', Math.floor(this.position / 8));
     }
-    let value = 0;
-    for (let index = 0; index < bits; index++) {
-      const offset = this.position + index;
-      const byte = this.data[Math.floor(offset / 8)] ?? 0;
-      value = value * 2 + (Math.floor(byte / 2 ** (7 - (offset % 8))) % 2);
-    }
+    const value = readBits(this.data, this.position, bits);
     this.position += bits;
     return value;
   }

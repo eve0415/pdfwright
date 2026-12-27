@@ -5,7 +5,6 @@ import type { TransferReading } from './transfer.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -14,6 +13,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
+import { countedObject, FAILED_EVALUATION_BYTES } from '../../function/functionCost.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { currentMeter, withOperation } from '../../operation/operation.ts';

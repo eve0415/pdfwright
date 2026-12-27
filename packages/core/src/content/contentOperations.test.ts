@@ -1,5 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/publicObject.ts';
+import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
 
 import * as fc from 'fast-check';
@@ -17,7 +18,7 @@ import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions, outcome as streamOutcome } from '../testing/streamCuts.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { operandHeldBytes, readContent, readContentByteSpans, readContentOperations, readContentSpans, readTransientContent } from './contentOperations.ts';
+import { operandHeldBytes, readContent, readContentByteSpans, readContentOperations, readTransientContent } from './contentOperations.ts';
 import { interpretPage as interpretPageRaw } from './interpreter.ts';
 
 const operations = (content: string | ReadonlyArray<string>): Array<ContentOperation> => [
@@ -34,9 +35,9 @@ const leftOver = (content: string | ReadonlyArray<string>): ReadonlyArray<Conten
 };
 
 // The spanned operations read and the operands left after the last operator.
-const spansAndLeftOver = (content: string): readonly [Array<SpannedContentOperation>, ReadonlyArray<ContentOperand>] => {
-  const reader = readContentSpans(latin1Bytes(content), 32);
-  const read: Array<SpannedContentOperation> = [];
+const spansAndLeftOver = (content: string): readonly [Array<SpannedContentOperation<MemoryStreamBytes>>, ReadonlyArray<ContentOperand>] => {
+  const reader = readContentByteSpans(latin1Bytes(content), 32);
+  const read: Array<SpannedContentOperation<MemoryStreamBytes>> = [];
   for (let step = reader.next(); ; step = reader.next()) {
     if (step.done === true) {
       return [read, step.value];
@@ -168,7 +169,7 @@ describe('content operations', () => {
       ['a stream division falls inside an array parameter', ['q BI /W 1 /H 1 /BPC 8 /CS /G /D [0', '1] ID A EI'], 10],
     ])('ends the span of an inline image in the stream of EI when %s', (_, streams, end) => {
       const spans = [
-        ...readContentSpans(
+        ...readContentByteSpans(
           streams.map(text => latin1Bytes(text)),
           32,
         ),
@@ -180,7 +181,7 @@ describe('content operations', () => {
     });
 
     it('ends the span of a BI without ID in its own stream when the operator after it is in a later stream', () => {
-      const spans = [...readContentSpans([latin1Bytes('q BI /W 1'), latin1Bytes('Q')], 32)].map(operation => [
+      const spans = [...readContentByteSpans([latin1Bytes('q BI /W 1'), latin1Bytes('Q')], 32)].map(operation => [
         operation.operator,
         operation.stream,
         operation.start,
@@ -195,7 +196,7 @@ describe('content operations', () => {
     });
 
     it('places the operation in the stream of its operator, starting the span at the operator', () => {
-      const spans = [...readContentSpans([latin1Bytes('[1'), latin1Bytes('2] 0 d')], 32)].map(operation => [
+      const spans = [...readContentByteSpans([latin1Bytes('[1'), latin1Bytes('2] 0 d')], 32)].map(operation => [
         operation.stream,
         operation.offset,
         operation.start,
@@ -329,7 +330,7 @@ describe('content operations', () => {
 
   it('reports byte spans for rewriting without changing ordinary reads', () => {
     const bytes = latin1Bytes('q 0.5 0 0 rg\nBI /W 1 /H 1 /BPC 8 /CS /G ID\nA EI\nQ');
-    const ranged = [...readContentSpans(bytes, 32)];
+    const ranged = [...readContentByteSpans(bytes, 32)];
     expect(ranged.map(operation => [operation.start, operation.end, new TextDecoder().decode(bytes.subarray(operation.start, operation.end))])).toStrictEqual([
       [0, 1, 'q'],
       [2, 12, '0.5 0 0 rg'],
@@ -344,12 +345,12 @@ describe('content operations', () => {
     ['a BI that the content ends before ID', '0 BI', 6],
   ])('starts the span of %s at the operand before BI', (_, content, end) => {
     // SpannedContentOperation.start: "First operand byte, or the operator byte when it has no operands."
-    const [, image] = readContentSpans(latin1Bytes(`q ${content}`), 32);
+    const [, image] = readContentByteSpans(latin1Bytes(`q ${content}`), 32);
     expect([image?.operator, image?.operands, image?.offset, image?.start, image?.end]).toStrictEqual(['BI', [integer(0)], 4, 2, end]);
   });
 
   it('starts the span of a BI at BI when its operand is in an earlier stream', () => {
-    const spans = [...readContentSpans([latin1Bytes('0'), latin1Bytes('BI /W 1 /H 1 /BPC 8 /CS /G ID A EI')], 32)].map(operation => [
+    const spans = [...readContentByteSpans([latin1Bytes('0'), latin1Bytes('BI /W 1 /H 1 /BPC 8 /CS /G ID A EI')], 32)].map(operation => [
       operation.stream,
       operation.offset,
       operation.start,
@@ -528,8 +529,8 @@ describe('names shared within one stream', () => {
     expect([shared.slice(0, 128).every(Boolean), shared[128], shared[129]]).toStrictEqual([true, false, false]);
   });
 
-  it('shares the arrays of the first 128 names of at most 127 bytes when reading byte spans, and of every name when reading spans', () => {
-    expect([readNames(bytes => readContentByteSpans(bytes, 32)), readNames(bytes => readContentSpans(bytes, 32))]).toStrictEqual([
+  it('shares the arrays of the first 128 names of at most 127 bytes when reading byte spans, and of every name when reading operations', () => {
+    expect([readNames(bytes => readContentByteSpans(bytes, 32)), readNames(bytes => readContent(bytes, 32))]).toStrictEqual([
       [...Array<boolean>(128).fill(true), false, false],
       Array<boolean>(130).fill(true),
     ]);
@@ -1467,7 +1468,9 @@ const tokens = fc
   )
   .map(units => units.flat());
 
-const withoutPlaces = (read: ReadonlyArray<ContentOperation>): Array<Pick<ContentOperation, 'operator' | 'operands' | 'inlineImage'>> =>
+const withoutPlaces = (
+  read: ReadonlyArray<ContentOperation<MemoryStreamBytes>>,
+): Array<Pick<ContentOperation<MemoryStreamBytes>, 'operator' | 'operands' | 'inlineImage'>> =>
   read.map(({ operator, operands, inlineImage }) => (inlineImage === undefined ? { operator, operands } : { operator, operands, inlineImage }));
 
 describe('properties', () => {
@@ -1503,7 +1506,7 @@ describe('properties', () => {
     await fc.assert(
       fc.property(fc.array(fc.oneof(fc.constantFrom(...OPERAND_UNITS, ...OPERATOR_UNITS), image), { maxLength: 30 }), sequence => {
         const bytes = latin1Bytes(sequence.join(' '));
-        for (const operation of readContentSpans(bytes, 32)) {
+        for (const operation of readContentByteSpans(bytes, 32)) {
           const again = [...readContent(bytes.subarray(operation.start, operation.end), 32)];
           expect(withoutPlaces(again)).toStrictEqual(withoutPlaces([operation]));
         }

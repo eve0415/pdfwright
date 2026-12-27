@@ -2,6 +2,7 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { Bounds } from '../path.ts';
 import type { MeshPlan, MeshWork, ShadingBox } from './shadeBand.ts';
 
+import { largestValue } from '../../bytes/readBits.ts';
 import { MeshBitReader, validateMeshBits } from '../../colorConvert/meshBits.ts';
 import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -58,20 +59,11 @@ interface BoxTest {
   readonly box: ShadingBox;
 }
 
-// The largest value of `bits` bits, 2^bits − 1, by doubling, which is exact for the 1 to 32 bits a mesh field may take.
-const largest = (bits: number): number => {
-  let value = 1;
-  for (let bit = 0; bit < bits; bit++) {
-    value *= 2;
-  }
-  return value - 1;
-};
-
 // Reads an edge flag of `bits` bits, of which only the least significant two are used (ISO 32000-1:2008, 8.7.4.5.5, Table 82, and 8.7.4.5.7, Table 84).
 const edgeFlag = (reader: MeshBitReader, bits: number): number => reader.read(bits) % 4;
 
 // Reads one value of `bits` bits and maps it into the Decode range [low, high] (ISO 32000-1:2008, 8.7.4.5.5, Table 82: Decode maps 0 to Dmin and 2^bits − 1 to Dmax).
-const decoded = (reader: MeshBitReader, bits: number, low: number, high: number): number => low + (reader.read(bits) * (high - low)) / largest(bits);
+const decoded = (reader: MeshBitReader, bits: number, low: number, high: number): number => low + (reader.read(bits) * (high - low)) / largestValue(bits);
 
 /**
  * Reads meshes and draws their triangles into a band's colours, each opaque where a triangle covers a pixel's centre, a later triangle over an earlier one (ISO 32000-1:2008, 8.7.4.5.5), without anti-aliasing so that triangles sharing an edge show no seam between them.

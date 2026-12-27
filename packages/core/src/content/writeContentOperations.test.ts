@@ -46,6 +46,7 @@ const dictionary = (...entries: Array<readonly [string, PdfDirectObject]>): PdfD
   kind: 'dictionary',
   entries: parsedDictionaryEntries(entries.map(([key, value]) => [latin1Bytes(key), value] as const)),
 });
+const literal = (text: string): PdfDirectObject => ({ kind: 'string', bytes: latin1Bytes(text), encoding: 'literal' });
 const operation = (operator: string, ...operands: Array<ContentOperand>): WrittenContentOperation => ({ operator, operands });
 const image = (operands: ReadonlyArray<ContentOperand>, parameters: ReadonlyArray<ContentOperand>, data: string): WrittenContentOperation => ({
   operator: 'BI',
@@ -53,6 +54,16 @@ const image = (operands: ReadonlyArray<ContentOperand>, parameters: ReadonlyArra
   inlineImage: { parameters, data: latin1Bytes(data) },
 });
 const gray = (width: number): Array<PdfDirectObject> => [name('W'), integer(width), name('H'), integer(1), name('BPC'), integer(8), name('CS'), name('G')];
+
+// A space of a name the ColorSpace resources give can have 1 to 4 components, so these images measure to four lengths past the data they hold (ISO 32000-1:2008, 8.9.7).
+const resourceSpace = (width: number): Array<PdfDirectObject> => [...gray(width).slice(0, -1), name('Foo')];
+// Sixteen images, each measured to end past its data: fifteen at byte 6 of the last operation and the first at its end, then 100 bytes of another operation, so that each image is written in 36 bytes.
+// The last operation shows `spaces` spaces and EI, spaces + 9 bytes, and only a comment of as many bytes keeps the first image: the search starts at 8 bytes, counts 16 checks for each length, one for each position, and tries no further length once it has counted 8 × (spaces + 9 + 16).
+const crowded = (spaces: number): Array<WrittenContentOperation> => [
+  ...Array.from({ length: 16 }, (_, index) => image([], gray((16 - index) * 36 - 32 + 100 + (index === 0 ? spaces + 9 : 6)), '')),
+  operation('Tj', literal('x'.repeat(94))),
+  operation('Tj', literal(`${' '.repeat(spaces)}EI `)),
+];
 
 const zeros = (count: number): Array<PdfDirectObject> => Array.from({ length: count }, () => integer(0));
 const spelledZeros = (count: number): string => Array.from({ length: count }, () => '0').join(' ');
@@ -453,6 +464,29 @@ describe('writeContentOperations', () => {
       // The data would measure 5 bytes to the EI of the operation after the image, with no white space between them.
       const operations = [image([], gray(6), 'ab'), operation('EI')];
       expect(roundTrip(operations)).toBe('BI /W 6 /H 1 /BPC 8 /CS /G ID ab\nEI\n%\nEI\n');
+    });
+  });
+
+  describe('the comment before an operation', () => {
+    it('writes a comment two bytes longer than the operation it precedes where only that keeps the image', () => {
+      const operations = [image([], resourceSpace(3), 'a'), operation('EI', integer(1))];
+      expect(roundTrip(operations)).toBe('BI /W 3 /H 1 /BPC 8 /CS /Foo ID a\nEI\n%%%%%%\n1 EI\n');
+    });
+
+    it('refuses an image that only a comment three bytes longer than the operation it precedes would keep', () => {
+      expect(refusal([image([], resourceSpace(2), ''), operation('EI')])).toEqual(imageData());
+    });
+
+    it('finds the comment at the last length its checks reach', () => {
+      const images = Array.from(
+        { length: 16 },
+        (_, index) => `BI /W ${String((16 - index) * 36 - 32 + 100 + (index === 0 ? 31 : 6))} /H 1 /BPC 8 /CS /G ID \nEI\n`,
+      );
+      expect(roundTrip(crowded(22))).toBe(`${images.join('')}(${'x'.repeat(94)}) Tj\n${'%'.repeat(30)}\n(${' '.repeat(22)}EI ) Tj\n`);
+    });
+
+    it('refuses an image whose comment is one length past what its checks reach', () => {
+      expect(refusal(crowded(23))).toEqual(imageData());
     });
   });
 
