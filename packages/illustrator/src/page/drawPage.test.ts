@@ -513,19 +513,10 @@ describe('visible Illustrator page', () => {
     });
   });
 
-  it('sets fill and stroke overprint on their own channels, and that of a spot raster on the fill', () => {
-    const raster = {
-      kind: 'raster',
-      width: 1,
-      height: 1,
-      bounds: { x: 0, y: 0, width: 10, height: 10 },
-      color: { space: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } } },
-    } as const;
+  it('sets fill and stroke overprint on their own channels', () => {
     const fillOnly: PathItem = { kind: 'path', geometry: path.geometry, fill: { ...fill, overprint: true } };
     const strokeOnly: PathItem = { kind: 'path', geometry: path.geometry, stroke: { ...stroke, overprint: true } };
-    const flags = selectedStates(
-      render(model([{ name: 'Art', items: [fillOnly, strokeOnly, { ...raster, color: { ...raster.color, overprint: true } }, raster] }])),
-    ).map(state => {
+    const flags = selectedStates(render(model([{ name: 'Art', items: [fillOnly, strokeOnly] }]))).map(state => {
       const flag = (name: string): boolean | number | undefined => {
         const value = state?.get(key(name));
         return value?.kind === 'boolean' || value?.kind === 'integer' ? value.value : undefined;
@@ -536,8 +527,17 @@ describe('visible Illustrator page', () => {
     expect(flags).toStrictEqual([
       { op: true, OP: false, OPM: 1 },
       { op: false, OP: true, OPM: 1 },
-      { op: true, OP: false, OPM: 1 },
     ]);
+  });
+
+  it('draws a spot raster with overprint where its color says so, and the next one without', () => {
+    const color = { space: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } } } as const;
+    const raster = { kind: 'raster', width: 1, height: 1, bounds: { x: 0, y: 0, width: 10, height: 10 }, color } as const;
+    const drawn: Array<unknown> = [];
+    walkPaints(render(model([{ name: 'Art', items: [{ ...raster, color: { ...color, overprint: true } }, raster] }])), 0, paint => {
+      drawn.push(paint.overprint);
+    });
+    expect(drawn).toStrictEqual([true, false]);
   });
 
   it('draws layer and isolated group opacity outside their forms', () => {
