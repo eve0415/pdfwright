@@ -1,37 +1,44 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import type { StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
+import type { Found, LinkPlace, PairPlace, Place } from './valuePlace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
+import { unsupportedFilter } from '../filter/filterPlan.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { deepEqual } from '../object/deepEqual.ts';
-import { holdsName } from '../object/longNameKeys.ts';
+import { holdsName, LongNameKeys } from '../object/longNameKeys.ts';
+import { latin1, nameEquals, numberOf, referenceKey } from '../object/objectValues.ts';
+import { forEachEntry, nullEntriesOf, PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { sameStreamBytes } from '../object/streamBytes.ts';
+import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter } from '../operation/operation.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { readOperations } from './contentTokens.ts';
-import { duplicateKeys, unmatchedDuplicates } from './duplicateKeys.ts';
-import { decodeForComparison } from './pageContent.ts';
+import { duplicateKeys, NO_DUPLICATES, visitUnsharedDuplicates } from './duplicateKeys.ts';
+import { decodeToImageData } from './pageContent.ts';
 import { ResolvedTexts, sameText } from './resolvedText.ts';
+import { linkPlace, rootPlace } from './valuePlace.ts';
 
 export interface Mismatch {
-  readonly path: ValuePath;
+  readonly place: Place;
   readonly a: ValueSummary;
   readonly b: ValueSummary;
 }
 
 export interface GraphReport {
   readonly mismatch: (mismatch: Mismatch) => void;
-  readonly undecodable: (where: ValuePath, side: 'a' | 'b', reason: string) => void;
+  readonly undecodable: (place: Place, side: 'a' | 'b', reason: string) => void;
   /** A key that a dictionary holds more than once in one document and not in the other. */
-  readonly duplicateKey: (where: ValuePath, key: Uint8Array, side: 'a' | 'b') => void;
+  readonly duplicateKey: (place: Place, key: Uint8Array, side: 'a' | 'b') => void;
 }
 
 type Value = PdfObject | PdfDirectObject | undefined;
@@ -43,21 +50,14 @@ export interface DictionaryPair {
   readonly skip?: ReadonlySet<string>;
 }
 
-const referenceKey = (reference: Extract<PdfDirectObject, { kind: 'reference' }>): string =>
-  `${String(reference.objectNumber)}.${String(reference.generation)}`;
-
 const pageNumbers = (document: DocumentInternals): Map<string, number> => new Map(document.pages.map((page, index) => [referenceKey(page.reference), index]));
 
+const NONE_SKIPPED: ReadonlySet<string> = new Set<string>();
 const STREAM_KEYS = new Set(['Length', 'Filter', 'DecodeParms', 'DL']);
+const DATA_COMPARED_ELSEWHERE = new Set(['LastModified']);
 const SUBTYPE = pdfName('Subtype').bytes;
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const CHAR_PROCS = 'CharProcs';
 
 // A view of the same bytes, as unchanged stream data is after a save that shares the source buffer, is equal without a byte comparison.
 const sameViewedBytes = (left: Uint8Array, right: Uint8Array): boolean =>
@@ -68,8 +68,9 @@ interface EncodedDigest {
   readonly digest: Uint8Array;
 }
 
-const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined): EncodedDigest => {
+const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined, storedBytes: StoredBytes): EncodedDigest => {
   if (producer === undefined) {
+    storedBytes.read(data.byteLength);
     return { length: data.byteLength, digest: streamMd5(data) };
   }
   const hash = createMd5();
@@ -82,7 +83,7 @@ const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined):
 };
 
 const producedData = (
-  sides: { readonly a: DocumentInternals; readonly b: DocumentInternals },
+  sides: Pick<GraphContext, 'a' | 'b' | 'storedBytes'>,
   values: readonly [StreamObject, StreamObject],
   sameEncoding: boolean,
 ): { readonly a: EncodedDigest; readonly b: EncodedDigest; readonly equal: boolean } | undefined => {
@@ -92,19 +93,56 @@ const producedData = (
   if (producedA === undefined && producedB === undefined) {
     return undefined;
   }
-  const a = encodedDigest(left.data, producedA);
-  const b = encodedDigest(right.data, producedB);
+  const a = encodedDigest(left.data, producedA, sides.storedBytes);
+  const b = encodedDigest(right.data, producedB, sides.storedBytes);
   return { a, b, equal: sameEncoding && a.length === b.length && sameViewedBytes(a.digest, b.digest) };
+};
+
+// The characters a summary shows of a longer text, and the longest text it shows whole.
+const SUMMARY_CUT = 117;
+const SUMMARY_LENGTH = 120;
+
+// The start of a value: at least the first `room.left` characters of its text come from what is kept, as each item, entry and byte of a string or token writes at least one. A name is kept whole, since the serializer refuses one too long to write.
+const startOf = (value: PdfDirectObject, room: { left: number }): PdfDirectObject => {
+  room.left--;
+  if (value.kind === 'string' || value.kind === 'invalid') {
+    const bytes = value.bytes.subarray(0, Math.max(0, room.left));
+    room.left -= bytes.length;
+    return { ...value, bytes };
+  }
+  if (value.kind === 'array') {
+    const items: Array<PdfDirectObject> = [];
+    for (let index = 0; index < value.items.length && room.left > 0; index++) {
+      items.push(startOf(value.items[index] ?? { kind: 'null' }, room));
+    }
+    return { kind: 'array', items };
+  }
+  if (value.kind === 'dictionary') {
+    const entries = new PdfDictionaryEntries();
+    for (const [key, entry] of value.entries.entries()) {
+      if (room.left <= 0) {
+        break;
+      }
+      entries.set(key, startOf(entry, room));
+    }
+    return { kind: 'dictionary', entries };
+  }
+  return value;
 };
 
 const serializedText = (value: PdfDirectObject): string => {
   try {
-    return latin1(serializeObject(value, { fractionDigits: 6 }));
+    return latin1(serializeObject(startOf(value, { left: SUMMARY_LENGTH + 1 }), { fractionDigits: 6 }));
   } catch {
     // Parsed names that the serializer refuses, such as ones with a null byte, are described by their kind.
     return value.kind;
   }
 };
+
+const shortened = (text: string): string => (text.length > SUMMARY_LENGTH ? `${text.slice(0, SUMMARY_CUT)}...` : text);
+
+/** A short description of a value by the bytes it was written with. */
+export const summarizeSource = (bytes: Uint8Array): ValueSummary => ({ kind: 'bytes', text: shortened(latin1(bytes.subarray(0, SUMMARY_LENGTH + 1))) });
 
 /** A short description of a value for a difference report. */
 export const summarize = (value: Value): ValueSummary => {
@@ -114,18 +152,7 @@ export const summarize = (value: Value): ValueSummary => {
   if (value.kind === 'stream') {
     return { kind: 'stream', text: `stream of ${String(value.data.byteLength)} bytes` };
   }
-  const text = serializedText(value);
-  return { kind: value.kind, text: text.length > 120 ? `${text.slice(0, 117)}...` : text };
-};
-
-const numberOf = (value: Value): number | undefined => {
-  if (value?.kind === 'integer') {
-    return value.value;
-  }
-  if (value?.kind !== 'real') {
-    return undefined;
-  }
-  return typeof value.value === 'number' ? value.value : Number(value.value.numerator) / Number(value.value.denominator);
+  return { kind: value.kind, text: shortened(serializedText(value)) };
 };
 
 const isNull = (value: Value): value is Extract<Value, { kind: 'null' }> | undefined => value === undefined || value.kind === 'null';
@@ -145,14 +172,86 @@ const scalarEqual = (left: Value, right: Value): boolean => {
   return deepEqual(left, right, 'strict');
 };
 
-/** What every value graph of one comparison shares: the documents, where their pages are, and the reference pairs already found equal. */
+/** A pair of values under comparison, or compared and found to differ. */
+interface Pair {
+  readonly key: string;
+  readonly place: PairPlace;
+  /** Its position in the order the walk opened pairs. */
+  readonly index: number;
+  /** How many findings of unfinished components came before it. */
+  readonly foundBefore: number;
+  /** The lowest index of an unfinished pair that it leads back to. */
+  lowest: number;
+}
+
+// The outcome of a pair whose whole graph compared equal.
+const EQUAL: unique symbol = Symbol('equal');
+
+type Pairs = Map<string, Pair | typeof EQUAL>;
+
+/** Names for the values that no object number names, which last as long as the comparison. */
+class SiteNames {
+  private readonly byValue: WeakMap<object, string> = new WeakMap<object, string>();
+  private readonly byPlace: Map<string, string> = new Map<string, string>();
+  private readonly placeKeys: LongNameKeys = new LongNameKeys();
+  private count = 0;
+
+  private next(): string {
+    this.count++;
+    return `#${String(this.count)}`;
+  }
+
+  /** The name of a direct value a walk starts from, by its identity. */
+  ofStart(value: object): string {
+    let name = this.byValue.get(value);
+    if (name === undefined) {
+      name = this.next();
+      this.byValue.set(value, name);
+    }
+    return name;
+  }
+
+  /** The name of the direct value under one key of a named value of the first or second document, which names the same value also after the document parsed the object that holds it again. */
+  within(document: 0 | 1, site: string, key: string | number): string {
+    const place = this.placeKeys.keyOf(`${String(document)} ${site}/${String(key)}`);
+    let name = this.byPlace.get(place);
+    if (name === undefined) {
+      name = this.next();
+      this.byPlace.set(place, name);
+    }
+    return name;
+  }
+}
+
+/**
+ * Charges the bytes of strings, names, dictionary keys and stream data compared or hashed as stored, past an allowance of `free` bytes that the length of both files gives: comparing every one of them once costs less than reading the files did, but any number of pairs can hold the same one (CWE-770).
+ */
+class StoredBytes {
+  private free: number;
+
+  constructor(free: number) {
+    this.free = free;
+  }
+
+  read(count: number): void {
+    const paid = Math.max(0, count - this.free);
+    this.free = Math.max(0, this.free - count);
+    if (paid > 0) {
+      currentMeter().charge(paid);
+    }
+  }
+}
+
+/** What every value graph of one comparison shares: the documents, where their pages are, and the pairs already compared. */
 export interface GraphContext {
   readonly a: DocumentInternals;
   readonly b: DocumentInternals;
   readonly pagesA: ReadonlyMap<string, number>;
   readonly pagesB: ReadonlyMap<string, number>;
-  /** Reference pairs whose whole graphs compared equal, by value and by stored bytes, so that an object many pages share is compared once. */
-  readonly settled: { readonly value: Set<string>; readonly raw: Set<string> };
+  /** The pairs compared so far, by value and by stored bytes, so that an object many pages share is compared once. */
+  readonly pairs: { readonly value: Pairs; readonly raw: Pairs };
+  readonly sites: SiteNames;
+  readonly storedBytes: StoredBytes;
   /** Resolved texts of each document's objects, worked out once per comparison. */
   readonly texts: { readonly a: ResolvedTexts; readonly b: ResolvedTexts };
 }
@@ -162,101 +261,100 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   b,
   pagesA: pageNumbers(a),
   pagesB: pageNumbers(b),
-  settled: { value: new Set(), raw: new Set() },
+  pairs: { value: new Map(), raw: new Map() },
+  sites: new SiteNames(),
+  storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
   texts: { a: new ResolvedTexts(a), b: new ResolvedTexts(b) },
 });
 
 type StreamObject = Extract<PdfObject, { kind: 'stream' }>;
 
-// A path is built as links to its parent and spelled out only when a difference is reported, so that a deep walk does not copy long paths.
-interface PathLink {
-  readonly parent: Where;
-  readonly key: string | number;
-}
-
-type Where = ValuePath | PathLink;
-
-const pathOf = (where: Where): ValuePath => {
-  const keys: Array<string | number> = [];
-  let at = where;
-  while ('key' in at) {
-    keys.push(at.key);
-    at = at.parent;
-  }
-  return [...at, ...keys.toReversed()];
-};
-
 interface EntryPair {
   readonly left: PdfDictionaryEntries;
   readonly right: PdfDictionaryEntries;
-  readonly path: Where;
+  readonly place: Place;
   readonly skip?: ReadonlySet<string>;
+  /** The role of the value under a key. */
+  readonly roleOf?: ((key: string) => Role | undefined) | undefined;
 }
+
+/** What a value is only by where it is: a Type 3 font's CharProcs dictionary, or a glyph procedure in one; an owner's PieceInfo, or the data dictionary of an application in one, whose LastModified is left out. */
+type Role = 'glyphs' | 'glyph' | 'pieceInfo' | 'pieceData';
 
 type Task =
-  | { readonly kind: 'compare'; readonly left: Value; readonly right: Value; readonly path: Where }
-  | { readonly kind: 'data'; readonly left: StreamObject; readonly right: StreamObject; readonly path: Where }
+  | { readonly kind: 'compare'; readonly left: Value; readonly right: Value; readonly place: Place; readonly role?: Role | undefined }
+  | { readonly kind: 'data'; readonly left: StreamObject; readonly right: StreamObject; readonly place: Place; readonly role: Role | undefined }
   | { readonly kind: 'close' };
-
-interface Frame {
-  readonly key: string;
-  /** The count of reported differences when the pair was opened. */
-  readonly reported: number;
-  /** The lowest open frame that the pair's graph leads back to. */
-  lowest: number;
-}
 
 const UNREADABLE = Symbol('unreadable');
 
-const pairKey = (left: Value, right: Value): string | undefined =>
-  left?.kind === 'reference' && right?.kind === 'reference' ? `${referenceKey(left)}|${referenceKey(right)}` : undefined;
+// The entries of a dictionary that a walk goes through, null ones included.
+const entryCount = (entries: PdfDictionaryEntries): number => entries.size + nullEntriesOf(entries);
+
+// The text of a chain of filters, by the resolved values of their parameters.
+const filtersText = (texts: ResolvedTexts, filters: ReadonlyArray<StreamFilter>): string | undefined =>
+  texts.value({
+    kind: 'array',
+    items: filters.flatMap(({ name, parameters }): Array<PdfDirectObject> => [
+      pdfName(name),
+      parameters === undefined ? { kind: 'null' } : { kind: 'dictionary', entries: parameters },
+    ]),
+  });
+
+const isContainer = (value: Value): value is Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }> =>
+  value?.kind === 'array' || value?.kind === 'dictionary';
+
+/** The findings of a pair compared by an earlier walk, or on another way of this one, being reported again. */
+interface Visit {
+  readonly entry: PairPlace;
+  /** Where the walk met the pair. */
+  readonly from: Place;
+  next: number;
+}
 
 /**
  * Compares two value graphs after resolving references, never by object number; dictionaries compare as key sets with null values absent.
- * A pair of objects already under comparison counts as equal, which ends cycles; a pair whose graph compared equal without leading back into an open pair is recorded in the shared context and not compared again.
+ * Each pair of values of which one at least is an indirect object is compared once in a comparison, which ends cycles: a pair already under comparison counts as equal, and pairs that lead to each other are finished together, by Tarjan's algorithm for strongly connected components.
+ * Every walk that reaches a difference reports it once, so each page that shares an object with others reports the differences in it, from what the first of them found.
  * The walk keeps its own work list, so deep reference chains such as long outlines need no call stack.
  */
 export class ValueGraph {
   private readonly context: GraphContext;
   private readonly report: GraphReport;
   private readonly raw: boolean;
-  private readonly settled: Set<string>;
+  private readonly pairs: Pairs;
   private readonly tasks: Array<Task> = [];
-  private readonly open: Array<Frame> = [];
-  private readonly openAt = new Map<string, number>();
-  /** Pairs finished in this walk, with whether they were found equal. */
-  private readonly done = new Map<string, boolean>();
-  private reported = 0;
+  /** The pairs being compared, innermost last. */
+  private readonly open: Array<Pair> = [];
+  /** The pairs of components not finished, in the order they were opened. */
+  private readonly unfinished: Array<Pair> = [];
+  /** What the unfinished pairs lead to that differs. */
+  private readonly found: Array<Found> = [];
+  /** The components whose findings this walk has reported. */
+  private readonly reported = new Set<object>();
+  private opened = 0;
+  /** What names the values this walk started from. */
+  private start: readonly [string, string] = ['', ''];
 
   /** With `raw`, only stream data is compared, by its stored bytes and never decoded, as private application data must survive byte for byte. */
   constructor(context: GraphContext, report: GraphReport, raw = false) {
     this.context = context;
     this.raw = raw;
-    this.settled = raw ? context.settled.raw : context.settled.value;
-    this.report = {
-      mismatch: mismatch => {
-        this.reported++;
-        report.mismatch(mismatch);
-      },
-      undecodable: (where, side, reason) => {
-        this.reported++;
-        report.undecodable(where, side, reason);
-      },
-      duplicateKey: (where, key, side) => {
-        this.reported++;
-        report.duplicateKey(where, key, side);
-      },
-    };
+    this.pairs = raw ? context.pairs.raw : context.pairs.value;
+    this.report = report;
   }
 
-  compare(left: Value, right: Value, path: ValuePath): void {
-    this.tasks.push({ kind: 'compare', left, right, path });
+  compare(left: Value, right: Value, path: ValuePath, role?: Role): void {
+    const { sites } = this.context;
+    this.start = [isContainer(left) ? sites.ofStart(left) : '', isContainer(right) ? sites.ofStart(right) : ''];
+    this.tasks.push({ kind: 'compare', left, right, place: rootPlace(path), role });
     this.run();
   }
 
   /** Compares two dictionaries entry by entry, leaving out keys listed in `skip`. */
-  entries(pair: DictionaryPair): void {
-    this.pushEntries(pair);
+  entries({ left, right, path, skip }: DictionaryPair): void {
+    this.start = [this.context.sites.ofStart(left), this.context.sites.ofStart(right)];
+    this.pushEntries({ left, right, place: rootPlace(path), ...(skip === undefined ? null : { skip }) });
     this.run();
   }
 
@@ -265,35 +363,41 @@ export class ValueGraph {
       if (task.kind === 'close') {
         this.close();
       } else if (task.kind === 'data') {
-        this.data([task.left, task.right], task.path);
+        this.data([task.left, task.right], task.place, task.role);
       } else {
-        this.step(task.left, task.right, task.path);
+        this.step([task.left, task.right], task.place, task.role);
       }
     }
   }
 
   // Entries are pushed in reverse so that they are compared, and reported, in order.
-  private pushEntries({ left, right, path, skip = new Set() }: EntryPair): void {
+  private pushEntries({ left, right, place, skip = NONE_SKIPPED, roleOf }: EntryPair): void {
+    chargeItems(Math.max(entryCount(left), entryCount(right)));
     const tasks: Array<Task> = [];
-    const compare = (key: Uint8Array): void => {
+    const add = (key: Uint8Array, pair: { readonly left: Value; readonly right: Value }): void => {
       const name = latin1(key);
       if (!holdsName(skip, name)) {
-        tasks.push({ kind: 'compare', left: left.get(key), right: right.get(key), path: { parent: path, key: name } });
+        tasks.push({ kind: 'compare', ...pair, place: linkPlace(place, name), role: roleOf?.(name) });
       }
     };
-    for (const [key] of left.entries()) {
-      compare(key);
-    }
-    for (const [key] of right.entries()) {
-      if (!left.has(key)) {
-        compare(key);
+    const { storedBytes } = this.context;
+    forEachEntry(left, (key, value) => {
+      storedBytes.read(key.length);
+      add(key, { left: value, right: right.get(key) });
+    });
+    forEachEntry(right, (key, value) => {
+      storedBytes.read(key.length);
+      if (left.get(key) === undefined) {
+        add(key, { left: undefined, right: value });
       }
+    });
+    for (let task = tasks.pop(); task !== undefined; task = tasks.pop()) {
+      this.tasks.push(task);
     }
-    this.tasks.push(...tasks.toReversed());
   }
 
   // Pages are compared page by page elsewhere, so a reference to a page, from an outline, an annotation or the structure tree, compares by the page's position.
-  private samePage(left: Value, right: Value, path: Where): boolean {
+  private samePage(left: Value, right: Value, place: Place): boolean {
     const pageA = left?.kind === 'reference' ? this.context.pagesA.get(referenceKey(left)) : undefined;
     const pageB = right?.kind === 'reference' ? this.context.pagesB.get(referenceKey(right)) : undefined;
     if (pageA === undefined && pageB === undefined) {
@@ -302,69 +406,183 @@ export class ValueGraph {
     if (pageA !== pageB) {
       const summary = (page: number | undefined, value: Value): ValueSummary =>
         page === undefined ? summarize(value) : { kind: 'page', text: `page ${String(page)}` };
-      this.mismatch({ path: pathOf(path), a: summary(pageA, left), b: summary(pageB, right) });
+      this.mismatch({ place, a: summary(pageA, left), b: summary(pageB, right) });
     }
     return true;
   }
 
   private mismatch(mismatch: Mismatch): void {
-    if (this.raw) {
-      return;
+    if (!this.raw) {
+      this.find({ kind: 'mismatch', ...mismatch });
     }
-    this.report.mismatch(mismatch);
   }
 
-  // Whether the pair needs comparing; a pair that does is opened, and closed once everything it leads to has been compared.
-  private enter(left: Value, right: Value): boolean {
-    const key = pairKey(left, right);
-    if (key === undefined) {
-      return true;
+  // Reports a finding, and keeps it for the pairs being compared.
+  private find(found: Exclude<Found, { kind: 'pair' }>): void {
+    if (this.open.length > 0) {
+      this.found.push(found);
     }
-    if (this.settled.has(key)) {
-      return false;
+    this.tell(found, found.place);
+  }
+
+  private tell(found: Exclude<Found, { kind: 'pair' }>, place: Place): void {
+    if (found.kind === 'mismatch') {
+      this.report.mismatch({ place, a: found.a, b: found.b });
+    } else if (found.kind === 'undecodable') {
+      this.report.undecodable(place, found.side, found.reason);
+    } else {
+      this.report.duplicateKey(place, found.key, found.side);
     }
-    const openAt = this.openAt.get(key);
-    const top = this.open.at(-1);
-    if (openAt !== undefined) {
-      if (top !== undefined) {
-        top.lowest = Math.min(top.lowest, openAt);
-      }
-      return false;
+  }
+
+  // What names a value in its document: an object number, or for a direct array or dictionary where it is written.
+  private site(document: 0 | 1, value: Value, place: Place): string | undefined {
+    if (value?.kind === 'reference') {
+      return referenceKey(value);
     }
-    const equal = this.done.get(key);
-    if (equal !== undefined) {
-      // A pair already reported unequal in this walk makes the pairs that lead to it unequal too.
-      if (!equal) {
-        this.reported++;
-      }
-      return false;
+    if (!isContainer(value)) {
+      return undefined;
     }
-    this.openAt.set(key, this.open.length);
-    this.open.push({ key, reported: this.reported, lowest: this.open.length });
+    return place.kind === 'link' ? this.context.sites.within(document, this.holder(document, place.parent), place.key) : this.holder(document, place);
+  }
+
+  // What names the array or dictionary at a place. A direct one is named by the name of what holds it and one key, and its place keeps the name for everything else within it, so no name grows with the length of the path to it and each value on the path is named once (CWE-770).
+  private holder(document: 0 | 1, place: Place): string {
+    const unnamed: Array<LinkPlace> = [];
+    let at = place;
+    while (at.kind === 'link' && at.sites?.[document] === undefined) {
+      unnamed.push(at);
+      at = at.parent;
+    }
+    let site = (at.kind === 'link' || at.kind === 'pair' ? at.sites : this.start)?.[document] ?? '';
+    for (let link = unnamed.pop(); link !== undefined; link = unnamed.pop()) {
+      site = this.context.sites.within(document, site, link.key);
+      link.sites ??= [undefined, undefined];
+      link.sites[document] = site;
+    }
+    return site;
+  }
+
+  // What names both values of a pair that more than one place can lead to: one with an indirect object, or two direct values a walk starts from, such as Resources that pages inherit. Any other two direct values are compared only with the pair that holds them.
+  private sites(left: Value, right: Value, place: Place): readonly [string, string] | undefined {
+    if (left?.kind !== 'reference' && right?.kind !== 'reference' && place.kind !== 'root') {
+      return undefined;
+    }
+    const a = this.site(0, left, place);
+    const b = this.site(1, right, place);
+    return a === undefined || b === undefined ? undefined : [a, b];
+  }
+
+  // The place from which to compare a pair, or undefined when it needs no comparing; a pair that many places can lead to is opened, and closed once everything it leads to has been compared.
+  private enter([left, right]: readonly [Value, Value], place: Place, role: Role | undefined): Place | undefined {
+    const sites = this.sites(left, right, place);
+    if (sites === undefined) {
+      return place;
+    }
+    // A stream is compared as content in one role and by its bytes in another, and a dictionary with its LastModified or without it.
+    const key = [...sites, role].join('|');
+    const known = this.pairs.get(key);
+    if (known === EQUAL) {
+      return undefined;
+    }
+    if (known !== undefined) {
+      this.meet(known, place);
+      return undefined;
+    }
+    const pair: Pair = {
+      key,
+      place: { kind: 'pair', from: place, sites, up: undefined, component: undefined },
+      index: this.opened,
+      foundBefore: this.found.length,
+      lowest: this.opened,
+    };
+    this.opened++;
+    this.pairs.set(key, pair);
+    this.open.push(pair);
+    this.unfinished.push(pair);
     this.tasks.push({ kind: 'close' });
-    return true;
+    return pair.place;
+  }
+
+  // A pair compared already and found to differ, or not finished.
+  private meet(pair: Pair, place: Place): void {
+    if (pair.place.component === undefined) {
+      this.leadsBack(place, pair, pair.index);
+      return;
+    }
+    if (this.open.length > 0) {
+      this.found.push({ kind: 'pair', place, to: pair.place });
+    }
+    this.again(pair.place, place);
+  }
+
+  // Notes that the innermost open pair leads, by a place within it, to a pair that leads back to the unfinished one opened as `lowest`.
+  private leadsBack(place: Place, to: Pair, lowest: number): void {
+    const top = this.open.at(-1);
+    if (top !== undefined && lowest < top.lowest) {
+      top.lowest = lowest;
+      top.place.up = { place, to: to.place };
+    }
+  }
+
+  // Reports what a pair leads to that this walk has not reported yet, in the order it was found.
+  private again(pair: PairPlace, place: Place): void {
+    const visits: Array<Visit> = [];
+    const visit = (entry: PairPlace, from: Place): void => {
+      if (entry.component !== undefined && !this.reported.has(entry.component)) {
+        this.reported.add(entry.component);
+        chargeItems(entry.component.found.length);
+        visits.push({ entry, from, next: 0 });
+      }
+    };
+    visit(pair, place);
+    for (let top = visits.at(-1); top !== undefined; top = visits.at(-1)) {
+      const { entry, from } = top;
+      const found = entry.component?.found[top.next];
+      top.next++;
+      if (found === undefined) {
+        visits.pop();
+        continue;
+      }
+      const at: Place = { kind: 'again', from, entry, to: found.place };
+      if (found.kind === 'pair') {
+        visit(found.to, at);
+      } else {
+        this.tell(found, at);
+      }
+    }
   }
 
   private close(): void {
-    const frame = this.open.pop();
-    if (frame === undefined) {
+    const pair = this.open.pop();
+    if (pair === undefined) {
       return;
     }
-    const index = this.open.length;
-    this.openAt.delete(frame.key);
-    const equal = frame.reported === this.reported && frame.lowest >= index;
-    this.done.set(frame.key, equal);
-    if (equal) {
-      this.settled.add(frame.key);
+    if (pair.lowest < pair.index) {
+      this.leadsBack(pair.place.from, pair, pair.lowest);
+      return;
     }
-    const parent = this.open.at(-1);
-    if (parent !== undefined) {
-      parent.lowest = Math.min(parent.lowest, frame.lowest);
+    // The pairs opened since the first pair of the component that are not finished yet are the component.
+    const component = { found: this.found.splice(pair.foundBefore) };
+    const equal = component.found.length === 0;
+    for (let member = this.unfinished.pop(); member !== undefined; member = member === pair ? undefined : this.unfinished.pop()) {
+      if (equal) {
+        this.pairs.set(member.key, EQUAL);
+      } else {
+        member.place.component = component;
+      }
+    }
+    if (equal) {
+      return;
+    }
+    this.reported.add(component);
+    if (this.open.length > 0) {
+      this.found.push({ kind: 'pair', place: pair.place.from, to: pair.place });
     }
   }
 
   // A reference to a missing object reads as null (ISO 32000-1:2008, 7.3.10), which compares the same as a direct null or an absent value; an object that cannot be parsed is reported.
-  private resolve(side: 'a' | 'b', value: Value, path: Where): Value | typeof UNREADABLE {
+  private resolve(side: 'a' | 'b', value: Value, place: Place): Value | typeof UNREADABLE {
     if (value?.kind !== 'reference') {
       return value;
     }
@@ -377,6 +595,8 @@ export class ValueGraph {
         if (followed.has(key)) {
           return undefined;
         }
+        // The object is parsed once, but many values can lead through one chain of references.
+        chargeItems(followed.size === 0 ? 0 : 1);
         followed.add(key);
         resolved = this.context[side].objects.deref(resolved);
       }
@@ -386,108 +606,174 @@ export class ValueGraph {
         throw error;
       }
       // The comparison by value reports it; the comparison by stored bytes walks the same objects.
-      if (this.raw) {
-        this.reported++;
-      } else {
-        this.report.undecodable(pathOf(path), side, error.message);
+      if (!this.raw) {
+        this.find({ kind: 'undecodable', place, side, reason: error.message });
       }
       return UNREADABLE;
     }
   }
 
-  private step(left: Value, right: Value, path: Where): void {
-    if (this.samePage(left, right, path) || !this.enter(left, right)) {
+  private step([left, right]: readonly [Value, Value], at: Place, role: Role | undefined): void {
+    if (this.samePage(left, right, at)) {
       return;
     }
-    const a = this.resolve('a', left, path);
-    const b = this.resolve('b', right, path);
+    const place = this.enter([left, right], at, role);
+    if (place === undefined) {
+      return;
+    }
+    const a = this.resolve('a', left, place);
+    const b = this.resolve('b', right, place);
     if (a === UNREADABLE || b === UNREADABLE) {
       return;
     }
     if (!this.raw) {
-      this.duplicates(left, right, path);
+      this.duplicates(left, right, place);
     }
     if (a?.kind === 'dictionary' && b?.kind === 'dictionary') {
-      this.pushEntries({ left: a.entries, right: b.entries, path });
+      const skip = role === 'pieceData' ? DATA_COMPARED_ELSEWHERE : NONE_SKIPPED;
+      this.pushEntries({ left: a.entries, right: b.entries, place, skip, roleOf: this.rolesIn(a.entries, role) });
     } else if (a?.kind === 'array' && b?.kind === 'array') {
-      this.items([a.items, b.items], path);
+      this.items([a.items, b.items], place);
     } else if (a?.kind === 'stream' && b?.kind === 'stream') {
       // Streams compare by dictionary, apart from the keys that describe the encoding, then by data.
-      this.tasks.push({ kind: 'data', left: a, right: b, path });
-      this.pushEntries({ left: a.dictionary, right: b.dictionary, path, skip: STREAM_KEYS });
-    } else if (!scalarEqual(a, b)) {
-      this.mismatch({ path: pathOf(path), a: summarize(a), b: summarize(b) });
+      this.tasks.push({ kind: 'data', left: a, right: b, place, role });
+      this.pushEntries({ left: a.dictionary, right: b.dictionary, place, skip: STREAM_KEYS });
+    } else if (!this.sameScalar(a, b)) {
+      this.mismatch({ place, a: summarize(a), b: summarize(b) });
     }
+  }
+
+  // The roles of a dictionary's entries: the CharProcs of a Type 3 font hold its glyph procedures (ISO 32000-1:2008, 9.6.5, Table 112), and a PieceInfo holds the data dictionary of each application (14.5, Table 318).
+  private rolesIn(entries: PdfDictionaryEntries, role: Role | undefined): ((key: string) => Role | undefined) | undefined {
+    if (role === 'glyphs') {
+      return () => 'glyph';
+    }
+    if (role === 'pieceInfo') {
+      return () => 'pieceData';
+    }
+    return nameEquals(this.readable('a', entries.get(SUBTYPE)), 'Type3') ? key => (key === CHAR_PROCS ? 'glyphs' : undefined) : undefined;
+  }
+
+  // Whether a stream's data is a content stream: a form's (ISO 32000-1:2008, 8.10.1), a tiling pattern's (8.7.3.1) or a glyph procedure's (9.6.5).
+  private isContent(side: 'a' | 'b', stream: StreamObject, role: Role | undefined): boolean {
+    return (
+      role === 'glyph' ||
+      nameEquals(this.readable(side, stream.dictionary.get(SUBTYPE)), 'Form') ||
+      numberOf(this.readable(side, stream.dictionary.get(PATTERN_TYPE))) === 1
+    );
+  }
+
+  // A value that tells what holds it; one that cannot be parsed tells nothing, and is reported where it is compared.
+  private readable(side: 'a' | 'b', value: PdfDirectObject | undefined): PdfObject | undefined {
+    try {
+      return this.context[side].objects.deref(value);
+    } catch (error: unknown) {
+      if (isUnreadableObject(error)) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  private sameScalar(left: Value, right: Value): boolean {
+    if (left !== undefined && right !== undefined && 'bytes' in left && 'bytes' in right && left.bytes.length === right.bytes.length) {
+      this.context.storedBytes.read(left.bytes.length);
+    }
+    return scalarEqual(left, right);
   }
 
   // Readers disagree about which value a key held more than once has, so a duplicate in one document only is a difference (ISO 32000-1:2008, 7.3.7).
-  private duplicates(left: Value, right: Value, path: Where): void {
-    const duplicatesA = left?.kind === 'reference' ? duplicateKeys(this.context.a, left.objectNumber) : [];
-    const duplicatesB = right?.kind === 'reference' ? duplicateKeys(this.context.b, right.objectNumber) : [];
-    for (const { where, key, side } of unmatchedDuplicates(duplicatesA, duplicatesB)) {
-      this.report.duplicateKey([...pathOf(path), ...where], key, side);
-    }
+  private duplicates(left: Value, right: Value, place: Place): void {
+    const held = (document: DocumentInternals, value: Value): DuplicateKeys =>
+      value?.kind === 'reference' ? duplicateKeys(document, value.objectNumber) : NO_DUPLICATES;
+    const duplicates = [held(this.context.a, left), held(this.context.b, right)] as const;
+    visitUnsharedDuplicates(place, duplicates, (at, key, side) => {
+      this.find({ kind: 'duplicate-key', place: at, key, side });
+    });
   }
 
-  private items([left, right]: readonly [ReadonlyArray<PdfDirectObject>, ReadonlyArray<PdfDirectObject>], path: Where): void {
+  private items([left, right]: readonly [ReadonlyArray<PdfDirectObject>, ReadonlyArray<PdfDirectObject>], place: Place): void {
     if (left.length !== right.length) {
       this.mismatch({
-        path: pathOf(path),
+        place,
         a: { kind: 'array', text: `${String(left.length)} items` },
         b: { kind: 'array', text: `${String(right.length)} items` },
       });
       return;
     }
-    const tasks = left.map((item, index): Task => ({ kind: 'compare', left: item, right: right[index], path: { parent: path, key: index } }));
+    chargeItems(left.length);
+    const tasks = left.map((item, index): Task => ({ kind: 'compare', left: item, right: right[index], place: linkPlace(place, index) }));
     this.tasks.push(...tasks.toReversed());
   }
 
-  // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes; a form's content compares operation by operation (ISO 32000-1:2008, 8.10).
-  private data([left, right]: readonly [StreamObject, StreamObject], path: Where): void {
-    const { a, b } = this.context;
-    const produced = producedData({ a, b }, [left, right], sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right)));
-    if (produced !== undefined) {
-      if (produced.equal) {
-        return;
-      }
-      this.report.mismatch({
-        path: pathOf(path),
-        a: { kind: 'stream', text: `${String(produced.a.length)} stored bytes` },
-        b: { kind: 'stream', text: `${String(produced.b.length)} stored bytes` },
+  // Stream data is equal as raw bytes under the same resolved filters, else as decoded bytes, or operation by operation where both are content streams.
+  private data([left, right]: readonly [StreamObject, StreamObject], place: Place, role: Role | undefined): void {
+    const { a, b, texts, storedBytes } = this.context;
+    const mismatch = (lengthA: number, lengthB: number, bytes: string): void => {
+      this.find({
+        kind: 'mismatch',
+        place,
+        a: { kind: 'stream', text: `${String(lengthA)} ${bytes}` },
+        b: { kind: 'stream', text: `${String(lengthB)} ${bytes}` },
       });
+    };
+    const undecodable = (side: 'a' | 'b', reason: string): void => {
+      this.find({ kind: 'undecodable', place, side, reason });
+    };
+    const produced = producedData(this.context, [left, right], sameText(texts.a.encoding(left), texts.b.encoding(right)));
+    if (produced !== undefined) {
+      if (!produced.equal) {
+        mismatch(produced.a.length, produced.b.length, 'stored bytes');
+      }
       return;
     }
-    if (sameStreamBytes(left.data, right.data) && sameText(this.context.texts.a.encoding(left), this.context.texts.b.encoding(right))) {
+    if (left.data !== right.data && left.data.byteLength === right.data.byteLength) {
+      storedBytes.read(left.data.byteLength);
+    }
+    if (sameStreamBytes(left.data, right.data) && sameText(texts.a.encoding(left), texts.b.encoding(right))) {
       return;
     }
     if (this.raw) {
-      this.report.mismatch({
-        path: pathOf(path),
-        a: { kind: 'stream', text: `${String(left.data.byteLength)} stored bytes` },
-        b: { kind: 'stream', text: `${String(right.data.byteLength)} stored bytes` },
-      });
+      mismatch(left.data.byteLength, right.data.byteLength, 'stored bytes');
       return;
     }
-    const decodedA = decodeForComparison(a, left);
-    const decodedB = decodeForComparison(b, right);
+    const decodedA = decodeToImageData(a, left);
+    const decodedB = decodeToImageData(b, right);
     if (!decodedA.ok) {
-      this.report.undecodable(pathOf(path), 'a', decodedA.reason);
+      undecodable('a', decodedA.reason);
     }
     if (!decodedB.ok) {
-      this.report.undecodable(pathOf(path), 'b', decodedB.reason);
+      undecodable('b', decodedB.reason);
     }
-    if (!decodedA.ok || !decodedB.ok || sameStreamBytes(decodedA.bytes, decodedB.bytes)) {
+    if (!decodedA.ok || !decodedB.ok) {
       return;
     }
-    const subtype = left.dictionary.get(SUBTYPE);
-    if (subtype?.kind === 'name' && latin1(subtype.bytes) === 'Form') {
-      const operationsA = readOperations(decodedA.bytes, a.maxNesting, currentMeter());
-      const operationsB = readOperations(decodedB.bytes, b.maxNesting, currentMeter());
+    const [imageA] = decodedA.remainingFilters;
+    const [imageB] = decodedB.remainingFilters;
+    // Image data that is still encoded the same way in both documents compares as encoded; encoded otherwise, it may still be the same image, which only decoding it could tell.
+    if (
+      (imageA !== undefined || imageB !== undefined) &&
+      !sameText(filtersText(texts.a, decodedA.remainingFilters), filtersText(texts.b, decodedB.remainingFilters))
+    ) {
+      if (imageA !== undefined) {
+        undecodable('a', unsupportedFilter(imageA.name).message);
+      }
+      if (imageB !== undefined) {
+        undecodable('b', unsupportedFilter(imageB.name).message);
+      }
+      return;
+    }
+    if (sameStreamBytes(decodedA.data, decodedB.data)) {
+      return;
+    }
+    if (imageA === undefined && this.isContent('a', left, role) && this.isContent('b', right, role)) {
+      const operationsA = readOperations(decodedA.data, a.maxNesting, currentMeter());
+      const operationsB = readOperations(decodedB.data, b.maxNesting, currentMeter());
       if (!operationsA.ok) {
-        this.report.undecodable(pathOf(path), 'a', operationsA.reason);
+        undecodable('a', operationsA.reason);
       }
       if (!operationsB.ok) {
-        this.report.undecodable(pathOf(path), 'b', operationsB.reason);
+        undecodable('b', operationsB.reason);
       }
       if (!operationsA.ok || !operationsB.ok) {
         return;
@@ -497,10 +783,6 @@ export class ValueGraph {
         return;
       }
     }
-    this.report.mismatch({
-      path: pathOf(path),
-      a: { kind: 'stream', text: `${String(decodedA.bytes.byteLength)} decoded bytes` },
-      b: { kind: 'stream', text: `${String(decodedB.bytes.byteLength)} decoded bytes` },
-    });
+    mismatch(decodedA.data.byteLength, decodedB.data.byteLength, imageA === undefined ? 'decoded bytes' : 'encoded bytes');
   }
 }

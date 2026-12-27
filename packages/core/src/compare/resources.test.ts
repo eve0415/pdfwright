@@ -34,8 +34,14 @@ const helvetica = { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvet
 const courier = { number: 9, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' };
 const form = (data: string, filter = ''): TestObject => ({ number: 10, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]${filter}`, data) });
 
-const image = (data: string): ReturnType<typeof load> =>
-  load('<</XObject<</I1 10 0 R>>>>', [{ number: 10, body: streamBody('/Subtype/Image/Filter/DCTDecode', data) }]);
+const flate = (data: string): string => latin1Text(deflateZlib(latin1Bytes(data)));
+
+const image = (data: string, filter = '/DCTDecode'): ReturnType<typeof load> =>
+  load('<</XObject<</I1 10 0 R>>>>', [{ number: 10, body: streamBody(`/Subtype/Image/Filter${filter}`, data) }]);
+
+// JPEG image data in a document that decodes at most 3 bytes.
+const jpegPastLimit = (data: string): LoadedDocument =>
+  loadDocument(pdfBytes('<</XObject<</I1 10 0 R>>>>', [{ number: 10, body: streamBody('/Subtype/Image/Filter/DCTDecode', data) }]), { maxDecodedBytes: 3 });
 
 const filtered = (filter: string): ReturnType<typeof load> =>
   load('<</XObject<</X1 10 0 R>>>>', [form('302030206D>', '/Filter 6 0 R'), { number: 6, body: filter }]);
@@ -210,15 +216,49 @@ describe('resource and font comparison', () => {
     ]);
   });
 
-  it('treats a form recompressed or respaced as equal, and reports data it cannot decode', () => {
+  it('treats a form recompressed or respaced as equal', () => {
     const plain = load('<</XObject<</X1 10 0 R>>>>', [form('0 0 m 1 1 l S')]);
     const deflated = latin1Text(deflateZlib(latin1Bytes('0  0 m\n1 1 l S')));
     const compressed = load('<</XObject<</X1 10 0 R>>>>', [form(deflated, '/Filter/FlateDecode')]);
-    const [first, same, other] = [image('aa'), image('aa'), image('ab')];
-    const recompressed = compareDocuments(plain, compressed).differences;
-    const unchanged = compareDocuments(first, same).differences;
-    const changed = compareDocuments(first, other).differences;
-    expect([kinds(recompressed), kinds(unchanged), kinds(changed)]).toStrictEqual([[], [], ['undecodable', 'undecodable']]);
+    expect(compareDocuments(plain, compressed).differences).toStrictEqual([]);
+  });
+
+  // The library does not decode JPEG data for comparison, but data encoded the same way that differs is another image file.
+  it('compares image data behind an image filter as encoded', () => {
+    const [plain, chained] = ['/DCTDecode', '[/FlateDecode/DCTDecode]'];
+    const [first, same, longer] = [image('aa'), image('aa'), image('abc')];
+    const place = { kind: 'page-resources', page: 0, path: ['Resources', 'XObject', 'I1'] };
+    expect([
+      compareDocuments(first, same).differences,
+      compareDocuments(first, longer).differences,
+      compareDocuments(first, image(flate('aa'), chained)).differences,
+      compareDocuments(image(flate('abc'), chained), image('aa', plain)).differences,
+    ]).toStrictEqual([
+      [],
+      [{ ...place, a: { kind: 'stream', text: '2 encoded bytes' }, b: { kind: 'stream', text: '3 encoded bytes' } }],
+      [],
+      [{ ...place, a: { kind: 'stream', text: '3 encoded bytes' }, b: { kind: 'stream', text: '2 encoded bytes' } }],
+    ]);
+  });
+
+  it('compares encoded image data longer than maxDecodedBytes', () => {
+    expect(kinds(compareDocuments(jpegPastLimit('aaaa'), jpegPastLimit('aaab'), { include: ['resources'] }).differences)).toStrictEqual(['page-resources']);
+  });
+
+  it.each([
+    { name: 'another image filter', filter: '/JPXDecode', sides: ['a', 'b'] },
+    { name: 'other parameters of the image filter', filter: '/DCTDecode/DecodeParms<</ColorTransform 0>>', sides: ['a', 'b'] },
+    { name: 'no image filter', filter: '/ASCIIHexDecode', sides: ['a'] },
+  ])('reports image data as undecodable against data behind $name', ({ filter, sides }) => {
+    expect(
+      compareDocuments(image('aa'), image('aa', filter)).differences.map(each =>
+        each.kind === 'undecodable' ? [each.document, each.where.join('/')] : each.kind,
+      ),
+    ).toStrictEqual(sides.map(side => [side, 'page/0/Resources/XObject/I1']));
+  });
+
+  it('reports a filter that cannot be decoded and stands for no image as undecodable in both documents', () => {
+    expect(kinds(compareDocuments(image('aa', '/Unknown'), image('ab', '/Unknown')).differences)).toStrictEqual(['undecodable', 'undecodable']);
   });
 
   it('reports fonts removed from a page and from the document', () => {

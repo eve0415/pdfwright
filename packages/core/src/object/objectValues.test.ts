@@ -21,7 +21,9 @@ describe('object values', () => {
   });
 
   it('reads every byte of a text longer than one chunk as its character, in order', () => {
-    expect([0, 1, 4095, 4096, 4097, 8193].map(length => latin1(cycledBytes(length)) === cycledText(length))).toStrictEqual([
+    expect([0, 1, 12, 13, 4095, 4096, 4097, 8193].map(length => latin1(cycledBytes(length)) === cycledText(length))).toStrictEqual([
+      true,
+      true,
       true,
       true,
       true,

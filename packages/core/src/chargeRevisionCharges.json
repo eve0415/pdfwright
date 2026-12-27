@@ -1,5 +1,5 @@
 {
-  "revision": 115,
+  "revision": 116,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -197,7 +197,7 @@
     "checkPdfX4.inlineLzwAppearancesWithoutCache": 450962,
     "checkPdfX4.javascriptNameTreeWithoutCache": 78755,
     "checkPdfX4.lzwFilterFoundWithoutCache": 75807,
-    "compareDocuments.pages": 11484,
+    "compareDocuments.pages": 6490,
     "readTextString.indirectVersion": 147,
     "listOptionalContent.groupsAndOrder": 4803,
     "listOptionalContent.pages": 11018,
@@ -421,6 +421,8 @@
     "extractText.reparsedActualText": 31554,
     "extractText.smallText": 26388,
     "extractText.pageEdgeClip": 2239,
-    "extractText.capHeight": 5861
+    "extractText.capHeight": 5861,
+    "compareDocuments.sharedObjects": 53780,
+    "compareDocuments.storedBytesAgain": 67843
   }
 }
