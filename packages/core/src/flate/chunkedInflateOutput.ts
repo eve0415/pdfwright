@@ -138,4 +138,15 @@ export class ChunkedInflateOutput {
   finish(): Uint8Array<ArrayBuffer> {
     return this.buffer.slice(HISTORY, HISTORY + this.used);
   }
+
+  /** The full chunks not yet taken and then the chunk not yet full, if it holds any byte: what was inflated before damage. */
+  *unyielded(): Generator<Uint8Array<ArrayBuffer>> {
+    for (let chunk = this.take(); chunk !== undefined; chunk = this.take()) {
+      yield chunk;
+    }
+    const rest = this.finish();
+    if (rest.length > 0) {
+      yield rest;
+    }
+  }
 }

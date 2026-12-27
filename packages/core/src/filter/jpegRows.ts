@@ -1,8 +1,9 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { JpegScaleChooser, RowByRowJpeg } from '../jpeg/decodeJpeg.ts';
-import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { ChunkMemory } from './streamedChunks.ts';
+import type { Deref } from './filterPlan.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -13,8 +14,6 @@ import { SpanView } from '../object/spanView.ts';
 import { isSourceStreamBytes, memoryStreamBytes } from '../object/streamBytes.ts';
 
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
-
-type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 /** The DecodeParms ColorTransform of a DCTDecode filter, 0 or 1, or undefined when absent or null; any other value throws ParseError `stream-filter`. */
 export const readColorTransform = (parameters: PdfDictionaryEntries | undefined, deref: Deref): 0 | 1 | undefined => {
@@ -77,7 +76,7 @@ export const openJpegRows = (encoded: StreamBytes, options: JpegRowsOptions): Ro
  * The rows of a JPEG openJpegRows read, top first, each a fresh array of its width times its components bytes.
  * Each row is taken as it is yielded and none is kept, so the decoded samples are not held and maxDecodedBytes does not bound them: the rows hold one MCU row, `bandBytes`, reserved against `memory` until the generator ends or is returned, beside the coefficients a progressive frame keeps, which maxCoefficientBytes bounds. A frame that keeps its coefficients charges `meter` its coefficient bytes for each scan before its first row, and each MCU row's output rows are charged before it is decoded.
  */
-export const jpegRows = function* (opened: RowByRowJpeg, meter: WorkMeter, memory: ChunkMemory): Generator<Uint8Array<ArrayBuffer>> {
+export const jpegRows = function* (opened: RowByRowJpeg, meter: WorkMeter, memory: HeldCount): Generator<Uint8Array<ArrayBuffer>> {
   const { jpeg, bandBytes, bandRows } = opened;
   const rowSize = jpeg.width * jpeg.components;
   memory.reserve(bandBytes);

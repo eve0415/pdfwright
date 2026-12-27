@@ -11,7 +11,7 @@ import { STOP_POLL_BYTES, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { HASHED_CHARACTERS } from '../object/longNameKeys.ts';
 import { byteAt, SpanView } from '../object/spanView.ts';
 
-import { isRegular, isWhitespace } from './characterClass.ts';
+import { hexValue, isRegular, isWhitespace } from './characterClass.ts';
 import { REGULAR_NUMBER_LENGTH } from './numberSpelling.ts';
 import { WindowEndError } from './windowEndError.ts';
 
@@ -144,22 +144,6 @@ const latin1 = (bytes: Uint8Array, start: number, end: number): string => {
     text += String.fromCodePoint(bytes[index] ?? 0);
   }
   return text;
-};
-
-const hexValue = (byte: number | undefined): number => {
-  if (byte === undefined) {
-    return -1;
-  }
-  if (byte >= 0x30 && byte <= 0x39) {
-    return byte - 0x30;
-  }
-  if (byte >= 0x41 && byte <= 0x46) {
-    return byte - 0x37;
-  }
-  if (byte >= 0x61 && byte <= 0x66) {
-    return byte - 0x57;
-  }
-  return -1;
 };
 
 // Whether the spelling bytes[from, to) of a name decodes to itself and raises no warning: at most 127 bytes (ISO 32000-1:2008, Annex C, Table C.1) and no NUMBER SIGN, which starts an escape (7.3.5, rule a). A null byte is white space (7.2.2, Table 1) and ends the spelling, so only an escape can put one in a name.

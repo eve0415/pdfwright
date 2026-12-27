@@ -44,12 +44,11 @@ export const paeth = (left: number, above: number, upperLeft: number): number =>
 /** The bytes of a predictor row, without a PNG row's tag: Columns samples of Colors components of BitsPerComponent bits, rounded up to whole bytes (ISO 32000-1:2008, 7.4.4.3, Table 8). */
 export const predictorRowBytes = ({ colors, bitsPerComponent, columns }: PredictorParameters): number => Math.ceil((colors * bitsPerComponent * columns) / 8);
 
-/** Largest predictor input that can decode to maxDecodedBytes, including any PNG row tags. */
+/** Largest predictor input that can decode to maxDecodedBytes, including any PNG row tags, for parameters validatePredictor accepts. */
 export const predictorInputLimit = (parameters: PredictorParameters, maxDecodedBytes: number): number => {
   if (parameters.predictor < 10) {
     return maxDecodedBytes;
   }
-  validatePredictor(parameters);
   // The decoder accepts a partial last row, including a tag followed by no samples.
   return Math.min(Number.MAX_SAFE_INTEGER, maxDecodedBytes + Math.floor(maxDecodedBytes / predictorRowBytes(parameters)) + 1);
 };

@@ -1,42 +1,23 @@
-import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { BoundedOutput } from './boundedOutput.ts';
+import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
 import { ParseError } from '../error/parseError.ts';
-import { SpanView } from '../object/spanView.ts';
 import { eachStreamSpan } from '../object/streamBytes.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
-
-const hexValue = (byte: number): number => {
-  if (byte >= 0x30 && byte <= 0x39) {
-    return byte - 0x30;
-  }
-  if (byte >= 0x41 && byte <= 0x46) {
-    return byte - 0x37;
-  }
-  if (byte >= 0x61 && byte <= 0x66) {
-    return byte - 0x57;
-  }
-  return -1;
-};
-
-/** Where ASCIIHexDecode data ends: the offset after its EOD marker `>`, or undefined where none comes (ISO 32000-1:2008, 7.4.2). */
-export const asciiHexEnd = (data: ByteView): number | undefined => {
-  const marker = SpanView.is(data) ? data.indexOf(0x3e, 0, data.length) : data.indexOf(0x3e);
-  return marker >= 0 ? marker + 1 : undefined;
-};
+import { hexValue, isWhitespace } from '../parse/characterClass.ts';
 
 /**
- * Decodes ASCIIHexDecode data into `output`, which refuses output past its limit; ParseError for a character that is not a hexadecimal digit.
+ * Decodes ASCIIHexDecode data into `output`, which refuses output past its limit; ParseError for a character that is not a hexadecimal digit. `end` is the offset after the EOD marker `>`.
  * ISO 32000-1:2008, 7.4.2: "All white-space characters ... shall be ignored. A GREATER-THAN SIGN (3Eh) indicates EOD. Any other characters shall cause an error. If the filter encounters the EOD marker after reading an odd number of hexadecimal digits, it shall behave as if a 0 (zero) followed the last digit."
  */
-export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
+export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): FilterOutput => {
   let high = -1;
   let base = 0;
+  let end: number | undefined;
   spans: for (const span of eachStreamSpan(data)) {
     for (let offset = 0; offset < span.length; offset++) {
       const byte = span[offset] ?? 0;
       if (byte === 0x3e) {
+        end = base + offset + 1;
         break spans;
       }
       if (isWhitespace(byte)) {
@@ -58,5 +39,5 @@ export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): Uint8A
   if (high >= 0) {
     output.push(high * 16);
   }
-  return output.toUint8Array();
+  return { data: output.toUint8Array(), end };
 };

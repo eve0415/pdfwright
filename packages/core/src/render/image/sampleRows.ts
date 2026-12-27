@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
+import type { Deref } from '../../filter/filterPlan.ts';
 import type { JpegScale, JpegScaleChooser } from '../../jpeg/decodeJpeg.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SampleStream } from './imageDescription.ts';
@@ -81,8 +81,6 @@ export interface SampleRowsOptions {
   /** Which predictor rows of a chain decoded as a stream are decoded: `within-image-row`, those no longer than the image row, a longer one throwing ResourceLimitError `predictor-row-bytes` before its data is read; `any`, every one. The filters before DCTDecode are decoded in either mode. */
   readonly predictorRows: 'within-image-row' | 'any';
 }
-
-type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 const jpegRowsOf = (encoded: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
   const colorTransform = readColorTransform(filter.parameters, deref);

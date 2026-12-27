@@ -6,6 +6,12 @@ import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { refuseAfter } from '../error/workBudget.ts';
 
+/** One filter's output, and the offset in its input after its end-of-data marker, or undefined where the input ends without one. */
+export interface FilterOutput {
+  readonly data: Uint8Array<ArrayBuffer>;
+  readonly end: number | undefined;
+}
+
 /**
  * Decoder output that throws ResourceLimitError instead of growing past a limit: `max-decoded-bytes` past `limit`, or the meter's own error past what the meter has left.
  * The decoder's caller charges `uncharged` to the meter once the decoder returns or throws; a refusal by the meter charges the bytes written before it refuses.
