@@ -8,10 +8,10 @@ pnpm add @pdfwright/core
 
 ## Packages
 
-| Package                                          | Role                                                         |
-| ------------------------------------------------ | ------------------------------------------------------------ |
-| [`@pdfwright/core`](packages/core)               | The core package                                             |
-| [`@pdfwright/illustrator`](packages/illustrator) | Write Illustrator-layered PDFs from print-production artwork |
+| Package                                          | Role                                                                 |
+| ------------------------------------------------ | -------------------------------------------------------------------- |
+| [`@pdfwright/core`](packages/core)               | The core package                                                     |
+| [`@pdfwright/illustrator`](packages/illustrator) | Write and read Illustrator-layered PDFs and convert PDF page artwork |
 
 Type-checking against either package’s declarations requires TypeScript 5.7 or newer.
 
@@ -694,6 +694,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 | [Inspecting a file](docs/inspecting.md)                    | Inspection limits, fonts, spot colorants, text and proof checks                          |
 | [Walking paints](docs/paints.md)                           | `walkPaints` and `walkGeometry`, form reuse, costs and regular content                   |
 | [Rendering pages](docs/rendering.md)                       | `renderPage` and `encodePng`, approximations, limits, warnings and revisions             |
+| [Charge revisions](docs/charge-revisions.md)               | The calls whose processed bytes `CHARGE_REVISION` covers                                 |
 | [Metadata](docs/metadata.md)                               | Reading and writing Info and XMP                                                         |
 | [Colour conversion and PDF/X-4](docs/colour-and-pdfx.md)   | `convertToCmyk`, the bundled sRGB profile, output intents and `checkPdfX4`               |
 | [Fixture PDFs for tests](docs/fixtures.md)                 | `buildPdf` from `@pdfwright/core/testing`                                                |
@@ -703,7 +704,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 
 ## Bundled data
 
-`@pdfwright/core` bundles the Adobe Glyph List, so that glyph names of simple fonts, Symbol and ZapfDingbats included, map to Unicode; the widths and FontBBox of Adobe's Core 14 font metrics, so that standard 14 fonts without a Widths array are positioned; Unicode 18.0.0's Equivalent_Unified_Ideograph, Vertical_Orientation, East_Asian_Width and Script data, for the `radicals` fold, the cmap and width checks, and the vertical alternates `show` chooses by script; the International Color Consortium's `sRGB2014.icc`, for `srgbColorSource()` and `srgbProfileBytes()`; and `CGATS001Compat-v2-micro.icc` from Compact ICC Profiles, which `@pdfwright/core/render` assumes for DeviceCMYK when a page has no DefaultCMYK and its file has no usable output intent.
+`@pdfwright/core` bundles the Adobe Glyph List, so that glyph names of simple fonts, Symbol and ZapfDingbats included, map to Unicode; the widths and FontBBox of Adobe's Core 14 font metrics, so that standard 14 fonts without a Widths array are positioned; Unicode 18.0.0 character data, for comparing text, breaking lines, placing combining marks and choosing vertical alternates; the International Color Consortium's `sRGB2014.icc`, for `srgbColorSource()` and `srgbProfileBytes()`; and `CGATS001Compat-v2-micro.icc` from Compact ICC Profiles, which `@pdfwright/core/render` assumes for DeviceCMYK when a page has no DefaultCMYK and its file has no usable output intent.
 Their sources and licence notices are in [`packages/core/THIRD-PARTY-NOTICES.md`](packages/core/THIRD-PARTY-NOTICES.md), which the package ships.
 Adobe's predefined CJK CMaps are not bundled; a `CMapProvider` supplies them.
 

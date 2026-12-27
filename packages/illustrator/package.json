@@ -1,7 +1,7 @@
 {
   "name": "@pdfwright/illustrator",
   "version": "0.0.0",
-  "description": "Write Illustrator-layered PDFs from print-production artwork.",
+  "description": "Write and read Illustrator-layered PDFs and convert PDF page artwork.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

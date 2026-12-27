@@ -176,7 +176,7 @@ export const copyDictionaryWith = (entries: ReadonlyPdfDictionary, own: ValueWal
 export const cloneDictionary = (entries: ReadonlyPdfDictionary): PdfDictionaryEntries =>
   copyDictionaryWith(entries, new ValueWalk('the dictionary', DEFAULT_COPY_LIMITS));
 
-/** A copy of a direct object that shares nothing with it. An array or dictionary that contains itself throws InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item InvalidArgumentError `sparse-array`, and shared containers that expand past the README's limits ResourceLimitError `repeated-values`. */
+/** A copy of a direct object that shares nothing with it. An array or dictionary that contains itself throws InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item InvalidArgumentError `sparse-array`, and shared containers that expand past the copy limits ResourceLimitError `repeated-values`. */
 export const cloneDirect = (value: ReadonlyPdfDirectObject): PdfDirectObject => copyDirectWith(value, new ValueWalk('the value', DEFAULT_COPY_LIMITS));
 
 /** Like cloneDirect, under the given walk and its limits, with an optional replacement for how leaves are copied. */

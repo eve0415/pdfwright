@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 
 import { describe, expect, it } from 'vitest';
 
@@ -43,5 +43,22 @@ describe('readme example', () => {
   it('covers every TypeScript code block', async () => {
     const readme = await readFile(new URL('../../../../../README.md', import.meta.url), 'utf8');
     expect([...readme.matchAll(/^```ts$/gmu)]).toHaveLength(examples.length);
+  });
+});
+
+const guideExamples = [['writing.md', '## Drawing a positioned run', '../../font/testing/positionedRunExample.ts']] as const;
+
+describe('guide examples', () => {
+  const guides = new URL('../../../../../docs/', import.meta.url);
+
+  it.each(guideExamples)('shows in %s the runnable source under %s', async (guide, heading, file) => {
+    const text = await readFile(new URL(guide, guides), 'utf8');
+    expect(codeBlock(text, heading)).toBe(await readFile(new URL(file, import.meta.url), 'utf8'));
+  });
+
+  it('covers every TypeScript code block', async () => {
+    const files = (await readdir(guides, { recursive: true })).filter(file => file.endsWith('.md'));
+    const blocks = await Promise.all(files.map(async file => [...(await readFile(new URL(file, guides), 'utf8')).matchAll(/^```ts$/gmu)].map(() => file)));
+    expect(blocks.flat().toSorted()).toStrictEqual(guideExamples.map(([guide]) => guide).toSorted());
   });
 });
