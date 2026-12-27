@@ -34,6 +34,9 @@ const SPACES: ReadonlyArray<TestObject> = [
       '/S9[/ICCBased 104 0 R]',
       `/S10[/Indexed/DeviceGray 256<${'FF'.repeat(257)}>]`,
       '/S11[/Indexed/DeviceGray 1.0<FF00>]',
+      '/S12[/DeviceGray]',
+      '/S13[/Indexed[/DeviceRGB]0<FF0000>]',
+      '/S14[/DeviceGray 0]',
       '>>>>',
     ].join(''),
   },
@@ -115,6 +118,25 @@ describe('default colour spaces', () => {
         written(defaults.painted(pdfName('DeviceGray'), undefined)),
         written(defaults.painted(space('S0'), new PdfDictionaryEntries())),
       ]).toStrictEqual(['[/Separation /Spot /DeviceCMYK 102 0 R]', '[/Indexed /DeviceGray 1 <00FF>]', '/DeviceGray', '[/Indexed /DeviceGray 1 <00FF>]']);
+    }),
+  );
+
+  it(
+    'replaces a device space written as an array of its name alone (8.6.3) as it does the name, and no longer array',
+    inside(() => {
+      const { resources, read, space } = fixture();
+      const defaults = new DefaultColorSpaces(read);
+      expect([
+        written(defaults.painted(space('S12'), resources)),
+        written(defaults.device(space('S12'), resources)),
+        written(defaults.painted(space('S13'), resources)),
+        written(defaults.painted(space('S14'), resources)),
+      ]).toStrictEqual([
+        '[/Separation /Spot /DeviceCMYK 102 0 R]',
+        '[/Separation /Spot /DeviceCMYK 102 0 R]',
+        '[/Indexed [/CalRGB <</WhitePoint[0.9505 1 1.089]>>] 0 <FF0000>]',
+        '[/DeviceGray 0]',
+      ]);
     }),
   );
 

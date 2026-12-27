@@ -345,6 +345,21 @@ const ROWS: ReadonlyArray<{
     kept: { ...SQUARE_ITEM, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, overprint: true } },
     refuses: gs('/op true/OPM 0'),
   },
+  // The visible page's five fraction digits write 0.000006 as 0.00001 and 0.000004 as 0, and mode 1 leaves white on no plate, which the writer refuses.
+  {
+    case: 'an overprinting colour under OPM 1 that the page writes as white, against one with a component it does not write as 0',
+    construct: 'overprint-mode',
+    converts: { ...gs('/op true/OPM 1'), content: `/G gs 0.000004 0 0 0.000006 k ${SQUARE}` },
+    kept: { ...SQUARE_ITEM, fill: { paint: { kind: 'process', cmyk: [0.000004, 0, 0, 0.000006] }, overprint: true } },
+    refuses: { ...gs('/op true/OPM 1'), content: `/G gs 0.000004 0 0 0.000004 k ${SQUARE}` },
+  },
+  {
+    case: 'an overprinting DeviceCMYK white under OPM 1, against one that knocks out',
+    construct: 'overprint-mode',
+    converts: { ...gs('/op false/OPM 1'), content: `/G gs 0 0 0 0 k ${SQUARE}` },
+    kept: { ...SQUARE_ITEM, fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 0] } } },
+    refuses: { ...gs('/op true/OPM 1'), content: `/G gs 0 0 0 0 k ${SQUARE}` },
+  },
   {
     case: 'a miter limit of 0.9, against 1',
     construct: 'stroke-style',
@@ -819,6 +834,40 @@ describe('convertPageToItems', () => {
       expect([converted?.item?.items.length, converted?.refused]).toStrictEqual([2, [{ construct: 'knockout', count }]]);
     });
 
+    // ISO 32000-1:2008, 11.7.4.4: the stroke knocks out the fill of its operator, which a stroke refused for a construct of its own does too, unless an opaque stroke would hide the fill under it.
+    it.each([
+      { stroke: '0 1 0 0 K', state: '/ca 1/CA 0.5/OP true/op false/OPM 0', construct: 'overprint-mode', kept: false },
+      { stroke: '0 1 0 0 K', state: '/ca 0.5/CA 1/OP true/op false/OPM 0', construct: 'overprint-mode', kept: false },
+      { stroke: '1 0 0 RG', state: '/ca 0.5/CA 0.5', construct: 'colour-space', kept: false },
+      { stroke: '1 0 0 RG', state: '/ca 0.5/CA 1', construct: 'colour-space', kept: true },
+      { stroke: '0 1 0 0 K', state: '/ca 1/CA 1/OP true/op false/OPM 0', construct: 'overprint-mode', kept: true },
+    ])('refuses the fill of B with its stroke $stroke refused under $state: $construct, unless it is kept: $kept', ({ stroke, state, construct, kept }) => {
+      const page = { content: `${CMYK} ${stroke} /G gs 0 0 10 10 re B 50 40 20 30 re f`, resources: `/ExtGState<</G<<${state}>>>>` };
+      const [converted] = convert(page).placements;
+      expect([converted?.item?.items.length, converted?.refused]).toStrictEqual([
+        kept ? 2 : 1,
+        kept
+          ? [{ construct, count: 1 }]
+          : [
+              { construct: 'knockout', count: 1 },
+              { construct, count: 1 },
+            ],
+      ]);
+    });
+
+    it.each([
+      { state: '/ca 0.5/CA 0.5', refused: ['stroke-transform', 'knockout'], kept: 0 },
+      { state: '/ca 1/CA 1', refused: ['stroke-transform'], kept: 1 },
+    ])('leaves the fill of B out of a placement that refuses its pen under $state only where the stroke knocks it out', ({ state, refused, kept }) => {
+      const uneven: PagePlacement = { matrix: [2, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 400, 100) };
+      const page = { content: `${CMYK} 0 1 0 0 K /G gs 0 0 10 10 re B`, resources: `/ExtGState<</G<<${state}>>>>` };
+      const { placements } = convert(page, { placements: [uneven, AT_ORIGIN] });
+      expect(placements.map(placement => [placement.item?.items.length ?? 0, placement.refused])).toStrictEqual([
+        [kept, refused.map(construct => ({ construct, count: 1 }))],
+        [1, []],
+      ]);
+    });
+
     it('keeps apart a fill and a stroke of one path painted by two operators at one alpha constant below 1', () => {
       expect(
         convert({ content: `/G gs ${CMYK} 0 1 0 0 K 0 0 10 10 re f 0 0 10 10 re S`, resources: '/ExtGState<</G<</ca 0.5/CA 0.5>>>>' }).placements[0]?.item
@@ -927,7 +976,9 @@ describe('convertPageToItems', () => {
       { case: 'a DeviceCMYK page group given as an array', page: '/CS[/DeviceCMYK]', form: undefined, count: 0 },
       { case: 'a DeviceRGB page group given as an array', page: '/CS[/DeviceRGB]', form: undefined, count: 1 },
       { case: 'a page group without CS', page: '/I true', form: undefined, count: 0 },
-      { case: 'an ICCBased page group of four components', page: '/CS 7 0 R', form: undefined, count: 0 },
+      // Its profile's colours are converted to the press's, unless the profile is the press's, which four components do not show (8.6.5.7, 11.7.5.3).
+      { case: 'an ICCBased page group of four components', page: '/CS 7 0 R', form: undefined, count: 1 },
+      { case: 'an isolated ICCBased group of four components', page: undefined, form: '/I true/CS 7 0 R', count: 1 },
       { case: 'an ICCBased page group of three components', page: '/CS 8 0 R', form: undefined, count: 1 },
       { case: 'an isolated DeviceRGB group', page: undefined, form: '/I true/CS/DeviceRGB', count: 1 },
       { case: 'an isolated CalRGB group', page: '/CS/DeviceCMYK', form: '/I true/CS[/CalRGB<</WhitePoint[1 1 1]>>]', count: 1 },
@@ -1349,7 +1400,7 @@ describe('convertPageToItems', () => {
       ]);
     });
 
-    it('refuses an overprinting ICCBased CMYK fill under OPM 0 and carries its overprint under OPM 1', () => {
+    it('refuses an overprinting ICCBased CMYK fill under OPM 0 and carries its overprint under OPM 1, but for white, which no plate would hold', () => {
       expect(convert(overprintingIcc(0)).placements).toStrictEqual([
         { item: undefined, refused: [{ construct: 'overprint-mode', count: 1 }], approximated: [] },
       ]);
@@ -1362,6 +1413,9 @@ describe('convertPageToItems', () => {
           ],
         ),
       );
+      expect(convert(overprintingIcc(1, '0 0 0 0')).placements).toStrictEqual([
+        { item: undefined, refused: [{ construct: 'overprint-mode', count: 1 }], approximated: [] },
+      ]);
       // ISO 32000-1:2008, 8.6.7: mode 1 leaves the plates of components of 0 alone, so that a colour without one paints every plate in any reader.
       expect(convert(overprintingIcc(1, '0.5 0.25 0.75 0.125')).placements).toStrictEqual(
         placed([paintedSquare({ kind: 'process', cmyk: [0.5, 0.25, 0.75, 0.125] }, true)], [{ approximation: 'icc-profile-dropped', count: 1 }]),
@@ -1437,17 +1491,23 @@ describe('convertPageToItems', () => {
     });
 
     it.each([
-      { case: 'a stroke at CA 0.5', content: '/G gs /A cs 1 sc 0 0 10 10 re B', alpha: '0.5', outcome: [['knockout'], 1] },
-      { case: 'a stroke at CA 0', content: '/G gs /A cs 1 sc 0 0 10 10 re B', alpha: '0', outcome: [['knockout'], 1] },
+      { case: 'a stroke at CA 0.5', content: '/G gs /A cs 1 sc 0 0 10 10 re B', state: '/ca 1/CA 0.5', outcome: [['knockout'], 1] },
+      { case: 'a stroke at CA 0', content: '/G gs /A cs 1 sc 0 0 10 10 re B', state: '/ca 1/CA 0', outcome: [['knockout'], 1] },
+      {
+        case: 'a stroke whose colorant has another alternate',
+        content: '/G gs /A cs 1 sc /B CS 1 SC 0 0 10 10 re B',
+        state: '/ca 0.5/CA 0.5',
+        outcome: [['knockout', 'spot-identity'], 1],
+      },
       {
         case: 'a stroke at CA 0.5, after a fill that keeps the colorant',
         content: `/G gs /A cs 1 sc ${SQUARE} 0 0 10 10 re B`,
-        alpha: '0.5',
+        state: '/ca 1/CA 0.5',
         outcome: [['knockout', 'spot-identity'], 1],
       },
-    ])('takes no colorant from a fill refused as knockout for $case', ({ content, alpha, outcome }) => {
+    ])('takes no colorant from a fill refused as knockout for $case', ({ content, state, outcome }) => {
       const page = twice('0 0.25 0.75 0.5', `${content} /B cs 1 sc 20 0 10 10 re f`);
-      expect(outcomes({ ...page, resources: `${page.resources ?? ''}/ExtGState<</G<</ca 1/CA ${alpha}>>>>` }, AT_ORIGIN)).toStrictEqual([outcome]);
+      expect(outcomes({ ...page, resources: `${page.resources ?? ''}/ExtGState<</G<<${state}>>>>` }, AT_ORIGIN)).toStrictEqual([outcome]);
     });
 
     // The first stroke is refused by the writer's rule for miter limits, then by the placement for its uneven pen, and then by one placement of two.
