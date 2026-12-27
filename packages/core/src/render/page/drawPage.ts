@@ -495,10 +495,11 @@ export class PageDrawer {
   private isolationLost(): void {
     const { cell, frames } = this.parts;
     if (cell !== undefined && frames.blendsWithPage()) {
+      const { subject, object } = cell();
       this.parts.warn(
         'transparency-approximated',
-        `${cell.subject}:isolated`,
-        `${cell.object} has its cell drawn as an isolated group, so what is blended inside it under a blend mode other than Normal is blended with the cell's own content alone, not with what lies under the paint`,
+        `${subject}:isolated`,
+        `${object} has its cell drawn as an isolated group, so what is blended inside it under a blend mode other than Normal is blended with the cell's own content alone, not with what lies under the paint`,
       );
     }
     for (const { subject, group, reason } of this.parts.frames.directIsolated()) {
@@ -900,7 +901,7 @@ export class PageDrawer {
       }
       if (cell.distorted) {
         // ISO 32000-1:2008, Table 75: a TilingType 2 cell "shall not be distorted", its spacing varying by up to a device pixel so that XStep and YStep are achieved on average; here it is spaced as TilingType 1 is.
-        const { subject, object } = cell.held.tiling.named;
+        const { subject, object } = cell.held.tiling.named();
         this.parts.warn(
           'pattern-approximated',
           `${subject}:distorted`,
@@ -982,7 +983,7 @@ export class PageDrawer {
     if (held === this.held) {
       this.held = undefined;
     }
-    const { subject, object } = held.tiling.named;
+    const { subject, object } = held.tiling.named();
     this.parts.warn('pattern-approximated', subject, `${object} is drawn in one flat colour, since ${why}`, reason);
     this.drawHeld(held, this.parts.surface);
   }
@@ -1252,7 +1253,7 @@ export class PageDrawer {
 
   // The colour a shading pattern is drawn in where it cannot be drawn point by point, or a tiling pattern where its cell cannot be repeated, warned of with `shading-approximated` or `pattern-approximated` under the pattern's subject, `where` saying what it paints there.
   private flat(pattern: ShadingPaint | TilingPaint, where: string): Srgb {
-    const { named } = pattern;
+    const named = pattern.named?.();
     if (named !== undefined) {
       this.parts.warn(
         pattern.kind === 'shading' ? 'shading-approximated' : 'pattern-approximated',

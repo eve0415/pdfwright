@@ -114,7 +114,11 @@ const axialParameter = (
 // A parameter s clamped to 0 to 1.
 const clamped = (s: number): number => Math.min(1, Math.max(0, s));
 
+// The factor of the sizes a radial shading's `a` is computed from below which it is the rounding of those sizes: four units of 2^-52, for the rounding of the Coords as written, of their differences, of the squares and of their sum.
+const TANGENT_ROUNDING = 4 * Number.EPSILON;
+
 // ISO 32000-1:2008, 8.7.4.5.4: a point lies on the circle of centre (x0, y0) + s((x1, y1) − (x0, y0)) and radius r0 + s(r1 − r0) for the roots s of a quadratic; the point takes the largest root whose circle is drawn, its radius not negative and s from 0 to 1 or beyond an end that Extend extends, "the larger value of s" where two circles pass through it, clamped to 0 to 1, or is unpainted where none is drawn.
+// Circles that touch internally, their centres as far apart as their radii differ, leave the quadratic no term in s², and one root: `a` is then 0, or only the rounding of Coords that are not exact binary fractions, and is taken as 0 while it is within that rounding.
 const radialParameter = (
   [x0 = 0, y0 = 0, r0 = 0, x1 = 0, y1 = 0, r1 = 0]: ReadonlyArray<number>,
   [extend0, extend1]: readonly [boolean, boolean],
@@ -124,13 +128,17 @@ const radialParameter = (
   const dr = r1 - r0;
   // |p − s c|² = (r0 + s dr)², that is a s² − 2 b s + c = 0.
   const a = cx * cx + cy * cy - dr * dr;
+  const rounding =
+    TANGENT_ROUNDING *
+    (Math.abs(cx) * (Math.abs(x0) + Math.abs(x1)) + Math.abs(cy) * (Math.abs(y0) + Math.abs(y1)) + Math.abs(dr) * (Math.abs(r0) + Math.abs(r1)));
+  const tangent = Number.isFinite(a) && Math.abs(a) <= rounding;
   const drawn = (s: number): boolean => Number.isFinite(s) && r0 + s * dr >= 0 && (s < 0 ? extend0 : s > 1 ? extend1 : true);
   return (x, y) => {
     const px = x - x0;
     const py = y - y0;
     const b = px * cx + py * cy + r0 * dr;
     const c = px * px + py * py - r0 * r0;
-    if (a === 0) {
+    if (tangent) {
       const root = c / (2 * b);
       return b !== 0 && drawn(root) ? clamped(root) : undefined;
     }
@@ -138,14 +146,15 @@ const radialParameter = (
     if (!(discriminant >= 0)) {
       return undefined;
     }
-    const root = Math.sqrt(discriminant);
-    const high = (b + root) / a;
-    const low = (b - root) / a;
-    const larger = Math.max(high, low);
+    // The root whose numerator adds two values of one sign, and the other from the product c / a of the two, since b − √ of nearly equal values keeps only their rounding.
+    const sum = b < 0 ? b - Math.sqrt(discriminant) : b + Math.sqrt(discriminant);
+    const first = sum / a;
+    const second = sum === 0 ? first : c / sum;
+    const larger = Math.max(first, second);
     if (drawn(larger)) {
       return clamped(larger);
     }
-    const smaller = Math.min(high, low);
+    const smaller = Math.min(first, second);
     return drawn(smaller) ? clamped(smaller) : undefined;
   };
 };

@@ -336,7 +336,7 @@ describe('a pen exactly one pixel across under a similarity', () => {
       style: '1 J 1 j',
       path: '3.7168 3.1819 m 2.2632 -0.0132 l',
       rgba: '6b61f4041c85a8fce3415da45c07bfb547a89bd14faac1b684dc68e41c8d7922',
-      charge: 1184,
+      charge: 1216,
     },
     {
       matrix: '0.3 0.4 -0.4 0.3 7.5125 8.8497',
@@ -424,7 +424,7 @@ describe('a pen exactly one pixel across under a similarity', () => {
       style: '2 J 0 j',
       path: '1.1459 1.1969 m 0.2036 -3.345 l -3.9109 -1.3806 l',
       rgba: '799adabe3d1bc13e575689bfde01ae3dc44b023eb36e708c779dd0cb19ba0f04',
-      charge: 839,
+      charge: 877,
     },
     {
       matrix: '2 1.5 1.5 -2 8.2236 8.4366',
@@ -448,7 +448,7 @@ describe('a pen exactly one pixel across under a similarity', () => {
       style: '1 J 0 j',
       path: '-1.0342 -3.0954 m -1.0342 -3.0954 l',
       rgba: '07a53795e0e51a8d112b4b0b408c20c6d2578b9253af67d646435551b617e1a2',
-      charge: 990,
+      charge: 1006,
     },
     {
       matrix: '1.92 0.56 -0.56 1.92 7.5187 8.9316',
@@ -488,7 +488,7 @@ describe('a pen exactly one pixel across under a similarity', () => {
       style: '1 J 2 j',
       path: '-1.9997 -0.478 m -1.9997 -0.478 l',
       rgba: 'b019ec466fbdc858ff48ffe5bb0aacc19cfc9f120706ab6b7042324d0f8860ac',
-      charge: 986,
+      charge: 1000,
     },
     {
       matrix: '-2.4 -0.7 0.7 -2.4 7.772 8.6026',

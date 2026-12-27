@@ -462,7 +462,7 @@ describe('a group at alpha below 1 under a curved clip', () => {
         ...Array.from({ length: 3 * 20 }, () => WHITE),
       ],
       warnings: [],
-      charged: 4927,
+      charged: 4959,
     });
   });
 });

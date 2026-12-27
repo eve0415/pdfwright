@@ -2,8 +2,9 @@ import type { MissingAppearanceEvent } from '../../content/interpreter.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { currentMeter } from '../../operation/operation.ts';
@@ -467,6 +468,87 @@ const missing = (index: number): MissingAppearanceEvent => ({
   contested: false,
   reason: 'no-normal-appearance',
   sequence: index,
+});
+
+describe('subtypes longer than a warning quotes', () => {
+  it('counts subtypes alike in their first 256 bytes as one', () => {
+    const alike = 'S'.repeat(256);
+    const document = textPdf({
+      pages: [{ content: '', entries: '/Annots[100 0 R 101 0 R 102 0 R]' }],
+      objects: [`${alike}A`, `${alike}B`, 'S'.repeat(255)].map((subtype, index) => ({ number: 100 + index, body: `<</Subtype/${subtype}>>` })),
+    });
+    const appearances = new MissingAppearances(document, 0);
+    inOperation(() => {
+      for (const index of [0, 1, 2]) {
+        appearances.add(missing(index));
+      }
+    });
+    expect(appearances.warnings()).toStrictEqual([
+      {
+        reason: 'no-normal-appearance',
+        detail: `3 annotations (${alike}, ${'S'.repeat(255)}) have no normal appearance that can be drawn, and are not drawn`,
+      },
+    ]);
+  });
+
+  it('decodes no more of a Subtype for forty annotations that refer to it than for two', () => {
+    const subtype = 'S'.repeat(5000);
+    // How many names of more than 256 bytes are decoded while a page of `count` entries naming one annotation is drawn, and the page's warnings.
+    const drawn = (count: number): { readonly long: number; readonly warnings: RenderedPage['warnings'] } => {
+      const document = loadDocument(
+        textPdfBytes({
+          pages: [{ content: '', entries: `/Annots[${'100 0 R '.repeat(count)}]` }],
+          objects: [
+            { number: 100, body: '<</Type/Annot/Subtype 101 0 R/Rect[10 10 90 90]>>' },
+            { number: 101, body: `/${subtype}` },
+          ],
+        }),
+      );
+      using spell = vi.spyOn(String, 'fromCharCode');
+      const { warnings } = renderPage(document, 0);
+      return { long: spell.mock.calls.filter(bytes => bytes.length > 256).length, warnings };
+    };
+    const two = drawn(2);
+    const forty = drawn(40);
+    expect([two.warnings, forty.warnings]).toStrictEqual([
+      [noAppearance(`2 annotations (${subtype}`.slice(0, 256))],
+      [noAppearance(`40 annotations (${subtype}`.slice(0, 256))],
+    ]);
+    expect(forty.long).toBe(two.long);
+  });
+});
+
+// The processed bytes a render charges for a page of `count` entries naming one annotation whose AS and the one state of its N are the name `state`.
+const stateSpent = (state: string, count: number, entries = '', catalog = ''): number => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content: '', entries: `/CropBox[0 0 100 100]/Annots[${'100 0 R '.repeat(count)}]` }],
+      objects: [
+        { number: 100, body: `<</Type/Annot/Rect[10 10 90 90]${entries}/AS 101 0 R/AP<</N 102 0 R>>>>` },
+        { number: 101, body: `/${state}` },
+        { number: 102, body: `<</${state} 200 0 R>>` },
+        APPEARANCE,
+      ],
+      catalog,
+    }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }));
+  return budget.processedBytes.spent;
+};
+
+describe('an appearance state that many annotations refer to', () => {
+  // The interpreter looks the state up once for each annotation, and under NeedAppearances a widget's missing appearance is looked up again to say whether it could be drawn.
+  it.each([
+    { annotation: 'an annotation drawn', entries: '/Subtype/Square', catalog: '', lookups: 1 },
+    { annotation: 'a widget under NeedAppearances', entries: '/Subtype/Widget/FT/Tx', catalog: '/AcroForm<</NeedAppearances true>>', lookups: 2 },
+  ])('charges the bytes of its name at each lookup, for $annotation', ({ entries, catalog, lookups }) => {
+    const more = (length: number): number => {
+      const state = 'S'.repeat(length);
+      return stateSpent(state, 40, entries, catalog) - stateSpent(state, 2, entries, catalog);
+    };
+    expect(more(5000) - more(2)).toBe(38 * lookups * 4998);
+  });
 });
 
 describe('the field types kept for parent fields', () => {

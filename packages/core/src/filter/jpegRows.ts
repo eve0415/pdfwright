@@ -40,6 +40,13 @@ export interface JpegRowsOptions {
   readonly scaleOf: JpegScaleChooser | undefined;
 }
 
+/** Refuses a JPEG whose rows keep `bytes` of coefficients, more than `maxCoefficientBytes`, before any row is decoded. */
+export const checkCoefficientBytes = (bytes: number, maxCoefficientBytes: number): void => {
+  if (bytes > maxCoefficientBytes) {
+    throw new ResourceLimitError('max-coefficient-bytes', `JPEG coefficients of ${String(bytes)} bytes exceed maxCoefficientBytes`);
+  }
+};
+
 /**
  * Reads the headers of the JPEG `encoded` holds, through decodeJpegRows, checking its components against the colour space's, its coefficient bytes against `maxCoefficientBytes` and its scans against `maxScans` before any row is decoded.
  * Data still in a source read in pages across pages is read a page at a time as the decoder reaches it, keeping the two pages read last, so no page after the one that holds the EOI marker is read (ITU-T T.81 (1992), B.2.1); the rows read the scans again from the first one's start, reading again the pages it no longer keeps. Data within one page is read whole, as the view a segment gives.
@@ -64,9 +71,7 @@ export const openJpegRows = (encoded: StreamBytes, options: JpegRowsOptions): Ro
     );
   }
   // A frame that keeps its coefficients is refused before its work is charged; decodeJpeg would refuse it as its rows start.
-  if (jpeg.coefficientBytes > options.maxCoefficientBytes) {
-    throw new ResourceLimitError('max-coefficient-bytes', `JPEG coefficients of ${String(jpeg.coefficientBytes)} bytes exceed maxCoefficientBytes`);
-  }
+  checkCoefficientBytes(jpeg.coefficientBytes, options.maxCoefficientBytes);
   return opened;
 };
 

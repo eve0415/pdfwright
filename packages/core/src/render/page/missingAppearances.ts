@@ -2,14 +2,16 @@ import type { MissingAppearanceEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 
+import { appearanceOfState } from '../../content/interpreter.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { nameIs } from '../../object/nameBytes.ts';
-import { dictionaryOf, nameOf, numberOf } from '../../object/objectValues.ts';
+import { dictionaryOf, nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledCount } from '../keptStateScale.ts';
 
+import { quotedName } from './renderWarnings.ts';
 import { referenceSubject } from './warningSubject.ts';
 
 const ANNOTS = pdfName('Annots').bytes;
@@ -54,7 +56,8 @@ interface Tally {
  * ISO 32000-1:2008, 12.5.5 and Table 164 leave drawing an annotation without an appearance to the reader, so nothing is drawn for one and it is reported instead.
  * A Popup and a Link with no visible border are not counted, since they draw nothing without an appearance: a Link's border is visible when its colour C is not the empty array, which Table 164 makes transparent, and its border style dictionary BS, which makes Border ignored when present (Table 164) and is absent when null (7.3.7) or unreadable, has a width W other than 0 (1 by default, Table 166), or else when its Border array has a width other than 0, `[0 0 1]` by default (Table 164; 12.5.4: "If neither the Border nor the BS entry is present, the border shall be drawn as a solid line with a width of 1 point").
  * A widget whose Rect has no width or no height is not counted either, since any appearance is mapped onto that Rect (12.5.5), and neither is a signature field's widget with no appearance that can be drawn that is written to be invisible, whether or not the interactive form sets NeedAppearances, its NoView flag set (12.5.3, Table 165; its Rect empty is the case above, and a Hidden annotation is shown in no annotations mode), its field type FT being Sig on the widget or inherited from a parent field (12.7.3.1, Table 220).
- * It keeps whether the field type is Sig for at most 1,024 parent fields, about 65 bytes each, whatever the length of the type's name, and charges 16 processed bytes for each step a widget's Parent chain takes to a parent field.
+ * A subtype is named by its first 256 bytes, and subtypes alike in those are counted as one, so that annotations sharing a name of any length each read at most 256 bytes of it.
+ * It keeps whether the field type is Sig for at most 1,024 parent fields, about 65 bytes each, whatever the length of the type's name, and charges 16 processed bytes for each step a widget's Parent chain takes to a parent field and the bytes of an AS name it looks up in an appearance subdictionary.
  */
 export class MissingAppearances {
   private readonly document: DocumentInternals;
@@ -88,12 +91,12 @@ export class MissingAppearances {
       return;
     }
     const annotation = dictionaryOf(this.read(this.annotationsOf()[event.index]));
-    const subtype = nameOf(this.read(annotation?.get(SUBTYPE)));
-    if (subtype === 'Popup' || (subtype === 'Link' && annotation !== undefined && !this.borderVisible(annotation))) {
+    const subtype = this.read(annotation?.get(SUBTYPE));
+    if (nameEquals(subtype, 'Popup') || (nameEquals(subtype, 'Link') && annotation !== undefined && !this.borderVisible(annotation))) {
       return;
     }
     if (
-      subtype === 'Widget' &&
+      nameEquals(subtype, 'Widget') &&
       annotation !== undefined &&
       (this.emptyRect(annotation) || (!this.drawable(annotation, event.reason) && this.invisibleSignature(annotation)))
     ) {
@@ -105,7 +108,7 @@ export class MissingAppearances {
       this.tallies.set(event.reason, tally);
     }
     tally.count++;
-    const name = subtype ?? 'no Subtype';
+    const name = subtype?.kind === 'name' ? quotedName(subtype.bytes) : 'no Subtype';
     if (!tally.subtypes.includes(name)) {
       if (tally.subtypes.length < MAX_NAMED_SUBTYPES) {
         tally.subtypes.push(name);
@@ -190,7 +193,7 @@ export class MissingAppearances {
     let appearance = resolved;
     if (resolved?.kind === 'dictionary') {
       const state = this.read(annotation.get(APPEARANCE_STATE));
-      appearance = state?.kind === 'name' ? this.read(resolved.entries.get(state.bytes)) : undefined;
+      appearance = state?.kind === 'name' ? this.read(appearanceOfState(resolved.entries, state.bytes)) : undefined;
     }
     const rect = this.read(annotation.get(RECT));
     return (

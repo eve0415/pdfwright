@@ -161,7 +161,7 @@ const transcodeCompressedInline = (config: InlineConfig, entries: InlineEntries,
   // This conversion of this inline image, charged at its declared size before the JPEG is parsed.
   const read = { image: {}, declared: 3 * width * height, encoded: image.data };
   chargeImage(read.image, read.declared);
-  const { jpeg, ambiguousTransform } = decodeJpegRows(
+  const { jpeg, bandBytes, ambiguousTransform } = decodeJpegRows(
     image.data,
     colorTransform === undefined ? { maxRowBytes, maxDecodedBytes } : { maxRowBytes, maxDecodedBytes, colorTransform },
   );
@@ -182,7 +182,7 @@ const transcodeCompressedInline = (config: InlineConfig, entries: InlineEntries,
       }
       yield deflater.finish();
     },
-    { images: [read] },
+    { images: [read], jpeg: { coefficientBytes: jpeg.coefficientBytes, bandBytes } },
   );
   return {
     replacement: undefined,

@@ -5,7 +5,7 @@ import type { KnockoutPart } from '../composite.ts';
 import type { ImageReads } from '../image/imageReads.ts';
 import type { Bounds, DevicePath, FlatPath, GeometryWork, HeldRecords } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
-import type { CoverageMode } from '../scan.ts';
+import type { CoverageMode, ScanCharges } from '../scan.ts';
 import type { PaintColours } from './paintColour.ts';
 import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind, RenderWarningReason } from './renderWarnings.ts';
@@ -22,7 +22,7 @@ import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 import { scanCoverage, scanZeroedCoverage, thinRowMidpoint } from '../scan.ts';
 
-import { chargeModeSteps } from './renderCharges.ts';
+import { chargeModeSteps, EDGE_STEP_BYTES } from './renderCharges.ts';
 
 /** Where paints are composited: a straight-alpha RGBA buffer in the coordinates of a page of `width` by `height` pixels, holding the pixels of `box`, that takes a band of coverage at a time. */
 export interface CompositeTarget {
@@ -205,12 +205,18 @@ export const sampleVisits = (path: FlatPath, band: Bounds, thinSample?: number):
  */
 const sortBytes = (crossings: number): number => crossings * (8 + 31 - Math.clz32(crossings));
 
-const chargeSort = (crossings: number): void => {
-  currentMeter().charge(sortBytes(crossings));
+// What a scan charges the running operation besides its band's cells and, in overlapping mode, its sample-edge visits.
+const SCAN_CHARGES: ScanCharges = {
+  sort: crossings => {
+    currentMeter().charge(sortBytes(crossings));
+  },
+  edges: steps => {
+    currentMeter().charge(steps * EDGE_STEP_BYTES);
+  },
 };
 
 /**
- * Scans `path` into `coverage` over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it, then, in overlapping mode, sortBytes before each full sort of a sample's crossings.
+ * Scans `path` into `coverage` over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it, then, in overlapping mode, sortBytes before each full sort of a sample's crossings, and in accumulate mode EDGE_STEP_BYTES for each piece it cuts the path's edges into, a rectangle filled without its edges having none.
  * scanCoverage reserves its own scratch, released when it returns: in accumulate mode eight bytes per cell of the band, or, for more than 16,384 cells scanned one row at a time, eight bytes per column and 128 bytes for each edge that reaches its rows; in overlapping mode eight bytes per column, 1,036 bytes and 128 bytes for each edge that reaches its rows.
  */
 export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, coverage: Uint8Array, mode: CoverageMode, thinSample?: number): void => {
@@ -218,7 +224,7 @@ export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, 
     surface.charges.visits(sampleVisits(path, band, thinSample));
   }
   surface.charges.cells(bandPixels(band));
-  scanCoverage(path, band, coverage, surface.memory, mode, chargeSort, thinSample);
+  scanCoverage(path, band, coverage, surface.memory, mode, SCAN_CHARGES, thinSample);
 };
 
 /** As chargedScan when `bounds` (`pathBounds(path)`) is already computed and `coverage` is already zero-filled. */
@@ -235,7 +241,7 @@ export const chargedZeroedScan = (
     surface.charges.visits(sampleVisits(path, band, thinSample));
   }
   surface.charges.cells(bandPixels(band));
-  scanZeroedCoverage(path, bounds, band, coverage, surface.memory, mode, chargeSort, thinSample);
+  scanZeroedCoverage(path, bounds, band, coverage, surface.memory, mode, SCAN_CHARGES, thinSample);
 };
 
 /** The coverage of one part of a paint: one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
@@ -313,7 +319,7 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
 /**
  * Computes the coverage of the part `source` builds under `clip`, by its fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the part draws nothing or covers no pixel of the clip and the buffer.
  * The flat path is clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the target's box; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too. While a soft mask's group is drawn, the coverage of the page's partial last column and row is taken as a share of the part on the page (CompositeTarget.partialPage): a clipped path's, once the mask is multiplied in, by stretchPageEdge in the mode it was scanned in, an unclipped one's by the rectangle's area as a share of the page box's.
- * It charges what `source` charges, then the clipping, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited, and while scanning sortBytes before each full sort of a sample's crossings.
+ * It charges what `source` charges, then the clipping, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited, and while scanning sortBytes before each full sort of a sample's crossings or the accumulate mode's EDGE_STEP_BYTES for each piece of an edge.
  * What `source` and clipping make is taken from the memory through one tally as they make it and given back once the coverage is scanned, before `use` is called, a throw included, so that a part whose paths pass the memory's limit is refused with `max-render-bytes` before more of them is made.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when `use` returns, a throw included; the scan's own scratch is reserved on top of it and released before `use` is called.
  */
