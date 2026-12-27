@@ -1112,6 +1112,10 @@ describe('convertPageToItems', () => {
           },
         ],
       });
+      const isolatedPage = (options: Parameters<typeof scene>[0]): SourcePage => ({
+        ...scene(options),
+        entries: '/Group<</S/Transparency/I true/CS/DeviceCMYK>>',
+      });
       const groupsIn = (items: ReadonlyArray<Item>): ReadonlyArray<string> =>
         items.flatMap(item =>
           item.kind === 'group'
@@ -1137,7 +1141,56 @@ describe('convertPageToItems', () => {
           groups: ['Multiply', 'Screen'],
         },
         { case: 'an isolated group in which nothing blends', page: scene({ inner: '/I true', outer: '/I true' }), groups: [] },
+        { case: 'a paint in Multiply on a page whose own group is isolated', page: isolatedPage({ state: '/M gs' }), groups: ['Normal isolated', 'Multiply'] },
+        { case: 'a group in Multiply on a page whose own group is isolated', page: isolatedPage({ drawn: '/M gs' }), groups: ['Normal isolated', 'Multiply'] },
+        { case: 'an isolated group in Normal on a page whose own group is isolated', page: isolatedPage({ inner: '/I true' }), groups: [] },
       ];
+
+      it.each([
+        ['a paint in Multiply', { state: '/M gs' }],
+        ['a group in Multiply', { drawn: '/M gs' }],
+      ])('refuses %s on a page whose own group is a knockout one', (_, options) => {
+        const page = { ...scene(options), entries: '/Group<</S/Transparency/I true/K true/CS/DeviceCMYK>>' };
+        const [placed] = convert(page).placements;
+        expect([groupsIn(placed?.item?.items ?? []), placed?.refused.map(({ construct }) => construct)]).toStrictEqual([[], ['knockout']]);
+      });
+
+      it.each([
+        ['inside the text', '/M gs BT /T 10 Tf (A) Tj ET', '/X Do', `${CMYK} 0 0 1000 1000 re f`],
+        ['around the text', '/M gs /X Do', '0 0 1000 1000 re f', `${CMYK} BT /T 10 Tf (A) Tj ET`],
+      ])('refuses the paint of a Type 3 glyph under a group in Multiply %s', (_, content, glyph, drawn) => {
+        const resources = `${MULTIPLY}/Font<</T 6 0 R>>/XObject<</X 5 0 R>>`;
+        const page = {
+          content,
+          resources,
+          objects: [
+            {
+              number: 5,
+              body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<</Font<</T 6 0 R>>>>/Group<</S/Transparency>>`, drawn),
+            },
+            {
+              number: 6,
+              body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 7 0 R>>/Encoding<</Differences[65/a]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources<</XObject<</X 5 0 R>>>>>>',
+            },
+            { number: 7, body: streamBody('', `1000 0 d0 ${glyph}`) },
+          ],
+        };
+        expect(convert(page).placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'text-transparency', count: 1 }], approximated: [] }]);
+      });
+
+      it.each([
+        ['Normal', ''],
+        ['Multiply', '/M gs'],
+      ])('keeps the fill under an opaque stroke it refuses in a group in %s', (_, state) => {
+        expect(
+          convert({
+            content: `${state} /X Do`,
+            resources: `${MULTIPLY}/XObject<</X 5 0 R>>`,
+            objects: [form('/Group<</S/Transparency>>/Resources<</ExtGState<</F<</ca 0.5/CA 1>>>>>>', `/F gs ${CMYK} 1 0 0 RG 0 0 10 10 re B`)],
+          }).placements[0]?.refused,
+        ).toStrictEqual([{ construct: 'color-space', count: 1 }]);
+      });
+
       it.each(SCENES)('keeps for $case the groups that change what it mixes with', ({ page, groups }) => {
         expect(groupsIn(convert(page).placements[0]?.item?.items ?? [])).toStrictEqual(groups);
       });

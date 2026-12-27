@@ -12,7 +12,7 @@ import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
 import { isCodedBlendMode } from '../syntax/blendModeCodes.ts';
 
-import { BlendingSpaces } from './blendingSpaces.ts';
+import { BlendingSpaces, pageGroupOf } from './blendingSpaces.ts';
 import { ClipChains, containersOf } from './clipChains.ts';
 import { convertColour, paintedColour } from './colours.ts';
 import { glyphRefusal } from './convertText.ts';
@@ -26,12 +26,15 @@ const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' 
 const KNOCKOUT: PageRefusal = { kind: 'refused', construct: 'knockout' };
 const SPOT_IDENTITY: PageRefusal = { kind: 'refused', construct: 'spot-identity' };
 
-// How a paint composites as one object, or the refusal of one that a blend mode without a confirmed native code or a knockout group composites otherwise than the items would.
-const compositingOf = ({ alphaConstant, ownBlendMode, transparencyGroups }: GeometryPaint): Compositing | PageRefusal => {
+// How a paint composites as one object, or the refusal of one that a blend mode without a confirmed native code or a knockout group composites otherwise than the items would. In a page whose own group is a knockout one, what blends mixes with the empty backdrop of the page and not with the paints below it (ISO 32000-1:2008, 11.4.6).
+const compositingOf = ({ alphaConstant, ownBlendMode, transparencyGroups }: GeometryPaint, pageKnockout: boolean): Compositing | PageRefusal => {
   if (!isCodedBlendMode(ownBlendMode) || !transparencyGroups.every(group => isCodedBlendMode(group.blendMode))) {
     return { kind: 'refused', construct: 'blend-mode' };
   }
-  return transparencyGroups.some(group => group.knockout) ? KNOCKOUT : { alpha: Math.min(1, alphaConstant), blendMode: ownBlendMode };
+  const blends = ownBlendMode !== 'Normal' || transparencyGroups.some(group => group.blendMode !== 'Normal');
+  return transparencyGroups.some(group => group.knockout) || (pageKnockout && blends)
+    ? KNOCKOUT
+    : { alpha: Math.min(1, alphaConstant), blendMode: ownBlendMode };
 };
 
 // An image's samples are what the converter reads, so the walk's not reading them refuses nothing, and a blend mode leaves the colour a paint deposits known.
@@ -60,36 +63,41 @@ const altersFill = (document: LoadedDocument, paint: GeometryPaint, fill: PageFi
 // Whether what lies below a paint, drawn in tiling cells and in transparency groups past the first `groups`, may show where it paints: it, a cell or a group is at an alpha below 1, it is under a soft mask, its own or its image's, or blended, or it or a cell overprints. A cell is judged paint by paint, not by what its paints cover together.
 const showsThrough = (document: LoadedDocument, paint: GeometryPaint, groups: number): boolean =>
   [paint, ...paint.cells].some(({ alphaConstant, overprint }) => alphaConstant < 1 || overprint) ||
-  paint.transparencyGroups.slice(groups).some(({ alpha }) => alpha < 1) ||
-  paint.blendMode !== 'Normal' ||
+  paint.transparencyGroups.slice(groups).some(({ alpha, blendMode }) => alpha < 1 || blendMode !== 'Normal') ||
+  paint.ownBlendMode !== 'Normal' ||
   paint.softMasked ||
   (paint.image !== undefined && hasSoftMask(document, paint.image));
 
-// ISO 32000-1:2008, 11.4.5 and 11.7.4.3: an overprinting paint leaves the plates it does not mark as its group's backdrop holds them. The backdrop of an isolated group is empty, so the group knocks out what lies below it on the page, where the paint drawn without the group would leave the page's plates. A blend mode other than Normal mixes a paint, or a group as a whole, with that same backdrop (11.4.2). Only the innermost isolated group around a paint or a group gives it its backdrop.
-const backdropGroups = (draws: ReadonlyArray<PageDraw>): ReadonlySet<PaintTransparencyGroup> => {
+// ISO 32000-1:2008, 11.4.5 and 11.7.4.3: an overprinting paint leaves the plates it does not mark as its group's backdrop holds them. The backdrop of an isolated group is empty, so the group knocks out what lies below it on the page, where the paint drawn without the group would leave the page's plates. A blend mode other than Normal mixes a paint, or a group as a whole, with that same backdrop (11.4.2). Only the innermost isolated group around a paint or a group gives it its backdrop, `page` around all of them where the page's own group is isolated; an overprinting paint in no other group still leaves the plates below the placement.
+const backdropGroups = (draws: ReadonlyArray<PageDraw>, page: PaintTransparencyGroup | undefined): ReadonlySet<PaintTransparencyGroup> => {
   const backdrops = new Set<PaintTransparencyGroup>();
-  const keep = (around: ReadonlyArray<PaintTransparencyGroup>): void => {
-    const group = around.findLast(({ isolated }) => isolated);
+  const keep = (around: ReadonlyArray<PaintTransparencyGroup>, outermost: PaintTransparencyGroup | undefined): void => {
+    const group = around.findLast(({ isolated }) => isolated) ?? outermost;
     if (group !== undefined) {
       backdrops.add(group);
     }
   };
+  const overprinted = new Set<ReadonlyArray<PaintTransparencyGroup>>();
+  const blended = new Set<ReadonlyArray<PaintTransparencyGroup>>();
   const read = new Set<ReadonlyArray<PaintTransparencyGroup>>();
-  const readBlended = new Set<ReadonlyArray<PaintTransparencyGroup>>();
   for (const draw of draws) {
     if (draw.kind === 'refused') {
       continue;
     }
     const { groups } = draw.chain;
-    if ((draw.blendMode !== 'Normal' || (draw.kind !== 'image' && draw.overprint)) && !read.has(groups)) {
-      read.add(groups);
-      keep(groups);
+    if (draw.kind !== 'image' && draw.overprint && !overprinted.has(groups)) {
+      overprinted.add(groups);
+      keep(groups, undefined);
     }
-    if (!readBlended.has(groups)) {
-      readBlended.add(groups);
+    if (draw.blendMode !== 'Normal' && !blended.has(groups)) {
+      blended.add(groups);
+      keep(groups, page);
+    }
+    if (!read.has(groups)) {
+      read.add(groups);
       for (const [at, { blendMode }] of groups.entries()) {
         if (blendMode !== 'Normal') {
-          keep(groups.slice(0, at));
+          keep(groups.slice(0, at), page);
         }
       }
     }
@@ -116,6 +124,8 @@ export class PageReader {
   private readonly document: LoadedDocument;
   private readonly reads: ImageReads;
   private readonly blending: BlendingSpaces;
+  // The page's own group, around every paint.
+  private readonly pageGroup: PaintTransparencyGroup;
   // The page's space to model coordinates under each placement.
   private readonly matrices: ReadonlyArray<AffineMatrix>;
   // Each image XObject read, by its object number and generation, and the colours the image masks among them are painted in.
@@ -140,6 +150,7 @@ export class PageReader {
     this.reads = reads;
     this.maskColours = new MaskColours(reads);
     this.blending = new BlendingSpaces(document, pageIndex);
+    this.pageGroup = pageGroupOf(document, pageIndex);
   }
 
   read(paint: GeometryPaint): void {
@@ -217,6 +228,10 @@ export class PageReader {
     if ((text || sources.has('type3-glyph')) && (paint.alphaConstant < 1 || paint.ownBlendMode !== 'Normal')) {
       return { kind: 'refused', construct: 'text-transparency' };
     }
+    // A Type 3 glyph's procedure can draw a group in the blend mode of the text, which the groups do not tell from one around the text, and the walk judges the colours of a d1 glyph only in Normal.
+    if (sources.has('type3-glyph') && (paint.blendMode !== 'Normal' || paint.transparencyGroups.some(({ blendMode }) => blendMode !== 'Normal'))) {
+      return { kind: 'refused', construct: 'text-transparency' };
+    }
     // A text paint the walk could not resolve, as a Type 3 glyph whose procedure cannot be read, has no glyphs and is refused below for the walk's reason.
     const colour = paintedColour(paint);
     const glyphs = text && colour !== undefined ? glyphRefusal(paint.glyphs) : undefined;
@@ -251,7 +266,7 @@ export class PageReader {
     if (shape === undefined || transform === undefined) {
       return undefined;
     }
-    const compositing = compositingOf(paint);
+    const compositing = compositingOf(paint, this.pageGroup.knockout);
     if ('construct' in compositing) {
       return compositing;
     }
@@ -329,7 +344,7 @@ export class PageReader {
     if (paint.image === undefined) {
       return { kind: 'refused', construct: 'inline-image' };
     }
-    const compositing = compositingOf(paint);
+    const compositing = compositingOf(paint, this.pageGroup.knockout);
     if ('construct' in compositing) {
       return compositing;
     }
@@ -423,8 +438,9 @@ export class PageReader {
   containers(surroundings: Surroundings): Chain {
     let chain = this.chains.get(surroundings);
     if (chain === undefined) {
-      this.backdrops ??= backdropGroups(this.draws);
-      chain = containersOf(surroundings, this.backdrops);
+      const { pageGroup } = this;
+      this.backdrops ??= backdropGroups(this.draws, pageGroup.isolated ? pageGroup : undefined);
+      chain = containersOf({ clip: surroundings.clip, groups: [pageGroup, ...surroundings.groups] }, this.backdrops);
       this.chains.set(surroundings, chain);
     }
     return chain;
