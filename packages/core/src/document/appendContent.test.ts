@@ -20,6 +20,7 @@ import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { renderPage } from '../render/renderPage.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -443,14 +444,13 @@ describe('appending page content', () => {
         builder.image(image, [10, 0, 0, 10, 0, 0]);
       });
     }
-    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 6 0 R>>>>/Contents[9 0 R 7 0 R 10 0 R 8 0 R]>>');
+    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 6 0 R>>>>/Contents[7 0 R 8 0 R]>>');
     expect([document.get(pdfReference(5, 0)).kind, object(document, 6).includes('/SMask 5 0 R')]).toStrictEqual(['stream', true]);
   });
 });
 
-// The reason raw content is refused, or 'accepted'.
-const rawOutcome = (raw: string | Uint8Array, isolate: boolean): string => {
-  const document = load(page('/Contents 4 0 R/Resources<<>>'));
+// The reason a document refuses raw content on its first page, or 'accepted'.
+const rawAppend = (document: LoadedDocument, raw: string | Uint8Array, isolate: boolean): string => {
   try {
     document.page(0).appendContent(typeof raw === 'string' ? latin1Bytes(raw) : raw, { isolate });
   } catch (error: unknown) {
@@ -458,6 +458,8 @@ const rawOutcome = (raw: string | Uint8Array, isolate: boolean): string => {
   }
   return 'accepted';
 };
+
+const rawOutcome = (raw: string | Uint8Array, isolate: boolean): string => rawAppend(load(page('/Contents 4 0 R/Resources<<>>')), raw, isolate);
 
 // The outcome of appending built content, as the class and reason of the error or 'accepted'.
 const builtOutcome = (document: LoadedDocument, render: (builder: ContentBuilder) => void): string => {
@@ -521,6 +523,7 @@ const drawImage =
 const placeGroup = (document: LoadedDocument): void => {
   const group = document.group({ bbox: rect(pt(0), pt(0), pt(1), pt(1)) }, builder => {
     builder.path(path => path.rect(0, 0, 1, 1));
+    builder.fill('nonzero');
   });
   document.page(0).appendContent(builder => {
     builder.group(group, [1, 0, 0, 1, 0, 0]);
@@ -542,6 +545,23 @@ describe('raw content checks', () => {
     ['a save left open without isolation', 'q 2 w', false, unchecked],
     ['one restore too few', 'q q Q', true, unchecked],
     ['two balanced saves', 'q q Q Q', true, 'accepted'],
+    ['a path neither painted nor clipped', '0 0 20 20 re', true, unchecked],
+    ['a path neither painted nor clipped without isolation', '0 0 20 20 re', false, unchecked],
+    ['a clip whose path is not ended', '0 0 20 20 re W', true, unchecked],
+    ['a path ended without painting', '0 0 20 20 re n', true, 'accepted'],
+    ['a text object left open', 'BT', true, unchecked],
+    ['a text object begun in another', 'BT BT ET', true, unchecked],
+    ['an ET with no text object', 'ET', true, unchecked],
+    ['a whole text object', 'BT ET', true, 'accepted'],
+    ['a marked-content sequence left open', '/A BMC', true, unchecked],
+    ['one marked-content sequence of two left open', '/A BMC /B <</MCID 0>> BDC EMC', true, unchecked],
+    ['an EMC with no sequence', 'EMC', true, unchecked],
+    ['nested marked-content sequences', '/A BMC /B <</MCID 0>> BDC EMC EMC', true, 'accepted'],
+    ['an inline image', 'BI /W 1 /H 1 /BPC 8 /CS /G ID a EI', true, 'accepted'],
+    ['an inline image with no EI', 'BI /W 1 /H 1 /BPC 8 /CS /G ID a', true, unchecked],
+    ['an inline image whose EI follows its data directly', 'BI /W 1 /H 1 /BPC 8 /CS /G ID aEI', true, 'accepted'],
+    ['an inline image whose only EI runs into another character', 'BI /W 1 /H 1 /BPC 8 /CS /G ID a EIq', true, unchecked],
+    ['an inline image with no ID', 'BI /W 1 1 w', true, unchecked],
     ['an unterminated string', '(unterminated', true, unchecked],
     ['arrays nested past the parse limit', '['.repeat(300), true, unchecked],
     ['a line width without isolation', '1 w', false, 'accepted'],
@@ -703,13 +723,14 @@ describe('appending built content', () => {
     const document = load(page('/Resources<<>>'));
     const group = document.group({ bbox: rect(pt(0), pt(0), pt(1), pt(1)) }, builder => {
       builder.path(path => path.rect(0, 0, 1, 1));
+      builder.fill('nonzero');
     });
     for (let round = 0; round < 2; round++) {
       document.page(0).appendContent(builder => {
         builder.group(group, [1, 0, 0, 1, 0, 0]);
       });
     }
-    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Fm1 5 0 R>>>>/Contents[8 0 R 6 0 R 9 0 R 7 0 R]>>');
+    expect(object(document, 3)).toBe('<</Type/Page/Parent 2 0 R/Resources<</XObject<</Fm1 5 0 R>>>>/Contents[6 0 R 7 0 R]>>');
     expect([content(document, 6), content(document, 7)]).toStrictEqual(['q\nq\n1 0 0 1 0 0 cm\n/Fm1 Do\nQ\nQ\n', 'q\nq\n1 0 0 1 0 0 cm\n/Fm1 Do\nQ\nQ\n']);
   });
 
@@ -718,6 +739,7 @@ describe('appending built content', () => {
     const box = rect(pt(0), pt(0), pt(1), pt(1));
     const inner = document.group({ bbox: box }, builder => {
       builder.path(path => path.rect(0, 0, 1, 1));
+      builder.fill('nonzero');
     });
     const outer = document.group({ bbox: box }, builder => {
       builder.group(inner, [1, 0, 0, 1, 0, 0]);
@@ -730,6 +752,209 @@ describe('appending built content', () => {
       '<</Type/Page/Parent 2 0 R/Resources<</XObject<</Fm1 6 0 R/Fm2 5 0 R>>>>/Contents 7 0 R>>',
       '<</Fm1 5 0 R>>',
     ]);
+  });
+});
+
+// A page of 20 by 20 points with one content stream for each of `streams`, before anything is appended.
+const pageWith = (...streams: ReadonlyArray<string>): LoadedDocument =>
+  load([
+    { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 20 20]>>' },
+    { number: 3, body: `<</Type/Page/Parent 2 0 R/Resources<<>>/Contents[${streams.map((_, index) => `${String(4 + index)} 0 R`).join(' ')}]>>` },
+    ...streams.map((stream, index) => ({ number: 4 + index, body: streamBody('', stream) })),
+  ]);
+
+// The reason an append that draws nothing is refused on a page with these streams, or the page's content after it.
+const contentAfter = (...existing: ReadonlyArray<string>): string => {
+  const document = pageWith(...existing);
+  const outcome = builtOutcome(document, () => undefined);
+  return outcome === 'accepted' ? pageContent(document, 0) : outcome;
+};
+
+// Whether a byte of a 20 by 20 render lies in the square 10 10 5 5: rows 5 to 9 from the top and columns 10 to 14.
+const inSquare = (index: number): boolean => {
+  const [column, row] = [Math.floor(index / 4) % 20, Math.floor(index / 80)];
+  return column >= 10 && column < 15 && row >= 5 && row < 10;
+};
+
+const drawn =
+  (width: number) =>
+  (content: ContentBuilder): void => {
+    content.lineWidth(width);
+  };
+
+describe('isolating the page’s own content', () => {
+  // ISO 32000-1:2008, 8.4.2: q and Q occur in balanced pairs; a path is outside the graphics state (8.4.1), a text object ends with ET (9.4.1), and a marked-content sequence begun in a text object ends in it (14.6.1).
+  it.each([
+    ['balanced content', 'q 1 w Q', 'q\n', 'Q\n'],
+    ['a save left open after a transform', '.5 0 0 .5 0 0 cm q', 'q\n', 'Q\nQ\n'],
+    ['one restore too many before a transform', 'Q .5 0 0 .5 0 0 cm', 'q\nq\n', 'Q\n'],
+    ['restores too many and a save left open', 'q Q Q Q q', 'q\nq\nq\n', 'Q\nQ\n'],
+    ['a path not painted', '0 0 20 20 re', 'q\n', 'n\nQ\n'],
+    ['a text object left open', 'BT 1 0 0 1 5 5 Tm', 'q\n', 'ET\nQ\n'],
+    ['marked content left open outside and inside a text object', '/A BMC /B BMC BT /C BMC', 'q\n', 'EMC\nET\nEMC\nEMC\nQ\n'],
+    ['ends of nothing it began', 'EMC ET', 'q\n', 'Q\n'],
+    ['an operator in a string and in a comment', '(q) pop % q', 'q\n', 'Q\n'],
+  ])('ends what %s leaves open', (_, existing, before, after) => {
+    expect(contentAfter(existing)).toBe(`${before}${existing}\n${after}q\nQ\n`);
+  });
+
+  // ISO 32000-1:2008, 8.9.7: BI and ID bracket an image's parameters, and its data lies between ID and EI, so what follows an image without one of them is read as part of it.
+  it.each([
+    ['an inline image', ['BI /W 1 /H 1 /BPC 8 /CS /G ID a EI q'], 'q\nBI /W 1 /H 1 /BPC 8 /CS /G ID a EI q\nQ\nQ\nq\nQ\n'],
+    ['an inline image with no EI', ['BI /W 1 /H 1 /BPC 8 /CS /G ID a'], 'ValidationError page-content-unchecked'],
+    ['an inline image with no EI before another stream', ['BI /W 1 /H 1 /BPC 8 /CS /G ID a', ' q Q'], 'ValidationError page-content-unchecked'],
+    [
+      'an inline image whose EI is in a later stream',
+      ['BI /W 3 /H 1 /BPC 8 /CS /G ID a', ' q', ' EI q'],
+      'q\nBI /W 3 /H 1 /BPC 8 /CS /G ID a q EI q\nQ\nQ\nq\nQ\n',
+    ],
+    ['an inline image with no ID', ['BI /W 1'], 'ValidationError page-content-unchecked'],
+    ['an inline image with an operator before any ID', ['BI /W 1 1 w EI'], 'ValidationError page-content-unchecked'],
+  ])('isolates content with %s or refuses it', (_, streams, expected) => {
+    expect(contentAfter(...streams)).toBe(expected);
+  });
+
+  it('follows the content across the streams of the page', () => {
+    const document = pageWith('q 2 0 0 2 0 0 cm', '\nQ q', '\n0 0 5 5 re');
+    document.page(0).appendContent(latin1Bytes('n'));
+    expect(pageContent(document, 0)).toBe('q\nq 2 0 0 2 0 0 cm\nQ q\n0 0 5 5 re\nn\nQ\nQ\nn');
+  });
+
+  // ISO 32000-1:2008, Annex C, Table C.1: at most 28 levels of q.
+  it('wraps the page’s own content once however often content is appended', () => {
+    const document = pageWith('1 w');
+    for (let width = 2; width <= 41; width++) {
+      document.page(0).appendContent(drawn(width));
+    }
+    const appended = Array.from({ length: 40 }, (_, index) => `q\n${String(index + 2)} w\nQ\n`);
+    expect(pageContent(document, 0)).toBe(`q\n1 w\nQ\n${appended.join('')}`);
+  });
+
+  // Raw content is written as given, so the next append isolates it, alone.
+  it('wraps raw content once each and drawn content never', () => {
+    const document = pageWith('1 w');
+    const add = document.page(0);
+    add.appendContent(latin1Bytes('2 w'));
+    add.appendContent(latin1Bytes('3 w'), { isolate: false });
+    add.appendContent(drawn(4), { isolate: false });
+    add.appendContent(latin1Bytes('5 w'));
+    add.appendContent(drawn(6));
+    add.appendContent(drawn(7), { isolate: false });
+    add.appendContent(drawn(8));
+    expect(pageContent(document, 0)).toBe('q\n1 w\nQ\nq\n2 w\n3 w\nq\n4 w\nQ\n\nQ\nq\n5 w\nQ\nq\n6 w\nQ\n\nq\n7 w\nQ\nq\n8 w\nQ\n');
+  });
+
+  it.each<[string, (document: LoadedDocument) => void, string]>([
+    [
+      'a stream it isolated is replaced',
+      document => {
+        document.replaceStreamData(pdfReference(4, 0), latin1Bytes('9 w q'), { filter: 'FlateDecode' });
+      },
+      'q\nq\n9 w q\nQ\nq\n2 w\nQ\n\nQ\nQ\nq\n3 w\nQ\n',
+    ],
+    [
+      'its Contents is cut short',
+      document => {
+        const value = document.get(pdfReference(3, 0));
+        if (value.kind === 'dictionary') {
+          value.entries.set(pdfName('Contents').bytes, pdfReference(4, 0));
+          document.set(pdfReference(3, 0), value);
+        }
+      },
+      'q\n1 w\nQ\nq\n3 w\nQ\n',
+    ],
+    [
+      'an unrelated object is added',
+      document => {
+        document.object(pdfName('Other'));
+      },
+      'q\n1 w\nQ\nq\n2 w\nQ\nq\n3 w\nQ\n',
+    ],
+  ])('reads the page’s content again only when an edit changed it, as when %s', (_, edit, expected) => {
+    const document = pageWith('1 w');
+    document.page(0).appendContent(drawn(2));
+    edit(document);
+    document.page(0).appendContent(drawn(3));
+    expect(pageContent(document, 0)).toBe(expected);
+  });
+
+  // ISO 32000-1:2008, Annex C, Table C.1: 28 levels, one of them the q every isolation writes.
+  it.each([
+    ['27 restores too many', 'Q '.repeat(27), `${'q\n'.repeat(28)}${'Q '.repeat(27)}\nQ\nq\nQ\n`],
+    ['28 restores too many', 'Q '.repeat(28), 'ValidationError page-content-unchecked'],
+    ['a string that does not end', '1 w (abc', 'ValidationError page-content-unchecked'],
+  ])('isolates content with %s or refuses it', (_, existing, expected) => {
+    expect(contentAfter(existing)).toBe(expected);
+  });
+
+  // The default maxNesting is 256, an operator takes at most 16,384 operands, an array holds at most 16,384 values with itself counted, and a token at most 65,536 bytes.
+  it.each([
+    ['nested arrays', (count: number): string => `${'['.repeat(count)}${']'.repeat(count)} TJ`, 256],
+    ['operands', (count: number): string => `${'0 '.repeat(count)}w`, 16_384],
+    ['values in an array', (count: number): string => `[${'0 '.repeat(count - 1)}] TJ`, 16_384],
+    ['bytes in a token', (count: number): string => `/${'a'.repeat(count - 1)} gs`, 65_536],
+  ])('isolates content at the limit on %s and refuses content past it', (_, existing, limit) => {
+    expect([limit, limit + 1].map(count => contentAfter(existing(count)))).toStrictEqual([
+      `q\n${existing(limit)}\nQ\nq\nQ\n`,
+      'ValidationError page-content-unchecked',
+    ]);
+  });
+
+  it('decodes no more of the page’s content than maxDecodedBytes', () => {
+    const source = pageWith('1 w', '\n2 w').save().toBytes();
+    const append = (maxDecodedBytes: number): void => {
+      loadDocument(source, { maxDecodedBytes }).page(0).appendContent(latin1Bytes('n'));
+    };
+    expect(() => {
+      append(7);
+    }).not.toThrow();
+    expect(() => {
+      append(6);
+    }).toThrow(ResourceLimitError);
+    expect(() => {
+      append(6);
+    }).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('refuses a page with a stream it cannot decode, leaving the page as it was, unless asked not to isolate', () => {
+    const document = load([...page('/Contents 9 0 R/Resources<<>>'), { number: 9, body: streamBody('/Filter/Unknown', 'abc') }]);
+    const before = object(document, 3);
+    expect([rawAppend(document, 'n', true), object(document, 3), rawAppend(document, 'n', false), object(document, 3)]).toStrictEqual([
+      'ValidationError page-content-unchecked',
+      before,
+      'accepted',
+      '<</Type/Page/Parent 2 0 R/Contents[9 0 R 10 0 R]/Resources<<>>>>',
+    ]);
+  });
+
+  it('compresses the operators that end very many saves', () => {
+    const document = pageWith('q '.repeat(10_000));
+    document.page(0).appendContent(latin1Bytes('n'));
+    expect([pageContent(document, 0), document.save().toBytes().length < 25_000]).toStrictEqual([`q\n${'q '.repeat(10_000)}\n${'Q\n'.repeat(10_001)}n`, true]);
+  });
+
+  describe('properties', () => {
+    it('draws appended content in the initial state over whatever the page draws', async () => {
+      const operators = ['q', 'Q', '.5 0 0 .5 3 3 cm', '0 0 8 8 re W n', 'BT', 'ET', '/A BMC', 'EMC', '0 0 12 6 re', 'f', '1 0 0 rg'];
+      await fc.assert(
+        fc.property(fc.array(fc.constantFrom(...operators), { maxLength: 14 }), fc.integer({ min: 0, max: 14 }), (existing, cut) => {
+          const document = pageWith(existing.slice(0, cut).join(' '), `\n${existing.slice(cut).join(' ')}`);
+          const before = renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba;
+          document.page(0).appendContent(latin1Bytes('0 0 1 rg 10 10 5 5 re f'));
+          const after = renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba;
+          // An unmatched Q restores the page's first state once a q stands before the content, where a reader ignored it before, so only the square is told then.
+          let depth = 0;
+          const unmatched = existing.some(operator => {
+            depth += operator === 'q' ? 1 : operator === 'Q' ? -1 : 0;
+            return depth < 0;
+          });
+          const blue = [0, 0, 255, 255];
+          const expected = Array.from(before, (value, index) => (inSquare(index) ? blue[index % 4] : value));
+          const shown = Array.from(after, (value, index) => (unmatched && !inSquare(index) ? expected[index] : value));
+          expect(shown).toStrictEqual(expected);
+        }),
+      );
+    });
   });
 });
 
@@ -782,7 +1007,7 @@ describe('appending to malformed pages', () => {
       outcome(() => object(saved, 9)),
       outcome(() => objectText({ kind: 'dictionary', entries: saved.page(0).resources() })),
     ]).toStrictEqual([
-      'q\nq\n0 0 m 10 10 l S\nQ\n0 0 m 5 5 l S\nQ\nq\n0 0 0 1 k\n0 0 10 10 re\nf\nQ\n',
+      'q\n0 0 m 10 10 l S\nQ\nq\n0 0 m 5 5 l S\nQ\nq\n0 0 0 1 k\n0 0 10 10 re\nf\nQ\n',
       expect.stringMatching(/\/Resources 9 0 R>>$/u),
       outcome(() => object(loadDocument(bytes), 9)),
       'ParseError',

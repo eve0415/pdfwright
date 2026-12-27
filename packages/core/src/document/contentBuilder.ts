@@ -17,11 +17,13 @@ import type { PdfOptionalContentGroup } from './writeOptionalContent.ts';
 
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionReader } from '../error/optionReader.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { decimalRational, formatRational } from '../number/decimal.ts';
 import { formatNumber } from '../number/formatNumber.ts';
 
+import { copyColor, inColorRange } from './color.ts';
 import { arcCommands, ellipseCommands } from './pathShape.ts';
 import { writeTextObject } from './textObject.ts';
 
@@ -68,11 +70,11 @@ export interface GraphicsStateOptions {
     | 'Saturation'
     | 'Color'
     | 'Luminosity';
-  /** Whether fills overprint underlying separations. */
+  /** Whether fills overprint underlying separations; a value that is not a boolean is refused as an unknown `blendMode` is, with argument `options.overprintFill`. */
   overprintFill?: boolean;
-  /** Whether strokes overprint underlying separations. */
+  /** Whether strokes overprint underlying separations; a value that is not a boolean is refused with argument `options.overprintStroke`. */
   overprintStroke?: boolean;
-  /** PDF overprint mode 0 or 1. */
+  /** PDF overprint mode 0 or 1 (ISO 32000-1:2008, 8.4.5, Table 58); any other value is refused with argument `options.overprintMode`. */
   overprintMode?: 0 | 1;
   /** Masks subsequent painting, or stops with `'None'`. A luminosity mask whose group has no `colorSpace`, and a `backdrop` that is not a colour of it, throw ValidationError with reason `soft-mask`, and a group of another document throws ValidationError. */
   softMask?: SoftMask | 'None';
@@ -103,7 +105,7 @@ export interface WhiteRequirement {
 
 /**
  * Acknowledgment for paint that may disappear under white overprint; omission is false, and unacknowledged cases raise ValidationError with reason `invisible-overprint` under ISO 32000-1:2008, 8.6.7.
- * All-zero DeviceCMYK counts as white, and so does an all-zero colour in a four-component ICCBased space, on the assumption of a reader that converts that space to its CMYK device, where 8.6.5.7 and 8.6.7 apply overprint mode 1 to it; a reader that does not lets the zero paint knock out (11.7.4.3, Table 148).
+ * All-zero DeviceCMYK, its components taken as written with the content's fraction digits, counts as white, and so does an all-zero colour in a four-component ICCBased space, on the assumption of a reader that converts that space to its CMYK device, where 8.6.5.7 and 8.6.7 apply overprint mode 1 to it; a reader that does not lets the zero paint knock out (11.7.4.3, Table 148).
  */
 export interface PaintOptions {
   /** Allows painting that overprint settings may make invisible. */
@@ -165,7 +167,7 @@ export interface PathBuilder {
   arc: (...shape: [cx: ContentNumber, cy: ContentNumber, r: ContentNumber, startAngle: number, sweepAngle: number]) => PathBuilder;
 }
 
-/** Writes page or form graphics operators, including paths, colour, images, and groups; invalid numeric or paint states raise ValidationError, including reason `invisible-overprint`, under ISO 32000-1:2008, 8.4–8.7. */
+/** Writes page or form graphics operators, including paths, colour, images, and groups; invalid numeric or paint states raise ValidationError, including reason `invisible-overprint`, under ISO 32000-1:2008, 8.4–8.7. Between building a path and painting or clipping it, only `path` may be used, as Figure 9 of 8.2 allows; any other operation throws ValidationError with reason `text-object`, or `optional-content-scope` for `optionalContent`, and writes nothing. A callback that returns with a path neither painted nor clipped is refused with reason `text-object`, as one that leaves a save without its restore is refused. */
 export interface ContentBuilder {
   save: () => void;
   restore: () => void;
@@ -183,13 +185,13 @@ export interface ContentBuilder {
   dash: (array: Array<ContentNumber>, phase: ContentNumber) => void;
   /**
    * Sets the nonstroking colour (ISO 32000-1:2008, 8.6.8); a Separation takes a tint in 0–1, and a device or ICCBased colour none, which throws ValidationError.
-   * An ICCBased colour whose space another document created throws ValidationError with reason `foreign-color-space`, and one whose component count differs from its space's throws reason `color-components`.
+   * An ICCBased colour whose space another document created throws ValidationError with reason `foreign-color-space`, and a device or ICCBased colour with another number of components than its space has, or with a component outside 0 to 1, throws reason `color-components`.
    * A colour of any other kind throws InvalidArgumentError with reason `color-kind`. Nothing is written and the current colour stays when any of these is thrown.
    */
   fillColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
   /** Sets the stroking colour as `fillColor` sets the nonstroking one, with the same refusals. */
   strokeColor: (color: DeviceColor | Separation | IccColor, tint?: number) => void;
-  /** Sets the graphics state parameters `options` names through an ExtGState (ISO 32000-1:2008, 8.4.5); an unknown `blendMode` throws InvalidArgumentError with reason `graphics-state-options`, and nothing is written. */
+  /** Sets the graphics state parameters `options` names through an ExtGState (ISO 32000-1:2008, 8.4.5); an unknown `blendMode` or `overprintMode`, or an overprint flag that is not a boolean, throws InvalidArgumentError with reason `graphics-state-options`, and nothing is written. */
   graphicsState: (options: GraphicsStateOptions) => void;
   /**
    * Paints a gradient over everything the current clipping path admits, in the current user space and without the current colour (ISO 32000-1:2008, 8.7.4.2), so clip to the shape it fills first, inside a `save` and `restore`.
@@ -234,6 +236,9 @@ export interface ContentSession {
 
 const EMPTY_SUMMARY: ContentSummary = { whiteRequirements: [], depth: 0 };
 
+// A condition of a form's paint where the form is placed: what the form set itself, or what it inherits from the caller.
+const settledCondition = (condition: WhiteCondition, caller: WhiteCondition): WhiteCondition => (condition === 'inherited' ? caller : condition);
+
 const INHERITED_TEXT: TextStateKnowledge = { characterSpacing: 'inherited', horizontalScaling: 'inherited', rise: 'inherited', renderMode: 'inherited' };
 
 // ISO 32000-1:2008, 9.3.1, Table 104: character spacing 0, horizontal scaling 100, rise 0 and rendering mode 0 at the start of a page.
@@ -272,6 +277,14 @@ export const softMaskKey = <Group extends object>(
     groups.set(mask.group, ordinal);
   }
   return JSON.stringify([mask.kind, ordinal, mask.backdrop]);
+};
+
+const graphicsStateOption = optionReader('graphicsState', 'graphics-state-options');
+
+const validFlag = (name: string, value: unknown): void => {
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw graphicsStateOption.refused(name, value, 'true or false');
+  }
 };
 
 const validAlpha = (value: number | undefined): boolean => value === undefined || (Number.isFinite(value) && value >= 0 && value <= 1);
@@ -325,6 +338,13 @@ const normalizeGraphicsState = (options: GraphicsStateOptions, state: CurrentGra
   const mode: unknown = options.blendMode;
   if (mode !== undefined && !(typeof mode === 'string' && Object.hasOwn(BLEND_MODES, mode))) {
     throw new InvalidArgumentError('blendMode must be one of the 16 standard blend modes', 'graphics-state-options', 'options.blendMode');
+  }
+  validFlag('overprintFill', options.overprintFill);
+  validFlag('overprintStroke', options.overprintStroke);
+  // ISO 32000-1:2008, 8.4.5, Table 58 and 8.6.7 define overprint modes 0 and 1 alone.
+  const overprintMode: unknown = options.overprintMode;
+  if (overprintMode !== undefined && overprintMode !== 0 && overprintMode !== 1) {
+    throw graphicsStateOption.refused('overprintMode', overprintMode, '0 or 1');
   }
   if (!validAlpha(options.fillAlpha)) {
     throw new ValidationError('fill alpha must be in [0, 1]');
@@ -422,13 +442,18 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       throw new ValidationError('inside a text object only text operations, fillColor, strokeColor and graphicsState may be used', 'text-object');
     }
   };
-  // ISO 32000-1:2008, 8.2, Figure 9 places external objects between path objects.
-  const outsidePath = (): void => {
-    outsideText();
+  // ISO 32000-1:2008, 8.2, Figure 9: only path construction, painting and clipping operators may stand in a path object, so external objects, shadings, text objects and every change of the graphics state stand between path objects.
+  const afterPath = (refusal: string): void => {
+    ensureOpen();
     if (pathOpen) {
-      throw new ValidationError('an XObject cannot be drawn while a path is being constructed; paint or clip it first', 'text-object');
+      throw new ValidationError(`${refusal} while a path is being constructed; paint or clip it first`, 'text-object');
     }
   };
+  const outsidePath = (refusal: string): void => {
+    outsideText();
+    afterPath(refusal);
+  };
+  const STATE_CHANGE = 'the graphics state cannot be saved, restored or changed';
   const betweenPaths = (): void => {
     if (pathOpen) {
       throw new ValidationError('finish the path before crossing an optional content boundary', 'optional-content-scope');
@@ -487,7 +512,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     }
     return name;
   };
-  const paintColor = (color: DeviceColor | Separation | IccColor, tint: number | undefined, stroking: boolean): void => {
+  // Writes a colour's operators and gives the colour checked, with components of its own, which becomes the current colour.
+  const paintColor = (color: DeviceColor | Separation | IccColor, tint: number | undefined, stroking: boolean): DeviceColor | Separation | IccColor => {
     // A caller without type checking can pass any kind, and indexing the operator table with one it lacks would write `undefined` as the operator.
     const kind: string = color.kind;
     if (kind !== 'Separation' && kind !== 'ICCBased' && !Object.hasOwn(DEVICE_OPERATORS, kind)) {
@@ -500,20 +526,22 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       // A colour built by hand rather than by its space's `color`, or the space passed in place of a colour, can carry any number of components, and ISO 32000-1:2008, 8.6.8, Table 74 gives scn one operand per component of the current space.
       const given: { readonly space: unknown; readonly components: unknown } = color;
       const { space } = given;
+      const components = Array.isArray(given.components) ? [...color.components] : [];
+      // The check calls no method of the space, which can be any object until its document is found to hold it.
       if (
-        !Array.isArray(given.components) ||
         typeof space !== 'object' ||
         space === null ||
         !('components' in space) ||
-        given.components.length !== space.components
+        components.length !== space.components ||
+        !components.every(component => inColorRange(component))
       ) {
-        throw new ValidationError('an ICCBased colour needs as many components as its space', 'color-components');
+        throw new ValidationError('an ICCBased colour needs as many components in [0, 1] as its space has', 'color-components');
       }
-      const operands = line(stroking ? 'SCN' : 'scn', color.components);
+      const operands = line(stroking ? 'SCN' : 'scn', components);
       const name = iccSpaceName(color.space);
       push(`/${name} ${stroking ? 'CS' : 'cs'}\n`);
       push(operands);
-      return;
+      return { kind: 'ICCBased', space: color.space, components };
     }
     if (color.kind === 'Separation') {
       if (tint === undefined || !Number.isFinite(tint) || tint < 0 || tint > 1) {
@@ -521,13 +549,15 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       }
       push(`/${separationName(color)} ${stroking ? 'CS' : 'cs'}\n`);
       emit(stroking ? 'SCN' : 'scn', [tint]);
-      return;
+      return color;
     }
     if (tint !== undefined) {
       throw new ValidationError('device colour does not accept a tint');
     }
-    const [nonstroking, stroke] = DEVICE_OPERATORS[color.kind];
-    emit(stroking ? stroke : nonstroking, [...color.components]);
+    const checked = copyColor(color);
+    const [nonstroking, stroke] = DEVICE_OPERATORS[checked.kind];
+    emit(stroking ? stroke : nonstroking, [...checked.components]);
+    return checked;
   };
   const currentConditions = (stroking: boolean): WhiteRequirement => {
     const color = stroking ? state.strokeColor : state.fillColor;
@@ -537,7 +567,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
         color === 'inherited'
           ? 'inherited'
           : (color.kind === 'DeviceCMYK' || (color.kind === 'ICCBased' && color.space.components === 4)) &&
-            color.components.every(component => component === 0),
+            // The operand written, since a tint too small for the fraction digits is written as 0.
+            color.components.every(component => Number(number(component)) === 0),
       overprint: stroking ? state.overprintStroke : state.overprintFill,
       mode: state.overprintMode === 'inherited' ? 'inherited' : state.overprintMode === 1,
       space: blendingSpace === 'inherited' ? 'inherited' : blendingSpace === 'DeviceCMYK',
@@ -560,31 +591,24 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       whiteRequirements.set(JSON.stringify(requirement), requirement);
     };
   };
-  const settle = (...settling: [WhiteRequirement, PaintOptions | undefined, string]): void => {
-    assess(...settling)();
-  };
   const WHITE_MESSAGE =
     'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour with overprint mode 1 leaves underlying colorants unchanged and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge';
-  const checkWhiteOverprint = (stroking: boolean, options?: PaintOptions): void => {
-    settle(currentConditions(stroking), options, WHITE_MESSAGE);
-  };
-  const checkGroupWhite = (summary: ContentSummary, options?: PaintOptions): void => {
-    for (const requirement of summary.whiteRequirements) {
+  const assessPaint = (stroking: boolean, options?: PaintOptions): (() => void) => assess(currentConditions(stroking), options, WHITE_MESSAGE);
+  const assessGroup = (summary: ContentSummary, options?: PaintOptions): Array<() => void> =>
+    summary.whiteRequirements.map(requirement => {
       const current = currentConditions(requirement.stroking);
-      const resolve = (condition: WhiteCondition, caller: WhiteCondition): WhiteCondition => (condition === 'inherited' ? caller : condition);
-      settle(
+      return assess(
         {
           stroking: requirement.stroking,
-          color: resolve(requirement.color, current.color),
-          overprint: resolve(requirement.overprint, current.overprint),
-          mode: resolve(requirement.mode, current.mode),
-          space: resolve(requirement.space, current.space),
+          color: settledCondition(requirement.color, current.color),
+          overprint: settledCondition(requirement.overprint, current.overprint),
+          mode: settledCondition(requirement.mode, current.mode),
+          space: settledCondition(requirement.space, current.space),
         },
         options,
         'Writer policy: all-zero DeviceCMYK or four-component ICCBased colour inside this group gets overprint mode 1 from the graphics state here and prints on no plate; pass acknowledgeInvisibleOverprint: true to acknowledge',
       );
-    }
-  };
+    });
   const pathBuilder: PathBuilder = {
     // ISO 32000-1:2008, 8.5.2, Table 59 defines m, l, c, re, and h as path construction operators.
     moveTo: (...coordinates): PathBuilder => {
@@ -640,14 +664,14 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
   };
   const content: ContentBuilder = {
     save: (): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       reach(depth + 1);
       depth++;
       stack.push({ ...state });
       emit('q');
     },
     restore: (): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       if (depth === optionalContentSaveDepth) {
         throw new ValidationError('a graphics state save must be restored in the scope that made it', 'optional-content-scope');
       }
@@ -663,7 +687,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     },
     // ISO 32000-1:2008, 8.4.4, Table 57 writes cm with six separate numeric operands.
     transform: (...matrix): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       emit('cm', matrix);
     },
     path: (draw): void => {
@@ -673,21 +697,25 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     // ISO 32000-1:2008, 8.5.3.1, Table 60 defines f, f*, S, B, and B* as path-painting operators.
     fill: (rule, options): void => {
       outsideText();
-      checkWhiteOverprint(false, options);
+      const record = assessPaint(false, options);
       emit(rule === 'evenodd' ? 'f*' : 'f');
+      record();
       pathOpen = false;
     },
     stroke: (options): void => {
       outsideText();
-      checkWhiteOverprint(true, options);
+      const record = assessPaint(true, options);
       emit('S');
+      record();
       pathOpen = false;
     },
     fillAndStroke: (rule, options): void => {
       outsideText();
-      checkWhiteOverprint(false, options);
-      checkWhiteOverprint(true, options);
+      const recordFill = assessPaint(false, options);
+      const recordStroke = assessPaint(true, options);
       emit(rule === 'evenodd' ? 'B*' : 'B');
+      recordFill();
+      recordStroke();
       pathOpen = false;
     },
     clip: (rule): void => {
@@ -698,22 +726,22 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       pathOpen = false;
     },
     lineWidth: (width): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       // ISO 32000-1:2008, 8.4.3.2 allows width 0 for the thinnest device line but says device-dependent hairlines should not be used.
       nonnegative(width, 'line width');
       emit('w', [width]);
     },
     // ISO 32000-1:2008, 8.4.4, Table 57 defines j, J, M, and d as graphics state operators.
     lineJoin: (join): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       emit('j', [{ miter: 0, round: 1, bevel: 2 }[join]]);
     },
     lineCap: (cap): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       emit('J', [{ butt: 0, round: 1, square: 2 }[cap]]);
     },
     miterLimit: (limit): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       // ISO 32000-1:2008, 8.4.3.5: "The miter limit shall impose a maximum on the ratio of the miter length to the line width"; that ratio is 1 / sin(φ / 2), never below 1.
       if (Number(number(limit)) < 1) {
         throw new ValidationError('miter limit must be at least 1');
@@ -721,7 +749,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('M', [limit]);
     },
     dash: (array, phase): void => {
-      outsideText();
+      outsidePath(STATE_CHANGE);
       // ISO 32000-1:2008, 8.4.3.6 permits an empty array for a solid line, but a nonempty dash array shall not be all zero.
       for (const value of array) {
         nonnegative(value, 'dash length');
@@ -733,17 +761,15 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`[${array.map(value => number(value)).join(' ')}] ${number(phase)} d\n`);
     },
     fillColor: (color, tint): void => {
-      ensureOpen();
-      paintColor(color, tint, false);
-      state.fillColor = color;
+      afterPath(STATE_CHANGE);
+      state.fillColor = paintColor(color, tint, false);
     },
     strokeColor: (color, tint): void => {
-      ensureOpen();
-      paintColor(color, tint, true);
-      state.strokeColor = color;
+      afterPath(STATE_CHANGE);
+      state.strokeColor = paintColor(color, tint, true);
     },
     graphicsState: (options): void => {
-      ensureOpen();
+      afterPath(STATE_CHANGE);
       const normalized = normalizeGraphicsState(options, state, mask => {
         if (hooks.softMask === undefined) {
           throw new ValidationError('a soft mask needs content of the document that created its group', 'soft-mask');
@@ -770,7 +796,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} gs\n`);
     },
     shading: (shading): void => {
-      outsidePath();
+      outsidePath('a shading cannot be painted');
       const name = hooks.registerShading?.(shading);
       if (name === undefined) {
         throw new ValidationError('a shading needs content of the document that created it', 'foreign-shading');
@@ -778,10 +804,8 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`/${name} sh\n`);
     },
     image: (image, matrix, options): void => {
-      outsidePath();
-      if (hooks.imageMask?.(image) === true) {
-        checkWhiteOverprint(false, options);
-      }
+      outsidePath('an image cannot be drawn');
+      const record = hooks.imageMask?.(image) === true ? assessPaint(false, options) : undefined;
       reach(depth + 1);
       let name = localImages.get(image);
       if (name === undefined) {
@@ -793,9 +817,10 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('cm', matrix);
       push(`/${name} Do\n`);
       emit('Q');
+      record?.();
     },
     form: (form, matrix): void => {
-      outsidePath();
+      outsidePath('a form cannot be drawn');
       if (matrix.some(value => (typeof value === 'number' ? !Number.isFinite(value) : value.denominator <= 0n))) {
         throw new InvalidArgumentError('form matrix must consist of finite numbers', 'invalid-form-matrix');
       }
@@ -823,11 +848,11 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       push(`q\n${transform} cm\n/${resource.reset} gs\n0 g\n0 G\n0 Tc\n0 Tw\n100 Tz\n0 TL\n0 Ts\n0 Tr\n/${resource.name} Do\nn\nQ\n`);
     },
     group: (group, matrix, options): void => {
-      outsidePath();
+      outsidePath('a group cannot be drawn');
       const summary = hooks.groupSummary?.(group) ?? EMPTY_SUMMARY;
       // The placement's own q, then Do, which ISO 32000-1:2008, 8.10.1 says "Saves the current graphics state", then the form's own nesting.
       reach(depth + 2 + summary.depth);
-      checkGroupWhite(summary, options);
+      const records = assessGroup(summary, options);
       let name = localGroups.get(group);
       if (name === undefined) {
         name = hooks.registerGroup?.(group) ?? `Fm${String(localGroups.size + 1)}`;
@@ -837,6 +862,9 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       emit('cm', matrix);
       push(`/${name} Do\n`);
       emit('Q');
+      for (const record of records) {
+        record();
+      }
     },
     optionalContent: (group, draw): void => {
       outsideText();
@@ -864,10 +892,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
       }
     },
     text: (draw): void => {
-      outsideText();
-      if (pathOpen) {
-        throw new ValidationError('a text object cannot start while a path is being constructed; paint or clip it first', 'text-object');
-      }
+      outsidePath('a text object cannot start');
       inText = true;
       try {
         writeTextObject(
@@ -895,7 +920,7 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
               }
               return hooks.prepareGlyphs(font, clusters);
             },
-            checkFill: options => assess(currentConditions(false), options, WHITE_MESSAGE),
+            checkFill: options => assessPaint(false, options),
           },
           draw,
         );
@@ -913,6 +938,10 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
     content,
     finish: (): FinishedContent => {
       ensureWhole();
+      // ISO 32000-1:2008, 8.4.1, Tables 52 and 53: the path is no part of the graphics state, so the Q written after this content would leave it to the next paint.
+      if (pathOpen) {
+        throw new ValidationError('a path was neither painted nor clipped; paint it, or clip with it, before the callback returns', 'text-object');
+      }
       if (depth !== 0) {
         throw new ValidationError('graphics state save and restore must be balanced');
       }

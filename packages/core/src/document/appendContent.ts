@@ -1,12 +1,14 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
+import type { Isolation } from './contentScope.ts';
 import type { DocumentHandles } from './documentHandles.ts';
-import type { EditedObjects } from './editedObjects.ts';
+import type { EditedObjects, ObjectChange } from './editedObjects.ts';
 import type { FontNumbers, FontObjects, FontRecord } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects, OptionalContentVersion } from './formRecord.ts';
-import type { ResourceAddition, ResourceCategory, ResourceContext } from './pageResources.ts';
+import type { ResourceAddition, ResourceContext } from './pageResources.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecord } from './resourceRecord.ts';
+import type { ResourceCategory } from './resourceSharing.ts';
 
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { checkOperands } from '../content/operands.ts';
@@ -24,6 +26,7 @@ import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObj
 import { isRegular } from '../parse/characterClass.ts';
 
 import { createContentBuilder, isolateContent } from './contentBuilder.ts';
+import { ContentScope } from './contentScope.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
@@ -35,21 +38,33 @@ export interface ContentFeatures {
 }
 
 export interface ContentContext extends ResourceContext {
-  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned'>;
+  readonly objects: ResourceContext['objects'] & Pick<EditedObjects, 'size' | 'setOwned' | 'changes'>;
   readonly handles: DocumentHandles;
   /** Objects already written for the document's images and groups. */
   readonly placed: ResourceNumbers;
   readonly fractionDigits: number;
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
   readonly features: ContentFeatures;
+  /** For each page appended to, by its object number, the leading streams of its Contents that together leave the graphics state the page starts with. */
+  readonly settledStreams: Map<number, ReadonlyArray<SettledStream>>;
+  /** What stands in `settledStreams` for each edit it names, so that it keeps no data of an edit replaced since. */
+  readonly editKeys: WeakMap<ObjectChange, symbol>;
+  /** The operators that isolate the content the given items of a page's Contents array name from content after it. */
+  readonly isolation: (items: ReadonlyArray<PdfDirectObject>) => Isolation;
   readonly updateCatalog: (update: FormCatalogEdit) => void;
   /** The unit count, object numbers and subset tag each written font's objects were last built with. */
   readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly numbers: FontNumbers; readonly tag: string | undefined }>;
 }
 
+/** An item of a Contents array as it was when the streams up to it were found to leave nothing open: the object it names, and the key `editKeys` gives the edit that object had, which an edit since replaces. */
+export interface SettledStream {
+  readonly item: PdfDirectObject;
+  readonly edit: symbol | undefined;
+}
+
 export interface AppendRequest {
   readonly content: Uint8Array | ((content: ContentBuilder) => void);
-  /** Wraps the existing content in q and Q so the new content starts in the default graphics state; default true. */
+  /** Ends every scope the existing content leaves open, inside q and Q unless an earlier append did, so the new content starts in the default graphics state; default true. */
   readonly isolate: boolean;
 }
 
@@ -77,28 +92,25 @@ const EXISTING = {
 } as const satisfies Record<RegisteredResource['kind'], ResourceCategory>;
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
-// Raw content has no builder state. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
+// Raw content has no builder state, so what it leaves open would take in, or be ended by, whatever is appended after it: a path is not part of the graphics state (ISO 32000-1:2008, 8.4.1), so not even a later Q drops it. A resource graphics state or an inherited state can make a white paint invisible, so those paths need the builder instead.
 const checkRawContent = (data: Uint8Array, isolate: boolean): void => {
-  let depth = 0;
+  const scope = new ContentScope();
   try {
     for (const operation of readContentByteSpans(data, 256)) {
       const { operator, operands } = operation;
       if (checkOperands(operator, operands).kind !== 'known' || operator === 'gs' || operator === 'Do' || operator === 'sh') {
         throw new ValidationError(`raw content operator ${operator} cannot be checked for invisible overprint`, 'raw-content-unchecked');
       }
-      if (operator === 'q') {
-        depth++;
-      }
-      if (operator === 'Q' && --depth < 0) {
-        throw new ValidationError('raw content leaves its graphics state scope', 'raw-content-unchecked');
+      if (!scope.follow(operation)) {
+        throw new ValidationError(`raw content operator ${operator} has nothing of the content's own to act on`, 'raw-content-unchecked');
       }
       if (!isolate && PAINT.has(operator)) {
         throw new ValidationError(`raw content paint ${operator} can inherit overprint settings`, 'raw-content-unchecked');
       }
     }
-    // ISO 32000-1:2008, 8.4.2: q and Q occur in balanced pairs; an open q would take the Q of a later isolated append as its own.
-    if (depth !== 0) {
-      throw new ValidationError('raw content leaves a graphics state save open', 'raw-content-unchecked');
+    const { leftOpen } = scope;
+    if (leftOpen !== undefined) {
+      throw new ValidationError(`raw content leaves ${leftOpen} open`, 'raw-content-unchecked');
     }
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof ResourceLimitError) {
@@ -350,14 +362,14 @@ const formObjects = (objects: ContentContext['objects'], placed: ResourceNumbers
   },
 });
 
-// Content drawn with the content builder, with resource names that the page does not use yet.
+// Content drawn with the content builder, with resource names that the page does not use yet; `write` then writes the objects it uses and adds them to the page's resources.
 const built = (
   context: ContentContext,
   page: PageEntry,
   render: (content: ContentBuilder) => void,
   isolate: boolean,
   catalogEdits: Set<FormCatalogEdit>,
-): Uint8Array => {
+): { readonly data: Uint8Array; readonly write: () => void } => {
   const taken = new Map<ResourceCategory, Set<string>>();
   const takenIn = (category: ResourceCategory): Set<string> => {
     let names = taken.get(category);
@@ -390,15 +402,17 @@ const built = (
   render(session.content);
   refuseUndone(context.handles.records, record);
   const data = isolateContent(session.finish().data);
-  // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
-  for (const { options } of record.graphicsStates.values()) {
-    if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {
-      context.features.transparency = true;
+  const write = (): void => {
+    // ISO 32000-1:2008, 8.4.5, Table 58: CA, ca, BM and SMask are "(Optional; PDF 1.4)".
+    for (const { options } of record.graphicsStates.values()) {
+      if (options.fillAlpha !== undefined || options.strokeAlpha !== undefined || options.blendMode !== undefined || options.softMask !== undefined) {
+        context.features.transparency = true;
+      }
     }
-  }
-  place(context, record, formObjects(context.objects, context.placed, catalogEdits));
-  addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
-  return data;
+    place(context, record, formObjects(context.objects, context.placed, catalogEdits));
+    addPageResources(context, page, additions(resourceDictionary(record, context.placed)));
+  };
+  return { data, write };
 };
 
 const contentStream = (context: ContentContext, data: Uint8Array, compress: boolean): PdfReference => {
@@ -409,6 +423,10 @@ const contentStream = (context: ContentContext, data: Uint8Array, compress: bool
   const dictionary = new PdfDictionaryEntries([[pdfName('Filter').bytes, pdfName('FlateDecode')]]);
   return context.objects.add({ kind: 'stream', dictionary, data: deflateZlib(data) });
 };
+
+// The few operators of a stream that isolates content are written as they are; content that leaves very many scopes open needs as many operators, which compress to almost nothing.
+const operatorStream = (context: ContentContext, operators: string): PdfReference =>
+  contentStream(context, new TextEncoder().encode(operators), operators.length > 256);
 
 const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDirectObject> => {
   const contents = pageEntries(context, page).get(CONTENTS);
@@ -426,6 +444,35 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
   throw new ParseError(`the Contents of page ${label(page.reference)} is neither a stream nor an array`, 0);
 };
 
+const settledStream = (context: ContentContext, item: PdfDirectObject): SettledStream => {
+  const change = item.kind === 'reference' ? context.objects.changes.get(item.objectNumber) : undefined;
+  if (change === undefined) {
+    return { item, edit: undefined };
+  }
+  const { editKeys } = context;
+  let edit = editKeys.get(change);
+  if (edit === undefined) {
+    edit = Symbol('edit');
+    editKeys.set(change, edit);
+  }
+  return { item, edit };
+};
+
+const sameItem = (left: PdfDirectObject, right: PdfDirectObject): boolean =>
+  left.kind === 'reference' && right.kind === 'reference'
+    ? left.objectNumber === right.objectNumber && left.generation === right.generation
+    : left.kind === 'null' && right.kind === 'null';
+
+// How many of the page's first streams earlier appends left settled: none once an edit changed one of them or the list they lead.
+const settledCount = (context: ContentContext, page: PageEntry, existing: ReadonlyArray<PdfDirectObject>): number => {
+  const settled = context.settledStreams.get(page.reference.objectNumber) ?? [];
+  const unchanged = settled.every(({ item, edit }, index) => {
+    const current = existing[index];
+    return current !== undefined && sameItem(current, item) && settledStream(context, current).edit === edit;
+  });
+  return unchanged ? settled.length : 0;
+};
+
 /**
  * Adds content after the page's existing content streams, which are never rewritten.
  * ISO 32000-1:2008, 7.7.3.3, Table 30, Contents: "If the value is an array, the effect shall be as if all of the streams in the array were concatenated, in order, to form a single stream."
@@ -433,8 +480,9 @@ const existingContents = (context: ContentContext, page: PageEntry): Array<PdfDi
 export const appendPageContent = (context: ContentContext, page: PageEntry, request: AppendRequest): void => {
   const catalogEdits = new Set<FormCatalogEdit>();
   let data: Uint8Array;
+  let write: (() => void) | undefined;
   if (typeof request.content === 'function') {
-    data = built(context, page, request.content, request.isolate, catalogEdits);
+    ({ data, write } = built(context, page, request.content, request.isolate, catalogEdits));
   } else {
     // One copy, so the bytes written are the bytes checked; set reads indexed bytes and never calls the content's own iterator.
     const { length } = request.content;
@@ -445,22 +493,35 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
     data.set(request.content);
     checkRawContent(data, request.isolate);
   }
+  // Read before anything the content uses is written, so that a page whose content is refused has cost no walk of the other pages' resources.
   const existing = existingContents(context, page);
+  // Streams an earlier append isolated are not wrapped again, so that content appended many times nests no deeper than content appended once (ISO 32000-1:2008, Annex C, Table C.1: 28 levels).
+  const settled = existing.slice(0, settledCount(context, page, existing));
+  const following = existing.slice(settled.length);
+  const isolation = request.isolate && following.length > 0 ? context.isolation(following) : undefined;
+  write?.();
   const appended = existing.length > 0 && !request.isolate ? allocate(Uint8Array, data.length + 1, 'the appended content') : data;
   if (appended !== data) {
     appended[0] = 0x0a;
     appended.set(data, 1);
   }
   const added = contentStream(context, appended, true);
-  const streams =
-    request.isolate && existing.length > 0
-      ? [contentStream(context, Uint8Array.of(0x71, 0x0a), false), ...existing, contentStream(context, Uint8Array.of(0x0a, 0x51, 0x0a), false), added]
-      : [...existing, added];
+  const before =
+    isolation === undefined ? existing : [...settled, operatorStream(context, isolation.before), ...following, operatorStream(context, isolation.after)];
+  const streams = [...before, added];
   const entries = pageEntries(context, page);
   const [single] = streams;
   entries.set(CONTENTS, streams.length === 1 && single !== undefined ? single : pdfArray(streams));
   context.objects.set(page.reference, { kind: 'dictionary', entries });
   for (const update of catalogEdits) {
     context.updateCatalog(update);
+  }
+  if (isolation !== undefined || following.length === 0) {
+    // Drawn content is a q and Q of its own, while raw content is written as given and can leave the state changed.
+    const settledNow = write === undefined ? before : streams;
+    context.settledStreams.set(
+      page.reference.objectNumber,
+      settledNow.map(item => settledStream(context, item)),
+    );
   }
 };

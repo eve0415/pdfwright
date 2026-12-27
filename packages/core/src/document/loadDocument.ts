@@ -76,6 +76,7 @@ import { COMPRESSED, FREE, IN_FILE } from '../xref/objectIndex.ts';
 import { defaultMaxRecoveredObjects } from '../xref/recover.ts';
 
 import { materializeFonts } from './appendContent.ts';
+import { isolationOf } from './contentScope.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { internalsOf, registerInternals } from './documentInternals.ts';
 import { EditedObjects } from './editedObjects.ts';
@@ -89,6 +90,7 @@ import { LoadLog } from './loadLog.ts';
 import { defaultMaxPinnedObjectStreamBytes } from './objectStore.ts';
 import { enumeratePages } from './pageTree.ts';
 import { readFromChain, reconstruct, versionNumber } from './readStructure.ts';
+import { ResourceSharing } from './resourceSharing.ts';
 import { validateSavedPageBoxes } from './savedPageBoxes.ts';
 import { optionalContentGroupObject, optionalContentGroupState, optionalContentOrderRecord } from './writeOptionalContent.ts';
 
@@ -510,6 +512,7 @@ class LoadedPdf implements LoadedDocument {
   private readonly log: LoadLog;
   private readonly objects: EditedObjects;
   private readonly pages: ReadonlyArray<PageEntry>;
+  private readonly sharing: ResourceSharing;
   private readonly handles: ReturnType<typeof createDocumentHandles>;
   private readonly placed: ResourceNumbers = {
     imageNumbers: new Map(),
@@ -521,6 +524,8 @@ class LoadedPdf implements LoadedDocument {
   };
   private readonly features: ContentFeatures = { transparency: false, optionalContentVersion: 0 };
   private readonly fontBuilds: ContentContext['fontBuilds'] = new Map();
+  private readonly settledStreams: ContentContext['settledStreams'] = new Map();
+  private readonly editKeys: ContentContext['editKeys'] = new WeakMap();
   private readonly layers: LoadedLayers = { groups: [], written: undefined };
   /** The handles of `layers.groups`, in the same order. */
   private readonly layerHandles: Array<PdfOptionalContentGroup> = [];
@@ -548,6 +553,7 @@ class LoadedPdf implements LoadedDocument {
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.log;
     this.pages = parts.pages;
+    this.sharing = new ResourceSharing(this.objects, this.pages);
     const { store } = parts.read;
     // A call that an error every tolerant reader lets through ends, such as a failed read of the source, drops the warnings it reported and what the store came to keep during it of the objects they name, so that the call made again reports them again as it does on a fresh document.
     observeCalls(this, () => {
@@ -751,11 +757,14 @@ class LoadedPdf implements LoadedDocument {
     const page = createLoadedPage(
       {
         objects: this.objects,
-        pages: this.pages,
+        sharing: this.sharing,
         handles: this.handles,
         placed: this.placed,
         fractionDigits: DEFAULT_FRACTION_DIGITS,
         features: this.features,
+        settledStreams: this.settledStreams,
+        editKeys: this.editKeys,
+        isolation: items => isolationOf(this.internals, items),
         updateCatalog: this.updateCatalog,
         fontBuilds: this.fontBuilds,
       },

@@ -364,6 +364,17 @@ describe('ICCBased colours', () => {
       expect(pageContent(reload(document.save()), 0)).toBe('q\n0.5 0 0 0 k\nQ\n');
     });
 
+    it.each([50, -0.1, Number.NaN])('a hand-built colour with a component of %d', component => {
+      const document = createDocument();
+      const cmykSpace = document.iccBased({ profile: cmykProfile() });
+      document.addPage(PAGE).draw(content => {
+        expect(() => {
+          content.fillColor({ kind: 'ICCBased', space: cmykSpace, components: [0.1, component, 0.2, 0.3] });
+        }).toThrow(expect.objectContaining({ constructor: ValidationError, reason: 'color-components' }));
+      });
+      expect(pageContent(reload(document.save()), 0)).toBe('q\nQ\n');
+    });
+
     it('the space passed in place of a colour', () => {
       const document = createDocument();
       const cmykSpace = document.iccBased({ profile: cmykProfile() });

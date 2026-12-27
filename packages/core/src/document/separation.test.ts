@@ -151,6 +151,16 @@ describe('separation colour spaces', () => {
     expect(written(alternate)).toBe(array);
   });
 
+  it.each([
+    { fault: 'too few components', alternate: { kind: 'DeviceCMYK', components: [0, 0.5] } },
+    { fault: 'too many components', alternate: { kind: 'DeviceGray', components: [0.5, 0.5] } },
+    { fault: 'a component above 1', alternate: { kind: 'DeviceCMYK', components: [0, 50, 0, 0] } },
+    { fault: 'another kind of colour', alternate: { kind: 'Lab', components: [0.5] } },
+  ])('refuses a hand-built alternate with $fault', ({ alternate }) => {
+    // @ts-expect-error -- a caller without type checking can pass any alternate.
+    expect(separationOutcome(() => createDocument().separation({ name: 'Spot', alternate }))).toBe('color-components');
+  });
+
   it('copies the alternate, so a later change to the caller’s components does not reach the file', () => {
     const components: [number, number, number, number] = [0, 0, 0, 0.5];
     const alternate: DeviceColor = { kind: 'DeviceCMYK', components };
