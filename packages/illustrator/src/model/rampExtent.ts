@@ -12,15 +12,18 @@ export interface Outline {
   readonly segments: ReadonlyArray<OutlineSegment>;
 }
 
-// The value at t of the cubic Bézier curve with Bernstein coefficients q0 to q3, which lies within their range, so it is clamped to it against rounding near a double root at an end.
-const cubicAt = (q0: number, q1: number, q2: number, q3: number, t: number): number => {
+/** The value at t of the cubic Bézier curve with Bernstein coefficients q0 to q3, which lies within their range, so it is clamped to it against rounding near a double root at an end; written in products, as an engine's `**` rounds differently from another's. */
+export const cubicAt = (q0: number, q1: number, q2: number, q3: number, t: number): number => {
   const s = 1 - t;
   const value = s * s * s * q0 + 3 * s * s * t * q1 + 3 * s * t * t * q2 + t * t * t * q3;
   return Math.min(Math.max(q0, q1, q2, q3), Math.max(Math.min(q0, q1, q2, q3), value));
 };
 
-// The parameters in (0, 1) where the cubic's derivative 3a t² + 2b t + c vanishes, solved as q = −(b + sgn(b) √(b² − 3ac)) with roots q / 3a and c / q, which never subtracts nearly equal terms; a zero a or q gives an infinite or NaN quotient, which the range test drops.
-const turningPoints = (q0: number, q1: number, q2: number, q3: number): Array<number> => {
+/**
+ * The parameters in (0, 1) where the cubic's derivative 3a t² + 2b t + c vanishes, solved as q = −(b + sgn(b) √(b² − 3ac)) with roots q / 3a and c / q, which never subtracts nearly equal terms; a zero a or q gives an infinite or NaN quotient, which the range test drops.
+ * A raised quadratic has a = 0 in exact arithmetic but a rounding residual that grows with the coordinates, so no fixed threshold on a can tell the cases apart; with this form the residual sends q / 3a far outside (0, 1) and c / q stays the quadratic's own extremum.
+ */
+export const turningPoints = (q0: number, q1: number, q2: number, q3: number): Array<number> => {
   const a = -q0 + 3 * q1 - 3 * q2 + q3;
   const b = 3 * q0 - 6 * q1 + 3 * q2;
   const c = -3 * q0 + 3 * q1;

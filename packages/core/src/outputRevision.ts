@@ -20,6 +20,7 @@
  * - `repeatedAppend` appends drawn content, raw content and drawn content again to a page whose own content restores a graphics state it never saved and leaves a path, a text object, a marked-content sequence and a save open.
  * - `repeatedState` appends content that sets the same graphics state twice to one page and replaces the data of a stream that states its decoded length, in a file whose catalog Version is an indirect 1.7.
  * - `cmykPdfX` streams a PDF/X-4 save after CMYK conversion of fills, images, forms, transparency groups, a luminosity mask and axial shading.
+ * - `preparedBoxes` fully rewrites a page that sets a TrimBox and an ArtBox after `preparePdfX4Pages`.
  * - `cmykMesh` converts Coons patch shading to CMYK.
  * - `cmykProfiles` converts to CMYK fills in a CalRGB space whose (1, 1, 1) is not its white, in an ICCBased space whose profile has a malformed copyright tag and a parametric curve that takes a power of a negative base, and in a Separation space whose type 4 tint transform truncates a base-10 logarithm.
  * - `cmykMeshTolerance` converts a Coons patch one of whose curves lies as far from its chord as an undivided patch may, a thousandth of the larger side of the box of its points, so that its triangles depend on how that distance is rounded.
@@ -30,4 +31,4 @@
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 33;
+export const OUTPUT_REVISION: number = 34;

@@ -552,7 +552,7 @@ describe('conversion options', () => {
     [
       'options',
       { trapped: 'False', metadataDate: pdfDate({ year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0, offset: 'Z' }) },
-      [{ addedTrimBoxes: [0], addedPageGroups: [] }, 'uuid', '%PDF-1.6', true],
+      [{ addedTrimBoxes: [0], removedArtBoxes: [], addedPageGroups: [] }, 'uuid', '%PDF-1.6', true],
     ],
   ] as const)('runs the PDF/X-4 page and metadata steps only when pdfx is given %s', (_, pdfx, expected) => {
     const document = loadDocument(documentBytes([unpainted], [], '/Version/1.7'));

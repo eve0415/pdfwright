@@ -84,7 +84,7 @@ describe('image conversion performance', () => {
       });
       expect([report.images.converted, report.pageBoxes, report.metadata?.documentId]).toStrictEqual([
         1,
-        { addedTrimBoxes: [0], addedPageGroups: [] },
+        { addedTrimBoxes: [0], removedArtBoxes: [], addedPageGroups: [] },
         'uuid:10c18da4-d7f3-4bc2-8c22-6a490b9f55f2',
       ]);
       const saved = document.save();

@@ -1,8 +1,9 @@
+import type { NativeCompatibility } from '../native/nativeCompatibility.ts';
 import type { RasterSamples } from './illustratorDocument.ts';
 import type { ImagePlane, PreparedImage } from '@pdfwright/core';
 import type { DeflateOptions, FlateRun } from '@pdfwright/core/codec';
 
-import { contiguousStreamBytes, createImagePlaneEncoder, isImagePlane, prepareImagePlanes } from '@pdfwright/core';
+import { contiguousStreamBytes, createImagePlaneEncoder, isImagePlane, prepareImagePlanes, uniformImagePlane } from '@pdfwright/core';
 import { createFlateRunEncoder, inflateChunks, inflateZlib, joinFlateRuns, md5, isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
@@ -87,8 +88,8 @@ const invertedRun = (plane: ImagePlane, options: DeflateOptions): FlateRun => {
  * Samples are told apart by identity: equal samples in two arrays are compressed twice.
  */
 export interface RasterPlaneStore {
-  /** Full-tint samples of a one-component plane, one array for each size. */
-  readonly fullTint: (width: number, height: number) => Uint8Array;
+  /** The full-tint samples of a one-component plane, made once for each size: an array in the default form, whose page and native copy take the bytes, and in the form of compatibility 17, which writes both copies from compressed planes, a plane that repeats one short compressed stretch. */
+  readonly fullTint: (width: number, height: number, compatibility: NativeCompatibility) => RasterSamples;
   /** The samples as a compressed plane. Samples that do not fill the layout, as `checkPlaneLayout` judges them, throw IllustratorValidationError with reason `illustrator-model`. */
   readonly plane: (samples: RasterSamples, layout: PlaneLayout) => ImagePlane;
   /** A run of 255 less each sample of a plane. */
@@ -108,8 +109,17 @@ export const createRasterPlaneStore = (options: DeflateOptions = {}): RasterPlan
   };
   const unmasked = { default: new WeakMap<ImagePlane, PreparedImage>(), inverted: new WeakMap<ImagePlane, PreparedImage>() };
   const { fullTint } = createImageRegistry();
+  const fullTints = new Map<string, ImagePlane>();
   return {
-    fullTint,
+    fullTint: (width, height, compatibility): RasterSamples => {
+      if (compatibility === 'pdf') {
+        return fullTint(width, height);
+      }
+      const key = `${String(width)} ${String(height)}`;
+      const plane = fullTints.get(key) ?? uniformImagePlane({ width, height, components: 1 }, [255], options);
+      fullTints.set(key, plane);
+      return plane;
+    },
     plane: (samples, layout): ImagePlane => {
       checkPlaneLayout(samples, layout);
       if (!isUint8Array(samples)) {

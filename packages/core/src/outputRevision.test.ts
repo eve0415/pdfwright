@@ -25,7 +25,7 @@ import {
   setMetadata,
   srgbProfileBytes,
 } from '@pdfwright/core';
-import { convertToCmyk } from '@pdfwright/core/print';
+import { convertToCmyk, preparePdfX4Pages } from '@pdfwright/core/print';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
@@ -605,6 +605,19 @@ const repeatedState = (source: Uint8Array): Uint8Array<ArrayBuffer> => {
   return document.save({ mode: 'incremental' }).toBytes();
 };
 
+// A page that sets a TrimBox and an ArtBox, prepared for PDF/X-4.
+const preparedBoxes = (): Uint8Array<ArrayBuffer> => {
+  const source = createDocument();
+  source.addPage({ mediaBox, trimBox: rect(pt(5), pt(5), pt(95), pt(75)), artBox: rect(pt(10), pt(10), pt(60), pt(50)) }).draw(content => {
+    content.fillColor(cmyk(0, 0.5, 0, 0.25));
+    content.path(path => path.rect(10, 10, 50, 40));
+    content.fill('nonzero');
+  });
+  const document = loadDocument(source.save().toBytes());
+  preparePdfX4Pages(document);
+  return document.save({ mode: 'full' }).toBytes();
+};
+
 const undrawnGradient = (source: Uint8Array, profile: Uint8Array): Uint8Array<ArrayBuffer> => {
   const document = loadDocument(source);
   const space = document.iccBased({ profile });
@@ -970,6 +983,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     repeatedAppend: repeatedAppend(inputs.unbalancedSource),
     repeatedState: repeatedState(inputs.repeatedStateSource),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
+    preparedBoxes: preparedBoxes(),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cmykMeshTolerance: meshTolerance.save({ mode: 'full' }).toBytes(),
     cmykProfiles: profiles.save({ mode: 'full' }).toBytes(),

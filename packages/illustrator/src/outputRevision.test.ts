@@ -265,6 +265,34 @@ const attachedPage = (model: IllustratorDocument = plated): Uint8Array<ArrayBuff
   return document.save({ mode: 'full', fileIdentifier: [digest, digest] }).toBytes();
 };
 
+// A primer plate at full tint, and a curve whose highest x is 8, at t = 2/3.
+const fullTint: IllustratorDocument = {
+  ...artwork,
+  layers: [
+    {
+      name: 'Primer',
+      items: [
+        { kind: 'raster', width: 700, height: 500, bounds: { x: 10, y: 10, width: 14, height: 10 }, color: { space: 'spot', spot: varnish } },
+        {
+          kind: 'path',
+          geometry: {
+            subpaths: [
+              {
+                start: [0, 0],
+                segments: [
+                  { kind: 'curve', control1: [4, 5], control2: [14, 10], to: [3, 15] },
+                  { kind: 'line', to: [0, 15] },
+                ],
+              },
+            ],
+          },
+          fill: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } },
+        },
+      ],
+    },
+  ],
+};
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
 it('pins the Illustrator output revision and written PDF bytes', async () => {
@@ -278,6 +306,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
       openPaths: await sha256(writeIllustratorPdf(openPaths)),
       artboards: await sha256(writeIllustratorPdf(severalArtboards)),
       platedCompatibility17: await sha256(writeIllustratorPdf(plated, { compatibility: 'illustrator-17' })),
+      fullTintCompatibility17: await sha256(writeIllustratorPdf(fullTint, { compatibility: 'illustrator-17' })),
       attachedCompatibility17: await sha256(attachedPage()),
       linearGradient: await sha256(
         attachedPage({

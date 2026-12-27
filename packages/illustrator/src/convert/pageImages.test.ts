@@ -165,6 +165,15 @@ const SOFT_MASKED_PAGE: SourcePage = {
 };
 const SOFT_MASKED_RASTER = cmykRaster(sampled(65_536, colour), sampled(16_384, shade), AT_10_40, [128, 128]);
 
+// The placements of a page drawing one black pixel by a matrix, and an image mask `width` pixels across 0.00001 pt.
+const blackPixel = (matrix: string) => convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix })).placements;
+const narrowMask = (width: number) =>
+  convert({
+    content: 'q 0 0 0 1 k 0.00001 0 0 30 10 40 cm /I Do Q',
+    resources: '/XObject<</I 5 0 R>>',
+    objects: [unfiltered(5, `/ImageMask true/BitsPerComponent 1/Width ${String(width)}/Height 1`, Math.ceil(width / 8), () => 0)],
+  }).placements;
+
 // Each image row, as a page whose image converts to `kept` and the nearest page whose image the row refuses.
 const ROWS: ReadonlyArray<{
   readonly case: string;
@@ -454,6 +463,13 @@ describe('convertPageToItems images', () => {
       ).toStrictEqual(placed([raster({ space: 'spot', spot: GOLD, samples: new Uint8Array(samples) }, opaque(width), AT_10_40, [width, 1])]));
     });
 
+    it('decodes each component of a pixel by its own pair of Decode', () => {
+      const entries = '/Width 2/Height 1/BitsPerComponent 4/Decode[1 0 0 1 0 1 1 0]/ColorSpace/DeviceCMYK';
+      expect(convert(drawn(entries, [0x12, 0x34, 0x56, 0x78])).placements).toStrictEqual(
+        placed([cmykRaster([238, 34, 51, 187, 170, 102, 119, 119], undefined, AT_10_40, [2, 1])]),
+      );
+    });
+
     it('looks the codes of a 2-bit Indexed image up in its table, under a Decode that reverses the indices', () => {
       // Decode [3 0] reads code c as index 3 − c.
       const table = '<000000ff 00ff0000 ff000000 0000ff00>';
@@ -621,13 +637,18 @@ describe('convertPageToItems images', () => {
       ).toStrictEqual([cmykRaster(cmykOf([1, 3, 5, 0, 2, 4]), undefined, { x: 70, y: 0, width: 30, height: 20 }, [3, 2])]);
     });
 
-    it('refuses an image drawn so small that the native copy writes its scale as 0, 5e-11 wide, against one drawn 5.000001e-11 wide', () => {
-      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '0.00000000005000001 0 0 30 10 40' })).placements).toStrictEqual(
-        placed([cmykRaster([0, 0, 0, 255], [255], { x: 10, y: 40, width: 5.000001e-11, height: 30 }, [1, 1])]),
+    it('refuses an image with a side the page writes as 0 at five digits, 0.000005 long, against one of 0.0000051', () => {
+      expect(blackPixel('0.0000051 0 0 30 10 40')).toStrictEqual(
+        placed([cmykRaster([0, 0, 0, 255], [255], { x: 10, y: 40, width: 0.0000051, height: 30 }, [1, 1])]),
       );
-      expect(convert(drawn(`${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255], { matrix: '0.00000000005 0 0 30 10 40' })).placements).toStrictEqual(
-        refusedAs('image-transform'),
-      );
+      expect(blackPixel('0.000005 0 0 30 10 40')).toStrictEqual(refusedAs('image-transform'));
+      expect(blackPixel('20 0 0 0.000005 10 40')).toStrictEqual(refusedAs('image-transform'));
+    });
+
+    // 0.00001 pt over 200,100 pixels is 4.998e-11 pt a pixel, which the native copy's ten digits round to 0, and over 199,900 pixels 5.003e-11.
+    it('refuses an image drawn so small that the native copy writes its scale as 0, against one of fewer pixels as long', () => {
+      expect(narrowMask(199_900)[0]?.refused).toStrictEqual([]);
+      expect(narrowMask(200_100)).toStrictEqual(refusedAs('image-transform'));
     });
 
     it('refuses an image drawn 1e15 wide as off-canvas, not throwing on its scale, against one drawn inside the canvas', () => {
@@ -1040,11 +1061,51 @@ describe('convertPageToItems images', () => {
       expect(past).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
     });
 
+    // 1 by 2 CMYK pixels, 8 bytes of samples and 2 of alpha, which a quarter turn permutes into as many again.
+    it('permutes nothing for a turned image off the canvas, as for an upright one', () => {
+      const image = '/Width 1/Height 2/BitsPerComponent 8/ColorSpace/DeviceCMYK';
+      const samples = [1, 2, 3, 4, 5, 6, 7, 8];
+      const at = (matrix: string, maxRasterBytes: number) => convert(drawn(image, samples, { matrix }), { maxRasterBytes }).placements;
+      expect(at('20 0 0 30 90000 0', 10)).toStrictEqual(refusedAs('off-canvas'));
+      expect(at('0 20 -30 0 90000 0', 10)).toStrictEqual(refusedAs('off-canvas'));
+      expect(at('0 20 -30 0 50 10', 18)[0]?.refused).toStrictEqual([]);
+      expect(() => at('0 20 -30 0 50 10', 17)).toThrow(expect.objectContaining({ illustratorReason: 'max-raster-bytes' }));
+    });
+
+    it('reads no image under more nested clips than any placement writes', () => {
+      const deep = under(40, 'q 20 0 0 30 10 40 cm /I Do Q');
+      expect(convert(deep, { maxRasterBytes: 1 }).placements).toStrictEqual(refusedAs('nesting-depth'));
+      // An image whose data ends early is refused for its depth too.
+      expect(convert({ ...deep, objects: [imageObject(5, CMYK_IMAGE, [1, 2, 3])] }).placements).toStrictEqual(refusedAs('nesting-depth'));
+    });
+
     it.each([-1, 1.5, Number.POSITIVE_INFINITY])('refuses a maxRasterBytes of %s', maxRasterBytes => {
       const refused = (): PageItems => convert(BLACK_PAGE, { maxRasterBytes });
       expect(refused).toThrow(InvalidArgumentError);
       expect(refused).toThrow(expect.objectContaining({ argument: 'options.maxRasterBytes' }));
     });
+  });
+
+  it.each([
+    { image: 'a DeviceCMYK image', colorSpace: '/DeviceCMYK', data: [0, 0, 0, 255], approximated: [{ approximation: 'blending-space-dropped', count: 1 }] },
+    // Its plate is not converted (ISO 32000-1:2008, 11.7.3).
+    { image: 'no Separation image', colorSpace: separation(), data: [255], approximated: [] },
+  ])('lists $image in an isolated DeviceRGB group as blending-space-dropped', ({ colorSpace, data, approximated }) => {
+    const page: SourcePage = {
+      content: '/F Do',
+      resources: '/XObject<</F 6 0 R>>',
+      objects: [
+        imageObject(5, `${ONE_BY_ONE}/ColorSpace${colorSpace}`, data),
+        {
+          number: 6,
+          body: streamBody(
+            '/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Group<</S/Transparency/I true/CS/DeviceRGB>>/Resources<</XObject<</I 5 0 R>>>>',
+            'q 20 0 0 30 10 40 cm /I Do Q',
+          ),
+        },
+      ],
+    };
+    expect(convert(page).placements[0]?.approximated).toStrictEqual(approximated);
   });
 
   describe('Default colour spaces', () => {
@@ -1058,6 +1119,28 @@ describe('convertPageToItems images', () => {
       expect(convert(defaulted(false, true)).placements).toStrictEqual([
         { item: undefined, refused: [{ construct: 'default-colour-space', count: 2 }], approximated: [] },
       ]);
+    });
+
+    // Glyph a draws the image and a square in DeviceCMYK. The font's Resources alone give the DefaultCMYK, or the page's too.
+    it.each([
+      { from: 'the font alone', onPage: '', refused: [{ construct: 'default-colour-space', count: 2 }], approximated: [] },
+      { from: 'the font and the page', onPage: DEFAULT_CMYK, refused: [], approximated: [{ approximation: 'icc-profile-dropped', count: 2 }] },
+    ] as const)('judges an image and a fill of a Type 3 glyph alike under a DefaultCMYK of $from', ({ onPage, refused, approximated }) => {
+      const [converted] = convert({
+        content: 'BT /T3 1 Tf (a) Tj ET',
+        resources: `/Font<</T3 6 0 R>>${onPage}`,
+        objects: [
+          imageObject(5, `${ONE_BY_ONE}/ColorSpace/DeviceCMYK`, [0, 0, 0, 255]),
+          {
+            number: 6,
+            body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 200 100]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 7 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]/Resources<</XObject<</I 5 0 R>>${DEFAULT_CMYK}>>>>`,
+          },
+          { number: 7, body: streamBody('', '1 0 d0 q 20 0 0 30 10 40 cm /I Do Q 0 0 0 1 k 50 40 20 30 re f') },
+          { number: 8, body: '[/ICCBased 9 0 R]' },
+          { number: 9, body: streamBody('/N 4', '') },
+        ],
+      }).placements;
+      expect([converted?.refused, converted?.approximated]).toStrictEqual([refused, approximated]);
     });
 
     it('refuses a Separation image and fill whose DeviceCMYK alternate a DefaultCMYK replaces as colour-space', () => {

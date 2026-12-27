@@ -428,6 +428,8 @@ const SQUARE_GEOMETRY = rectangle(0, 0, 10, 10);
 const BLACK_FILL = { paint: { kind: 'process', cmyk: [0, 0, 0, 1] } } as const;
 const MAGENTA_STROKE = { paint: { kind: 'process', cmyk: [0, 1, 0, 0] }, width: 1 } as const;
 
+const transparencyGroup = (attributes: string | undefined): string => (attributes === undefined ? '' : `/Group<</S/Transparency${attributes}>>`);
+
 // A transparency group drawn at alpha 0.5 under a W n clip: two overlapping fills, the second under a clip set inside the group.
 const grouped = (draws: number, attributes = ''): ReadonlyArray<Item> | undefined =>
   convert({
@@ -514,9 +516,9 @@ const SQUARED = (number = 5): TestObject => ({
 });
 const BLACK = { name: 'Black ink', alternate: { space: 'cmyk', components: [0, 0, 0, 1] } } as const satisfies SpotColor;
 
-const overprintingIcc = (mode: number): SourcePage => ({
+const overprintingIcc = (mode: number, components = '0 0.25 0.75 0.125'): SourcePage => ({
   ...ICC_FILL,
-  content: `/G gs ${ICC_FILL.content}`,
+  content: `/G gs ${spotFill('', components).content}`,
   resources: `${ICC_FILL.resources ?? ''}/ExtGState<</G<</op true/OPM ${String(mode)}>>>>`,
 });
 // The bits of the double after `value`, towards positive infinity.
@@ -789,13 +791,48 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    // ISO 32000-1:2008, 11.7.4.4: one operator that fills and strokes composites them as one group, in which the stroke knocks the fill out.
     it.each([
-      { ca: 0.5, CA: 0.25 },
-      { ca: 0.5, CA: 0.5 },
-    ])('splits B at ca $ca and CA $CA into a fill and a stroke, each in a group of its alpha', ({ ca, CA }) => {
-      expect(filledAndStroked(`/ca ${String(ca)}/CA ${String(CA)}`)).toStrictEqual([
-        { kind: 'group', opacity: ca, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL }] },
-        { kind: 'group', opacity: CA, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE }] },
+      { case: 'without overprint', state: '/ca 0.5/CA 0.5', fill: null, stroke: null },
+      { case: 'both overprinting', state: '/ca 0.5/CA 0.5/OP true/op true/OPM 1', fill: { overprint: true }, stroke: { overprint: true } },
+      { case: 'its fill alone overprinting', state: '/ca 0.5/CA 0.5/OP false/op true/OPM 1', fill: { overprint: true }, stroke: null },
+    ])('writes B at one alpha constant, $case, as one item in one group of that alpha', ({ state, fill, stroke }) => {
+      expect(filledAndStroked(state)).toStrictEqual([
+        {
+          kind: 'group',
+          opacity: 0.5,
+          items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: { ...BLACK_FILL, ...fill }, stroke: { ...MAGENTA_STROKE, ...stroke } }],
+        },
+      ]);
+    });
+
+    it.each([
+      { state: '/ca 0.5/CA 0.25', count: 2 },
+      { state: '/ca 1/CA 0.5', count: 2 },
+      { state: '/ca 0.5/CA 1/OP true/op true/OPM 1', count: 2 },
+      { state: '/ca 0.5/CA 0.5/OP true/op false/OPM 1', count: 2 },
+      // The stroke leaves no mark of its own, but knocks the fill out below it.
+      { state: '/ca 0.5/CA 0', count: 1 },
+    ])('refuses B under $state, and not the paints beside it, as knockout', ({ state, count }) => {
+      const page = { content: `${CMYK} 0 1 0 0 K 0 0 10 10 re f /G gs 0 0 10 10 re B 50 40 20 30 re f`, resources: `/ExtGState<</G<<${state}>>>>` };
+      const [converted] = convert(page).placements;
+      expect([converted?.item?.items.length, converted?.refused]).toStrictEqual([2, [{ construct: 'knockout', count }]]);
+    });
+
+    it('keeps apart a fill and a stroke of one path painted by two operators at one alpha constant below 1', () => {
+      expect(
+        convert({ content: `/G gs ${CMYK} 0 1 0 0 K 0 0 10 10 re f 0 0 10 10 re S`, resources: '/ExtGState<</G<</ca 0.5/CA 0.5>>>>' }).placements[0]?.item
+          ?.items,
+      ).toStrictEqual([
+        { kind: 'group', opacity: 0.5, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL }] },
+        { kind: 'group', opacity: 0.5, items: [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE }] },
+      ]);
+    });
+
+    it('keeps the fill before a stroke at CA 0 that another operator paints', () => {
+      const content = `/G gs ${CMYK} 0 0 10 10 re f 0 0 10 10 re S 10 10 m S`;
+      expect(convert({ content, resources: '/ExtGState<</G<</CA 0>>>>' }).placements[0]?.item?.items).toStrictEqual([
+        { kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL },
       ]);
     });
 
@@ -828,6 +865,96 @@ describe('convertPageToItems', () => {
 
     it('carries the isolated attribute of a group', () => {
       expect(grouped(1, '/I true')).toStrictEqual([{ kind: 'clipGroup', clip: rectangle(0, 0, 120, 90), items: [{ ...GROUP_ITEM, isolated: true }] }]);
+    });
+
+    // Form 5 fills one square and then another over it, in a graphics state that overprints or not, and form 6 draws form 5.
+    const SECOND = rectangle(20, 20, 30, 30);
+    const OVERPRINTS = '/ExtGState<</O<</OP true/op true/OPM 1>>>>';
+    const inGroups = (inner: string, outer: string, state = '/O gs'): ReadonlyArray<Item> | undefined =>
+      convert({
+        content: '/F Do',
+        resources: '/XObject<</F 6 0 R>>',
+        objects: [
+          {
+            number: 5,
+            body: streamBody(
+              `/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<<${OVERPRINTS}>>${inner}`,
+              `0 1 0 0 k 0 0 10 10 re f ${state} ${CMYK} 20 20 10 10 re f`,
+            ),
+          },
+          { number: 6, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</XObject<</G 5 0 R>>>>${outer}`, '/G Do') },
+        ],
+      }).placements[0]?.item?.items;
+    const PAGE_BOX = rectangle(0, 0, 200, 100);
+    const paints = (overprint: { readonly overprint?: boolean }): ReadonlyArray<Item> => [
+      { kind: 'path', geometry: SQUARE_GEOMETRY, fill: { paint: { kind: 'process', cmyk: [0, 1, 0, 0] } } },
+      { kind: 'path', geometry: SECOND, fill: { ...BLACK_FILL, ...overprint } },
+    ];
+    const ISOLATED = '/Group<</S/Transparency/I true>>';
+    const boxes = (items: ReadonlyArray<Item>): ReadonlyArray<Item> => [
+      { kind: 'clipGroup', clip: PAGE_BOX, items: [{ kind: 'clipGroup', clip: PAGE_BOX, items }] },
+    ];
+    it.each<[string, ReadonlyArray<Item> | undefined, ReadonlyArray<Item>]>([
+      [
+        'the isolated group a paint overprints in, with every paint of the group',
+        inGroups(ISOLATED, ''),
+        [
+          {
+            kind: 'clipGroup',
+            clip: PAGE_BOX,
+            items: [{ kind: 'group', opacity: 1, isolated: true, items: [{ kind: 'clipGroup', clip: PAGE_BOX, items: paints({ overprint: true }) }] }],
+          },
+        ],
+      ],
+      ['no isolated group in which nothing overprints', inGroups(ISOLATED, '', ''), boxes(paints({}))],
+      ['no group that is not isolated', inGroups('/Group<</S/Transparency>>', ''), boxes(paints({ overprint: true }))],
+      [
+        'the isolated group around one that is not isolated',
+        inGroups('/Group<</S/Transparency>>', ISOLATED),
+        [{ kind: 'group', opacity: 1, isolated: true, items: boxes(paints({ overprint: true })) }],
+      ],
+      ['the innermost of two isolated groups', inGroups(ISOLATED, ISOLATED), inGroups(ISOLATED, '') ?? []],
+    ])('keeps at alpha 1 %s', (_, items, expected) => {
+      expect(items).toStrictEqual(expected);
+    });
+
+    // The page draws form 5, which fills one square in DeviceCMYK and one in a Separation, in the groups `page` and `form` give them. Object 7 is an ICCBased space of four components and 8 one of three.
+    it.each([
+      { case: 'no group', page: '', form: '', count: 0 },
+      { case: 'a DeviceRGB page group', page: '/CS/DeviceRGB', form: undefined, count: 1 },
+      { case: 'a DeviceGray page group', page: '/CS/DeviceGray', form: undefined, count: 1 },
+      { case: 'a DeviceCMYK page group', page: '/CS/DeviceCMYK', form: undefined, count: 0 },
+      { case: 'a DeviceCMYK page group given as an array', page: '/CS[/DeviceCMYK]', form: undefined, count: 0 },
+      { case: 'a DeviceRGB page group given as an array', page: '/CS[/DeviceRGB]', form: undefined, count: 1 },
+      { case: 'a page group without CS', page: '/I true', form: undefined, count: 0 },
+      { case: 'an ICCBased page group of four components', page: '/CS 7 0 R', form: undefined, count: 0 },
+      { case: 'an ICCBased page group of three components', page: '/CS 8 0 R', form: undefined, count: 1 },
+      { case: 'an isolated DeviceRGB group', page: undefined, form: '/I true/CS/DeviceRGB', count: 1 },
+      { case: 'an isolated CalRGB group', page: '/CS/DeviceCMYK', form: '/I true/CS[/CalRGB<</WhitePoint[1 1 1]>>]', count: 1 },
+      { case: 'an isolated DeviceCMYK group on a DeviceRGB page', page: '/CS/DeviceRGB', form: '/I true/CS/DeviceCMYK', count: 1 },
+      // Its CS is its parent's, whatever it gives.
+      { case: 'a DeviceRGB group that is not isolated', page: undefined, form: '/CS/DeviceRGB', count: 0 },
+    ])('lists the process colour, and not the spot, that $case converts, as blending-space-dropped', ({ page, form, count }) => {
+      const source: SourcePage = {
+        content: '/F Do',
+        entries: transparencyGroup(page),
+        resources: '/XObject<</F 5 0 R>>',
+        objects: [
+          {
+            number: 5,
+            body: streamBody(
+              `/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<</ColorSpace<</S${separation('Gold')}>>>>${transparencyGroup(form)}`,
+              `${CMYK} 0 0 10 10 re f /S cs 1 scn 20 20 10 10 re f`,
+            ),
+          },
+          { number: 7, body: '[/ICCBased 9 0 R]' },
+          { number: 8, body: '[/ICCBased 10 0 R]' },
+          { number: 9, body: streamBody('/N 4', '') },
+          { number: 10, body: streamBody('/N 3', '') },
+        ],
+      };
+      const [converted] = convert(source).placements;
+      expect([converted?.refused, converted?.approximated]).toStrictEqual([[], count === 0 ? [] : [{ approximation: 'blending-space-dropped', count }]]);
     });
 
     it('gives each draw of a group a group of its own', () => {
@@ -1067,6 +1194,14 @@ describe('convertPageToItems', () => {
       ]);
     });
 
+    it('refuses a stroke of a width above 0 that the page writes as 0, 0.000005 pt wide, against one of 0.0000051 pt and one of 0', () => {
+      const black = { kind: 'process', cmyk: [0, 0, 0, 1] } as const;
+      expect([wide('0.0000051', 'S'), wide('0', 'S')].map(({ placements }) => placements[0]?.item?.items)).toStrictEqual(
+        [0.0000051, 0].map(width => [{ kind: 'path', geometry: SQUARE_GEOMETRY, stroke: { paint: black, width } }]),
+      );
+      expect(wide('0.000005', 'S').placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'stroke-width', count: 1 }], approximated: [] }]);
+    });
+
     it('converts a stroke written 14400 pt wide and refuses one wider, keeping the fill B paints with it', () => {
       expect(wide('14400', 'S').placements[0]?.item?.items).toStrictEqual([
         { kind: 'path', geometry: SQUARE_GEOMETRY, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 14_400 } },
@@ -1219,7 +1354,17 @@ describe('convertPageToItems', () => {
         { item: undefined, refused: [{ construct: 'overprint-mode', count: 1 }], approximated: [] },
       ]);
       expect(convert(overprintingIcc(1)).placements).toStrictEqual(
-        placed([paintedSquare({ kind: 'process', cmyk: [0, 0.25, 0.75, 0.125] }, true)], [{ approximation: 'icc-profile-dropped', count: 1 }]),
+        placed(
+          [paintedSquare({ kind: 'process', cmyk: [0, 0.25, 0.75, 0.125] }, true)],
+          [
+            { approximation: 'icc-profile-dropped', count: 1 },
+            { approximation: 'icc-overprint-assumed', count: 1 },
+          ],
+        ),
+      );
+      // ISO 32000-1:2008, 8.6.7: mode 1 leaves the plates of components of 0 alone, so that a colour without one paints every plate in any reader.
+      expect(convert(overprintingIcc(1, '0.5 0.25 0.75 0.125')).placements).toStrictEqual(
+        placed([paintedSquare({ kind: 'process', cmyk: [0.5, 0.25, 0.75, 0.125] }, true)], [{ approximation: 'icc-profile-dropped', count: 1 }]),
       );
     });
 
@@ -1289,6 +1434,20 @@ describe('convertPageToItems', () => {
       expect(convert(twice('0 0.25 0.75 0.5', `/A cs 1 sc ${SQUARE} /B CS 1 SC 20 0 10 10 re S`)).placements).toStrictEqual([
         { item: { kind: 'clipGroup', clip: AT_ORIGIN.clip, items: [GOLD_SQUARE] }, refused: [{ construct: 'spot-identity', count: 1 }], approximated: [] },
       ]);
+    });
+
+    it.each([
+      { case: 'a stroke at CA 0.5', content: '/G gs /A cs 1 sc 0 0 10 10 re B', alpha: '0.5', outcome: [['knockout'], 1] },
+      { case: 'a stroke at CA 0', content: '/G gs /A cs 1 sc 0 0 10 10 re B', alpha: '0', outcome: [['knockout'], 1] },
+      {
+        case: 'a stroke at CA 0.5, after a fill that keeps the colorant',
+        content: `/G gs /A cs 1 sc ${SQUARE} 0 0 10 10 re B`,
+        alpha: '0.5',
+        outcome: [['knockout', 'spot-identity'], 1],
+      },
+    ])('takes no colorant from a fill refused as knockout for $case', ({ content, alpha, outcome }) => {
+      const page = twice('0 0.25 0.75 0.5', `${content} /B cs 1 sc 20 0 10 10 re f`);
+      expect(outcomes({ ...page, resources: `${page.resources ?? ''}/ExtGState<</G<</ca 1/CA ${alpha}>>>>` }, AT_ORIGIN)).toStrictEqual([outcome]);
     });
 
     // The first stroke is refused by the writer's rule for miter limits, then by the placement for its uneven pen, and then by one placement of two.

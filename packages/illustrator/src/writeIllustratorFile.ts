@@ -10,6 +10,7 @@ import { IllustratorUnsupportedFeatureError } from './error/illustratorUnsupport
 import { IllustratorValidationError } from './error/illustratorValidationError.ts';
 import { prepareDocument } from './model/prepareDocument.ts';
 import { createRasterPlaneStore } from './model/rasterPlanes.ts';
+import { rasterVanishesOnPage, vanishesOnPage } from './model/validateDocument.ts';
 import { compositesNeutrally } from './native/blendModeCodes.ts';
 import { writeNative, writeNativeRuns } from './native/writeNative.ts';
 import { drawPage } from './page/drawPage.ts';
@@ -70,10 +71,10 @@ const refuseNonPrintingLayers = (model: IllustratorDocument): void => {
 };
 
 // Check hidden layers too, before creating the page.
-const checkPageItems = (items: ReadonlyArray<Item>): void => {
+const checkPageItems = (items: ReadonlyArray<Item>, fractionDigits: number): void => {
   for (const item of items) {
     if (item.kind === 'group' || item.kind === 'clipGroup') {
-      checkPageItems(item.items);
+      checkPageItems(item.items, fractionDigits);
       continue;
     }
     if (!compositesNeutrally(item.transparency)) {
@@ -83,10 +84,15 @@ const checkPageItems = (items: ReadonlyArray<Item>): void => {
       if (item.fill?.paint.kind === 'gradient') {
         throw new IllustratorUnsupportedFeatureError('writing a gradient fill with a drawn page is unsupported', 'illustrator-gradient');
       }
+      if (item.stroke !== undefined && vanishesOnPage(item.stroke.width, fractionDigits)) {
+        throw new IllustratorValidationError('a positive stroke width cannot round to 0 at fractionDigits', 'illustrator-model');
+      }
     } else if (item.color.space === 'gray') {
       throw new IllustratorUnsupportedFeatureError('a drawn page cannot paint a gray raster', 'illustrator-raster-gray');
     } else if (item.color.space === 'spot' && item.color.spot.alternate.space === 'rgb') {
       throw new IllustratorUnsupportedFeatureError('spot rasters on a drawn page require a CMYK alternate', 'illustrator-raster-spot-alternate');
+    } else if (rasterVanishesOnPage(item, fractionDigits)) {
+      throw new IllustratorValidationError('a raster placement must have area at fractionDigits', 'illustrator-model');
     }
   }
 };
@@ -109,7 +115,7 @@ export const saveIllustratorFile = (model: IllustratorDocument, options: WriteIl
   refuseArtboards(model, options);
   refuseNonPrintingLayers(model);
   for (const layer of model.layers) {
-    checkPageItems(layer.items);
+    checkPageItems(layer.items, fractionDigits ?? 5);
   }
   const compatibility = options.compatibility ?? 'pdf';
   const planes = createRasterPlaneStore();

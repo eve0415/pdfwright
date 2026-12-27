@@ -18,6 +18,7 @@ import type { PdfReference } from '../../object/pdfObject.ts';
 import type { HeldBytes } from '../../operation/heldBytes.ts';
 import type {
   PagePaint,
+  PaintColorSpace,
   PaintColour,
   PaintCommon,
   PaintExtension,
@@ -167,6 +168,7 @@ export interface PaintTransparencyGroup {
 /**
  * A paint with its geometry: `path` for a `fill` or `stroke`, undefined for every other operation, where a point of the path is not finite in page space, and, with no warning, where the painting operator has no current path to paint (ISO 32000-1:2008, 8.5.3); `line` for a `stroke` or `text-stroke`, undefined for every other operation; `clip`, the innermost node of the clip in force, undefined where nothing clips the paint.
  * `image`, for an `image` or `image-mask` paint, is the image XObject it draws, whose samples `LoadedDocument.imageRows` reads; undefined for an inline image (8.9.7) and for every other operation.
+ * `imageSubstitute`, for an `image` paint, inline or not, is how the Default colour spaces of the resource dictionaries around it replace the device space its samples are in, or the one that is the base of their Indexed space or the alternate of their Separation or DeviceN space (8.6.5.6): the ICCBased space every dictionary gives; `unknown` where they give different ones, one that is not ICCBased or cannot be read, or a dictionary repeats a key, where a paint in that device space is `unknown` with `default-colour-space`; and undefined where nothing replaces it, for an image in another space, and for every other operation.
  * `transparencyGroups` holds the transparency groups the paint is drawn in, outermost first, empty outside any group; the paint's `alpha` is the product of its own alpha constant and theirs. A soft mask's group is drawn in a context of its own (11.6.5.2), so its paints start with none. A tiling pattern's cell carries those of the paint that draws it, and its paints' `alpha` also carries that paint's alpha constant, and their `blendMode` that paint's blend mode where it is not Normal and none of the groups the cell is drawn in has one other than Normal, even where a group the cell draws has one, since the cell is composited with them as an implicit non-isolated group that no entry gives (11.6.7). The arrays are frozen and shared by the paints drawn in the same draws.
  * `fullTintAlternate`, for a paint whose colour space is Separation, or Indexed over a Separation base (ISO 32000-1:2008, 8.6.6.3), is the colour the space's tint transform gives in its alternate space at tint 1.0 (8.6.6.4), resolved as `PaintColour.alternate` is, whatever tint the paint is painted at; undefined for every other space, for the colorants All and None, where the walk resolves no alternate colour at the painted tint or the transform cannot be evaluated at 1.0, for an image and a shading, whose colour the walk does not resolve, and for text in a Type 3 font, whose colour its glyph procedures give. It is evaluated beside the first alternate colour resolved in the space under each resource chain, so that it reads nothing the walk does not, and the paints in that space share the frozen object.
  * `alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as gs last set it (8.4.5, Table 58), 1 for an annotation without an appearance: `alpha` without the alphas of `transparencyGroups`. A tiling cell's paint's `alpha` also carries the alpha constant of the paint that draws the cell, which neither gives.
@@ -178,6 +180,7 @@ export type GeometryPaint = PagePaint & {
   readonly line: PaintLine | undefined;
   readonly clip: PaintClip | undefined;
   readonly image: PdfReference | undefined;
+  readonly imageSubstitute: PaintColorSpace | 'unknown' | undefined;
   readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
   readonly fullTintAlternate: PaintColour | undefined;
   readonly alphaConstant: number;
@@ -189,6 +192,7 @@ interface Geometry {
   readonly line: PaintLine | undefined;
   readonly clip: PaintClip | undefined;
   readonly image: PdfReference | undefined;
+  readonly imageSubstitute: PaintColorSpace | 'unknown' | undefined;
   readonly transparencyGroups: ReadonlyArray<PaintTransparencyGroup>;
   readonly fullTintAlternate: PaintColour | undefined;
   readonly alphaConstant: number;
@@ -282,6 +286,7 @@ class GeometryProjection implements PaintFields<Geometry> {
       line: lined ? this.line(event.state.line) : undefined,
       clip,
       image,
+      imageSubstitute: operation === 'image' && event !== undefined ? this.walk.imageSubstitute(event) : undefined,
       transparencyGroups,
       fullTintAlternate: event === undefined ? undefined : this.walk.fullTintAlternate(event, owner),
       alphaConstant: event === undefined ? 1 : ownPaintAlpha(event, owner),

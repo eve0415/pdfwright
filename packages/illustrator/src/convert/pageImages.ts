@@ -13,7 +13,6 @@ import type {
   ReadonlyPdfDirectObject,
   ReadonlyPdfObjectWithoutData,
 } from '@pdfwright/core';
-import type { PaintSource } from '@pdfwright/core/inspect';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunctionReader, ownedCopy, pdfName } from '@pdfwright/core';
 import { allocateBytes } from '@pdfwright/core/codec';
@@ -86,7 +85,8 @@ const FUNCTION_WEIGHT = 64;
 // What each decoded byte of a calculator program (ISO 32000-1:2008, 7.10.5) counts besides itself while the call holds the program read into words: 36, above the 31.8 bytes of heap a byte of the densest program, procedures nested 15 deep in `{{}if}if` chains, and the 28 of repeated `{}if`, took on Node 26 with its data excluded, measured as heap used after a forced collection with 200 programs of each of 13,323 and 13,331 bytes kept.
 const PROGRAM_BYTES = 36;
 
-const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
+/** A reference as a key. */
+export const referenceKey = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)}`;
 
 /**
  * What the reads of one call share: the options each read of an image's rows takes; the bytes of the planes it allocates, counted against `maxRasterBytes` before each allocation; the evaluations of tint transforms, each counted against `maxTintEvaluationBytes` before it runs, and the decoded data of each function stream they read, counted against it once as it is decoded, a calculator program's at PROGRAM_BYTES more for each byte; one function reader, through which each object a tint transform reads is fetched and decoded once and each indirect function built once; and each tint transform read from an object, or from a direct value in a colour space read from one, built once and evaluated once at each level however many images use it.
@@ -265,8 +265,6 @@ export interface PageImage {
   /** Process CMYK samples, a spot's ink amounts with 255 its full tint, or an image mask, whose paint's colour is painted where its alpha is 255. */
   readonly colour: { readonly kind: 'cmyk' } | { readonly kind: 'spot'; readonly spot: SpotColor } | { readonly kind: 'mask' };
   readonly approximation: 'icc-profile-dropped' | 'tint-transform-linearized' | undefined;
-  /** The device space a Default colour space would replace (ISO 32000-1:2008, 8.6.5.6): DeviceCMYK for an image in it or Indexed over it, and a Separation image's alternate; undefined for an image mask and an ICCBased image. */
-  readonly device: 'DeviceCMYK' | 'DeviceGray' | undefined;
   /** Its planes in an orientation, permuted once for each orientation and shared by every placement drawing it so. */
   readonly oriented: (orientation: Orientation) => ImagePlanes;
 }
@@ -280,7 +278,6 @@ const SMASK = key('SMask');
 const MASK = key('Mask');
 const MATTE = key('Matte');
 const N = key('N');
-const RESOURCES = key('Resources');
 const RANGE = key('Range');
 
 // ISO 32000-1:2008, 7.4.1, Table 6: the filters that decode only to images that the image reader does not decode.
@@ -289,15 +286,19 @@ const REFUSED_FILTERS: ReadonlySet<string> = new Set(['JPXDecode', 'JBIG2Decode'
 const decoder = new TextDecoder();
 const text = (bytes: Uint8Array): string => decoder.decode(bytes);
 
-const resolve = (document: LoadedDocument, value: ReadonlyPdfDirectObject | undefined): ReadonlyPdfObjectWithoutData | undefined =>
+/** The value itself, or the object a reference names, a stream without its data. */
+export const resolve = (document: LoadedDocument, value: ReadonlyPdfDirectObject | undefined): ReadonlyPdfObjectWithoutData | undefined =>
   value?.kind === 'reference' ? document.read(value, { streamData: 'omit' }) : value;
 
-const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
+/** The number a value holds, undefined for another value. */
+export const numberOf = (value: ReadonlyPdfObjectWithoutData | undefined): number | undefined =>
   value?.kind === 'integer' || value?.kind === 'real' ? coordinateNumber(value.value) : undefined;
 
-const nameOf = (value: ReadonlyPdfObjectWithoutData | undefined): string | undefined => (value?.kind === 'name' ? text(value.bytes) : undefined);
+/** The name a value holds, undefined for another value. */
+export const nameOf = (value: ReadonlyPdfObjectWithoutData | undefined): string | undefined => (value?.kind === 'name' ? text(value.bytes) : undefined);
 
-const itemsOf = (document: LoadedDocument, value: ReadonlyPdfObjectWithoutData | undefined): ReadonlyArray<ReadonlyPdfObjectWithoutData | undefined> =>
+/** The items of an array, each resolved, none for another value. */
+export const itemsOf = (document: LoadedDocument, value: ReadonlyPdfObjectWithoutData | undefined): ReadonlyArray<ReadonlyPdfObjectWithoutData | undefined> =>
   value?.kind === 'array' ? value.items.map(item => resolve(document, item)) : [];
 
 const refusedFilter = (document: LoadedDocument, dictionary: ReadonlyPdfDictionary): boolean => {
@@ -424,15 +425,50 @@ const codeAt = (row: Uint8Array, index: number, bits: number): number => {
   return ((row[bit >> 3] ?? 0) >> (8 - bits - (bit & 7))) & ((1 << bits) - 1);
 };
 
-// A plane of `outputs` bytes a sample of the image `rows`, reserved within the call's raster allowance before any row is read and filled from each row as it is read: each sample's codes, one for each component, go through `expand`, which writes the sample's bytes at `at`. `image-data` where the rows end before the last one, with the plane's bytes given back, as they are when a read throws; `image-samples` where a code has no byte, only once every row has been read, so that damaged or truncated data is refused as such first.
-const plane = (
-  reads: ImageReads,
-  rows: ImageRows,
-  outputs: number,
-  what: string,
-  expand: (codes: (component: number) => number, output: Uint8Array, at: number) => boolean,
-): Uint8Array | 'image-data' | 'image-samples' => {
-  const { width, height, components, bitsPerComponent } = rows;
+// Writes the bytes of one row's pixels to `output` from `at` on, or gives false at a code that has no byte.
+type RowExpander = (row: Uint8Array, output: Uint8Array, at: number) => boolean;
+
+// What `levels` gives for the codes of each component, one component after the other, -1 where a code has no level, so that a row is expanded by lookups alone.
+const levelTable = (tables: ReadonlyArray<ReadonlyArray<number | undefined>>): Int16Array => Int16Array.from(tables.flat(), level => level ?? -1);
+
+// Expands rows of `samples` samples, `components` a pixel, to the level each code has in `table`.
+const levelExpander = (table: Int16Array, samples: number, components: number, bits: number): RowExpander => {
+  const mask = components - 1;
+  return (row, output, at) => {
+    for (let index = 0; index < samples; index++) {
+      // An image has one component or four here, so the mask gives the component a sample is of.
+      const level = table[((index & mask) << bits) + codeAt(row, index, bits)] ?? -1;
+      if (level < 0) {
+        return false;
+      }
+      output[at + index] = level;
+    }
+    return true;
+  };
+};
+
+// Expands rows of `width` codes through `table` to indices, and those to the four bytes each has in `lookup`.
+const indexExpander =
+  (table: Int16Array, lookup: Uint8Array, width: number, bits: number): RowExpander =>
+  (row, output, at) => {
+    for (let x = 0; x < width; x++) {
+      const index = table[codeAt(row, x, bits)] ?? -1;
+      if (index < 0) {
+        return false;
+      }
+      const from = index * 4;
+      const to = at + x * 4;
+      output[to] = lookup[from] ?? 0;
+      output[to + 1] = lookup[from + 1] ?? 0;
+      output[to + 2] = lookup[from + 2] ?? 0;
+      output[to + 3] = lookup[from + 3] ?? 0;
+    }
+    return true;
+  };
+
+// A plane of `outputs` bytes a pixel of the image `rows`, reserved within the call's raster allowance before any row is read and filled by `expand` from each row as it is read. `image-data` where the rows end before the last one, with the plane's bytes given back, as they are when a read throws; `image-samples` where a code has no byte, only once every row has been read, so that damaged or truncated data is refused as such first.
+const plane = (reads: ImageReads, rows: ImageRows, outputs: number, what: string, expand: RowExpander): Uint8Array | 'image-data' | 'image-samples' => {
+  const { width, height } = rows;
   const length = width * height * outputs;
   const output = reads.allocate(length, what);
   let y = 0;
@@ -440,8 +476,8 @@ const plane = (
   let kept = false;
   try {
     for (const row of rows) {
-      for (let x = 0; coded && y < height && x < width; x++) {
-        coded = expand(component => codeAt(row, x * components + component, bitsPerComponent), output, (y * width + x) * outputs);
+      if (coded && y < height) {
+        coded = expand(row, output, y * width * outputs);
       }
       y++;
     }
@@ -486,7 +522,6 @@ const pageImage = (
   height: number,
   colour: PageImage['colour'],
   approximation: PageImage['approximation'],
-  device: PageImage['device'],
   samples: Uint8Array,
   alpha: Uint8Array,
   opaque: boolean,
@@ -498,7 +533,6 @@ const pageImage = (
     height,
     colour,
     approximation,
-    device,
     oriented: turn => {
       let known = planes.get(turn);
       if (known === undefined) {
@@ -553,12 +587,8 @@ const softMaskAlpha = (
   if (pair === undefined) {
     return 'image-samples';
   }
-  const table = levels(rows.bitsPerComponent, pair, 255, 255);
-  const alpha = plane(reads, rows, 1, 'raster alpha', (codes, output, at) => {
-    const level = table[codes(0)];
-    output[at] = level ?? 0;
-    return level !== undefined;
-  });
+  const table = levelTable([levels(rows.bitsPerComponent, pair, 255, 255)]);
+  const alpha = plane(reads, rows, 1, 'raster alpha', levelExpander(table, width, 1, rows.bitsPerComponent));
   return typeof alpha === 'string' ? alpha : { alpha, opaque: false };
 };
 
@@ -575,16 +605,13 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   if (imageMask?.kind === 'boolean' && imageMask.value) {
     // ISO 32000-1:2008, 8.9.6.2: a sample of 0 paints, or of 1 under Decode [1 0].
     const [pair] = decodePairs(document, dictionary, [[0, 1]]) ?? [];
-    const painting = pair?.[0] === 0 && pair[1] === 1 ? 0 : pair?.[0] === 1 && pair[1] === 0 ? 1 : undefined;
-    if (painting === undefined) {
+    const table = pair?.[0] === 0 && pair[1] === 1 ? Int16Array.of(255, 0) : pair?.[0] === 1 && pair[1] === 0 ? Int16Array.of(0, 255) : undefined;
+    if (table === undefined) {
       return 'image-samples';
     }
     const rows = reads.rows(reference);
-    const alpha = plane(reads, rows, 1, 'raster alpha', (codes, output, at) => {
-      output[at] = codes(0) === painting ? 255 : 0;
-      return true;
-    });
-    return typeof alpha === 'string' ? alpha : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, undefined, NO_SAMPLES, alpha, false);
+    const alpha = plane(reads, rows, 1, 'raster alpha', levelExpander(table, rows.width, 1, rows.bitsPerComponent));
+    return typeof alpha === 'string' ? alpha : pageImage(reads, rows.width, rows.height, { kind: 'mask' }, undefined, NO_SAMPLES, alpha, false);
   }
   const model = modelOf(document, reads, dictionary.get(COLOR_SPACE));
   if (typeof model === 'string') {
@@ -602,7 +629,9 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   if (pairs === undefined) {
     return 'image-samples';
   }
-  const tables = pairs.map(pair => (model.kind === 'indexed' ? levels(bitsPerComponent, pair, 1, model.hival) : levels(bitsPerComponent, pair, 255, 255)));
+  const table = levelTable(
+    pairs.map(pair => (model.kind === 'indexed' ? levels(bitsPerComponent, pair, 1, model.hival) : levels(bitsPerComponent, pair, 255, 255))),
+  );
   const alpha = softMaskAlpha(document, reads, dictionary, width, height);
   if (typeof alpha === 'string') {
     return alpha;
@@ -613,24 +642,8 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   try {
     samples =
       model.kind === 'indexed'
-        ? plane(reads, rows, 4, 'raster samples', (codes, output, at) => {
-            const index = tables[0]?.[codes(0)];
-            if (index === undefined) {
-              return false;
-            }
-            output.set(model.lookup.subarray(index * 4, index * 4 + 4), at);
-            return true;
-          })
-        : plane(reads, rows, components, 'raster samples', (codes, output, at) => {
-            for (let component = 0; component < components; component++) {
-              const level = tables[component]?.[codes(component)];
-              if (level === undefined) {
-                return false;
-              }
-              output[at + component] = level;
-            }
-            return true;
-          });
+        ? plane(reads, rows, 4, 'raster samples', indexExpander(table, model.lookup, width, bitsPerComponent))
+        : plane(reads, rows, components, 'raster samples', levelExpander(table, width * components, components, bitsPerComponent));
     kept = samples !== 'image-data';
   } finally {
     if (!kept) {
@@ -643,8 +656,11 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
   // A spot image is linearized where the tint transform is not linear at a level its samples hold, each level judged once.
   let approximation: PageImage['approximation'] = model.kind !== 'spot' && model.icc ? 'icc-profile-dropped' : undefined;
   if (model.kind === 'spot') {
-    const held = new Set(samples);
-    if ([...held].some(level => !model.transform.linearAt(reads, level))) {
+    const held = new Uint8Array(256);
+    for (const level of samples) {
+      held[level] = 1;
+    }
+    if (held.some((seen, level) => seen === 1 && !model.transform.linearAt(reads, level))) {
       approximation = 'tint-transform-linearized';
     }
   }
@@ -654,7 +670,6 @@ const readImage = (document: LoadedDocument, reads: ImageReads, reference: PdfRe
     height,
     model.kind === 'spot' ? { kind: 'spot', spot: model.spot } : { kind: 'cmyk' },
     approximation,
-    model.kind === 'spot' ? model.transform.family : model.icc ? undefined : 'DeviceCMYK',
     samples,
     alpha.alpha,
     alpha.opaque,
@@ -674,59 +689,4 @@ export const readPageImage = (document: LoadedDocument, reads: ImageReads, refer
     }
     throw error;
   }
-};
-
-/**
- * How the Default colour spaces of the resource dictionaries an image is drawn under replace the device space `device` (ISO 32000-1:2008, 8.6.5.6), judged as `walkPaints` judges a paint's: `none` where none does; `icc` where each dictionary gives the same four-component ICCBased space for DeviceCMYK, whose components the model holds as they are; `colour-space` where they agree on another ICCBased space, which the model cannot hold; and `default-colour-space` where they give a space that is not ICCBased or do not all give the same one, which renderers resolve differently.
- */
-export type DefaultSpace = 'none' | 'icc' | 'colour-space' | 'default-colour-space';
-
-// The resource dictionary of the page or of a form a paint is in, undefined for a form without one, which draws with those around it (7.8.3).
-const resourcesOf = (document: LoadedDocument, pageIndex: number, source: PaintSource): ReadonlyPdfDictionary | undefined => {
-  let resources: ReadonlyPdfObjectWithoutData | undefined;
-  if (source.kind === 'page') {
-    resources = resolve(document, document.page(pageIndex).resourcesEntry().value);
-  } else if (source.kind === 'form' && source.objectNumber !== undefined) {
-    const location = document.objectLocation({ kind: 'reference', objectNumber: source.objectNumber, generation: 0 });
-    const form = document.read(
-      { kind: 'reference', objectNumber: source.objectNumber, generation: location.kind === 'other-generation' ? location.generation : 0 },
-      { streamData: 'omit' },
-    );
-    resources = form.kind === 'stream' ? resolve(document, form.dictionary.get(RESOURCES)) : undefined;
-  }
-  return resources?.kind === 'dictionary' ? resources.entries : undefined;
-};
-
-const sameValue = (left: ReadonlyPdfDirectObject | undefined, right: ReadonlyPdfDirectObject | undefined): boolean =>
-  left === right ||
-  (left?.kind === 'reference' && right?.kind === 'reference' && left.objectNumber === right.objectNumber && left.generation === right.generation);
-
-/** How the Default colour spaces of the page's and forms' resource dictionaries in `sources` replace `device` for an image drawn in them. */
-export const defaultSpace = (
-  document: LoadedDocument,
-  pageIndex: number,
-  sources: ReadonlyArray<PaintSource>,
-  device: 'DeviceCMYK' | 'DeviceGray',
-): DefaultSpace => {
-  const name = key(device === 'DeviceCMYK' ? 'DefaultCMYK' : 'DefaultGray');
-  const entries = sources.flatMap(source => {
-    const resources = resourcesOf(document, pageIndex, source);
-    if (resources === undefined) {
-      return [];
-    }
-    const spaces = resolve(document, resources.get(COLOR_SPACE));
-    return [spaces?.kind === 'dictionary' ? spaces.entries.get(name) : undefined];
-  });
-  const innermost = entries.at(-1);
-  if (!entries.every(entry => sameValue(entry, innermost))) {
-    return 'default-colour-space';
-  }
-  if (innermost === undefined) {
-    return 'none';
-  }
-  const [family, stream] = itemsOf(document, resolve(document, innermost));
-  if (nameOf(family) !== 'ICCBased') {
-    return 'default-colour-space';
-  }
-  return device === 'DeviceCMYK' && stream?.kind === 'stream' && numberOf(resolve(document, stream.dictionary.get(N))) === 4 ? 'icc' : 'colour-space';
 };

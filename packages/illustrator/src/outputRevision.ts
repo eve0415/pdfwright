@@ -12,7 +12,8 @@
  * `matrixRasters` places CMYK rasters by matrices upright, mirrored each way, turned a quarter each way, turned 30 degrees and skewed, and a spot raster turned 30 degrees.
  * `curveBounds` fills one curve whose least y, between its ends, bounds the artwork, so that the bounds depend on how the cubic is rounded there.
  *
+ * `fullTintCompatibility17` places a spot raster without samples beside a curve that is highest at a whole number, in the native form of compatibility 17.
  * `linearGradient` attaches a diagonal gradient over a curved outline.
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 11;
+export const OUTPUT_REVISION: number = 12;
