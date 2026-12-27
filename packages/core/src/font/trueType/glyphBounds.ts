@@ -3,7 +3,7 @@ import type { Rectangle } from '../fontModel.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { MAX_GLYPH_EMS } from '../fontModel.ts';
 
-import { findTable, sfntReader } from './sfnt.ts';
+import { findTable, locaOffsets, sfntReader } from './sfnt.ts';
 
 // The OpenType specification's head chapter: unitsPerEm is "Set to a value from 16 to 16384".
 export const MIN_UNITS_PER_EM = 16;
@@ -34,9 +34,8 @@ export type TrueTypeGlyphHeader = { readonly offset: number; readonly contours: 
  * A glyph whose own start `loca` does not hold throws ParseError with reason `font-truncated` and the offset in `loca`; whether the entry lies inside `glyf` is left to the caller.
  */
 export const glyphLocations = (loca: Uint8Array, long: boolean, glyfLength: number): ((glyph: number) => readonly [start: number, end: number]) => {
-  const read = sfntReader(loca);
+  const offset = locaOffsets(loca, long);
   const width = long ? 4 : 2;
-  const offset = (index: number): number => (long ? read.u32(4 * index) : 2 * read.u16(2 * index));
   return glyph => {
     if (width * (glyph + 1) > loca.length) {
       throw new ParseError(`the loca table holds no offset of glyph ${String(glyph)}`, width * glyph, 'font-truncated');

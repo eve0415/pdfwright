@@ -1,6 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ADOBE_GLYPH_LIST } from './adobeGlyphList.ts';
 import { glyphNameText } from './glyphNames.ts';
 import { LATIN_PDF_DOC_CODES, MAC_EXPERT_ENCODING, SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING } from './simpleEncodings.ts';
 
@@ -12,6 +13,17 @@ describe('glyph names', () => {
   it('maps the Latin names of D.2 through their PDFDocEncoding codes and D.3', () => {
     const names = ['A', 'space', 'quotesingle', 'Euro', 'fi', 'minus', 'Lslash', 'ydieresis'];
     expect(names.map(name => glyphNameText(name))).toStrictEqual(['A', ' ', "'", '€', 'ﬁ', '−', 'Ł', 'ÿ']);
+  });
+
+  it('gives every Latin name of D.2 the text the Adobe Glyph List gives it', () => {
+    const list = new Map(
+      ADOBE_GLYPH_LIST.split('\n').map(line => {
+        const [name = '', values = ''] = line.split(';');
+        return [name, String.fromCodePoint(...values.split(' ').map(value => Number.parseInt(value, 16)))];
+      }),
+    );
+    const names = [...LATIN_PDF_DOC_CODES.keys()];
+    expect(names.map(name => glyphNameText(name))).toStrictEqual(names.map(name => list.get(name)));
   });
 
   it('follows the uni and u examples of the Adobe Glyph List specification, section 3', () => {

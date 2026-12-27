@@ -35,7 +35,7 @@ import {
 } from './fontMetrics.ts';
 import { fontFileLimits, readFontTables } from './fontTables.ts';
 import { drawnGlyphs, missingGlyphMode } from './horizontalRun.ts';
-import { isVariationSelector, registerOpenTypeInternals } from './openTypeInternals.ts';
+import { registerOpenTypeInternals } from './openTypeInternals.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, isUnmappedIgnorable, mapCluster, sourceClusters } from './textUnits.ts';
 import { verticalAlternateReader, verticalLayoutLimits } from './verticalAlternates.ts';
@@ -396,15 +396,16 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
       throw error;
     }
   };
-  // The boxes `show` places marks by (embedFont.ts, fontObjects.ts), in ems.
-  const placementBounds =
-    cff === undefined
-      ? glyphBoxes(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues.longOffsets, glyphCount, headValues.unitsPerEm)
-      : cff.cffWalks.bounds;
+  const common = { tables, cmap, longMetrics: hhea.longMetrics, verticalAlternates };
   const internals: OpenTypeInternals =
     cff === undefined
-      ? { outlines: 'truetype', tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics, verticalAlternates }
-      : { outlines: 'cff', tables, cmap, longMetrics: hhea.longMetrics, ...cff, verticalAlternates };
+      ? {
+          ...common,
+          outlines: 'truetype',
+          longOffsets: headValues.longOffsets,
+          placementBounds: glyphBoxes(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues.longOffsets, glyphCount, headValues.unitsPerEm),
+        }
+      : { ...common, ...cff, outlines: 'cff', placementBounds: cff.cffWalks.bounds };
   const checkGlyphId = (glyph: number): void => {
     if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
       throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
@@ -480,24 +481,12 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
         }
         return (units / headValues.unitsPerEm) * fontSize;
       }
-      // The code point before a variation selector and its advance; a base of -1 means there is none.
-      let base = -1;
-      let baseAdvance = 0;
       for (const character of text) {
         const codePoint = character.codePointAt(0) ?? 0;
-        if (isVariationSelector(codePoint)) {
-          // OpenType 1.9.1, cmap, format 14: a non-default UVS entry maps the sequence of a base character and this selector to a glyph of its own.
-          const variant = base === -1 ? undefined : cmap.variant(base, codePoint);
-          if (typeof variant === 'number' && variant > 0 && variant < glyphCount) {
-            units += advance(variant) - baseAdvance;
-          }
-          base = -1;
-          continue;
-        }
         const glyph = baseGlyph(font, codePoint);
-        baseAdvance = isUnmappedIgnorable(glyph, codePoint) ? 0 : advance(glyph);
-        units += baseAdvance;
-        base = codePoint;
+        if (!isUnmappedIgnorable(glyph, codePoint)) {
+          units += advance(glyph);
+        }
       }
       // Scaling to the em first keeps a width that fits a double finite at any size.
       return (units / headValues.unitsPerEm) * fontSize;
@@ -507,7 +496,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
       checkFontSize(fontSize);
       const { unitsPerEm } = headValues;
       let box: [number, number, number, number] | undefined;
-      for (const { glyph, pen, mark } of drawnGlyphs(text, font, internals, placeMarks, placementBounds, 'notdef')) {
+      for (const { glyph, pen, mark } of drawnGlyphs(text, font, internals, placeMarks, 'notdef')) {
         const ink = font.glyphBounds(glyph);
         if (ink !== undefined) {
           // ISO 32000-1:2008, 9.4.3–9.4.4: a mark is shown at its base's origin moved by thousandths of an em, as showCommands writes it with TJ and Ts.
@@ -530,7 +519,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
       const missingGlyph = missingGlyphMode(options?.missingGlyph);
       const { unitsPerEm } = headValues;
       return Object.freeze(
-        drawnGlyphs(text, font, internals, placeMarks, placementBounds, missingGlyph).map(({ glyph, pen, mark }) => {
+        drawnGlyphs(text, font, internals, placeMarks, missingGlyph).map(({ glyph, pen, mark }) => {
           // ISO 32000-1:2008, 9.4.3–9.4.4, as inkBounds places a mark.
           const [dx, dy] = mark === undefined ? [0, 0] : [mark.x / 1000, mark.y / 1000];
           // Adding 0 turns a negative zero, which a size of 0 gives a mark placed left of or below its base's origin, into 0.

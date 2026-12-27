@@ -45,7 +45,7 @@ interface Marks {
 /**
  * Walks from the roots and glyph 0 through every glyph their composite descriptions place, marking each in `marks`, and records in `touched` every glyph it marks.
  * The walk is depth first without recursion and expands each glyph once, so the work is linear in the glyph data it reads; a glyph already finished in `marks` is not read again.
- * Component records are read by their flags within the glyph's own `loca` range. A record or the instructions after the last one running past its glyph, a component glyph ID at or past numGlyphs, a composite that places itself, and a glyph shorter than its header throw ParseError reason `font-invalid` with the offset in `glyf`; nesting deeper than MAX_SUBSET_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
+ * Component records are read by their flags within the glyph's own `loca` range. A record or the instructions after the last one running past its glyph, a component glyph ID at or past numGlyphs and a composite that places itself throw ParseError reason `font-invalid`, and a glyph shorter than its header throws it with reason `font-truncated`, each with the offset in `glyf`; nesting deeper than MAX_SUBSET_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
  */
 const walk = (internals: TrueTypeOutlineInternals, glyphCount: number, roots: Iterable<number>, marks: Marks, touched: Array<number>): void => {
   const glyf = internals.tables.get('glyf') ?? new Uint8Array();
@@ -57,7 +57,7 @@ const walk = (internals: TrueTypeOutlineInternals, glyphCount: number, roots: It
   const enter = (glyph: number): void => {
     const [start, end] = locations(glyph);
     if (end > start && end - start < HEADER_BYTES) {
-      throw invalid(`glyph ${String(glyph)} has ${String(end - start)} bytes, fewer than its 10-byte header`, start);
+      throw new ParseError(`glyph ${String(glyph)} has ${String(end - start)} bytes, fewer than its 10-byte header`, start, 'font-truncated');
     }
     // OpenType glyf: "If the number of contours is greater than or equal to zero, this is a simple glyph. If negative, this is a composite glyph".
     touched.push(glyph);

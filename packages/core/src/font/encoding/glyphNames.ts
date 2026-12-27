@@ -36,6 +36,7 @@ const uText = (digits: string): string | undefined => {
 };
 
 // ISO 32000-1:2008, Annex D: every Latin character name of D.2 has a PDFDocEncoding code, and D.3 gives each code's Unicode value.
+// It gives what the Adobe Glyph List gives, so a font that names only these does not have that list parsed.
 const latinText = (name: string): string | undefined => {
   const code = LATIN_PDF_DOC_CODES.get(name);
   const unicode = code === undefined ? undefined : pdfDocEncodingUnicode(code);

@@ -154,6 +154,8 @@ This profile is made available by the International Color Consortium, and may be
 - Use: the Grapheme_Cluster_Break value of each character, which the extended grapheme cluster rules (UAX #29) read, generated into `src/font/lineBreak/graphemeBreakProperties.ts` by `scripts/generateGraphemeBreak.ts`, which writes each value as its short alias, joins adjacent ranges of one value and drops the comments.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/auxiliary/GraphemeBreakTest.txt>, Unicode 18.0.0 (sha256 `b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31`).
 - Use: the conformance test cases of the extended grapheme cluster rules, generated into `src/font/lineBreak/graphemeBreakTestCases.ts` by `scripts/generateGraphemeBreak.ts`, which keeps each test line without its comment; only the tests read it, and it is not in the published package.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/auxiliary/LineBreakTest.txt>, Unicode 18.0.0 (sha256 `fd9ff9eca411080085b41471bba79ae19d9db2e16924f9770b8509f1affd3f95`).
+- Use: the conformance test cases of the Unicode Line Breaking Algorithm, generated into `src/font/lineBreak/lineBreakTestCases.ts` by `scripts/generateLineBreak.ts`, which keeps each test line without its comment; only the tests read it, and it is not in the published package.
 - Copyright: "© 2026 Unicode®, Inc.".
 - Licence: Unicode License v3, which each file points to through <https://www.unicode.org/terms_of_use.html>, the text of <https://www.unicode.org/license.txt> (sha256 `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96`):
 

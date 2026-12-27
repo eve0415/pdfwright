@@ -1,11 +1,14 @@
+import type { OpenTypeFont } from './parseOpenTypeFont.ts';
+
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
+import { isVariationSelector, openTypeInternalsOf } from './openTypeInternals.ts';
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
-import { sourceClusterStarts, sourceClusters, textUnits } from './textUnits.ts';
+import { hasMarkCodePoints, mapCluster, sourceClusterStarts, sourceClusters, textUnits } from './textUnits.ts';
 
 // U+845B maps to glyph 1 and, with VS17, to glyph 2 of its own; U+8FBB keeps its glyph with VS17; U+20BB7 is astral; U+0020 and U+00A0 share glyph 4.
 const FONT = parseOpenTypeFont(
@@ -33,16 +36,44 @@ describe('textUnits', () => {
     ]);
   });
 
+  it('gives glyph 0 to an unmapped code point and to an unpaired surrogate', () => {
+    expect(textUnits('A\u{D800}', FONT)).toStrictEqual([
+      { text: 'A', codePoint: 0x41, glyph: 0, index: 0 },
+      { text: '\u{D800}', codePoint: 0xd8_00, glyph: 0, index: 1 },
+    ]);
+  });
+});
+
+// The glyphs mapCluster gives the groups of a text.
+const mapped = (text: string, font: OpenTypeFont) => {
+  const internals = openTypeInternalsOf(font);
+  if (internals === undefined) {
+    throw new Error('the font has no internals');
+  }
+  return Array.from(sourceClusters(text), cluster => mapCluster(cluster.units, font, internals).glyphs).flat();
+};
+
+describe('hasMarkCodePoints', () => {
+  it('is true of each variation selector, so a text for which it is false holds none', () => {
+    const selectors = Array.from({ length: 0x11_00_00 }, (_, codePoint) => codePoint).filter(codePoint => isVariationSelector(codePoint));
+    // VS1 to VS256 and the four Mongolian free variation selectors.
+    expect([selectors.length, selectors.filter(codePoint => !hasMarkCodePoints(String.fromCodePoint(codePoint)))]).toStrictEqual([260, []]);
+  });
+});
+
+describe('mapCluster', () => {
   it('joins a variation selector to the code point before it, taking the format 14 variant when the font has one', () => {
-    expect(textUnits('\u{845B}\u{E0100}\u{8FBB}\u{E0100}\u{8FBB}\u{FE00}', FONT)).toStrictEqual([
-      { text: '\u{845B}\u{E0100}', codePoint: 0x84_5b, glyph: 2, index: 0 },
-      { text: '\u{8FBB}\u{E0100}', codePoint: 0x8f_bb, glyph: 3, index: 3 },
-      { text: '\u{8FBB}\u{FE00}', codePoint: 0x8f_bb, glyph: 3, index: 6 },
+    expect(mapped('\u{845B}\u{E0100}\u{8FBB}\u{E0100}\u{8FBB}\u{FE00}', FONT)).toStrictEqual([
+      { text: '\u{845B}\u{E0100}', codePoint: 0x84_5b, glyph: 2, index: 0, mark: false },
+      { text: '\u{8FBB}\u{E0100}', codePoint: 0x8f_bb, glyph: 3, index: 3, mark: false },
+      { text: '\u{8FBB}\u{FE00}', codePoint: 0x8f_bb, glyph: 3, index: 6, mark: false },
     ]);
   });
 
   it('drops a variation selector with no code point before it, or after another selector', () => {
-    expect(textUnits('\u{E0100}\u{845B}\u{E0100}\u{FE00}', FONT)).toStrictEqual([{ text: '\u{845B}\u{E0100}', codePoint: 0x84_5b, glyph: 2, index: 2 }]);
+    expect(mapped('\u{E0100}\u{845B}\u{E0100}\u{FE00}', FONT)).toStrictEqual([
+      { text: '\u{845B}\u{E0100}', codePoint: 0x84_5b, glyph: 2, index: 2, mark: false },
+    ]);
   });
 
   it('gives a variation sequence of an unpaired surrogate glyph 0, whatever format 14 maps it to', () => {
@@ -54,14 +85,7 @@ describe('textUnits', () => {
         variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0xd8_00, 2]] }],
       }),
     );
-    expect(textUnits('\u{D800}\u{FE0F}', font)).toStrictEqual([{ text: '\u{D800}\u{FE0F}', codePoint: 0xd8_00, glyph: 0, index: 0 }]);
-  });
-
-  it('gives glyph 0 to an unmapped code point and to an unpaired surrogate', () => {
-    expect(textUnits('A\u{D800}', FONT)).toStrictEqual([
-      { text: 'A', codePoint: 0x41, glyph: 0, index: 0 },
-      { text: '\u{D800}', codePoint: 0xd8_00, glyph: 0, index: 1 },
-    ]);
+    expect(mapped('\u{D800}\u{FE0F}', font)).toStrictEqual([{ text: '\u{D800}\u{FE0F}', codePoint: 0xd8_00, glyph: 0, index: 0, mark: false }]);
   });
 });
 

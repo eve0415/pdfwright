@@ -177,6 +177,19 @@ describe('wrapText', () => {
     ]);
   });
 
+  it('ends a line at each character of the classes BK, CR, LF and NL, and measures none of them', () => {
+    // LF, LINE TABULATION, FORM FEED, CR, NEXT LINE, LINE SEPARATOR and PARAGRAPH SEPARATOR, built from code points as U+2028 is above.
+    const terminators = [0x0a, 0x0b, 0x0c, 0x0d, 0x85, 0x20_28, 0x20_29].map(codePoint => String.fromCodePoint(codePoint));
+    const letters = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    const text = `${letters.map((letter, index) => `${letter}${terminators[index] ?? ''}`).join('')}h`;
+    const { calls, measure } = recorded();
+    expect(wrapText(text, measure, Number.POSITIVE_INFINITY).map(line => line.text)).toStrictEqual([
+      ...letters.map((letter, index) => `${letter}${terminators[index] ?? ''}`),
+      'h',
+    ]);
+    expect(calls).toStrictEqual([...letters, 'h']);
+  });
+
   it('gives an empty text no lines and calls no measure', () => {
     const { calls, measure } = recorded();
     expect(wrapText('', measure, 10)).toStrictEqual([]);

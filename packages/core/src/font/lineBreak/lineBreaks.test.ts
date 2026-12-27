@@ -119,6 +119,20 @@ describe('lineBreaks', () => {
     expect(byLevel('1°1％1%')).toStrictEqual({ strict: [6], normal: [6], loose: [1, 3, 6] });
     // U+FFE5 is PR with East_Asian_Width F, U+0024 is PR with Na.
     expect(byLevel('￥1 $1')).toStrictEqual({ strict: [3, 5], normal: [3, 5], loose: [1, 3, 5] });
+    // loose relaxes the break after a prefix, not the one before it: U+FFE5 after a number stays with it.
+    expect(byLevel('1￥')).toStrictEqual({ strict: [2], normal: [2], loose: [2] });
+    // U+FE6A SMALL PERCENT SIGN is PO with East_Asian_Width W, neither A nor F.
+    expect(byLevel('1﹪')).toStrictEqual({ strict: [2], normal: [2], loose: [1, 2] });
+  });
+
+  it('keeps a hyphen that starts a line after a newline with its word', () => {
+    // LB20a: the start of a line can be the one a hard break makes, not only the start of the text.
+    expect(lineBreaks('x\n-a').map(({ offset }) => offset)).toStrictEqual([2, 4]);
+  });
+
+  it('keeps an opening bracket, a decimal point and a digit with the prefix before them', () => {
+    // LB25: PR × OP IS NU.
+    expect(lineBreaks('$(.5').map(({ offset }) => offset)).toStrictEqual([4]);
   });
 
   it('allows a break before U+2010 and U+2013 after an ideograph only under loose', () => {
@@ -126,6 +140,8 @@ describe('lineBreaks', () => {
     expect(byLevel('a‐b–c')).toStrictEqual({ strict: [2, 4, 5], normal: [2, 4, 5], loose: [2, 4, 5] });
     // U+2012 FIGURE DASH is BA like U+2013, but loose does not name it.
     expect(byLevel('漢‒漢')).toStrictEqual({ strict: [2, 3], normal: [2, 3], loose: [2, 3] });
+    // U+1F44D is EB, which other rules treat as ID, but loose names ID alone here.
+    expect(byLevel('👍‐')).toStrictEqual({ strict: [3], normal: [3], loose: [3] });
   });
 
   it('refuses a text that is not a string, options that are not an object and an unknown strictness', () => {

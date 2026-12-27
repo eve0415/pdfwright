@@ -1,4 +1,4 @@
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { checkClusterText } from '../fontFile/textUnits.ts';
 
 const hex4 = (value: number): string => value.toString(16).toUpperCase().padStart(4, '0');
 
@@ -33,9 +33,7 @@ export const toUnicodeCMap = (units: ReadonlyArray<string>): Uint8Array => {
       continue;
     }
     // ISO 32000-1:2008, 9.10.3: dstString is at most 512 bytes.
-    if (text.length > 256) {
-      throw new ResourceLimitError('glyph-cluster-text', 'a ToUnicode destination exceeds 512 bytes');
-    }
+    checkClusterText(text.length);
     const cid = index + 1;
     const destination = bmp(units[index] ?? '');
     let last = cid;

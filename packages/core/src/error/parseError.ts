@@ -14,7 +14,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `calculator-undefined-result` — A calculation does not produce a finite number.
  * - `calculator-dimension` — Fewer outputs than the function's Range gives, or a number of inputs other than it takes.
  * - `content-cycle` — A form XObject draws itself, directly or through other forms, in content that placement filters (ISO 32000-1:2008, 8.10.1).
- * - `font-truncated` — A font structure or table extends past the end of the file.
+ * - `font-truncated` — A font structure or table extends past the end of the file, or a TrueType glyph's entry is shorter than its 10-byte header.
  * - `font-invalid` — A font structure or value is otherwise malformed.
  * - `font-missing-cff` — A font with CFF outlines lacks its required CFF table.
  * - `font-missing-cmap` — A font lacks its required cmap table.
