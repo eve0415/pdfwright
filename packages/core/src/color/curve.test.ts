@@ -31,6 +31,14 @@ describe('icc parametric curves', () => {
     { type: 4 as const, params: [2, 0.5, 0.3, 0.4, 0.5, 0.05, 0.02], input: 0.25, expected: 0.12 },
     { type: 4 as const, params: [2, 0.5, 0.3, 0.4, 0.5, 0.05, 0.02], input: 0.5, expected: 0.3525 },
     { type: 4 as const, params: [2, 0.5, 0.3, 0.4, 0.5, 0.05, 0.02], input: 0.8, expected: 0.54 },
+    // Where a·x + b is negative the power is 0, whichever side of -b/a or d the input lies on (LittleCMS 2.16 cmsgamma.c, DefaultEvalParametricFn).
+    { type: 1 as const, params: [2.4, -1, 0.5], input: 0.75, expected: 0 },
+    { type: 2 as const, params: [2.4, -1, 0.5, 0.25], input: 0.75, expected: 0.25 },
+    { type: 3 as const, params: [2.4, 1, -0.25, 0.5, 0.125], input: 0.0625, expected: 0.03125 },
+    { type: 3 as const, params: [2.4, 1, -0.25, 0.5, 0.125], input: 0.125, expected: 0 },
+    { type: 3 as const, params: [2, 1, -0.25, 0.5, 0.125], input: 0.75, expected: 0.25 },
+    { type: 4 as const, params: [2.4, 1, -0.25, 0.5, 0.125, 0.375, 0.0625], input: 0.125, expected: 0.375 },
+    { type: 4 as const, params: [2, 1, -0.25, 0.5, 0.125, 0.375, 0.0625], input: 0.75, expected: 0.625 },
     // The outer clip holds type 1 with g = 1, a = 2 and b = -0.5 at 1 where it would reach 1.5.
     { type: 1 as const, params: [1, 2, -0.5], input: 1, expected: 1 },
     { type: 4 as const, params: [2, 0.5, 0.3, 0.4, 0.5, 0.05, -0.3], input: 0.25, expected: 0 },
@@ -261,18 +269,18 @@ describe('properties', () => {
     );
   });
 
-  // Types 0–2 with g ≥ 1, a > 0 and b ≥ 0 increase on [0, 1] and never fall below their value at 0; g ≥ 1 bounds the slope, so a 1e-12 search error stays below 1e-9 in the output.
-  // Types 3 and 4 take the same power segment from d up and a line below d whose slope c (type 3) or offset f (type 4) is solved so the two segments meet at d, since a jump leaves outputs no input reaches; d ≥ 0.05 keeps the line's slope below 40.
+  // Types 0–2 with g ≥ 1 and a > 0 never fall on [0, 1], and with b < 0 they are flat up to -b / a, where a·x + b is 0; g ≥ 1 bounds the slope, so a 1e-12 search error stays below 1e-9 in the output.
+  // Types 3 and 4 take the same power segment from d up, flat while a·x + b is negative, and a line below d whose slope c (type 3) or offset f (type 4) is solved so the two segments meet at d, since a jump leaves outputs no input reaches; d ≥ 0.05 keeps the line's slope below 40.
   const parametric = fc.oneof(
     fc.tuple(fc.double({ min: 1, max: 3, noNaN: true })).map(([g]): Curve => ({ kind: 'parametric', functionType: 0, params: [g] })),
     fc
-      .tuple(fc.double({ min: 1, max: 3, noNaN: true }), fc.double({ min: 0.5, max: 2, noNaN: true }), fc.double({ min: 0, max: 0.5, noNaN: true }))
+      .tuple(fc.double({ min: 1, max: 3, noNaN: true }), fc.double({ min: 0.5, max: 2, noNaN: true }), fc.double({ min: -0.5, max: 0.5, noNaN: true }))
       .map(([g, a, b]): Curve => ({ kind: 'parametric', functionType: 1, params: [g, a, b] })),
     fc
       .tuple(
         fc.double({ min: 1, max: 3, noNaN: true }),
         fc.double({ min: 0.5, max: 2, noNaN: true }),
-        fc.double({ min: 0, max: 0.5, noNaN: true }),
+        fc.double({ min: -0.5, max: 0.5, noNaN: true }),
         fc.double({ min: 0, max: 0.3, noNaN: true }),
       )
       .map(([g, a, b, c]): Curve => ({ kind: 'parametric', functionType: 2, params: [g, a, b, c] })),
@@ -280,20 +288,20 @@ describe('properties', () => {
       .tuple(
         fc.double({ min: 1, max: 3, noNaN: true }),
         fc.double({ min: 0.5, max: 2, noNaN: true }),
-        fc.double({ min: 0, max: 0.5, noNaN: true }),
+        fc.double({ min: -0.5, max: 0.5, noNaN: true }),
         fc.double({ min: 0.05, max: 0.95, noNaN: true }),
       )
-      .map(([g, a, b, d]): Curve => ({ kind: 'parametric', functionType: 3, params: [g, a, b, (a * d + b) ** g / d, d] })),
+      .map(([g, a, b, d]): Curve => ({ kind: 'parametric', functionType: 3, params: [g, a, b, Math.max(0, a * d + b) ** g / d, d] })),
     fc
       .tuple(
         fc.double({ min: 1, max: 3, noNaN: true }),
         fc.double({ min: 0.5, max: 2, noNaN: true }),
-        fc.double({ min: 0, max: 0.5, noNaN: true }),
+        fc.double({ min: -0.5, max: 0.5, noNaN: true }),
         fc.double({ min: 0, max: 4, noNaN: true }),
         fc.double({ min: 0.05, max: 0.95, noNaN: true }),
         fc.double({ min: 0, max: 0.3, noNaN: true }),
       )
-      .map(([g, a, b, c, d, e]): Curve => ({ kind: 'parametric', functionType: 4, params: [g, a, b, c, d, e, (a * d + b) ** g + e - c * d] })),
+      .map(([g, a, b, c, d, e]): Curve => ({ kind: 'parametric', functionType: 4, params: [g, a, b, c, d, e, Math.max(0, a * d + b) ** g + e - c * d] })),
   );
 
   it('inverts an increasing parametric curve to an input it maps back to the target', async () => {

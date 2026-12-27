@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { srgbProfileBytes } from '../color/srgbSource.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { currentMeter } from '../operation/operation.ts';
+import { withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { atCuts, atEveryCut, cutPositions } from '../testing/streamCuts.ts';
 
@@ -114,6 +115,11 @@ it('accepts an embedded ICC profile only for colour method 2', () => {
   expect(jpxHasRgbColor(jpx(box('colr', payload)), profile.length)).toBe(true);
   payload[0] = 3;
   expect(jpxHasRgbColor(jpx(box('colr', payload)), profile.length)).toBe(false);
+});
+
+it('accepts an embedded RGB profile whose copyright tag is malformed', () => {
+  const profile = withMalformedCopyright(srgbProfileBytes());
+  expect(jpxHasRgbColor(jpx(box('colr', Uint8Array.from([2, 0, 0, ...profile]))), profile.length)).toBe(true);
 });
 
 it('returns false for invalid and unsupported embedded ICC profiles', () => {

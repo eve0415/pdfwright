@@ -116,5 +116,6 @@
  * They include `listFonts` and `listColorants` of a page whose forms share its XObject and Font dictionaries and whose annotations share one dictionary of appearance states, each shared category walked once and each state charged for each annotation.
  * They include `convertToCmyk` of a page whose forms share its resource categories, each gone through once in each pass, and its image and shading read again beside another ColorSpace dictionary.
  * They include a full save, read with `toBytes`, of a file of classic tables that leaves 4,996 object numbers unused, each charged for its entry.
+ * They include `renderPage` of a fill in an ICCBased space whose profile has a malformed copyright tag, which is drawn through the profile and leaves the space's indirect Alternate unread.
  */
-export const CHARGE_REVISION: number = 102;
+export const CHARGE_REVISION: number = 103;

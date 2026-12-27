@@ -75,9 +75,12 @@ const roundtrip = (profile: IccProfile, config: { intent: RenderingIntent; optio
 };
 
 const darkerColorant = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
+  // LittleCMS 2.16 cmspcs.c, _cmsEndPointsBySpace: full ink is the darkest colorant of CMYK and CMY. It names none for an nCLR space, whose zeros here are no ink: white, which gives a zero black.
   let channels = [0, 0, 0];
   if (profile.header.colorSpace === 'CMYK') {
     channels = [1, 1, 1, 1];
+  } else if (profile.header.colorSpace === 'CMY') {
+    channels = [1, 1, 1];
   } else if (profile.header.colorSpace === 'Gray') {
     channels = [0];
   }
@@ -256,7 +259,7 @@ const fittedBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc'
   return xyzPoint(labToXyz([solveQuadratic(points), initialLab[1] ?? 0, initialLab[2] ?? 0]));
 };
 
-const destinationBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
+const detectDestinationBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
   // LittleCMS 2.16 cmssamp.c:352–552: v4 perceptual is fixed; LUT destinations use a 256-step roundtrip and a shadow fit.
   if (forcedV4(profile, intent) && !usesMatrixTrc(profile)) {
     return PERCEPTUAL_BLACK;
@@ -266,6 +269,24 @@ const destinationBlack = (profile: IccProfile, intent: RenderingIntent, option: 
     return sourceBlack(profile, intent, option);
   }
   return fittedBlack(profile, intent, option);
+};
+
+// The black points of each destination by intent and lut8 encoding, at most six for a profile object: a profile is read-only, and a black depends on nothing else, so every source converted into one destination shares its 256-step round trip.
+const destinationBlacks = new WeakMap<IccProfile, Map<string, Xyz>>();
+
+const destinationBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc' | 'adobe'): Xyz => {
+  let blacks = destinationBlacks.get(profile);
+  if (blacks === undefined) {
+    blacks = new Map();
+    destinationBlacks.set(profile, blacks);
+  }
+  const key = `${intent}:${option}`;
+  let black = blacks.get(key);
+  if (black === undefined) {
+    black = detectDestinationBlack(profile, intent, option);
+    blacks.set(key, black);
+  }
+  return black;
 };
 
 /** The black-point compensation a transform from `source` to `destination` applies, undefined where it applies none. */

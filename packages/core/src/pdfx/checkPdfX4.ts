@@ -14,7 +14,7 @@ import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodedBytes, decodedData } from '../filter/readStream.ts';
-import { parseIccProfile } from '../icc/iccProfile.ts';
+import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/mapping.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
@@ -152,6 +152,7 @@ const checkProfile: Check = context => {
   }
   try {
     const profile = parseIccProfile(bytes);
+    refuseUnreadableTags(profile);
     const space = profile.header.colorSpace;
     if (space !== 'Gray' && space !== 'RGB' && space !== 'CMYK') {
       const label = typeof space === 'string' ? space : `${String(space.colorants)}-colorant`;

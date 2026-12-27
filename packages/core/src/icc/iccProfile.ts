@@ -14,7 +14,7 @@ import { colorSpaceChannels, parseBorrowedIccStructure, parseIccStructure } from
 import { readCurve, readSf32, readXyz } from './iccTags.ts';
 import { readIccText } from './iccText.ts';
 
-/** Parsed ICC header, optional colour tags, profile bytes, identity, and warnings; `parseIccProfile` accepts at most 24 MiB by default and reports malformed tags with InvalidProfileError under ICC.1:2022, 7.2–7.3. */
+/** Parsed ICC header, optional colour tags, profile bytes, identity, and warnings; `parseIccProfile` accepts at most 24 MiB by default and reports malformed tags with InvalidProfileError under ICC.1:2022, 7.2–7.3, except those no colour transform reads: `desc`, `cprt`, `bkpt` and `chad`, `kTRC` in a profile whose data is not Gray, and `rTRC`, `gTRC` and `bTRC` in one whose data is. A malformed one of these adds a `tag-unreadable` warning, and the value it would give is undefined. */
 export interface IccProfile<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly header: IccHeader<Buffer | ArrayBuffer>;
   readonly description: string | undefined;
@@ -90,18 +90,26 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
     }
     return decoded;
   };
-  const text = (name: string): string | undefined => {
+  const warnings = [...structure.warnings];
+  // Reads a tag that no colour transform uses, so that one with malformed data leaves the profile usable.
+  const informational = <Value>(name: string, read: (bytes: Uint8Array, offset: number, limit: number) => Value): Value | undefined => {
     const tag = tags.get(name);
-    return tag === undefined ? undefined : readIccText(structure.bytes, tag.offset, tag.offset + tag.size);
+    if (tag === undefined) {
+      return undefined;
+    }
+    try {
+      return read(structure.bytes, tag.offset, tag.offset + tag.size);
+    } catch (error: unknown) {
+      if (!(error instanceof InvalidProfileError)) {
+        throw error;
+      }
+      warnings.push({ code: 'tag-unreadable', offset: error.offset, tag: name });
+      return undefined;
+    }
   };
   const red = xyz('rXYZ');
   const green = xyz('gXYZ');
   const blue = xyz('bXYZ');
-  const redTrc = curve('rTRC');
-  const greenTrc = curve('gTRC');
-  const blueTrc = curve('bTRC');
-  const grayTrc = curve('kTRC');
-  const chad = tags.get('chad');
   const readDirection = (prefix: 'A2B' | 'B2A'): Partial<Record<0 | 1 | 2, LutTag<Buffer>>> => {
     const result: Partial<Record<0 | 1 | 2, LutTag<Buffer>>> = {};
     for (const intent of [0, 1, 2] as const) {
@@ -133,27 +141,42 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
     return result;
   };
   const trc = (): IccProfile<Buffer>['trc'] => {
-    if (redTrc !== undefined && greenTrc !== undefined && blueTrc !== undefined) {
-      return { red: redTrc, green: greenTrc, blue: blueTrc };
+    // ICC.1:2022, 8.3 to 8.5: a monochrome profile converts through its grayTRC tag and a three-component matrix-based one through its red, green and blue TRC tags, so the other kind's tags are only checked.
+    const gray = structure.header.colorSpace === 'Gray';
+    for (const name of gray ? ['rTRC', 'gTRC', 'bTRC'] : ['kTRC']) {
+      informational(name, () => curve(name));
     }
-    if (grayTrc !== undefined) {
-      return { gray: grayTrc };
+    if (gray) {
+      const grayTrc = curve('kTRC');
+      return grayTrc === undefined ? undefined : { gray: grayTrc };
     }
-    return undefined;
+    const redTrc = curve('rTRC');
+    const greenTrc = curve('gTRC');
+    const blueTrc = curve('bTRC');
+    return redTrc === undefined || greenTrc === undefined || blueTrc === undefined ? undefined : { red: redTrc, green: greenTrc, blue: blueTrc };
   };
   return {
     header: structure.header,
-    description: text('desc'),
-    copyright: text('cprt'),
+    description: informational('desc', readIccText),
+    copyright: informational('cprt', readIccText),
     mediaWhitePoint: xyz('wtpt'),
-    mediaBlackPoint: xyz('bkpt'),
-    chromaticAdaptation: chad === undefined ? undefined : readSf32(structure.bytes, chad.offset, chad.offset + chad.size),
+    mediaBlackPoint: informational('bkpt', readXyz),
+    chromaticAdaptation: informational('chad', readSf32),
     colorants: red === undefined || green === undefined || blue === undefined ? undefined : { red, green, blue },
     trc: trc(),
     deviceToPcs: readDirection('A2B'),
     pcsToDevice: readDirection('B2A'),
     identity: structure.identity,
     bytes: structure.bytes,
-    warnings: structure.warnings,
+    warnings,
   };
+};
+
+/** Refuses a profile parsed with a malformed tag that no colour transform reads, for a use that needs a conforming profile rather than only its colour transforms. */
+export const refuseUnreadableTags = (profile: IccProfile): void => {
+  const unreadable = profile.warnings.find(warning => warning.code === 'tag-unreadable');
+  if (unreadable !== undefined) {
+    const { offset, tag = '' } = unreadable;
+    throw new InvalidProfileError(`invalid ICC ${tag} tag`, 'bad-tag-data', { offset, tag });
+  }
 };

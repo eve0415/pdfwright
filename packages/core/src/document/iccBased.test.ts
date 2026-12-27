@@ -19,7 +19,7 @@ import { checkPdfX4 } from '../pdfx/checkPdfX4.ts';
 import { preparePdfX4Pages } from '../pdfx/preparePages.ts';
 import { writePdfX4Metadata } from '../pdfx/writeMetadata.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
-import { gammaCurveTag, iccProfileBytes, lut16Tag, matrixLutTag, xyzTag } from '../testing/iccProfileBytes.ts';
+import { gammaCurveTag, iccProfileBytes, lut16Tag, matrixLutTag, withMalformedCopyright, xyzTag } from '../testing/iccProfileBytes.ts';
 
 import { cmyk } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
@@ -272,6 +272,15 @@ describe('iccBased', () => {
       expect(() => createDocument().iccBased({ profile: cmykProfile().subarray(0, 100) })).toThrow(
         expect.objectContaining({ constructor: InvalidProfileError, reason: 'truncated' }),
       );
+    });
+
+    it('whose copyright tag is malformed with InvalidProfileError, writing nothing', () => {
+      const profile = withMalformedCopyright(cmykProfile());
+      // The profile parses, so a colour transform could read it and the refusal is this check's.
+      expect(() => parseIccProfile(profile)).not.toThrow();
+      const document = createDocument();
+      expect(() => document.iccBased({ profile })).toThrow(expect.objectContaining({ constructor: InvalidProfileError, reason: 'bad-tag-data', tag: 'cprt' }));
+      expect(profileStreams(reload(document.save()))).toStrictEqual([]);
     });
   });
 

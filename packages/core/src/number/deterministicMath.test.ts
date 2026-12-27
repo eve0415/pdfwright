@@ -14,9 +14,23 @@ describe('deterministic calculator math', () => {
   it('approximates logarithms across the positive finite range', () => {
     for (const value of [Number.MIN_VALUE, 1e-100, 0.001, 0.5, 1, 2, 10, 1e100, Number.MAX_VALUE]) {
       expect(Math.abs(deterministicLog(value) - Math.log(value))).toBeLessThan(2e-12);
-      expect(Math.abs(deterministicLog10(value) - Math.log10(value))).toBeLessThan(2e-12);
     }
   });
+
+  // A calculator function that truncates a logarithm needs the integer itself: one unit in the last place inside it truncates to the integer next to it.
+  it('gives the exact exponent for every power of ten from 1e-300 to 1e300', () => {
+    const exponents = Array.from({ length: 601 }, (_, index) => index - 300);
+    expect(exponents.map(exponent => deterministicLog10(Number(`1e${String(exponent)}`)))).toStrictEqual(exponents);
+  });
+
+  // The values below 2^-1022 are subnormal, and those below 1 take the branch for a negative binary exponent.
+  it.each([Number.MIN_VALUE, 2 ** -1022, 3e-310, 0.0015, 0.5, 1 - 2 ** -53, 2, 3, 7.25, 12_345.678, Number.MAX_VALUE])(
+    'approximates the base-10 logarithm of %d within a few units in the last place',
+    value => {
+      const expected = Math.log10(value);
+      expect(Math.abs(deterministicLog10(value) - expected)).toBeLessThanOrEqual(4 * Number.EPSILON * Math.abs(expected));
+    },
+  );
 
   it('evaluates degree trigonometry and all arctangent quadrants', () => {
     for (let degrees = -720; degrees <= 720; degrees += 7) {
@@ -45,7 +59,9 @@ describe('deterministic calculator math', () => {
   });
 
   it('returns the IEEE 754 logarithm of zero, negative values, NaN and infinity', () => {
-    expect([0, -1, Number.NaN, Infinity].map(value => deterministicLog(value))).toStrictEqual([-Infinity, Number.NaN, Number.NaN, Infinity]);
+    const special = [0, -1, Number.NaN, Infinity];
+    expect(special.map(value => deterministicLog(value))).toStrictEqual([-Infinity, Number.NaN, Number.NaN, Infinity]);
+    expect(special.map(value => deterministicLog10(value))).toStrictEqual([-Infinity, Number.NaN, Number.NaN, Infinity]);
   });
 
   // 1.4 times a power of two has a mantissa in the range fdlibm e_log.c treats with a separate polynomial, and a value just above or below 1 or 2 has its top 20 mantissa bits all clear or all but the last set, which takes the short series.

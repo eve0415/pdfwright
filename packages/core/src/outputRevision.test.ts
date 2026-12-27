@@ -33,7 +33,7 @@ import { internalsOf } from './document/documentInternals.ts';
 import { imageJpeg } from './document/encodedImageFixture.ts';
 import { verticalFontOptions } from './font/embed/verticalFontFixture.ts';
 import expected from './outputRevisionHashes.json';
-import { iccProfileBytes } from './testing/iccProfileBytes.ts';
+import { iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from './testing/iccProfileBytes.ts';
 import { charstringPowerOfTwo, dictNumber, syntheticCff } from './testing/syntheticCff.ts';
 import { syntheticGsub } from './testing/syntheticGsub.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
@@ -53,6 +53,7 @@ const expectedInputs = {
   damagedStreamsSource: 'ad9bb0c3f37d1ea0cb4f7d76be5cd81ff6632b3cd130993fa959c6c4283db2e0',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
+  cmykProfilesSource: '408854ba9a0cdea2b15bc112ed2ad9e3d27647b8f667861097d1517e1f3f3be7',
   cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
   verticalFontProgram: 'e485d04371c1b8c632477cec4147da1e1f8f22848f66a558a130887f734f1d81',
   cffVerticalFontProgram: '97c0c2e25fe8eb0fbcf12aad7d3f8bd9ee51f1f7ed223d9d9deda3f0530764ec',
@@ -643,6 +644,17 @@ const cmykPdfXSource = () => {
   ]);
 };
 
+// The CalRGB space's (1, 1, 1) is a mid grey, the curves of the ICCBased space give 0.0625, 0.25 and 0 (ICC.1:2022, 10.18, Table 68), and tint 0 gives red 0.25 where the logarithm of 0.01 truncates to -2 and 0.5 where it truncates to -1.
+const cmykProfilesSource = () =>
+  sourcePage(
+    '/ColorSpace<</CR[/CalRGB<</WhitePoint[0.9642 1 0.8249]/Matrix[0.2 0.1 0.05 0.15 0.3 0.05 0.05 0.05 0.3]>>]/NB[/ICCBased 5 0 R]/SP[/Separation/Gold/DeviceRGB 6 0 R]>>',
+    '/CR cs 1 1 1 sc 0 0 20 10 re f /NB cs 0.5 0.75 0.1875 sc 20 0 20 10 re f /SP cs 0 scn 40 0 20 10 re f',
+    [
+      { number: 5, body: streamBody('/N 3', latin1Text(withMalformedCopyright(rgbProfileWithCurve(parametricCurveTag(3, [2, 1, -0.25, 0.5, 0.125]))))) },
+      { number: 6, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{ 0.99 mul 0.01 add log truncate 3 add 4 div 0.5 0.25 }') },
+    ],
+  );
+
 const cmykMeshSource = () => {
   // ISO 32000-1:2008, 8.7.4.5.7: flag 0, twelve boundary points and four corner colours.
   const patch = Uint8Array.of(
@@ -809,6 +821,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     damagedStreamsSource: damagedStreamsSource(),
     cmykPdfXSource: cmykPdfXSource(),
     cmykMeshSource: cmykMeshSource(),
+    cmykProfilesSource: cmykProfilesSource(),
     cffFontProgram: Uint8Array.from(cffFontProgram()),
     verticalFontProgram: Uint8Array.from(syntheticTrueType(verticalFontOptions)),
     cffVerticalFontProgram: Uint8Array.from(cffVerticalFontProgram()),
@@ -828,6 +841,8 @@ it('pins the core output revision and written PDF bytes', async () => {
   });
   const mesh = loadDocument(inputs.cmykMeshSource);
   convertToCmyk(mesh, conversionOptions(inputs));
+  const profiles = loadDocument(inputs.cmykProfilesSource);
+  convertToCmyk(profiles, conversionOptions(inputs));
   const outputs = {
     classic: document.save({ objectStreams: 'preserve' }).toBytes(),
     packed: document.save({ objectStreams: 'generate' }).toBytes(),
@@ -845,6 +860,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     damagedStreams: loadDocument(inputs.damagedStreamsSource).save({ mode: 'full' }).toBytes(),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
+    cmykProfiles: profiles.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),
     refusedCffFont: refusedCffFont(inputs.refusedCffProgram),
     verticalText: verticalText(inputs.verticalFontProgram, inputs.cffVerticalFontProgram),

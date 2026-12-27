@@ -12,6 +12,7 @@ import { pdfDate } from '../date/pdfDate.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
@@ -24,7 +25,7 @@ import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { comparison } from '../testing/byteComparison.ts';
-import { gammaCurveTag, iccProfileBytes } from '../testing/iccProfileBytes.ts';
+import { gammaCurveTag, iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
@@ -277,6 +278,40 @@ describe('shared function subtrees', () => {
   });
 });
 
+// The converted content of a page that fills with `color` in an ICCBased RGB space of `profile`.
+const convertedIccContent = (profile: Uint8Array, color: string): string => {
+  const { document } = converted('/ColorSpace<</CS0[/ICCBased 5 0 R]>>', `/CS0 cs ${color} sc 0 0 10 10 re f`, [
+    { number: 5, body: streamBody('/N 3', latin1Text(profile)) },
+  ]);
+  const internals = internalsOf(document);
+  const page = document.get(pdfReference(3, 0));
+  const content = page.kind === 'dictionary' ? internals?.objects.deref(page.entries.get(pdfName('Contents').bytes)) : undefined;
+  if (internals === undefined || content?.kind !== 'stream') {
+    throw new Error('the page has no content stream');
+  }
+  const decoded = decodedData(internals, content);
+  if (typeof decoded === 'string') {
+    throw new TypeError(decoded);
+  }
+  return latin1Text(decoded);
+};
+
+describe('colours in an ICCBased space', () => {
+  it('converts through a profile with a malformed copyright tag as through the sound profile', () => {
+    const content = convertedIccContent(withMalformedCopyright(srgbBytes), '1 0.5 0.25');
+    expect(content).toMatch(/^\/DeviceCMYK cs (?:[\d.]+ ){4}sc 0 0 10 10 re f/u);
+    expect(content).toBe(convertedIccContent(srgbBytes, '1 0.5 0.25'));
+  });
+
+  // ICC.1:2022, 10.18, Table 68: type 3 with g = 2, a = 1, b = -0.25 and d = 0.125 gives (x - 0.25)², 0 where x - 0.25 is negative, so these components are 0.0625, 0.25 and 0 in linear light.
+  it('converts through a parametric curve whose power takes a negative base', () => {
+    const curve = parametricCurveTag(3, [2, 1, -0.25, 0.5, 0.125]);
+    expect(convertedIccContent(rgbProfileWithCurve(curve), '0.5 0.75 0.1875')).toBe(
+      convertedIccContent(rgbProfileWithCurve(gammaCurveTag(1)), '0.0625 0.25 0'),
+    );
+  });
+});
+
 // Object numbers 6 to 12 that are still in use after converting, saving and loading again.
 const remainingFunctionObjects = (resources: string, content: string, objects: ReadonlyArray<TestObject>): Array<number> => {
   const saved = converted(resources, content, objects).document.save().toBytes();
@@ -369,6 +404,13 @@ const unpainted = { resources: '', content: '0 0 10 10 re f' };
 
 const grayProfile = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(2.2)]] });
 
+// The report and the saved file of a DeviceRGB fill converted from `sourceRgbProfile`.
+const convertedBy = (sourceRgbProfile: Uint8Array) => {
+  const document = loadDocument(documentBytes([{ resources: '', content: '1 0.5 0.25 rg 0 0 10 10 re f' }], []));
+  const { page } = convertToCmyk(document, { ...cmykOptions, sourceRgbProfile });
+  return { page, saved: document.save().toBytes() };
+};
+
 describe('conversion options', () => {
   it.each([
     ['a CMYK', fograBytes],
@@ -377,6 +419,20 @@ describe('conversion options', () => {
     const { error, before, after } = refusal(loadDocument(documentBytes([unpainted], [])), { ...cmykOptions, sourceRgbProfile });
     expect([error, after]).toStrictEqual([expect.any(ValidationError), before]);
     expect(error).toMatchObject({ reason: 'color-space' });
+  });
+
+  it('takes a source RGB profile whose copyright tag is malformed as the sound one', () => {
+    const malformed = convertedBy(withMalformedCopyright(srgbBytes));
+    expect(malformed).toStrictEqual(convertedBy(srgbBytes));
+  });
+
+  it('refuses an output profile whose copyright tag is malformed and leaves the document unchanged', () => {
+    const { error, before, after } = refusal(loadDocument(documentBytes([unpainted], [])), {
+      ...cmykOptions,
+      outputProfile: withMalformedCopyright(fograBytes),
+    });
+    expect([error, after]).toStrictEqual([expect.any(InvalidProfileError), before]);
+    expect(error).toMatchObject({ reason: 'bad-tag-data', tag: 'cprt' });
   });
 
   it('refuses to replace an existing output intent for another printing condition by default', () => {

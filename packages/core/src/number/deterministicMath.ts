@@ -11,7 +11,7 @@
 
 import { deterministicPow } from './ieeeMath.ts';
 
-// ISO 32000-1:2008, 7.10.5 and Annex B use PostScript calculator operators; these kernels follow fdlibm e_log.c, k_sin.c, k_cos.c and s_atan.c.
+// ISO 32000-1:2008, 7.10.5 and Annex B use PostScript calculator operators; these kernels follow fdlibm e_log.c, e_log10.c, k_sin.c, k_cos.c and s_atan.c.
 const bits = new DataView(new ArrayBuffer(8));
 const high = (value: number): number => {
   bits.setFloat64(0, value);
@@ -76,7 +76,29 @@ export const deterministicLog = (value: number): number => {
   return exponent === 0 ? f - s * (f - correction) : exponent * LN2_HIGH - (s * (f - correction) - exponent * LN2_LOW - f);
 };
 
-export const deterministicLog10 = (value: number): number => deterministicLog(value) * Math.LOG10E;
+const LOG10_2_HIGH = 3.01029995663611771306e-1;
+const LOG10_2_LOW = 3.69423907715893078616e-13;
+
+/** The base-10 logarithm, exactly the integer k for the double nearest to 10^k from 1e-300 to 1e300. */
+export const deterministicLog10 = (value: number): number => {
+  if (value <= 0 || Number.isNaN(value) || value === Infinity) {
+    return deterministicLog(value);
+  }
+  let x = value;
+  let word = high(x);
+  let exponent = 0;
+  if (word < 0x00_10_00_00) {
+    x *= 1.8014398509481984e16;
+    exponent -= 54;
+    word = high(x);
+  }
+  exponent += Math.floor(word / 0x10_00_00) - 1023;
+  // A negative exponent is raised by one and the fraction taken from [0.5, 1) rather than [1, 2), so that the two terms have the same sign.
+  const raised = exponent < 0 ? 1 : 0;
+  const fraction = withHigh(x, (word % 0x10_00_00) + (0x3_ff - raised) * 0x10_00_00);
+  const whole = exponent + raised;
+  return whole * LOG10_2_LOW + Math.LOG10E * deterministicLog(fraction) + whole * LOG10_2_HIGH;
+};
 
 const SIN_COEFFICIENTS = [
   -1.66666666666666324348e-1, 8.33333333332248946124e-3, -1.98412698298579493134e-4, 2.75573137070700676789e-6, -2.50507602534068634195e-8,

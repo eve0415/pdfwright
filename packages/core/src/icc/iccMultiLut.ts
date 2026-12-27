@@ -1,5 +1,5 @@
 import type { Clut } from './iccLut.ts';
-import type { Curve, Matrix3 } from './iccTags.ts';
+import type { Curve, Matrix3, ReadCurve } from './iccTags.ts';
 
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -58,14 +58,23 @@ const partLimit = (parts: Parts, current: number, tagEnd: number): number => {
   return end;
 };
 
-const curves = (bytes: Uint8Array, config: { start: number; relative: number; count: number; end: number }): Array<Curve<ArrayBuffer>> | undefined => {
+// The curves of a tag by the offset each starts at.
+type DecodedCurves = Map<number, ReadCurve>;
+
+const curves = (
+  bytes: Uint8Array,
+  decoded: DecodedCurves,
+  config: { start: number; relative: number; count: number; end: number },
+): Array<Curve<ArrayBuffer>> | undefined => {
   if (config.relative === 0) {
     return undefined;
   }
   const result: Array<Curve<ArrayBuffer>> = [];
   let cursor = config.start + config.relative;
   for (let index = 0; index < config.count; index++) {
-    const item = readCurve(bytes, cursor, config.end);
+    // ICC.1:2022, 10.12.1 and 10.13.1 let the A, M and B elements share data, and elements at one offset end at one offset too, so each curve is decoded once.
+    const item = decoded.get(cursor) ?? readCurve(bytes, cursor, config.end);
+    decoded.set(cursor, item);
     result.push(item.curve);
     // ICC.1:2022, 10.12.2 pads between embedded curves, not after the final curve.
     if (index + 1 < config.count) {
@@ -154,10 +163,11 @@ export const readMultiLut = <Buffer extends ArrayBufferLike>(bytes: Uint8Array<B
   const aCount = name === 'mAB ' ? inputChannels : outputChannels;
   const bCount = name === 'mAB ' ? outputChannels : inputChannels;
   const mCount = name === 'mAB ' ? outputChannels : inputChannels;
-  const b = curves(bytes, { start, relative: parts.b, count: bCount, end: start + partLimit(parts, parts.b, end - start) }) ?? fail(start + 12);
+  const decoded: DecodedCurves = new Map();
+  const b = curves(bytes, decoded, { start, relative: parts.b, count: bCount, end: start + partLimit(parts, parts.b, end - start) }) ?? fail(start + 12);
   const matrix = matrixPart(view, { start, relative: parts.matrix, end: start + partLimit(parts, parts.matrix, end - start) });
-  const m = curves(bytes, { start, relative: parts.m, count: mCount, end: start + partLimit(parts, parts.m, end - start) });
+  const m = curves(bytes, decoded, { start, relative: parts.m, count: mCount, end: start + partLimit(parts, parts.m, end - start) });
   const clut = clutPart(view, { start, relative: parts.clut, end: start + partLimit(parts, parts.clut, end - start), inputChannels, outputChannels });
-  const a = curves(bytes, { start, relative: parts.a, count: aCount, end: start + partLimit(parts, parts.a, end - start) });
+  const a = curves(bytes, decoded, { start, relative: parts.a, count: aCount, end: start + partLimit(parts, parts.a, end - start) });
   return { kind: name === 'mAB ' ? 'lutAtoB' : 'lutBtoA', b, matrix, m, clut, a };
 };

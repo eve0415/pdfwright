@@ -35,13 +35,39 @@ export const xyzTag = (values: readonly [number, number, number]): Uint8Array =>
   return bytes;
 };
 
-/** A parametricCurveType function type 0, y = x^gamma, under ICC.1:2022, 10.18. */
-export const gammaCurveTag = (gamma: number): Uint8Array => {
-  const bytes = new Uint8Array(16);
+/** A parametricCurveType of the given function type with its parameters in the order of ICC.1:2022, 10.18, Table 68. */
+export const parametricCurveTag = (functionType: 0 | 1 | 2 | 3 | 4, params: ReadonlyArray<number>): Uint8Array => {
+  if (params.length !== [1, 3, 4, 5, 7][functionType]) {
+    throw new RangeError(`function type ${String(functionType)} does not take ${String(params.length)} parameters`);
+  }
+  const bytes = new Uint8Array(12 + params.length * 4);
+  const view = new DataView(bytes.buffer);
   bytes.set(ascii('para'));
-  setFixed(new DataView(bytes.buffer), 12, gamma);
+  view.setUint16(8, functionType);
+  for (const [index, param] of params.entries()) {
+    setFixed(view, 12 + index * 4, param);
+  }
   return bytes;
 };
+
+/** A parametricCurveType function type 0, y = x^gamma, under ICC.1:2022, 10.18. */
+export const gammaCurveTag = (gamma: number): Uint8Array => parametricCurveTag(0, [gamma]);
+
+/** An RGB display profile with the sRGB primaries adapted to D50 and `curve` as all three of its TRC tags. */
+export const rgbProfileWithCurve = (curve: Uint8Array): Uint8Array =>
+  iccProfileBytes({
+    profileClass: 'mntr',
+    colorSpace: 'RGB ',
+    pcs: 'XYZ ',
+    tags: [
+      ['rXYZ', xyzTag([0.436, 0.2225, 0.0139])],
+      ['gXYZ', xyzTag([0.3851, 0.7169, 0.0971])],
+      ['bXYZ', xyzTag([0.1431, 0.0606, 0.7139])],
+      ['rTRC', curve],
+      ['gTRC', curve],
+      ['bTRC', curve],
+    ],
+  });
 
 /** A curveType with two or more 16-bit samples under ICC.1:2022, 10.6. */
 export const sampledCurveTag = (samples: ReadonlyArray<number>): Uint8Array => {
@@ -226,4 +252,17 @@ export const rawIccProfileBytes = (input: RawIccProfileInput): Uint8Array => {
     bytes.set(data, offset);
   }
   return bytes;
+};
+
+/** A copy of `profile` whose cprt tag holds data of no known type, so that only its copyright text is malformed. */
+export const withMalformedCopyright = (profile: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const bytes = Uint8Array.from(profile);
+  const view = new DataView(bytes.buffer);
+  for (let record = 132; record < 132 + view.getUint32(128) * 12; record += 12) {
+    if (String.fromCodePoint(...bytes.subarray(record, record + 4)) === 'cprt') {
+      bytes.set(signature('zzzz'), view.getUint32(record + 4));
+      return bytes;
+    }
+  }
+  throw new RangeError('the profile has no cprt tag');
 };
