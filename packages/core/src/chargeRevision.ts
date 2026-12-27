@@ -90,7 +90,7 @@
  * They include `writeGtsPdfxOutputIntent` with no parsed-object cache on two pages that inherit one indirect ColorSpace dictionary of indirect colour spaces, which it searches once.
  * They include `placePage` of a document into itself whose reached optional content group is named by a string marked as UTF-8 and whose catalog Version is an indirect object the load left unread, which the placement reads to decode the name it reports.
  * They include the same placement of a group named by a string not marked as UTF-8, which leaves the catalog Version unread.
- * They include `walkGeometry` of the page whose `walkPaints` walks they pin, which also charges the points of each path and clipping path the content interpreter records for drawing, and the evaluation at tint 1.0 of each Separation space's tint transform.
+ * They include `walkGeometry` of the page whose `walkPaints` walks they pin, which also charges the points of each path and clipping path the content interpreter records for drawing, the evaluation at tint 1.0 of each Separation space's tint transform, and the copy of a shading dictionary written directly where it is named.
  * They include a walk with no parsed-object cache of a page that opens a membership dictionary whose OCGs is an indirect array and one whose visibility expression is reached through a reference, whose groups the walk reads again for each paint's optional content groups.
  * They include a walk with no parsed-object cache of a page that selects twice a graphics state parameter dictionary written directly in its resources, whose OP, op and OPM entries are indirect objects, which the walk reads at each gs for the overprint of each paint.
  * They include a walk with no parsed-object cache of a page that fills twice in a shading pattern written directly in its resources, whose ExtGState has op and OPM entries that are indirect objects, which the walk reads at each paint for the overprint of the pattern's space.
@@ -169,4 +169,4 @@
  * They include `walkGeometry`, at a `parsedObjectCacheBytes` of 0, of a page that draws an image twice in a device space that a Default colour space replaces, whose dictionaries are read once.
  * They include `convertToCmyk` of images behind arrays of filters, each item of which is charged each time the names of the filters are read: by the conversion of the images, and by the check of a luminosity mask, whose group also draws an inline image, but not by the scan of a tiling pattern that two pages paint, which asks only of an image in a space that conversion changes.
  */
-export const CHARGE_REVISION: number = 141;
+export const CHARGE_REVISION: number = 142;

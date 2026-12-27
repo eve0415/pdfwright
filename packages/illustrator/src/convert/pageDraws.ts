@@ -4,6 +4,7 @@ import type { CodedBlendMode } from '../syntax/blendModeCodes.ts';
 import type { Surroundings } from './clipChains.ts';
 import type { PageImage } from './pageImages.ts';
 import type { Approximation, RefusedConstruct } from './pageItems.ts';
+import type { PageShading } from './pageShadings.ts';
 import type { GeometryPaint, PaintGlyph, PaintLine, PaintPath } from '@pdfwright/core/inspect';
 
 import { areaOf, hasSegment, strokeGeometryOf } from '../geometry/pathGeometry.ts';
@@ -26,6 +27,19 @@ export interface PageFill extends Compositing {
   readonly paint: Paint;
   readonly approximations: ReadonlyArray<Approximation>;
   readonly overprint: boolean;
+}
+
+/** What `sh` paints of the clip, or a fill in the colour of a shading pattern (ISO 32000-1:2008, 8.7.4). */
+export interface PageGradient extends Compositing {
+  readonly kind: 'gradient';
+  readonly chain: Surroundings;
+  /** Undefined for `sh`. */
+  readonly shape: Shape | undefined;
+  readonly shading: PageShading;
+  /** The shading's space to the page's. */
+  readonly transform: AffineMatrix;
+  readonly approximations: ReadonlyArray<Approximation>;
+  readonly overprint: false;
 }
 
 export interface PageStroke extends Compositing {
@@ -63,7 +77,7 @@ export interface PageRefusal {
 }
 
 /** What one paint of the page gives every placement. */
-export type PageDraw = PageFill | PageStroke | PageRaster | PageRefusal;
+export type PageDraw = PageFill | PageGradient | PageStroke | PageRaster | PageRefusal;
 
 /** Whether two operators paint one shape. The fill and stroke of text in render modes 2 and 6 share their glyphs. */
 export const sameShape = (first: Shape, second: Shape): boolean =>
@@ -82,11 +96,10 @@ export const shapeOf = (paint: GeometryPaint): Shape | undefined =>
 export const shapeHasSegment = (shape: Shape): boolean => ('segments' in shape ? hasSegment(shape) : glyphsHaveSegment(shape));
 
 /** The geometries a fill or stroke of the shape gives under `matrix`, one for a path and one for each glyph with a contour, empty where it paints nothing. */
-export const geometriesOf = (draw: PageFill | PageStroke, matrix: AffineMatrix): ReadonlyArray<PathGeometry> => {
-  const { shape } = draw;
+export const geometriesOf = (kind: 'fill' | 'stroke', shape: Shape, matrix: AffineMatrix): ReadonlyArray<PathGeometry> => {
   if (!('segments' in shape)) {
     return glyphGeometries(shape, matrix);
   }
-  const geometry = draw.kind === 'stroke' ? strokeGeometryOf(shape, matrix) : areaOf(shape, matrix);
+  const geometry = kind === 'stroke' ? strokeGeometryOf(shape, matrix) : areaOf(shape, matrix);
   return geometry === undefined ? [] : [geometry];
 };

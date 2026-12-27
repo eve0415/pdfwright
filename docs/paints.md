@@ -204,7 +204,7 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 
 ## Walking geometry
 
-`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same counts, warnings and `complete`, but for what it gives without its geometry ([Points that are not finite](#points-that-are-not-finite), [Text clips that cannot be read](#text-clips-that-cannot-be-read)), and gives each paint eleven more fields:
+`walkGeometry(document, pageIndex, visit, options)` walks the paints `walkPaints` walks with `forms: 'every-draw'`, in the same order, with the same counts, warnings and `complete`, but for what it gives without its geometry ([Points that are not finite](#points-that-are-not-finite), [Text clips that cannot be read](#text-clips-that-cannot-be-read)), and gives each paint twelve more fields:
 
 - `path`, for a `fill` or a `stroke`: the path it paints, in the page's default user space
 - `line`, for a `stroke` or a `text-stroke`: the line parameters it is stroked with
@@ -217,8 +217,9 @@ The bounds are not the only reason a draw is walked rather than skipped, and the
 - `alphaConstant`: the paint's own alpha constant, without those of its transparency groups
 - `ownBlendMode`: the paint's own blend mode, without those of its transparency groups
 - `glyphs`, for a `text-fill` or a `text-stroke`: the glyphs it draws, each with its matrix to the page (see [Text glyphs](#text-glyphs))
+- `shading`, for a `shading` and for a paint in the colour of a shading pattern: the shading it shows, by its reference or as a copy of its dictionary, the matrix from its space to the page, whether it is a pattern's, and how the Default colour spaces around the paint replace its device space, as `imageSubstitute` gives it
 
-Every other paint has `path`, `line`, `image`, `imageSubstitute` and `glyphs` set to `undefined`, and a paint in any other space has `fullTintAlternate: undefined`.
+Every other paint has `path`, `line`, `image`, `imageSubstitute`, `glyphs` and `shading` set to `undefined`, and a paint in any other space has `fullTintAlternate: undefined`.
 
 Between the paints, `visit` is also given an event for each clip node, whose `operation` is `clip`; [Clips](#clips) describes them. They are not paints, and `paints` does not count them.
 

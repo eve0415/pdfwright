@@ -174,7 +174,7 @@ const compare = async (
 };
 
 // Converts four placements of the design, writes them on a sheet of 400 by 300 points, and separates its visible page and the source sheet with Ghostscript at 150 dpi, giving what `compare` gives for the plates; it expects nothing refused or approximated.
-const separated = async (design: Design): Promise<Awaited<ReturnType<typeof compare>>> => {
+const separated = async (design: Design, tolerance = 2): Promise<Awaited<ReturnType<typeof compare>>> => {
   const { placements } = convertPageToItems(loadDocument(designPage(design)), 0, { placements: PLACEMENTS });
   expect(placements.map(({ refused, approximated }) => [refused, approximated])).toStrictEqual(PLACEMENTS.map(() => [[], []]));
   const items = placements.flatMap(({ item }): Array<Item> => (item === undefined ? [] : [item]));
@@ -187,7 +187,7 @@ const separated = async (design: Design): Promise<Awaited<ReturnType<typeof comp
     await writeFile(convertedFile, converted);
     const sourcePlates = await renderPlates(sourceFile, path.join(directory, 'source'), true, 150);
     const convertedPlates = await renderPlates(convertedFile, path.join(directory, 'converted'), true, 150);
-    return await compare(sourcePlates, convertedPlates, 2);
+    return await compare(sourcePlates, convertedPlates, tolerance);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -287,6 +287,20 @@ const BLENDED: Design = {
   ],
 };
 
+// A slanted axial shading that does not extend filling a path, a radial one in tints of Gold filling a path with a hole, and one sh paints under a skewing matrix with a curved range and a jump.
+const SHADED: Design = {
+  content: ['/Pattern cs /A scn 5 5 m 95 10 l 60 45 l h f', '/R scn 5 50 40 45 re 15 60 10 10 re f*', 'q 1 0.2 -0.3 1 70 50 cm 0 0 25 40 re W n /S sh Q'].join(
+    '\n',
+  ),
+  resources: [
+    `/Pattern<</A<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[20 5 70 30]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0 0]/C1[0 0.5 1 0.2]/N 1>>>>>>`,
+    `/R<</PatternType 2/Shading<</ShadingType 3/ColorSpace${GOLD}/Coords[25 72 0 25 72 25]/Function<</FunctionType 2/Domain[0 1]/C0[0.1]/C1[1]/N 1>>/Extend[true true]>>>>>>`,
+    '/Shading<</S<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 25 0]/Extend[true true]/Function<</FunctionType 3/Domain[0 1]/Bounds[0.5]/Encode[0 1 0 1]',
+    '/Functions[<</FunctionType 2/Domain[0 1]/C0[0 1 0 0]/C1[0 0 0 0.8]/N 2.4>><</FunctionType 2/Domain[0 1]/C0[1 0 0 0]/C1[0 0 1 0]/N 1>>]>>>>>>',
+  ].join(''),
+  objects: () => [],
+};
+
 // On yellow, under a graphics state of `state`, a cyan fill whose stroke is in the colour of a tiling pattern of `cell`, whose content finds a state H of `own`, an image with a soft mask and a pattern, its cell a magenta square.
 const SQUARE = '0 1 0 0 k 0 0 8 8 re f';
 const tiledStroke = (painting: string, { state, own = '', cell }: { readonly state: string; readonly own?: string; readonly cell: string }): Design => ({
@@ -380,6 +394,15 @@ describe('convertPageToItems render oracle', () => {
 
   it('converts paints and groups in Multiply and Screen to plates on which they mix with what they mix with in the source', async () => {
     const measured = await separated(BLENDED);
+    for (const name of PLATES) {
+      expect(measured[name]?.ink[0]).toBeGreaterThan(0);
+    }
+    expect(Object.fromEntries(PLATES.map(name => [name, measured[name]?.differing]))).toStrictEqual({ Cyan: 0, Magenta: 0, Yellow: 0, Black: 0, Gold: 0 });
+  });
+
+  // Ghostscript draws a shading in strips of one colour each, whose steps the two pages place differently, so the ink of a pixel is compared within 6 of 255.
+  it('converts axial and radial shadings to gradients whose plates run as the source does', async () => {
+    const measured = await separated(SHADED, 6);
     for (const name of PLATES) {
       expect(measured[name]?.ink[0]).toBeGreaterThan(0);
     }

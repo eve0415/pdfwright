@@ -18,6 +18,7 @@ import type {
   PaintFields,
   PaintMarkedContent,
   PaintOperation,
+  PaintShading,
   PaintSource,
   PaintWalk,
   PaintWalkHandle,
@@ -181,6 +182,7 @@ export interface PaintCell {
  * `alphaConstant` is the paint's own alpha constant (11.6.4.4), `CA` for a `stroke` or `text-stroke` and `ca` for every other operation, as gs last set it (8.4.5, Table 58), 1 for an annotation without an appearance: `alpha` without the alphas of `transparencyGroups`. A tiling cell's paint's `alpha` also carries the alpha constant of the paint that draws the cell, which `cells` gives.
  * `ownBlendMode` is the paint's own blend mode (11.3.5), as gs last set it, Normal for an annotation without an appearance: `blendMode` without that of `transparencyGroups` or of the paint that draws the tiling cell it is in.
  * `glyphs`, for a `text-fill` or `text-stroke` paint, holds the glyphs the string draws, in the order it shows them, and is empty for a string its font could not split; undefined for text in a Type 3 font, whose glyph procedures give its paints (9.6.5), for every other operation, and where the matrix of a glyph is not finite.
+ * `shading`, for a `shading` paint, a fill or stroke of a path or text and an `image-mask` whose colour is a shading pattern, is the shading it shows (`PaintShading`); undefined for any other paint and where the shading cannot be read.
  * The fill and the stroke of `B`, `B*`, `b` and `b*` are given one after the other, fill first, with the same `path` object, and those of text in render mode 2 or 6 with the same `glyphs` array. Where one of them is in a tiling pattern's colour, its area is given as a `pattern-fill` or `pattern-stroke` clip node with that path object in its place, and a stroke's cell names the fill's `sequence` in `cells`, for text too, which gives no area.
  */
 export type GeometryPaint = PagePaint & {
@@ -195,6 +197,7 @@ export type GeometryPaint = PagePaint & {
   readonly alphaConstant: number;
   readonly ownBlendMode: string;
   readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
+  readonly shading: PaintShading | undefined;
 };
 
 interface Geometry {
@@ -209,6 +212,7 @@ interface Geometry {
   readonly alphaConstant: number;
   readonly ownBlendMode: string;
   readonly glyphs: ReadonlyArray<PaintGlyph> | undefined;
+  readonly shading: PaintShading | undefined;
 }
 
 // The transparency groups and the tiling cells content is drawn in.
@@ -312,6 +316,7 @@ class GeometryProjection implements PaintFields<Geometry> {
       alphaConstant: event === undefined ? 1 : ownPaintAlpha(event, owner),
       ownBlendMode: event === undefined ? 'Normal' : event.state.blendMode,
       glyphs,
+      shading: event === undefined || operation === 'image' ? undefined : this.walk.shading(event, shape, owner),
     };
   }
 

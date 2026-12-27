@@ -67,6 +67,7 @@ export type {
   PaintCommon,
   PaintMarkedContent,
   PaintOperation,
+  PaintShading,
   PaintSource,
   PaintWalk,
   UnknownReason,

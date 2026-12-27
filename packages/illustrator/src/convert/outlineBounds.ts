@@ -24,6 +24,34 @@ const everyPoint = (geometry: PathGeometry, test: (point: Point) => boolean): bo
       ),
   );
 
+/** An interval on either axis, reaching `margin` past `low` and `high` as far as the canvas of every artboard size does. */
+export const widened = (low: number, high: number, margin: number): readonly [low: number, high: number] => [
+  Math.min(low, Math.max(low - margin, CANVAS_LOWEST)),
+  Math.max(high, Math.min(high + margin, CANVAS_HIGHEST)),
+];
+
+/** How many times `direction` points are to be moved, the fewest either way, for all of them to lie on the canvas of every artboard size, or undefined where they never do. */
+export const ontoCanvas = (points: ReadonlyArray<readonly [number, number]>, direction: readonly [number, number]): number | undefined => {
+  let [least, most] = [Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY];
+  // A place a hair inside, so that the rounding of the sum leaves none of them outside.
+  const [low, high] = [CANVAS_LOWEST + 1e-6, CANVAS_HIGHEST - 1e-6];
+  for (const point of points) {
+    for (const axis of [0, 1] as const) {
+      const [place, step] = [point[axis], direction[axis]];
+      if (step === 0) {
+        if (place < CANVAS_LOWEST || place > CANVAS_HIGHEST) {
+          return undefined;
+        }
+        continue;
+      }
+      const [first, second] = [(low - place) / step, (high - place) / step];
+      least = Math.max(least, Math.min(first, second));
+      most = Math.min(most, Math.max(first, second));
+    }
+  }
+  return least > most ? undefined : Math.min(most, Math.max(least, 0));
+};
+
 /** Whether every control point of a geometry lies on the canvas of every artboard size. */
 export const onCanvas = (geometry: PathGeometry): boolean =>
   everyPoint(geometry, ([x, y]) => {
