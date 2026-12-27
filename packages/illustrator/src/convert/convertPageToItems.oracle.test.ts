@@ -11,7 +11,7 @@ import { loadDocument, pdfDate } from '@pdfwright/core';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
-import { readPlate, renderPlates } from '../../../../scripts/plateOracle.ts';
+import { readPlate, renderGsCmykPixel, renderPlates } from '../../../../scripts/plateOracle.ts';
 import { labelCffProgram, labelTrueTypeProgram } from '../testing/labelFonts.ts';
 import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
@@ -258,7 +258,73 @@ const ISOLATED_OVERPRINT: Design = {
     })),
 };
 
+// On yellow, under a graphics state of `state`, a cyan fill whose stroke is in the colour of a tiling pattern of `cell`, whose content finds a state H of `own`, an image with a soft mask and a pattern, its cell a magenta square.
+const SQUARE = '0 1 0 0 k 0 0 8 8 re f';
+const tiledStroke = (painting: string, { state, own = '', cell }: { readonly state: string; readonly own?: string; readonly cell: string }): Design => ({
+  content: `0 0 1 0 k 0 0 100 100 re f 1 0 0 0 k /Pattern CS /P SCN 12 w /G gs ${painting}`,
+  resources: `/Font<</T 5 0 R>>/ExtGState<</G<<${state}>>>>/Pattern<</P 12 0 R>>`,
+  objects: () => [
+    ...TEXT.objects(),
+    {
+      number: 12,
+      body: streamBody(
+        `/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 8 8]/XStep 8/YStep 8/Resources<</ExtGState<</H<<${own}>>>>/XObject<</Soft 14 0 R>>/Pattern<</Q 13 0 R>>>>`,
+        cell,
+      ),
+    },
+    { number: 13, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 8 8]/XStep 8/YStep 8/Resources<<>>', SQUARE) },
+    {
+      number: 14,
+      body: streamBody('/Type/XObject/Subtype/Image/Filter/ASCIIHexDecode/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceCMYK/SMask 15 0 R', '00ff0000>'),
+    },
+    {
+      number: 15,
+      body: streamBody('/Type/XObject/Subtype/Image/Filter/ASCIIHexDecode/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '80>'),
+    },
+  ],
+});
+
 describe('convertPageToItems render oracle', () => {
+  // ISO 32000-1:2008, 11.7.4.4: where the stroke knocks the fill out, the two are not what a fill and a stroke after it by an operator of its own are, so the fill is left out with the stroke.
+  it.each([
+    { state: '/ca 1/CA 0.5', cell: SQUARE, kept: false },
+    { state: '/ca 1/CA 0', cell: SQUARE, kept: false },
+    { state: '/ca 0.5/CA 0.5', cell: SQUARE, kept: false },
+    { state: '/ca 0.5/CA 1', cell: SQUARE, kept: true },
+    { state: '/ca 0.5/CA 1', own: '/ca 0.5', cell: `/H gs ${SQUARE}`, kept: false },
+    { state: '/ca 0.5/CA 1', own: '/BM/Multiply', cell: `/H gs ${SQUARE}`, kept: false },
+    { state: '/ca 0.5/CA 1', own: '/ca 0.5', cell: '/H gs /Pattern cs /Q scn 0 0 8 8 re f', kept: false },
+    { state: '/ca 0.5/CA 1', cell: 'q 8 0 0 8 0 0 cm /Soft Do Q', kept: false },
+    { state: '/ca 1/CA 1/OP true/op true/OPM 1', own: '/ca 0.5', cell: `/H gs ${SQUARE}`, kept: true },
+    { state: '/ca 1/CA 0.5', cell: '', kept: true },
+    { state: '/ca 1/CA 0.5', cell: SQUARE, kept: false, text: true },
+    { state: '/ca 1/CA 1', own: '/ca 0.5', cell: `/H gs ${SQUARE}`, kept: true, text: true },
+  ])(
+    'keeps the fill under a stroke in a tiling pattern only where Ghostscript paints the two as two operators do: $state, own $own, cell $cell, text $text',
+    async ({ kept, text = false, ...tiled }) => {
+      // The inner half of the stroke at the left side of the square, and of the l.
+      const one = text ? 'BT /T 160 Tf 2 Tr 20 0 Td (l) Tj ET' : '20 20 60 60 re B';
+      const two = text ? 'BT /T 160 Tf 0 Tr 20 0 Td (l) Tj 1 Tr 1 0 0 1 20 0 Tm (l) Tj ET' : '20 20 60 60 re f 20 20 60 60 re S';
+      const [x, y] = text ? [53, 50] : [23, 50];
+      const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-illustrator-tiled-stroke-'));
+      try {
+        const pixels: Array<string> = [];
+        for (const [name, painting] of Object.entries({ one, two })) {
+          const file = path.join(directory, `${name}.pdf`);
+          await writeFile(file, designPage(tiledStroke(painting, tiled)));
+          const pixel = await renderGsCmykPixel(file, path.join(directory, `${name}.tif`), x, y);
+          pixels.push(pixel.join(' '));
+        }
+        const [converted] = convertPageToItems(loadDocument(designPage(tiledStroke(one, tiled))), 0, {
+          placements: [{ matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 100, 100) }],
+        }).placements;
+        expect([converted?.item?.items.length, pixels[0] === pixels[1]]).toStrictEqual([kept ? 2 : 1, kept]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('converts a sheet of four placements of a design whose visible page Ghostscript separates at 150 dpi as it separates the source sheet', async () => {
     const measured = await separated(IMAGES);
     for (const name of PLATES) {

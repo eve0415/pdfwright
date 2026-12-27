@@ -653,6 +653,7 @@ const withoutGeometry = ({
   image: _image,
   imageSubstitute: _imageSubstitute,
   transparencyGroups: _groups,
+  cells: _cells,
   fullTintAlternate: _fullTint,
   alphaConstant: _alphaConstant,
   glyphs: _glyphs,
@@ -1116,9 +1117,9 @@ const LAYER_OBJECTS: ReadonlyArray<TestObject> = [
 ];
 
 // A coloured tiling pattern, object 110, whose 5 by 5 cell runs `cell`.
-const tiling = (cell: string): ReadonlyArray<TestObject> => [
-  { number: 110, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', cell) },
-];
+const tilingBody = (cell: string, resources = ''): string =>
+  streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<${resources}>>`, cell);
+const tiling = (cell: string): ReadonlyArray<TestObject> => [{ number: 110, body: tilingBody(cell) }];
 const PATTERN = '/Pattern<</P1 110 0 R>>';
 
 // Groups 100, on, and 101, off, and 102, on; the membership dictionaries 103, of 102 and 100, and 104, whose visibility expression names 102 and, under Not, 101; and forms and an annotation under them.
@@ -1523,6 +1524,69 @@ describe('images and transparency groups', () => {
         paint.transparencyGroups.map(({ alpha, blendMode }) => [alpha, blendMode]),
       ]),
     ).toStrictEqual([['form', 0.125, 'Multiply', [[0.5, 'Screen']]]]);
+  });
+
+  it('gives the paints of a tiling cell the paint drawing it: its alpha constant and overprint, and the fill its operator gave before a stroke', () => {
+    const page = {
+      content:
+        '/A gs /Pattern CS /P1 SCN 0 0 4 4 re B 0 0 4 4 re f 0 0 4 4 re S BT /F1 10 Tf 2 Tr (a) Tj ET /Pattern cs /P1 scn 0 0 4 4 re B /B gs 0 G 0 0 4 4 re B',
+      resources: `${PATTERN}/ExtGState<</A<</ca 0.75/CA 0.5/OP true/op false>>/B<</OP false/op true>>>>/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>`,
+    };
+    const { paints } = walked(bytesOf(page, tiling('0 0 5 5 re f 0 0 2 2 re f')));
+    // The stroke of S follows no fill of its own operator, nor does one whose operator fills in a tiling pattern's colour too, whose fill is no paint.
+    const stroked = { alphaConstant: 0.5, overprint: true };
+    expect(paints.map(({ sequence, operation, cells }) => [sequence, operation, cells])).toStrictEqual([
+      [0, 'fill', []],
+      [1, 'fill', [{ ...stroked, fill: 0 }]],
+      [2, 'fill', [{ ...stroked, fill: 0 }]],
+      [3, 'fill', []],
+      [4, 'fill', [{ ...stroked, fill: undefined }]],
+      [5, 'fill', [{ ...stroked, fill: undefined }]],
+      [6, 'text-fill', []],
+      [7, 'fill', [{ ...stroked, fill: 6 }]],
+      [8, 'fill', [{ ...stroked, fill: 6 }]],
+      [9, 'fill', [{ alphaConstant: 0.75, overprint: false, fill: undefined }]],
+      [10, 'fill', [{ alphaConstant: 0.75, overprint: false, fill: undefined }]],
+      [11, 'fill', [{ ...stroked, fill: undefined }]],
+      [12, 'fill', [{ ...stroked, fill: undefined }]],
+      [13, 'stroke', []],
+      [14, 'fill', [{ alphaConstant: 0.75, overprint: true, fill: undefined }]],
+      [15, 'fill', [{ alphaConstant: 0.75, overprint: true, fill: undefined }]],
+    ]);
+  });
+
+  it('gives the cells a paint is drawn in, outermost first and one frozen entry for each draw, through the groups in them, and none to a soft mask', () => {
+    const objects = [
+      {
+        number: 172,
+        body: tilingBody(
+          '0 0 1 1 re f /G Do /S gs 0 0 2 2 re f /I gs /Pattern cs /Q scn 0 0 3 3 re f',
+          '/ExtGState<</S<</SMask<</S/Luminosity/G 175 0 R>>>>/I<</ca 0.25/op true>>>>/XObject<</G 174 0 R>>/Pattern<</Q 173 0 R>>',
+        ),
+      },
+      { number: 173, body: tilingBody('0 0 1 1 re f') },
+      { number: 174, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency>>', '0 0 1 1 re f') },
+      { number: 175, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>', '0 0 1 1 re f') },
+    ];
+    const page = {
+      content: '/A gs /Pattern cs /P scn 0 0 4 4 re f 0 0 4 4 re f 0 0 1 1 re W n 0 g 0 0 4 4 re f',
+      resources: '/Pattern<</P 172 0 R>>/ExtGState<</A<</ca 0.5>>>>',
+    };
+    const { paints } = walked(bytesOf(page, objects));
+    const outer = { alphaConstant: 0.5, overprint: false, fill: undefined };
+    const inner = { alphaConstant: 0.25, overprint: true, fill: undefined };
+    const drawn = [
+      ['tiling-pattern', [outer]],
+      ['form', [outer]],
+      ['soft-mask', []],
+      ['tiling-pattern', [outer]],
+      ['tiling-pattern', [outer, inner]],
+    ];
+    expect(paints.map(paint => [paint.sources.at(-1)?.kind, paint.cells])).toStrictEqual([...drawn, ...drawn, ['page', []]]);
+    const entries = paints.map(({ cells }) => cells[0]);
+    expect([entries[1], entries[3], entries[4]].every(entry => entry === entries[0])).toBe(true);
+    expect(entries[5]).not.toBe(entries[0]);
+    expect(paints.flatMap(({ cells }) => [cells, ...cells]).every(value => Object.isFrozen(value))).toBe(true);
   });
 
   it('gives a Type 3 text paint, given only at the next paint after its group ends, the groups it was shown in', () => {
