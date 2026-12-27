@@ -12,10 +12,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job sets a time limit, because Vitest's test timeout cannot stop a synchronous endless loop and GitHub's default limit is six hours.
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     permissions:
       contents: read
 
@@ -45,6 +47,7 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     permissions:
       contents: read
 
@@ -68,6 +71,7 @@ jobs:
   test:
     name: Test (${{ matrix.runtime }})
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
     permissions:
       contents: read
 
@@ -110,8 +114,9 @@ jobs:
   oracle:
     name: Oracle
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     container:
-      image: mcr.microsoft.com/devcontainers/typescript-node:5.2.7-26-trixie
+      image: mcr.microsoft.com/devcontainers/typescript-node:5.2.7-26-trixie@sha256:fa6520fb01b8971e78312715c39672e7299f6abdb040e4b444b42ea0b7cd44d9
     permissions:
       contents: read
 
@@ -148,6 +153,7 @@ jobs:
   workflows:
     name: Workflows
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     permissions:
       contents: read
 
@@ -171,10 +177,14 @@ jobs:
       - name: Verify the actions lockfile
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: 0.5.1
+          SHA256: b51f0ba96784950bf945272c7e0d3f9fb4c53d378b37070f8eb6cdbe71b190a8
         run: |
           set -euo pipefail
-          gh extension install github/gh-actions-lock --pin v0.5.1
-          gh actions-lock --verify
+          curl -fsSLo gh-actions-lock "https://github.com/github/gh-actions-lock/releases/download/v${VERSION}/linux-arm64"
+          echo "${SHA256}  gh-actions-lock" | sha256sum --check --strict
+          chmod +x gh-actions-lock
+          ./gh-actions-lock --verify
 
       # zizmor audits workflows for security, not validity: a `needs` edge to a missing job passes it, and GitHub then rejects the whole file.
       - name: Check workflows
@@ -193,6 +203,7 @@ jobs:
   ci:
     name: CI
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
     if: always()
     needs:
       - lint

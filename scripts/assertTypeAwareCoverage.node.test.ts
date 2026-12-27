@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtempDisposable, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtempDisposable, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -18,11 +18,17 @@ const writeFiles = async (root: string, files: ReadonlyArray<string>): Promise<v
 };
 
 describe('type-aware coverage targets', () => {
-  it('plants an oracle canary in every directory with a tracked or untracked oracle test', async () => {
+  it('plants an oracle canary in every directory with a tracked or untracked oracle test on disk', async () => {
     await using repo = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-coverage-'));
     await run('git', ['init', '--quiet'], { cwd: repo.path });
-    await writeFiles(repo.path, ['packages/alpha/src/index.ts', 'packages/alpha/src/deep/tracked.oracle.test.ts', 'scripts/tool.ts']);
+    await writeFiles(repo.path, [
+      'packages/alpha/src/index.ts',
+      'packages/alpha/src/deep/tracked.oracle.test.ts',
+      'packages/alpha/src/gone/deleted.oracle.test.ts',
+      'scripts/tool.ts',
+    ]);
     await run('git', ['add', '--all'], { cwd: repo.path });
+    await rm(path.join(repo.path, 'packages/alpha/src/gone'), { recursive: true });
     await writeFiles(repo.path, [
       'packages/beta/src/index.ts',
       'packages/beta/src/new/untracked.oracle.test.ts',

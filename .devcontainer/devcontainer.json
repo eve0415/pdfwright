@@ -1,5 +1,5 @@
 {
-  "image": "mcr.microsoft.com/devcontainers/typescript-node:5.2.7-26-trixie",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:5.2.7-26-trixie@sha256:fa6520fb01b8971e78312715c39672e7299f6abdb040e4b444b42ea0b7cd44d9",
   "name": "pdfwright",
   "postCreateCommand": "pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps --only-shell chromium && sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf ghostscript mupdf-tools poppler-utils liblcms2-utils liblcms2-dev argyll icc-profiles-free fonts-noto-cjk fonts-ipafont-gothic fonts-wqy-zenhei fonts-dejavu-core fonts-liberation fonts-freefont-ttf libjpeg-turbo-progs",
   "features": {

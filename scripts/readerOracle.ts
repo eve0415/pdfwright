@@ -194,7 +194,7 @@ export const popplerTrimBox = (code: number, output: string): ReadonlyArray<numb
 
 // Ghostscript runs without -q, because -q hides its notice that it repaired the cross-reference table.
 const ghostscript = async (file: string): Promise<ReaderReport> => {
-  const run = await runTool('gs', ['-dNODISPLAY', '-dNOSAFER', '-dBATCH', '-dNOPAUSE', '-dPDFINFO', file]);
+  const run = await runTool('gs', ['-dNODISPLAY', '-dBATCH', '-dNOPAUSE', '-dPDFINFO', file]);
   return { tool: 'gs', code: run.code, trimBox: ghostscriptTrimBox(run.output), notices: notices(run.output), output: run.output };
 };
 
@@ -208,7 +208,7 @@ export const readerReports = async (file: string): Promise<Array<ReaderReport>> 
 
 /** The spot colours Ghostscript finds on page 1. */
 export const spotColors = async (file: string): Promise<Array<string>> => {
-  const run = await runTool('gs', ['-dNODISPLAY', '-dNOSAFER', '-dBATCH', '-dNOPAUSE', '-dPDFINFO', file]);
+  const run = await runTool('gs', ['-dNODISPLAY', '-dBATCH', '-dNOPAUSE', '-dPDFINFO', file]);
   const section = run.output.split('Page Spot colors:')[1] ?? '';
   return [...section.matchAll(/^\s+'([^']*)'$/gmu)].map(match => match[1] ?? '');
 };

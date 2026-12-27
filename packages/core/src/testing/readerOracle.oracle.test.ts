@@ -75,6 +75,17 @@ describe('reader reports', () => {
   });
 });
 
+describe('Ghostscript runs', () => {
+  // Ghostscript runs a file without a PDF header as PostScript, which here prints the first line of this test file.
+  it('cannot read a file that the file they are given names', async () => {
+    const program = new TextEncoder().encode(`%!PS\n(${import.meta.filename}) (r) file 200 string readline pop print flush\n`);
+    const reports = await withFile(program, readerReports);
+    const output = reports.find(report => report.tool === 'gs')?.output;
+    expect(output).toContain('/invalidfileaccess in --file--');
+    expect(output).not.toContain('import type { TestObject }');
+  });
+});
+
 describe('checked tool runs', () => {
   it('returns what qpdf prints for an intact file and rejects one it can only recover', async () => {
     await withFile(twoPages, async file => {
