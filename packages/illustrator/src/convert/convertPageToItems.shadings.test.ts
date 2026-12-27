@@ -140,6 +140,28 @@ describe('convertPageToItems of shadings', () => {
         }),
       ),
     },
+    {
+      case: 'a component below 0 for half the ramp',
+      content: '/S sh',
+      resources: shown(shading('0 0 200 0', { colours: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 -1]/C1[0 0 0 1]/N 1>>' })),
+    },
+    {
+      case: 'a jump at the very end of a Domain that rounds below it',
+      content: '/S sh',
+      resources: shown(
+        shading('0 0 100 0', {
+          more: `${EXTENDED}/Domain[.05 .21]`,
+          colours:
+            '<</FunctionType 3/Domain[0 1]/Bounds[.21]/Encode[0 1 0 1]/Functions[<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 0]/N 1>><</FunctionType 2/Domain[0 1]/C0[0 0 0 1]/C1[0 0 0 1]/N 1>>]>>',
+        }),
+      ),
+    },
+    { case: 'a Domain that runs backwards', content: '/S sh', resources: shown(shading('20 0 180 0', { more: `${EXTENDED}/Domain[1 0]` })) },
+    {
+      case: 'a Background the shading covers',
+      content: filled(`${BOX} f`),
+      resources: pattern(shading('0 0 200 0', { more: '/Extend[false false]/Background[0 1 0 0]' })),
+    },
     { case: 'tints of a spot', content: filled(`${BOX} f`), resources: pattern(shading('20 0 180 0', { space: gold(), colours: TINTS })) },
     {
       case: 'an alpha constant',
@@ -183,6 +205,22 @@ describe('convertPageToItems of shadings', () => {
     const [one, two] = [`${BOX} f`, `${BOX} 40 40 20 20 re f*`].map(path => convert(sourcePdf(filled(path), pattern(shading('20 0 180 0')))).item?.items[0]);
     expect(one?.kind).toBe('path');
     expect(two?.kind).toBe('clipGroup');
+  });
+
+  it('keeps a band of a sampled function no wider than its samples', () => {
+    const samples = Array.from({ length: 513 }, (_, index) => (index === 257 ? 'ff' : '00')).join('');
+    const table = { number: 5, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[513]/BitsPerSample 8/Filter/ASCIIHexDecode', `${samples}>`) };
+    const { item } = convert(sourcePdf('/S sh', shown(shading('0 0 200 0', { space: gold(), colours: '5 0 R' })), [table]));
+    const stops = gradientsIn(item === undefined ? [] : [item])[0]?.stops ?? [];
+    expect(
+      stops.map(({ offset, color }) => [Math.round(offset * 512), color.kind === 'spot' ? Math.round((color.tint ?? 1) * 1e6) / 1e6 : undefined]),
+    ).toStrictEqual([
+      [0, 0],
+      [256, 0],
+      [257, 1],
+      [258, 0],
+      [512, 0],
+    ]);
   });
 
   it('shrinks a radial shading from its outer circle inward to the same gradient as one that grows', () => {
@@ -257,9 +295,70 @@ describe('convertPageToItems of shadings', () => {
       resources: `${pattern(shading('20 0 180 0'))}/ExtGState<</G<</CA 0.5/ca 0.5>>>>`,
       count: 2,
     },
+    // Neither circle holds the other, so the extended shading is a cone.
+    { case: 'circles hardly apart whose radii hardly differ', construct: 'shading', resources: shown(shading('100 50 10 100.008 50 10.004', { type: 3 })) },
+    { case: 'a radius past the numbers of the native copy', construct: 'shading', resources: shown(shading('100 50 0 100 50 1000000000000000', { type: 3 })) },
+    {
+      case: 'a pattern with an alpha constant of its own',
+      construct: 'shading',
+      content: filled(`${BOX} f`),
+      resources: pattern(shading('20 0 180 0'), '/ExtGState<</ca 0.25>>'),
+    },
+    {
+      case: 'a spot of the name of the registration swatch',
+      construct: 'spot-name',
+      resources: shown(shading('20 0 180 0', { space: gold().replace('/Gold', '/#5BRegistration#5D'), colours: TINTS })),
+    },
     { case: 'an axis longer than the canvas', construct: 'off-canvas', resources: shown(shading('-20000 0 20000 0')) },
   ])('refuses $case as $construct', ({ construct, content = '/S sh', resources, count = 1 }) => {
     expect(convert(sourcePdf(content, resources))).toStrictEqual({ item: undefined, refused: [{ construct, count }], approximated: [] });
+  });
+
+  it('refuses what a translucent gradient paints on a page whose own group is a knockout one', () => {
+    const source = sourcePdf(`/G gs ${filled(`${BOX} f`)}`, `${pattern(shading('20 0 180 0'))}/ExtGState<</G<</ca 0.25>>>>`);
+    const knockout = new TextEncoder().encode(new TextDecoder('latin1').decode(source).replace('/CS/DeviceCMYK>>', '/K true         >>'));
+    expect(convert(knockout).refused).toStrictEqual([{ construct: 'knockout', count: 1 }]);
+  });
+
+  it('keeps an opaque overprinting stroke of the operator that fills with a gradient', () => {
+    const source = sourcePdf(`/G gs 1 0 0 0 K 10 w ${filled(`${BOX} B`)}`, `${pattern(shading('20 0 180 0'))}/ExtGState<</G<</OP true/op false/OPM 1>>>>`);
+    const { item, refused } = convert(source);
+    expect(refused).toStrictEqual([]);
+    expect(item?.items.map(child => child.kind === 'path' && child.stroke?.overprint)).toStrictEqual([undefined, true]);
+  });
+
+  it('judges a tint transform at the tints of the stops, not at the nearest 8-bit level', () => {
+    // Full black below 0.501, and linear from there, where level 128 of 255 lies.
+    const jump =
+      '<</FunctionType 3/Domain[0 1]/Bounds[0.501]/Encode[0 1 0.501 1]/Functions[<</FunctionType 2/Domain[0 1]/C0[0 0 0 1]/C1[0 0 0 1]/N 1>><</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0 0 1]/N 1>>]>>';
+    const constant = '<</FunctionType 2/Domain[0 1]/C0[0.5]/C1[0.5]/N 1>>';
+    expect(convert(sourcePdf('/S sh', shown(shading('20 0 180 0', { space: gold(jump), colours: constant })))).approximated).toStrictEqual([
+      { approximation: 'tint-transform-linearized', count: 1 },
+    ]);
+  });
+
+  it('places a ramp or a path that reaches the edge of the canvas inside it', () => {
+    const [long, edge] = [
+      { coords: '0 0 8190 8190', left: 0 },
+      { coords: '0 0 200 0', left: 7992 },
+    ].map(({ coords, left }) => {
+      const clip: PathGeometry = {
+        subpaths: [
+          {
+            start: [left, 0],
+            segments: [
+              { kind: 'line', to: [left + WIDTH, 0] },
+              { kind: 'line', to: [left + WIDTH, HEIGHT] },
+              { kind: 'line', to: [left, HEIGHT] },
+            ],
+          },
+        ],
+      };
+      return convertPageToItems(loadDocument(sourcePdf('/S sh', shown(shading(coords)))), 0, { placements: [{ matrix: [1, 0, 0, 1, left, 0], clip }] })
+        .placements[0];
+    });
+    expect([long?.refused, edge?.refused]).toStrictEqual([[], []]);
+    expect(long === undefined ? undefined : write(long)).toBeInstanceOf(Uint8Array);
   });
 
   it('bounds the evaluation of a shading by maxTintEvaluationBytes', () => {

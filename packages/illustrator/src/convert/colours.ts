@@ -5,6 +5,7 @@ import type { GeometryPaint, PaintColor } from '@pdfwright/core/inspect';
 import { DEFAULT_FRACTION_DIGITS } from '@pdfwright/core';
 import { readColorantName } from '@pdfwright/core/inspect';
 
+import { DEFAULT_REGISTRATION_NAME } from '../model/documentLimits.ts';
 import { isWritableSpotName } from '../model/spotName.ts';
 import { vanishesOnPage } from '../model/validateDocument.ts';
 
@@ -33,7 +34,8 @@ export const linearTint = (painted: Cmyk, full: Cmyk, tint: number): boolean =>
 /** The spot of the colorant whose name is `bytes` and whose alternate at tint 1.0 is `full`, named by `readColorantName` with the bytes as `nameBytes` where they are not the name in UTF-8; undefined where the writer cannot hold the name. */
 export const spotColour = (bytes: Uint8Array, full: Cmyk): SpotColor | undefined => {
   const name = readColorantName(bytes);
-  if (name === undefined || !isWritableSpotName(name.text, bytes)) {
+  // The writers hold a registration swatch of that name in every document.
+  if (name === undefined || name.text === DEFAULT_REGISTRATION_NAME || !isWritableSpotName(name.text, bytes)) {
     return undefined;
   }
   const alternate = { space: 'cmyk', components: full } as const;

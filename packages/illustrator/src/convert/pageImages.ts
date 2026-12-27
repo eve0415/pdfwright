@@ -69,6 +69,12 @@ class TintTransform {
     }
     return linear;
   }
+
+  // The same at a tint that may lie between two levels.
+  linearAtTint(reads: ImageReads, tint: number): boolean {
+    const painted = alternateOf(this.family, reads.evaluate(this.tint, this.weight, tint));
+    return painted === undefined || linearTint(painted, this.full, tint);
+  }
 }
 
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
@@ -76,17 +82,20 @@ const FUNCTIONS = pdfName('Functions').bytes;
 const DOMAIN = pdfName('Domain').bytes;
 const BOUNDS = pdfName('Bounds').bytes;
 const ENCODE = pdfName('Encode').bytes;
-// The parts a shading's colours are evaluated in between two breaks: of exponential functions, and where a function is a table or a program, whose own bends are not looked for.
-const SMOOTH_PARTS = 64;
-const TABLED_PARTS = 256;
+const SIZE = pdfName('Size').bytes;
+// The parts a shading's colours are read in between two breaks, before any is halved: of exponential functions and between the samples of a table, and where a function is a program, whose own bends are not known.
+const SMOOTH_PARTS = 8;
+const PROGRAM_PARTS = 256;
+// The most breaks a shading's functions may have in all, past which its colours would take more evaluations than a ramp may.
+const MAX_BREAKS = 65_536;
 // The most functions a shading's Function may reach, each counted wherever a stitching function names it.
 const MAX_FUNCTION_NODES = 4096;
 
-// What a shading's functions are made of: where they can break, how many they are, and whether one is a table or a program.
+// What a shading's functions are made of: where they can break, how many they are, and whether one is a program.
 interface FunctionShape {
   readonly breaks: Array<number>;
   nodes: number;
-  tabled: boolean;
+  program: boolean;
 }
 
 // What each function object an evaluation may reach counts besides the decoded bytes of its stream.
@@ -233,7 +242,7 @@ export class ImageReads {
     return weight;
   }
 
-  /** The colours of a shading along t, from its Function entry, one function of `components` outputs or an array of `components` functions of one (ISO 32000-1:2008, 8.7.4.5.3, Table 80), each evaluation counted as a tint transform's; undefined where the functions give other than `components` outputs or are more than 4,096. */
+  /** The colours of a shading along t, from its Function entry, one function of `components` outputs or an array of `components` functions of one (ISO 32000-1:2008, 8.7.4.5.3, Table 80), each evaluation counted as a tint transform's; undefined where the functions give other than `components` outputs or are more than 4,096, or have more than 65,536 breaks. */
   shadingFunction(value: ReadonlyPdfDirectObject, components: number): RampFunction | undefined {
     const owned = ownedCopy(value);
     const given = this.object(owned);
@@ -242,17 +251,17 @@ export class ImageReads {
       return undefined;
     }
     const functions = entries.map(entry => ({ evaluate: this.reader(entry), weight: this.weight(entry) }));
-    const shape: FunctionShape = { breaks: [], nodes: 0, tabled: false };
+    const shape: FunctionShape = { breaks: [], nodes: 0, program: false };
     for (const entry of entries) {
       this.breaksOf(entry, place => place, shape);
     }
     const at = (t: number): ReadonlyArray<number> => functions.flatMap(({ evaluate, weight }) => this.evaluate(evaluate, weight, t));
-    return shape.nodes > MAX_FUNCTION_NODES || at(0).length !== components
+    return shape.nodes > MAX_FUNCTION_NODES || shape.breaks.length > MAX_BREAKS || at(shape.breaks[0] ?? 0).length !== components
       ? undefined
-      : { at, breaks: shape.breaks, parts: shape.tabled ? TABLED_PARTS : SMOOTH_PARTS };
+      : { at, breaks: shape.breaks, parts: shape.program ? PROGRAM_PARTS : SMOOTH_PARTS };
   }
 
-  // Adds the inputs at which the function `value` can jump or bend, mapped by `outward` to t: the ends of its Domain, to which an input outside is clipped, and the Bounds of a stitching function with those of the subfunctions between them (ISO 32000-1:2008, 7.10.1 and 7.10.4). Called once the reader has built the function.
+  // Adds the inputs at which the function `value` can jump or bend, mapped by `outward` to t: the ends of its Domain, to which an input outside is clipped, the samples of a table, and the Bounds of a stitching function with those of the subfunctions between them (ISO 32000-1:2008, 7.10.1, 7.10.2 and 7.10.4). Called once the reader has built the function.
   private breaksOf(value: PdfDirectObject | PdfObject, outward: (place: number) => number, shape: FunctionShape): void {
     shape.nodes++;
     const object = this.object(value);
@@ -267,12 +276,22 @@ export class ImageReads {
     const kind = type === undefined ? undefined : numberOf(this.object(type));
     const [low = 0, high = 1] = numbers(DOMAIN);
     shape.breaks.push(outward(low), outward(high));
-    shape.tabled ||= kind !== 2 && kind !== 3;
+    shape.program ||= kind === 4;
+    const encode = numbers(ENCODE);
+    if (kind === 0) {
+      const [size = 1] = numbers(SIZE);
+      const [first = 0, last = size - 1] = encode;
+      for (let sample = 0; sample < size && first !== last && shape.breaks.length <= MAX_BREAKS; sample++) {
+        const place = low + ((sample - first) * (high - low)) / (last - first);
+        if (place > low && place < high) {
+          shape.breaks.push(outward(place));
+        }
+      }
+    }
     if (kind !== 3) {
       return;
     }
     const places = [low, ...numbers(BOUNDS), high];
-    const encode = numbers(ENCODE);
     for (const [index, item] of items(FUNCTIONS).entries()) {
       if (shape.nodes > MAX_FUNCTION_NODES) {
         return;

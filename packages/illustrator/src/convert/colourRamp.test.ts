@@ -16,6 +16,7 @@ const valueAt = (stops: ReadonlyArray<RampPoint>, offset: number): number => {
 };
 
 const curve = (t: number): number => t * t * t;
+const steep = (t: number): number => t ** 0.1;
 
 describe('rampStops', () => {
   it('gives an even run two stops, over the part of t the shading shows', () => {
@@ -33,6 +34,13 @@ describe('rampStops', () => {
     }
   });
 
+  it('follows a curve that starts almost upright', () => {
+    const stops = rampStops({ at: t => [steep(t)], breaks: [], parts: 8 }, 0, 1) ?? [];
+    for (let index = 1; index <= 1000; index++) {
+      expect(Math.abs(valueAt(stops, index / 1000) - steep(index / 1000))).toBeLessThanOrEqual(TOLERANCE + 1e-9);
+    }
+  });
+
   it('gives a jump two stops at its break, and a bend one', () => {
     const jump = rampStops({ at: t => [t < 0.5 ? 0 : 1], breaks: [0.5], parts: 64 }, 0, 1);
     expect(jump?.map(({ offset, components }) => [offset, ...components])).toStrictEqual([
@@ -43,6 +51,35 @@ describe('rampStops', () => {
     ]);
     const bend = rampStops({ at: t => [t < 0.5 ? t : 0.5], breaks: [0.5], parts: 64 }, 0, 1);
     expect(bend?.map(({ offset }) => Math.round(offset * 1000))).toStrictEqual([0, 500, 1000]);
+  });
+
+  it('finds a jump no break names, and gives a jump at either end the colour of the end itself', () => {
+    const hidden = rampStops({ at: t => [t < 0.3 ? 0 : 1], breaks: [], parts: 256 }, 0, 1) ?? [];
+    expect(hidden.map(({ components }) => components[0])).toStrictEqual([0, 0, 1, 1]);
+    expect(hidden[1]?.offset).toBe(hidden[2]?.offset);
+    expect(Math.abs((hidden[1]?.offset ?? 0) - 0.3)).toBeLessThan(1e-5);
+    const ends = rampStops({ at: t => [t === 0 || t === 1 ? 1 : 0], breaks: [], parts: 8 }, 0, 1);
+    expect(ends?.map(({ offset, components }) => [offset, ...components])).toStrictEqual([
+      [0, 1],
+      [0, 0],
+      [1, 0],
+      [1, 1],
+    ]);
+  });
+
+  it('gives a jump one offset where the function takes the colour before it at the break', () => {
+    const stops = rampStops({ at: t => [t <= 0.5 ? 1 : 0], breaks: [0.5], parts: 8 }, 0, 1);
+    expect(stops?.map(({ offset, components }) => [offset, ...components])).toStrictEqual([
+      [0, 1],
+      [0.5, 1],
+      [0.5, 0],
+      [1, 0],
+    ]);
+  });
+
+  it('counts breaks named again once', () => {
+    const breaks = Array.from({ length: 40_000 }, (_, index) => (index % 100) / 100);
+    expect(rampStops({ at: t => [t], breaks, parts: 8 }, 0, 1)).toHaveLength(2);
   });
 
   it('gives none for colours that take more than 256 stops or 65,536 evaluations', () => {

@@ -1317,6 +1317,16 @@ describe('gradient fills', () => {
     expect([12, 20, 30, 38].map(x => light(x))).toStrictEqual(grays.map(gray => gray > 127));
   });
 
+  it('keeps a narrow band of a ramp that goes on past its ends', () => {
+    const offsets = [0, 0, 0.49999, 0.49999, 0.50001, 0.50001, 1];
+    const stops = [1, 0, 0, 1, 1, 0, 0].map<GradientStop>((black, index) => ({
+      offset: offsets[index] ?? 0,
+      color: { kind: 'process', cmyk: [0, 0, 0, black] },
+    }));
+    const loaded = render(sheet([gradientFilled({ shape: linear.shape, stops })], board));
+    expect(shadingText(loaded, 'Sh1')).toContain('/Bounds[1000 49999 50001 99000]');
+  });
+
   it('draws one shading for a gradient that several paths and artboards paint, on each page in its own space', () => {
     const boards = [
       { width: 25, height: 40 },

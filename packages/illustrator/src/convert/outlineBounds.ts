@@ -24,6 +24,12 @@ const everyPoint = (geometry: PathGeometry, test: (point: Point) => boolean): bo
       ),
   );
 
+/** An interval on either axis, reaching `margin` past `low` and `high` as far as the canvas of every artboard size does. */
+export const widened = (low: number, high: number, margin: number): readonly [low: number, high: number] => [
+  Math.min(low, Math.max(low - margin, CANVAS_LOWEST)),
+  Math.max(high, Math.min(high + margin, CANVAS_HIGHEST)),
+];
+
 /** Whether every control point of a geometry lies on the canvas of every artboard size. */
 export const onCanvas = (geometry: PathGeometry): boolean =>
   everyPoint(geometry, ([x, y]) => {

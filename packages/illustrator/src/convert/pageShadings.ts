@@ -18,6 +18,8 @@ export interface PageShading {
     | { readonly kind: 'radial'; readonly start: readonly [number, number, number]; readonly end: readonly [number, number, number] };
   /** Whether the colours go on past the start and the end. */
   readonly extend: readonly [boolean, boolean];
+  /** Whether a colour shows where the shading paints nothing, which no gradient holds. */
+  readonly background: boolean;
   /** The shading's BBox, its corners in order. */
   readonly box: readonly [x0: number, y0: number, x1: number, y1: number] | undefined;
   readonly stops: ReadonlyArray<GradientStop>;
@@ -88,10 +90,11 @@ const stopColours = (document: LoadedDocument, reads: ImageReads, entry: Readonl
     spot,
     stop: ({ offset, components: [tint = 0] }) => ({ offset, color: { kind: 'spot', spot, tint: unit(tint) } }),
     approximations: tints => {
-      // Every tint between two stops is shown, so each 8-bit level the stops span is judged.
+      // Every tint between two stops is shown, so each 8-bit level the stops span is judged beside the stops' own tints.
       const levels = tints.map(tint => Math.round(unit(tint) * 255));
       const [low, high] = [Math.min(...levels), Math.max(...levels)];
-      return Array.from({ length: high - low + 1 }, (_, index) => low + index).every(level => transform.linearAt(reads, level))
+      return tints.every(tint => transform.linearAtTint(reads, unit(tint))) &&
+        Array.from({ length: high - low + 1 }, (_, index) => low + index).every(level => transform.linearAt(reads, level))
         ? []
         : ['tint-transform-linearized'];
     },
@@ -112,22 +115,19 @@ const readShading = (document: LoadedDocument, reads: ImageReads, dictionary: Re
   const coords = coordsOf(type?.kind === 'integer' ? type.value : undefined, numbers(COORDS) ?? []);
   const entry = dictionary.get(FUNCTION);
   const [start = 0, end = 1] = numbers(DOMAIN) ?? [];
-  if (coords === undefined || entry === undefined || !(start < end)) {
+  if (coords === undefined || entry === undefined || start === end) {
     return 'shading';
   }
   const flags = resolve(document, dictionary.get(EXTEND));
   const [first, last] = flags?.kind === 'array' ? flags.items.map(item => resolve(document, item)) : [];
   const extend = [first?.kind === 'boolean' && first.value, last?.kind === 'boolean' && last.value] as const;
-  // ISO 32000-1:2008, 8.7.4.3, Table 78: the Background of a shading pattern shows where the shading paints nothing, which sh leaves alone.
-  if (pattern && resolve(document, dictionary.get(BACKGROUND)) !== undefined && !(extend[0] && extend[1] && dictionary.get(BBOX) === undefined)) {
-    return 'shading';
-  }
   const colours = stopColours(document, reads, dictionary.get(COLOR_SPACE));
   if (typeof colours === 'string') {
     return colours;
   }
   const ramp = reads.shadingFunction(entry, colours.components);
-  const points = ramp === undefined ? undefined : rampStops(ramp, start, end);
+  // Table 80: a component outside the range of the colour space is the nearest within it, which bends the ramp there.
+  const points = ramp === undefined ? undefined : rampStops({ ...ramp, at: t => ramp.at(t).map(component => unit(component)) }, start, end);
   if (points === undefined) {
     return 'shading';
   }
@@ -135,6 +135,8 @@ const readShading = (document: LoadedDocument, reads: ImageReads, dictionary: Re
   return {
     coords,
     extend,
+    // ISO 32000-1:2008, 8.7.4.3, Table 78: sh leaves the Background out.
+    background: pattern && resolve(document, dictionary.get(BACKGROUND)) !== undefined,
     box:
       x0 === undefined || y0 === undefined || x1 === undefined || y1 === undefined
         ? undefined
@@ -159,7 +161,11 @@ export class PageShadings {
   }
 
   /** The shading as a gradient, or the construct that refuses it. */
-  read({ shading, pattern, substitute }: PaintShading): PageShading | ShadingRefusal {
+  read({ shading, pattern, composited, substitute }: PaintShading): PageShading | ShadingRefusal {
+    // ISO 32000-1:2008, 11.6.7: the pattern would be a group of its own inside the paint, which renderers leave out.
+    if (composited) {
+      return 'shading';
+    }
     // ISO 32000-1:2008, 8.6.5.6: a Default space replaces the device space of a shading as it does an image's. Four ICCBased components are held as they are, while a Separation's alternate replaced so is no device space the model holds.
     if (substitute === 'unknown') {
       return 'default-color-space';

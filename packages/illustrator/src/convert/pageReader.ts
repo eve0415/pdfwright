@@ -27,13 +27,13 @@ const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' 
 const KNOCKOUT: PageRefusal = { kind: 'refused', construct: 'knockout' };
 const SPOT_IDENTITY: PageRefusal = { kind: 'refused', construct: 'spot-identity' };
 
-// How a paint composites as one object, or the refusal of one that a blend mode without a confirmed native code or a knockout group composites otherwise than the items would. In a page whose own group is a knockout one, what blends mixes with the empty backdrop of the page and not with the paints below it (ISO 32000-1:2008, 11.4.6).
+// How a paint composites as one object, or the refusal of one that a blend mode without a confirmed native code or a knockout group composites otherwise than the items would. In a page whose own group is a knockout one, what blends or lets the backdrop show mixes with the empty backdrop of the page and not with the paints below it (ISO 32000-1:2008, 11.4.6).
 const compositingOf = ({ alphaConstant, ownBlendMode, transparencyGroups }: GeometryPaint, pageKnockout: boolean): Compositing | PageRefusal => {
   if (!isCodedBlendMode(ownBlendMode) || !transparencyGroups.every(group => isCodedBlendMode(group.blendMode))) {
     return { kind: 'refused', construct: 'blend-mode' };
   }
-  const blends = ownBlendMode !== 'Normal' || transparencyGroups.some(group => group.blendMode !== 'Normal');
-  return transparencyGroups.some(group => group.knockout) || (pageKnockout && blends)
+  const mixes = ownBlendMode !== 'Normal' || alphaConstant < 1 || transparencyGroups.some(({ alpha, blendMode }) => blendMode !== 'Normal' || alpha < 1);
+  return transparencyGroups.some(group => group.knockout) || (pageKnockout && mixes)
     ? KNOCKOUT
     : { alpha: Math.min(1, alphaConstant), blendMode: ownBlendMode };
 };
@@ -318,7 +318,7 @@ export class PageReader {
     if (
       fill !== undefined &&
       oneOperator &&
-      (blends || (fill.kind === 'fill' && fill.alpha === alpha ? alpha < 1 && paint.overprint && !fill.overprint : alpha < 1 || paint.overprint))
+      (blends || (fill.alpha === alpha ? alpha < 1 && (fill.kind === 'gradient' || (paint.overprint && !fill.overprint)) : alpha < 1 || paint.overprint))
     ) {
       return KNOCKOUT;
     }
