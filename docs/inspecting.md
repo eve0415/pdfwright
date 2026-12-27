@@ -325,6 +325,16 @@ On the plates it does not replace under overprint, text in `Darken` or `Lighten`
 Text that puts no ink on any plate and changes none, such as white text in `Multiply`, is hidden under any of these fills.
 Ink that other shapes, images and shadings leave below text is not considered.
 
+A transparency group prints as one object ([ISO 32000-1:2008, 11.4.5 and 11.6.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so the plates of what is in it depend on where they are looked at from:
+
+- a fill in an isolated group replaces every plate of the text before the group, whatever it overprints
+- text in an isolated group erases the ink below the group on every plate, unless the group has such a fill over or under the text, which erases it with or without the text
+- text in a group composited in a blend mode treats the ink below the group as text in that mode does
+- text in an isolated group that blends in a space other than DeviceCMYK can be on every process plate outside the group, unless what the group is drawn in blends in a space of one or three components
+
+Text and fills in one group are read as if they were on the page, and so are those of a group that is not isolated.
+Where the plates are not known or renderers differ on them, text counts as shown.
+
 No page is refused for fills that replace only some plates: once it has made 16,000,000 comparisons with them, those that are left are taken to hide nothing, and the text under them counts as shown.
 
 `coreHidden` also counts what the edge of the page hides, the `CropBox` reduced to the `MediaBox`.

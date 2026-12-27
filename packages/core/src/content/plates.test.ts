@@ -19,8 +19,12 @@ const SPOT = 0b10_0000;
 const plates = (inks: number, replaces: number, changes = replaces, mixes = false): TextPlates => ({ inks, replaces, changes, mixes });
 
 // The plates of each string the content of a page shows with a cover handler.
-const platesOf = (content: string, resources = '', objects: ReadonlyArray<TestObject> = []): Array<TextPlates | undefined> => {
-  const internals = textPdf({ pages: [{ content, resources: `${FONT}${STATES}${resources}` }], objects });
+const platesOf = (
+  content: string,
+  resources = '',
+  { objects = [], entries = '' }: { objects?: ReadonlyArray<TestObject>; entries?: string } = {},
+): Array<TextPlates | undefined> => {
+  const internals = textPdf({ pages: [{ content, resources: `${FONT}${STATES}${resources}`, entries }], objects });
   const shown: Array<TextPlates | undefined> = [];
   inOperation(() =>
     interpretPage(internals, 0, {
@@ -58,7 +62,7 @@ describe('the plates of text', () => {
     const text = 'BT /F 9 Tf 0 g (A) Tj 0 0 0 1 k (A) Tj ET';
     const form = { number: 112, body: streamBody(`/Subtype/Form/BBox[0 0 9 9]/Resources<<${FONT}>>`, text) };
     const inks = (spaces: string): Array<number | undefined> =>
-      platesOf(`${text} /Fm Do`, `/ColorSpace<<${spaces}>>/XObject<</Fm 112 0 R>>`, [icc(110, 1), icc(111, 4), form]).map(shown => shown?.inks);
+      platesOf(`${text} /Fm Do`, `/ColorSpace<<${spaces}>>/XObject<</Fm 112 0 R>>`, { objects: [icc(110, 1), icc(111, 4), form] }).map(shown => shown?.inks);
     expect([inks(''), inks('/DefaultGray[/ICCBased 110 0 R]'), inks('/DefaultCMYK[/ICCBased 111 0 R]')]).toStrictEqual([
       [K, K, K, K],
       [PROCESS_PLATES, K, PROCESS_PLATES, K],
@@ -81,7 +85,7 @@ describe('the plates of text', () => {
   it('change more than they surely replace where renderers differ on an overprinting colour', () => {
     const spaces = `/ColorSpace<</Icc[/ICCBased 110 0 R]/IndexedSpot[/Indexed[/Separation/Varnish/DeviceGray${TINT}]0<FF>]/All[/Separation/All/DeviceGray${TINT}]>>`;
     const shown = ['0 0 0 1 k', '/Icc cs 0 0 0 1 sc', '/IndexedSpot cs 0 sc', '/All cs 1 sc'].map(colour => `${colour} (A) Tj`).join(' ');
-    expect(platesOf(`/Over gs BT /F 9 Tf ${shown} ET`, spaces, [icc(110, 4)])).toStrictEqual([
+    expect(platesOf(`/Over gs BT /F 9 Tf ${shown} ET`, spaces, { objects: [icc(110, 4)] })).toStrictEqual([
       plates(K, K),
       plates(PROCESS_PLATES, K, PROCESS_PLATES),
       plates(SPOT, 0, PROCESS_PLATES | SPOT),
@@ -121,13 +125,39 @@ describe('the plates of text', () => {
   it('are those the blend mode in force leaves, in a form too, and the page alone for white in Multiply', () => {
     const shown = 'BT /F 9 Tf 0 0 0 1 k (A) Tj 0 0 0 0 k (A) Tj ET';
     const form = { number: 112, body: streamBody(`/Subtype/Form/BBox[0 0 9 9]/Resources<<${FONT}>>`, shown) };
-    expect(platesOf(`/Multiply gs ${shown} /Fm Do /Screen gs ${shown}`, '/XObject<</Fm 112 0 R>>', [form])).toStrictEqual([
+    expect(platesOf(`/Multiply gs ${shown} /Fm Do /Screen gs ${shown}`, '/XObject<</Fm 112 0 R>>', { objects: [form] })).toStrictEqual([
       plates(K, K),
       plates(THE_PAGE, 0),
       plates(K, K),
       plates(THE_PAGE, 0),
       plates(K, ALL_PLATES, ALL_PLATES, true),
       plates(PROCESS_PLATES, ALL_PLATES, ALL_PLATES, true),
+    ]);
+  });
+
+  // Text that changes no plate of a group can still give the group its shape.
+  it('are every process plate for text of no ink in a group that is isolated, and the page alone for text that is not painted', () => {
+    const shown = 'BT /F 9 Tf /Multiply gs 0 0 0 0 k (A) Tj 3 Tr (A) Tj ET';
+    const form = (number: number, attributes: string): TestObject => ({
+      number,
+      body: streamBody(`/Subtype/Form/BBox[0 0 9 9]/Resources<<${FONT}${STATES}>>/Group<</S/Transparency${attributes}>>`, shown),
+    });
+    const objects = [form(112, '/I true'), form(113, '')];
+    expect(platesOf('/Isolated Do /Group Do', '/XObject<</Isolated 112 0 R/Group 113 0 R>>', { objects })).toStrictEqual([
+      plates(PROCESS_PLATES, 0),
+      plates(THE_PAGE, 0),
+      plates(THE_PAGE, 0),
+      plates(THE_PAGE, 0),
+    ]);
+  });
+
+  it('are those of a spot colorant with the process plates changed too on a page that blends in DeviceRGB', () => {
+    const colours = `/ColorSpace<</Varnish[/Separation/Varnish/DeviceGray${TINT}]>>`;
+    const shown = (space: string): Array<TextPlates | undefined> =>
+      platesOf('/Over gs BT /F 9 Tf /Varnish cs 1 sc (A) Tj 0 0 0 1 k (A) Tj ET', colours, { entries: `/Group<</S/Transparency/CS${space}>>` });
+    expect([shown('/DeviceRGB'), shown('/DeviceCMYK')]).toStrictEqual([
+      [plates(SPOT, SPOT, PROCESS_PLATES | SPOT), plates(K, K)],
+      [plates(SPOT, SPOT), plates(K, K)],
     ]);
   });
 });

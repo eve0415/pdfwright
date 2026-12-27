@@ -1,9 +1,10 @@
 import type { ClipClass, Quad } from '../../content/clip.ts';
 import type { CoverEvent } from '../../content/contentEvents.ts';
+import type { PlateGroup } from '../../content/graphicsState.ts';
 import type { PlateSet } from '../../content/plates.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 
-import { ALL_PLATES, THE_PAGE } from '../../content/plates.ts';
+import { ALL_PLATES, enclosedIn, isolatedGroup, THE_PAGE } from '../../content/plates.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 // A point on a rectangle's edge counts as covered.
@@ -137,6 +138,8 @@ export class CoverIndex {
   private whole = false;
   // The fill of the set at each index that last lay over a point.
   private readonly latest: Array<CoverEvent | undefined> = [];
+  // The fills in isolated groups that content before those groups is still to be tested against, the one whose group begins last at the end.
+  private readonly grouped: Array<CoverEvent> = [];
   private readonly seen = new WeakMap<CoverEvent['clip'], Set<string>>();
   private readonly held: CoverIndexHeld | undefined;
   private comparisons = 0;
@@ -167,6 +170,7 @@ export class CoverIndex {
   }
 
   add(cover: CoverEvent): void {
+    this.enter(cover.sequence);
     const [left, bottom, right, top] = cover.rectangle;
     const { bounds } = this;
     const tolerance = COVER_TOLERANCE;
@@ -179,6 +183,18 @@ export class CoverIndex {
       return;
     }
     this.insert(cover, this.setOf(cover.replaces | THE_PAGE));
+    if (isolatedGroup(cover.group) !== undefined) {
+      this.held?.take(INDEX_SLOT_HELD_BYTES);
+      this.grouped.push(cover);
+    }
+  }
+
+  /** Makes the fills added so far those that content shown at `sequence` lies under: a fill in an isolated group that began after it replaces every plate there, as the opaque result of the group does (ISO 32000-1:2008, 11.4.5). */
+  enter(sequence: number): void {
+    for (let cover = this.grouped.at(-1); cover !== undefined && (isolatedGroup(cover.group)?.begin ?? 0) > sequence; cover = this.grouped.at(-1)) {
+      this.grouped.pop();
+      this.insert(cover, this.setOf(ALL_PLATES));
+    }
   }
 
   // The index in `sets` of a set of plates other than the first; undefined for a new one past MAX_PLATE_SETS.
@@ -197,7 +213,7 @@ export class CoverIndex {
     return this.sets.push(plates) - 1;
   }
 
-  // Adds a fill to the lists of the set at an index, unless they hold one of the same rectangle under the same clip.
+  // Adds a fill to the lists of the set at an index, unless they hold one of the same rectangle under the same clip. Lists of a set that is not WHOLE, which are asked for the fills in a group, hold one for each group.
   private insert(cover: CoverEvent, set: number | undefined): void {
     if (set === undefined) {
       return;
@@ -205,7 +221,8 @@ export class CoverIndex {
     const [left, bottom, right, top] = cover.rectangle;
     const { bounds } = this;
     const tolerance = COVER_TOLERANCE;
-    const rectangleKey = cover.rectangle.join(',') + (set === WHOLE ? '' : `,${String(this.sets[set])}`);
+    const begin = set === WHOLE ? undefined : cover.group?.begin;
+    const rectangleKey = cover.rectangle.join(',') + (set === WHOLE ? '' : `,${String(this.sets[set])}`) + (begin === undefined ? '' : `,${String(begin)}`);
     const rectangles = this.seen.get(cover.clip);
     if (rectangles?.has(rectangleKey) === true) {
       return;
@@ -267,11 +284,11 @@ export class CoverIndex {
     return 0;
   }
 
-  /** The plates among `plates` that no fill added so far replaces at the point. Once MAX_PARTIAL_COMPARISONS comparisons are made, no fill replaces any. */
-  left(x: number, y: number, plates: PlateSet): PlateSet {
+  /** The plates among `plates` that no fill added so far replaces at the point, counting only the fills in `within` where it is given, a group around the content asked about. Once MAX_PARTIAL_COMPARISONS comparisons are made, no fill replaces any. */
+  left(x: number, y: number, plates: PlateSet, within?: PlateGroup): PlateSet {
     let left = plates;
     for (let set = this.sets.length - 1; set >= (this.whole ? WHOLE : WHOLE + 1) && left !== 0; set--) {
-      left = this.leftBy(set, x, y, left);
+      left = this.leftBy(set, x, y, left, within);
     }
     return left;
   }
@@ -287,18 +304,21 @@ export class CoverIndex {
   }
 
   // The plates among `plates` that the fills of a set leave at a point. Its lists are looked at only when the set holds one of the plates, which counts as a comparison when they are empty.
-  private leftBy(set: number, x: number, y: number, plates: PlateSet): PlateSet {
+  private leftBy(set: number, x: number, y: number, plates: PlateSet, within?: PlateGroup): PlateSet {
     const replaces = this.sets[set] ?? 0;
     if ((replaces & plates) === 0 || this.partialComparisons >= MAX_PARTIAL_COMPARISONS) {
       return plates;
     }
     // The points of a glyph, and of the next, are often under one fill.
-    const latest = this.latest[set];
+    const latest = within === undefined ? this.latest[set] : undefined;
     let lies = latest !== undefined && placeIn(latest, x, y) === 'inside';
     let compared = latest === undefined ? 0 : 1;
     for (const covers of this.lists(set, x, y)) {
-      for (const cover of covers ?? []) {
-        if (lies || this.partialComparisons + compared >= MAX_PARTIAL_COMPARISONS) {
+      const count = covers?.length ?? 0;
+      for (let at = 0; at < count && !lies && this.partialComparisons + compared < MAX_PARTIAL_COMPARISONS; at++) {
+        // The fills in a group around the content asked about are the last added.
+        const cover = covers?.[within === undefined ? at : count - 1 - at];
+        if (cover === undefined || (within !== undefined && !enclosedIn(cover.group, within))) {
           break;
         }
         compared++;

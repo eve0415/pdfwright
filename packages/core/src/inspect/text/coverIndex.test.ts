@@ -1,12 +1,13 @@
 import type { Quad } from '../../content/clip.ts';
 import type { CoverEvent } from '../../content/contentEvents.ts';
+import type { PlateGroup } from '../../content/graphicsState.ts';
 import type { PlateSet } from '../../content/plates.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { Clip, rectanglePath } from '../../content/clip.ts';
-import { ALL_PLATES } from '../../content/plates.ts';
+import { ALL_PLATES, THE_PAGE } from '../../content/plates.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { IDENTITY } from '../../number/matrix.ts';
 import { inOperationOf } from '../../testing/inOperation.ts';
@@ -17,17 +18,29 @@ const fill = (
   rectangle: CoverEvent['rectangle'],
   sequence = 0,
   clip = Clip.NONE,
-  { replaces = ALL_PLATES }: Partial<Pick<CoverEvent, 'replaces'>> = {},
+  { replaces = ALL_PLATES, group }: Partial<Pick<CoverEvent, 'replaces' | 'group'>> = {},
 ): CoverEvent => ({
   rectangle,
   clip,
   inks: 0,
   replaces,
+  group,
   sequence,
   context: { sources: [{ kind: 'page' }], colour: 'used' },
 });
 
 const [C, M, Y, K] = [0b0001, 0b0010, 0b0100, 0b1000];
+
+// An isolated group in which the events from `begin` lie.
+const isolated = (begin: number, parent?: PlateGroup): PlateGroup => ({
+  parent,
+  begin,
+  isolated: true,
+  knockout: false,
+  blendMode: 'Normal',
+  additive: false,
+  converted: false,
+});
 
 // Whether the fills added to an index replace every one of the plates at a point.
 const hides = (index: CoverIndex, x: number, y: number, plates: PlateSet = ALL_PLATES): boolean => index.replaced(x, y, plates) !== 0;
@@ -113,6 +126,47 @@ describe('cover index', () => {
       alone.add(fill([0, 0, 200, 200], 64, Clip.NONE, { replaces: past }));
       expect([index.replaced(50, 50, last), index.replaced(50, 50, past), alone.replaced(50, 50, past)]).toStrictEqual([last, ALL_PLATES, past]);
     });
+  });
+
+  // ISO 32000-1:2008, 11.4.5: an isolated group is composited as one object, whatever its content overprints.
+  it('takes a fill in an isolated group to replace every plate of what comes before the group, and its own of what is in it', () => {
+    const [outer, second] = [isolated(20), isolated(60)];
+    const inner = isolated(30, outer);
+    const index = new CoverIndex(BOUNDS, 1);
+    const at = (sequence: number, x: number): PlateSet => {
+      index.enter(sequence);
+      return index.left(x, 50, 0b1111);
+    };
+    index.add(fill([60, 0, 100, 100], 65, Clip.NONE, { replaces: Y, group: second }));
+    const inSecond = at(62, 80);
+    index.add(fill([0, 0, 40, 100], 50, Clip.NONE, { replaces: C, group: outer }));
+    const inOuter = [at(45, 80), at(45, 20)];
+    index.add(fill([0, 0, 20, 100], 40, Clip.NONE, { replaces: M, group: inner }));
+    const inInner = [at(35, 80), at(35, 30), at(35, 10)];
+    const beforeInner = [at(25, 30), at(25, 10)];
+    const beforeOuter = [at(10, 80), at(10, 50), at(10, 30), at(10, 10)];
+    expect([inSecond, inOuter, inInner, beforeInner, beforeOuter]).toStrictEqual([
+      C | M | K,
+      [0, M | Y | K],
+      [0, M | Y | K, Y | K],
+      [M | Y | K, 0],
+      [0, 0b1111, 0, 0],
+    ]);
+  });
+
+  it('counts the fills in a group alone where it is asked about one', () => {
+    const outer = isolated(20);
+    const inner = isolated(30, outer);
+    const index = new CoverIndex(BOUNDS, 1);
+    index.add(fill([0, 0, 100, 100], 60, Clip.NONE, { replaces: C }));
+    index.add(fill([0, 0, 60, 100], 50, Clip.NONE, { replaces: C, group: outer }));
+    index.add(fill([0, 0, 30, 100], 40, Clip.NONE, { replaces: C, group: inner }));
+    index.enter(35);
+    expect([10, 50, 90].map(x => [undefined, outer, inner].map(group => index.left(x, 50, THE_PAGE | C, group)))).toStrictEqual([
+      [0, 0, 0],
+      [0, 0, THE_PAGE | C],
+      [0, THE_PAGE | C, THE_PAGE | C],
+    ]);
   });
 
   it(

@@ -209,6 +209,28 @@ const chargedRefusal = (bytes: Uint8Array, maxHeldBytes: number): { readonly ref
   return { refusal: refused, processed: budget.processedBytes.spent };
 };
 
+const groupForm = (number: number, attributes: string, content: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency${attributes}>>`, content),
+});
+
+// A page whose content can draw a group that shows two strings and one that fills two rectangles, both isolated, and one that shows a string and is not.
+const groupsPage = (content: string): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content, resources: '/Font<</F3 110 0 R>>/XObject<</Isolated 120 0 R/Filled 121 0 R/Plain 122 0 R>>' }],
+    objects: [
+      { number: 110, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      groupForm(120, '/I true', 'BT /F3 10 Tf (a) Tj (a) Tj ET'),
+      groupForm(121, '/I true', '0 0 5 5 re f 0 0 6 6 re f'),
+      groupForm(122, '', 'BT /F3 10 Tf (a) Tj ET'),
+    ],
+  });
+
+const shownIn = (colour: string): string => `${colour} BT /F3 10 Tf (a) Tj ET`;
+
+// What the glyph boxes hold on such a page at their peak, and after the call.
+const boxes = (content: string): readonly [number, number] | undefined => holders(groupsPage(content)).holders['The glyph boxes'];
+
 describe('extractText under a held-bytes ledger with a bound', () => {
   it('counts each glyph record with its code, so that three and seven glyphs differ by four records and their boxes', () => {
     expect([holders(glyphs(3)), holders(glyphs(7))]).toStrictEqual([
@@ -259,7 +281,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
 
   it('counts the fills kept to test glyphs against, and the index of those that reach a glyph', () => {
     expect(holders(covers)).toStrictEqual({
-      peak: 50_028,
+      peak: 51_636,
       holders: {
         ...documentHolders(104),
         'The font metrics lookups': [2048, 0],
@@ -270,8 +292,8 @@ describe('extractText under a held-bytes ledger with a bound', () => {
         'The glyph boxes': [336, 0],
         'The clips of the glyphs': [0, 0],
         'The pending Type 3 glyphs': [0, 0],
-        // 168 bytes for each of the 201 fills, the repeat included.
-        'The covers': [33_768, 0],
+        // 176 bytes for each of the 201 fills, the repeat included.
+        'The covers': [35_376, 0],
         // Nothing for the repeat.
         'The cover index': [1197, 0],
         'The content interpretation': [675, 0],
@@ -322,6 +344,21 @@ describe('extractText under a held-bytes ledger with a bound', () => {
     expect(refusal(type3Page(`${group} Q ${group} Q `), { maxHeldBytes: 1_000_000 })).toStrictEqual(heldBy('The clips of the glyphs'));
   });
 
+  it('counts each show of text that prints otherwise than the one before it, and once each group that such text or a fill is in', () => {
+    // 336 bytes a glyph, 120 for each change and 144 for each group.
+    expect([
+      boxes(`${shownIn('0 g')} ${shownIn('0 0 0 1 k')} /Plain Do`),
+      boxes(`${shownIn('0 g')} ${shownIn('1 0 0 0 k')} ${shownIn('0 g')}`),
+      boxes(`/Isolated Do ${shownIn('0 g')} /Isolated Do`),
+      boxes(`${shownIn('0 g')} /Filled Do`),
+    ]).toStrictEqual([
+      [3 * 336, 0],
+      [3 * 336 + 2 * 120, 0],
+      [5 * 336 + 3 * 120 + 2 * 144, 0],
+      [336 + 144, 0],
+    ]);
+  });
+
   it('counts the text spans share once, with each span and each glyph it lists', () => {
     // Beside three spans of 256 bytes, the four glyphs they list at 20, the four records at 613 and a list of one sequence for each span at 120, the string of 1,000 characters takes 6,000 bytes while it is decoded for the first span and 2,000 after.
     // At the peak the first span's text is decoding with the first record taken, or every span is kept, whichever is more.
@@ -353,7 +390,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
       [glyphs(3), 17_795],
       [glyphs(3), 14_162],
       [largeMapWidthGlyphs, 116_160],
-      [covers, 50_027],
+      [covers, 51_635],
       [type3, 18_191],
     ] as const) {
       const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'extractText' });
@@ -382,9 +419,9 @@ describe('extractText maxHeldBytes', () => {
   });
 
   it('extracts at the peak the fills set and refuses one byte below it', () => {
-    expect(extracted(covers, { maxHeldBytes: 50_028 })).toStrictEqual(extracted(covers));
-    expect(() => extractText(loadDocument(covers, UNCACHED), 0, { maxHeldBytes: 50_027 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
-    expect(refusal(covers, { maxHeldBytes: 50_027 })).toStrictEqual(heldBy('The cover index'));
+    expect(extracted(covers, { maxHeldBytes: 51_636 })).toStrictEqual(extracted(covers));
+    expect(() => extractText(loadDocument(covers, UNCACHED), 0, { maxHeldBytes: 51_635 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect(refusal(covers, { maxHeldBytes: 51_635 })).toStrictEqual(heldBy('The cover index'));
   });
 
   it('ends the call when the decoded program is refused, rather than reading the program as damaged', () => {

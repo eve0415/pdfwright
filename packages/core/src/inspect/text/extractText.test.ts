@@ -1480,6 +1480,24 @@ describe('text extraction', () => {
         const content = `${below} /Off gs ${text} BT /${font} 10 Tf 100 200 Td (A) Tj ET ${rectangles}`;
         return glyphs(content, objects, resources).map(glyph => [glyph.covered, glyph.coreHidden]);
       };
+      const group = (number: number, attributes: string, content: string): TestObject => ({
+        number,
+        body: streamBody(
+          `/Type/XObject/Subtype/Form/BBox[0 0 600 800]/Resources<<${resources}/XObject<</H 131 0 R>>>>/Group<</S/Transparency${attributes}>>`,
+          content,
+        ),
+      });
+      // The same of the glyph on a page of `content`, which draws the groups G and H, and H in G, each given by its attributes and content.
+      const grouped = (
+        content: string,
+        [attributes, inside]: readonly [string, string],
+        [innerAttributes, innermost]: readonly [string, string] = ['', ''],
+        entries = '',
+      ): ReadonlyArray<unknown> => {
+        const page = { content, resources: `${resources}/XObject<</G 130 0 R/H 131 0 R>>`, entries };
+        const text = extract(page, [...objects, group(130, attributes, inside), group(131, innerAttributes, innermost)]);
+        return text.glyphs.map(glyph => [glyph.covered, glyph.coreHidden]);
+      };
       const [shown, covered] = [[[false, 'none']], [[true, 'entirely']]];
 
       it.each([
@@ -1560,6 +1578,66 @@ describe('text extraction', () => {
           [shown, shown, shown],
         ]);
         expect([under('/Multiply gs 0 0 0 1 k', ['1 0 0 0 k'], cyan), under('/Multiply gs 0 0 0 0 k', [])]).toStrictEqual([shown, shown]);
+      });
+
+      describe('in transparency groups', () => {
+        const text = 'BT /F1 10 Tf 100 200 Td (A) Tj ET';
+        const [black, cyan, tint] = ['/M1 gs 0 0 0 1 k', '/M1 gs 1 0 0 0 k 90 190 30 30 re f', '/M1 gs 0 0 0 0.35 k 90 190 30 30 re f'];
+        const panel = '/Off gs 0.6 0 0 0 k 0 0 600 800 re f';
+        const [device, rgb] = ['/I true/CS/DeviceCMYK', '/I true/CS/DeviceRGB'];
+
+        // 11.4.5: the group starts from a transparent backdrop, so what it paints is opaque on every plate.
+        it('hides text under an overprinting fill of an isolated group, whichever plates it replaces, but not one of a group that is not isolated', () => {
+          const page = `${black} ${text} /G Do`;
+          expect([
+            grouped(page, [device, cyan]),
+            grouped(page, [rgb, cyan]),
+            grouped(page, ['/CS/DeviceCMYK', cyan]),
+            grouped(page, [device, '/H Do'], ['', cyan]),
+            grouped(page, ['', '/H Do'], [device, cyan]),
+            grouped(page, [device, `${tint} /H Do`], ['', '']),
+            // A fill that puts ink on no plate and replaces none marks nothing in the group either.
+            grouped(page, [device, '/M1 gs 0 0 0 0 k 90 190 30 30 re f']),
+            grouped(`${panel} /Off gs /Varnish cs 1 sc ${text} /G Do`, [device, cyan]),
+          ]).toStrictEqual([covered, covered, shown, covered, covered, covered, shown, covered]);
+        });
+
+        it('hides text under a fill of the same isolated group as if both were on the page', () => {
+          expect([
+            grouped('/G Do', [device, `${black} ${text} ${cyan}`]),
+            grouped('/G Do', [device, `${black} ${text} ${tint}`]),
+            grouped('/G Do', [device, `${panel} ${black} ${text} ${tint}`]),
+            grouped('/G Do', [device, `${panel} /Off gs 0 0 0 1 k ${text} ${tint}`]),
+            grouped('/G Do', [rgb, `${panel} ${black} ${text} ${tint}`]),
+            // The tint makes the group opaque with or without the text, so neither shows the panel below the group.
+            grouped(`${panel} /G Do`, [device, `${black} ${text} ${tint}`]),
+            grouped(`${panel} /G Do`, [device, `/H Do ${tint}`], [device, `${black} ${text}`]),
+          ]).toStrictEqual([shown, covered, covered, shown, covered, covered, covered]);
+        });
+
+        it('counts text in an isolated group as shown where the group leaves a gap in the ink below it', () => {
+          const inside = [device, `${black} ${text}`] as const;
+          expect([
+            grouped(`${panel} /G Do ${tint}`, inside),
+            grouped(`/G Do ${tint}`, inside),
+            grouped(`${panel} /G Do ${tint}`, ['', `${black} ${text}`]),
+            grouped(`${panel} /G Do ${tint}`, ['/I true', '/H Do'], ['', `${black} ${text}`]),
+            grouped(`${panel} /G Do ${tint} ${cyan}`, inside),
+            grouped(`${panel} /Multiply gs /G Do /Normal gs ${tint}`, inside),
+          ]).toStrictEqual([shown, covered, covered, shown, covered, covered]);
+        });
+
+        // Table 147, CS: Ghostscript 10.05.1 converts the group's black to every process ink, and MuPDF 1.25.1 and Poppler 25.03 to black alone.
+        it('counts text in an isolated group of another colour space as on every process plate outside it, unless what is around it blends in RGB', () => {
+          const inside = [rgb, `${black} ${text}`] as const;
+          const gray = '/M1 gs 0.5 g 90 190 30 30 re f';
+          expect([
+            grouped(`/G Do ${tint}`, inside),
+            grouped(`/G Do ${gray}`, inside),
+            grouped(`/G Do ${tint}`, inside, undefined, '/Group<</S/Transparency/CS/DeviceRGB>>'),
+            grouped(`/G Do ${tint}`, ['/CS/DeviceRGB', `${black} ${text}`]),
+          ]).toStrictEqual([shown, covered, covered, covered]);
+        });
       });
 
       it('reads a page full of text under many overprinting fills, one inside another', () => {

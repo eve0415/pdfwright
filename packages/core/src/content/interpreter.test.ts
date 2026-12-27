@@ -4,7 +4,7 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
 import type { ColorSelectEvent, CoverEvent, MissingAppearanceEvent, PaintEvent, TextShowEvent } from './contentEvents.ts';
-import type { ColorSpaceUse } from './graphicsState.ts';
+import type { ColorSpaceUse, PlateGroup } from './graphicsState.ts';
 import type { InspectWarning } from './inspectWarning.ts';
 import type { InterpretOptions, InterpretResult } from './interpretOptions.ts';
 
@@ -119,6 +119,41 @@ const paintSpaces = (paints: ReadonlyArray<PaintEvent>): Array<string> =>
 // A set of plates by the letters of the process plates, and V for the first spot colorant an interpretation meets, whose plate is the sixth bit.
 const plateLetters = (plates: number): string =>
   plates === ALL_PLATES ? 'every plate' : ['C', 'M', 'Y', 'K', 'other', 'V'].filter((_, bit) => (plates & (1 << bit)) !== 0).join('');
+
+// The group a cover handler has content in that is drawn, before anything else of the page, in a group composited in Multiply.
+const MULTIPLIED_GROUP: PlateGroup = {
+  parent: undefined,
+  begin: 0,
+  isolated: false,
+  knockout: false,
+  blendMode: 'Multiply',
+  additive: false,
+  converted: false,
+};
+
+// The group a fill is given in, drawn by /G Do after one fill of the page, in a group with these attributes that lies in one with those of `around`, if any, on a page whose Group entry is `page`.
+const groupOf = (
+  attributes: string,
+  { page = '', around, resources = '' }: { page?: string; around?: string; resources?: string } = {},
+): PlateGroup | undefined => {
+  const groupForm = (number: number, entries: string, content: string): TestObject =>
+    form(number, `/BBox[0 0 100 100]/Group<</S/Transparency${entries}>>/Resources<<${resources}/XObject<</G 120 0 R>>>>`, content);
+  const { covers } = run(
+    {
+      content: `0 0 10 10 re f /${around === undefined ? 'G' : 'Around'} Do`,
+      resources: '/XObject<</G 120 0 R/Around 121 0 R>>',
+      entries: page === '' ? '' : `/Group${page}`,
+    },
+    [
+      groupForm(120, attributes, '0 0 20 20 re f'),
+      groupForm(121, around ?? '', '0 0 15 15 re f /G Do'),
+      { number: 122, body: streamBody('/N 4', '') },
+      { number: 123, body: streamBody('/N 3', '') },
+      { number: 124, body: '/DeviceRGB' },
+    ],
+  );
+  return covers.at(-1)?.group;
+};
 
 describe('graphics state', () => {
   it('propagates the processed-bytes budget when checking an inline image end', () => {
@@ -723,7 +758,17 @@ describe('transparency', () => {
       form(121, '/BBox[0 0 100 100]/Group<</S/Transparency>>', '0 0 1 1 re f'),
     ]);
     expect(paints.map(paint => [paint.state.fillAlpha, paint.state.blendMode, paint.state.group])).toStrictEqual([
-      [1, 'Normal', { alpha: 0.25, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
+      [
+        1,
+        'Normal',
+        {
+          alpha: 0.25,
+          blendMode: 'Multiply',
+          softMasked: false,
+          transfer: undefined,
+          plateGroup: { ...MULTIPLIED_GROUP, blendMode: 'Screen', parent: MULTIPLIED_GROUP },
+        },
+      ],
     ]);
   });
 
@@ -814,11 +859,81 @@ describe('transparency', () => {
     );
     // ISO 32000-1:2008, 8.4.1, Table 52: the blend mode, soft mask and alpha constants are reset "at the beginning of execution of a transparency group XObject", and the group as a whole is composited with the values outside it.
     expect(paints.map(paint => [paint.state.fillAlpha, paint.state.blendMode, paint.state.group])).toStrictEqual([
-      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
-      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined }],
-      [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
+      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined, plateGroup: MULTIPLIED_GROUP }],
+      [1, 'Normal', { alpha: 0.5, blendMode: 'Multiply', softMasked: false, transfer: undefined, plateGroup: MULTIPLIED_GROUP }],
+      [0.5, 'Multiply', { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
     ]);
     expect(covers).toStrictEqual([]);
+  });
+
+  describe('groups that change which plates their content prints on', () => {
+    // The fill before the group makes a cover and a paint event.
+    const isolated = { parent: undefined, begin: 2, isolated: true, knockout: false, blendMode: 'Normal', additive: false, converted: false };
+
+    it('are the isolated and the knockout ones, and not one that is neither', () => {
+      expect([groupOf(''), groupOf('/I false/K false/CS/DeviceRGB'), groupOf('/I true'), groupOf('/K true'), groupOf('/I true/K true')]).toStrictEqual([
+        undefined,
+        undefined,
+        isolated,
+        { ...isolated, isolated: false, knockout: true },
+        { ...isolated, knockout: true },
+      ]);
+    });
+
+    // ISO 32000-1:2008, 11.6.6, Table 147, CS. The colours of a group are converted where its space is not that of what it is drawn in, which is the inks of the press for a page that gives none.
+    it.each([
+      ['/DeviceCMYK', false, false],
+      ['/DeviceRGB', true, true],
+      ['124 0 R', true, true],
+      ['/DeviceGray', true, true],
+      ['[/CalRGB<</WhitePoint[1 1 1]>>]', true, true],
+      ['[/ICCBased 123 0 R]', true, true],
+      ['[/ICCBased 122 0 R]', false, true],
+      ['[/Lab<</WhitePoint[1 1 1]>>]', false, true],
+      ['/Nothing', false, true],
+      ['null', false, false],
+    ])('that are isolated and blend in %s are additive: %s, and converted: %s', (space, additive, converted) => {
+      expect(groupOf(`/I true/CS ${space}`)).toStrictEqual({ ...isolated, additive, converted });
+      // One that is not isolated blends in the space of the page, whatever its CS entry says.
+      expect(groupOf(`/K true/CS ${space}`)).toStrictEqual({ ...isolated, isolated: false, knockout: true });
+    });
+
+    it('convert DeviceCMYK where a Default space of the group or the page replaces it', () => {
+      const converted = groupOf('/I true/CS/DeviceCMYK', { resources: '/ColorSpace<</DefaultCMYK[/ICCBased 122 0 R]>>' });
+      expect(converted).toStrictEqual({ ...isolated, converted: true });
+    });
+
+    it('blend in the space of the group or the page around them without one of their own, and are not converted in one of three components', () => {
+      const [rgbPage, rgb] = [{ page: '<</S/Transparency/CS/DeviceRGB>>' }, { around: '/I true/CS/DeviceRGB' }];
+      const outer = { ...isolated, additive: true };
+      expect([
+        groupOf('/I true', rgbPage),
+        groupOf('/I true/CS/DeviceCMYK', rgbPage),
+        groupOf('/I true/CS/DeviceRGB', rgbPage),
+        groupOf('/I true/CS/DeviceRGB', { page: '<</CS/DeviceRGB>>' }),
+        groupOf('/I true/CS/DeviceRGB', { page: '<</S/Transparency/CS[/ICCBased 122 0 R]>>' }),
+      ]).toStrictEqual([outer, isolated, outer, { ...outer, converted: true }, { ...outer, converted: true }]);
+      const parent = { ...outer, converted: true };
+      expect([groupOf('/I true', rgb), groupOf('/I true/CS/DeviceCMYK', rgb), groupOf('', rgb)]).toStrictEqual([
+        { ...outer, begin: 4, parent },
+        { ...isolated, begin: 4, parent },
+        parent,
+      ]);
+    });
+
+    it('are read for a cover handler alone', () => {
+      const groups: Array<unknown> = [];
+      const document = textPdf({
+        pages: [{ content: '/G Do', resources: '/XObject<</G 120 0 R>>' }],
+        objects: [form(120, '/BBox[0 0 100 100]/Group<</S/Transparency/I true>>', '0 0 20 20 re f')],
+      });
+      interpretPage(document, 0, {
+        paint: ({ state }) => {
+          groups.push(state.group.plateGroup);
+        },
+      });
+      expect(groups).toStrictEqual([undefined]);
+    });
   });
 
   it.each([
@@ -1502,23 +1617,27 @@ describe('patterns', () => {
     // ISO 32000-1:2008, 11.6.7: in the cell "those parameters related to transparency (blend mode, soft mask, and alpha constant) shall be initialized to their standard default values", and the result is painted "subject to the values of the graphics state parameters in effect at the time".
     it('composites the cell at the alpha of the paint, not of the stream that chose the pattern', () => {
       // The form starts at ca 0 and paints the pattern after setting ca 1.
-      expect(cells('/Clear gs /Fm Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }]]);
+      expect(cells('/Clear gs /Fm Do')).toStrictEqual([
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
+      ]);
     });
 
     it('composites the cell of a paint in a transparency group drawn at alpha 0 at alpha 0', () => {
-      expect(cells('/Clear gs /G Do')).toStrictEqual([[1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined }]]);
+      expect(cells('/Clear gs /G Do')).toStrictEqual([
+        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
+      ]);
     });
 
     it('composites the cells of a fill and stroke at the fill alpha and the stroke alpha', () => {
       expect(cells('/NoStroke gs /Pattern cs /P scn /Pattern CS /Q SCN 0 0 10 10 re B')).toStrictEqual([
-        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined }],
-        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined }],
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
+        [1, 1, 'Normal', undefined, { alpha: 0, blendMode: 'Normal', softMasked: false, transfer: undefined, plateGroup: undefined }],
       ]);
     });
 
     it('composites the cell with the blend mode and soft mask of the paint, and resets them inside it', () => {
       expect(cells('/Pattern cs /P scn /Mask gs 0 0 10 10 re f')).toStrictEqual([
-        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true, transfer: undefined }],
+        [1, 1, 'Normal', undefined, { alpha: 1, blendMode: 'Multiply', softMasked: true, transfer: undefined, plateGroup: undefined }],
       ]);
     });
   });

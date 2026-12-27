@@ -2,7 +2,7 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { RevisedObjects } from '../operation/itemWork.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
-import type { ColorSpaceUse } from './graphicsState.ts';
+import type { ColorSpaceUse, PlateGroup } from './graphicsState.ts';
 
 import { latin1 } from '../object/objectValues.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -113,6 +113,24 @@ export const glyphPlates = (paints: ReadonlyArray<TextPlates>): TextPlates => {
 export const samePlates = (one: TextPlates, other: TextPlates): boolean =>
   one.inks === other.inks && one.replaces === other.replaces && one.changes === other.changes && one.mixes === other.mixes;
 
+/** The innermost of `group` and the groups around it that `test` accepts. */
+export const innermostGroup = (group: PlateGroup | undefined, test: (group: PlateGroup) => boolean): PlateGroup | undefined => {
+  let at = group;
+  while (at !== undefined && !test(at)) {
+    at = at.parent;
+  }
+  return at;
+};
+
+/** The innermost isolated group of `group` and those around it. */
+export const isolatedGroup = (group: PlateGroup | undefined): PlateGroup | undefined => innermostGroup(group, ({ isolated }) => isolated);
+
+/** The innermost group of `group` and those around it whose result is converted to other inks. */
+export const convertedGroup = (group: PlateGroup | undefined): PlateGroup | undefined => innermostGroup(group, ({ converted }) => converted);
+
+/** Whether `outer` is `group` or one of the groups around it. */
+export const enclosedIn = (group: PlateGroup | undefined, outer: PlateGroup): boolean => innermostGroup(group, at => at === outer) !== undefined;
+
 /** Reads which plates the colours of one interpretation put ink on and replace; `read` follows a reference and gives a stream as it is. */
 export class PlateReader {
   private readonly objects: RevisedObjects;
@@ -141,6 +159,16 @@ export class PlateReader {
     }
     const { inks, replaces, changes } = known.plates;
     return overprint ? { inks, replaces: replaces[mode], changes: changes[mode] } : { inks, replaces: ALL_PLATES, changes: ALL_PLATES };
+  }
+
+  /** What a colour space that blends a transparency group (ISO 32000-1:2008, 11.6.6, Table 147, CS) makes of the inks painted in the group: `device` keeps them, `additive` has one or three components, and `other` is any other space, a DeviceCMYK that a Default space of one of `resources` can replace among them. */
+  blendingSpace(space: PdfObject | undefined, resources: ReadonlyArray<PdfDictionaryEntries | undefined>): 'device' | 'additive' | 'other' {
+    const family = colorSpaceFamily(this.read, space);
+    if (family === 'DeviceCMYK') {
+      return resources.every(entries => this.defaults.device(space, entries) === space) ? 'device' : 'other';
+    }
+    const count = family === 'Indexed' || family === 'Lab' ? undefined : processComponents(this.read, space);
+    return count === 1 || count === 3 ? 'additive' : 'other';
   }
 
   private colour({ space, components }: ColorSpaceUse, resourceChain: PlateContext['resourceChain']): ColourPlates {

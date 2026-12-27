@@ -6,7 +6,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { InlineImage } from '../parse/contentOperations.ts';
 import type { Clip, FillRule } from './clip.ts';
-import type { ColorSpaceUse, ColourUse, DrawClip, GraphicsState, SoftMask } from './graphicsState.ts';
+import type { ColorSpaceUse, ColourUse, DrawClip, GraphicsState, PlateGroup, SoftMask } from './graphicsState.ts';
 import type { PaintedPlates, TextPlates } from './plates.ts';
 import type { RawPath } from './rawPath.ts';
 import type { DrawGlyphs, ShownGlyphs } from './shownGlyphs.ts';
@@ -130,7 +130,7 @@ export interface TextShowEvent {
 
 /**
  * An opaque fill of a rectangle with sides parallel to the page axes, alone or among up to MAX_RECTANGLES that do not overlap in one path, not wholly clipped away: alpha 1, blend mode Normal, no soft mask, a colour space that is not a Pattern or a None separation.
- * Whatever the page showed there before on the plates the fill replaces, where the clip lets it paint, is hidden. Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that replaces no plate, or none that is sure (8.6.7; 11.7.4.5, Table 149).
+ * Whatever the page showed there before on the plates the fill replaces, where the clip lets it paint, is hidden, and so is every plate of what came before the innermost isolated group the fill is in, whose result is composited there as one opaque object (11.4.5). Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that replaces no plate, or none that is sure (8.6.7; 11.7.4.5, Table 149).
  */
 export interface CoverEvent {
   /** [left bottom right top] in page space. */
@@ -139,6 +139,8 @@ export interface CoverEvent {
   readonly clip: Clip;
   readonly inks: PaintedPlates['inks'];
   readonly replaces: PaintedPlates['replaces'];
+  /** The innermost group around the fill that changes which plates it prints on. */
+  readonly group: PlateGroup | undefined;
   readonly context: PaintContext;
   readonly sequence: number;
 }
