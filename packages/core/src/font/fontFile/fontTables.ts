@@ -1,12 +1,12 @@
 import type { NameTable } from './fontMetrics.ts';
 
-import { allocateBytes } from '../../error/allocation.ts';
+import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { inflateZlib } from '../../flate/inflate.ts';
-import { sfntReader } from '../trueType/sfnt.ts';
+import { padded4, sfntReader } from '../trueType/sfnt.ts';
 
 import { readName } from './fontMetrics.ts';
 
@@ -33,7 +33,8 @@ const DEFAULT_MAX_FONT_TABLES = 256;
 const DEFAULT_MAX_FONT_FACES = 256;
 const DEFAULT_MAX_FONT_NAME_RECORDS = 1024 * 1024;
 
-const positiveInteger = (value: number, name: string): number => {
+/** A limit a font option sets, `name`, or InvalidArgumentError when it is not a positive integer. */
+export const positiveInteger = (value: number, name: string): number => {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new InvalidArgumentError(`${name} must be a positive integer`);
   }
@@ -79,21 +80,12 @@ const TTC_HEADER_BYTES = 12;
 // The font file chapter, TTC Header: version 2.0 adds ulDsigTag, ulDsigLength and ulDsigOffset after the offset array.
 const TTC_DSIG_BYTES = 12;
 
-const padded = (length: number): number => length + ((4 - (length % 4)) % 4);
-
 const tagAt = (data: Uint8Array, offset: number): string =>
   String.fromCodePoint(data[offset] ?? 0, data[offset + 1] ?? 0, data[offset + 2] ?? 0, data[offset + 3] ?? 0);
 
 const truncated = (what: string, offset: number): ParseError => new ParseError(`${what} runs past the end of the font file`, offset, 'font-truncated');
 
 const invalid = (what: string, offset: number): ParseError => new ParseError(what, offset, 'font-invalid');
-
-// A copy that owns its memory, where slice on a subclass such as Node.js Buffer returns a view.
-const copyOf = (bytes: Uint8Array): Uint8Array => {
-  const copy = allocateBytes(bytes.length, 'a copy of a font table');
-  copy.set(bytes);
-  return copy;
-};
 
 const checkTableCount = (count: number, limits: FontFileLimits): void => {
   if (count > limits.maxFontTables) {
@@ -167,7 +159,7 @@ const readDirectory = (data: Uint8Array, at: number, limits: FontFileLimits, ali
 
 // Each table copied on its own, so that a face of a collection keeps only its own tables.
 const owned = (tables: ReadonlyMap<string, Uint8Array>, limits: FontFileLimits): ReadonlyMap<string, Uint8Array> =>
-  limits.copyInput ? new Map([...tables].map(([tag, bytes]) => [tag, copyOf(bytes)] as const)) : tables;
+  limits.copyInput ? new Map([...tables].map(([tag, bytes]) => [tag, copiedBytes(bytes, 'a copy of a font table')] as const)) : tables;
 
 /**
  * The offsets of the table directories of a font collection (the font file chapter, TTC Header): the tag 'ttcf', majorVersion 1 or 2 with minorVersion 0, numFonts, then an Offset32 from the start of the file to each face's table directory; version 2.0 adds three DSIG fields, which are skipped.
@@ -286,7 +278,7 @@ const checkTrailingBlocks = (data: Uint8Array, tablesEnd: number): void => {
       throw invalid('the WOFF header has a metadata length but no metadata offset', 28);
     }
   } else {
-    if (metaOffset !== padded(end)) {
+    if (metaOffset !== padded4(end)) {
       throw invalid('the metadata block does not follow the last font table', 24);
     }
     if (metaOffset + metaLength > length) {
@@ -300,7 +292,7 @@ const checkTrailingBlocks = (data: Uint8Array, tablesEnd: number): void => {
       throw invalid('the WOFF header has a private data length but no private data offset', 40);
     }
   } else {
-    if (privOffset !== padded(end)) {
+    if (privOffset !== padded4(end)) {
       throw invalid('the private data block does not start on the 4-byte boundary after the block before it', 36);
     }
     if (privOffset + privLength > length) {
@@ -309,10 +301,10 @@ const checkTrailingBlocks = (data: Uint8Array, tablesEnd: number): void => {
     checkPadding(data, end, privOffset);
     end = privOffset + privLength;
   }
-  if (length > padded(end) || (privOffset !== 0 && length !== end)) {
+  if (length > padded4(end) || (privOffset !== 0 && length !== end)) {
     throw invalid('the WOFF file has data after its last block', end);
   }
-  if (metaOffset === 0 && privOffset === 0 && length < padded(end)) {
+  if (metaOffset === 0 && privOffset === 0 && length < padded4(end)) {
     throw invalid('the last font table is not padded to a 4-byte boundary', length);
   }
   checkPadding(data, end, length);
@@ -355,7 +347,7 @@ const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
     const record = WOFF_HEADER_BYTES + WOFF_ENTRY_BYTES * index;
     const entry = { tag: tagAt(data, record), record, offset: read.u32(record + 4), compLength: read.u32(record + 8), origLength: read.u32(record + 12) };
     entries.push(entry);
-    sfntSize += padded(entry.origLength);
+    sfntSize += padded4(entry.origLength);
   }
   // Both sizes are checked before any table is inflated, so a file cannot make the reader inflate more than maxFontBytes.
   const totalSfntSize = read.u32(16);
@@ -390,9 +382,9 @@ const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
   // An empty table occupies no bytes, so it overlaps nothing and leaves no gap wherever its offset points.
   let tablesEnd = directoryEnd;
   for (const entry of entries.filter(item => item.compLength > 0).toSorted((left, right) => left.offset - right.offset)) {
-    if (entry.offset !== padded(tablesEnd)) {
+    if (entry.offset !== padded4(tablesEnd)) {
       throw invalid(
-        `the ${entry.tag} table ${entry.offset < padded(tablesEnd) ? 'overlaps the data before it' : 'leaves a gap after the data before it'}`,
+        `the ${entry.tag} table ${entry.offset < padded4(tablesEnd) ? 'overlaps the data before it' : 'leaves a gap after the data before it'}`,
         entry.record + 4,
       );
     }
@@ -404,7 +396,10 @@ const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
   for (const entry of entries) {
     // WOFF 1.0, 5: a table whose compLength equals its origLength is stored uncompressed.
     const stored = data.subarray(entry.offset, entry.offset + entry.compLength);
-    tables.set(entry.tag, entry.compLength === entry.origLength ? (limits.copyInput ? copyOf(stored) : stored) : inflateTable(data, entry));
+    tables.set(
+      entry.tag,
+      entry.compLength === entry.origLength ? (limits.copyInput ? copiedBytes(stored, 'a copy of a font table') : stored) : inflateTable(data, entry),
+    );
   }
   return { format: 'woff', outlines: outlinesOf(flavor, tables), tables };
 };

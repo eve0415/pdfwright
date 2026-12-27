@@ -137,6 +137,24 @@ const holding = (entry: string) =>
     ]).bytes,
   );
 
+// A document of one page whose resources name a font of each BaseFont.
+const withFonts = (...fonts: ReadonlyArray<string>) => {
+  const listed = fonts.map((name, index) => `/F${String(index)}<</Type/Font/Subtype/Type1/BaseFont/${name}>>`).join('');
+  return loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</Font<<${listed}>>>>>>` },
+        ],
+      },
+    ]).bytes,
+  );
+};
+
 describe('documents with names longer than 16,383 bytes', () => {
   const first = 'A'.repeat(20_000);
   const second = 'B'.repeat(20_000);
@@ -232,5 +250,63 @@ describe('documents with names longer than 16,383 bytes', () => {
       colorants.push(form.placement.colorants.map(name => latin1(name)));
     });
     expect([colorants, keys]).toStrictEqual([[[first, second]], []]);
+  });
+
+  it('are pruned to the names a layer selection keeps without storing or looking up a string longer than 16,383 characters', () => {
+    const third = 'C'.repeat(20_000);
+    const spaces = [third, second, first].map(name => `/${name}[/Separation/${name.slice(0, 1)}/DeviceGray 6 0 R]`).join('');
+    const source = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          trailer: '/Root 1 0 R',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[7 0 R 8 0 R]/D<</Order[7 0 R 8 0 R]>>>>>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R/Resources 5 0 R>>' },
+            {
+              number: 4,
+              body: streamBody('', `/OC /${first} BDC /${first} cs 1 scn 0 0 5 5 re f EMC /OC /${second} BDC /${third} cs 1 scn 0 0 5 5 re f EMC`),
+            },
+            {
+              number: 5,
+              body: `<</Properties<</${first} 7 0 R/${second} 8 0 R>>/ColorSpace<<${spaces}>>/${third} 1>>`,
+            },
+            { number: 6, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+            { number: 7, body: '<</Type/OCG/Name(on)>>' },
+            { number: 8, body: '<</Type/OCG/Name(off)>>' },
+          ],
+        },
+      ]).bytes,
+    );
+    const colorants: Array<string> = [];
+    const keys = unhashedKeys(() => {
+      const form = placePage(createDocument(), source, 0, { optionalContent: { on: [pdfReference(7, 0)] } });
+      colorants.push(...form.placement.colorants.map(name => latin1(name)));
+    });
+    // Hiding a group removes what it paints and keeps the colour spaces it sets, so only the space no operation names goes.
+    expect([colorants.toSorted(), keys]).toStrictEqual([['A', 'C'], []]);
+  });
+
+  it('are compared as the names of fonts without storing or looking up a string longer than 16,383 characters', () => {
+    const third = `${first.slice(1)}C`;
+    const [a, b] = [withFonts(first, second), withFonts(third, first)];
+    const found: Array<unknown> = [];
+    const keys = unhashedKeys(() => {
+      for (const difference of compareDocuments(a, b, { include: ['fonts'] }).differences) {
+        found.push(
+          difference.kind === 'font-set'
+            ? [difference.page, difference.added.map(font => font.baseFont), difference.removed.map(font => font.baseFont)]
+            : difference.kind,
+        );
+      }
+    });
+    expect([found, keys]).toStrictEqual([
+      [
+        [0, [third], [second]],
+        ['document', [third], [second]],
+      ],
+      [],
+    ]);
   });
 });

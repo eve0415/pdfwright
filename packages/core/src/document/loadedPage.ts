@@ -17,6 +17,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { formatLength } from '../length/length.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect, copyObject } from '../object/cloneObject.ts';
+import { latin1, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -24,13 +25,13 @@ import { currentMeter } from '../operation/operation.ts';
 import { appendPageContent } from './appendContent.ts';
 import { pageGeometry } from './pageGeometry.ts';
 import { addPageResource } from './pageResources.ts';
-import { nodeEntries, pageDictionary, referenceLabel } from './pageTree.ts';
+import { nodeEntries, PAGE_BOXES, pageDictionary } from './pageTree.ts';
 import { rect } from './rect.ts';
 
 /** One of the five page boundaries defined by ISO 32000-1:2008, 7.7.3.3, Table 30. */
 export type BoxName = 'MediaBox' | 'CropBox' | 'BleedBox' | 'TrimBox' | 'ArtBox';
 
-const BOX_NAMES: ReadonlySet<unknown> = new Set<BoxName>(['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox']);
+const BOX_NAMES: ReadonlySet<unknown> = new Set(PAGE_BOXES);
 
 /** Whether a value a caller without type checking passed is one of the five page boundaries (ISO 32000-1:2008, 14.11.2). */
 export const isBoxName = (value: unknown): value is BoxName => BOX_NAMES.has(value);
@@ -135,7 +136,7 @@ export const numberValue = (value: PdfObject | undefined, where: string): number
   if (value?.kind === 'real') {
     return typeof value.value === 'number' ? value.value : Number(formatLength(value.value, DEFAULT_FRACTION_DIGITS));
   }
-  const found = value?.kind === 'invalid' ? `the token ${new TextDecoder('latin1').decode(value.bytes)}` : (value?.kind ?? 'nothing');
+  const found = value?.kind === 'invalid' ? `the token ${latin1(value.bytes)}` : (value?.kind ?? 'nothing');
   throw new ParseError(`${where} must be a number but is ${found}`, 0);
 };
 
@@ -167,14 +168,6 @@ export interface InheritedCache {
 
 export const createInheritedCache = (): InheritedCache => ({ pages: new WeakMap(), ancestors: new WeakMap(), failed: new Map() });
 
-const keyText = (key: Uint8Array): string => {
-  let text = '';
-  for (const byte of key) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
-
 const remember = <Holder extends object>(holders: WeakMap<Holder, Map<string, Inheritance>>, holder: Holder, name: string, inheritance: Inheritance): void => {
   let values = holders.get(holder);
   if (values === undefined) {
@@ -200,7 +193,7 @@ const presentOnce = (resolver: ObjectResolver, value: PdfDirectObject | undefine
   if (cache === undefined || value?.kind !== 'reference') {
     return present(resolver, value);
   }
-  const key = `${String(value.objectNumber)} ${String(value.generation)}`;
+  const key = referenceKey(value);
   const known = cache.failed.get(key);
   if (known !== undefined) {
     throw known.error;
@@ -254,7 +247,7 @@ export const inherited = (
   entry: PageEntry,
   { key, cache }: { key: Uint8Array; cache?: InheritedCache | undefined },
 ): Found | undefined => {
-  const name = cache === undefined ? '' : keyText(key);
+  const name = cache === undefined ? '' : latin1(key);
   const known = cache?.pages.get(entry)?.get(name);
   if (known !== undefined) {
     return settle(known);

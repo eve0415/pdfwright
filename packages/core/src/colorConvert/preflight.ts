@@ -2,15 +2,15 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfStream } from '../object/objectValues.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 
+import { sameBytes } from '../bytes/compareBytes.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { decodedData } from '../filter/readStream.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
-import { nameEquals, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
 
@@ -44,17 +44,7 @@ const dereferencedByDecode = (stream: PdfStream): ReadonlyArray<PdfObject | unde
   return [filter, ...itemsOf(filter), parameters, ...itemsOf(parameters), ...values];
 };
 
-const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => {
-  if (value?.kind === 'dictionary') {
-    return value.entries;
-  }
-  if (value?.kind === 'stream') {
-    return value.dictionary;
-  }
-  return undefined;
-};
-
-const sameIdentity = (identity: Uint8Array, profile: IccProfile): boolean => identity.every((byte, index) => byte === profile.identity[index]);
+const sameIdentity = (identity: Uint8Array, profile: IccProfile): boolean => sameBytes(identity, profile.identity);
 
 /** Checks every reachable owner because ISO 32000-1:2008, 14.5 permits private PieceInfo on the catalog, pages and form XObjects. Returns whether any reachable dictionary can be a ColorSpace category that remaps DeviceGray or DeviceCMYK. */
 const checkApplicationData = (document: LoadedDocument): boolean => {
@@ -111,7 +101,7 @@ const checkOutputIntents = (document: LoadedDocument, destination: IccProfile, p
     throw new ValidationError('OutputIntents is not an array', 'output-intent-conflict');
   }
   for (const item of value.items) {
-    const entries = entriesOf(internals.objects.deref(item));
+    const entries = dictionaryOf(internals.objects.deref(item));
     const existing = profileIdentityIn(document, entries?.get(DEST_OUTPUT_PROFILE));
     if (existing !== undefined && sameIdentity(existing, destination)) {
       continue;
@@ -135,7 +125,7 @@ const checkResources = (document: LoadedDocument, destination: IccProfile): Arra
   const internals = requireInternals(document);
   const profiles = new Map<string, PdfReference>();
   const visit = (resource: ResourceVisit): void => {
-    const colorSpaces = entriesOf(internals.objects.deref(resource.resources.get(COLOR_SPACE)));
+    const colorSpaces = dictionaryOf(internals.objects.deref(resource.resources.get(COLOR_SPACE)));
     if (colorSpaces === undefined) {
       return;
     }

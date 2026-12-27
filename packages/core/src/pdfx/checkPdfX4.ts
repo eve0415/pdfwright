@@ -14,7 +14,6 @@ import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { readPageRectangle, statedBox } from '../document/loadedPage.ts';
-import { referenceLabel } from '../document/pageTree.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -23,7 +22,7 @@ import { parseIccProfile, refuseUnreadableTags } from '../icc/iccProfile.ts';
 import { decodeTextString } from '../metadata/documentInfo.ts';
 import { PDFX_ID_NAMESPACE, PDF_NAMESPACE, XMP_MM_NAMESPACE } from '../metadata/mapping.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
-import { dictionaryOf, nameEquals, nameOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, nameEquals, nameOf, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
@@ -84,13 +83,8 @@ const xmpText = (metadata: DocumentMetadata, namespace: string, localName: strin
   return value?.kind === 'text' ? value.text : undefined;
 };
 
-const entriesOf = (context: Context, value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined => {
-  const resolved = context.internals.objects.deref(value);
-  if (resolved?.kind === 'dictionary') {
-    return resolved.entries;
-  }
-  return resolved?.kind === 'stream' ? resolved.dictionary : undefined;
-};
+const entriesOf = (context: Context, value: PdfDirectObject | undefined): PdfDictionaryEntries | undefined =>
+  dictionaryOf(context.internals.objects.deref(value));
 // ISO 32000-1:2008, 7.3.10: an indirect reference may stand wherever a direct object may appear.
 const resolvedName = (context: Context, value: PdfDirectObject | undefined): string | undefined => nameOf(context.internals.objects.deref(value));
 const resolvedText = (context: Context, entries: PdfDictionaryEntries, name: string): string | undefined => {

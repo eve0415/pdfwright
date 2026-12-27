@@ -1,19 +1,18 @@
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type { InterpreterLimits, InterpretOptions, MarkedContent, PaintEvent } from '../../content/interpreter.ts';
+import type { InterpreterLimits, MarkedContent, PaintEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { HeldBytes } from '../../operation/heldBytes.ts';
 
 import { colorSpaceFamily } from '../../content/defaultColorSpace.ts';
-import { HELD_FONTS_HELD } from '../../content/fontSelections.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { CLIP_PATHS_HELD, INSPECTION_KEPT_CONTENT_LIMITS, interpretPage } from '../../content/interpreter.ts';
+import { INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { createInheritedCache } from '../../document/loadedPage.ts';
 import { unreadable } from '../../error/unreadable.ts';
-import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
+import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
 import { isType3Text, markBeforeColour, ownSpaceCount, patternMark, PendingType3Text, useOf } from '../paints/paintMark.ts';
 
@@ -208,30 +207,8 @@ export const walkPages = (
 ): PagesUse => {
   const reader = new OptionalContent(parts, 'default', holding?.account('The optional content of the pages'));
   const fonts = new FontCache(parts, settings.cmapProvider, 'whole-call');
-  const releaseFonts =
-    holding === undefined
-      ? undefined
-      : fonts.holdIn(
-          holding.elastic(
-            'The font cache',
-            bytes => {
-              fonts.dropHeld(bytes);
-            },
-            'call',
-            FONT_CACHE_HELD,
-          ),
-        );
-  const held: Pick<InterpretOptions, 'held' | 'kept'> =
-    holding === undefined
-      ? {}
-      : {
-          held: holding.account('The content interpretation'),
-          kept: {
-            clips: holding.account('The clipping paths', CLIP_PATHS_HELD),
-            content: holding.account('The kept content'),
-            fonts: holding.account('The dropped fonts kept', HELD_FONTS_HELD),
-          },
-        };
+  const releaseFonts = holdWholeCallFonts(fonts, holding);
+  const held = interpretationHolders(holding);
   const warnings = new PageWarnings('distinct', warningsLeft);
   const inheritance = createInheritedCache();
   const named = new Map<string, Array<number>>();

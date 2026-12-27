@@ -22,7 +22,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { formatLength } from '../length/length.ts';
 import { formatNumber } from '../number/formatNumber.ts';
-import { dictionaryOf, latin1, nameOf, numberOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, latin1Bytes, nameOf, numberOf, referenceKey, referenceLabel } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { isRegular } from '../parse/characterClass.ts';
@@ -33,7 +33,7 @@ import { numberFonts } from './fontRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
 import { addPageResources, takenNames } from './pageResources.ts';
-import { pageDictionary, referenceLabel } from './pageTree.ts';
+import { pageDictionary } from './pageTree.ts';
 import {
   colorSpaceValue,
   createContentHooks,
@@ -457,7 +457,7 @@ const numberReader = (context: ContentContext, category: ResourceCategory): Numb
 
 // Drawn content with resource names replaced, each given after its category and a space. The builder writes each operation on a line of its own, its operands and operator parted by single spaces and its strings in hexadecimal, so a name is a whole word of the line its operator ends.
 const renamedContent = (data: Uint8Array, renamed: ReadonlyMap<string, string>): Uint8Array =>
-  new TextEncoder().encode(
+  latin1Bytes(
     latin1(data)
       .split('\n')
       .map(line => {

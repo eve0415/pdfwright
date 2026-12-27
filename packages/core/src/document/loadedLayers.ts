@@ -3,10 +3,11 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObje
 import type { FormCatalogEdit, FormCatalogObjects, OptionalContentVersion, PlacedGroupRecord } from './formRecord.ts';
 import type { OptionalContentGroupRecord, OptionalContentOrderRecord } from './writeOptionalContent.ts';
 
+import { MAX_ORDER_DEPTH } from '../content/optionalContentOrder.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { deepEqual } from '../object/deepEqual.ts';
-import { dictionaryOf, nameOf } from '../object/objectValues.ts';
+import { dictionaryOf, nameOf, presentValue } from '../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfString } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -41,8 +42,7 @@ const reader =
       return value;
     }
     try {
-      const object = objects.resolve(value.objectNumber, value.generation);
-      return object.kind === 'null' ? undefined : object;
+      return presentValue(objects.resolve(value.objectNumber, value.generation));
     } catch (error: unknown) {
       if (error instanceof ParseError) {
         return conflict("the file's optional content configuration cannot be read");
@@ -196,9 +196,6 @@ export interface LoadedLayers {
 /** Whether content has written a placed group the order names since the order was written, so that it has a place in the tree to take. */
 export const orderAwaits = ({ written }: LoadedLayers, copies: ReadonlyMap<object, number>): boolean =>
   written !== undefined && [...written.order.placed].some(group => !written.listed.has(group) && group.reference(copies) !== undefined);
-
-// The depth of Order arrays `listOptionalContent` reads.
-const MAX_ORDER_DEPTH = 32;
 
 // An Order item with the arrays and labels it reaches through references written in place, when it names a moved group; undefined when it names none, so that the file's own item stays as written.
 const naming = (read: Read, item: PdfDirectObject, moved: ReadonlySet<number>, depth = 0): PdfDirectObject | undefined => {

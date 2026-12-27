@@ -9,6 +9,7 @@ import type { ResourceCopy } from './resourceCopies.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { hexText } from '../bytes/hexText.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -16,6 +17,7 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
+import { latin1, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries, readName } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
@@ -25,7 +27,6 @@ import { combineContentStreams } from './combinedContent.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { scanPaint } from './paintScan.ts';
 import { replacePageContents } from './replacePageContents.ts';
-import { referenceKey } from './resourceCarriers.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
@@ -92,8 +93,6 @@ const XOBJECT = pdfName('XObject').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 const LENGTH = pdfName('Length').bytes;
 
-const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-
 const outputReference = (plan: FormPlan): PdfReference => {
   if (plan.output === undefined) {
     throw new ValidationError('converted form has no output reference', 'color-operator');
@@ -102,27 +101,27 @@ const outputReference = (plan: FormPlan): PdfReference => {
 };
 
 const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: FormPlan): void => {
-  const key = bytesKey(use.name);
+  const key = hexText(use.name);
   const existing = scope.assignments.get(key);
   // A copy takes a generated name where the name already names another conversion, or where other content looks the name up for the original.
   if ((existing !== undefined && existing.plan !== plan) || (existing === undefined && plan.clone && scope.kept.has(key))) {
     const reused = scope.generated.names.get(plan);
     if (reused !== undefined) {
-      scope.nameEdits.push({ start: use.start, end: use.end, text: `/${new TextDecoder('ascii').decode(reused)} Do` });
+      scope.nameEdits.push({ start: use.start, end: use.end, text: `/${latin1(reused)} Do` });
       return;
     }
     const category = internals.objects.deref(scope.resources.get(XOBJECT));
     const used = category?.kind === 'dictionary' ? category.entries : undefined;
     for (let index = scope.generated.next; ; index++) {
       const name = pdfName(`PWFORM${String(index)}`).bytes;
-      const generatedKey = bytesKey(name);
+      const generatedKey = hexText(name);
       if (used?.has(name) === true || scope.assignments.has(generatedKey)) {
         continue;
       }
       scope.generated.next = index + 1;
       scope.generated.names.set(plan, name);
       scope.assignments.set(generatedKey, { name, plan });
-      scope.nameEdits.push({ start: use.start, end: use.end, text: `/${new TextDecoder('ascii').decode(name)} Do` });
+      scope.nameEdits.push({ start: use.start, end: use.end, text: `/${latin1(name)} Do` });
       return;
     }
   }

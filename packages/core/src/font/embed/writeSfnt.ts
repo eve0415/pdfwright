@@ -1,4 +1,5 @@
 import { allocateBytes } from '../../error/allocation.ts';
+import { padded4 } from '../trueType/sfnt.ts';
 
 /** A table to write: its tag, its length in bytes, and a function that fills a view of exactly that length. */
 export interface SfntTable {
@@ -7,12 +8,10 @@ export interface SfntTable {
   readonly write: (target: Uint8Array) => void;
 }
 
-const padded = (length: number): number => length + ((4 - (length % 4)) % 4);
-
 // The OpenType specification's font file chapter, Calculating Checksums: the sum of the data as big-endian uint32 values, the last one padded with zeros, modulo 2^32.
 const checksum = (view: DataView, start: number, length: number): number => {
   let sum = 0;
-  for (let offset = start; offset < start + padded(length); offset += 4) {
+  for (let offset = start; offset < start + padded4(length); offset += 4) {
     sum = (sum + view.getUint32(offset)) >>> 0;
   }
   return sum;
@@ -28,7 +27,7 @@ export const writeSfnt = (tables: ReadonlyArray<SfntTable>): Uint8Array => {
   const directory = 12 + 16 * sorted.length;
   let size = directory;
   for (const table of sorted) {
-    size += padded(table.length);
+    size += padded4(table.length);
   }
   const font = allocateBytes(size, 'a font program');
   const view = new DataView(font.buffer);
@@ -55,7 +54,7 @@ export const writeSfnt = (tables: ReadonlyArray<SfntTable>): Uint8Array => {
     view.setUint32(record + 4, checksum(view, offset, table.length));
     view.setUint32(record + 8, offset);
     view.setUint32(record + 12, table.length);
-    offset += padded(table.length);
+    offset += padded4(table.length);
   }
   if (head !== undefined) {
     view.setUint32(head + 8, (0xb1_b0_af_ba - checksum(view, 0, size)) >>> 0);

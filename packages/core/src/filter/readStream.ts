@@ -1,11 +1,12 @@
 import type { HeldCount } from '../error/heldCount.ts';
+import type { ParseError } from '../error/parseError.ts';
+import type { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { Dereferencer, PdfStream } from '../object/objectValues.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { DecodeContext } from './decodeStream.ts';
 
-import { ParseError } from '../error/parseError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { currentMeter } from '../operation/operation.ts';
 
 import { decodeStream, decodeStreamBytes, decodeToImageFilter } from './decodeStream.ts';
@@ -35,15 +36,14 @@ const decode = <Data extends StreamBytes>(
       held,
     });
   } catch (error) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    if (unreadable(error)) {
       return error;
     }
     throw error;
   }
 };
 
-const messageOf = <Data extends StreamBytes>(data: Data | ParseError | UnsupportedFeatureError): Data | string =>
-  data instanceof ParseError || data instanceof UnsupportedFeatureError ? data.message : data;
+const messageOf = <Data extends StreamBytes>(data: Data | ParseError | UnsupportedFeatureError): Data | string => (unreadable(data) ? data.message : data);
 
 /**
  * A stream's decoded data, or the reason it cannot be decoded; decoded data past `maxDecodedBytes` throws ResourceLimitError.

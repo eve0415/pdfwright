@@ -15,7 +15,7 @@ import { unreadable } from '../error/unreadable.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { decodeTextString, utf8Marked } from '../metadata/documentInfo.ts';
-import { dictionaryOf, latin1, nameOf, referenceKey } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, nameOf, presentValue, referenceKey } from '../object/objectValues.ts';
 import { parsedDictionaryEntries, repeatsKeys } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -117,8 +117,7 @@ const reader =
       return undefined;
     }
     try {
-      const read = objects.resolve(value.objectNumber, value.generation);
-      return read.kind === 'null' ? undefined : read;
+      return presentValue(objects.resolve(value.objectNumber, value.generation));
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;

@@ -11,16 +11,16 @@ import { inspectWarning, MAX_INSPECT_WARNINGS } from '../../content/inspectWarni
 import { interpreterLimits } from '../../content/interpreter.ts';
 import { Reads, readConfiguration } from '../../content/optionalContent.ts';
 import { readOptionalContentOrder } from '../../content/optionalContentOrder.ts';
-import { holdDocument, nestHeld } from '../../document/documentHeld.ts';
-import { heldBytesCap, internalsOf, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
+import { heldBytesCap, inspectedInternals, processedBytesCap, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { documentVersion } from '../../document/documentVersion.ts';
 import { copiedBytes } from '../../error/allocation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { isList } from '../../error/optionReader.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { decodeTextString, utf8Marked } from '../../metadata/documentInfo.ts';
-import { nameOf } from '../../object/objectValues.ts';
+import { nameOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
-import { HeldBytes } from '../../operation/heldBytes.ts';
 import { currentMeter } from '../../operation/operation.ts';
 
 import { walkPages } from './optionalContentPages.ts';
@@ -119,8 +119,6 @@ interface Failure {
   readonly reason: InspectWarningReason | undefined;
 }
 
-const keyOf = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
-
 const recovery = (detail: string): InspectWarning => ({ code: 'optional-content', detail });
 
 const plural = (count: number, one: string, many: string): string => `${String(count)} ${count === 1 ? one : many}`;
@@ -158,8 +156,6 @@ const EMPTY: Catalog = { groups: [], order: undefined, complete: true, warnings:
 const NO_PAGES: ReadonlyArray<number> = Object.freeze([]);
 
 const ANNOTATION_MODES: ReadonlySet<unknown> = new Set(['printable', 'none', 'all']);
-
-const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
 // The pages to walk, ascending and distinct, all when absent; a value outside the type, as a caller without type checking can pass, is refused rather than iterated.
 const pagesOf = (parts: DocumentInternals, pages: unknown): ReadonlyArray<number> => {
@@ -233,8 +229,8 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
   const locked = new Map<string, true>();
   for (const item of reads.items(defaults?.get(LOCKED), failed)) {
     if (item.kind === 'reference') {
-      reads.takeEntry(locked, keyOf(item));
-      locked.set(keyOf(item), true);
+      reads.takeEntry(locked, referenceKey(item));
+      locked.set(referenceKey(item), true);
     }
   }
   let version: number | undefined;
@@ -243,7 +239,7 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
   const decode = (bytes: Uint8Array, item: PdfDirectObject | undefined): TextString => {
     // Each read counts the string's bytes, as mergeOptionalContent counts each label it reads, so that a string shared by many labels and names counts once for each (CWE-400).
     currentMeter().charge(bytes.length);
-    const key = item?.kind === 'reference' ? keyOf(item) : undefined;
+    const key = item?.kind === 'reference' ? referenceKey(item) : undefined;
     const known = key === undefined ? undefined : byReference.get(key);
     if (known !== undefined) {
       return known;
@@ -267,7 +263,7 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
       notGroups += 1;
       continue;
     }
-    const key = keyOf(item);
+    const key = referenceKey(item);
     if (met.has(key)) {
       continue;
     }
@@ -292,7 +288,7 @@ const readInventory = (parts: DocumentInternals, reads: Reads): Catalog => {
     count: entries => {
       reads.charge(entries);
     },
-    listed: reference => met.get(keyOf(reference)) === true,
+    listed: reference => met.get(referenceKey(reference)) === true,
     decode,
     leftOut: why => {
       if (why === 'cycle') {
@@ -392,10 +388,7 @@ const groupEntry = (
  */
 export const listOptionalContent = (document: LoadedDocument, options: ListOptionalContentOptions = {}): OptionalContentInventory =>
   withCappedDocumentOperation(document, processedBytesCap('listOptionalContent', options), () => {
-    const parts = internalsOf(document);
-    if (parts === undefined) {
-      throw new InvalidArgumentError('listOptionalContent needs a document from loadDocument', undefined, 'document');
-    }
+    const parts = inspectedInternals(document);
     const pages = pagesOf(parts, options.pages);
     const annotations = options.annotations ?? 'printable';
     if (!ANNOTATION_MODES.has(annotations)) {
@@ -406,13 +399,8 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
       );
     }
     const limits = interpreterLimits('listOptionalContent', options);
-    const maxHeldBytes = heldBytesCap('listOptionalContent', options, parts);
-    const held = new HeldBytes(maxHeldBytes === undefined ? undefined : { maxBytes: maxHeldBytes, reason: 'max-held-bytes', call: 'listOptionalContent' });
-    const unnest = nestHeld(parts, held);
-    try {
-      // The holders take through the ledger only while it has a bound, its own or that of a call it runs inside.
-      const holding = held.limited ? held : undefined;
-      const release = holding === undefined ? undefined : holdDocument(parts, holding);
+    const held = callLedger('listOptionalContent', heldBytesCap('listOptionalContent', options, parts));
+    return withHeldDocument(parts, held, holding => {
       const reads = new Reads(parts.objects, holding?.account('The optional content'));
       try {
         const catalog = readInventory(parts, reads);
@@ -434,7 +422,7 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
         const { groups, order } = catalog;
         return {
           groups: groups.map(group => {
-            const key = keyOf(group.reference);
+            const key = referenceKey(group.reference);
             return { ...group, namedOn: use.named.get(key) ?? NO_PAGES, paintedOn: use.painted.get(key) ?? NO_PAGES };
           }),
           order,
@@ -444,9 +432,6 @@ export const listOptionalContent = (document: LoadedDocument, options: ListOptio
         };
       } finally {
         reads.releaseHeld();
-        release?.();
       }
-    } finally {
-      unnest();
-    }
+    });
   });

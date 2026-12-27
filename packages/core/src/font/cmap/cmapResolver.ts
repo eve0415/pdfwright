@@ -7,7 +7,7 @@ import type { ParsedCMap } from './parseCMap.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { decodedData } from '../../filter/readStream.ts';
-import { latin1, presentValue } from '../../object/objectValues.ts';
+import { dottedReferenceKey, latin1, presentValue } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
 
@@ -122,7 +122,7 @@ export class CMapResolver {
     if (value?.kind !== 'reference') {
       return this.embedded(resolved);
     }
-    return this.cached(`stream:${String(value.objectNumber)}.${String(value.generation)}`, () => this.embedded(resolved));
+    return this.cached(`stream:${dottedReferenceKey(value)}`, () => this.embedded(resolved));
   }
 
   /** A Type 0 font's Encoding or a CMap's UseCMap: "a name object identifying a predefined CMap" or "a stream object whose contents shall be a CMap file" (ISO 32000-1:2008, 9.7.5.1). */

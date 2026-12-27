@@ -1,11 +1,12 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
+import type { BoxName } from './loadedPage.ts';
 import type { ObjectStore } from './objectStore.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { nameOf } from '../object/objectValues.ts';
+import { nameOf, referenceLabel } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 /** A page tree node and the node above it; nodes are shared, so a deep tree costs one link per node. */
@@ -44,9 +45,6 @@ const COUNT = pdfName('Count').bytes;
 // A node without Type is read as a page tree node when it has Kids, and as a page otherwise.
 const typeOf = (entries: PdfDictionaryEntries): string => nameOf(entries.get(TYPE)) ?? (entries.has(KIDS) ? 'Pages' : 'Page');
 
-/** `12 0 R`, as messages name an object. */
-export const referenceLabel = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
-
 /** The entries of the page or page tree node `reference` names, borrowed from the document, so that a caller only reads them; an object that is not a dictionary throws ParseError. */
 export const nodeEntries = (
   resolver: { readonly resolve: (objectNumber: number, generation: number) => PdfObject },
@@ -70,7 +68,10 @@ export const pageDictionary = (objects: { readonly get: (reference: PdfReference
 
 type PendingNode = PageEntry & { readonly depth: number };
 
-const BOX_KEYS = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'].map(name => pdfName(name).bytes);
+/** The names of the page boundaries, in the order of ISO 32000-1:2008, 7.7.3.3, Table 30. */
+export const PAGE_BOXES: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'];
+
+const BOX_KEYS = PAGE_BOXES.map(name => pdfName(name).bytes);
 
 // ISO 32000-1:2008, 7.7.3.3, Table 30: the page boundaries, two of them inheritable (7.7.3.4). A boundary is read through its own reference and those of its items.
 const holdsNoBoxReference = (entries: PdfDictionaryEntries): boolean =>

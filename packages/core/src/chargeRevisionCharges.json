@@ -1,5 +1,5 @@
 {
-  "revision": 134,
+  "revision": 135,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -449,7 +449,8 @@
     "convertToCmyk.sharedShadings": 444035,
     "convertToCmyk.smallMesh": 1216982,
     "convertToCmyk.returningMesh": 1802363,
-    "convertToCmyk.chainedImage": 477344,
+    "convertToCmyk.chainedImage": 477600,
+    "convertToCmyk.filteredImages": 432142,
     "convertToCmyk.inlineNames": 417868,
     "renderPage.tallCombFill": 5244,
     "renderPage.wideCombFill": 8441,

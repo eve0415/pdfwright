@@ -1,35 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { heldBytes } from '../../testing/heldHeap.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
 
 import { listOptionalContent } from './listOptionalContent.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// Node's process.memoryUsage takes no arguments and returns an object.
-const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
-
-// The bytes of the heap and of ArrayBuffers in use after two collections, which only the node project can count; the node project starts its workers with --expose-gc.
-const heldBytes = (): number => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  gc();
-  gc();
-  // Node defines globalThis.process with a getter.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
-  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
-  if (typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
-    throw new Error('process.memoryUsage is not available');
-  }
-  const usage = node.memoryUsage();
-  if (!('heapUsed' in usage) || typeof usage.heapUsed !== 'number' || !('arrayBuffers' in usage) || typeof usage.arrayBuffers !== 'number') {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  return usage.heapUsed + usage.arrayBuffers;
-};
 
 const STRING_BYTES = 100_000;
 const READS = 100;

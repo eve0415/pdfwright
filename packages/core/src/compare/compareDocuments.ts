@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
-import type { BoxName, EffectiveBoxes, InheritedCache } from '../document/loadedPage.ts';
+import type { EffectiveBoxes, InheritedCache } from '../document/loadedPage.ts';
 import type { PageEntry } from '../document/pageTree.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Differences } from './differenceList.ts';
@@ -12,9 +12,11 @@ import type { Place } from './valuePlace.ts';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes, inherited } from '../document/loadedPage.ts';
+import { PAGE_BOXES } from '../document/pageTree.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { optionReader } from '../error/optionReader.ts';
+import { isList, optionReader } from '../error/optionReader.ts';
+import { LongNameKeys } from '../object/longNameKeys.ts';
 import { referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
@@ -43,7 +45,6 @@ const AREAS: ReadonlyArray<DifferenceArea> = [
   'pageAttributes',
   'documentAttributes',
 ];
-const BOXES: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'];
 // The areas that read the page's resources: the resources themselves, the fonts they reach, and the forms whose PieceInfo and LastModified are compared.
 const RESOURCE_AREAS: ReadonlyArray<DifferenceArea> = ['resources', 'fonts', 'pieceInfo', 'lastModified'];
 const RESOURCES = pdfName('Resources').bytes;
@@ -56,8 +57,6 @@ const usable = (resources: PageResources): PdfDirectObject | undefined => (resou
 const reader = optionReader('compareDocuments', 'compare-options');
 // On Node 26, a difference in a value of its own with two summaries of 120 characters holds about 660 bytes, or 830 when the value is an indirect object, whose outcome the comparison keeps, and one reported again for a page that shares the value about 200. This many of the largest hold about 54 MB, which leaves room for the documents in the 128 MB of memory a Cloudflare Workers isolate has.
 const MAX_DIFFERENCES = 65_536;
-
-const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
 
 // The areas to compare. An unknown name is refused, since a comparison that left its area out would call documents that differ there equal.
 const areasOf = (include: unknown): ReadonlySet<DifferenceArea> => {
@@ -96,7 +95,7 @@ const sameNumbers = (left: ReadonlyArray<number>, right: ReadonlyArray<number>):
 
 // ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.7.3.4: the five boxes with inheritance and defaults, and the inheritable Rotate and non-inheritable UserUnit.
 const compareBoxes = (page: number, [left, right]: readonly [EffectiveBoxes, EffectiveBoxes], differences: Differences): void => {
-  for (const box of BOXES) {
+  for (const box of PAGE_BOXES) {
     const a = left[box];
     const b = right[box];
     if (!sameNumbers(a.rect, b.rect) || a.explicit !== b.explicit) {
@@ -132,6 +131,7 @@ class Comparison {
   readonly differences: DifferenceList;
   private readonly pieces: PieceInfos;
   private readonly formPieces: FormPieces;
+  private readonly fontKeys = new LongNameKeys();
   private readonly fonts = { a: new Map<string, FontIdentity>(), b: new Map<string, FontIdentity>() };
   private readonly documentFonts: { readonly a: DocumentFonts; readonly b: DocumentFonts };
   private readonly duplicatesWithin: Readonly<Record<'a' | 'b', () => Map<string, DuplicateKeys>>>;
@@ -235,7 +235,7 @@ class Comparison {
 
   // The fonts of one page of one document, with objects that cannot be read reported.
   private fontsOn(side: 'a' | 'b', page: number, [entry, resources]: readonly [PageEntry, PdfDirectObject | undefined]): Map<string, FontIdentity> {
-    const found = fontSet(this.documentFonts[side], entry, resources);
+    const found = fontSet(this.documentFonts[side], entry, resources, this.fontKeys);
     const reported = new Set<string>();
     for (const { from, reason } of found.unreadable) {
       if (reported.has(`${from}|${reason}`)) {

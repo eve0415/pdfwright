@@ -6,6 +6,7 @@ import type { SourceSpace } from './sourceSpace.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pdfArray, pdfInteger, pdfName, pdfString } from '../object/pdfObject.ts';
 
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 
 type IndexedSpace = Extract<SourceSpace, { kind: 'indexed' }>;
@@ -19,9 +20,8 @@ const lookupFor = (options: RewriteColorOptions, indexed: IndexedSpace, painted:
   if (indexed.lookup.length !== (indexed.hival + 1) * channels) {
     throw new ValidationError('Indexed lookup length disagrees with hival and its base space', 'color-space');
   }
-  const intent = options.intent === undefined || options.intent === 'document' ? painted : options.intent;
   const { source } = base;
-  const transform = conversionTransform(options, source, intent);
+  const transform = conversionTransform(options, source, conversionIntent(options, painted));
   const output = new Uint8Array((indexed.hival + 1) * 4);
   // ISO 32000-1:2008, 8.6.6.3: each lookup entry stores one base-space colour; painted indices remain unchanged.
   transform.convertRow8(indexed.lookup, output, indexed.hival + 1);

@@ -1,4 +1,4 @@
-import type { BlendMode } from './blend.ts';
+import type { BlendMode } from '../content/blendModes.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';

@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { pt } from '../length/length.ts';
 import { placePage } from '../place/placePage.ts';
 import { renderPage } from '../render/renderPage.ts';
+import { collector } from '../testing/heldHeap.ts';
 import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
 import { loadDocument } from './loadDocument.ts';
@@ -12,17 +13,6 @@ import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
 const PAGE = 4096;
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// The node project starts its workers with --expose-gc.
-const collector = (): (() => void) => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  if (!isCollector(gc)) {
-    throw new Error('the node project must expose gc');
-  }
-  return gc;
-};
 
 // A WeakRef keeps its target until the job that made or read it has ended, so the references are read in a later task than the one that made them.
 const nextTask = async (): Promise<void> => {

@@ -1,8 +1,8 @@
 import type { Clut } from '../icc/iccLut.ts';
 
-import { sampleScale } from './sampleScale.ts';
+import { clipUnit } from '../number/clipUnit.ts';
 
-const clip = (value: number): number => Math.min(1, Math.max(0, value));
+import { sampleScale } from './sampleScale.ts';
 
 /** Writes a CLUT's interpolated outputs for `input` into `output` from index 0, allocating nothing. */
 export type ClutEvaluator = (input: ArrayLike<number>, output: Float64Array) => void;
@@ -158,7 +158,7 @@ export const compileClut = (clut: Clut, mode: 'trilinear' | 'tetrahedral'): Clut
     let base = 0;
     for (let axis = 0; axis < inputs; axis++) {
       const max = (gridPoints[axis] ?? 2) - 1;
-      const position = clip(input[axis] ?? 0) * max;
+      const position = clipUnit(input[axis] ?? 0) * max;
       const lower = Math.min(Math.floor(position), max - 1);
       fractions[axis] = position - lower;
       base += lower * (strides[axis] ?? 0);

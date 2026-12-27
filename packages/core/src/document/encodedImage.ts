@@ -8,9 +8,8 @@ import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { allocateBytes } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
@@ -247,7 +246,7 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
     }
     return { data, filter: 'DCTDecode', inverted: jpeg.invertedCmyk, progressive: jpeg.progressive };
   } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    if (unreadable(error)) {
       throw new InvalidArgumentError('encoded image data is malformed or uses an unsupported encoding', 'invalid-image-data');
     }
     throw error;

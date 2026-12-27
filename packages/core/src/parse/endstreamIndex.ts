@@ -4,8 +4,10 @@ import type { BlankRun, ByteSource } from './byteSource.ts';
 
 import { ElasticHolding } from '../error/heldCount.ts';
 
-const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
-const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
+/** The bytes of the endstream keyword. */
+export const ENDSTREAM: ReadonlyArray<number> = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
+/** The bytes of the endobj keyword. */
+export const ENDOBJ: ReadonlyArray<number> = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 
 /** The index reads the source in blocks of this many bytes, for keywords and for white space. */
 export const BLOCK_BYTES = 1024;

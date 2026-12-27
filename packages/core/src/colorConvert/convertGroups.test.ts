@@ -140,7 +140,7 @@ const luminosityPdf = (color: string, subtype = 'Luminosity', backdropColor = '[
     },
   ]);
 
-const compressedMaskPdf = (filter: 'DCTDecode' | 'JPXDecode') =>
+const compressedMaskPdf = (filter: string) =>
   buildPdf([
     {
       xref: 'classic',
@@ -156,7 +156,8 @@ const compressedMaskPdf = (filter: 'DCTDecode' | 'JPXDecode') =>
           number: 6,
           body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</XObject<</Im 9 0 R>>>>', '/Im Do'),
         },
-        { number: 9, body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/${filter}`, 'image') },
+        { number: 9, body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter${filter}`, 'image') },
+        { number: 10, body: '/DCTDecode' },
       ],
       trailer: '/Root 1 0 R',
     },
@@ -783,7 +784,7 @@ describe('transparency group conversion', () => {
     expect(report.groups).toBe(1);
   });
 
-  it.each(['DCTDecode', 'JPXDecode'] as const)('refuses RGB %s in a luminosity mask with a typed reason', filter => {
+  it.each(['/DCTDecode', '/JPXDecode', '/DCT', '[10 0 R]'])('refuses an RGB image with Filter %s in a luminosity mask with a typed reason', filter => {
     const document = loadDocument(compressedMaskPdf(filter).bytes);
     expect(() => convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination })).toThrow(
       expect.objectContaining({ constructor: UnsupportedFeatureError, reason: 'luminosity-compressed-rgb-image' }),

@@ -4,10 +4,10 @@ import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { InlineImageParameters } from './inlineImageParameters.ts';
 
-import { ParseError } from '../error/parseError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { decodeWithEnds, MAX_FILTER_ENTRIES } from '../filter/decodeStream.ts';
-import { numberOf } from '../object/objectValues.ts';
+import { knownFilterName } from '../object/filterName.ts';
+import { nameEquals, numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView } from '../object/spanView.ts';
@@ -105,25 +105,16 @@ const reading = (parameters: InlineImageParameters, space: InlineImageSpace): Re
   return Number.isSafeInteger(length) ? { kind: 'length', length } : { kind: 'differs' };
 };
 
-// ISO 32000-1:2008, 8.9.7, Table 94 abbreviates the filters an inline image may use.
-const INLINE_FILTERS: ReadonlyMap<string, string> = new Map([
-  ['AHx', 'ASCIIHexDecode'],
-  ['A85', 'ASCII85Decode'],
-  ['LZW', 'LZWDecode'],
-  ['Fl', 'FlateDecode'],
-  ['RL', 'RunLengthDecode'],
-  ['CCF', 'CCITTFaxDecode'],
-  ['DCT', 'DCTDecode'],
-  ['ASCIIHexDecode', 'ASCIIHexDecode'],
-  ['ASCII85Decode', 'ASCII85Decode'],
-  ['LZWDecode', 'LZWDecode'],
-  ['FlateDecode', 'FlateDecode'],
-  ['RunLengthDecode', 'RunLengthDecode'],
-  ['CCITTFaxDecode', 'CCITTFaxDecode'],
-  ['DCTDecode', 'DCTDecode'],
+// ISO 32000-1:2008, 8.9.7, Table 94 abbreviates the filters an inline image may use, and JBIG2Decode, JPXDecode and Crypt are not among them.
+const INLINE_FILTERS: ReadonlySet<string> = new Set([
+  'ASCIIHexDecode',
+  'ASCII85Decode',
+  'LZWDecode',
+  'FlateDecode',
+  'RunLengthDecode',
+  'CCITTFaxDecode',
+  'DCTDecode',
 ]);
-
-const latin1 = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 
 /** The offset after the EOI marker of the JPEG at the start of `bytes`, or undefined when the bytes are not a JPEG whose markers lead to one (`jpegEoiEnd`), each byte read once. */
 export const jpegEnd = (bytes: ByteView): number | undefined => {
@@ -215,8 +206,8 @@ export const endsWhereRenderersEnd = (
     return false;
   }
   const names = filters.flatMap(item => {
-    const name = item.kind === 'name' ? INLINE_FILTERS.get(latin1(item.bytes)) : undefined;
-    return name === undefined ? [] : [pdfName(name)];
+    const name = item.kind === 'name' ? knownFilterName(item.bytes) : undefined;
+    return name === undefined || !INLINE_FILTERS.has(name) ? [] : [pdfName(name)];
   });
   // Ghostscript and Poppler end the data of an image whose filter none of them implements at the first EI, and MuPDF reads past it.
   if (names.length !== filters.length) {
@@ -228,8 +219,7 @@ export const endsWhereRenderersEnd = (
     dictionary.set(pdfName('DecodeParms').bytes, parms);
   }
   // ISO 32000-1:2008, 7.4.2 and 7.4.3: the text of an outermost ASCIIHexDecode or ASCII85Decode layer ends at its own EOD marker, and so does what the filters inside it read.
-  const outerName = outer === undefined ? '' : latin1(outer.bytes);
-  const inText = outerName === 'ASCIIHexDecode' || outerName === 'ASCII85Decode';
+  const inText = nameEquals(outer, 'ASCIIHexDecode') || nameEquals(outer, 'ASCII85Decode');
   // The renderers decode from the stream, where the white-space character the data leaves out before EI may be the last byte of the encoded data.
   const stored = byteRange(stream, start, start + length + (isWhitespace(byteAt(stream, start + length) ?? 0x45) ? 1 : 0));
   const encoded = byteView(stored);
@@ -238,7 +228,7 @@ export const endsWhereRenderersEnd = (
     // MuPDF and Poppler stop decoding once they have the samples the image needs and skip to the next E followed by I, which ends the data elsewhere than Ghostscript only where such a pair lies in it; so more samples than the image needs are refused only there.
     steps = decodeWithEnds({ kind: 'stream', dictionary, data: stored }, context, hasEi(encoded) ? found.length : undefined);
   } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    if (unreadable(error)) {
       return false;
     }
     throw error;

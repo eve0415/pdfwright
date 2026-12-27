@@ -4,7 +4,6 @@ import type { CoverageMode } from './scan.ts';
 
 import { PATH_POINT_BYTES } from '../content/rawPath.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { vectorLength } from '../number/vectorLength.ts';
 import { optionalCurrentMeter } from '../operation/operation.ts';
 
 import { DASH_RUN_BYTES, DashPattern } from './dash.ts';
@@ -18,6 +17,7 @@ import {
   PathSegments,
   checkPoint,
   samePoint,
+  unitOf,
 } from './path.ts';
 
 type Cap = 'butt' | 'round' | 'square';
@@ -131,13 +131,7 @@ const arc = (emit: Emit, centre: Point, radius: number, a: Point, b: Point, dept
   if (depth === 0) {
     throw new ResourceLimitError('render-path-segments', 'A round stroke exceeds the outline segment limit at the round stroke tolerance.');
   }
-  const x = a.x + b.x;
-  const y = a.y + b.y;
-  const scale = Math.max(Math.abs(x), Math.abs(y));
-  const scaledX = x / scale;
-  const scaledY = y / scale;
-  const length = vectorLength(scaledX, scaledY);
-  const middle = { x: scaledX / length, y: scaledY / length };
+  const middle = unitOf({ x: a.x + b.x, y: a.y + b.y });
   arc(emit, centre, radius, a, middle, depth - 1);
   arc(emit, centre, radius, middle, b, depth - 1);
 };

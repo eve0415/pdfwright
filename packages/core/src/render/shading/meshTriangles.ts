@@ -6,6 +6,7 @@ import { largestValue } from '../../bytes/readBits.ts';
 import { MeshBitReader, validateMeshBits } from '../../colorConvert/meshBits.ts';
 import { allocate } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { clipUnit } from '../../number/clipUnit.ts';
 
 /** The processed bytes each point a mesh reads is charged: its two coordinates, as a path point is. */
 export const MESH_POINT_BYTES = 16;
@@ -149,7 +150,7 @@ class MeshDrawer {
       const low = decode[4] ?? 0;
       const high = decode[5] ?? 1;
       const t = high === low ? 0 : ((read[0] ?? 0) - low) / (high - low);
-      out[at + 2] = Math.min(1, Math.max(0, t));
+      out[at + 2] = clipUnit(t);
       out[at + 3] = 0;
       out[at + 4] = 0;
       return;
@@ -169,7 +170,7 @@ class MeshDrawer {
       colours[at + 1] = Math.floor(v1 + 0.5);
       colours[at + 2] = Math.floor(v2 + 0.5);
     } else {
-      const index = Math.floor(Math.min(1, Math.max(0, v0)) * (line.length / 3 - 1) + 0.5) * 3;
+      const index = Math.floor(clipUnit(v0) * (line.length / 3 - 1) + 0.5) * 3;
       colours[at] = line[index] ?? 0;
       colours[at + 1] = line[index + 1] ?? 0;
       colours[at + 2] = line[index + 2] ?? 0;

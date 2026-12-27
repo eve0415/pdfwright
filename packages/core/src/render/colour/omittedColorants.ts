@@ -1,6 +1,6 @@
 import type { ColorSpaceUse } from '../../content/interpreter.ts';
 import type { FontSource } from '../../font/fontValues.ts';
-import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
 
 import { MAX_SPACE_DEPTH } from '../../colorConvert/sourceSpace.ts';
 import { nameIs } from '../../object/nameBytes.ts';
@@ -26,9 +26,6 @@ const UNTOUCHED: Omission = { kind: 'untouched' };
 
 // A value as it is written, or undefined for a reference, which only parsing could give, and for null.
 const inHand = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'reference' || value?.kind === 'null' ? undefined : value);
-
-// The entries of a pattern or shading, a dictionary or a stream.
-const entriesOf = (value: PdfObject | undefined): PdfDictionaryEntries | undefined => (value?.kind === 'stream' ? value.dictionary : dictionaryOf(value));
 
 /**
  * The colorants one renderPage call leaves out, by their names' bytes, and the one rule that decides from a Separation or DeviceN space's colorant names whether the space is left out whole, in part or not at all (`classify`).
@@ -117,16 +114,16 @@ export class OmittedColorants {
       return this.spaceLeftOut(space);
     }
     if (painted !== 'unlisted') {
-      return this.spaceLeftOut(painted?.space, numberOf(inHand(entriesOf(inHand(use.pattern?.value))?.get(PATTERN_TYPE))) === 2 ? 0 : 1);
+      return this.spaceLeftOut(painted?.space, numberOf(inHand(dictionaryOf(inHand(use.pattern?.value))?.get(PATTERN_TYPE))) === 2 ? 0 : 1);
     }
-    const pattern = entriesOf(inHand(use.pattern?.value));
+    const pattern = dictionaryOf(inHand(use.pattern?.value));
     const type = numberOf(inHand(pattern?.get(PATTERN_TYPE)));
     // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern paints in the Pattern space's underlying space; 8.7.4.1: a shading pattern in its shading's ColorSpace; a coloured tiling pattern paints in no colorant of its own, its cell's paints each decided on their own.
     if (type === 1) {
       return numberOf(inHand(pattern?.get(PAINT_TYPE))) === 2 && space?.kind === 'array' && this.spaceLeftOut(inHand(space.items[1]), 1);
     }
     if (type === 2) {
-      const shading = entriesOf(inHand(pattern?.get(SHADING)));
+      const shading = dictionaryOf(inHand(pattern?.get(SHADING)));
       return this.spaceLeftOut(inHand(shading?.get(COLOR_SPACE)));
     }
     return false;

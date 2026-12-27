@@ -1,15 +1,9 @@
 import type { Bounds, Vector } from '../geometry/bounds.ts';
 import type { Coordinate, Item, PathItem } from '../model/illustratorDocument.ts';
 
-import { formatLength, formatNumber } from '@pdfwright/core';
-
 import { itemBounds, unionBounds, writtenItem } from '../geometry/bounds.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber, writtenNumber } from '../model/coordinateNumber.ts';
 import { matrixCorners } from '../model/rasterMatrix.ts';
-
-/** A coordinate or length as the page writes it at `fractionDigits`. */
-export const writtenNumber = (value: Coordinate, fractionDigits: number): number =>
-  Number(typeof value === 'number' ? formatNumber(value, fractionDigits) : formatLength(value, fractionDigits));
 
 // What one paint covers, as the model gives it or as the page writes it, whether it is a line of width 0, and for a raster its matrix turns or skews, the four corners of its parallelogram in order around it.
 interface Mark {

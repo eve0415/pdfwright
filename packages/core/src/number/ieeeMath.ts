@@ -21,12 +21,14 @@
 // Adapted from fdlibm s_cbrt.c and e_pow.c: the cube root, and the power of a base that is not negative, which ICC curves, PDF functions, the calculator and ΔE2000 are computed with.
 const bits = new DataView(new ArrayBuffer(8));
 
-const high = (value: number): number => {
+/** The upper 32 bits of `value` as a double, its sign, its exponent and the first 20 bits of its fraction. */
+export const high = (value: number): number => {
   bits.setFloat64(0, value);
   return bits.getUint32(0);
 };
 
-const withHigh = (value: number, word: number): number => {
+/** `value` with its upper 32 bits as a double replaced by `word`. */
+export const withHigh = (value: number, word: number): number => {
   bits.setFloat64(0, value);
   bits.setUint32(0, word);
   return bits.getFloat64(0);

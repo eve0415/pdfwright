@@ -3,23 +3,24 @@ import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
-import type { LexContext, LexLimits, LexWindow } from '../parse/lexer.ts';
+import type { LexContext, LexWindow } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from './objectStream.ts';
 
 import { allocate, allocateBytes } from '../error/allocation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { STOP_POLL_BYTES, VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
+import { dictionaryOf, latin1, nameOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { isRegular, isWhitespace } from '../parse/characterClass.ts';
-import { BLOCK_BYTES, EndstreamIndex } from '../parse/endstreamIndex.ts';
+import { isDigit, isRegular, isWhitespace } from '../parse/characterClass.ts';
+import { BLOCK_BYTES, ENDOBJ, EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { parseIndirectObject } from '../parse/indirectObject.ts';
-import { Lexer } from '../parse/lexer.ts';
+import { Lexer, quietLexContext } from '../parse/lexer.ts';
 import { HeldWarnings } from '../parse/loadWarning.ts';
 import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
@@ -216,42 +217,11 @@ class KeywordCursor {
 }
 
 const OBJ = [0x6f, 0x62, 0x6a];
-const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
 const TRAILER = [0x74, 0x72, 0x61, 0x69, 0x6c, 0x65, 0x72];
 const TYPE = pdfName('Type').bytes;
 const PAGES = pdfName('Pages').bytes;
 
-// A context per use, so that interned names do not outlive it.
-const quiet = ({ maxTokenBytes, maxObjectBytes }: LexLimits): LexContext => ({
-  maxTokenBytes,
-  maxObjectBytes,
-  warn: (): void => {
-    // The scan only locates objects, and a replay reads again what the scan read; objects are parsed again, with warnings, when used.
-  },
-  names: new Map(),
-});
-
-const typeName = (value: PdfObject): string => {
-  let entries: PdfDictionaryEntries | undefined;
-  if (value.kind === 'dictionary') {
-    ({ entries } = value);
-  } else if (value.kind === 'stream') {
-    entries = value.dictionary;
-  }
-  const type = entries?.get(TYPE);
-  if (type?.kind !== 'name') {
-    return '';
-  }
-  let text = '';
-  for (const byte of type.bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
-
 const isBoundary = (byte: number | undefined): boolean => byte === undefined || !isRegular(byte);
-
-const isDigit = (byte: number | undefined): boolean => byte !== undefined && byte >= 0x30 && byte <= 0x39;
 
 const skipDigitsForward = (source: ByteSource, start: number): number => {
   let position = start;
@@ -259,14 +229,6 @@ const skipDigitsForward = (source: ByteSource, start: number): number => {
     position++;
   }
   return position;
-};
-
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
 };
 
 // CWE-834: a walk back from one keyword obj has no length bound of its own, and its bytes lie before the keyword, which the scan has charged already, so it charges nothing; it asks the running operation's stop checks each time it has walked another STOP_POLL_BYTES, counted on its own, so that it moves no ask of the charged work after it.
@@ -537,7 +499,7 @@ class Scanner {
    * Only the attempt that completes, or that fails other than by running out of its segment, is charged, as one parse over the whole file would be.
    */
   private parseWhole<T>(offset: number, parse: (window: LexWindow, local: number, context: LexContext, meter: WorkBudget) => T): T {
-    return this.source.parseAt(offset, quiet(this.context), currentMeter(), parse);
+    return this.source.parseAt(offset, quietLexContext(this.context), currentMeter(), parse);
   }
 
   private parseObjectAt(offset: number): ParsedIndirectObject | undefined {
@@ -598,7 +560,7 @@ class Scanner {
     if (objectNumber > MAX_OBJECT_NUMBER || generation > MAX_GENERATION) {
       return keyword + OBJ.length;
     }
-    const type = typeName(value);
+    const type = nameOf(dictionaryOf(value)?.get(TYPE));
     if (type === 'XRef' && value.kind === 'stream') {
       this.trailers.push(value.dictionary);
     }
@@ -672,7 +634,7 @@ class Scanner {
     try {
       return decodeObjectStream(object.objectNumber, object.value, this.context, currentMeter());
     } catch (error: unknown) {
-      if (!(error instanceof ParseError || error instanceof UnsupportedFeatureError)) {
+      if (!unreadable(error)) {
         throw error;
       }
       this.unreadable.add(object.objectNumber);
@@ -1027,7 +989,7 @@ class Scanner {
 
   /** The value of a member's span, parsed from its bytes alone as the scan parsed it. */
   parseSpan(bytes: Uint8Array): PdfObject {
-    const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quiet(this.context));
+    const lexer = new Lexer({ bytes, base: 0, final: true }, 0, quietLexContext(this.context));
     try {
       return parseObject(lexer, this.context.maxNesting, fileValueLimit(this.context));
     } finally {
@@ -1041,7 +1003,7 @@ class Scanner {
   }
 
   private quietContext(): RecoveryContext {
-    return { ...this.context, ...quiet(this.context) };
+    return { ...this.context, ...quietLexContext(this.context) };
   }
 }
 

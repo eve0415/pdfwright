@@ -1,3 +1,5 @@
+import { isDigit } from './characterClass.ts';
+
 /** The most characters of a number that every renderer reads alike in an object or a content stream: an eighth of the 256 characters at which Ghostscript 10.05.1 and MuPDF 1.25.1 cut a number. */
 export const REGULAR_NUMBER_LENGTH = 32;
 
@@ -9,8 +11,6 @@ export interface Characters {
   readonly length: number;
   charCodeAt(index: number): number;
 }
-
-const isDigit = (code: number): boolean => code >= 0x30 && code <= 0x39;
 
 /** Whether a word is a minus sign or none, digits and a period or none, with at least one digit, reading each character once. */
 export const isPlainDecimal = (word: Characters): boolean => {

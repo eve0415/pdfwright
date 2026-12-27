@@ -4,6 +4,7 @@
 import type { Length } from '../packages/core/src/length/length.ts';
 import type { IllustratorDocument, Item, Point, Segment } from '../packages/illustrator/src/model/illustratorDocument.ts';
 
+import { hexText } from '../packages/core/src/bytes/hexText.ts';
 import { joinFlateRuns } from '../packages/core/src/codec.ts';
 import { createMd5 } from '../packages/core/src/hash/md5.ts';
 import { pdfDate } from '../packages/core/src/index.ts';
@@ -124,7 +125,7 @@ console.log(
     coordinates,
     mode,
     bytes,
-    digest: Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join(''),
+    digest: hexText(digest),
     cpuMs: Math.round((cpu.user + cpu.system) / 1000),
     wallMs: Math.round(elapsed),
     peakRssGrowthMiB: mebibytes(peakRssGrowth),

@@ -6,11 +6,13 @@ import { deltaE2000 } from '../color/deltaE2000.ts';
 import { labEvaluator } from '../color/profilePipeline.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { clipUnit } from '../number/clipUnit.ts';
 import { vectorLength } from '../number/vectorLength.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
 import { MeshBitReader } from './meshBits.ts';
 import { MeshBitWriter, meshCeilingExceeded } from './meshBitWriter.ts';
+import { sampleValue } from './meshSamples.ts';
 
 const MAX_MESH_SUBDIVISION_DEPTH = 6;
 
@@ -88,8 +90,6 @@ export interface SubdividedMesh {
   readonly cappedTriangles: number;
 }
 
-const component = (raw: number, bits: number, range: { low: number; high: number }): number => range.low + (raw / (2 ** bits - 1)) * (range.high - range.low);
-
 // CWE-770: a mesh of a few bytes is refined into up to 4 MiB of triangles, each of which converts and compares colours, so each colour converted is charged as one value.
 const converted = (transform: Pick<ColorTransform, 'convert'>, rgb: ReadonlyArray<number>): ReadonlyArray<number> => {
   chargeItems(1);
@@ -100,10 +100,10 @@ const converted = (transform: Pick<ColorTransform, 'convert'>, rgb: ReadonlyArra
 
 const readVertex = (reader: MeshBitReader, options: MeshSubdivisionOptions): VertexRecord => {
   const flag = options.type === 4 ? reader.read(options.flagBits) % 4 : 0;
-  const x = component(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 });
-  const y = component(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 });
+  const x = sampleValue(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 });
+  const y = sampleValue(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 });
   const rgb = Array.from({ length: 3 }, (_, channel) =>
-    component(reader.read(options.componentBits), options.componentBits, {
+    sampleValue(reader.read(options.componentBits), options.componentBits, {
       low: options.decode[4 + channel * 2] ?? 0,
       high: options.decode[5 + channel * 2] ?? 1,
     }),
@@ -181,13 +181,13 @@ const freeTriangles = (reader: MeshBitReader, options: MeshSubdivisionOptions, c
 };
 
 const point = (reader: MeshBitReader, options: MeshSubdivisionOptions): Point => ({
-  x: component(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 }),
-  y: component(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 }),
+  x: sampleValue(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 }),
+  y: sampleValue(reader.read(options.coordinateBits), options.coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 }),
 });
 
 const patchColor = (reader: MeshBitReader, options: MeshSubdivisionOptions): ReadonlyArray<number> =>
   Array.from({ length: 3 }, (_, channel) =>
-    component(reader.read(options.componentBits), options.componentBits, {
+    sampleValue(reader.read(options.componentBits), options.componentBits, {
       low: options.decode[4 + channel * 2] ?? 0,
       high: options.decode[5 + channel * 2] ?? 1,
     }),
@@ -311,7 +311,7 @@ const segmentDistance = (place: Point, start: Point, end: Point): number => {
   const x = end.x - start.x;
   const y = end.y - start.y;
   const squared = x * x + y * y;
-  const along = squared === 0 ? 0 : Math.min(1, Math.max(0, ((place.x - start.x) * x + (place.y - start.y) * y) / squared));
+  const along = squared === 0 ? 0 : clipUnit(((place.x - start.x) * x + (place.y - start.y) * y) / squared);
   return distance(place, start.x + along * x, start.y + along * y);
 };
 
@@ -578,7 +578,7 @@ const encodeCoordinate = (value: number, bits: number, range: { low: number; hig
     return 0;
   }
   const fraction = (value - range.low) / (range.high - range.low);
-  return Math.round(Math.min(1, Math.max(0, fraction)) * (2 ** bits - 1));
+  return Math.round(clipUnit(fraction) * (2 ** bits - 1));
 };
 
 const refinedMesh = (data: Uint8Array, options: MeshSubdivisionOptions, splitsSkewed: boolean): SubdividedMesh => {
@@ -601,8 +601,7 @@ const refinedMesh = (data: Uint8Array, options: MeshSubdivisionOptions, splitsSk
       writer.write(coordinateBits, encodeCoordinate(vertex.x, coordinateBits, { low: options.decode[0] ?? 0, high: options.decode[1] ?? 1 }));
       writer.write(coordinateBits, encodeCoordinate(vertex.y, coordinateBits, { low: options.decode[2] ?? 0, high: options.decode[3] ?? 1 }));
       for (const value of vertex.cmyk) {
-        const clipped = Math.min(1, Math.max(0, value));
-        writer.write(componentBits, Math.round(clipped * (2 ** componentBits - 1)));
+        writer.write(componentBits, Math.round(clipUnit(value) * (2 ** componentBits - 1)));
       }
       writer.alignByte();
     }

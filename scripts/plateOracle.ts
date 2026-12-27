@@ -1,6 +1,9 @@
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
+import { sameBytes } from '../packages/core/src/bytes/compareBytes.ts';
+import { latin1 } from '../packages/core/src/object/objectValues.ts';
+
 import { runChecked, runTool } from './readerOracle.ts';
 
 export interface PlateFile {
@@ -108,7 +111,7 @@ export const renderPagePlates = async (pdfFile: string, directory: string, resol
       continue;
     }
     const name = decodePlateName(`p(${match[2] ?? ''}).tif`);
-    if (PROCESS_PLATES.has(new TextDecoder('latin1').decode(name))) {
+    if (PROCESS_PLATES.has(latin1(name))) {
       continue;
     }
     const number = Number(match[1]);
@@ -197,9 +200,9 @@ export const sampleIndex = (image: { readonly width: number; readonly height: nu
 };
 
 export const readPlate = async (files: ReadonlyArray<PlateFile>, name: Uint8Array): Promise<Plate> => {
-  const file = files.find(plate => plate.name.length === name.length && plate.name.every((byte, index) => byte === name[index]));
+  const file = files.find(plate => sameBytes(plate.name, name));
   if (file === undefined) {
-    throw new Error(`missing separation plate ${JSON.stringify(new TextDecoder('latin1').decode(name))}`);
+    throw new Error(`missing separation plate ${JSON.stringify(latin1(name))}`);
   }
   const tiff = parseTiff(await readFile(file.file));
   if (tiff.samplesPerPixel !== 1) {
@@ -211,7 +214,7 @@ export const readPlate = async (files: ReadonlyArray<PlateFile>, name: Uint8Arra
 
 /** The pixels of a binary PAM image with 8-bit samples (MAXVAL 255), as MuPDF writes it; a header it cannot read or data of the wrong length is refused. */
 export const parsePam = (bytes: Uint8Array): TiffData => {
-  const header = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 512)));
+  const header = latin1(bytes.subarray(0, 512));
   const end = header.indexOf('ENDHDR\n');
   const field = (name: string): number => Number(new RegExp(`^${name} (\\d+)$`, 'mu').exec(header.slice(0, Math.max(0, end)))?.[1]);
   const [width = Number.NaN, height = Number.NaN, samplesPerPixel = Number.NaN, maximum = Number.NaN] = ['WIDTH', 'HEIGHT', 'DEPTH', 'MAXVAL'].map(field);

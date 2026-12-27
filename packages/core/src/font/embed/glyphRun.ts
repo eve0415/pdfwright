@@ -1,4 +1,5 @@
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { isList } from '../../error/optionReader.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { checkClusterText } from '../fontFile/textUnits.ts';
 
@@ -62,11 +63,9 @@ export const checkRunText = (bytes: number): void => {
   }
 };
 
-const array = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
-
 /** Checks a complete run before allocating CID or output buffers; all limits are fixed per call. */
 export const validateGlyphRun = (clusters: unknown, glyphCount: number): void => {
-  if (!array(clusters)) {
+  if (!isList(clusters)) {
     throw new InvalidArgumentError('glyph clusters must be an array', 'glyph-cluster');
   }
   checkRunGlyphs(clusters.length);
@@ -80,7 +79,7 @@ export const validateGlyphRun = (clusters: unknown, glyphCount: number): void =>
       !('glyphs' in cluster) ||
       typeof cluster.text !== 'string' ||
       cluster.text.length === 0 ||
-      !array(cluster.glyphs) ||
+      !isList(cluster.glyphs) ||
       cluster.glyphs.length === 0
     ) {
       throw new InvalidArgumentError('a cluster needs source text and at least one glyph', 'glyph-cluster');

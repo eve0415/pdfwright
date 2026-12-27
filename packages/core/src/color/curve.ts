@@ -1,13 +1,12 @@
 import type { Curve } from '../icc/iccTags.ts';
 
+import { clipUnit } from '../number/clipUnit.ts';
 import { deterministicPositivePow } from '../number/ieeeMath.ts';
 
 import { sampleScale } from './sampleScale.ts';
 
-const clip = (value: number): number => Math.min(1, Math.max(0, value));
-
 const table = (values: Uint8Array | Uint16Array, scale: number, input: number): number => {
-  const position = clip(input) * (values.length - 1);
+  const position = clipUnit(input) * (values.length - 1);
   const low = Math.min(Math.floor(position), values.length - 2);
   const fraction = position - low;
   return (values[low] ?? 0) / scale + fraction * ((values[low + 1] ?? 0) / scale - (values[low] ?? 0) / scale);
@@ -39,12 +38,12 @@ export const evaluateCurve = (curve: Curve, input: number): number => {
     return input;
   }
   if (curve.kind === 'gamma') {
-    return deterministicPositivePow(clip(input), curve.gamma);
+    return deterministicPositivePow(clipUnit(input), curve.gamma);
   }
   if (curve.kind === 'table') {
     return table(curve.values, sampleScale(curve.values), input);
   }
-  return clip(parametric(curve, clip(input)));
+  return clipUnit(parametric(curve, clipUnit(input)));
 };
 
 /** What the curves of a pipeline's first stage are given: `rows`, the samples of image rows, among which the 256 values k / 255 of an 8-bit sample recur, or `values`, colours of any value. */
@@ -193,10 +192,10 @@ const compile = (curve: Curve): ((output: number) => number) => {
   }
   if (curve.kind === 'gamma') {
     const exponent = 1 / curve.gamma;
-    return output => deterministicPositivePow(clip(output), exponent);
+    return output => deterministicPositivePow(clipUnit(output), exponent);
   }
   if (curve.kind === 'table' && curve.values.length < 2) {
-    return clip;
+    return clipUnit;
   }
   // ICC.1:2022, Annex F.1: a monotonically increasing or decreasing curve inverts by exchanging x and y. A flat stretch inverts to its highest x unless it ends at the end of the domain, where it inverts to its lowest x, and a value outside the curve's range inverts as the nearest value in it.
   const direction = evaluateCurve(curve, 1) < evaluateCurve(curve, 0) ? -1 : 1;

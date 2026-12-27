@@ -1,9 +1,11 @@
+import { latin1Bytes } from '../../object/objectValues.ts';
+
 import { CMap } from './cmap.ts';
 import { NO_CMAP_PROBLEMS } from './cmapProblems.ts';
 import { CidMappings, UnicodeColumns, UnicodeMappings } from './codeMappings.ts';
 
-const ADOBE = Uint8Array.from('Adobe', character => character.codePointAt(0) ?? 0);
-const IDENTITY = Uint8Array.from('Identity', character => character.codePointAt(0) ?? 0);
+const ADOBE = latin1Bytes('Adobe');
+const IDENTITY = latin1Bytes('Identity');
 
 /**
  * The predefined Identity-H or Identity-V CMap, built in rather than parsed.

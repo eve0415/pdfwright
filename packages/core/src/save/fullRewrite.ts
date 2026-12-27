@@ -15,6 +15,7 @@ import { linearizationDictionary, versionNumber } from '../document/readStructur
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { createMd5 } from '../hash/md5.ts';
+import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { currentMeter, currentSourceReads, operationBudgets, withBudgets } from '../operation/operation.ts';
@@ -60,17 +61,6 @@ interface RewriteCandidate {
   readonly fileSpan: { readonly start: number; readonly end: number } | undefined;
   readonly cleanMember: boolean;
 }
-
-const typeOf = (value: PdfObject): string => {
-  let entries: PdfDictionaryEntries | undefined;
-  if (value.kind === 'stream') {
-    entries = value.dictionary;
-  } else if (value.kind === 'dictionary') {
-    ({ entries } = value);
-  }
-  const type = entries?.get(TYPE);
-  return type?.kind === 'name' ? new TextDecoder('latin1').decode(type.bytes) : '';
-};
 
 const ignore = (): void => {
   // The values serialized here are new, so nothing is resolved against an original.
@@ -197,7 +187,7 @@ export class FullRewriter {
   private place(number: number, object: StoredObject, touched: ReadonlySet<number>): void {
     const { source, value, generation } = object;
     // Cross-reference streams describe the source's layout and are never written; unpacked object streams are replaced by their members.
-    if (typeOf(value) === 'XRef' || touched.has(number)) {
+    if (nameEquals(dictionaryOf(value)?.get(TYPE), 'XRef') || touched.has(number)) {
       return;
     }
     this.highGeneration ||= generation > MAX_TABLE_GENERATION;
@@ -463,8 +453,7 @@ export class FullRewriter {
   // A reconstruction can adopt a cross-reference stream dictionary as the trailer, whose stream keys are left out like any stream section's.
   private trailerKind(): 'classic' | 'stream' {
     const { structure } = this.input;
-    const type = structure.trailer.get(TYPE);
-    return structure.lastSectionKind ?? (type?.kind === 'name' && new TextDecoder('latin1').decode(type.bytes) === 'XRef' ? 'stream' : 'classic');
+    return structure.lastSectionKind ?? (nameEquals(structure.trailer.get(TYPE), 'XRef') ? 'stream' : 'classic');
   }
 
   // ISO 32000-1:2008, 7.5.8.1: "Beginning with PDF 1.5, cross-reference information may be stored in a cross-reference stream"; kept object streams need its type 2 entries (7.5.8).

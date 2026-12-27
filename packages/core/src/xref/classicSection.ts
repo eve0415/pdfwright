@@ -6,7 +6,7 @@ import type { XrefSection } from './xrefSection.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { currentMeter } from '../operation/operation.ts';
-import { Lexer } from '../parse/lexer.ts';
+import { isKeyword, Lexer } from '../parse/lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 
 import { FREE, IN_FILE, XrefEntries } from './objectIndex.ts';
@@ -17,8 +17,6 @@ export interface ClassicSection extends XrefSection {
   /** The distinct entry lengths found, end-of-line included; ISO 32000-1:2008, 7.5.4 requires 20. */
   readonly entryLengths: ReadonlyArray<number>;
 }
-
-const isKeyword = (token: Token, keyword: string): boolean => token.kind === 'keyword' && token.keyword === keyword;
 
 const entryType = (lexer: Lexer, token: Token): EntryType | undefined => {
   if (token.kind !== 'keyword' || token.keyword !== 'other' || token.end - token.start !== 1) {

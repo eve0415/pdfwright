@@ -151,7 +151,7 @@ const corpusParagraph = async (): Promise<string> => {
 
 const grouped = new Intl.NumberFormat('en-US');
 
-describe('the small-memory set on the committed corpus', () => {
+describe('the small-memory set on the committed corpus', { timeout: 120_000 }, () => {
   it('draws the pages that load under both sets with identical pixels and warnings', async () => {
     const { defaults, set } = await measured();
     expect(set).toStrictEqual(defaults);

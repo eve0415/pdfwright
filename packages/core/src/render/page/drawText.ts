@@ -14,6 +14,7 @@ import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES } from '../../font/glyph/glyphOutline
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../../font/glyph/glyphPath.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
+import { mappedPoint } from '../path.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
 import { cutWarningText, quotedName } from './renderWarnings.ts';
@@ -28,8 +29,6 @@ export type GlyphShape =
       readonly program: string | Uint8Array | undefined;
     }
   | { readonly kind: 'box'; readonly box: readonly [number, number, number, number] };
-
-const mapPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
 /** A glyph path's subpaths mapped by `matrix`, each closed, quadratic curves raised to the cubics that trace them: control points p0 + 2/3 (q − p0) and p2 + 2/3 (q − p2). */
 export const glyphSubpaths = (path: GlyphPath, [a, b, c, d, e, f]: Matrix): ReadonlyArray<PathSubpath> => {
@@ -106,9 +105,9 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
     return { subpaths: glyphSubpaths(shape.path, matrix), fillRule: 'nonzero' };
   }
   const [left, bottom, right, top] = shape.box;
-  const corner = (x: number, y: number): PathSegment => ({ kind: 'line', end: mapPoint(matrix, x, y) });
+  const corner = (x: number, y: number): PathSegment => ({ kind: 'line', end: mappedPoint(matrix, x, y) });
   return {
-    subpaths: [{ start: mapPoint(matrix, left, bottom), segments: [corner(right, bottom), corner(right, top), corner(left, top)], closed: true }],
+    subpaths: [{ start: mappedPoint(matrix, left, bottom), segments: [corner(right, bottom), corner(right, top), corner(left, top)], closed: true }],
     fillRule: 'nonzero',
   };
 };

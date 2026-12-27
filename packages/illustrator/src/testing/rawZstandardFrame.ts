@@ -9,8 +9,8 @@ export const rawZstandardFrame = (content: Uint8Array, descriptor: number): Uint
   const flag = Math.floor(descriptor / 64);
   const sizeBytes = flag === 0 ? (singleSegment ? 1 : 0) : 2 ** flag;
   const size = sizeBytes === 2 ? content.length - 256 : content.length;
-  const sizeField = Array.from({ length: sizeBytes }, (_, index) => Math.floor(size / 256 ** index) % 256);
+  const sizeField = Array.from({ length: sizeBytes }, (_, index) => Math.floor(size / 2 ** (8 * index)) % 256);
   const blockHeader = content.length * 8 + 1;
-  const blockField = [0, 1, 2].map(index => Math.floor(blockHeader / 256 ** index) % 256);
+  const blockField = [0, 1, 2].map(index => Math.floor(blockHeader / 2 ** (8 * index)) % 256);
   return Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd, descriptor, ...(singleSegment ? [] : [0x58]), ...sizeField, ...blockField, ...content);
 };

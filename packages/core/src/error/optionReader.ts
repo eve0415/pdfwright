@@ -3,6 +3,9 @@ import type { InvalidArgumentReason } from './invalidArgumentError.ts';
 import { InvalidArgumentError } from './invalidArgumentError.ts';
 import { shownValue } from './shownValue.ts';
 
+/** Whether a value from a caller is an array, its items unknown rather than any. */
+export const isList = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
+
 /**
  * Reads the options of one call, as `unknown`, since a caller without type checking can pass anything.
  * Throughout the library an option that is undefined is absent and takes its default, and null is a value like any other, refused by every reader here: the readers give undefined for an absent option, so `reader.positive('maxGlyphs', options.maxGlyphs) ?? MAX_GLYPHS` applies a default.

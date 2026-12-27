@@ -5,7 +5,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { CarrierContent, CarrierVisitor } from './carrierContents.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
@@ -28,6 +28,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
+import { streamFilterNames } from '../filter/decodeStream.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
@@ -38,8 +39,9 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object
 import { inMemory } from '../object/publicObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
-import { chargeImage } from '../operation/operation.ts';
+import { chargeImage, currentMeter } from '../operation/operation.ts';
 
+import { compressedFilter } from './compressedFilter.ts';
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { grayImageRow, imageByteRows } from './imageRows.ts';
@@ -235,25 +237,13 @@ const operandDeviceSpace = (scan: MaskScan, resources: PdfDictionaryEntries, nam
   return nameEquals(space, 'DeviceGray') || nameEquals(space, 'G') ? 'DeviceGray' : undefined;
 };
 
-const filterName = (value: PdfObject | undefined): string | undefined => {
-  if (value?.kind === 'name') {
-    return nameOf(value);
-  }
-  if (value?.kind === 'array') {
-    return value.items.map(item => nameOf(item)).find(name => name === 'DCTDecode' || name === 'DCT' || name === 'JPXDecode');
-  }
-  return undefined;
-};
-
-const compressedRgbFilter = (filter: string | undefined): boolean => filter === 'DCTDecode' || filter === 'DCT' || filter === 'JPXDecode';
-
 const isCompressedRgb = (scan: MaskScan, value: PdfDirectObject | undefined, resources: PdfDictionaryEntries): boolean => {
   const image = scan.internals.objects.deref(value);
   if (image?.kind !== 'stream' || !nameEquals(scan.internals.objects.deref(image.dictionary.get(SUBTYPE)), 'Image')) {
     return false;
   }
-  const filter = filterName(scan.internals.objects.deref(image.dictionary.get(FILTER)));
-  if (!compressedRgbFilter(filter)) {
+  const filter = compressedFilter(streamFilterNames(image.dictionary.get(FILTER), item => scan.internals.objects.deref(item), currentMeter()));
+  if (filter === undefined) {
     return false;
   }
   const color = image.dictionary.get(COLOR_SPACE_ENTRY);
@@ -284,9 +274,9 @@ const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources:
     }
     if (operation.operator === 'BI' && operation.inlineImage !== undefined) {
       const parameters = inlineImageParameters(directValues(operation.inlineImage.parameters));
-      const filter = filterName(parameters.get('Filter'));
+      const filter = compressedFilter(streamFilterNames(parameters.get('Filter'), item => item, currentMeter()));
       const color = parameters.get('ColorSpace');
-      if (compressedRgbFilter(filter) && color !== undefined && spaceOf(scan, color, resources).kind === 'rgb') {
+      if (filter !== undefined && color !== undefined && spaceOf(scan, color, resources).kind === 'rgb') {
         throw new UnsupportedFeatureError('compressed RGB inline image in a luminosity mask', 'luminosity-compressed-rgb-image');
       }
     }

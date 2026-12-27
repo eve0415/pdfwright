@@ -12,16 +12,16 @@ import { ValidationError } from '../error/validationError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
 import { setFlateEncoded } from '../object/flateEncoded.ts';
-import { dictionaryOf, numbersOf } from '../object/objectValues.ts';
+import { dictionaryOf, latin1, numbersOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { deleteDiscarded } from './discardedObjects.ts';
 import { chooseOverprintNames } from './overprintResources.ts';
 import { scanPaint } from './paintScan.ts';
-import { referenceKey } from './resourceCarriers.ts';
 import { ResourceCopies } from './resourceCopies.ts';
 import { rewriteContentColors } from './rewriteContent.ts';
 
@@ -80,7 +80,7 @@ const categoryKey = (value: PdfDirectObject | undefined, resources: PdfDictionar
   if (category?.kind === 'reference') {
     return referenceKey(category);
   }
-  return value?.kind === 'reference' ? `${referenceKey(value)} ${new TextDecoder('latin1').decode(key)}` : undefined;
+  return value?.kind === 'reference' ? `${referenceKey(value)} ${latin1(key)}` : undefined;
 };
 
 const remembered = <T>(memo: Map<string, T>, key: string | undefined, find: () => T): T => {
@@ -182,8 +182,7 @@ const annotationColor = (scan: Scan, value: PdfDirectObject | undefined): PdfDir
   if (rgb.every(component => component === 0) && scan.options.pureBlack !== 'convert') {
     return pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(0), pdfInteger(1)]);
   }
-  const intent = scan.options.intent === undefined || scan.options.intent === 'document' ? 'relativeColorimetric' : scan.options.intent;
-  const transform = conversionTransform(scan.options, { kind: 'icc', profile: scan.options.sourceRgbProfile }, intent);
+  const transform = conversionTransform(scan.options, { kind: 'icc', profile: scan.options.sourceRgbProfile }, conversionIntent(scan.options));
   const result = new Float64Array(4);
   transform.convert(Float64Array.from(rgb), result);
   return pdfArray([...result].map(component => pdfReal(component)));

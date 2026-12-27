@@ -6,35 +6,13 @@ import { expect, it } from 'vitest';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { heldArrayBuffers, heldHeap } from '../testing/heldHeap.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
 import { defaultMaxRecoveredObjects, reconstructIndex as reconstructIndexRaw } from './recover.ts';
 
 const reconstructIndex = inOperationOf(reconstructIndexRaw);
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// Node's process.memoryUsage takes no arguments and returns an object.
-const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
-
-// The heap bytes, or the bytes of array buffers, still held after two collections; the node project starts its workers with --expose-gc.
-const heldBytes = (figure: 'heapUsed' | 'arrayBuffers' = 'heapUsed'): number => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  // Node defines globalThis.process with a getter.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
-  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
-  if (!isCollector(gc) || typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
-    throw new Error('the node project must expose gc and process.memoryUsage');
-  }
-  gc();
-  gc();
-  const bytes: unknown = Object.getOwnPropertyDescriptor(node.memoryUsage(), figure)?.value;
-  if (typeof bytes !== 'number') {
-    throw new TypeError(`process.memoryUsage gives no ${figure}`);
-  }
-  return bytes;
-};
 
 const context = {
   warn: (): void => {
@@ -60,7 +38,7 @@ it('holds at most about the first 1,024 warnings of a member span that a later m
     warnings++;
     // The heap at the first warning of member 11's parse, and at the first warning member 12 repeats, while the reading of the span is all that the warnings are held in.
     if (warning.objectNumber !== undefined && held[warning.objectNumber] === undefined) {
-      held[warning.objectNumber] = heldBytes();
+      held[warning.objectNumber] = heldHeap();
     }
   };
   reconstructIndex(new ByteSource(latin1Bytes(file)), { ...context, warn });
@@ -86,13 +64,13 @@ it('lets go of the spans it keeps of an object stream once every pair of copies 
     byteLength: bytes.length,
     read: (offset, target) => {
       if (offset <= last && last < offset + target.length) {
-        held.push(heldBytes('arrayBuffers'));
+        held.push(heldArrayBuffers());
       }
       target.set(bytes.subarray(offset, offset + target.length));
       return target.length;
     },
   };
-  const before = heldBytes('arrayBuffers');
+  const before = heldArrayBuffers();
   const { index, ambiguous } = reconstructIndex(new ByteSource(source, { pageBytes: 65_536, cacheBytes: 0 }), {
     ...context,
     maxDecodedBytes: 4_194_304,

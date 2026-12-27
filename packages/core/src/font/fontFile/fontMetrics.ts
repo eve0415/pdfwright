@@ -2,11 +2,9 @@ import type { ParseReason } from '../../error/parseError.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM, glyphHeaders } from '../trueType/glyphBounds.ts';
-import { locaOffsets, sfntReader } from '../trueType/sfnt.ts';
+import { locaOffsets, sfntReader, signed16 } from '../trueType/sfnt.ts';
 
 // The readers below take one table's bytes each and report a problem inside a table with the byte offset in that table, after inflating for a WOFF file.
-
-const signed = (value: number): number => (value >= 32_768 ? value - 65_536 : value);
 
 /** A table an OpenType font needs for glyph mapping, metrics and outlines; its absence throws ParseError with the reason `font-missing-` and its tag. */
 export type RequiredTable = 'CFF ' | 'cmap' | 'glyf' | 'head' | 'hhea' | 'hmtx' | 'loca' | 'maxp';
@@ -59,7 +57,7 @@ export const readHead = (table: Uint8Array): HeadTable => {
   if (format !== 0 && format !== 1) {
     throw invalid(`indexToLocFormat ${String(format)} is neither 0 nor 1`, 50);
   }
-  return { unitsPerEm, bbox: [signed(read.u16(36)), signed(read.u16(38)), signed(read.u16(40)), signed(read.u16(42))], longOffsets: format === 1 };
+  return { unitsPerEm, bbox: [signed16(read.u16(36)), signed16(read.u16(38)), signed16(read.u16(40)), signed16(read.u16(42))], longOffsets: format === 1 };
 };
 
 // OpenType 1.9.1, maxp: a font with TrueType outlines has version 1.0, 32 bytes long, and "fonts with CFF data must use Version 0.5 of this table", 6 bytes long; numGlyphs is at 4 in both. Glyph 0 is .notdef, so a font has at least one glyph.
@@ -95,7 +93,7 @@ export const readHhea = (table: Uint8Array, glyphCount: number): HheaTable => {
   if (longMetrics === 0 || longMetrics > glyphCount) {
     throw invalid(`numberOfHMetrics ${String(longMetrics)} is not from 1 to numGlyphs (${String(glyphCount)})`, 34);
   }
-  return { ascender: signed(read.u16(4)), descender: signed(read.u16(6)), lineGap: signed(read.u16(8)), longMetrics };
+  return { ascender: signed16(read.u16(4)), descender: signed16(read.u16(6)), lineGap: signed16(read.u16(8)), longMetrics };
 };
 
 /**
@@ -156,7 +154,7 @@ const readVerticalOrigins = (table: Uint8Array, glyphCount: number): ((glyph: nu
   if (read.u16(0) !== 1) {
     throw invalid('the VORG majorVersion is not 1', 0);
   }
-  const defaultOrigin = signed(read.u16(4));
+  const defaultOrigin = signed16(read.u16(4));
   const count = read.u16(6);
   // OpenType 1.9.1, VORG, vertOriginYMetrics: one record per listed glyphIndex, in strictly increasing order, so numVertOriginYMetrics cannot exceed numGlyphs.
   if (count > glyphCount) {
@@ -170,7 +168,7 @@ const readVerticalOrigins = (table: Uint8Array, glyphCount: number): ((glyph: nu
     if (glyph <= previous || glyph >= glyphCount) {
       throw invalid('VORG glyphIndex is out of order or beyond the last glyph', offset);
     }
-    origins.set(glyph, signed(read.u16(offset + 2)));
+    origins.set(glyph, signed16(read.u16(offset + 2)));
     previous = glyph;
   }
   // OpenType 1.9.1, VORG, defaultVertOriginY applies when no vertOriginY is listed for that glyphIndex.
@@ -217,7 +215,7 @@ export const readVerticalMetrics = (
   return glyph => {
     // OpenType 1.9.1, vmtx, advanceHeight: the last long record supplies the advance for every remaining glyph.
     const advanceHeight = metrics.u16(4 * Math.min(glyph, count - 1));
-    const topSideBearing = signed(metrics.u16(glyph < count ? 4 * glyph + 2 : bearings + 2 * (glyph - count)));
+    const topSideBearing = signed16(metrics.u16(glyph < count ? 4 * glyph + 2 : bearings + 2 * (glyph - count)));
     // OpenType 1.9.1, vmtx, Vertical origin and advance height: without VORG, the origin is yMax plus topSideBearing.
     const fromVorg = verticalOrigin?.(glyph);
     const top = fromVorg === undefined ? yMax?.(glyph) : undefined;
@@ -260,10 +258,10 @@ export const readOs2 = (table: Uint8Array): Os2Table => {
     weightClass: read.u16(4),
     fsType: read.u16(8),
     useTypoMetrics: version >= 4 && (read.u16(62) & 0x80) !== 0,
-    typo: table.length >= 78 ? { ascender: signed(read.u16(68)), descender: signed(read.u16(70)), lineGap: signed(read.u16(72)) } : undefined,
+    typo: table.length >= 78 ? { ascender: signed16(read.u16(68)), descender: signed16(read.u16(70)), lineGap: signed16(read.u16(72)) } : undefined,
     win: table.length >= 78 ? { ascent: read.u16(74), descent: read.u16(76) } : undefined,
-    xHeight: version >= 2 ? signed(read.u16(86)) : undefined,
-    capHeight: version >= 2 ? signed(read.u16(88)) : undefined,
+    xHeight: version >= 2 ? signed16(read.u16(86)) : undefined,
+    capHeight: version >= 2 ? signed16(read.u16(88)) : undefined,
   };
 };
 

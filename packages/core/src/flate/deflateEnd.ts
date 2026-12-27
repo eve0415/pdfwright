@@ -3,7 +3,7 @@ import type { DeflateBits } from './inflate.ts';
 
 import { ParseError } from '../error/parseError.ts';
 import { truncatedInputError } from '../error/truncatedInput.ts';
-import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { byteAt } from '../object/spanView.ts';
 
 import { huffmanEntry } from './huffman.ts';
@@ -129,7 +129,7 @@ export const deflateDataEnd = (bytes: ByteView, start: number): DataEnd => {
     const end = Math.ceil(bits.bitPosition / 8);
     return { end, reached: end };
   } catch (error: unknown) {
-    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    if (unreadable(error)) {
       return { end: undefined, reached: Math.min(bytes.length, Math.ceil(bits.bitPosition / 8)) };
     }
     throw error;

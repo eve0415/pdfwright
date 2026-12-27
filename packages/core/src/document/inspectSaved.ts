@@ -5,6 +5,7 @@ import type { SavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import { inflateZlib } from '../flate/inflate.ts';
+import { dictionaryOf, nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
@@ -25,7 +26,7 @@ export const resolved = (document: LoadedDocument, value: PdfObject | undefined)
 
 /** An entry of a dictionary or stream dictionary, with a reference followed. */
 export const entry = (document: LoadedDocument, value: PdfObject, key: string): PdfObject => {
-  const entries = value.kind === 'stream' ? value.dictionary : value.kind === 'dictionary' ? value.entries : undefined;
+  const entries = dictionaryOf(value);
   if (entries === undefined) {
     throw new Error(`a ${value.kind} has no ${key} entry`);
   }
@@ -34,7 +35,7 @@ export const entry = (document: LoadedDocument, value: PdfObject, key: string): 
 
 /** The keys of a dictionary or stream dictionary, in file order. */
 export const keys = (value: PdfObject): Array<string> => {
-  const entries = value.kind === 'stream' ? value.dictionary : value.kind === 'dictionary' ? value.entries : undefined;
+  const entries = dictionaryOf(value);
   return [...(entries?.entries() ?? [])].map(([key]) => latin1Text(key));
 };
 
@@ -52,7 +53,7 @@ export const streamBytes = (value: PdfObject): Uint8Array => {
     return heldContiguousBytes(value.data);
   }
   // ISO 32000-1:2008, 7.4.4: FlateDecode is the zlib/deflate filter.
-  if (filter.kind === 'name' && latin1Text(filter.bytes) === 'FlateDecode') {
+  if (nameEquals(filter, 'FlateDecode')) {
     return inflateZlib(heldContiguousBytes(value.data)).data;
   }
   throw new Error(`a stream with Filter ${objectText(filter)} is not FlateDecode`);

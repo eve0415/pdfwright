@@ -2,6 +2,7 @@ import type { TextString } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { referenceKey } from '../object/objectValues.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 
 /** Nested arrays of one Order tree, the Order array itself counting 1. */
@@ -53,8 +54,6 @@ interface Frame {
 
 const NO_CHILDREN: ReadonlyArray<OrderNode> = Object.freeze([]);
 
-const keyOf = ({ objectNumber, generation }: PdfReference): string => `${String(objectNumber)} ${String(generation)}`;
-
 const depthLimit = (): ResourceLimitError =>
   new ResourceLimitError('optional-content-order-depth', `an optional content Order nests more than ${String(MAX_ORDER_DEPTH)} arrays`);
 
@@ -105,7 +104,7 @@ export const readOptionalContentOrder = (value: PdfDirectObject | undefined, rea
   };
   // A frame for an array, a kept read for an indirect array read before, `cycle` for an array being read, or undefined for a value that is not an array.
   const open = (item: PdfDirectObject, depth: number): Frame | ArrayRead | 'cycle' | undefined => {
-    const key = item.kind === 'reference' ? keyOf(item) : undefined;
+    const key = item.kind === 'reference' ? referenceKey(item) : undefined;
     if (key !== undefined) {
       if (active.has(key)) {
         return 'cycle';
@@ -129,7 +128,7 @@ export const readOptionalContentOrder = (value: PdfDirectObject | undefined, rea
     reading.leftOut('not-array');
     return undefined;
   }
-  const stack: Array<Frame> = [frameOf(rootArray, value.kind === 'reference' ? keyOf(value) : undefined, 1)];
+  const stack: Array<Frame> = [frameOf(rootArray, value.kind === 'reference' ? referenceKey(value) : undefined, 1)];
   for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
     const item = frame.items[frame.index];
     if (item === undefined) {

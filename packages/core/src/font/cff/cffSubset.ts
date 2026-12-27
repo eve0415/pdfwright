@@ -2,6 +2,7 @@ import type { SubroutinePlan } from './cffSubroutines.ts';
 import type { CffIndex, CffLayout, CffOperator, CffPrivateDict } from './cffTable.ts';
 
 import { allocateBytes } from '../../error/allocation.ts';
+import { latin1Bytes } from '../../object/objectValues.ts';
 
 import {
   CHARSET,
@@ -124,8 +125,6 @@ const kept = (operators: ReadonlyMap<number, CffOperator>, keep: ReadonlySet<num
 
 const lengths = (objects: ReadonlyArray<Uint8Array>): Array<number> => objects.map(object => object.length);
 
-const asciiBytes = (text: string): Array<number> => Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
-
 const operatorsLength = (operators: ReadonlyArray<CffOperator>): number => operators.reduce((sum, operator) => sum + operator.end - operator.start, 0);
 
 /**
@@ -162,8 +161,8 @@ export const cffSubset = (
   const globalObjects = plan.globals.map(index => plan.charstring({ kind: 'global', index }));
   const charstrings = Array.from({ length: count }, (_, gid) => plan.charstring({ kind: 'glyph', index: glyphOf(gid) }));
 
-  const nameBytes = asciiBytes(name);
-  const strings = [asciiBytes('Adobe'), asciiBytes('Identity')];
+  const nameBytes = latin1Bytes(name);
+  const strings = [latin1Bytes('Adobe'), latin1Bytes('Identity')];
   const topOperators = kept(layout.topDict, FONT_OPERATORS);
   // ROS, whose Adobe and Identity are the strings of this font's String INDEX, and CIDCount; then charset, CharStrings, FDArray and FDSelect follow, each a five-byte offset.
   const rosBytes = [

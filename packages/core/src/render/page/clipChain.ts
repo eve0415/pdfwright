@@ -9,18 +9,29 @@ import type { GlyphShape, TextDrawer } from './drawText.ts';
 import type { FillSurface, FlatPart } from './pageRender.ts';
 import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
-import { multiply } from '../../content/matrix.ts';
+import { GLYPH_SPACE, multiply } from '../../content/matrix.ts';
 import { allocateBytes } from '../../error/allocation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
 import { pathBytes } from '../../font/glyph/glyphPath.ts';
-import { intersectMask } from '../clip.ts';
+import { clipBounds, intersectMask } from '../clip.ts';
 import { uniteBytes } from '../coverageBytes.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { guardBandPath } from '../guardBand.ts';
-import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, rectangle, subpathBytes } from '../path.ts';
+import {
+  HeldTally,
+  MAX_PATH_SEGMENTS,
+  bandPixels,
+  checkPoint,
+  intersectBounds,
+  pathBounds,
+  pixelBounds,
+  rectangle,
+  subpathBytes,
+  unionBounds,
+} from '../path.ts';
 
 import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
 import { shapePath } from './drawText.ts';
@@ -46,8 +57,6 @@ interface FlatGlyph {
 }
 
 const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
-
-const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
 
 // The bytes a text clip holds for each glyph's shape while its mask is built: the shape object, its box array and its slot in the array of shapes, about 130 bytes in V8 for a box and 58 for an outline.
 const KEPT_SHAPE_BYTES = 136;
@@ -211,11 +220,7 @@ export class ClipChain {
   // The box a node's mask covers: its own pixel box within the parent's rectangle, the parent's mask and the buffer.
   private maskBox(own: Bounds, parent: Clip): Bounds {
     const { target } = this.surface;
-    let box = intersectBounds(pixelBounds(parent.rect), pixelBounds(own));
-    if (parent.mask !== undefined) {
-      box = intersectBounds(box, parent.mask.bounds);
-    }
-    return intersectBounds(box, { left: 0, top: 0, right: target.width, bottom: target.height });
+    return intersectBounds(intersectBounds(clipBounds(parent), pixelBounds(own)), { left: 0, top: 0, right: target.width, bottom: target.height });
   }
 
   // Reserves and fills a mask over `box`, intersecting it with the parent's mask, and releases the reservation if filling throws.
@@ -461,15 +466,7 @@ export class ClipChain {
       }
       const box = controlBounds(subpaths);
       if (box !== undefined) {
-        union =
-          union === undefined
-            ? box
-            : {
-                left: Math.min(union.left, box.left),
-                top: Math.min(union.top, box.top),
-                right: Math.max(union.right, box.right),
-                bottom: Math.max(union.bottom, box.bottom),
-              };
+        union = union === undefined ? box : unionBounds(union, box);
       }
     }
     // When the only glyphs shown have no outlines, such as spaces, no clipping occurs; outlines that enclose no area clip to nothing.

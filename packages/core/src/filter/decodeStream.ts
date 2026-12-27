@@ -14,7 +14,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { copyDictionaryWith } from '../object/cloneObject.ts';
-import { nameIs } from '../object/nameBytes.ts';
+import { knownFilterName } from '../object/filterName.ts';
 import { latin1 } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import {
@@ -70,30 +70,6 @@ type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
-// ISO 32000-1:2008, 7.4.1, Table 6: the standard filters, each written as its name; and Table 94: the abbreviations for inline images, which readers accept in stream dictionaries too. Each spelling with the filter it names.
-const FILTER_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
-  ...['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'CCITTFaxDecode', 'JBIG2Decode', 'DCTDecode', 'JPXDecode', 'Crypt'].map(
-    name => [name, name] as const,
-  ),
-  ['AHx', 'ASCIIHexDecode'],
-  ['A85', 'ASCII85Decode'],
-  ['LZW', 'LZWDecode'],
-  ['Fl', 'FlateDecode'],
-  ['RL', 'RunLengthDecode'],
-  ['CCF', 'CCITTFaxDecode'],
-  ['DCT', 'DCTDecode'],
-];
-
-/** The bytes of the longest spelling of a filter Table 6 or Table 94 gives, RunLengthDecode: a filter name longer than this names no filter this library knows. */
-export const LONGEST_FILTER_NAME = 15;
-
-/** The filter Table 6 names for a filter name written as `bytes`, abbreviations of Table 94 expanded, or undefined for any other name: compared by length and then byte by byte, without decoding the name, so that a name of any length is judged in at most LONGEST_FILTER_NAME steps a spelling. */
-export const knownFilterName = (bytes: Uint8Array): string | undefined => {
-  if (bytes.length > LONGEST_FILTER_NAME) {
-    return undefined;
-  }
-  return FILTER_SPELLINGS.find(([spelling]) => nameIs(bytes, spelling))?.[1];
-};
 
 /** The most filters that decode a stream's data as a stream, so that the stages, which nest one in another, stay within any runtime's call stack. */
 export const MAX_FILTER_STAGES = 32;
@@ -227,6 +203,13 @@ export const borrowStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick
 /** Reads what `borrowStreamFilters` does, with a copy of each parameter dictionary for a caller of the library to own, whose values are charged as `copyFilters` charges them. */
 export const readStreamFilters = (stream: PdfStream, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<StreamFilter> =>
   copyFilters(borrowStreamFilters(stream, deref, meter), meter);
+
+/**
+ * The names a stream's or an inline image's Filter entry gives, in decoding order, each item read through `deref`, with an abbreviation expanded and a name that names no filter as an error quotes it; undefined for an item that is not a name, which a decode refuses.
+ * Each item of an array is charged VALUE_WEIGHT to `meter` before any is read. DecodeParms is not read.
+ */
+export const streamFilterNames = (filter: PdfDirectObject | undefined, deref: Deref, meter: Pick<WorkMeter, 'charge'>): ReadonlyArray<string | undefined> =>
+  asList(filter, deref, meter).map(item => (item?.kind === 'name' ? (knownFilterName(item.bytes) ?? quotedName(item.bytes)) : undefined));
 
 const resolveDecoderValues = (chain: ReadonlyArray<FilterLink>, deref: Deref): ReadonlyArray<PlannedFilter> =>
   planFilters(

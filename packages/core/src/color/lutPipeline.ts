@@ -3,10 +3,10 @@ import type { LutTag } from '../icc/iccProfile.ts';
 import type { Curve, Matrix3 } from '../icc/iccTags.ts';
 import type { CurveInputs } from './curve.ts';
 
+import { clipUnit } from '../number/clipUnit.ts';
+
 import { compileClut } from './clut.ts';
 import { compileCurve } from './curve.ts';
-
-const clip = (value: number): number => Math.min(1, Math.max(0, value));
 
 export const applyMatrix = (values: ReadonlyArray<number> | Float64Array, matrix: Matrix3, offset: ReadonlyArray<number> = [0, 0, 0]): Array<number> => [
   matrix[0] * (values[0] ?? 0) + matrix[1] * (values[1] ?? 0) + matrix[2] * (values[2] ?? 0) + (offset[0] ?? 0),
@@ -43,9 +43,9 @@ const matrixStep = (matrix: Matrix3, offset: ReadonlyArray<number>, clipped: boo
     const x = matrix[0] * v0 + matrix[1] * v1 + matrix[2] * v2 + o0;
     const y = matrix[3] * v0 + matrix[4] * v1 + matrix[5] * v2 + o1;
     const z = matrix[6] * v0 + matrix[7] * v1 + matrix[8] * v2 + o2;
-    output[0] = clipped ? clip(x) : x;
-    output[1] = clipped ? clip(y) : y;
-    output[2] = clipped ? clip(z) : z;
+    output[0] = clipped ? clipUnit(x) : x;
+    output[1] = clipped ? clipUnit(y) : y;
+    output[2] = clipped ? clipUnit(z) : z;
     return output;
   };
 };

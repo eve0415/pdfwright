@@ -1,5 +1,10 @@
 import type { PdfObject } from '../object/pdfObject.ts';
 
+import { pdfName } from '../object/pdfObject.ts';
+
+/** The keys of the appearances in an annotation's AP entry, normal, rollover and down (ISO 32000-1:2008, 12.5.5, Table 168). */
+export const APPEARANCE_STATES: ReadonlyArray<Uint8Array> = ['N', 'R', 'D'].map(state => pdfName(state).bytes);
+
 export interface AnnotationFlags {
   readonly hidden: boolean;
   readonly print: boolean;

@@ -25,7 +25,8 @@ export interface MeshSampleOptions {
   readonly maxBytes: number;
 }
 
-const sampleValue = (value: number, bits: number, range: { low: number; high: number }): number =>
+/** The value a field of `bits` bits stands for in the range of its Decode pair (ISO 32000-1:2008, 8.7.4.5.5). */
+export const sampleValue = (value: number, bits: number, range: { low: number; high: number }): number =>
   range.low + (value / (2 ** bits - 1)) * (range.high - range.low);
 
 const writeColor = (reader: MeshBitReader, writer: MeshBitWriter, options: MeshSampleOptions): void => {

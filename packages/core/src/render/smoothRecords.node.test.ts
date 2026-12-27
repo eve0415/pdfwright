@@ -3,37 +3,12 @@ import type { DevicePath, FlatPath, FlatSubpath, HeldRecords, PathSegment, Point
 
 import { expect, it } from 'vitest';
 
+import { heldBytes } from '../testing/heldHeap.ts';
+
 import { DashPattern } from './dash.ts';
 import { flattenPath } from './flatten.ts';
 import { FLAT_SUBPATH_BYTES, SMOOTH_RANGE_BYTES } from './path.ts';
 import { SMOOTH_LINE_BYTES, STROKE_LINE_BYTES, strokePath } from './stroke.ts';
-
-const isCollector = (value: unknown): value is () => void => typeof value === 'function';
-
-// Node's process.memoryUsage takes no arguments and returns an object.
-const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
-
-// The heap and ArrayBuffer bytes still held after two collections; the node project starts its workers with --expose-gc.
-const heldBytes = (): number => {
-  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
-  // Node defines globalThis.process with a getter.
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
-  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
-  if (!isCollector(gc) || typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
-    throw new Error('the node project must expose gc and process.memoryUsage');
-  }
-  gc();
-  gc();
-  const usage = node.memoryUsage();
-  if (!('heapUsed' in usage) || !('arrayBuffers' in usage)) {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  const { heapUsed, arrayBuffers } = usage;
-  if (typeof heapUsed !== 'number' || typeof arrayBuffers !== 'number') {
-    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
-  }
-  return heapUsed + arrayBuffers;
-};
 
 // The bytes `make` holds in what it returns, once it is made, measured while the result is still reachable.
 const bytesOf = <T>(make: () => T): { readonly bytes: number; readonly value: T } => {

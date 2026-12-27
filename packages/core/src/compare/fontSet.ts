@@ -1,4 +1,5 @@
 import type { PageEntry } from '../document/pageTree.ts';
+import type { LongNameKeys } from '../object/longNameKeys.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { UnreadableObject } from '../resourceGraph/walkResources.ts';
 import type { DocumentFonts } from './documentFonts.ts';
@@ -13,15 +14,15 @@ export interface FontSet {
   readonly unreadable: ReadonlyArray<UnreadableObject>;
 }
 
-/** The fonts a page uses, through its resources and its annotations' appearances. */
-export const fontSet = (fonts: DocumentFonts, page: PageEntry, resources: PdfDirectObject | undefined): FontSet => {
+/** The fonts a page uses, through its resources and its annotations' appearances, each under the key `keys` gives its identity, whose BaseFont can be a name of any length. */
+export const fontSet = (fonts: DocumentFonts, page: PageEntry, resources: PdfDirectObject | undefined, keys: LongNameKeys): FontSet => {
   const found = new Map<string, FontIdentity>();
   const unreadable = walkResources(fonts.document, page, {
     resources,
     tolerateStreamResolutionDepth: true,
     font: ({ dictionary, value }) => {
       const identity = fonts.identity(dictionary, value);
-      found.set(JSON.stringify(identity), identity);
+      found.set(keys.keyOf(JSON.stringify(identity)), identity);
     },
   });
   return { fonts: found, unreadable };

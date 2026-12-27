@@ -6,6 +6,7 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { CompressedFilter } from './compressedFilter.ts';
 import type { InlineEntries } from './inlineImageEntries.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 import type { SourceSpace } from './sourceSpace.ts';
@@ -16,16 +17,18 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { knownFilterName } from '../filter/decodeStream.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { createDeflateStream, deflateZlib } from '../flate/deflate.ts';
 import { decodeJpegRows } from '../jpeg/decodeJpeg.ts';
+import { knownFilterName } from '../object/filterName.ts';
 import { latin1, nameEquals } from '../object/objectValues.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { chargeImage } from '../operation/operation.ts';
 import { serializeValue } from '../serialize/serializeObject.ts';
 
+import { compressedFilter } from './compressedFilter.ts';
+import { conversionIntent } from './conversionIntent.ts';
 import { conversionTransform } from './conversionTransforms.ts';
 import { chargedRows, drainRows } from './drainRows.ts';
 import { convertImageRow, imageByteRows } from './imageRows.ts';
@@ -87,11 +90,8 @@ const invalid = (detail: string): never => {
 
 /** The intent that the samples are converted with: that of the options, or with `document` that of the image's own Intent entry, which "shall override" the one in the graphics state (ISO 32000-1:2008, 8.9.5, Table 89). */
 const imageIntent = ({ options, intent }: InlineConfig, entries: InlineEntries): RenderingIntent => {
-  if (options.intent !== undefined && options.intent !== 'document') {
-    return options.intent;
-  }
   const own = entries.value('Intent');
-  return own?.kind === 'name' ? namedIntent(own.bytes) : intent;
+  return conversionIntent(options, own?.kind === 'name' ? namedIntent(own.bytes) : intent);
 };
 
 const carriedEntries = (entries: InlineEntries, keys: ReadonlyArray<CarriedEntry[0]>): ReadonlyArray<CarriedEntry> =>
@@ -227,7 +227,12 @@ const filterItems = (entries: InlineEntries): ReadonlyArray<PdfDirectObject> => 
 const compressedImage = (
   config: InlineConfig,
   entries: InlineEntries,
-  encoding: { readonly filters: ReadonlyArray<PdfDirectObject>; readonly compressed: string; readonly space: ConvertedSpace; readonly device: boolean },
+  encoding: {
+    readonly filters: ReadonlyArray<PdfDirectObject>;
+    readonly compressed: CompressedFilter;
+    readonly space: ConvertedSpace;
+    readonly device: boolean;
+  },
 ): ConvertedInlineImage | undefined => {
   const { image, options } = config;
   const { filters, compressed, space, device } = encoding;
@@ -235,7 +240,7 @@ const compressedImage = (
     throw new UnsupportedFeatureError('compressed RGB inline image conversion is unavailable', 'compressed-rgb-image');
   }
   if (options.compressedRgbImages === 'transcode') {
-    if (filters.length !== 1 || (compressed !== 'DCT' && compressed !== 'DCTDecode')) {
+    if (filters.length !== 1 || compressed !== 'DCTDecode') {
       throw new UnsupportedFeatureError('only a single DCTDecode inline filter can be transcoded', 'compressed-rgb-image');
     }
     return transcodeCompressedInline(config, entries, space);
@@ -297,9 +302,7 @@ export const convertInlineImage = (config: InlineConfig): ConvertedInlineImage |
     return undefined;
   }
   const filters = filterItems(entries);
-  const compressed = filters
-    .map(item => (item.kind === 'name' ? latin1(item.bytes) : ''))
-    .find(name => name === 'DCT' || name === 'DCTDecode' || name === 'JPXDecode');
+  const compressed = compressedFilter(filters.map(item => (item.kind === 'name' ? knownFilterName(item.bytes) : undefined)));
   if (compressed !== undefined) {
     return compressedImage(config, entries, { filters, compressed, space, device });
   }

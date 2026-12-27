@@ -5,6 +5,8 @@ import { nameEquals, numberOf } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 
+import { BLEND_MODES } from './blendModes.ts';
+
 const BLEND_MODE = pdfName('BM').bytes;
 const FILL_ALPHA = pdfName('ca').bytes;
 const STROKE_ALPHA = pdfName('CA').bytes;
@@ -21,29 +23,11 @@ export interface Compositing {
   readonly softMask: boolean;
 }
 
-// ISO 32000-1:2008, 11.3.5, Tables 136 and 137: the standard blend modes.
-const BLEND_MODES = [
-  'Normal',
-  'Compatible',
-  'Multiply',
-  'Screen',
-  'Overlay',
-  'Darken',
-  'Lighten',
-  'ColorDodge',
-  'ColorBurn',
-  'HardLight',
-  'SoftLight',
-  'Difference',
-  'Exclusion',
-  'Hue',
-  'Saturation',
-  'Color',
-  'Luminosity',
-];
+// ISO 32000-1:2008, 11.3.5.2, Table 136: Compatible is Normal under an older name.
+const READ_BLEND_MODES: ReadonlyArray<string> = [...BLEND_MODES, 'Compatible'];
 
 /** The standard blend mode a name gives, undefined for anything else. A name of any length, which many graphics state dictionaries may refer to, is compared without being decoded. */
-export const blendModeOf = (value: PdfObject | undefined): string | undefined => BLEND_MODES.find(mode => nameEquals(value, mode));
+export const blendModeOf = (value: PdfObject | undefined): string | undefined => READ_BLEND_MODES.find(mode => nameEquals(value, mode));
 
 // ISO 32000-1:2008, 11.3.5.2, Table 136 makes Compatible the same as Normal, which a mode that no reader recognises is drawn as.
 const isBlend = (mode: string | undefined): boolean => mode !== undefined && mode !== 'Normal' && mode !== 'Compatible';
