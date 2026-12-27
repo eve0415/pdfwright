@@ -12,6 +12,7 @@ import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { originalValue } from '../save/originalValue.ts';
 
+import { untilEdited } from './untilEdited.ts';
 import { summarizeSource, ValueGraph } from './valueGraph.ts';
 import { findingDifference, rootPlace, withPath } from './valuePlace.ts';
 
@@ -96,12 +97,13 @@ export class PieceInfos {
   private readonly sides: GraphContext;
   private readonly areas: ReadonlySet<DifferenceArea>;
   /** What differs among the dates of the applications of each pair of indirect PieceInfo dictionaries, which many owners can share. */
-  private readonly dates = new Map<string, ReadonlyArray<PieceFinding>>();
+  private readonly dates: () => Map<string, ReadonlyArray<PieceFinding>>;
 
   /** Of the areas, `pieceInfo` and `lastModified` choose what is found; values that cannot be parsed are found for either. */
   constructor(sides: GraphContext, areas: ReadonlySet<DifferenceArea>) {
     this.sides = sides;
     this.areas = areas;
+    this.dates = untilEdited([sides.a.objects, sides.b.objects], () => new Map<string, ReadonlyArray<PieceFinding>>());
   }
 
   compare(owner: OwnerPair, report: ReportFinding): void {
@@ -156,7 +158,8 @@ export class PieceInfos {
   private applicationDates(pieces: Pieces, report: ReportFinding): void {
     const [pieceA, pieceB] = pieces;
     const key = pieceA?.kind === 'reference' && pieceB?.kind === 'reference' ? `${referenceKey(pieceA)}|${referenceKey(pieceB)}` : undefined;
-    const known = key === undefined ? undefined : this.dates.get(key);
+    const dates = this.dates();
+    const known = key === undefined ? undefined : dates.get(key);
     if (known !== undefined) {
       chargeItems(known.length);
       for (const found of known) {
@@ -179,7 +182,7 @@ export class PieceInfos {
       }
     }
     if (key !== undefined) {
-      this.dates.set(key, findings);
+      dates.set(key, findings);
     }
   }
 }

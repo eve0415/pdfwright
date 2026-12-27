@@ -29,6 +29,7 @@ import { OperationWalk, sameOperations } from './contentTokens.ts';
 import { decodeToImageData } from './decodedStream.ts';
 import { duplicateKeys, NO_DUPLICATES, visitUnsharedDuplicates } from './duplicateKeys.ts';
 import { followReferences } from './followReferences.ts';
+import { untilEdited } from './untilEdited.ts';
 import { linkPlace, rootPlace } from './valuePlace.ts';
 
 export interface Mismatch {
@@ -87,6 +88,14 @@ const encodedDigest = (data: StreamBytes, producer: StreamProducer | undefined, 
   return { length, digest: hash.digest() };
 };
 
+/** Whether the data of two streams is stored the same. Data compared is counted before it is read, unless the lengths tell it apart. */
+export const sameStoredData = (storedBytes: StoredBytes, left: StreamBytes, right: StreamBytes): boolean => {
+  if (left !== right && left.byteLength === right.byteLength) {
+    storedBytes.read(left.byteLength);
+  }
+  return sameStreamBytes(left, right);
+};
+
 // The stored data of two streams, or what a document will write for one that it produces on save.
 const storedData = (
   { a, b, storedBytes }: Pick<GraphContext, 'a' | 'b' | 'storedBytes'>,
@@ -95,10 +104,7 @@ const storedData = (
   const producedA = a.objects.producerFor(left);
   const producedB = b.objects.producerFor(right);
   if (producedA === undefined && producedB === undefined) {
-    if (left.data !== right.data && left.data.byteLength === right.data.byteLength) {
-      storedBytes.read(left.data.byteLength);
-    }
-    return { produced: false, a: left.data.byteLength, b: right.data.byteLength, same: sameStreamBytes(left.data, right.data) };
+    return { produced: false, a: left.data.byteLength, b: right.data.byteLength, same: sameStoredData(storedBytes, left.data, right.data) };
   }
   const digestA = encodedDigest(left.data, producedA, storedBytes);
   const digestB = encodedDigest(right.data, producedB, storedBytes);
@@ -186,6 +192,8 @@ interface Pair {
   readonly place: PairPlace;
   /** Its position in the order the walk opened pairs. */
   readonly index: number;
+  /** The pairs it was opened among, which an edit made since has put out of use. */
+  readonly among: Pairs;
   /** How many findings of unfinished components came before it. */
   readonly foundBefore: number;
   /** The lowest index of an unfinished pair that it leads back to. */
@@ -243,7 +251,7 @@ class SiteNames {
 }
 
 /**
- * Charges the bytes of strings, names, dictionary keys and stream data compared or hashed as stored, past an allowance of `free` bytes that the length of both files gives: comparing every one of them once costs less than reading the files did, but any number of pairs can hold the same one (CWE-770).
+ * Charges bytes compared or hashed past an allowance of `free` bytes that reading or decoding them has paid for: comparing every one of them once costs less than that did, but any number of pairs can hold the same one (CWE-770).
  */
 export class StoredBytes {
   private free: number;
@@ -267,9 +275,12 @@ export interface GraphContext {
   readonly b: DocumentInternals;
   readonly pagesA: ReadonlyMap<string, number>;
   readonly pagesB: ReadonlyMap<string, number>;
-  /** The pairs compared so far in each mode, so that an object many pages share is compared once. */
-  readonly pairs: Readonly<Record<GraphMode, Pairs>>;
+  /** The pairs compared in each mode since either document was last edited, so that an object many pages share is compared once. */
+  readonly pairs: () => Readonly<Record<GraphMode, Pairs>>;
+  /** The pairs of content streams found stored the same since either document was last edited, by the references to them, so that a stream many pages share is compared once. */
+  readonly storedContent: () => Set<string>;
   readonly sites: SiteNames;
+  /** Counts the strings, names, dictionary keys and stream data compared or hashed as stored, free up to the length of both files. */
   readonly storedBytes: StoredBytes;
 }
 
@@ -278,7 +289,8 @@ export const graphContext = (a: DocumentInternals, b: DocumentInternals): GraphC
   b,
   pagesA: pageNumbers(a),
   pagesB: pageNumbers(b),
-  pairs: { value: new Map(), raw: new Map(), exact: new Map() },
+  pairs: untilEdited([a.objects, b.objects], () => ({ value: new Map(), raw: new Map(), exact: new Map() })),
+  storedContent: untilEdited([a.objects, b.objects], () => new Set<string>()),
   sites: new SiteNames(),
   storedBytes: new StoredBytes(a.objects.store.source.length + b.objects.store.source.length),
 });
@@ -335,7 +347,7 @@ export class ValueGraph {
   private readonly context: GraphContext;
   private readonly report: GraphReport;
   private readonly mode: GraphMode;
-  private readonly pairs: Pairs;
+  private pairs: Pairs;
   private readonly tasks: Array<Task> = [];
   /** The pairs being compared, innermost last. */
   private readonly open: Array<Pair> = [];
@@ -352,7 +364,7 @@ export class ValueGraph {
   constructor(context: GraphContext, report: GraphReport, mode: GraphMode = 'value') {
     this.context = context;
     this.mode = mode;
-    this.pairs = context.pairs[mode];
+    this.pairs = context.pairs()[mode];
     this.report = report;
   }
 
@@ -483,6 +495,18 @@ export class ValueGraph {
     return a === undefined || b === undefined ? undefined : [a, b];
   }
 
+  // The pairs compared so far. After an edit they are other ones, among which the pairs this walk has not finished are still known, so that a cycle ends.
+  private known(): Pairs {
+    const pairs = this.context.pairs()[this.mode];
+    if (pairs !== this.pairs) {
+      for (const pair of this.unfinished) {
+        pairs.set(pair.key, pair);
+      }
+      this.pairs = pairs;
+    }
+    return pairs;
+  }
+
   // The place from which to compare a pair, or undefined when it needs no comparing; a pair that many places can lead to is opened, and closed once everything it leads to has been compared.
   private enter([left, right]: readonly [Value, Value], place: Place, role: Role | undefined): Place | undefined {
     const sites = this.sites(left, right, place);
@@ -491,7 +515,8 @@ export class ValueGraph {
     }
     // A stream is compared as content in one role and by its bytes in another, and a dictionary with its LastModified or without it.
     const key = [...sites, role].join('|');
-    const known = this.pairs.get(key);
+    const pairs = this.known();
+    const known = pairs.get(key);
     if (known === EQUAL) {
       return undefined;
     }
@@ -503,11 +528,12 @@ export class ValueGraph {
       key,
       place: { kind: 'pair', from: place, sites, up: undefined, component: undefined },
       index: this.opened,
+      among: pairs,
       foundBefore: this.found.length,
       lowest: this.opened,
     };
     this.opened++;
-    this.pairs.set(key, pair);
+    pairs.set(key, pair);
     this.open.push(pair);
     this.unfinished.push(pair);
     this.tasks.push({ kind: 'close' });
@@ -575,10 +601,17 @@ export class ValueGraph {
     // The pairs opened since the first pair of the component that are not finished yet are the component.
     const component = { found: this.found.splice(pair.foundBefore) };
     const equal = component.found.length === 0;
+    const pairs = this.known();
+    // Every other pair of the component was opened after this one.
+    const edited = pair.among !== pairs;
     for (let member = this.unfinished.pop(); member !== undefined; member = member === pair ? undefined : this.unfinished.pop()) {
-      if (equal) {
-        this.pairs.set(member.key, EQUAL);
-      } else {
+      if (edited) {
+        // What was read before the edit says nothing about the values now, so the pair is compared again where it is next met.
+        pairs.delete(member.key);
+      } else if (equal) {
+        pairs.set(member.key, EQUAL);
+      }
+      if (!equal) {
         member.place.component = component;
       }
     }
