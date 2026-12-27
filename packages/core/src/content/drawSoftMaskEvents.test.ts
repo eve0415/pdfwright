@@ -1,6 +1,7 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
-import type { DrawEvent, InterpretOptions } from './interpreter.ts';
+import type { DrawEvent } from './contentEvents.ts';
+import type { InterpretOptions } from './interpretOptions.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -8,7 +9,8 @@ import { inOperation } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { interpretPage, ownPaintAlpha, paintAlpha } from './interpreter.ts';
+import { ownPaintAlpha, paintAlpha } from './contentEvents.ts';
+import { interpretPage } from './interpreter.ts';
 
 const form = (number: number, dictionary: string, content: string): TestObject => ({
   number,

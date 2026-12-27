@@ -1,5 +1,5 @@
 import type { FormDraw } from './formMemo.ts';
-import type { ColorSpaceUse, GraphicsState, PatternUse } from './interpreter.ts';
+import type { ColorSpaceUse, GraphicsState, PatternUse } from './graphicsState.ts';
 
 import { describe, expect, it } from 'vitest';
 

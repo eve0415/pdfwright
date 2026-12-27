@@ -1,4 +1,4 @@
-import type { DrawGlyph } from '../../content/interpreter.ts';
+import type { DrawGlyph } from '../../content/shownGlyphs.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { GlyphOutline } from '../../font/fontFile/parseOpenTypeFont.ts';

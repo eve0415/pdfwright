@@ -99,12 +99,17 @@ describe('font writer reachability', () => {
               'filterLayers.ts',
               'groupValue.ts',
               'layerArray.ts',
+              'layerPlan.ts',
+              'layerResources.ts',
               'mergeOptionalContent.ts',
               'oncePerObject.ts',
               'placePage.ts',
               'placementHost.ts',
+              'resourceCopies.ts',
               'resourceNames.ts',
+              'resourceObjects.ts',
               'selectedLayers.ts',
+              'unfilteredStreams.ts',
             ]
               .map(file => path.join(PLACE, file))
               .toSorted()

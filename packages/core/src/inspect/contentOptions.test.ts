@@ -1,4 +1,4 @@
-import type { AnnotationSelection } from '../content/interpreter.ts';
+import type { AnnotationSelection } from '../content/interpretOptions.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 
 import { describe, expect, it } from 'vitest';

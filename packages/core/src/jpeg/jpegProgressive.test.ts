@@ -8,7 +8,8 @@ import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { dht, dqt, dri, entropyBytes, segment } from '../testing/jpegFixture.ts';
 
-import { decodeJpeg, inverseDct } from './decodeJpeg.ts';
+import { decodeJpeg } from './decodeJpeg.ts';
+import { inverseDct } from './testing/inverseDct.ts';
 
 // ITU-T T.81 (1992), B.2.2: P, Y, X, Nf, then Ci, Hi and Vi, Tqi for each component; SOF2 by default.
 const sof = (height: number, width: number, components: ReadonlyArray<ReadonlyArray<number>>, marker = 0xc2): Array<number> =>

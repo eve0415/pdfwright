@@ -8,7 +8,7 @@ import type { FontCache, FontCacheHeld, FontDiagnostics } from './fontCache.ts';
 import type { FontDropListener, SharedLoadContext } from './fontKeeping.ts';
 import type { FontModel } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
-import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency } from './loadFont.ts';
+import type { CidMetrics, LoadContext, MetricsSlot, ReadRecorder, Residency } from './loadContext.ts';
 
 import { HeldMirror, TakenCount } from '../error/heldCount.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -17,7 +17,8 @@ import { DirectFontValues } from './directFontValues.ts';
 import { instanceKey } from './drawFont.ts';
 import { DroppedFontRecords } from './droppedFontRecords.ts';
 import { DropListeners, sharedLoadContext } from './fontKeeping.ts';
-import { BYTES_OBJECT_BYTES, loadFont } from './loadFont.ts';
+import { loadFont } from './loadFont.ts';
+import { BYTES_OBJECT_BYTES } from './modelBytes.ts';
 import { ReadSet } from './readSet.ts';
 
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */

@@ -1,6 +1,6 @@
 import type { FontModel } from '../font/fontModel.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { DrawClip } from './interpreter.ts';
+import type { DrawClip } from './graphicsState.ts';
 
 import { describe, expect, it } from 'vitest';
 

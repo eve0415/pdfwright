@@ -1,5 +1,5 @@
 import type { Quad } from '../../content/clip.ts';
-import type { CoverEvent } from '../../content/interpreter.ts';
+import type { CoverEvent } from '../../content/contentEvents.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';

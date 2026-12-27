@@ -6,9 +6,10 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderedPage } from '../renderPage.ts';
-import type { ColourMode, RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
+import type { Painted } from '../testing/paintedSpaces.ts';
+import type { RenderColourWarning, RenderColoursOptions } from './renderColour.ts';
+import type { ColourMode, RenderSpace } from './renderSpace.ts';
 
-import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import publishedCmykBytes from '../../../../../tests/fixtures/icc/CGATS001Compat-v2-micro.icc?icc-bytes';
@@ -21,7 +22,6 @@ import { srgbColorSource } from '../../color/srgbSource.ts';
 import { interpretPage } from '../../content/interpreter.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../../error/invalidProfileError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -37,10 +37,11 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { loadMisplaced } from '../../testing/unreadableContent.ts';
 import { chargedFunction } from '../functionBuild.ts';
 import { renderPage } from '../renderPage.ts';
+import { converter, hex, iccStream, paintsOf, rgb, row } from '../testing/paintedSpaces.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 import { OmittedColorants } from './omittedColorants.ts';
-import { RenderColours, rowCacheSlots } from './renderColour.ts';
+import { RenderColours } from './renderColour.ts';
 
 // LittleCMS 2.16 values below come from `transicc -i <profile> -o tests/fixtures/icc/sRGB2014.icc -t 1 -b -n` (relative colorimetric with black point compensation), CMYK entered in percent and RGB and gray from 0 to 255, each rounded to the nearest level.
 // CMYK 30 60 10 5 through each candidate profile, and the formula of ISO 32000-1:2008, 10.3.5 (R = 1 − min(1, C + K) and so on), differ by more than two levels in some channel between any two of them.
@@ -67,49 +68,12 @@ const labDataProfile = iccProfileBytes({
   pcs: 'Lab ',
   tags: [['A2B0', matrixLutTag('mAB ', [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])]],
 });
-const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-const iccStream = (number: number, components: number, bytes: Uint8Array, entries = ''): TestObject => ({
-  number,
-  body: streamBody(`/N ${String(components)}${entries}/Filter/ASCIIHexDecode`, `${hex(bytes)}>`),
-});
 // What an ICCBased space counts for reading its array, [/ICCBased n 0 R], the array and its 2 values with 8 bytes of name, and its profile stream's dictionary of N, Filter and Length as `iccStream` writes it: 352 bytes for the dictionary, 64 and a byte of name for each key and 160 and a byte of name for each value.
 const ICC_SPACE = 160 + 160 + 8 + 160;
 const ICC_STREAM = 352 + 3 * 64 + (1 + 6 + 6) + 3 * 160 + 14;
 const outputIntents = (...intents: ReadonlyArray<readonly [subtype: string, profile: number]>): string =>
   `/OutputIntents[${intents.map(([subtype, profile]) => `<</Type/OutputIntent/S/${subtype}/OutputConditionIdentifier(Test)/DestOutputProfile ${String(profile)} 0 R>>`).join(' ')}]`;
 
-interface Painted {
-  readonly space: RenderSpace;
-  readonly components: ReadonlyArray<number>;
-}
-
-// The fill space and colour of each fill a page paints, resolved as a renderer resolves them, with the warnings resolving gave.
-const paintsOf = (
-  input: TextPdf,
-  options?: RenderColoursOptions,
-): { readonly paints: Array<Painted>; readonly warnings: ReadonlyArray<RenderColourWarning>; readonly colours: RenderColours } =>
-  inOperation(() => {
-    const document = loadDocument(textPdfBytes(input));
-    const internals = internalsOf(document);
-    if (internals === undefined) {
-      throw new Error('the document has no internals');
-    }
-    const colours = new RenderColours(internals, options);
-    const paints: Array<Painted> = [];
-    interpretPage(internals, 0, {
-      paint: event => {
-        const [use] = event.colorSpaces;
-        // The page's own paints, not those of a tiling pattern's cell.
-        if (use !== undefined && event.context.sources.length === 1) {
-          paints.push({ space: colours.resolve(use.space, event.resources), components: use.components });
-        }
-        return undefined;
-      },
-    });
-    return { paints, warnings: colours.warnings, colours };
-  });
-
-const rgb = (value: number): Array<number> => [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
 // A paint's colour, converted inside an operation, as a renderer converts it, since tint transforms charge it.
 const shown = ({ space, components }: Painted): Array<number> | string =>
   space.kind === 'colour' ? inOperation(() => rgb(space.toSrgb(components))) : space.kind;
@@ -133,36 +97,6 @@ const nested = (depth: number): Array<TestObject> =>
 // The space of the one fill of a page whose colour space is P, nested `depth` deep.
 const nestedSpace = (depth: number): RenderSpace | undefined =>
   paintsOf({ pages: [{ content: '/P cs 0 0 1 1 re f', resources: '/ColorSpace<</P 100 0 R>>' }], objects: nested(depth) }).paints[0]?.space;
-
-const converter = (
-  content: string,
-  resources = '',
-  objects: ReadonlyArray<TestObject> = [],
-  options?: RenderColoursOptions,
-): Extract<RenderSpace, { kind: 'colour' }> => {
-  const space = paintsOf({ pages: [{ content, resources }], objects }, options).paints[0]?.space;
-  if (space?.kind !== 'colour') {
-    throw new Error('the space converts no colours');
-  }
-  return space;
-};
-const row = (
-  space: Extract<RenderSpace, { kind: 'colour' }>,
-  decode: ReadonlyArray<number> | undefined,
-  bits: number,
-  samples: ReadonlyArray<number>,
-): Array<Array<number>> => {
-  const pixels = samples.length / space.components;
-  // Alpha bytes start at 7 and must stay so.
-  const output = new Uint8Array(pixels * 4).fill(7);
-  inOperation(() => {
-    space.rows(decode, bits)(Uint8Array.from(samples), output, pixels);
-  });
-  return Array.from({ length: pixels }, (_, pixel) => [...output.subarray(pixel * 4, pixel * 4 + 4)]);
-};
-
-// The slot of a row converter's cache that a key of up to four sample bytes falls in.
-const slot = (key: number): number => Math.imul(key, 0x9e_37_79_b1) >>> 16;
 
 // The processed bytes converting each tint in `space` charges, in one operation.
 const charges = (space: Extract<RenderSpace, { kind: 'colour' }>, tints: ReadonlyArray<number>): Array<number> =>
@@ -1716,111 +1650,10 @@ describe('black point compensation', () => {
   });
 });
 
-// The pixel of entry `index` of a 16-entry lookup whose entry i is i × 17, 255 − i × 17 and 0.
-const entry = (index: number): Array<number> => [index * 17, 255 - index * 17, 0, 7];
-
 // An ICCBased profile stream, object 100, of four bytes that are no profile, with `entries` in its dictionary.
 const unusableProfile = (entries: string): TestObject => ({ number: 100, body: streamBody(entries, '0000') });
 
 describe('sample rows', () => {
-  it('maps samples through Decode before converting them', () => {
-    const gray = converter('0 g 0 0 1 1 re f');
-    // ISO 32000-1:2008, 8.9.5.2: 1-bit samples with Decode [1 0] are white for 0 and black for 1; 2-bit sample 1 with Decode [0 1] is 1/3, 85.
-    expect([row(gray, [1, 0], 1, [0, 1]), row(gray, [0, 1], 2, [1])]).toStrictEqual([
-      [
-        [255, 255, 255, 7],
-        [0, 0, 0, 7],
-      ],
-      [[85, 85, 85, 7]],
-    ]);
-  });
-
-  it('maps samples through the default Decode, 0 to 2^n − 1 for an Indexed space and the component ranges otherwise', () => {
-    // 8-bit samples 0, 1 and 2 are indices 0, 1 and 2, where Decode [0 hival] would map sample 2 to 2 × 2 / 255, index 0; a DeviceGray sample of 51 is 0.2.
-    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', '/ColorSpace<</I[/Indexed/DeviceRGB 2<ff000000ff003366cc>]>>');
-    expect(row(indexed, undefined, 8, [0, 1, 2])).toStrictEqual([
-      [255, 0, 0, 7],
-      [0, 255, 0, 7],
-      [51, 102, 204, 7],
-    ]);
-    expect(row(converter('0 g 0 0 1 1 re f'), undefined, 8, [51])).toStrictEqual([[51, 51, 51, 7]]);
-  });
-
-  it('maps 1, 2 and 4-bit Indexed samples through the default Decode, 0 to 2^n − 1', () => {
-    // 16 entries, entry i being i × 17, 255 − i × 17 and 0; Decode [0 2^n] would map 1-bit sample 1 to index 2, 2-bit sample 2 to 3 and 4-bit sample 8 to 9.
-    const lookup = Array.from(
-      { length: 16 },
-      (_, entry) => `${(entry * 17).toString(16).padStart(2, '0')}${(255 - entry * 17).toString(16).padStart(2, '0')}00`,
-    ).join('');
-    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', `/ColorSpace<</I[/Indexed/DeviceRGB 15<${lookup}>]>>`);
-    expect([row(indexed, undefined, 1, [0, 1]), row(indexed, undefined, 2, [1, 2, 3]), row(indexed, undefined, 4, [7, 8, 15])]).toStrictEqual([
-      [entry(0), entry(1)],
-      [entry(1), entry(2), entry(3)],
-      [entry(7), entry(8), entry(15)],
-    ]);
-  });
-
-  it('maps Indexed samples through a Decode given for them rather than the default', () => {
-    // Decode [3 0] at 2 bits maps samples 0, 1 and 3 to indices 3, 2 and 0, where the default would keep them.
-    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', '/ColorSpace<</I[/Indexed/DeviceRGB 3<ff000000ff000000ff3366cc>]>>');
-    expect(row(indexed, [3, 0], 2, [0, 1, 3])).toStrictEqual([
-      [51, 102, 204, 7],
-      [0, 0, 255, 7],
-      [255, 0, 0, 7],
-    ]);
-  });
-
-  it('reads Indexed samples as indices', () => {
-    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', '/ColorSpace<</I[/Indexed/DeviceRGB 2<ff000000ff003366cc>]>>');
-    expect(row(indexed, [0, 3], 2, [2, 0, 3])).toStrictEqual([
-      [51, 102, 204, 7],
-      [255, 0, 0, 7],
-      [51, 102, 204, 7],
-    ]);
-  });
-
-  describe('row cache slots', () => {
-    it.each([
-      [undefined, 65_536],
-      [0, 64],
-      [32, 64],
-      [33, 128],
-      [64, 128],
-      [65, 256],
-      [32_767, 65_536],
-      [32_768, 65_536],
-      [1e9, 65_536],
-    ])('keeps a cache of the power of two at least twice %s pixels, from 64 to 65,536 slots: %s', (pixels, slots) => {
-      expect(rowCacheSlots(pixels)).toBe(slots);
-    });
-
-    it('converts alike through the smallest and the largest cache, calling beforeConversion before each colour it converts and not for a colour its cache holds', () => {
-      const space = converter('1 0 0 rg 0 0 1 1 re f');
-      // 200 distinct colours, each twice in a row, so that a cache of 64 slots must convert some again on the second pass while one of 65,536 need not.
-      const colours = Array.from({ length: 200 }, (_, index) => [index, (index * 7) % 256, 255 - index]);
-      const samples = Uint8Array.from([...colours, ...colours].flat());
-      const run = (pixels: number | undefined) => {
-        let conversions = 0;
-        const output = new Uint8Array((samples.length / 3) * 4);
-        space.rows(undefined, 8, pixels)(samples, output, samples.length / 3, () => {
-          conversions++;
-        });
-        return { output: [...output], conversions };
-      };
-      const small = run(1);
-      const large = run(undefined);
-      expect(small.output).toStrictEqual(large.output);
-      expect(large.conversions).toBeLessThan(small.conversions);
-      expect(small.conversions).toBeLessThanOrEqual(400);
-      const repeated = Uint8Array.from([10, 20, 30, 10, 20, 30, 10, 20, 30]);
-      let once = 0;
-      space.rows(undefined, 8, 1)(repeated, new Uint8Array(12), 3, () => {
-        once++;
-      });
-      expect(once).toBe(1);
-    });
-  });
-
   describe('readsIndices', () => {
     const INDEXED = '[/Indexed/DeviceRGB 1<ff000000ff00>]';
     const indexedAlternate = '/N 1/Alternate[/Indexed/DeviceRGB 1<ff000000ff00>]';
@@ -1851,98 +1684,6 @@ describe('sample rows', () => {
       ],
     ])('is false for %s', (_, space) => {
       expect(space.readsIndices).toBe(false);
-    });
-  });
-
-  it('converts CMYK samples as paints of the same colour are converted', () => {
-    const cmyk = converter(`${C1} k 0 0 1 1 re f`);
-    // 77 153 26 13 are 0.302 0.6 0.102 0.051; the samples repeat, so the second comes from the cache.
-    const samples = [77, 153, 26, 13, 255, 0, 0, 0, 77, 153, 26, 13];
-    const exact = (offset: number): Array<number> => [...rgb(cmyk.toSrgb(samples.slice(offset, offset + 4).map(sample => sample / 255))), 7];
-    expect(row(cmyk, [0, 1, 0, 1, 0, 1, 0, 1], 8, samples)).toStrictEqual([exact(0), exact(4), exact(8)]);
-  });
-
-  it('converts samples that share a cache slot each as itself', () => {
-    const rgbSpace = converter('0 0 0 rg 0 0 1 1 re f');
-    // Two RGB colours whose keys red × 65,536 + green × 256 + blue fall in one of the 65,536 slots, found by search.
-    const first = 0x12_34_56;
-    let second = first + 1;
-    while (slot(second) !== slot(first)) {
-      second++;
-    }
-    const samples = [first, second, first].flatMap(key => [(key >> 16) & 0xff, (key >> 8) & 0xff, key & 0xff]);
-    expect(row(rgbSpace, [0, 1, 0, 1, 0, 1], 8, samples)).toStrictEqual(
-      [first, second, first].map(key => [(key >> 16) & 0xff, (key >> 8) & 0xff, key & 0xff, 7]),
-    );
-  });
-
-  it('converts DeviceN samples of more than four components', () => {
-    // Five tints whose function outputs the last three as RGB.
-    const space = converter('/N cs 0 0 0 0 0 sc 0 0 1 1 re f', '/ColorSpace<</N[/DeviceN[/A/B/C/D/E]/DeviceRGB 100 0 R]>>', [
-      { number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1]/Range[0 1 0 1 0 1]', '{5 -2 roll pop pop}') },
-    ]);
-    expect(row(space, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1], 8, [9, 9, 51, 102, 153])).toStrictEqual([[51, 102, 153, 7]]);
-  });
-
-  it('converts a first all-zero CMYK pixel and keys that a base of 255 would join, each as itself', () => {
-    // 0 0 1 0 and 0 0 0 255 are one key in base 255 but not in base 256; a cache started at colour 0 would take the zero pixel's slot as black.
-    const cmyk = converter(`${C1} k 0 0 1 1 re f`);
-    const samples = [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 255];
-    const exact = [0, 4, 8].map(offset => [...rgb(cmyk.toSrgb(samples.slice(offset, offset + 4).map(sample => sample / 255))), 7]);
-    expect(row(cmyk, [0, 1, 0, 1, 0, 1, 0, 1], 8, samples)).toStrictEqual(exact);
-  });
-
-  it('reads a sample above 2^n − 1 as 2^n − 1', () => {
-    expect(row(converter('0 g 0 0 1 1 re f'), [0, 1], 1, [2, 3])).toStrictEqual([
-      [255, 255, 255, 7],
-      [255, 255, 255, 7],
-    ]);
-  });
-
-  it('refuses a pixel count, bit depth or Decode it cannot use', () => {
-    const gray = converter('0 g 0 0 1 1 re f');
-    for (const pixels of [-1, Number.NaN, 1.5]) {
-      expect(() => {
-        gray.rows([0, 1], 8)(new Uint8Array(4), new Uint8Array(16), pixels);
-      }).toThrow(InvalidArgumentError);
-    }
-    for (const [decode, bits] of [
-      [[0, 1], 3],
-      [[0, 1, 0, 1], 8],
-      [[0, Number.NaN], 8],
-    ] as const) {
-      expect(() => gray.rows(decode, bits)).toThrow(InvalidArgumentError);
-    }
-  });
-
-  it('refuses buffers too short for the pixels', () => {
-    const gray = converter('0 g 0 0 1 1 re f');
-    const convert = gray.rows([0, 1], 8);
-    expect(() => {
-      convert(new Uint8Array(2), new Uint8Array(12), 3);
-    }).toThrow(InvalidArgumentError);
-    expect(() => {
-      convert(new Uint8Array(3), new Uint8Array(8), 3);
-    }).toThrow(InvalidArgumentError);
-  });
-
-  describe('properties', () => {
-    it('converts every CMYK and RGB sample row as the paints of its colours convert', async () => {
-      const cmyk = converter(`${C1} k 0 0 1 1 re f`, '', []);
-      const p3 = converter('/P cs 0 0 0 sc 0 0 1 1 re f', '/ColorSpace<</P[/ICCBased 100 0 R]>>', [iccStream(100, 3, displayP3Bytes)]);
-      const byte = fc.integer({ min: 0, max: 255 });
-      await fc.assert(
-        fc.property(fc.array(fc.tuple(byte, byte, byte, byte), { minLength: 1, maxLength: 16 }), pixels => {
-          for (const [space, width] of [
-            [cmyk, 4],
-            [p3, 3],
-          ] as const) {
-            const samples = pixels.flatMap(pixel => pixel.slice(0, width));
-            const expected = pixels.map(pixel => [...rgb(space.toSrgb(pixel.slice(0, width).map(sample => sample / 255))), 7]);
-            expect(row(space, Array.from({ length: width }, () => [0, 1]).flat(), 8, samples)).toStrictEqual(expected);
-          }
-        }),
-      );
     });
   });
 });
@@ -2048,73 +1789,6 @@ const objectAt = (internals: DocumentInternals, number: number): PdfObject => {
   }
   return object;
 };
-
-describe('chargedFunction', () => {
-  // Object 100 is a stitching function of two parts, both the exponential function 101, the second encoded backwards, so that 0.2 gives 0.4 and 0.6 gives 0.8.
-  const functionObjects: ReadonlyArray<TestObject> = [
-    { number: 100, body: '<</FunctionType 3/Domain[0 1]/Functions[101 0 R 101 0 R]/Bounds[0.5]/Encode[0 1 1 0]>>' },
-    { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
-  ];
-  // Builds `value` from the objects above, each parsed before, and gives what the build charged, the evaluation cost and the outputs at 0.2 and 0.6.
-  const built = (
-    value: (internals: DocumentInternals) => PdfObject,
-  ): { readonly charged: number; readonly cost: number; readonly outputs: Array<Array<number>> } =>
-    inOperation(() => {
-      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: functionObjects })));
-      if (internals === undefined) {
-        throw new Error('the document has no internals');
-      }
-      const object = value(internals);
-      internals.objects.deref(pdfReference(100, 0));
-      internals.objects.deref(pdfReference(101, 0));
-      const before = currentMeter().used;
-      const { fn, cost } = chargedFunction(internals, object, 4_194_304);
-      return { charged: currentMeter().used - before, cost, outputs: [fn([0.2]), fn([0.6])] };
-    });
-
-  it('charges a direct function what its object counts before its build, and one evaluation as the content interpreter does', () => {
-    // 101 counts 2,135: its dictionary 352; its keys 343, 64 each and their 12, 6, 2, 2 and 1 bytes; and its values 1,440, 160 each for 2, Domain and its 2 numbers, C0 and C1 and a number each, and N. The walk of the evaluation cost charges 1 for its one function object. An evaluation charges 192 and 96 for its one output.
-    expect(built(internals => objectAt(internals, 101))).toStrictEqual({
-      charged: 2135 + 1,
-      cost: 288,
-      outputs: [[0.2], [0.6]],
-    });
-  });
-
-  it('charges an object read through a reference what it counts, and a function object named twice once, since the reader builds it once', () => {
-    // 100 counts 2,951: its dictionary 352, its keys 359 and its 14 values 2,240, 160 each for 3, Domain and 2 numbers, Functions and 2 references, Bounds and a number, Encode and 4 numbers; 101 counts 2,135, read once; and the walk of the evaluation cost charges 4, for 100, its 2 subfunctions and 101 once. An evaluation charges 192, 16 for the stitching function and 5 for each of its 2 subfunctions, and 288 − 192 for the costlier one.
-    expect(built(() => pdfReference(100, 0))).toStrictEqual({ charged: 2951 + 2135 + 4, cost: 192 + 16 + 10 + 96, outputs: [[0.4], [0.8]] });
-  });
-
-  it('charges an array that two subfunctions name as C1 what it counts each time the reader reads it', () => {
-    // 100 stitches the exponential functions 101 and 102, which both name the array 103 as C1, so that 0.25 gives 0.5 and 0.75 gives 0.625.
-    const objects: ReadonlyArray<TestObject> = [
-      { number: 100, body: '<</FunctionType 3/Domain[0 1]/Functions[101 0 R 102 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
-      { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1 103 0 R/N 1>>' },
-      { number: 102, body: '<</FunctionType 2/Domain[0 1]/C0[0.5]/C1 103 0 R/N 2>>' },
-      { number: 103, body: '[1]' },
-    ];
-    const result = inOperation(() => {
-      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
-      if (internals === undefined) {
-        throw new Error('the document has no internals');
-      }
-      for (const { number } of objects) {
-        internals.objects.deref(pdfReference(number, 0));
-      }
-      const before = currentMeter().used;
-      const { fn } = chargedFunction(internals, pdfReference(100, 0), 4_194_304);
-      return { charged: currentMeter().used - before, outputs: [fn([0.25]), fn([0.75])] };
-    });
-    // 100 counts 2,951; 101 and 102 1,975 each, 2,135 less the 160 of the array C1 names; and 103, an array and its number, 320 each of the 2 times it is read; and 5 for the walk of the evaluation cost, for 100, its 2 subfunctions, 101 and 102.
-    expect(result).toStrictEqual({ charged: 2951 + 2 * 1975 + 2 * 320 + 5, outputs: [[0.5], [0.625]] });
-  });
-
-  it('throws a ParseError for a function object it cannot read', () => {
-    expect(() => built(() => pdfReference(999, 0))).toThrow(ParseError);
-    expect(() => built(() => pdfReference(999, 0))).toThrow(expect.objectContaining({ offset: 0, reason: undefined }));
-  });
-});
 
 interface SpaceUse {
   readonly space: PdfObject | undefined;

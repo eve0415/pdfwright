@@ -6,7 +6,7 @@ export type { AttachIllustratorDataOptions, AttachIllustratorDataResult } from '
 export { readIllustratorPdf } from './read/readIllustratorPdf.ts';
 export type { AffineMatrix } from './geometry/transform.ts';
 export { convertPageToItems } from './convert/convertPageToItems.ts';
-export type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convert/convertPageToItems.ts';
+export type { Approximation, ConvertPageToItemsOptions, PageItems, PagePlacement, PlacedItems, RefusedConstruct } from './convert/pageItems.ts';
 export { outlineText } from './text/outlineText.ts';
 export type { OutlineTextOptions } from './text/outlineText.ts';
 export { IllustratorUnsupportedFeatureError } from './error/illustratorUnsupportedFeatureError.ts';

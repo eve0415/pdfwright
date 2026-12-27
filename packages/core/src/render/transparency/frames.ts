@@ -1,6 +1,7 @@
 import type { BlendMode } from '../../content/blendModes.ts';
-import type { SoftMask } from '../../content/interpreter.ts';
-import type { ColourMode, NamedColorants, RenderColours } from '../colour/renderColour.ts';
+import type { SoftMask } from '../../content/graphicsState.ts';
+import type { RenderColours } from '../colour/renderColour.ts';
+import type { ColourMode, NamedColorants } from '../colour/renderSpace.ts';
 import type { Blending, CoverageMask, Raster } from '../composite.ts';
 import type { CompositeTarget } from '../page/pageRender.ts';
 import type { Bounds } from '../path.ts';

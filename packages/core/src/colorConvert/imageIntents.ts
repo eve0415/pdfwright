@@ -3,7 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
-import type { PaintPlan } from './paintScan.ts';
+import type { PaintPlan } from './paintPlan.ts';
 import type { RewriteColorOptions } from './rewriteContent.ts';
 
 import { requireInternals } from '../document/documentInternals.ts';

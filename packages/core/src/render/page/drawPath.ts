@@ -1,4 +1,4 @@
-import type { LineStyle } from '../../content/interpreter.ts';
+import type { LineStyle } from '../../content/graphicsState.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { Matrix } from '../../number/matrix.ts';
 import type { Clip } from '../clip.ts';

@@ -1,6 +1,7 @@
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { DrawEvent, InterpretOptions, PaintEvent } from './interpreter.ts';
+import type { DrawEvent, PaintEvent } from './contentEvents.ts';
+import type { InterpretOptions } from './interpretOptions.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -15,7 +16,8 @@ import { renderPage } from '../render/renderPage.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { interpretPage, KEPT_GRAPHICS_STATES } from './interpreter.ts';
+import { interpretPage } from './interpreter.ts';
+import { KEPT_GRAPHICS_STATES } from './interpreterLimits.ts';
 
 const FIRST_STATE = 100;
 const STROKE = '0 400 m 600 400 l S';

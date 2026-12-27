@@ -1,7 +1,8 @@
 import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { RandomAccessSource } from '../../parse/sourcePages.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { ExtractTextOptions, PageText, TextFont } from './extractText.ts';
+import type { ExtractTextOptions, PageText } from './extractText.ts';
+import type { TextFont } from './shownFonts.ts';
 
 import { describe, expect, it } from 'vitest';
 

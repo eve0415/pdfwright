@@ -1,6 +1,6 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { PathGeometry, Subpath } from '../model/illustratorDocument.ts';
-import type { RefusedConstruct } from './convertPageToItems.ts';
+import type { RefusedConstruct } from './pageItems.ts';
 import type { PaintGlyph } from '@pdfwright/core/inspect';
 
 import { outlineSubpaths } from '../geometry/pathGeometry.ts';

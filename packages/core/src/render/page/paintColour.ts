@@ -1,11 +1,13 @@
-import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
+import type { PaintEvent } from '../../content/contentEvents.ts';
+import type { ColorSpaceUse } from '../../content/graphicsState.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount, HeldMultiplier } from '../../error/heldCount.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { Counted } from '../../function/functionCost.ts';
 import type { Matrix } from '../../number/matrix.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { ColourConverter, NamedColorants, RenderColours, RenderSpace } from '../colour/renderColour.ts';
+import type { RenderColours } from '../colour/renderColour.ts';
+import type { ColourConverter, NamedColorants, RenderSpace } from '../colour/renderSpace.ts';
 import type { ChargedFunction } from '../functionBuild.ts';
 import type { WarnRender } from '../renderWarnings.ts';
 import type { ShadeOptions, ShadingPlan } from '../shading/shadeBand.ts';

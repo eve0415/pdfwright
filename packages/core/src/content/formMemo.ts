@@ -1,7 +1,8 @@
 import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
-import type { ColorSpaceUse, ColourUse, ContentSource, GraphicsState, MarkedContent } from './interpreter.ts';
+import type { ContentSource, MarkedContent } from './contentEvents.ts';
+import type { ColorSpaceUse, ColourUse, GraphicsState } from './graphicsState.ts';
 
 import { dottedReferenceKey, latin1 } from '../object/objectValues.ts';
 

@@ -1,5 +1,5 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { ColourMode, NamedColorants } from '../colour/renderColour.ts';
+import type { ColourMode, NamedColorants } from '../colour/renderSpace.ts';
 import type { CoverageMask, Raster } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderedPage } from '../renderPage.ts';

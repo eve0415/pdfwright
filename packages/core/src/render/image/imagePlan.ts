@@ -1,4 +1,4 @@
-import type { ColourConverter } from '../colour/renderColour.ts';
+import type { ColourConverter } from '../colour/renderSpace.ts';
 import type { ImageDescription, NumbersEntry, SampleStream, SoftMaskImage, StencilMaskImage } from './imageDescription.ts';
 
 // ISO 32000-1:2008, 8.9.5, Table 89: the depths a sample may have.

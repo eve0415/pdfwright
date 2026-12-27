@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { InterpretControl, InterpretOptions, InterpretResult } from './interpreter.ts';
+import type { InterpretControl, InterpretOptions, InterpretResult } from './interpretOptions.ts';
 
 import { describe, expect, it } from 'vitest';
 

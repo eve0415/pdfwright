@@ -1,4 +1,4 @@
-import type { SoftMask } from '../../content/interpreter.ts';
+import type { SoftMask } from '../../content/graphicsState.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';

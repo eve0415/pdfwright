@@ -1,4 +1,4 @@
-import type { MissingAppearanceEvent } from '../../content/interpreter.ts';
+import type { MissingAppearanceEvent } from '../../content/contentEvents.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 

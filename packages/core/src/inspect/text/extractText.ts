@@ -1,17 +1,10 @@
 import type { ClipClass, Quad } from '../../content/clip.ts';
+import type { ContentSource, CoverEvent, GlyphDrawnEvent, MarkedContent, TextShowEvent } from '../../content/contentEvents.ts';
 import type { ObjectReader } from '../../content/defaultColorSpace.ts';
+import type { GraphicsState } from '../../content/graphicsState.ts';
 import type { InspectWarning } from '../../content/inspectWarning.ts';
-import type {
-  AnnotationSelection,
-  ContentLimits,
-  ContentSource,
-  CoverEvent,
-  GlyphDrawnEvent,
-  GraphicsState,
-  InterpreterLimits,
-  MarkedContent,
-  TextShowEvent,
-} from '../../content/interpreter.ts';
+import type { ContentLimits, InterpreterLimits } from '../../content/interpreterLimits.ts';
+import type { AnnotationSelection } from '../../content/interpretOptions.ts';
 import type { OptionalContentSelection } from '../../content/optionalContent.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { ObjectEditHistory } from '../../document/editedObjects.ts';
@@ -19,19 +12,19 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
-import type { ReadSet } from '../../font/readSet.ts';
-import type { WrittenForm } from '../../font/writtenForm.ts';
 import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { HeldBytes } from '../../operation/heldBytes.ts';
-import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { GlyphGeometry } from './glyphGeometry.ts';
 import type { GlyphBoxes, PageBox } from './pageEdge.ts';
+import type { TextFont } from './shownFonts.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip, KeptClips } from '../../content/clip.ts';
 import { colorSpaceFamily, processComponents } from '../../content/defaultColorSpace.ts';
 import { PageWarnings } from '../../content/inspectWarning.ts';
-import { inspectedAnnotations, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { interpretPage } from '../../content/interpreter.ts';
+import { interpreterLimits } from '../../content/interpreterLimits.ts';
+import { inspectedAnnotations, INSPECTION_KEPT_CONTENT_LIMITS, interpretationHolders } from '../../content/interpretOptions.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { OptionalContent, optionalContentMode } from '../../content/optionalContent.ts';
 import { callLedger, withHeldDocument } from '../../document/documentHeld.ts';
@@ -41,7 +34,6 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { FONT_CACHE_HELD } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
-import { fontDictionaryForm, sameFontDictionary } from '../../font/fontValueComparison.ts';
 import { latin1, nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { chargeItems, operationMemo } from '../../operation/itemWork.ts';
@@ -50,6 +42,7 @@ import { PROCESS_NAMES } from '../colorants/colorSpaceColorants.ts';
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 import { glyphGeometry } from './glyphGeometry.ts';
 import { boxHolds, edgeBoxes, partInBox, reachesInto, somePoint, visibleBox } from './pageEdge.ts';
+import { ShownFonts } from './shownFonts.ts';
 import { ActualTextSpans } from './textUnits.ts';
 
 const MCID = pdfName('MCID').bytes;
@@ -155,24 +148,6 @@ export interface PageGlyph {
   readonly source: GlyphSource;
   /** The open marked-content sequences, outermost first. */
   readonly markedContent: ReadonlyArray<GlyphMarkedContent>;
-}
-
-/** A font the page shows glyphs with. */
-export interface TextFont {
-  /** The font's key, as `listFonts` reports it. */
-  readonly key: string;
-  /** Whether this is a simple TrueType font with character names from its Encoding; false when the page shows the font from loads that may draw from different programs (see `cmap`). */
-  readonly simpleTrueType: boolean;
-  /**
-   * The Unicode cmap of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), for a Type 0 font with a CIDFontType2 descendant, whose glyph indexes are known from CIDToGIDMap (Table 117).
-   * Undefined for other fonts, when the program has no readable Unicode cmap, and when shows of a font may draw from different programs, in which case `matchText` judges those glyphs by text alone.
-   * Two loads of a font may draw from different programs when an edit between the loads changed an object either load read, including the program stream and its decoding dependencies.
-   * For a font written directly in a resource dictionary, differing font dictionaries may also name different programs; the page keeps the canonical form of the first shown dictionary, an encoding of its values, rather than the dictionary, and compares other dictionaries with it in at most 4,096 steps, past which they count as unequal.
-   * A font read again after its cache dropped it keeps the evidence when no edit between the two loads changed an object either load read, the reads that decode its program included, and, for a font written directly, its dictionaries are equal. A load made after the cache forgot the record of a dropped font, in a call with no edit before it, counts as reading every object, since it may take the widths and program an earlier load of its key built, so any edit between it and another load withholds the evidence, as it does for a load its cache dropped while the content still draws with it once that load reads the program such a load decoded.
-   */
-  readonly cmap: EmbeddedCmap | undefined;
-  /** Whether such a font embeds a TrueType program whose Unicode cmap is absent or cannot be read, so that nothing in the program confirms which glyph a code shows. */
-  readonly cmapMissing: boolean;
 }
 
 /** Glyphs, fonts, ActualText spans, page boxes, completeness, and nonfatal warnings from a zero-based page under ISO 32000-1:2008, 9.10 and 14.9.3. */
@@ -442,159 +417,6 @@ const hiddenPart = (glyph: PageGlyph, boxes: GlyphBoxes, { covers, clip, spot, b
   return !boxHolds(box, whole) || somePoint(partInBox(inner, box), COVER_SAMPLES, hides) ? 'partly' : 'none';
 };
 
-interface ComparedReads {
-  readonly first: ReadonlyArray<number>;
-  readonly other: ReadonlyArray<number>;
-}
-
-interface ComparedInterval extends ComparedReads {
-  readonly earlier: number;
-  readonly later: number;
-}
-
-// A font dictionary a shown font compares later loads with: the mark it gave the dictionary in its call's `ShownMarks`, and the dictionary's canonical form (`fontDictionaryForm`), for a model that keeps a copy the form of the dictionary as written, at most about 36 KiB and kept for the call.
-interface KeptDictionary {
-  readonly mark: object;
-  readonly form: WrittenForm;
-}
-
-// The mark of each font dictionary a call's shown fonts compare later loads with, so that a shown font tells the dictionary when a later load holds it again: a weak map keeps nothing alive once the dictionary is unreachable, where a weak reference keeps its target to the end of the job, which the call is. Each call has its own, so that a call made during it, such as from a `cmapProvider`, marks the dictionaries it shows in its own map. A later font of the same call marking the same dictionary replaces the mark, so that the earlier font compares the dictionary's form instead, which counts as unequal past MAX_COMPARED_FONT_STEPS.
-type ShownMarks = WeakMap<object, object>;
-
-const keptDictionary = (marks: ShownMarks, { dictionary, written }: FontModel): KeptDictionary => {
-  const mark = {};
-  marks.set(written, mark);
-  return { mark, form: fontDictionaryForm(dictionary) };
-};
-
-// The first contributing show's font supplies the evidence for its key.
-// Keep its read set, which gains objects on lazy reads, and for a direct font with program evidence a mark of its font dictionary in a weak map and the dictionary's canonical form, so later loads can be compared to it without the dictionary being kept.
-interface ShownFont {
-  readonly key: string;
-  readonly identitySerial: number;
-  readonly direct: boolean;
-  readonly dictionary: KeptDictionary | undefined;
-  equalSerial: number;
-  readonly reads: ReadSet | undefined;
-  readonly loadRevision: number;
-  programRead: boolean;
-  comparedInterval: ComparedInterval | undefined;
-  readonly contributed: boolean;
-  mixed: boolean;
-  simpleTrueType: boolean;
-  embeddedCmap: FontModel['embeddedCmap'] | undefined;
-}
-
-// What a shown font reports, from `font`.
-const shownFont = (marks: ShownMarks, font: FontModel, contributed: boolean): ShownFont => {
-  const direct = font.reference === undefined;
-  const simpleTrueType = font.subtype === 'TrueType';
-  const embeddedCmap = font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined;
-  return {
-    key: font.key,
-    identitySerial: font.identitySerial,
-    direct,
-    dictionary: direct && (simpleTrueType || embeddedCmap !== undefined) ? keptDictionary(marks, font) : undefined,
-    equalSerial: font.identitySerial,
-    reads: font.reads,
-    loadRevision: font.loadRevision,
-    programRead: false,
-    comparedInterval: undefined,
-    contributed,
-    mixed: false,
-    simpleTrueType,
-    embeddedCmap,
-  };
-};
-
-// The reading of a program's cmap through `read`, a program that cannot be read giving `unreadable`.
-const readingOf = (read: NonNullable<ShownFont['embeddedCmap']>): ReturnType<typeof read> => {
-  try {
-    return read();
-  } catch (error: unknown) {
-    if (!unreadable(error)) {
-      throw error;
-    }
-    return { kind: 'unreadable', reason: 'the program cannot be read' };
-  }
-};
-
-// Whether a font dictionary is the kept one or equal to it as FontCache compares direct values, the kept one on the left.
-const sameDictionary = (marks: ShownMarks, kept: KeptDictionary, shown: FontModel): boolean =>
-  marks.get(shown.written) === kept.mark || sameFontDictionary(kept.form, shown.dictionary);
-
-// Whether an edit between the two loads changed an object either read; when none did, the checked interval is recorded in `shown`. Each interval shares the first show's load revision as an endpoint. Extend a known interval only where it has not yet been checked for these dependencies.
-const checkEditsAndExtendInterval = (changedBetween: ObjectEditHistory, shown: ShownFont, reads: ReadSet, otherReads: ReadSet, revision: number): boolean => {
-  const earlier = Math.min(shown.loadRevision, revision);
-  const later = Math.max(shown.loadRevision, revision);
-  const first = reads.membership;
-  const other = otherReads.membership;
-  const previous = shown.comparedInterval;
-  const read = (number: number): boolean => reads.has(number) || otherReads.has(number);
-  if (previous?.first === first && previous.other.length === other.length && previous.other.every((number, index) => number === other[index])) {
-    if (
-      (earlier < previous.earlier && changedBetween(earlier, previous.earlier, read)) ||
-      (later > previous.later && changedBetween(previous.later, later, read))
-    ) {
-      return true;
-    }
-    shown.comparedInterval = { first, other, earlier: Math.min(earlier, previous.earlier), later: Math.max(later, previous.later) };
-  } else {
-    if (changedBetween(earlier, later, read)) {
-      return true;
-    }
-    shown.comparedInterval = { first, other, earlier, later };
-  }
-  return false;
-};
-
-// Whether `font` may draw from a program other than the shown font's, recording in `shown` what it checked: the identity serial of an equal dictionary, the interval checked for edits and the program's cmap as read.
-// Check the dependencies already known to either load before decoding a lazy program that an edit may have made irrelevant.
-// If the program still matters, keep its cmap as read now and include any dependencies its decoding added.
-const compareAndRecordLoad = (changedBetween: ObjectEditHistory, marks: ShownMarks, shown: ShownFont, font: FontModel): boolean => {
-  const { reads, embeddedCmap, dictionary } = shown;
-  if (reads === undefined || font.reads === undefined || (shown.direct && dictionary === undefined)) {
-    return true;
-  }
-  if (dictionary !== undefined && font.identitySerial !== shown.equalSerial) {
-    if (!sameDictionary(marks, dictionary, font)) {
-      return true;
-    }
-    shown.equalSerial = font.identitySerial;
-  }
-  const otherReads = font.reads;
-  const changed = (): boolean => checkEditsAndExtendInterval(changedBetween, shown, reads, otherReads, font.loadRevision);
-  if (changed()) {
-    return true;
-  }
-  if (embeddedCmap !== undefined && !shown.programRead) {
-    const reading = readingOf(embeddedCmap);
-    shown.embeddedCmap = () => reading;
-    shown.programRead = true;
-    return changed();
-  }
-  return false;
-};
-
-// The embedded cmap of a CIDFontType2 font, and whether it embeds a TrueType program without a usable one; a program that cannot be read has none.
-const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'> => {
-  if (font.embeddedCmap === undefined) {
-    return { cmap: undefined, cmapMissing: false };
-  }
-  try {
-    const reading = font.embeddedCmap();
-    if (reading === undefined) {
-      return { cmap: undefined, cmapMissing: false };
-    }
-    return reading.kind === 'cmap' ? { cmap: reading.cmap, cmapMissing: false } : { cmap: undefined, cmapMissing: true };
-  } catch (error: unknown) {
-    if (!unreadable(error)) {
-      throw error;
-    }
-    return { cmap: undefined, cmapMissing: true };
-  }
-};
-
 // The colorant names that put nothing on the plate of a spot colorant: the process colorants, and None, which paints nothing (ISO 32000-1:2008, 8.6.6.4).
 const NAMES_WITHOUT_SPOT = [...PROCESS_NAMES, 'None'];
 
@@ -605,9 +427,7 @@ const allNameNoSpot = operationMemo<boolean>(() => 0);
 
 class TextCollector {
   readonly glyphs: Array<PageGlyph> = [];
-  private readonly shownFonts = new Map<string, ShownFont>();
-  private readonly shownMarks: ShownMarks = new WeakMap();
-  private comparedReads: WeakMap<ReadSet, ComparedReads> | undefined;
+  readonly shownFonts: ShownFonts;
   private readonly tags = new Map<string, Uint8Array>();
   private readonly tagArrays = new WeakMap<Uint8Array, Uint8Array>();
   // The open sequences the last recorded glyph was shown in, which the interpreter gives as one array until a sequence opens or ends, and the list its record and those after it share.
@@ -632,7 +452,6 @@ class TextCollector {
   private readonly maxGlyphs: number;
   // The page's UserUnit, once a glyph's size has asked for it.
   private userUnit: number | undefined;
-  private readonly changedBetween: ObjectEditHistory;
   private readonly warnings: PageWarnings;
   private readonly held: CollectorHeld | undefined;
   // What is taken through `held`: for the records, for the boxes and sequences of the glyphs, and for the pending Type 3 glyphs of the latest text-show event, and of the one before it while this one's are added.
@@ -650,7 +469,7 @@ class TextCollector {
     this.document = document;
     this.pageIndex = pageIndex;
     this.maxGlyphs = maxGlyphs;
-    this.changedBetween = changedBetween;
+    this.shownFonts = new ShownFonts(changedBetween);
     this.warnings = warnings;
     this.held = held;
     this.keptClips = new KeptClips(held?.clips);
@@ -711,23 +530,6 @@ class TextCollector {
     this.heldRecords += bytes;
   }
 
-  private compareFont(shown: ShownFont, font: FontModel): void {
-    const first = shown.reads;
-    const other = font.reads;
-    const compared = other === undefined ? undefined : this.comparedReads?.get(other);
-    if (compared !== undefined && compared.first === first?.membership && compared.other === other?.membership) {
-      return;
-    }
-    if (compareAndRecordLoad(this.changedBetween, this.shownMarks, shown, font)) {
-      shown.mixed = true;
-      shown.simpleTrueType = false;
-      shown.embeddedCmap = undefined;
-    } else if (first !== undefined && other !== undefined) {
-      this.comparedReads ??= new WeakMap();
-      this.comparedReads.set(other, { first: first.membership, other: other.membership });
-    }
-  }
-
   // Whether painting in a space can paint a colorant other than the process colorants, as it can in a Pattern space, one that cannot be read, and a Separation or DeviceN space, on its own or as the base of an Indexed one, that names another (8.6.6.3 to 8.6.6.5).
   private spotSpace(read: ObjectReader, space: PdfObject | undefined): boolean {
     if (processComponents(read, space) !== undefined) {
@@ -779,10 +581,7 @@ class TextCollector {
     }
     // A show of no glyph and no text gives no evidence, so it changes what the font reports only when it is the font's first show.
     const contributes = event.shown.glyphs.length > 0 || event.unsplit !== undefined;
-    const shown = this.shownFonts.get(font.key);
-    if (shown === undefined || (contributes && !shown.contributed)) {
-      this.shownFonts.set(font.key, shownFont(this.shownMarks, font, contributes));
-    }
+    const shown = this.shownFonts.show(font, contributes);
     const { unsplit } = event;
     // ISO 32000-1:2008, 8.7.3.1: "Painting with the pattern replicates the cell at fixed horizontal and vertical intervals to fill an area"; the area is not tracked, so where the cell's glyphs land is unknown.
     const inPattern = event.context.sources.some(({ kind }) => kind === 'tiling-pattern');
@@ -892,9 +691,7 @@ class TextCollector {
       this.heldBoxes += SPOT_SHOW_HELD_BYTES;
       this.spotShows.add(event.sequence);
     }
-    if (shown?.contributed === true && contributes && !shown.mixed && shown.identitySerial !== font.identitySerial) {
-      this.compareFont(shown, font);
-    }
+    this.shownFonts.compareShow(shown, font, contributes);
     this.type3 = { sequence: event.sequence, glyphs: pending };
     this.held?.pending.release(earlierPending);
     this.heldPending -= earlierPending;
@@ -924,13 +721,6 @@ class TextCollector {
     const seen = event.described === 'd1' ? undefined : event.seenPaints > 0;
     const invisibleBecause = invisibility(glyph.state, { ...glyph.visibility, hidden, seen });
     this.glyphs[glyph.index] = { ...record, visible: invisibleBecause === undefined, invisibleBecause };
-  }
-
-  fonts(): Array<TextFont> {
-    return [...this.shownFonts.values()].map(font => {
-      const { cmap, cmapMissing } = embeddedCmapOf(font);
-      return { key: font.key, cmap, cmapMissing, simpleTrueType: font.simpleTrueType };
-    });
   }
 
   // The advance boxes and then the core boxes of the glyphs, one at a time, so that no array of them is made beside the glyphs.
@@ -1113,7 +903,7 @@ const collectText = (
     return {
       page: pageIndex,
       glyphs: collector.markCoverage(covers, visibleBox({ cropBox, mediaBox }), indexHeld),
-      fonts: collector.fonts(),
+      fonts: collector.shownFonts.fonts(),
       actualText: collector.spans.spans,
       cropBox,
       mediaBox,
