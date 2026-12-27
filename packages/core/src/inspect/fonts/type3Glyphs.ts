@@ -5,7 +5,8 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
 
-import { readMeteredContent } from '../../content/contentOperations.ts';
+import { directValues, readMeteredContent } from '../../content/contentOperations.ts';
+import { inlineImageParameters } from '../../content/inlineImageParameters.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { decodedBytes } from '../../filter/readStream.ts';
 import { dictionaryOf, latin1 } from '../../object/objectValues.ts';
@@ -54,11 +55,8 @@ const namesResource = ({ operator, operands, inlineImage }: ContentOperation<Mem
   if (operator === 'BDC' || operator === 'DP') {
     return isName(second);
   }
-  const parameters = inlineImage?.parameters ?? [];
-  return parameters.some((key, index) => {
-    const value = parameters[index + 1];
-    return key.kind === 'name' && ['CS', 'ColorSpace'].includes(latin1(key.bytes)) && value?.kind === 'name' && !SPACE_FAMILIES.has(latin1(value.bytes));
-  });
+  const space = inlineImageParameters(directValues(inlineImage?.parameters ?? [])).get('ColorSpace');
+  return space?.kind === 'name' && !SPACE_FAMILIES.has(latin1(space.bytes));
 };
 
 interface Procedure {

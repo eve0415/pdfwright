@@ -109,6 +109,19 @@ const everyByteField = (bytes: (text: string) => Uint8Array): Array<WrittenConte
   { operator: 'BI', operands: [], inlineImage: { parameters: [], data: bytes('xy') } },
 ];
 
+// Whether the line feed and EI written after an image's data would end it elsewhere: data that is not of a length its parameters give, a /W first and a /CS last among them, and that the line feed would bring to such a length, or that ends in EI after white space, which the line feed would make the EI that ends it.
+const endsElsewhere = ({ inlineImage }: WrittenContentOperation): boolean => {
+  if (inlineImage === undefined) {
+    return false;
+  }
+  const { data, parameters } = inlineImage;
+  const width = parameters[1];
+  const space = parameters.at(-1);
+  const counts = space?.kind === 'name' && latin1Text(space.bytes) === 'G' ? [1] : [1, 2, 3, 4];
+  const lengths = new Set(width?.kind === 'integer' ? counts.map(count => count * width.value) : []);
+  return !lengths.has(data.length) && (lengths.has(data.length + 1) || /(?:^|\s)EI$/u.test(latin1Text(data)));
+};
+
 describe('writeContentOperations', () => {
   it('writes every operand kind with one space between tokens and a line feed after each operation', () => {
     expect(
@@ -424,6 +437,23 @@ describe('writeContentOperations', () => {
       expect(refusal(operations)).toEqual(imageData());
       expect(roundTrip(read('BI /W 2 /H 1 /BPC 8 /CS /G ID abc'))).toBe('BI /W 2 /H 1 /BPC 8 /CS /G ID abc\nEI\n');
     });
+
+    it('refuses an image one byte short of its measured length, which would read back with the line feed as that byte, and writes one two bytes short', () => {
+      expect(refusal([image([], gray(3), 'ab')])).toEqual(imageData());
+      expect(roundTrip([image([], gray(4), 'ab')])).toBe('BI /W 4 /H 1 /BPC 8 /CS /G ID ab\nEI\n');
+    });
+
+    it('refuses data that ends in EI after white space, which the line feed after it would end', () => {
+      const operations = read('BI /F /Fl ID a EIEI Q');
+      expect(operations).toEqual([image([], [name('F'), name('Fl')], 'a EI'), operation('Q')]);
+      expect(refusal(operations)).toEqual(imageData());
+    });
+
+    it('covers a measured position that falls on an EI operation with a comment', () => {
+      // The data would measure 5 bytes to the EI of the operation after the image, with no white space between them.
+      const operations = [image([], gray(6), 'ab'), operation('EI')];
+      expect(roundTrip(operations)).toBe('BI /W 6 /H 1 /BPC 8 /CS /G ID ab\nEI\n%\nEI\n');
+    });
   });
 
   describe('properties', () => {
@@ -485,9 +515,15 @@ describe('writeContentOperations', () => {
       fc.constantFrom('q', 'Q', 'ID', 'EI', '1 EI', '( EI ) Tj', '(a\nEI\nb) Tj', '% EI \n', '1 0 0 1 2 3 cm', '[ EI ] TJ'),
       fc
         .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.oneof(fc.integer({ min: -3, max: 12 }), fc.integer({ min: 13, max: 120 })))
-        .map(([bytes, extra]) => `BI /W ${String(bytes.length + extra)} /H 1 /BPC 8 /CS /G ID ${bytes}\nEI`),
+        .chain(([bytes, extra]) => fc.constantFrom('\n', '').map(space => `BI /W ${String(bytes.length + extra)} /H 1 /BPC 8 /CS /G ID ${bytes}${space}EI`)),
+      // In a space the resources name, whose number of components the text does not give.
+      fc
+        .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.integer({ min: 1, max: 12 }))
+        .map(([bytes, width]) => `BI /W ${String(width)} /H 1 /BPC 8 /CS /R0 ID ${bytes}\nEI`),
       fc.constant('BI /F /DCT ID ÿØÿþ\u0000\u0006 EI ÿÙ\nEI'),
       characters(['6', '1', ' ', '\n', 'E'], 6).map(bytes => `BI /F /AHx ID ${bytes}>\nEI`),
+      characters(['6', '1', ' ', 'E'], 6).map(bytes => `BI /F /AHx ID ${bytes}>EI`),
+      characters(['x', ' ', 'E', 'I'], 4).map(bytes => `BI /F /Fl ID ${bytes}EI`),
     );
     // An image that runs to the end of its stream with no EI, and whether its data past its measured length is only white space, which the writer refuses.
     interface Unterminated {
@@ -509,7 +545,7 @@ describe('writeContentOperations', () => {
       separator: fc.constantFrom(' ', '\n'),
     });
 
-    it('reads back the operations of generated source text, or refuses exactly an unterminated image whose trailing data is white space', async () => {
+    it('reads back the operations of generated source text, or refuses exactly an image that the line feed and EI written after it would end elsewhere', async () => {
       await fc.assert(
         fc.property(source, ({ first, last, second, separator }) => {
           const streams = [[...first, ...(last === undefined ? [] : [last.text])].join(separator), ...(second === undefined ? [] : [second.join(separator)])];
@@ -521,7 +557,11 @@ describe('writeContentOperations', () => {
           } catch (error: unknown) {
             reason = error instanceof InvalidArgumentError ? error.reason : error;
           }
-          expect({ reason, back }).toEqual(last?.refused === true ? { reason: 'inline-image-data', back: undefined } : { reason: undefined, back: operations });
+          expect({ reason, back }).toEqual(
+            last?.refused === true || operations.some(entry => endsElsewhere(entry))
+              ? { reason: 'inline-image-data', back: undefined }
+              : { reason: undefined, back: operations },
+          );
         }),
         { numRuns: 2000 },
       );

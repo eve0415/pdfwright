@@ -57,4 +57,4 @@ Its `reason` names the error kind of [ISO 32000-1:2008, 7.10.5.2](https://openso
 - `'calculator-type'` for an operand or output of the wrong type.
 - `'calculator-range'` for an operand outside the operator's range, such as `-1 sqrt`.
 - `'calculator-undefined-result'` for a result that is not a finite number, such as `1 0 div`.
-- `'calculator-dimension'` for a number of outputs that differs from `Range`, the error ISO 32000-1:2008, 7.10.5.1 defines.
+- `'calculator-dimension'` for fewer outputs than `Range` gives, the error ISO 32000-1:2008, 7.10.5.1 defines; of a program that leaves more values, the ones on top of the stack are the outputs, as Ghostscript, MuPDF and Poppler read it.

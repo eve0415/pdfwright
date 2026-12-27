@@ -99,6 +99,9 @@ const expectedInputs = {
   longNamesPastBoundSource: '1b45c32dcb9fa0ac6d0c9501a24c50bf17f6e1971f4a13bb04d654c8c77c6103',
   unusedLongNamesSource: 'f55798c4f271f3f43f7197db1eba46fc7492657b4b63be4bfa52bc83209c6513',
   rangeSource: 'f72f08e5801884aee414f0906e74530941491718d54d33aaf67d4b23241b6f7a',
+  deviceNColorantsSource: '7205a0bff76f9ec1de36ae5a045cef22f3137221d0d091790daf5d2618cfed7d',
+  sharedFunctionArraysSource: 'd6e07c10d95937acabfcf9f41eea2eceedc3d086093fcb1da282f3ea8ce7188a',
+  manyTintsSource: '020d9130f11f8d73ae8173dc0c5093d07d74c54c984ec82d1d3a53b101c9d546',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
   compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
@@ -2015,6 +2018,41 @@ const rangeSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: '<</FunctionType 3/Domain[0 1]/Range[0 1 0 1 0 1 0 1]/Functions[12 0 R]/Bounds[]/Encode[0 1]>>' },
     { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.1 0.9 0.4 0]/N 1>>' },
   ]);
+
+// A page that selects a DeviceN space of five colorants and fills at the tints it starts with and at others, and fills in an Indexed space over another DeviceN space naming the same array of colorants.
+const deviceNColorantsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/ColorSpace<</N[/DeviceN 10 0 R/DeviceGray 11 0 R]/I[/Indexed[/DeviceN 10 0 R/DeviceGray 11 0 R]1<00000000004080C0FF20>]>>',
+    `/N cs ${FILL} 0.1 0.2 0.3 0.4 0.5 scn ${FILL} /I cs 1 sc ${FILL}`,
+    [
+      { number: 10, body: '[/A/B/C/D/E]' },
+      { number: 11, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1]/Range[0 1]', '{ pop pop pop pop }') },
+    ],
+  );
+
+// A page that fills in a Separation space whose stitching function's three subfunctions name one array as C0.
+const sharedFunctionArraysSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    `/ColorSpace<</S[/Separation/Shared/DeviceCMYK<</FunctionType 3/Domain[0 1]/Functions[${'<</FunctionType 2/Domain[0 1]/C0 10 0 R/C1[0 1 0 0]/N 1>>'.repeat(3)}]/Bounds[0.25 0.5]/Encode[0 0.25 0.25 0.5 0.5 1]>>]>>`,
+    `/S cs 0.75 scn ${FILL}`,
+    [{ number: 10, body: '[0 0 0 0]' }],
+  );
+
+// A page that fills twice in a DeviceN space of nine colorants whose tint transform is a sampled function, first at one sample and then between the samples of three axes.
+const manyTintsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    `/ColorSpace<</N[/DeviceN[${Array.from('ABCDEFGHI', name => `/${name}`).join('')}]/DeviceGray 10 0 R]>>`,
+    `/N cs 0 1 0 1 0 0 0 0 1 scn ${FILL} 0 0.5 0 0.25 0 0 0 0 0.75 scn ${FILL}`,
+    [
+      {
+        number: 10,
+        body: streamBody(
+          `/FunctionType 0/Domain[${'0 1 '.repeat(9)}]/Range[0 1]/Size[${'2 '.repeat(9)}]/BitsPerSample 8`,
+          latin1Text(Uint8Array.from({ length: 512 }, (_, index) => index % 251)),
+        ),
+      },
+    ],
+  );
 
 // Drawn at 72 pixels per inch, each point of the 40 by 30 point pages below is one pixel.
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -3987,6 +4025,9 @@ const inputs = {
   unusedTableSource: unusedTableSource(),
   sharedCategoriesSource: sharedCategoriesSource(),
   conversionCategoriesSource: conversionCategoriesSource(),
+  deviceNColorantsSource: deviceNColorantsSource(),
+  sharedFunctionArraysSource: sharedFunctionArraysSource(),
+  manyTintsSource: manyTintsSource(),
   xrefLengthSource: xrefLengthSource(),
   longStringSource: longStringSource(),
   heldLoadSource: heldLoadSource(),
@@ -5328,6 +5369,9 @@ const chargeMeasurements = () => {
         };
       }),
     'walkPaints.stitchingRange': () => charged(inputs.rangeSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.deviceNColorants': () => charged(inputs.deviceNColorantsSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.sharedFunctionArrays': () => charged(inputs.sharedFunctionArraysSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.manyTints': () => charged(inputs.manyTintsSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.wrongLength': () => charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.inlineFilter': () => charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.editedFontEveryDraw': () =>

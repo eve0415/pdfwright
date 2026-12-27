@@ -10,7 +10,7 @@ import { currentMeter } from '../operation/operation.ts';
 import { calculatorNumber } from '../parse/numberSpelling.ts';
 
 import { readCalculatorProgram } from './calculatorFunction.ts';
-import { entryReader, numberArray, numeric } from './pdfFunction.ts';
+import { chargingRereads, entryReader, numberArray, numeric } from './pdfFunction.ts';
 
 /**
  * Bounds on a number as renderers compute it: every arithmetic that rounds each operation of ISO 32000-1:2008, 7.10 to single precision or finer, as Annex C, Table C.1 allows real numbers of "5 significant decimal digits", gives a value from `low` to `high`, and a PostScript integer stays within the 32 bits of Table C.1.
@@ -471,19 +471,27 @@ const referenceKey = (reference: PdfReference): string => `${String(reference.ob
  * The regular class: a type 2 function; a type 4 program of numbers written as plain decimals that Ghostscript reads as their values (`calculatorNumber`) and the operators add, sub, mul, div, neg, abs, cvr, pop, dup, exch, and copy, index and roll after counts written as integers, separated by SP, HT, LF and CR; a type 0 function at the ends of a [0 1] Domain with the default Encode and a [0 1] Decode, its Size, BitsPerSample and Order written as integers; and a type 3 function whose Encode maps each subdomain onto itself, at an input strictly inside a subdomain, of functions in the class.
  * A function is in the class only when every part of it is, reached by an input or not: each subfunction of a type 3 function takes one input, gives as many outputs as the others and as the Range, and has a Domain holding its subdomain (7.10.4), since a renderer refuses the whole function for one part it cannot read.
  * Each function admits an input only where every reading of it lies within the Domain, and gives outputs only where every reading lies within the Range, so that no renderer's clipping, or its absence, changes the result.
+ * Each function object is built once however many functions refer to it, directly or through an indirect array they share, and an array read again is charged for its items (`chargingRereads`).
  * The bounds are those of every arithmetic rounding each operation to single precision or finer; each function evaluated counts one byte against the operation's processed bytes.
  */
-export const createBoundedFunctionReader = (resolve: FunctionResolver): ((value: PdfObject) => BoundedFunction) => {
+export const createBoundedFunctionReader = (resolver: FunctionResolver): ((value: PdfObject) => BoundedFunction) => {
+  const resolve = chargingRereads(resolver);
   const byReference = new Map<string, BoundedFunction>();
+  const shared = new WeakMap<PdfObject, BoundedFunction>();
   const read = (value: PdfObject): BoundedFunction => {
     if (value.kind !== 'reference') {
-      return build(value);
+      let known = shared.get(value);
+      if (known === undefined) {
+        known = build(value);
+        shared.set(value, known);
+      }
+      return known;
     }
     const key = referenceKey(value);
     let built = byReference.get(key);
     if (built === undefined) {
       const object = resolve(value);
-      built = object.kind === 'reference' ? NEVER : build(object);
+      built = object.kind === 'reference' ? NEVER : read(object);
       byReference.set(key, built);
     }
     return built;

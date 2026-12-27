@@ -12,7 +12,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `calculator-type` — An operand or output has the wrong type.
  * - `calculator-range` — An operand lies outside the operator's range.
  * - `calculator-undefined-result` — A calculation does not produce a finite number.
- * - `calculator-dimension` — The number of outputs differs from the function's Range.
+ * - `calculator-dimension` — Fewer outputs than the function's Range gives, or a number of inputs other than it takes.
  * - `content-cycle` — A form XObject draws itself, directly or through other forms, in content that placement filters (ISO 32000-1:2008, 8.10.1).
  * - `font-truncated` — A font structure or table extends past the end of the file.
  * - `font-invalid` — A font structure or value is otherwise malformed.

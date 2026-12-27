@@ -327,10 +327,29 @@ describe('sampled functions', () => {
     expect([0, 1, 1.5, 2, 3].map(input => evaluate([input]))).toStrictEqual([[64 / 255], [64 / 255], [128 / 255], [192 / 255], [192 / 255]]);
   });
 
-  it('builds eight inputs and rejects nine', () => {
-    expect(createPdfFunction(sampledInputs(8))(Array.from({ length: 8 }, () => 0.5))).toStrictEqual([1]);
-    expect(() => createPdfFunction(sampledInputs(9))).toThrow(ParseError);
-    expect(() => createPdfFunction(sampledInputs(9))).toThrow(/invalid sampled/);
+  // ISO 32000-1:2008, 7.10.2 sets no limit on the inputs; 40 inputs of one sample each lie between no two samples.
+  it.each([8, 9, 40])('reads the one sample of a table of %i inputs', count => {
+    expect(createPdfFunction(sampledInputs(count))(Array.from({ length: count }, () => 0.5))).toStrictEqual([1]);
+  });
+
+  // The sample at each corner of the 12 inputs is the sum of 1 + 3i over the inputs i at their upper end, so that interpolating gives the sum of each input times 1 + 3i.
+  it('interpolates 12 inputs, charging for the samples of the axes on which the input lies between two', () => {
+    const weights = Array.from({ length: 12 }, (_, index) => 1 + 3 * index);
+    const samples = Uint8Array.from({ length: 2 ** 12 }, (_, corner) => weights.reduce((sum, weight, axis) => sum + ((corner >> axis) & 1) * weight, 0));
+    const evaluated = (tints: ReadonlyArray<number>): readonly [ReadonlyArray<number>, number] =>
+      withOperation([], { maxProcessedBytes: 1_000_000, maxImageBytes: 0 }, () => {
+        const evaluate = createPdfFunction(sampledFunction({ Domain: numbers(weights.flatMap(() => [0, 1])), Size: numbers(weights.map(() => 2)) }, samples));
+        const before = currentMeter().used;
+        return [evaluate(tints), currentMeter().used - before];
+      });
+    const corner = [1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 1];
+    const between = [0.5, 0, 1, 0.25, 0, 0, 0, 0, 0.75, 0, 0, 1];
+    const total = (tints: ReadonlyArray<number>): number => tints.reduce((sum, tint, axis) => sum + tint * (weights[axis] ?? 0), 0);
+    // One sample of 8 bits, and 2^3 samples of 8 bits weighed on three axes, at 3 bytes for each bit and axis.
+    expect([evaluated(corner), evaluated(between)]).toStrictEqual([
+      [[total(corner) / 255], 3 * 8],
+      [[total(between) / 255], 3 * 2 ** 3 * (8 + 3)],
+    ]);
   });
 
   it('builds a sample table of 16,777,216 values and rejects one more', () => {
@@ -363,8 +382,10 @@ describe('sampled functions', () => {
     expect(build).toThrow(pattern);
   });
 
-  it('rejects cubic spline interpolation as unsupported', () => {
-    expect(() => createPdfFunction(sampledFunction({ Order: pdfInteger(3) }, Uint8Array.of(0, 255)))).toThrow(UnsupportedFeatureError);
+  // A cubic spline through 0, 255 and 0 passes above the line between two of them.
+  it('interpolates linearly where Order asks for cubic splines', () => {
+    const evaluate = createPdfFunction(sampledFunction({ Size: numbers([3]), Order: pdfInteger(3) }, Uint8Array.of(0, 255, 0)));
+    expect([0, 0.125, 0.5, 0.75].map(input => evaluate([input]))).toStrictEqual([[0], [0.25], [1], [0.5]]);
   });
 
   // ISO 32000-1:2008, 7.10.2, Table 39: the valid Order values are 1 and 3.
@@ -384,6 +405,17 @@ describe('exponential functions', () => {
     const pair = createPdfFunction(functionObject(2, { C0: numbers([0, 0]), C1: numbers([1, 2]), N: pdfInteger(1) }));
     const clipped = createPdfFunction(functionObject(2, { Range: numbers([0, 0.5]), N: pdfInteger(1) }));
     expect([pair([0.5]), clipped([0.25]), clipped([1])]).toStrictEqual([[0.5, 1], [0.25], [0.5]]);
+  });
+
+  // 1000^200 is past the largest double; the first output does not depend on it, and the others lie past the end of the Range on either side, or without a Range at the end of the doubles.
+  it('gives finite outputs where the power overflows', () => {
+    const entries = { Domain: numbers([0, 1000]), C0: numbers([0.25, 0, 1]), C1: numbers([0.25, 1, 0]), N: pdfInteger(200) };
+    const ranged = createPdfFunction(functionObject(2, { ...entries, Range: numbers([0, 1, 0, 1, 0, 1]) }));
+    const unranged = createPdfFunction(functionObject(2, entries));
+    expect([ranged([1000]), unranged([1000])]).toStrictEqual([
+      [0.25, 1, 0],
+      [0.25, Number.MAX_VALUE, -Number.MAX_VALUE],
+    ]);
   });
 
   // ISO 32000-1:2008, 7.10.3, Table 40: the function has one input, C0 and C1 have one value per output, and N is required.
@@ -605,6 +637,12 @@ describe('pdfFunctionReferences', () => {
         .map(reference => reference.objectNumber)
         .toSorted((a, b) => a - b);
     expect([numbersOf(pdfReference(1, 0)), numbersOf(shared), resolved.toSorted((a, b) => a - b)]).toStrictEqual([[1], [10, 11, 12], [1, 10, 11, 12]]);
+  });
+
+  it('lists the reference of an array longer than a call takes arguments', () => {
+    const items: Array<PdfDirectObject> = Array.from({ length: 200_000 }, () => pdfInteger(0));
+    items.push(pdfReference(7, 0));
+    expect(pdfFunctionReferences(functionObject(2, { C0: pdfArray(items) }), () => ({ kind: 'null' }))).toStrictEqual([pdfReference(7, 0)]);
   });
 
   it('lists references inside a function stream dictionary', () => {

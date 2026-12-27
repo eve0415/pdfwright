@@ -1070,7 +1070,14 @@ describe('transparency group conversion', () => {
       filter: '/F /Fl ',
       result: 'ValidationError color-space',
     },
-    { name: 'refuses an RGB inline image with too few samples', data: String.fromCodePoint(255, 0), filter: '', result: 'ValidationError color-space' },
+    // The line feed before EI is the third sample of this image, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 read it by its length.
+    {
+      name: 'converts an RGB inline image whose last sample is a line feed right before EI',
+      data: String.fromCodePoint(255, 0),
+      filter: '',
+      result: 'converted 1',
+    },
+    { name: 'refuses an RGB inline image with too few samples', data: String.fromCodePoint(255), filter: '', result: 'ValidationError color-space' },
   ])('$name in a luminosity group', ({ data, filter, result }) => {
     const document = loadDocument(maskPdf({ content: `BI /W 1 /H 1 /BPC 8 /CS /RGB ${filter}ID\n${data}\nEI` }));
     expect(outcome(document)).toBe(result);

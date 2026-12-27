@@ -2,20 +2,12 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
+import { latin1, nameOf } from '../object/objectValues.ts';
 import { byteAt, byteRange } from '../object/spanView.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
-/** The value of the first key among `names` in the key and value operands of an inline image. */
-export const inlineParameter = (values: ReadonlyArray<PdfDirectObject>, names: ReadonlyArray<string>): PdfDirectObject | undefined => {
-  for (let index = 0; index + 1 < values.length; index += 2) {
-    const key = values[index];
-    if (key?.kind === 'name' && names.includes(new TextDecoder('latin1').decode(key.bytes))) {
-      return values[index + 1];
-    }
-  }
-  return undefined;
-};
+import { inlineImageParameters } from './inlineImageParameters.ts';
 
 const COMPONENTS = new Map([
   ['G', 1],
@@ -28,11 +20,28 @@ const COMPONENTS = new Map([
   ['Indexed', 1],
 ]);
 
-const imageComponents = (mask: PdfDirectObject | undefined, space: PdfDirectObject | undefined): number | undefined => {
+// The components of the other families an inline image can give as an array, as an Indexed space always is.
+const ARRAY_COMPONENTS = new Map([...COMPONENTS, ['CalGray', 1], ['CalRGB', 3], ['Lab', 3], ['Separation', 1]]);
+
+// The components a space can have that the parameters name and do not describe: every number a space other than DeviceN has, and a DeviceN space of more is left to the scan for EI, since each number tried is another place where the data of a damaged image could be taken to run on.
+const LIKELY_COMPONENTS: ReadonlyArray<number> = [1, 2, 3, 4];
+
+// The numbers of components the space can have, ascending: the one its family gives, or, for a space the parameters do not describe, such as a name in the ColorSpace resources (8.9.7), LIKELY_COMPONENTS; none for no space.
+const possibleComponents = (mask: PdfDirectObject | undefined, space: PdfDirectObject | undefined): ReadonlyArray<number> => {
   if (mask?.kind === 'boolean' && mask.value) {
-    return 1;
+    return [1];
   }
-  return space?.kind === 'name' ? COMPONENTS.get(new TextDecoder('latin1').decode(space.bytes)) : undefined;
+  if (space?.kind === 'name') {
+    const count = COMPONENTS.get(latin1(space.bytes));
+    return count === undefined ? LIKELY_COMPONENTS : [count];
+  }
+  if (space?.kind !== 'array') {
+    return [];
+  }
+  const [family, names] = space.items;
+  const name = nameOf(family);
+  const count = name === 'DeviceN' && names?.kind === 'array' ? names.items.length : name === undefined ? undefined : ARRAY_COMPONENTS.get(name);
+  return count === undefined ? LIKELY_COMPONENTS : [count];
 };
 
 const imageBits = (mask: PdfDirectObject | undefined, bits: PdfDirectObject | undefined): number | undefined => {
@@ -43,37 +52,45 @@ const imageBits = (mask: PdfDirectObject | undefined, bits: PdfDirectObject | un
 };
 
 // ISO 32000-1:2008, 8.9.3 pads each sample row to a byte boundary; 8.9.7, Table 93 gives inline image width, height, bits, colour space and filter keys.
-export const unfilteredImageLength = (parameters: ReadonlyArray<PdfDirectObject>): number | undefined => {
-  if (parameters.length % 2 !== 0 || inlineParameter(parameters, ['F', 'Filter']) !== undefined) {
-    return undefined;
+/** The lengths that unfiltered data with these parameters can have, ascending: one where they give the number of components, one for each likely number where they do not, and none for filtered data and for parameters that give no length. */
+export const unfilteredImageLengths = (operands: ReadonlyArray<PdfDirectObject>): ReadonlyArray<number> => {
+  const parameters = inlineImageParameters(operands);
+  if (operands.length % 2 !== 0 || parameters.has('Filter')) {
+    return [];
   }
-  const width = inlineParameter(parameters, ['W', 'Width']);
-  const height = inlineParameter(parameters, ['H', 'Height']);
-  const mask = inlineParameter(parameters, ['IM', 'ImageMask']);
-  const bits = inlineParameter(parameters, ['BPC', 'BitsPerComponent']);
-  const space = inlineParameter(parameters, ['CS', 'ColorSpace']);
-  const components = imageComponents(mask, space);
+  const width = parameters.get('Width');
+  const height = parameters.get('Height');
+  const mask = parameters.get('ImageMask');
+  const bits = parameters.get('BitsPerComponent');
   const perComponent = imageBits(mask, bits);
-  if (width?.kind !== 'integer' || height?.kind !== 'integer' || components === undefined || perComponent === undefined) {
-    return undefined;
+  if (width?.kind !== 'integer' || height?.kind !== 'integer' || perComponent === undefined) {
+    return [];
   }
   if (width.value <= 0 || height.value <= 0 || ![1, 2, 4, 8, 16].includes(perComponent)) {
-    return undefined;
+    return [];
   }
-  const rowBits = width.value * components * perComponent;
-  const length = Math.ceil(rowBits / 8) * height.value;
-  return Number.isSafeInteger(rowBits) && Number.isSafeInteger(length) ? length : undefined;
+  return possibleComponents(mask, parameters.get('ColorSpace')).flatMap(components => {
+    const rowBits = width.value * components * perComponent;
+    const length = Math.ceil(rowBits / 8) * height.value;
+    return Number.isSafeInteger(rowBits) && Number.isSafeInteger(length) ? [length] : [];
+  });
 };
 
-// ISO 32000-1:2008, 8.9.7, Table 94 abbreviates DCTDecode as DCT; the first filter of a chain is the one the stored bytes are encoded with (7.4.1).
-const firstFilterIsDct = (parameters: ReadonlyArray<PdfDirectObject>): boolean => {
-  const filter = inlineParameter(parameters, ['F', 'Filter']);
-  const first = filter?.kind === 'array' ? filter.items[0] : filter;
-  if (first?.kind !== 'name') {
-    return false;
-  }
-  const name = new TextDecoder('latin1').decode(first.bytes);
-  return name === 'DCT' || name === 'DCTDecode';
+type FirstFilter = 'jpeg' | 'hex' | 'ascii85';
+
+// ISO 32000-1:2008, 8.9.7, Table 94 abbreviates the names of filters; the first filter of a chain is the one the stored bytes are encoded with (7.4.1).
+const FIRST_FILTERS: ReadonlyMap<string, FirstFilter> = new Map([
+  ['DCT', 'jpeg'],
+  ['DCTDecode', 'jpeg'],
+  ['AHx', 'hex'],
+  ['ASCIIHexDecode', 'hex'],
+  ['A85', 'ascii85'],
+  ['ASCII85Decode', 'ascii85'],
+]);
+
+const firstFilter = (parameters: ReadonlyArray<PdfDirectObject>): FirstFilter | undefined => {
+  const filter = inlineImageParameters(parameters).get('Filter');
+  return FIRST_FILTERS.get(nameOf(filter?.kind === 'array' ? filter.items[0] : filter) ?? '');
 };
 
 export const MARKER = 0xff;
@@ -141,6 +158,15 @@ const whitespaceContinues = (bytes: ByteView, position: number): boolean => isWh
 export const scanContinues = (bytes: ByteView, position: number): boolean =>
   position + 1 < bytes.length && !(byteAt(bytes, position) === MARKER && byteAt(bytes, position + 1) !== 0 && !isRestart(byteAt(bytes, position + 1) ?? 0));
 
+// How many bytes after an EI tell whether content follows it: compressed data almost never has so many printable or white-space bytes in a row.
+const CONTENT_BYTES = 16;
+
+/** The bytes from the start of an inline image's data up to `end`, and the position of the EI after them. */
+interface FoundEnd {
+  readonly end: number;
+  readonly ei: number;
+}
+
 /**
  * What the searches for the ends of one content stream's inline images learn, so that together they stay linear in the stream's length: where white-space runs and JPEG scan data end, and the marker positions from which a JPEG walk found no end.
  * A walk from a marker position always ends the same way, so a later walk that reaches a position an earlier walk failed from stops there.
@@ -151,6 +177,8 @@ export class InlineImageEnds {
   private readonly whitespace: RunEnds;
   private readonly scans: RunEnds;
   private failed: Uint8Array | undefined = undefined;
+  // A position from which on no EI follows white space or has content after it, once a search has read to the end of the stream and found none.
+  private unspacedFrom = Number.POSITIVE_INFINITY;
 
   constructor(bytes: ByteView) {
     this.bytes = bytes;
@@ -158,20 +186,131 @@ export class InlineImageEnds {
     this.scans = new RunEnds(bytes, scanContinues);
   }
 
-  /** The position of the EI that the white space starting at `from` leads to, followed by white space or the end of the stream, or undefined when no white space or no such EI follows. */
-  eiAfter(from: number): number | undefined {
+  // Whether an EI that white space or the end of the stream follows is at `position`.
+  private isEi(position: number): boolean {
     const { bytes } = this;
+    return (
+      byteAt(bytes, position) === 0x45 &&
+      byteAt(bytes, position + 1) === 0x49 &&
+      (position + 2 >= bytes.length || isWhitespace(byteAt(bytes, position + 2) ?? 0))
+    );
+  }
+
+  /** The position of the EI at `from` or after the white space that starts there, followed by white space or the end of the stream, or undefined when no such EI follows. */
+  eiAfter(from: number): number | undefined {
     const end = this.whitespace.end(from);
-    return end > from &&
-      byteAt(bytes, end) === 0x45 &&
-      byteAt(bytes, end + 1) === 0x49 &&
-      (end + 2 >= bytes.length || isWhitespace(byteAt(bytes, end + 2) ?? 0))
-      ? end
-      : undefined;
+    return this.isEi(end) ? end : undefined;
   }
 
   /**
-   * The position of the EI after the JPEG that starts at `start`, or undefined when the bytes are not a JPEG whose markers lead to an EOI that white space and EI follow.
+   * Where the data that starts at `start` ends by the first EI that ends it, followed by white space or the end of the stream: one that follows white space, or directly the end-of-data marker of `text`, `>` for hexadecimal data and `~>` for ASCII base-85 (7.4.2 and 7.4.3), or one that content follows.
+   * Where the stream holds none, any other such EI ends it. In ASCII base-85 data, whose digits spell EI, neither that nor content after an EI ends it; undefined where that finds none.
+   */
+  first(start: number, text: 'hex' | 'ascii85' | undefined): FoundEnd | undefined {
+    const { bytes } = this;
+    let bare: number | undefined;
+    for (let ei = start; ei + 1 < bytes.length; ei++) {
+      if (!this.isEi(ei)) {
+        continue;
+      }
+      if (isWhitespace(byteAt(bytes, ei - 1) ?? 0x20)) {
+        return { end: Math.max(start, ei - 1), ei };
+      }
+      if ((text !== undefined && this.closesText(start, ei, text)) || (text !== 'ascii85' && this.contentFollows(ei + 2))) {
+        return { end: ei, ei };
+      }
+      bare ??= ei;
+      if (text !== 'ascii85' && start >= this.unspacedFrom) {
+        break;
+      }
+    }
+    if (text === 'ascii85') {
+      return undefined;
+    }
+    this.unspacedFrom = Math.min(this.unspacedFrom, start);
+    return bare === undefined ? undefined : { end: bare, ei: bare };
+  }
+
+  /**
+   * Whether the bytes from `from`, after an EI that no white space precedes, read as content rather than as more image data: CONTENT_BYTES of them, or those left, are white space and printable ASCII, up to a string or name after an operator, which can hold any byte.
+   * Where white space alone leads to another EI, that one ends the data, whose last bytes are the first.
+   */
+  private contentFollows(from: number): boolean {
+    const { bytes } = this;
+    if (this.eiAfter(from) !== undefined) {
+      return false;
+    }
+    let letters = false;
+    for (let position = from; position < Math.min(bytes.length, from + CONTENT_BYTES); position++) {
+      const byte = byteAt(bytes, position) ?? 0;
+      if (letters && (byte === 0x28 || byte === 0x2f)) {
+        return true;
+      }
+      if (!isWhitespace(byte) && (byte < 0x21 || byte > 0x7e)) {
+        return false;
+      }
+      letters ||= (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a);
+    }
+    return true;
+  }
+
+  // Whether the end-of-data marker of the text from `start` ends right before `end`; white space may separate the two characters of `~>`.
+  private closesText(start: number, end: number, text: 'hex' | 'ascii85'): boolean {
+    const { bytes } = this;
+    let position = end - 1;
+    if (position < start || byteAt(bytes, position) !== 0x3e) {
+      return false;
+    }
+    if (text === 'hex') {
+      return true;
+    }
+    position--;
+    while (position > start && isWhitespace(byteAt(bytes, position) ?? 0)) {
+      position--;
+    }
+    return position >= start && byteAt(bytes, position) === 0x7e;
+  }
+
+  // Whether the white space from `start` to the EI at `ei` is what a writer puts between the data and EI, one or two characters such as a line feed or a carriage return and a line feed, and not NUL, which is a sample of 0.
+  private separates(start: number, ei: number): boolean {
+    const { bytes } = this;
+    return ei - start <= 2 && byteAt(bytes, start) !== 0 && byteAt(bytes, ei - 1) !== 0;
+  }
+
+  /**
+   * Where the data that starts at `start` ends when it has one of `lengths`, ascending, and EI follows it: after white space for the first length that has it so, or else directly; undefined when EI follows none.
+   * Samples of 0 are white space too, so of the lengths that lead to the same EI the longest is the one that leaves out the fewest of them; one that ends right at the EI leaves out none, unless all it adds to the length before it is a separator.
+   */
+  measured(start: number, lengths: ReadonlyArray<number>): FoundEnd | undefined {
+    const { bytes } = this;
+    let spaced: FoundEnd | undefined;
+    let direct: FoundEnd | undefined;
+    // The end of the white space looked at last, which leads to no EI: a length that ends inside it leads to none either.
+    let passed = 0;
+    for (const length of lengths) {
+      const end = start + length;
+      if (end > (spaced?.ei ?? bytes.length - 1)) {
+        break;
+      }
+      if (spaced !== undefined) {
+        if (end < spaced.ei || !this.separates(spaced.end, end)) {
+          spaced = { end, ei: spaced.ei };
+        }
+      } else if (end >= passed) {
+        const ei = this.eiAfter(end);
+        passed = this.whitespace.end(end);
+        if (ei === end) {
+          direct ??= { end, ei };
+        } else if (ei !== undefined) {
+          spaced = { end, ei };
+        }
+      }
+    }
+    return spaced ?? direct;
+  }
+
+  /**
+   * The position of the EI after the JPEG that starts at `start`, or undefined when the bytes are not a JPEG whose markers lead to an EOI that EI follows, with or without white space between them.
    * Marker segments are skipped by their length (ITU-T T.81 (1992), B.1.1.4) and entropy-coded data up to the next marker (B.1.1.5), so that bytes inside a COM segment or the scan data never end it.
    */
   jpegEi(start: number): number | undefined {
@@ -179,18 +318,28 @@ export class InlineImageEnds {
     if (byteAt(bytes, start) !== MARKER || byteAt(bytes, start + 1) !== 0xd8) {
       return undefined;
     }
-    const markers: Array<number> = [];
-    let position = start + 2;
-    let found: number | undefined;
+    const found = this.walkMarkers(start + 2, false);
+    if (found === undefined) {
+      // The same walk again, which notes each position it passes: a list of them would hold a number for each fill byte or RSTm.
+      this.walkMarkers(start + 2, true);
+    }
+    return found;
+  }
+
+  // Follows the markers from `from` to an EOI and the EI after it; undefined where they lead to none, or to a position an earlier walk failed from. With `failing`, each position passed is recorded as one a walk fails from.
+  private walkMarkers(from: number, failing: boolean): number | undefined {
+    const { bytes } = this;
+    let position = from;
     while (position + 1 < bytes.length && !this.failedFrom(position)) {
-      markers.push(position);
+      if (failing) {
+        this.fail(position);
+      }
       const code = byteAt(bytes, position + 1) ?? 0;
       if (byteAt(bytes, position) !== MARKER) {
-        break;
+        return undefined;
       }
       if (code === 0xd9) {
-        found = this.eiAfter(position + 2);
-        break;
+        return this.eiAfter(position + 2);
       }
       // B.1.1.2: "Any marker may optionally be preceded by any number of fill bytes, which are bytes assigned code X'FF'".
       if (code === MARKER) {
@@ -203,34 +352,29 @@ export class InlineImageEnds {
       }
       const length = (byteAt(bytes, position + 2) ?? 0) * 256 + (byteAt(bytes, position + 3) ?? 0);
       if (position + 3 >= bytes.length || length < 2) {
-        break;
+        return undefined;
       }
       position += 2 + length;
       if (code === 0xda && position < bytes.length) {
         position = this.scans.end(position);
       }
     }
-    if (found === undefined) {
-      this.fail(markers);
-    }
-    return found;
+    return undefined;
   }
 
   private failedFrom(position: number): boolean {
     return this.failed !== undefined && ((this.failed[position >> 3] ?? 0) & (1 << (position & 7))) !== 0;
   }
 
-  private fail(markers: ReadonlyArray<number>): void {
+  private fail(position: number): void {
     const failed = (this.failed ??= new Uint8Array(Math.ceil(this.bytes.length / 8) + 1));
-    for (const position of markers) {
-      failed[position >> 3] = (failed[position >> 3] ?? 0) | (1 << (position & 7));
-    }
+    failed[position >> 3] = (failed[position >> 3] ?? 0) | (1 << (position & 7));
   }
 }
 
 /**
- * Whether the data of an inline image, `length` bytes from `start` in its stream, ends where every renderer ends it: no E followed by I lies in it, white space follows it, EI follows that white space, and white space or the end of the stream follows the EI.
- * 8.9.7 does not say how the end of the data is found. `inlineImageData` measures unfiltered data and passes an EI that white space does not surround; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI, and paint what follows.
+ * Whether the data of an inline image, `length` bytes from `start` in its stream, ends where every renderer ends it: no E followed by I lies in it, EI follows it, with or without white space between them, and white space or the end of the stream follows the EI.
+ * 8.9.7 does not say how the end of the data is found. Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI, and paint what follows.
  * The bytes read are those of the data and of the white space after it, so that the images of a stream are read once between them.
  */
 export const endsAtFirstEi = (stream: ByteView, start: number, length: number): boolean => {
@@ -245,7 +389,6 @@ export const endsAtFirstEi = (stream: ByteView, start: number, length: number): 
     position++;
   }
   return (
-    position > end &&
     byteAt(stream, position) === 0x45 &&
     byteAt(stream, position + 1) === 0x49 &&
     (position + 2 >= stream.length || isWhitespace(byteAt(stream, position + 2) ?? 0))
@@ -255,9 +398,9 @@ export const endsAtFirstEi = (stream: ByteView, start: number, length: number): 
 // ISO 32000-1:2008, 8.9.7: "Unless the image uses ASCIIHexDecode or ASCII85Decode as one of its filters, the ID operator shall be followed by a single white-space character, and the next character shall be interpreted as the first byte of image data."
 /**
  * Reads the data of an inline image whose parameters the lexer has just read up to and including ID, and leaves the lexer after the EI that ends it.
- * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it, when white space and EI follow the measured length.
- * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, so that an EI sequence inside a COM segment or the scan data does not end it, when white space and EI follow EOI.
- * Other data, and data that these do not end, ends before the white-space character that precedes the first EI between white-space characters.
+ * Unfiltered data is measured from width, height, components and bits per component, so that an EI sequence inside the samples does not end it, when EI follows the measured length, with or without white space between them. Where the parameters do not give the number of components, as for a space the ColorSpace resources name, that is the length for 1, 2, 3 or 4.
+ * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, or at EOI when none does, so that an EI sequence inside a COM segment or the scan data does not end it, when EI follows EOI.
+ * Other data, and data that these do not end, ends by the first EI that follows white space or the text's end-of-data marker, or that content follows, or where there is none by the first other EI (`InlineImageEnds.first`).
  */
 interface InlineImageExtent {
   readonly start: number;
@@ -272,27 +415,21 @@ export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirec
 export const inlineImageExtent = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): InlineImageExtent => {
   const { source: bytes } = lexer;
   const start = inlineImageStart(lexer);
-  const length = unfilteredImageLength(parameters);
-  const exact = length === undefined || start + length >= bytes.length ? undefined : ends.eiAfter(start + length);
-  if (exact !== undefined && length !== undefined) {
-    lexer.seek(exact + 2);
-    return { start, end: start + length };
+  const measured = ends.measured(start, unfilteredImageLengths(parameters));
+  if (measured !== undefined) {
+    lexer.seek(measured.ei + 2);
+    return { start, end: measured.end };
   }
-  const jpeg = firstFilterIsDct(parameters) ? ends.jpegEi(start) : undefined;
+  const filter = firstFilter(parameters);
+  const jpeg = filter === 'jpeg' ? ends.jpegEi(start) : undefined;
   if (jpeg !== undefined) {
     lexer.seek(jpeg + 2);
-    return { start, end: jpeg - 1 };
+    return { start, end: isWhitespace(byteAt(bytes, jpeg - 1) ?? 0) ? jpeg - 1 : jpeg };
   }
-  for (let position = start; position + 1 < bytes.length; position++) {
-    if (
-      byteAt(bytes, position) === 0x45 &&
-      byteAt(bytes, position + 1) === 0x49 &&
-      isWhitespace(byteAt(bytes, position - 1) ?? 0x20) &&
-      (position + 2 >= bytes.length || isWhitespace(byteAt(bytes, position + 2) ?? 0x20))
-    ) {
-      lexer.seek(position + 2);
-      return { start, end: Math.max(start, position - 1) };
-    }
+  const found = ends.first(start, filter === 'jpeg' ? undefined : filter);
+  if (found !== undefined) {
+    lexer.seek(found.ei + 2);
+    return { start, end: found.end };
   }
   lexer.seek(bytes.length);
   return { start, end: bytes.length };

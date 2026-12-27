@@ -126,7 +126,11 @@ describe('font writer reachability', () => {
     const { modules } = await bundled('readContentOperations', 'content/contentOperations.ts');
     const reached = modules.filter(file => file.startsWith(SOURCE)).map(file => path.relative(SOURCE, file).split(path.sep).join('/'));
     expect(new Set(reached.map(file => file.split('/')[0]))).toStrictEqual(new Set(['bytes', 'content', 'error', 'object', 'parse', 'warning']));
-    expect(reached.filter(file => file.startsWith('content/')).toSorted()).toStrictEqual(['content/contentOperations.ts', 'content/inlineImageData.ts']);
+    expect(reached.filter(file => file.startsWith('content/')).toSorted()).toStrictEqual([
+      'content/contentOperations.ts',
+      'content/inlineImageData.ts',
+      'content/inlineImageParameters.ts',
+    ]);
   });
 
   it('bundles the line break table only when lineBreaks is imported from the main entry', async () => {

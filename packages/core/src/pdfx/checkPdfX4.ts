@@ -6,7 +6,8 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { PdfX4RuleId, RuleAuthority } from './pdfX4Rules.ts';
 
-import { readContentByteSpans } from '../content/contentOperations.ts';
+import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
@@ -268,20 +269,9 @@ const inlineLzw = (context: Context, bytes: StreamBytes | ReadonlyArray<StreamBy
     if (operation.inlineImage === undefined) {
       continue;
     }
-    const { parameters } = operation.inlineImage;
-    for (let index = 0; index + 1 < parameters.length; index += 2) {
-      const parameter = parameters[index];
-      const value = parameters[index + 1];
-      if (parameter?.kind !== 'name' || value?.kind === 'stray-delimiter') {
-        continue;
-      }
-      const name = nameOf(parameter);
-      if (name !== 'F' && name !== 'Filter') {
-        continue;
-      }
-      if (hasName(context, value, 'LZW') || hasName(context, value, 'LZWDecode')) {
-        return true;
-      }
+    const filter = inlineImageParameters(directValues(operation.inlineImage.parameters)).get('Filter');
+    if (hasName(context, filter, 'LZW') || hasName(context, filter, 'LZWDecode')) {
+      return true;
     }
   }
   return false;

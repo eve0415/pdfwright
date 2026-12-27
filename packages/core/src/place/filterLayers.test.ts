@@ -1327,12 +1327,13 @@ describe('filterLayers', () => {
       expect(renderPlaced(filtered)).toStrictEqual(render(content, 'default', fixture));
     });
 
-    it("keeps the ColorSpace resource a visible inline image names under either key, and not a hidden one's or a family's", () => {
+    it("keeps the ColorSpace resource a visible inline image names under the last of its keys, in either spelling, and not a hidden one's or a family's", () => {
       const fixture = withResources('/Properties<</A 10 0 R>>/ColorSpace<</CS0/DeviceGray/CS2/DeviceGray/CSU/DeviceCMYK/G/DeviceCMYK>>');
       const content = [
         'q 4 0 0 4 40 40 cm BI /CS /CS0 /W 1 /H 1 /BPC 8 /F /AHx ID 80> EI Q',
         'q 4 0 0 4 50 40 cm BI /ColorSpace /CS2 /W 1 /H 1 /BPC 8 /F /AHx ID 40> EI Q',
         'q 4 0 0 4 30 40 cm BI /CS /G /W 1 /H 1 /BPC 8 /F /AHx ID c0> EI Q',
+        'q 4 0 0 4 20 40 cm BI /ColorSpace /CSU /CS /CS0 /W 1 /H 1 /BPC 8 /F /AHx ID a0> EI Q',
         '/OC /A BDC q BI /CS /CSU /W 1 /H 1 /BPC 8 /F /AHx ID 00000000> EI Q EMC',
       ].join('\n');
       const filtered = filterPage(content, 'keep', {}, fixture);

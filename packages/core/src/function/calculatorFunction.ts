@@ -10,6 +10,8 @@ import {
   deterministicPow,
   deterministicSinDegrees,
 } from '../number/deterministicMath.ts';
+import { latin1 } from '../object/objectValues.ts';
+import { isWhitespace } from '../parse/characterClass.ts';
 
 interface Procedure {
   readonly kind: 'procedure';
@@ -50,19 +52,46 @@ const conditionalsOnly = (words: ReadonlyArray<CalculatorWord>): void => {
   }
 };
 
+const MAX_WORDS = 10_000;
+
+// Braces stand alone, and any other word runs to white space, a comment, which runs to the end of its line, or a brace.
+const endsWord = (byte: number): boolean => byte === 0x7b || byte === 0x7d || byte === 0x25 || isWhitespace(byte);
+
+// The braces and words of a program in order, comments removed; ResourceLimitError at the word past MAX_WORDS, so that no more are made than the limit allows, however long the data is.
+const programWords = (data: Uint8Array): ReadonlyArray<string> => {
+  const words: Array<string> = [];
+  let position = 0;
+  while (position < data.length) {
+    const byte = data[position] ?? 0;
+    const start = position;
+    position++;
+    if (isWhitespace(byte)) {
+      continue;
+    }
+    if (byte === 0x25) {
+      while (position < data.length && data[position] !== 0x0a && data[position] !== 0x0d) {
+        position++;
+      }
+      continue;
+    }
+    while (!endsWord(byte) && position < data.length && !endsWord(data[position] ?? 0)) {
+      position++;
+    }
+    if (words.length === MAX_WORDS) {
+      throw new ResourceLimitError('calculator-tokens', 'calculator function has too many tokens');
+    }
+    words.push(latin1(data.subarray(start, position)));
+  }
+  return words;
+};
+
 /**
  * The words of a calculator program inside its outer braces (ISO 32000-1:2008, 7.10.5.1), comments removed; ParseError for a program outside the type 4 syntax, braces among them that do not delimit the expressions of if and ifelse, and ResourceLimitError for more than 10,000 words or braces nested deeper than 16.
  */
 export const readCalculatorProgram = (data: Uint8Array): ReadonlyArray<CalculatorWord> => {
   // ISO 32000-1:2008, 7.10.5.1: calculator code is enclosed in braces; conditional expressions use nested braces.
-  const source = new TextDecoder('latin1').decode(data).replaceAll(/%[^\r\n]*/gu, ' ');
-  // ISO 32000-1:2008, 7.2.2, Table 1: only NUL, HT, LF, FF, CR and SP are white space.
-  const words = source.match(/\{|\}|[^\0\t\n\f\r {}]+/gu) ?? [];
-  if (words.length > 10_000) {
-    throw new ResourceLimitError('calculator-tokens', 'calculator function has too many tokens');
-  }
   const frames: Array<Array<CalculatorWord>> = [[]];
-  for (const word of words) {
+  for (const word of programWords(data)) {
     if (word === '{') {
       if (frames.length > 16) {
         throw new ResourceLimitError('calculator-procedure-depth', 'calculator function nesting exceeds 16');
@@ -427,11 +456,11 @@ export const createCalculatorFunction = (data: Uint8Array, inputs: number, outpu
     checkStackLength(values.length);
     const stack: Array<Value> = [...values];
     execute(tokens, stack);
-    // ISO 32000-1:2008, 7.10.5.1: the values left on the stack are the outputs, as many as Range gives and all numbers.
-    if (stack.length !== outputs) {
+    // ISO 32000-1:2008, 7.10.5.1: the values left on the stack are the outputs, as many as Range gives and all numbers. A program that leaves more, such as one that does not pop its input, is malformed, and Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 take the values on top.
+    if (stack.length < outputs) {
       throw error('output dimension mismatch', 'calculator-dimension');
     }
-    return stack.map(value => {
+    return stack.slice(stack.length - outputs).map(value => {
       if (typeof value !== 'number') {
         throw error('non-number output', 'calculator-type');
       }

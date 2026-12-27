@@ -5,6 +5,7 @@ import type { FunctionResolver as PublicFunctionResolver, PdfFunctionReader as P
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 import { deterministicPow } from '../number/deterministicMath.ts';
 import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { heldContiguousBytes } from '../object/streamBytes.ts';
@@ -28,6 +29,21 @@ const direct = (value: PdfDirectObject | undefined, resolve: FunctionResolver): 
   // ISO 32000-1:2008, 7.3.10: any value may be an indirect reference; 7.3.7: a null value is the same as an absent entry.
   const object = value?.kind === 'reference' ? resolve(value) : value;
   return object?.kind === 'null' ? undefined : object;
+};
+
+/** The resolver of one reader, which charges the running operation, if there is one, for each item of an array the reader reached before: parsing charges an array once, but any number of functions can name it, and each reads all of it and keeps what it reads. */
+export const chargingRereads = (resolve: FunctionResolver): FunctionResolver => {
+  const reached = new WeakSet<PdfObject>();
+  return value => {
+    const object = resolve(value);
+    if (object.kind === 'array') {
+      if (reached.has(object)) {
+        optionalCurrentMeter()?.charge(object.items.length * VALUE_WEIGHT);
+      }
+      reached.add(object);
+    }
+    return object;
+  };
 };
 
 export const entryReader =
@@ -67,6 +83,8 @@ const clip = (value: number, low: number, high: number): number => Math.min(high
 const interpolate = (value: number, source: readonly [number, number], target: readonly [number, number]): number =>
   source[0] === source[1] ? target[0] : target[0] + ((value - source[0]) * (target[1] - target[0])) / (source[1] - source[0]);
 
+const finite = (value: number): number => clip(value, -Number.MAX_VALUE, Number.MAX_VALUE);
+
 type Evaluate = (input: ReadonlyArray<number>) => Array<number>;
 
 interface FunctionEntries {
@@ -75,6 +93,12 @@ interface FunctionEntries {
   readonly optionalArray: (name: string, fallback: Array<number>) => Array<number>;
 }
 
+/** The most inputs a sampled function can have for one evaluation to be charged beforehand for all 2^m samples of its m inputs (`evaluationCost`); one of more inputs, whose 2^m can be millions, charges as it is evaluated for the samples that evaluation weighs. */
+export const PRECHARGED_INPUTS = 8;
+
+/** The processed bytes each of the samples an output interpolates charges for each of its bits and of the inputs it is weighed by. */
+export const SAMPLE_BYTES = 3;
+
 const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { domain: Array<number>; range: Array<number> }): Evaluate => {
   // ISO 32000-1:2008, 7.10.2 and Table 39: samples are a high-bit-first continuous stream, with the first input varying fastest.
   const { entry, array, optionalArray } = entries;
@@ -82,14 +106,11 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
   const bits = numeric(entry('BitsPerSample'), 'BitsPerSample');
   const orderValue = entry('Order');
   const order = orderValue === undefined ? 1 : numeric(orderValue, 'Order');
-  // ISO 32000-1:2008, 7.10.2, Table 39: Order is 1 for linear or 3 for cubic spline interpolation.
+  // ISO 32000-1:2008, 7.10.2, Table 39: Order is 1 for linear or 3 for cubic spline interpolation. Both give the sample itself at each sample point, and between two this interpolates linearly for either, as Poppler 25.03 does; Ghostscript 10.05.1 fits a cubic.
   if (order !== 1 && order !== 3) {
     throw new ParseError('sampled function Order must be 1 or 3', 0);
   }
-  if (order === 3) {
-    throw new UnsupportedFeatureError('cubic sampled functions are unsupported');
-  }
-  if (sizes.length !== limits.domain.length / 2 || sizes.length > 8 || ![1, 2, 4, 8, 12, 16, 24, 32].includes(bits)) {
+  if (sizes.length !== limits.domain.length / 2 || ![1, 2, 4, 8, 12, 16, 24, 32].includes(bits)) {
     throw new ParseError('invalid sampled function dimensions', 0);
   }
   const outputs = limits.range.length / 2;
@@ -123,27 +144,39 @@ const evaluateSampled = (entries: FunctionEntries, data: Uint8Array, limits: { d
     return value;
   };
   return input => {
-    const positions = sizes.map((size, axis) => {
+    // The sample at or below the input on every axis, and the axes on which the input lies between two samples: only their upper samples have a weight, so that 2^between samples are read, not 2^m. Their product of sizes, and so 2^between, is within the table's limit.
+    let origin = 0;
+    let stride = 1;
+    const between: Array<{ readonly stride: number; readonly weight: number }> = [];
+    for (const [axis, size] of sizes.entries()) {
       const base = axis * 2;
       const source: [number, number] = [limits.domain[base] ?? 0, limits.domain[base + 1] ?? 0];
       const target: [number, number] = [encode[base] ?? 0, encode[base + 1] ?? 0];
-      return clip(interpolate(clip(input[axis] ?? 0, source[0], source[1]), source, target), 0, size - 1);
-    });
+      const position = clip(interpolate(clip(input[axis] ?? 0, source[0], source[1]), source, target), 0, size - 1);
+      const floor = Math.floor(position);
+      origin += floor * stride;
+      if (position > floor) {
+        between.push({ stride, weight: position - floor });
+      }
+      stride *= size;
+    }
+    const corners = 2 ** between.length;
+    if (sizes.length > PRECHARGED_INPUTS) {
+      optionalCurrentMeter()?.charge(SAMPLE_BYTES * outputs * corners * (bits + between.length));
+    }
     const result: Array<number> = [];
     for (let channel = 0; channel < outputs; channel++) {
       let weighted = 0;
-      for (let corner = 0; corner < 2 ** sizes.length; corner++) {
-        let offset = 0;
-        let stride = 1;
+      for (let corner = 0; corner < corners; corner++) {
+        let offset = origin;
         let weight = 1;
-        for (let axis = 0; axis < sizes.length; axis++) {
-          const position = positions[axis] ?? 0;
-          const floor = Math.floor(position);
-          const upper = Math.min(floor + 1, (sizes[axis] ?? 1) - 1);
-          const high = Math.floor(corner / 2 ** axis) % 2 === 1;
-          offset += (high ? upper : floor) * stride;
-          stride *= sizes[axis] ?? 1;
-          weight *= high ? position - floor : 1 - (position - floor);
+        for (const [bit, axis] of between.entries()) {
+          if (((corner >> bit) & 1) === 1) {
+            offset += axis.stride;
+            weight *= axis.weight;
+          } else {
+            weight *= 1 - axis.weight;
+          }
         }
         weighted += sample(offset * outputs + channel) * weight;
       }
@@ -173,8 +206,11 @@ const evaluateExponential = (entries: FunctionEntries, domain: Array<number>): E
   if (exponent < 0 && low <= 0 && high >= 0) {
     throw new ParseError('exponential function with a negative N must not have 0 in its Domain', 0);
   }
-  return input =>
-    c0.map((start, index) => start + deterministicPow(clip(input[0] ?? 0, domain[0] ?? 0, domain[1] ?? 0), exponent) * ((c1[index] ?? 0) - start));
+  return input => {
+    // A power past the largest double is taken as that double, so that a component whose C0 equals its C1 keeps it whatever the power, and no output is NaN or infinite.
+    const power = finite(deterministicPow(clip(input[0] ?? 0, domain[0] ?? 0, domain[1] ?? 0), exponent));
+    return c0.map((start, index) => finite(start + power * finite((c1[index] ?? 0) - start)));
+  };
 };
 
 const evaluateStitched = (entries: FunctionEntries, domain: Array<number>, recurse: (item: PdfDirectObject) => PdfFunction): Evaluate => {
@@ -278,7 +314,9 @@ export const pdfFunctionReferences = (value: PdfDirectObject, resolve: FunctionR
       found.set(id, item);
       pending.push(resolve(item));
     } else if (item.kind === 'array') {
-      pending.push(...item.items);
+      for (const entry of item.items) {
+        pending.push(entry);
+      }
     } else if (item.kind === 'dictionary') {
       for (const [, entry] of item.entries.entries()) {
         pending.push(entry);
@@ -308,8 +346,10 @@ export type PdfFunctionReader = (value: PdfObject) => PdfFunction;
 /**
  * Creates a reader whose functions share every function object they reach, so a function graph costs one build per object.
  * A reader throws ResourceLimitError when its functions nest deeper than 16, refer to themselves, or need more than 65,536 function objects in all.
+ * An array read again is charged for its items (`chargingRereads`), except with `rereads` `charged`, for a resolver that charges each read itself.
  */
-export const pdfFunctionReader = (resolve: FunctionResolver = value => value): PdfFunctionReader => {
+export const pdfFunctionReader = (resolver: FunctionResolver = value => value, rereads: 'uncharged' | 'charged' = 'uncharged'): PdfFunctionReader => {
+  const resolve = rereads === 'charged' ? resolver : chargingRereads(resolver);
   const byReference = new Map<string, Built | typeof BUILDING>();
   const shared = new WeakMap<PdfObject, Built>();
   let count = 0;
