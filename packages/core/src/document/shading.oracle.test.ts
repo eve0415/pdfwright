@@ -15,16 +15,16 @@ it('prints a gradient between tints of a separation on its plate, with a hard ed
   const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-shading-'));
   try {
     const document = createDocument();
-    const primer = document.separation({ name: 'Primer', alternate: cmyk(0, 0, 0, 0.5) });
+    const gloss = document.separation({ name: 'Gloss', alternate: cmyk(0, 0, 0, 0.5) });
     const shading = document.shading({
       kind: 'axial',
       start: [10, 0],
       end: [90, 0],
       stops: [
-        { offset: 0, color: primer, tint: 0.2 },
-        { offset: 0.5, color: primer, tint: 0.6 },
-        { offset: 0.5, color: primer, tint: 1 },
-        { offset: 1, color: primer, tint: 1 },
+        { offset: 0, color: gloss, tint: 0.2 },
+        { offset: 0.5, color: gloss, tint: 0.6 },
+        { offset: 0.5, color: gloss, tint: 1 },
+        { offset: 1, color: gloss, tint: 1 },
       ],
       extend: [false, true],
     });
@@ -33,7 +33,7 @@ it('prints a gradient between tints of a separation on its plate, with a hard ed
     });
     const file = path.join(directory, 'gradient.pdf');
     await writeFile(file, document.save().toBytes());
-    const plate = await readPlate(await renderPlates(file, directory), new TextEncoder().encode('Primer'));
+    const plate = await readPlate(await renderPlates(file, directory), new TextEncoder().encode('Gloss'));
     // At x 30, halfway along the first range, the tint is 0.4.
     const inks = [5, 30, 60, 95].map(x => plate.inkAt(x, 10));
     expect([0, 102, 255, 255].map((ink, index) => Math.abs((inks[index] ?? -99) - ink) <= 3)).toStrictEqual([true, true, true, true]);

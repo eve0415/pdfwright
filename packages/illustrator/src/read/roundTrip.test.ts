@@ -526,43 +526,43 @@ describe('spot colour names', () => {
 
   it('writes a Shift_JIS page colorant beside the UTF-8 native name, as Illustrator saves it, and reads both back', () => {
     // As measured in files saved by Illustrator on a Japanese system: the page names each colorant in Shift_JIS, and every native position holds the name in UTF-8.
-    const blueShiftJis = Uint8Array.of(0x82, 0x61, 0x82, 0x8c, 0x82, 0x95, 0x82, 0x85);
-    const redShiftJis = Uint8Array.of(0x82, 0x71, 0x82, 0x85, 0x82, 0x84);
-    const blue: SpotColor = {
-      name: 'Ｂｌｕｅ',
-      nameBytes: blueShiftJis,
+    const navyShiftJis = Uint8Array.of(0x82, 0x6d, 0x82, 0x81, 0x82, 0x96, 0x82, 0x99);
+    const rubyShiftJis = Uint8Array.of(0x82, 0x71, 0x82, 0x95, 0x82, 0x82, 0x82, 0x99);
+    const navy: SpotColor = {
+      name: 'Ｎａｖｙ',
+      nameBytes: navyShiftJis,
       alternate: { space: 'rgb', components: [0, 0, 1], nativeCmyk: [0.9243763089, 0.7461814284, 0, 0] },
     };
-    const red: SpotColor = { name: 'Ｒｅｄ', nameBytes: redShiftJis, alternate: { space: 'cmyk', components: [0, 1, 1, 0] } };
-    expect([...encodeName(blue.name)]).toStrictEqual([0xef, 0xbc, 0xa2, 0xef, 0xbd, 0x8c, 0xef, 0xbd, 0x95, 0xef, 0xbd, 0x85]);
-    expect([...encodeName(red.name)]).toStrictEqual([0xef, 0xbc, 0xb2, 0xef, 0xbd, 0x85, 0xef, 0xbd, 0x84]);
-    const model = board([...spotArtwork(red), { ...die, stroke: { width: 1, paint: { kind: 'spot', spot: blue } } }]);
+    const ruby: SpotColor = { name: 'Ｒｕｂｙ', nameBytes: rubyShiftJis, alternate: { space: 'cmyk', components: [0, 1, 1, 0] } };
+    expect([...encodeName(navy.name)]).toStrictEqual([0xef, 0xbc, 0xae, 0xef, 0xbd, 0x81, 0xef, 0xbd, 0x96, 0xef, 0xbd, 0x99]);
+    expect([...encodeName(ruby.name)]).toStrictEqual([0xef, 0xbc, 0xb2, 0xef, 0xbd, 0x95, 0xef, 0xbd, 0x82, 0xef, 0xbd, 0x99]);
+    const model = board([...spotArtwork(ruby), { ...die, stroke: { width: 1, paint: { kind: 'spot', spot: navy } } }]);
     const pdf = writeIllustratorPdf(model);
-    expect(pageNames(pdf)).toStrictEqual([blueShiftJis, redShiftJis]);
+    expect(pageNames(pdf)).toStrictEqual([navyShiftJis, rubyShiftJis]);
     const result = readIllustratorPdf(pdf);
     const nameLines = new TextDecoder()
       .decode(result.native)
       .split('\r')
-      .filter(line => /Ｂｌｕｅ|Ｒｅｄ|\\[0-7]{3}/u.test(line));
+      .filter(line => /Ｎａｖｙ|Ｒｕｂｙ|\\[0-7]{3}/u.test(line));
     expect(nameLines).toStrictEqual([
-      '%%DocumentCustomColors: (Ｂｌｕｅ)',
-      '%%+ (Ｒｅｄ)',
-      '%%CMYKCustomColor: 0 1 1 0 (Ｒｅｄ)',
-      '%%RGBCustomColor: 0 0 1 (Ｂｌｕｅ)',
-      '0.9243763089 0.7461814284 0 0 0 0 1 (Ｂｌｕｅ) 0 1 Xx',
-      '(Ｂｌｕｅ)',
-      '0 1 1 0 (Ｒｅｄ) 0 x',
-      '(Ｒｅｄ)',
-      '0 1 1 0 (Ｒｅｄ) 0 x',
-      '0 1 1 0 (Ｒｅｄ) 0 X',
-      '0 1 1 0 (Ｒｅｄ) 0 x',
-      '1 [0 1 1 0 /DeviceCMYK (Ｒｅｄ) /Separation] XC',
-      '0.9243763089 0.7461814284 0 0 0 0 1 (Ｂｌｕｅ) 0 1 XX',
+      '%%DocumentCustomColors: (Ｎａｖｙ)',
+      '%%+ (Ｒｕｂｙ)',
+      '%%CMYKCustomColor: 0 1 1 0 (Ｒｕｂｙ)',
+      '%%RGBCustomColor: 0 0 1 (Ｎａｖｙ)',
+      '0.9243763089 0.7461814284 0 0 0 0 1 (Ｎａｖｙ) 0 1 Xx',
+      '(Ｎａｖｙ)',
+      '0 1 1 0 (Ｒｕｂｙ) 0 x',
+      '(Ｒｕｂｙ)',
+      '0 1 1 0 (Ｒｕｂｙ) 0 x',
+      '0 1 1 0 (Ｒｕｂｙ) 0 X',
+      '0 1 1 0 (Ｒｕｂｙ) 0 x',
+      '1 [0 1 1 0 /DeviceCMYK (Ｒｕｂｙ) /Separation] XC',
+      '0.9243763089 0.7461814284 0 0 0 0 1 (Ｎａｖｙ) 0 1 XX',
     ]);
-    expect([blueShiftJis, redShiftJis].map(bytes => containsBytes(result.native, bytes))).toStrictEqual([false, false]);
+    expect([navyShiftJis, rubyShiftJis].map(bytes => containsBytes(result.native, bytes))).toStrictEqual([false, false]);
     expect(result.document).toStrictEqual(normalizeModel(model));
     const again = writeIllustratorPdf(result.document);
-    expect(pageNames(again)).toStrictEqual([blueShiftJis, redShiftJis]);
+    expect(pageNames(again)).toStrictEqual([navyShiftJis, rubyShiftJis]);
     expect(comparison(readIllustratorPdf(again).native, result.native)).toStrictEqual([result.native.byteLength, -1]);
   });
 });

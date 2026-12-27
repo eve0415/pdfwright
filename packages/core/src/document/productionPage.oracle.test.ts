@@ -174,7 +174,7 @@ describe('production page oracle', () => {
       const file = path.join(directory, 'page.pdf');
       await writeFile(file, fixture.saved.toBytes());
       const plates = await renderPlates(file, directory, true);
-      const names = [fixture.whiteName, fixture.primerName, fixture.cutName, fixture.foldName].map(value => key(value)).toSorted();
+      const names = [fixture.whiteName, fixture.glossName, fixture.cutName, fixture.foldName].map(value => key(value)).toSorted();
       const processNames = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
       expect(
         plates
@@ -183,10 +183,10 @@ describe('production page oracle', () => {
           .toSorted(),
       ).toStrictEqual(names);
       const white = await readPlate(plates, fixture.whiteName);
-      const primer = await readPlate(plates, fixture.primerName);
+      const gloss = await readPlate(plates, fixture.glossName);
       const cut = await readPlate(plates, fixture.cutName);
       const fold = await readPlate(plates, fixture.foldName);
-      for (const error of [Math.abs(white.inkAt(43, 70) - 255), Math.abs(white.inkAt(71, 70) - 128), Math.abs(primer.inkAt(43, 42) - 77)]) {
+      for (const error of [Math.abs(white.inkAt(43, 70) - 255), Math.abs(white.inkAt(71, 70) - 128), Math.abs(gloss.inkAt(43, 42) - 77)]) {
         expect(error).toBeLessThanOrEqual(2);
       }
       expect([hasInk(cut), hasInk(fold)]).toStrictEqual([true, true]);
@@ -194,7 +194,7 @@ describe('production page oracle', () => {
       expect(cut.inkAt(70, 57)).toBe(0);
       const magenta = await readPlate(plates, new TextEncoder().encode('Magenta'));
       const yellow = await readPlate(plates, new TextEncoder().encode('Yellow'));
-      for (const plate of [white, primer, cut, fold, magenta, yellow]) {
+      for (const plate of [white, gloss, cut, fold, magenta, yellow]) {
         expect([hasInkOutsideDie(plate)]).toStrictEqual([false]);
       }
     } finally {

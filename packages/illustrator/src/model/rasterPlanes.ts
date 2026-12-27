@@ -111,7 +111,7 @@ const invertedRun = (plane: ImagePlane, options: DeflateOptions): FlateRun => {
 };
 
 /**
- * The compressed planes of one write, so that samples several rasters share, such as a soft edge that is also the ink of a white plate and its primer, are compressed once and written as one image.
+ * The compressed planes of one write, so that samples several rasters share, such as a soft edge that is also the ink of a white plate and a gloss plate, are compressed once and written as one image.
  * Samples are told apart by identity: equal samples in two arrays are compressed twice.
  */
 export interface RasterPlaneStore {

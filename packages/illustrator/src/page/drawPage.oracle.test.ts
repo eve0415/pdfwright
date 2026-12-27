@@ -16,7 +16,7 @@ import { writeIllustratorPdf } from '../writeIllustratorPdf.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 0, second: 0, offset: 'Z' });
 const white: SpotColor = { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } };
-const primer: SpotColor = { name: 'Primer', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
+const gloss: SpotColor = { name: 'Gloss', alternate: { space: 'cmyk', components: [0, 0, 0, 0.2] } };
 const rectangle = (left: number, bottom: number, paint: Fill): PathItem => ({
   kind: 'path',
   geometry: {
@@ -40,9 +40,9 @@ const model: IllustratorDocument = {
   layers: [
     { name: 'White', items: [rectangle(2, 2, { paint: { kind: 'spot', spot: white } })] },
     {
-      name: 'Primer',
+      name: 'Gloss',
       opacity: 0.3,
-      items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [rectangle(10, 2, { paint: { kind: 'spot', spot: primer } })] }],
+      items: [{ kind: 'group', opacity: 0.5, isolated: true, items: [rectangle(10, 2, { paint: { kind: 'spot', spot: gloss } })] }],
     },
     { name: 'Design', items: [rectangle(2, 10, { paint: { kind: 'process', cmyk: [1, 0, 0, 0] } })] },
   ],
@@ -553,7 +553,7 @@ describe('visible-page render oracle', () => {
         lastModified: date,
         layers: [
           { name: 'White', items: [{ kind: 'path', geometry: { ...ring(0), fillRule: 'evenodd' }, fill: { paint: { kind: 'spot', spot: white } } }] },
-          { name: 'Primer', items: [{ kind: 'clipGroup', clip: ring(20), items: [cover({ paint: { kind: 'spot', spot: primer } })] }] },
+          { name: 'Gloss', items: [{ kind: 'clipGroup', clip: ring(20), items: [cover({ paint: { kind: 'spot', spot: gloss } })] }] },
           {
             name: 'Design',
             items: [{ kind: 'clipGroup', clip: { ...ring(40), fillRule: 'evenodd' }, items: [cover({ paint: { kind: 'process', cmyk: [1, 0, 0, 0] } })] }],
@@ -562,7 +562,7 @@ describe('visible-page render oracle', () => {
       };
       await writeFile(file, writeIllustratorPdf(compound));
       const files = await renderPlates(file, path.join(directory, 'plates'), true);
-      const plates = await Promise.all(['White', 'Primer', 'Cyan'].map(async name => readPlate(files, new TextEncoder().encode(name))));
+      const plates = await Promise.all(['White', 'Gloss', 'Cyan'].map(async name => readPlate(files, new TextEncoder().encode(name))));
       // Each plate is sampled in its ring and in the middle of its inner square.
       const samples = plates.map((plate, index) => [plate.inkAt(index * 20 + 4, 10), plate.inkAt(index * 20 + 10, 10)]);
       expect(samples.map(pair => pair.map(ink => ink > 253))).toStrictEqual([
@@ -582,13 +582,13 @@ describe('visible-page render oracle', () => {
       await writeFile(file, writeIllustratorPdf(model));
       const files = await renderPlates(file, path.join(directory, 'plates'), true);
       const whitePlate = await readPlate(files, new TextEncoder().encode('White'));
-      const primerPlate = await readPlate(files, new TextEncoder().encode('Primer'));
+      const glossPlate = await readPlate(files, new TextEncoder().encode('Gloss'));
       const cyanPlate = await readPlate(files, new TextEncoder().encode('Cyan'));
       await expect(runQpdf(['--check', file])).resolves.toMatchObject({ stderr: '' });
       expect(whitePlate.inkAt(5, 14)).toBeGreaterThan(253);
-      expect(Math.abs(primerPlate.inkAt(13, 14) - 38)).toBeLessThanOrEqual(2);
+      expect(Math.abs(glossPlate.inkAt(13, 14) - 38)).toBeLessThanOrEqual(2);
       expect(cyanPlate.inkAt(5, 6)).toBeGreaterThan(253);
-      expect([whitePlate.inkAt(18, 18), primerPlate.inkAt(18, 18), cyanPlate.inkAt(18, 18)]).toStrictEqual([0, 0, 0]);
+      expect([whitePlate.inkAt(18, 18), glossPlate.inkAt(18, 18), cyanPlate.inkAt(18, 18)]).toStrictEqual([0, 0, 0]);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

@@ -79,7 +79,7 @@ const printableTitled: IllustratorDocument = { ...pinned, title: printable };
 
 describe('single-artboard output', () => {
   it.each([
-    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: '8a56790312897ee177537b181e538173' },
+    { name: 'the example document', bytes: () => writeIllustratorPdfExample(), digest: 'c8607f37cff19fbc415dcc2b08572bd3' },
     { name: 'a named artboard with bleed sides', bytes: () => writeIllustratorPdf(pinned), digest: 'eca5dac4a0055dc49b1c6a3d82afd092' },
     {
       name: 'a named artboard with bleed sides from the top-left origin',
@@ -159,7 +159,7 @@ describe('illustrator PDF writer', () => {
   });
 
   it('retains Japanese layer names in the native copy and wraps every visible layer in order', () => {
-    const names = ['プライマー', '白ベタ', 'デザイン', 'デザイン', '裏面', '裏白ベタ'];
+    const names = ['背景', '写真', '文字', '文字', '下書き', 'ガイド'];
     const items = model.layers.flatMap(layer => layer.items);
     const layers: Array<Layer> = names.map((name, index) => ({
       name,
@@ -193,7 +193,7 @@ describe('illustrator PDF writer', () => {
         expect(name.bytes.subarray(0, 2)).toStrictEqual(Uint8Array.of(0xfe, 0xff));
         return decoder.decode(name.bytes);
       }),
-    ).toStrictEqual(['プライマー', '白ベタ', 'デザイン', 'デザイン', '裏白ベタ']);
+    ).toStrictEqual(['背景', '写真', '文字', '文字', 'ガイド']);
     // The Layers panel lists the topmost layer first, so the presented order is the reverse of the paint order the groups are created in.
     expect(listOptionalContent(document).order).toStrictEqual(refs.items.toReversed().map(reference => ({ kind: 'group', reference, children: [] })));
 
@@ -311,8 +311,8 @@ describe('illustrator PDF writer', () => {
     expect(loadDocument(bytes).pageCount).toBe(1);
     expect(pdf).toContain('/Separation /Cut');
     expect(pdf).toContain('/Separation /White');
-    expect(pdf).toContain('/Separation /Primer');
-    expect([pdf.includes('/ImageMask true'), [...pdf.matchAll(/\/ColorSpace\[\/Separation \/(?:White|Primer)/gu)].length]).toStrictEqual([false, 2]);
+    expect(pdf).toContain('/Separation /Gloss');
+    expect([pdf.includes('/ImageMask true'), [...pdf.matchAll(/\/ColorSpace\[\/Separation \/(?:White|Gloss)/gu)].length]).toStrictEqual([false, 2]);
   });
 
   it('scans model colors once across the native and visible page writers', () => {

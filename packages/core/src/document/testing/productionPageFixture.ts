@@ -12,7 +12,7 @@ export interface ProductionPageFixture {
   saved: SavedPdf;
   lastModified: PdfDate;
   whiteName: Uint8Array;
-  primerName: Uint8Array;
+  glossName: Uint8Array;
   cutName: Uint8Array;
   foldName: Uint8Array;
 }
@@ -21,11 +21,11 @@ export const createProductionPage = ({ clipArtwork = true }: { readonly clipArtw
   const lastModified = pdfDate({ year: 2024, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
   const document = createDocument({ info: { title: 'Print page', modificationDate: lastModified } });
   const whiteName = new TextEncoder().encode('White');
-  const primerName = new TextEncoder().encode('Primer');
+  const glossName = new TextEncoder().encode('Gloss');
   const cutName = new Uint8Array([0x82, 0x62, 0x82, 0x74, 0x82, 0x73]);
   const foldName = new Uint8Array([0x82, 0x65, 0x82, 0x6e, 0x82, 0x6b, 0x82, 0x63]);
   const white = document.separation({ name: whiteName, alternate: cmyk(0, 0, 0, 0.1) });
-  const primer = document.separation({ name: primerName, alternate: cmyk(0, 0, 0, 0.2) });
+  const gloss = document.separation({ name: glossName, alternate: cmyk(0, 0, 0, 0.2) });
   const cut = document.separation({ name: cutName, alternate: cmyk(0, 0, 0, 0.5) });
   const fold = document.separation({ name: foldName, alternate: cmyk(0, 0, 0, 0.5) });
 
@@ -39,17 +39,17 @@ export const createProductionPage = ({ clipArtwork = true }: { readonly clipArtw
   });
   const mask = { width: 3, height: 1, samples: new Uint8Array([255, 128, 0]) };
   const whiteImage = document.image({ width: 3, height: 1, colorSpace: white, bitsPerComponent: 8, samples: new Uint8Array([255, 255, 255]), softMask: mask });
-  const primerImage = document.image({
+  const glossImage = document.image({
     width: 3,
     height: 1,
-    colorSpace: primer,
+    colorSpace: gloss,
     bitsPerComponent: 8,
     samples: new Uint8Array([255, 255, 255]),
     softMask: mask,
   });
-  const primerGroup = document.group({ bbox: rect(pt(0), pt(0), mm(30), mm(10)), isolated: true, colorSpace: 'DeviceCMYK' }, content => {
+  const glossGroup = document.group({ bbox: rect(pt(0), pt(0), mm(30), mm(10)), isolated: true, colorSpace: 'DeviceCMYK' }, content => {
     content.graphicsState({ fillAlpha: 0.3 });
-    content.image(primerImage, [mm(30), 0, 0, mm(10), 0, 0]);
+    content.image(glossImage, [mm(30), 0, 0, mm(10), 0, 0]);
   });
 
   const page = document.addPage({
@@ -80,7 +80,7 @@ export const createProductionPage = ({ clipArtwork = true }: { readonly clipArtw
       content.image(whiteImage, [mm(30), 0, 0, mm(10), mm(10), mm(10)]);
     });
     clipped(() => {
-      content.group(primerGroup, [1, 0, 0, 1, mm(10), mm(20)]);
+      content.group(glossGroup, [1, 0, 0, 1, mm(10), mm(20)]);
     });
     clipped(() => {
       content.lineWidth(0);
@@ -95,5 +95,5 @@ export const createProductionPage = ({ clipArtwork = true }: { readonly clipArtw
       content.stroke();
     });
   });
-  return { saved: document.save(), lastModified, whiteName, primerName, cutName, foldName };
+  return { saved: document.save(), lastModified, whiteName, glossName, cutName, foldName };
 };
