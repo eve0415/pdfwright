@@ -49,6 +49,7 @@ export type PdfDifference =
       readonly added: ReadonlyArray<FontIdentity>;
       readonly removed: ReadonlyArray<FontIdentity>;
     }
+  /** Page-piece data that differs: `value` by the values it leads to, `stream-bytes` by the stored bytes of a stream in it, and `source-bytes` by the bytes a PieceInfo written directly in its owner is spelled with, which hold the object numbers it refers to. */
   | {
       readonly kind: 'piece-info';
       readonly owner: PieceOwner;
@@ -72,9 +73,9 @@ export type PdfDifference =
 /** One area selected for `compareDocuments`: pages, boxes, content, resources, fonts, page-piece data, dates, or attributes. */
 export type DifferenceArea = 'pages' | 'boxes' | 'content' | 'resources' | 'fonts' | 'pieceInfo' | 'lastModified' | 'pageAttributes' | 'documentAttributes';
 
-/** Selects comparison areas with `include`; all areas are compared by default and object numbers are ignored under ISO 32000-1:2008, 7.3.10. */
+/** Selects comparison areas with `include`; all areas are compared by default and object numbers are ignored under ISO 32000-1:2008, 7.3.10, except in the source bytes of a direct PieceInfo. */
 export interface CompareOptions {
-  /** The areas to compare; all by default. A page's Resources that cannot be parsed is reported as `undecodable` only when `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it, is included, and the resources of that page are then not compared, while its fonts are compared as if it had none. */
+  /** The areas to compare; all by default, and none for an empty array. A value that is not an array of area names throws InvalidArgumentError with reason `compare-options`. A page's Resources that cannot be parsed is reported as `undecodable` only when `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it, is included, and the resources of that page are then not compared, while its fonts are compared as if it had none. */
   readonly include?: ReadonlyArray<DifferenceArea>;
   /** The most differences to collect, 65,536 by default, past which the comparison throws ResourceLimitError with reason `max-differences`. A value other than a positive safe integer throws InvalidArgumentError with reason `compare-options`. */
   readonly maxDifferences?: number;
