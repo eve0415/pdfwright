@@ -57,11 +57,11 @@ describe('grammar of files saved by Illustrator', () => {
       const model: IllustratorDocument = { artboards: [{ width: 100, height: 70 }], layers: [{ name: 'White', items: [raster] }], lastModified: date };
       const bytes = writeNative(model).bytes;
       const kindTwo = edited(edited(bytes, '] 4 1 3 Xh', '] 4 1 2 Xh'), '8 1 1 16 1 3 4 4 0 0', '8 1 1 16 1 2 4 4 0 0');
-      expect(rasterOf(bytes)).toStrictEqual({ ...raster, locked: false, color: { ...raster.color, spot: white, samplesAre: 'ink' } });
+      expect(rasterOf(bytes)).toStrictEqual({ ...raster, locked: false, color: { ...raster.color, spot: white, samplesAre: 'ink', overprint: false } });
       expect(rasterOf(kindTwo)).toStrictEqual({
         ...raster,
         locked: false,
-        color: { ...raster.color, samples: Uint8Array.of(255, 214, 52, 0), samplesAre: 'ink' },
+        color: { ...raster.color, samples: Uint8Array.of(255, 214, 52, 0), samplesAre: 'ink', overprint: false },
       });
     });
 
@@ -215,23 +215,8 @@ describe('skipped content', () => {
       expect(error).toHaveProperty('message', expect.stringMatching(/unsupported native spot raster/u));
     });
 
-    // The page draws a spot raster with overprint where the fill overprint before it is 1 O; the path after the raster still reads its own overprint line.
-    // Placed without area too, it counts once, by its overprint, which its lines give first.
-    it('leaves out a spot raster drawn with overprint once, placed without area or not', () => {
-      const overprinted = edited(nativeBytes, '0 O\r0.2 0 0 0 (White) 0 x\r', '1 O\r0.2 0 0 0 (White) 0 x\r');
-      for (const bytes of [overprinted, edited(overprinted, '[ 7 0 0 8 5 14 ] 1 1 3 Xh', '[ 7 14 4 8 5 14 ] 1 1 3 Xh')]) {
-        const read = readNative(bytes, date);
-        expect(read.document).toStrictEqual(withoutDesignItem(2));
-        expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
-        const error = refusal(bytes);
-        expect(error).toBeInstanceOf(UnsupportedFeatureError);
-        expect(error).toMatchObject({ illustratorReason: 'native-raster-overprint' });
-        expect(error).toHaveProperty('message', expect.stringMatching(atOffset(offsetOf(bytes, '%AI5_File:'))));
-      }
-    });
-
-    // The overprint set before the raster left out stays in effect for the group's path, which sets none.
-    it('keeps the fill overprint set before a spot raster left out in effect after it', () => {
+    // The page draws a spot raster with overprint where the fill overprint before it is 1 O; the group's path after the raster sets none, so the same overprint stays in effect for it.
+    it('reads a spot raster drawn with overprint, whose overprint stays in effect after it', () => {
       const bytes = edited(
         edited(nativeBytes, '0 O\r0.2 0 0 0 (White) 0 x\r', '1 O\r0.2 0 0 0 (White) 0 x\r'),
         'u\r4 As\r0 O\r0 0.5 0 0 k\r',
@@ -246,13 +231,21 @@ describe('skipped content', () => {
         ...document,
         layers: document.layers.map(layer =>
           layer.name === 'Design'
-            ? { ...layer, items: layer.items.flatMap((item, at): Array<Item> => (at === 2 ? [] : at === 3 ? [overprintedGroup] : [item])) }
+            ? {
+                ...layer,
+                items: layer.items.map((item, at): Item => {
+                  if (item.kind === 'raster' && item.color.space === 'spot') {
+                    return { ...item, color: { ...item.color, overprint: true } };
+                  }
+                  return at === 3 ? overprintedGroup : item;
+                }),
+              }
             : layer,
         ),
       });
       const read = readNative(bytes, date);
       expect(read.document).toStrictEqual(expected);
-      expect(read.skipped).toStrictEqual([{ kind: 'raster-overprint', count: 1, firstOffset: offsetOf(bytes, '%AI5_File:') }]);
+      expect(read.skipped).toStrictEqual([]);
     });
 
     // This package writes no overprint line before a CMYK raster, so the fill overprint a path sets before it must not reach it.

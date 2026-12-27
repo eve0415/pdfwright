@@ -73,15 +73,14 @@ export const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8
   const process = matchLiteralLine(declaration.text, ...PROCESS_DECLARATION);
   let spot: { readonly nameBytes: Uint8Array; readonly components: readonly [number, number, number, number] } | undefined;
   let swatch: ProcessSwatch | undefined;
+  let overprint = false;
   if (separation !== undefined) {
     spot = {
       nameBytes: parseNativeLiteralBytes(separation[5] ?? '', declaration.offset),
       components: cmykOf(separation, declaration.offset),
     };
-    // In files saved by Illustrator 28 to 31, the page draws a spot raster with overprint exactly where the fill overprint in effect before it is 1 O, which a raster in the model cannot do. Those files set no overprint before a CMYK raster, and this package writes none there, so a CMYK raster knocks out whatever overprint an earlier path set.
-    if (used(state, 'overprintFill', declaration.offset)) {
-      unholdable ??= { skip: 'raster-overprint', description: 'native spot raster drawn with overprint' };
-    }
+    // In files saved by Illustrator 28 to 31, the page draws a spot raster with overprint exactly where the fill overprint in effect before it is 1 O. Those files set no overprint before a CMYK raster, and this package writes none there, so a CMYK raster knocks out whatever overprint an earlier path set.
+    overprint = used(state, 'overprintFill', declaration.offset);
   } else if (process !== undefined) {
     swatch = tintedSwatch(process, state, declaration.offset);
     if (swatch !== undefined) {
@@ -200,5 +199,5 @@ export const parseRaster = (cursor: Cursor, state: LayerState): RasterItem<Uint8
   if (fill?.kind !== 'spot') {
     throw unsupported('missing spot raster fill', ending.offset);
   }
-  return { ...base, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink' } };
+  return { ...base, color: { space: 'spot', spot: fill.spot, samples, samplesAre: 'ink', overprint } };
 };

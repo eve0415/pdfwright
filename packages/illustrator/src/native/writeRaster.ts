@@ -83,7 +83,7 @@ const colorPlane = ({ color }: RasterItem, { width, height }: RasterSize, planes
 // The fill paint a one-component raster tints, which the native copy sets before it.
 const writeRasterFill = (writer: NativeWriter, { color }: RasterItem): void => {
   if (color.space === 'spot') {
-    writer.line('0 O');
+    writer.line(color.overprint === true ? '1 O' : '0 O');
     writeSpotPaint(writer, color.spot, 1, 'fill');
   } else if (color.space === 'process') {
     writer.line('0 O');

@@ -530,6 +530,16 @@ describe('visible Illustrator page', () => {
     ]);
   });
 
+  it('draws a spot raster with overprint where its color says so, and the next one without', () => {
+    const color = { space: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } } } as const;
+    const raster = { kind: 'raster', width: 1, height: 1, bounds: { x: 0, y: 0, width: 10, height: 10 }, color } as const;
+    const drawn: Array<unknown> = [];
+    walkPaints(render(model([{ name: 'Art', items: [{ ...raster, color: { ...color, overprint: true } }, raster] }])), 0, paint => {
+      drawn.push(paint.overprint);
+    });
+    expect(drawn).toStrictEqual([true, false]);
+  });
+
   it('draws layer and isolated group opacity outside their forms', () => {
     const document = createDocument();
     draw(

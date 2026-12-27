@@ -748,7 +748,8 @@ export const validateDocument = (document: IllustratorDocument, fractionDigits =
         throw new IllustratorValidationError('process sample length does not match dimensions', 'illustrator-model');
       }
     } else {
-      knownFields(item.color, ['space', 'spot', 'samples', 'samplesAre'], 'spot raster');
+      knownFields(item.color, ['space', 'spot', 'samples', 'samplesAre', 'overprint'], 'spot raster');
+      optionalBoolean(item.color.overprint, 'raster overprint');
       // Absent samples are the full tint whatever they would be the complement of, so the form would change nothing and hide a missing plane.
       if (sampleForm(item.color.samplesAre) === 'complement' && item.color.samples === undefined) {
         throw new IllustratorValidationError('a spot raster without samples cannot give them as complements', 'illustrator-model');

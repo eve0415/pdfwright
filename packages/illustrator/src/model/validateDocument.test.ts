@@ -899,6 +899,18 @@ describe('illustrator document validation', () => {
         outcome: 'unsupported',
       },
       { case: 'a string lock', candidate: withUntypedItems([{ ...raster, locked: 'yes' }]), outcome: 'model' },
+      {
+        case: 'a string overprint on a spot raster',
+        candidate: withUntypedItems([
+          { ...raster, color: { space: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0, 0, 0, 0.1] } }, overprint: 'yes' } },
+        ]),
+        outcome: 'model',
+      },
+      {
+        case: 'an overprint on a CMYK raster',
+        candidate: withUntypedItems([{ ...raster, color: { ...raster.color, overprint: true } }]),
+        outcome: 'unsupported',
+      },
       // One pixel across 1e-10 points is the smallest scale the native number format keeps with its ten fractional digits; 4e-11 rounds to zero.
       { case: 'a scale of 1e-10', candidate: withItems([{ ...sized(1, 1), bounds: { x: 0, y: 0, width: 1e-10, height: 1 } }]), outcome: 'accepted' },
       { case: 'a scale of 4e-11', candidate: withItems([{ ...sized(1, 1), bounds: { x: 0, y: 0, width: 4e-11, height: 1 } }]), outcome: 'model' },

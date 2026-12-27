@@ -208,6 +208,7 @@ const raster = (value: RasterItem): RasterItem<Uint8Array> => {
                 ? new Uint8Array(value.width * value.height).fill(255)
                 : inkAmounts(value.color.samples, value.color.samplesAre),
             samplesAre: 'ink' as const,
+            overprint: value.color.overprint ?? false,
           };
   return {
     kind: 'raster',
