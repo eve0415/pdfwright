@@ -156,6 +156,13 @@ describe('a name through the Adobe Glyph List and the (3, 1) subtable', () => {
     expect(select({ ...base, name: 'f_i', windowsUnicode, postNames: names([['f_i', 72]]) })).toBe(72);
   });
 
+  it('selects the glyph the post table names for a name with an underscore, and the one character it decomposes to only without such an entry', () => {
+    const input = { ...base, name: 'Q_alt', windowsUnicode: lookup([[0x51, 5]]) } as const;
+    expect(select({ ...input, postNames: names([['Q_alt', 77]]) })).toBe(77);
+    expect(select({ ...input, postNames: names([['Q', 78]]) })).toBe(5);
+    expect(select(input)).toBe(5);
+  });
+
   it('skips the Adobe Glyph List for a name with a suffix after a period', () => {
     const windowsUnicode = lookup([[0x41, 91]]);
     const code = 0x42;

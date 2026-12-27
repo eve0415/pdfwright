@@ -52,6 +52,7 @@ import { keptFormContentPage, keptFormCountPage } from './content/keptFormConten
 import { imageJpeg } from './document/encodedImageFixture.ts';
 import { largeCidPage, largeCollectionCidPage, largeCollectionCidProvider } from './font/testing/largeCidPage.ts';
 import { nonFiniteOutlinePage } from './font/testing/nonFiniteOutlinePage.ts';
+import { postNamedGlyphPage } from './font/testing/postNamedGlyphPage.ts';
 import { gammaCurveTag, rgbProfileWithCurve, withMalformedCopyright } from './testing/iccProfileBytes.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
@@ -358,6 +359,7 @@ const expectedInputs = {
   overprintSource: '5121d5d616ce19e44b95053800d225d623ec9937c06c79d3366882e85074b2b9',
   shadingOverprintSource: '15047ebaa543ae32cd57d57cbbca651d58b8af09d1906043c79edc3fc2fb1d49',
   nonFiniteOutlineSource: '8ec8b8a794fe055242189938f062795b921773db1b970293671144f14eed80c2',
+  postNamedGlyphSource: '5941f8237fc1494a2233deefd500fac5704a97abed7b5798919c8d2d0f87a679',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -4389,6 +4391,7 @@ const inputs = {
   overprintSource: overprintSource(),
   shadingOverprintSource: shadingOverprintSource(),
   nonFiniteOutlineSource: nonFiniteOutlinePage(),
+  postNamedGlyphSource: postNamedGlyphPage(),
 };
 
 // `bytes`, `pagedStreamSource` unless given, as a RandomAccessSource read in pages of 4,096 bytes, whose read runs `before` with its offset first.
@@ -5955,6 +5958,8 @@ const chargeMeasurements = () => {
     'renderPage.rectangleClips': () => rendered(inputs.rectangleClipsSource),
     'renderPage.maskClips': () => rendered(inputs.maskClipsSource),
     'renderPage.trueTypeText': () => rendered(inputs.trueTypeTextSource),
+    // Q, 4 points, and Q_alt, 3 points, which the program's post table alone names: each outline read once, and each draw charged its points.
+    'renderPage.postNamedGlyph': () => rendered(inputs.postNamedGlyphSource),
     'renderPage.compositeGlyph': () => rendered(inputs.compositeGlyphSource),
     'renderPage.damagedGlyphs': () => rendered(inputs.damagedGlyphsSource),
     'renderPage.textClip': () => rendered(inputs.textClipSource),

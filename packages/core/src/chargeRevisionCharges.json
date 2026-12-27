@@ -1,5 +1,5 @@
 {
-  "revision": 109,
+  "revision": 110,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -403,6 +403,7 @@
     "extractText.editedCharProcs": 13633,
     "renderPage.damagedGlyphs": 16378,
     "renderPage.clipFontNameFilling": 1391,
-    "renderPage.clipFontNamePast": 472
+    "renderPage.clipFontNamePast": 472,
+    "renderPage.postNamedGlyph": 7577
   }
 }

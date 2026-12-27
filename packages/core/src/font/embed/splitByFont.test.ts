@@ -325,6 +325,61 @@ describe('splitByFont', () => {
     expect(splitByFont('', [FIRST])).toStrictEqual([]);
   });
 
+  // The first font maps A, B and an acute; the second maps A, B, C, the acute and U+2060, which the first leaves unmapped.
+  const plain = parseOpenTypeFont(
+    syntheticTrueType({
+      name: 'SplitPlain',
+      glyphs: GLYPHS,
+      characters: [
+        [0x41, 1],
+        [0x42, 2],
+        [0x3_01, 3],
+      ],
+    }),
+  );
+  const joiner = parseOpenTypeFont(
+    syntheticTrueType({
+      name: 'SplitJoiner',
+      glyphs: GLYPHS,
+      characters: [
+        [0x41, 1],
+        [0x42, 2],
+        [0x43, 3],
+        [0x3_01, 4],
+        [0x20_60, 4],
+      ],
+    }),
+  );
+
+  // B with an acute has no composed form, so it takes the split by clusters.
+  it.each([
+    { label: 'without marks', after: 'B' },
+    { label: 'with marks', after: 'B\u0301' },
+  ])('returns to the font of the last visible character after a default-ignorable one shown in another font, $label', ({ after }) => {
+    expect(splitByFont(`A\u2060\u2060${after}`, [plain, joiner])).toStrictEqual([
+      { font: 0, text: 'A' },
+      { font: 1, text: '\u2060\u2060' },
+      { font: 0, text: after },
+    ]);
+    expect(splitByFont(`\u2060${after}`, [plain, joiner])).toStrictEqual([
+      { font: 1, text: '\u2060' },
+      { font: 0, text: after },
+    ]);
+    // The second font shows C, so the joiner and the text after it stay there.
+    expect(splitByFont(`C\u2060${after}`, [plain, joiner])).toStrictEqual([{ font: 1, text: `C\u2060${after}` }]);
+    // No font maps U+FEFF.
+    expect(splitByFont(`C\uFEFF${after}`, [plain, joiner])).toStrictEqual([
+      { font: 1, text: 'C' },
+      { font: undefined, text: '\uFEFF' },
+      { font: 1, text: after },
+    ]);
+  });
+
+  it('stays in the font of a cluster that holds a default-ignorable character and a visible one', () => {
+    // Only the second font covers the whole cluster, and B is in both fonts.
+    expect(splitByFont('A\u2060\u0301B', [plain, joiner], { marks: 'place' })).toStrictEqual([{ font: 1, text: 'A\u2060\u0301B' }]);
+  });
+
   it('looks each distinct character up in each font once, however often the text repeats it', () => {
     let lookups = 0;
     const fonts = Array.from({ length: 40 }, (_, index) =>

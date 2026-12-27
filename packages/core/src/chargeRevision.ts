@@ -129,5 +129,6 @@
  * They include `extractText` of a page of two Type 3 fonts that name one CharProcs dictionary an edit gave 300 keys the file does not hold: the keys past the 256th that only the edit holds are charged at the load of each font.
  * They include `renderPage` of a page of two damaged TrueType glyphs, one whose glyf entry declares points it holds no coordinates of and a composite that fails after placing a component, charged the points they declare, read and copy.
  * They include `renderPage` of a page of 1,025 fonts, whose last entry for finding glyphs is made in place of another and charges nothing for its Differences array.
+ * They include `renderPage` of a glyph of a TrueType font whose name has an underscore and is in the program's post table alone, charged the points of that glyph's outline and not of the glyph of the character its name decomposes to.
  */
-export const CHARGE_REVISION: number = 109;
+export const CHARGE_REVISION: number = 110;

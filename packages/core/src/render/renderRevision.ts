@@ -48,7 +48,8 @@
  * - `profileCurves` fills in an ICCBased space whose profile has a malformed copyright tag and a parametric curve that takes a power of a negative base, in one whose Gray profile holds RGB TRC tags beside its grayTRC tag, in a Separation space whose type 4 tint transform truncates a base-10 logarithm, and in an ICCBased space whose CMY profile's full ink is not black.
  * - `irregularFonts` shows A in two CFF fonts with faults no outline depends on, a TrueType font that finds A by a post name beside an index that names no string, and a CIDFontType2 font whose CIDToGIDMap refers to null.
  * - `partlyReadFonts` shows A in three TrueType fonts, whose only cmap subtable is a (0, 3) one, whose cmap segments overlap and whose loca table is an entry short, two CFF fonts whose FontFile3 is mislabelled or has no Subtype, a TrueType font whose cmap is damaged, as a box, and AAB in a font whose Widths holds null.
+ * - `postNamedGlyph` shows Q and Q_alt of a nonsymbolic TrueType font whose (3, 1) subtable maps Q and whose post table alone names Q_alt.
  *
  * Raise this revision whenever identical input and options produce different pixels, PNG bytes or resampled codes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 38;
+export const RENDER_REVISION: number = 39;
