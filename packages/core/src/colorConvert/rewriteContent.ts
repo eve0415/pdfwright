@@ -12,7 +12,7 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
-import { directValues, readContentByteSpans } from '../content/contentOperations.ts';
+import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { isTextRenderingMode } from '../content/operands.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -611,7 +611,6 @@ const rewriteOperation = (context: RewriteContext, operation: SpannedContentOper
   return objectOperation(context, operation);
 };
 
-const PATH_CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 const FILL_PATH = new Set(['f', 'F', 'f*']);
 const STROKE_PATH = new Set(['S', 's']);
 const BOTH_PATH = new Set(['B', 'B*', 'b', 'b*']);

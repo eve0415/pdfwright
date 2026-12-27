@@ -614,6 +614,98 @@ it('refuses to reset a previously registered copy after the source default chang
   ]);
 });
 
+it('registers a locked group that two placed pages share once', () => {
+  const source = pdf([basicPage, basicPage], layers, config('/OFF[21 0 R]/Locked[21 0 R]'));
+  const created = createDocument();
+  const first = placePage(created, source, 0);
+  const second = placePage(created, source, 1);
+  created.addPage({ mediaBox: box }).draw(content => {
+    content.form(first, [...matrix]);
+    content.form(second, [...matrix]);
+  });
+  const loaded = pdf([{ content: '', resources: '' }], []);
+  append(loaded, placePage(loaded, source, 0));
+  append(loaded, placePage(loaded, source, 1));
+  const expected = { OCGs: ['A', 'B'], D: { ON: ['A'], OFF: ['B'], Order: ['A', 'B'], Locked: ['B'] } };
+  expect([properties(loadDocument(created.save().chunks)), properties(loadDocument(loaded.save().chunks))]).toStrictEqual([expected, expected]);
+});
+
+it('registers a group again after the draw that first added it is refused', () => {
+  const onlyB = { content: marked('B', word('B', 40)), resources: font + '/Properties<</B 21 0 R>>' };
+  // Eight graphics states are copied ahead of B's group, so the accepted draw gives no object the number the refused one gave that group.
+  const numbers = [30, 31, 32, 33, 34, 35, 36, 37];
+  const states = numbers.map(number => `/G${String(number)} ${String(number)} 0 R`).join('');
+  const padded = { content: basicPage.content, resources: `/ExtGState<<${states}>>${basicPage.resources}` };
+  // OCGs lists B first, so the refused draw reaches the new group B before the registered group A.
+  const source = pdf(
+    [reachedA, padded, onlyB],
+    [...layers, { number: 28, body: '<</OCGs[21 0 R 20 0 R]/D<<>>>>' }, ...numbers.map(number => ({ number, body: '<<>>' }))],
+    '/OCProperties 28 0 R',
+  );
+  const target = pdf([{ content: '', resources: '' }], []);
+  append(target, placePage(target, source, 0));
+  source.set(
+    pdfReference(28, 0),
+    pdfDictionary(
+      new PdfDictionaryEntries([
+        [key('OCGs'), pdfArray([pdfReference(21, 0), pdfReference(20, 0)])],
+        [key('D'), pdfDictionary(new PdfDictionaryEntries([[key('OFF'), pdfArray([pdfReference(20, 0)])]]))],
+      ]),
+    ),
+  );
+  const conflicting = placePage(target, source, 1);
+  const draw = (): void => {
+    append(target, conflicting);
+  };
+  expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+  append(target, placePage(target, source, 2));
+  const saved = loadDocument(target.save().chunks);
+  // An index that kept the refused group would take B for an equal dictionary and separate it with a Usage entry.
+  expect([visible(saved), properties(saved, separated)]).toStrictEqual(['AB', { OCGs: ['A', 'B'], D: { ON: ['B', 'A'], Order: ['A', 'B'] } }]);
+});
+
+it('rechecks a radio array that an earlier draw added once it is edited', () => {
+  const onlyB = { content: marked('B', word('B', 40)), resources: font + '/Properties<</B 21 0 R>>' };
+  const source = pdf([reachedA, onlyB], layers, config('/RBGroups[[20 0 R 21 0 R]]'));
+  const target = pdf([{ content: '', resources: '' }], []);
+  append(target, placePage(target, source, 0));
+  const defaults = dictionaryOf(dictionaryOf(target.catalog().get(key('OCProperties')))?.get(key('D')));
+  const radios = defaults?.get(key('RBGroups'));
+  const radio = radios?.kind === 'array' ? radios.items[0] : undefined;
+  if (radio?.kind !== 'reference') {
+    throw new Error('expected an indirect radio button group array');
+  }
+  const form = placePage(target, source, 1);
+  // ISO 32000-1:2008, 7.3.10: a reference to an absent object reads as null, until an object takes its number.
+  target.set(radio, pdfArray([pdfReference(999, 0)]));
+  const draw = (): void => {
+    append(target, form);
+  };
+  expect(draw).toThrow(UnsupportedFeatureError);
+  expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
+it('refuses a draw that would give an object number the target layers name to a new object', () => {
+  const source = pdf([basicPage], layers, config('/OFF[21 0 R]'));
+  const target = pdf([{ content: '', resources: '' }], [{ number: 30, body: '<</OCGs[]/D<<>>>>' }], '/OCProperties 30 0 R');
+  const form = placePage(target, source, 0);
+  // The page is objects 100 and 101, so 102 is the first number the draw gives an object.
+  target.set(
+    pdfReference(30, 0),
+    pdfDictionary(
+      new PdfDictionaryEntries([
+        [key('OCGs'), pdfArray([pdfReference(102, 0)])],
+        [key('D'), pdfDictionary()],
+      ]),
+    ),
+  );
+  const draw = (): void => {
+    append(target, form);
+  };
+  expect(draw).toThrow(UnsupportedFeatureError);
+  expect(draw).toThrow(expect.objectContaining({ reason: 'optional-content-conflict' }));
+});
+
 const placePlain = (catalog: string, optionalContent: 'merge' | 'refuse'): Uint8Array => {
   const source = pdf([{ content: '8 8 12 12 re f 32 8 12 12 re f', resources: '' }], [group(20, 'Unused')], catalog);
   const target = createDocument();

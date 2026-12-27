@@ -836,25 +836,20 @@ const separateGroup = (read: Read, ref: PdfReference, values: Set<string>, objec
 };
 
 // ISO 32000-1:2008, Tables 100–103: register groups and project the source configuration onto their new references.
+// A draw that fails takes its object edits back, which moves the watch's revision, so the next draw rebuilds the index this one had begun to change.
 const merge = (batch: ReadonlyArray<Registration>, objects: FormObjects, catalog: PdfDictionaryEntries, resolver: FormCatalogObjects): FormCatalogUpdate => {
   const target = targetIndex(resolver, catalog, objects.firstNewObject);
-  try {
-    for (const { placement } of batch) {
-      checkTargetIntents(target, placement.groups);
-    }
-    const changed = mergeGroups(batch, objects, catalog, target);
-    return {
-      changed,
-      installed: () => {
-        target.catalogValue = catalog.get(PROPERTIES);
-        target.revision = target.watch?.revision;
-      },
-    };
-  } catch (error: unknown) {
-    // The draw discards its object edits on failure. The next draw will rebuild the index of that state.
-    targets.delete(resolver);
-    throw error;
+  for (const { placement } of batch) {
+    checkTargetIntents(target, placement.groups);
   }
+  const changed = mergeGroups(batch, objects, catalog, target);
+  return {
+    changed,
+    installed: () => {
+      target.catalogValue = catalog.get(PROPERTIES);
+      target.revision = target.watch?.revision;
+    },
+  };
 };
 
 type OrderEntry =

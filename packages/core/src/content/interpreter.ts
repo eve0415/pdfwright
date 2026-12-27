@@ -46,7 +46,16 @@ import { currentMeter, pollStop, withCredit } from '../operation/operation.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
-import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
+import {
+  directValues,
+  MAX_CONTENT_DEPTH,
+  MAX_OPERATIONS,
+  MAX_STATE_DEPTH,
+  PATH_CONSTRUCTION,
+  readContentByteSpans,
+  readTransientContent,
+  STOP_POLL_OPERATIONS,
+} from './contentOperations.ts';
 import { colorSpaceFamily, componentCount, componentRanges, processComponents } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
@@ -59,9 +68,6 @@ import { checkOperands, isTextRenderingMode } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
-
-// The content operations a page executes between two runs of a caller's shouldStop.
-const STOP_POLL_OPERATIONS = 256;
 
 const RESOURCES = pdfName('Resources').bytes;
 const FONT = pdfName('Font').bytes;
@@ -185,12 +191,6 @@ export const INSPECTION_KEPT_CONTENT_LIMITS: Required<Pick<InterpretOptions, 'ma
   maxKeptContentBytes: DEFAULT_KEPT_CONTENT_BYTES,
   maxKeptContentRecords: 65_536,
 };
-
-// Content execution uses JavaScript call frames for nested forms, patterns, glyphs and masks.
-const MAX_CONTENT_DEPTH = 64;
-
-// Saved graphics states and marked-content snapshots otherwise grow without an operator or byte limit.
-const MAX_STATE_DEPTH = 64;
 
 // The resource dictionaries of the streams being drawn, outermost first, as a scope gives them to its events.
 type ResourceChain = ReadonlyArray<PdfDictionaryEntries | undefined>;
@@ -1014,8 +1014,6 @@ const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number =
 
 // Whether every entry of a matrix is finite: products of finite `cm` operands can overflow (ISO 32000-1:2008, 8.3.4).
 const finiteMatrix = (matrix: ReadonlyArray<number>): boolean => matrix.every(value => Number.isFinite(value));
-
-const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 
 // Table 60: s, b and b* close the path before painting it, and f*, B* and b* fill by the even-odd rule.
 const CLOSING_PAINTS: ReadonlySet<string> = new Set(['s', 'b', 'b*']);
@@ -4089,7 +4087,7 @@ class Interpreter {
 
   // 8.5.2, Table 59: path construction, with the points in user space transformed by the CTM as they are given.
   private construction(operator: string, values: ReadonlyArray<PdfDirectObject>): boolean {
-    if (!CONSTRUCTION.has(operator)) {
+    if (!PATH_CONSTRUCTION.has(operator)) {
       return false;
     }
     const at = (index: number): number => number(values, index);

@@ -12,7 +12,7 @@ import type { LexContext } from '../parse/lexer.ts';
 import type { Pruning, UsedNames } from './resourceNames.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { readTransientContent } from '../content/contentOperations.ts';
+import { MAX_CONTENT_DEPTH, MAX_STATE_DEPTH, PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../content/contentOperations.ts';
 import { interpreterLimits } from '../content/interpreter.ts';
 import { forEachNameUse } from '../content/nameUses.ts';
 import { checkOperands, isTextRenderingMode } from '../content/operands.ts';
@@ -125,13 +125,6 @@ export const layerFilterBudget = (caller: string, options: Pick<InterpretOptions
   contentBytes: 0,
 });
 
-// The interpreter's limits on saved graphics states and open marked-content sequences, and on content streams drawn inside one another.
-const MAX_STATE_DEPTH = 64;
-const MAX_CONTENT_DEPTH = 64;
-
-// A caller's shouldStop is asked after this many operations, as the interpreter asks it.
-const STOP_POLL_OPERATIONS = 256;
-
 const SUBTYPE = pdfName('Subtype').bytes;
 const FONT = pdfName('Font').bytes;
 const RESOURCES = pdfName('Resources').bytes;
@@ -142,9 +135,6 @@ const GROUP = pdfName('G').bytes;
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const EXT_G_STATE = pdfName('ExtGState').bytes;
 const CHAR_PROCS = pdfName('CharProcs').bytes;
-
-// ISO 32000-1:2008, 8.5.2, Table 59: path construction operators.
-const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 
 // 8.5.3, Table 60: path-painting operators that paint; n ends the path without painting.
 const PAINTING = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*']);
@@ -624,7 +614,7 @@ class Filter {
       this.begin(operation, values);
     } else if (operator === 'EMC') {
       this.endSequence(start, end);
-    } else if (CONSTRUCTION.has(operator)) {
+    } else if (PATH_CONSTRUCTION.has(operator)) {
       this.construct(start, end);
     } else if (operator === 'W' || operator === 'W*') {
       this.clip = true;
@@ -1167,7 +1157,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     }
   }
   const holders = new Map<string, { readonly reference: PdfReference; readonly resources: PdfDictionaryEntries }>();
-  // The names streams copied unfiltered use, by the dictionary they are looked up in, each followed once.
+  // The names streams copied unfiltered use, by the dictionary they are looked up in, each queued once, so that `pending` grows with the names and not with the streams that use them.
   const reached = new Map<PdfDictionaryEntries, UsedNames>();
   const scanned = new Set<PdfDictionaryEntries | string>();
   // Reads a stream copied unfiltered, whose names `resources` resolves: its own or those of `holder` when `own` is set, and the page's otherwise.
@@ -1308,7 +1298,7 @@ export const layerResources = (filter: LayerFilter, page: PdfDictionaryEntries |
     if (category === 'XObject' && !unfiltered) {
       continue;
     }
-    const key = `${category === 'XObject' ? '' : '-'}${category} ${name}`;
+    const key = `${category} ${name}`;
     const done = seen.get(resources) ?? new Set<string>();
     seen.set(resources, done);
     if (done.has(key)) {
