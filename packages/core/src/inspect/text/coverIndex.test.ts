@@ -1,6 +1,6 @@
 import type { Quad } from '../../content/clip.ts';
 import type { CoverEvent } from '../../content/contentEvents.ts';
-import type { PaintedPlates, PlateSet } from '../../content/plates.ts';
+import type { PlateSet } from '../../content/plates.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -11,17 +11,17 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { IDENTITY } from '../../number/matrix.ts';
 import { inOperationOf } from '../../testing/inOperation.ts';
 
-import { CoverIndex, FillsBelow, quadBounds } from './coverIndex.ts';
+import { CoverIndex, quadBounds } from './coverIndex.ts';
 
 const fill = (
   rectangle: CoverEvent['rectangle'],
   sequence = 0,
   clip = Clip.NONE,
-  { inks = 0, replaces = ALL_PLATES }: Partial<PaintedPlates> = {},
+  { replaces = ALL_PLATES }: Partial<Pick<CoverEvent, 'replaces'>> = {},
 ): CoverEvent => ({
   rectangle,
   clip,
-  inks,
+  inks: 0,
   replaces,
   sequence,
   context: { sources: [{ kind: 'page' }], colour: 'used' },
@@ -65,37 +65,6 @@ describe('cover index', () => {
     index.add(fill([0, 0, 100, 25], 0));
     expect(left()).toStrictEqual([0, Y | K, 0, 0b1111]);
     expect([index.replaced(25, 10, C | Y), index.replaced(25, 10, C | K)]).toStrictEqual([C | Y, ALL_PLATES]);
-  });
-
-  it(
-    'gives the ink that the fills before a glyph show, the last of them over the others',
-    inOperationOf(() => {
-      // A cyan panel, white in its lower half under another fill, then magenta that overprints it to the right of x 50, under a clip that ends at x 80.
-      const clip = Clip.NONE.intersect(rectanglePath([0, 0, 80, 100], IDENTITY), 'nonzero');
-      const below = new FillsBelow([
-        fill([0, 0, 100, 100], 0, Clip.NONE, { inks: 0b0001 }),
-        fill([0, 0, 100, 50], 1),
-        fill([50, 0, 100, 100], 2, clip, { inks: 0b0010, replaces: 0b0010 }),
-      ]);
-      const shown = (count: number, x: number, y: number): Array<boolean> =>
-        [0b0001, 0b0010].map(plates => below.inkWithin(count, { left: x, bottom: y, right: x + 1, top: y + 1 })(x, y, plates));
-      expect([shown(3, 25, 75), shown(3, 25, 25), shown(3, 60, 75), shown(3, 60, 25), shown(3, 90, 25), shown(1, 25, 25), shown(0, 25, 25)]).toStrictEqual([
-        [true, false],
-        [false, false],
-        [true, true],
-        [false, true],
-        [false, false],
-        [true, false],
-        [false, false],
-      ]);
-    }),
-  );
-
-  it('takes ink to show everywhere once the fills below glyphs have been compared 4,000,000 times', () => {
-    const below = new FillsBelow(Array.from({ length: 2000 }, (_, sequence) => fill([0, 0, 10, 10], sequence)));
-    const away = { left: 20, bottom: 20, right: 30, top: 30 };
-    const asked = Array.from({ length: 2001 }, () => below.inkWithin(2000, away)(25, 25, 0b0001));
-    expect([asked.indexOf(true), asked.at(-1)]).toStrictEqual([2000, true]);
   });
 
   describe('of fills that replace only some plates', () => {

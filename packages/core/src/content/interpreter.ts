@@ -34,7 +34,7 @@ import type { InspectWarning, InspectWarningCode, InspectWarningReason, WarningS
 import type { AnnotationSelection, InterpretControl, InterpretHandlers, InterpretOptions, InterpretResult } from './interpretOptions.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
-import type { PaintedPlates } from './plates.ts';
+import type { TextPlates } from './plates.ts';
 import type { RawPath } from './rawPath.ts';
 import type { DrawGlyph, DrawGlyphs, ShownGlyphs } from './shownGlyphs.ts';
 
@@ -106,7 +106,7 @@ import { NAMED_FAMILIES } from './nameUses.ts';
 import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
-import { glyphPlates, PlateReader } from './plates.ts';
+import { blendedPlates, glyphPlates, PlateReader } from './plates.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
 import { drawGlyphAt, NO_SHOWN_GLYPHS } from './shownGlyphs.ts';
 import { lineStyle, lineWidth, miterLimit, outside32Bits, PARAMETER_CHECKS, RESOURCE_KINDS, validDash, VALUE_RULES } from './valueRules.ts';
@@ -2902,18 +2902,21 @@ class Interpreter {
   }
 
   // The plates a string's glyphs are painted on, for a cover handler: 9.3.6 fills and strokes them as the render mode says, and Table 113 paints a d1 glyph of a Type 3 font in the fill colour.
-  private textPlates(font: FontModel, { resourceChain }: Scope): PaintedPlates | undefined {
+  private textPlates(font: FontModel, { resourceChain }: Scope): TextPlates | undefined {
     const { plates } = this;
     if (plates === undefined) {
       return undefined;
     }
-    const { renderMode, fill, stroke, fillOverprint, strokeOverprint, overprintMode: mode } = this.frame.state;
-    const paints: Array<PaintedPlates> = [];
+    const { renderMode, fill, stroke, fillOverprint, strokeOverprint, overprintMode: mode, blendMode } = this.frame.state;
+    const paints: Array<TextPlates> = [];
+    const paint = (use: ColorSpaceUse, overprint: boolean): void => {
+      paints.push(blendedPlates(blendMode, { ...plates.painted(use, { overprint, mode, resourceChain }), mixes: false }));
+    };
     if (font.type3 === undefined ? FILLING_MODES.has(renderMode) : renderMode !== 3) {
-      paints.push(plates.painted(fill, { overprint: fillOverprint, mode, resourceChain }));
+      paint(fill, fillOverprint);
     }
     if (font.type3 === undefined && STROKING_MODES.has(renderMode)) {
-      paints.push(plates.painted(stroke, { overprint: strokeOverprint, mode, resourceChain }));
+      paint(stroke, strokeOverprint);
     }
     return glyphPlates(paints);
   }

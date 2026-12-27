@@ -1462,7 +1462,9 @@ describe('text extraction', () => {
     // ISO 32000-1:2008, 8.6.7 and 11.7.4.5, Table 149, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 print each: whether the page is the same without the text.
     describe('under overprinting rectangles', () => {
       const resources = [
-        '/ExtGState<</M0<</op true/OP true/OPM 0>>/M1<</op true/OP true/OPM 1>>/Off<</op false/OP false>>>>',
+        '/ExtGState<</M0<</op true/OP true/OPM 0>>/M1<</op true/OP true/OPM 1>>/Off<</op false/OP false>>',
+        ...['Normal', 'Multiply', 'Darken', 'Screen'].map(mode => `/${mode}<</BM/${mode}>>`),
+        '>>',
         `/ColorSpace<</Varnish[/Separation/Varnish/DeviceCMYK${inkTint('0 1 0 0')}]/Black[/Separation/Black/DeviceCMYK${inkTint('0 0 0 1')}]/CyanBlack[/DeviceN[/Cyan/Black]/DeviceCMYK 121 0 R]/Icc[/ICCBased 122 0 R]>>`,
         '/Font<</F1 101 0 R/T 123 0 R/U 125 0 R>>',
       ].join('');
@@ -1474,7 +1476,7 @@ describe('text extraction', () => {
       ];
       // Whether the glyph shown between `below` and the fills of `fills` is covered, and how much of its core box is hidden.
       const under = (text: string, fills: ReadonlyArray<string>, below = '', font = 'F1'): ReadonlyArray<unknown> => {
-        const rectangles = fills.map(fill => `/M1 gs ${fill} 90 190 30 30 re f`).join(' ');
+        const rectangles = fills.map(fill => `/Normal gs /M1 gs ${fill} 90 190 30 30 re f`).join(' ');
         const content = `${below} /Off gs ${text} BT /${font} 10 Tf 100 200 Td (A) Tj ET ${rectangles}`;
         return glyphs(content, objects, resources).map(glyph => [glyph.covered, glyph.coreHidden]);
       };
@@ -1543,6 +1545,21 @@ describe('text extraction', () => {
           under('0 0 0 1 k', [black], '1 0 0 0 k 0 0 90 800 re f'),
           under('0 0 0 1 k', [black], `${cyan} 1 1 1 rg 80 180 50 50 re f`),
         ]).toStrictEqual([shown, covered, covered, covered, shown, covered, covered]);
+      });
+
+      // 11.3.5.2: white leaves the backdrop in Multiply, and with it each plate that text puts no ink on; under overprint, such a plate has the backdrop's own colour instead (11.7.4.5), which Multiply darkens.
+      it('counts text in a blend mode that keeps the ink below it as leaving no gap, and white in one as hidden under any fill', () => {
+        const cyan = '0.6 0 0 0 k 0 0 600 800 re f';
+        const black = '0 0 0 0.35 k';
+        const inMode = (mode: string, text: string): ReadonlyArray<unknown> => under(`/${mode} gs ${text}`, [black], cyan);
+        expect(
+          ['Multiply', 'Darken', 'Screen'].map(mode => [inMode(mode, '0 0 0 1 k'), inMode(mode, '/M1 gs 0 0 0 1 k'), inMode(mode, '0 0 0 0 k')]),
+        ).toStrictEqual([
+          [covered, shown, covered],
+          [covered, covered, covered],
+          [shown, shown, shown],
+        ]);
+        expect([under('/Multiply gs 0 0 0 1 k', ['1 0 0 0 k'], cyan), under('/Multiply gs 0 0 0 0 k', [])]).toStrictEqual([shown, shown]);
       });
 
       it('reads a page full of text under many overprinting fills, one inside another', () => {

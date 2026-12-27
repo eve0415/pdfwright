@@ -320,6 +320,9 @@ Text in any other device, CIE-based, ICCBased or Indexed colour, and text that p
 
 Text painted without overprint also erases the ink below it on the plates it puts none on, and its shape stays open there.
 So text is not hidden either where an opaque axis-aligned rectangle filled before it shows ink below it on a plate that it erases and the later fills leave, such as black text on a cyan panel under an overprinting tint of black.
+Text in the blend mode `Multiply`, `Darken` or `ColorBurn` leaves the ink below it where it has none of its own, and in any other mode but `Normal` it changes it.
+On the plates it does not replace under overprint, text in `Darken` or `Lighten` leaves the ink below it, and in `Multiply` and the others it changes it.
+Text that puts no ink on any plate and changes none, such as white text in `Multiply`, is hidden under any of these fills.
 Ink that other shapes, images and shadings leave below text is not considered.
 
 No page is refused for fills that replace only some plates: once it has made 16,000,000 comparisons with them, those that are left are taken to hide nothing, and the text under them counts as shown.

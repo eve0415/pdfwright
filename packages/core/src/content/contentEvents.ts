@@ -7,7 +7,7 @@ import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { InlineImage } from '../parse/contentOperations.ts';
 import type { Clip, FillRule } from './clip.ts';
 import type { ColorSpaceUse, ColourUse, DrawClip, GraphicsState, SoftMask } from './graphicsState.ts';
-import type { PaintedPlates } from './plates.ts';
+import type { PaintedPlates, TextPlates } from './plates.ts';
 import type { RawPath } from './rawPath.ts';
 import type { DrawGlyphs, ShownGlyphs } from './shownGlyphs.ts';
 
@@ -125,7 +125,7 @@ export interface TextShowEvent {
   /** Whether the text is in the cell of a tiling pattern that a paint under a current transformation matrix that is not finite replicates (ISO 32000-1:2008, 8.7.3.1), so that the text's own finite matrices give it no position on the page. */
   readonly unplaced: boolean;
   /** For a cover handler, the plates the render mode's fill and stroke paint the string's glyphs on, and undefined without one. For a Type 3 font they are those of the fill, the colour of its `d1` glyphs alone (ISO 32000-1:2008, 9.6.5, Table 113). */
-  readonly plates: PaintedPlates | undefined;
+  readonly plates: TextPlates | undefined;
 }
 
 /**

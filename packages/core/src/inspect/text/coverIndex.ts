@@ -3,7 +3,7 @@ import type { CoverEvent } from '../../content/contentEvents.ts';
 import type { PlateSet } from '../../content/plates.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 
-import { ALL_PLATES } from '../../content/plates.ts';
+import { ALL_PLATES, THE_PAGE } from '../../content/plates.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 // A point on a rectangle's edge counts as covered.
@@ -21,18 +21,16 @@ const MAX_COVER_COMPARISONS = 4_000_000;
 const MAX_PARTIAL_COMPARISONS = 16_000_000;
 // The sets of plates, one for the fills that replace every plate among them, that the lists of an index are kept for, so that a point is tested against a bounded number of lists; a fill of any further set hides nothing.
 const MAX_PLATE_SETS = 64;
-// The comparisons with the fills below glyphs that one page makes, past which every glyph is taken to have ink below it.
-const MAX_BELOW_COMPARISONS = 4_000_000;
 
-interface Bounds {
+export interface Bounds {
   readonly left: number;
   readonly bottom: number;
   readonly right: number;
   readonly top: number;
 }
 
-// Where a point lies against the part of a fill's rectangle that the clip it was painted under shows, a point on the rectangle's edge being inside it.
-const placeIn = ({ rectangle: [left, bottom, right, top], clip }: CoverEvent, x: number, y: number): ClipClass =>
+/** Where a point lies against the part of a fill's rectangle that the clip it was painted under shows, a point on the rectangle's edge being inside it. */
+export const placeIn = ({ rectangle: [left, bottom, right, top], clip }: CoverEvent, x: number, y: number): ClipClass =>
   x >= left - COVER_TOLERANCE && x <= right + COVER_TOLERANCE && y >= bottom - COVER_TOLERANCE && y <= top + COVER_TOLERANCE
     ? clip.classifyPoint(x, y)
     : 'outside';
@@ -180,7 +178,7 @@ export class CoverIndex {
       this.whole = true;
       return;
     }
-    this.insert(cover, this.setOf(cover.replaces));
+    this.insert(cover, this.setOf(cover.replaces | THE_PAGE));
   }
 
   // The index in `sets` of a set of plates other than the first; undefined for a new one past MAX_PLATE_SETS.
@@ -312,52 +310,5 @@ export class CoverIndex {
     }
     this.partialComparisons += Math.max(1, compared);
     return lies ? plates & ~replaces : plates;
-  }
-}
-
-/** Whether ink shows at a point on one of the plates. */
-export type InkTest = (x: number, y: number, plates: PlateSet) => boolean;
-
-const everywhere: InkTest = () => true;
-
-/** The opaque rectangle fills of a page in content order, read for the ink below a glyph, in which the glyph can leave a gap. */
-export class FillsBelow {
-  private readonly covers: ReadonlyArray<CoverEvent>;
-  private comparisons = 0;
-
-  constructor(covers: ReadonlyArray<CoverEvent>) {
-    this.covers = covers;
-  }
-
-  /**
-   * The ink that the first `count` fills show within the bounds: at a point, that of each fill over it on the plates no later one of them replaces.
-   * Once the page has made MAX_BELOW_COMPARISONS comparisons of a fill with bounds or a point, there is ink everywhere, so that the work is bounded and the page still read (CWE-400).
-   */
-  inkWithin(count: number, bounds: Bounds | undefined): InkTest {
-    this.comparisons += count;
-    if (bounds === undefined || this.comparisons > MAX_BELOW_COMPARISONS) {
-      return everywhere;
-    }
-    const near = this.covers
-      .slice(0, count)
-      .filter(({ rectangle: [left, bottom, right, top] }) => left <= bounds.right && right >= bounds.left && bottom <= bounds.top && top >= bounds.bottom)
-      .toReversed();
-    return (x, y, plates) => {
-      this.comparisons += near.length;
-      if (this.comparisons > MAX_BELOW_COMPARISONS) {
-        return true;
-      }
-      let open = plates;
-      for (const cover of near) {
-        const place = placeIn(cover, x, y);
-        if (place !== 'outside' && (cover.inks & open) !== 0) {
-          return true;
-        }
-        if (place === 'inside') {
-          open &= ~cover.replaces;
-        }
-      }
-      return false;
-    };
   }
 }
