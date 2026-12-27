@@ -7,6 +7,7 @@ import type { MemoryStreamBytes } from '../object/streamBytes.ts';
 import type { InlineImage } from '../parse/contentOperations.ts';
 import type { Clip, FillRule } from './clip.ts';
 import type { ColorSpaceUse, ColourUse, DrawClip, GraphicsState, SoftMask } from './graphicsState.ts';
+import type { PaintedPlates } from './plates.ts';
 import type { RawPath } from './rawPath.ts';
 import type { DrawGlyphs, ShownGlyphs } from './shownGlyphs.ts';
 
@@ -123,19 +124,21 @@ export interface TextShowEvent {
   readonly hidden: boolean;
   /** Whether the text is in the cell of a tiling pattern that a paint under a current transformation matrix that is not finite replicates (ISO 32000-1:2008, 8.7.3.1), so that the text's own finite matrices give it no position on the page. */
   readonly unplaced: boolean;
+  /** For a cover handler, the plates the render mode's fill and stroke paint the string's glyphs on, and undefined without one. For a Type 3 font they are those of the fill, the colour of its `d1` glyphs alone (ISO 32000-1:2008, 9.6.5, Table 113). */
+  readonly plates: PaintedPlates | undefined;
 }
 
 /**
  * An opaque fill of a rectangle with sides parallel to the page axes, alone or among up to MAX_RECTANGLES that do not overlap in one path, not wholly clipped away: alpha 1, blend mode Normal, no soft mask, a colour space that is not a Pattern or a None separation.
- * Whatever the page showed there before, where the clip lets the fill paint, is hidden, except what `leavesSpots` says a fill leaves. Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that can leave process colorants as they were (8.6.7; 11.7.4.5, Table 149): one in a Separation or DeviceN space, which leaves every colorant it does not name, and one in overprint mode 1 in a space of four components, unless every component is known to be above 0, since that mode leaves the colorant of a component of 0.
+ * Whatever the page showed there before on the plates the fill replaces, where the clip lets it paint, is hidden. Fills of other shapes, images and shadings that hide content are not reported, nor is an overprinting fill that replaces no plate, or none that is sure (8.6.7; 11.7.4.5, Table 149).
  */
 export interface CoverEvent {
   /** [left bottom right top] in page space. */
   readonly rectangle: readonly [number, number, number, number];
   /** The clip the fill was painted under: only the part of the rectangle inside it covers anything. */
   readonly clip: Clip;
-  /** Whether the fill overprints, so that it hides what is painted in process colorants and leaves what spot colorants paint below it. */
-  readonly leavesSpots: boolean;
+  readonly inks: PaintedPlates['inks'];
+  readonly replaces: PaintedPlates['replaces'];
   readonly context: PaintContext;
   readonly sequence: number;
 }

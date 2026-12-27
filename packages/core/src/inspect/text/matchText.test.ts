@@ -182,6 +182,23 @@ describe('text matching', () => {
     ]);
   });
 
+  it('leaves out black text under an overprinting tint of black, which replaces its plate, and compares it under one of cyan', () => {
+    const under = ['0 0 0 0.35 k', '1 0 0 0 k'].map(fill =>
+      match(
+        {
+          texts: ['O', 'R'],
+          content: `/G gs 0 0 0 1 k BT /T 10 Tf 100 700 Td ${show(1, 2)} ET ${fill} 0 650 200 100 re f`,
+          resources: '/ExtGState<</G<</op true/OP true/OPM 1>>>>',
+        },
+        'OR',
+      ),
+    );
+    expect(under.map(({ status, found }) => [status, found])).toStrictEqual([
+      ['mismatch', ''],
+      ['match', 'OR'],
+    ]);
+  });
+
   it('matches the intended text glyph for glyph, ignoring white space', () => {
     const result = match({ texts: ['山', '田', ' ', '太', '郎'], content: line(5) }, '山田 太郎');
     expect([...summary(result), result.fonts, result.glyphs, result.folds]).toStrictEqual(['match', '山田太郎', [], ['105.0'], [0, 1, 2, 3, 4], []]);

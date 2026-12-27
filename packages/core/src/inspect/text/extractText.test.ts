@@ -65,6 +65,18 @@ const type3 = (number: number, procedure: string, font: string): Array<TestObjec
   { number: number + 1, body: streamBody('', `1000 0 d0 ${procedure}`) },
 ];
 
+// A tint transform from no ink to the DeviceCMYK colour.
+const inkTint = (colour: string): string => `<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[${colour}]/N 1>>`;
+
+// A Type 3 font, object `number`, whose procedure for A starts with `operator` and fills a square.
+const squareFont = (number: number, operator: string): Array<TestObject> => [
+  {
+    number,
+    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</A ${String(number + 1)} 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1000]>>`,
+  },
+  { number: number + 1, body: streamBody('', `1000 0 ${operator} 0 0 700 700 re f`) },
+];
+
 // A catalog whose Version lies in an object stream of two members, which a maxObjectStreamMembers of 1 refuses to read.
 const versionInObjectStream = (content: string): Uint8Array =>
   buildPdf([
@@ -1443,22 +1455,91 @@ describe('text extraction', () => {
       ]).toStrictEqual([[true], [true], [false], [false], [true]]);
     });
 
-    it('marks a glyph an overprinting rectangle covers only where the fill paints every plate the glyph is on', () => {
-      // ISO 32000-1:2008, 8.6.7 and 11.7.4.5, Table 149, as Ghostscript 10.05.1 separates the plates: the black of 0 0 0 1 k stays under a varnish and under 0 0 0 0 k in overprint mode 1, and the varnish under every fill but one that does not overprint.
-      const space = '/Varnish[/Separation/Varnish/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]';
-      const resources = `${FONT_RESOURCES}/ColorSpace<<${space}>>/ExtGState<</M0<</op true/OPM 0>>/M1<</op true/OPM 1>>>>`;
-      const hidden = ['0 0 0 1 k', '/Varnish cs 1 sc', '2 Tr 0 0 0 1 k /Varnish CS 1 SC', '/Varnish CS 1 SC'].map(text =>
-        ['/M1 gs /Varnish cs 1 sc', '/M1 gs 0 0 0 0 k', '/M0 gs 0 0 0 0 k', '/M1 gs 1 g', '1 g'].map(fill =>
-          glyphs(`${text} BT /F1 10 Tf 100 200 Td (A) Tj ET ${fill} 90 190 30 30 re f`, [], resources).map(glyph => [glyph.covered, glyph.coreHidden]),
-        ),
-      );
+    // ISO 32000-1:2008, 8.6.7 and 11.7.4.5, Table 149, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 print each: whether the page is the same without the text.
+    describe('under overprinting rectangles', () => {
+      const resources = [
+        '/ExtGState<</M0<</op true/OP true/OPM 0>>/M1<</op true/OP true/OPM 1>>/Off<</op false/OP false>>>>',
+        `/ColorSpace<</Varnish[/Separation/Varnish/DeviceCMYK${inkTint('0 1 0 0')}]/Black[/Separation/Black/DeviceCMYK${inkTint('0 0 0 1')}]/CyanBlack[/DeviceN[/Cyan/Black]/DeviceCMYK 121 0 R]/Icc[/ICCBased 122 0 R]>>`,
+        '/Font<</F1 101 0 R/T 123 0 R/U 125 0 R>>',
+      ].join('');
+      const objects = [
+        { number: 121, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1 0 1]', '{0 0 3 -1 roll}') },
+        { number: 122, body: streamBody('/N 4', '') },
+        ...squareFont(123, '0 0 700 700 d1'),
+        ...squareFont(125, 'd0'),
+      ];
+      // Whether the glyph shown between `below` and the fills of `fills` is covered, and how much of its core box is hidden.
+      const under = (text: string, fills: ReadonlyArray<string>, below = '', font = 'F1'): ReadonlyArray<unknown> => {
+        const rectangles = fills.map(fill => `/M1 gs ${fill} 90 190 30 30 re f`).join(' ');
+        const content = `${below} /Off gs ${text} BT /${font} 10 Tf 100 200 Td (A) Tj ET ${rectangles}`;
+        return glyphs(content, objects, resources).map(glyph => [glyph.covered, glyph.coreHidden]);
+      };
       const [shown, covered] = [[[false, 'none']], [[true, 'entirely']]];
-      expect(hidden).toStrictEqual([
-        [shown, shown, covered, covered, covered],
-        [shown, shown, shown, shown, covered],
-        [shown, shown, shown, shown, covered],
-        [shown, shown, covered, covered, covered],
-      ]);
+
+      it.each([
+        ['black DeviceCMYK that overprints', '/M1 gs 0 0 0 1 k'],
+        ['black DeviceCMYK that knocks out', '0 0 0 1 k'],
+        ['black DeviceGray', '0 g'],
+        ['a Separation space of Black', '/Black cs 1 sc'],
+        ['black in a DeviceN space of Cyan and Black', '/CyanBlack cs 0 1 sc'],
+      ])('hides text in %s where fills replace the black plate, with ink or none, and only there', (_, text) => {
+        const fills = ['0 0 0 0.35 k', '/Black cs 0 sc', '/CyanBlack cs 1 0 sc', '/Icc cs 0 0 0 0.35 sc', '1 g', '/M0 gs 0 0 0 0 k'];
+        expect(fills.map(fill => under(text, [fill]))).toStrictEqual(fills.map(() => covered));
+        const others = ['1 0 0 0 k', '0 0 0 0 k', '1 1 1 0 k', '/Varnish cs 1 sc', '/Icc cs 1 0 0 0 sc'];
+        expect(others.map(fill => under(text, [fill]))).toStrictEqual(others.map(() => shown));
+      });
+
+      it('hides text on two plates only where fills replace both, together or one after the other', () => {
+        const text = '/M1 gs 0.5 0 0 1 k';
+        expect(
+          [['0 0 0 1 k'], ['1 0 0 0 k'], ['0.1 0 0 0.1 k'], ['0 0 0 1 k', '1 0 0 0 k'], ['0 0 0 1 k', '0 1 0 0 k']].map(fills => under(text, fills)),
+        ).toStrictEqual([shown, shown, covered, covered, shown]);
+      });
+
+      it('hides text in a spot colour where a fill replaces its plate, and text whose stroke is in one where fills replace both', () => {
+        const stroked = '2 Tr /M1 gs 0 0 0 1 k /Varnish CS 1 SC';
+        expect([
+          under('/Varnish cs 1 sc', ['/Varnish cs 0.35 sc']),
+          under('/Varnish cs 1 sc', ['1 g']),
+          under('/Varnish cs 1 sc', ['/Off gs 1 g']),
+          under(stroked, ['/Varnish cs 1 sc']),
+          under(stroked, ['1 g']),
+          under(stroked, ['1 g', '/Varnish cs 1 sc']),
+        ]).toStrictEqual([covered, shown, covered, shown, shown, covered]);
+      });
+
+      it.each([
+        ['RGB', '0 0 0 rg'],
+        ['an ICCBased space of four components', '/Icc cs 0 0 0 1 sc'],
+        ['white, which is seen where it leaves a gap', '0 0 0 0 k'],
+      ])('hides text in %s, whose plates are not known, only where a fill replaces every process plate', (_, text) => {
+        expect(['0 0 0 1 k', '1 1 1 0 k', '0.1 0.1 0.1 0.1 k', '1 g'].map(fill => under(text, [fill]))).toStrictEqual([shown, shown, covered, covered]);
+      });
+
+      // Table 113: a d1 glyph is painted in the colour of the text, and a d0 glyph in those its procedure sets.
+      it('hides a Type 3 glyph on the plates of the text where its procedure starts with d1, and with d0 only where a fill replaces every plate', () => {
+        const fills = ['1 0 0 0 k', '0 0 0 0.35 k', '1 g', '/Off gs 1 g'];
+        expect(['T', 'U'].map(font => fills.map(fill => under('0 0 0 1 k', [fill], '', font)))).toStrictEqual([
+          [shown, covered, covered, covered],
+          [shown, shown, shown, covered],
+        ]);
+      });
+
+      // 8.6.7: a paint that does not overprint erases what the other plates show under it, which leaves the shape of the text in ink that no later fill replaces.
+      it('counts text as shown where it leaves a gap in the ink of a rectangle below it that the fill leaves', () => {
+        const [cyan, varnish] = ['1 0 0 0 k 0 0 600 800 re f', '/Varnish cs 1 sc 0 0 600 800 re f'];
+        const black = '0 0 0 0.35 k';
+        expect([
+          under('0 0 0 1 k', [black], cyan),
+          under('/M1 gs 0 0 0 1 k', [black], cyan),
+          under('0 0 0 1 k', [black, '1 0 0 0 k'], cyan),
+          under('0 0 0 1 k', ['1 g'], cyan),
+          under('0 0 0 1 k', ['1 g'], varnish),
+          // The ink is beside the text, or another rectangle painted it white before the text.
+          under('0 0 0 1 k', [black], '1 0 0 0 k 0 0 90 800 re f'),
+          under('0 0 0 1 k', [black], `${cyan} 1 1 1 rg 80 180 50 50 re f`),
+        ]).toStrictEqual([shown, covered, covered, covered, shown, covered, covered]);
+      });
     });
 
     it('reads text in a Separation or DeviceN space that names process colorants alone as on the process plates', () => {

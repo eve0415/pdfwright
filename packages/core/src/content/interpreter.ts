@@ -34,6 +34,7 @@ import type { InspectWarning, InspectWarningCode, InspectWarningReason, WarningS
 import type { AnnotationSelection, InterpretControl, InterpretHandlers, InterpretOptions, InterpretResult } from './interpretOptions.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
+import type { PaintedPlates } from './plates.ts';
 import type { RawPath } from './rawPath.ts';
 import type { DrawGlyph, DrawGlyphs, ShownGlyphs } from './shownGlyphs.ts';
 
@@ -73,7 +74,7 @@ import { fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner 
 import { rectanglePath } from './clip.ts';
 import { blendModeOf } from './compositing.ts';
 import { alphaOf, ownAlpha, strokes } from './contentEvents.ts';
-import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents, processComponents } from './defaultColorSpace.ts';
+import { colorSpaceFamily, componentCount, componentRanges, inlineSpaceComponents } from './defaultColorSpace.ts';
 import { FontSelections } from './fontSelections.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
 import { adjustmentDisplacement, enterGroup, glyphDisplacement, INITIAL_STATE } from './graphicsState.ts';
@@ -105,6 +106,7 @@ import { NAMED_FAMILIES } from './nameUses.ts';
 import { checkOperands, FILLING_MODES, isTextRenderingMode, STROKING_MODES } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
+import { glyphPlates, PlateReader } from './plates.ts';
 import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
 import { drawGlyphAt, NO_SHOWN_GLYPHS } from './shownGlyphs.ts';
 import { lineStyle, lineWidth, miterLimit, outside32Bits, PARAMETER_CHECKS, RESOURCE_KINDS, validDash, VALUE_RULES } from './valueRules.ts';
@@ -599,6 +601,8 @@ class Interpreter {
   private readonly optionalContent: OptionalContent | undefined;
   private readonly recording: boolean;
   private readonly readsOverprint: boolean;
+  // Which plates paints mark, for a cover handler.
+  private readonly plates: PlateReader | undefined;
   // A membership's warnings are reported once a page, and a warning several memberships share, such as one about the configuration, once.
   private readonly reportedWarnings = new WeakSet<InspectWarning>();
   private readonly refusedParameters = new WeakMap<PdfDictionaryEntries, boolean>();
@@ -666,6 +670,8 @@ class Interpreter {
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     this.recording = options.optionalContentRecording === 'record';
     this.readsOverprint = options.overprint === 'read' || options.cover !== undefined;
+    this.plates =
+      options.cover === undefined ? undefined : new PlateReader(document.objects, value => (value?.kind === 'stream' ? value : this.quietly(value)));
     this.memo = options.forms === 'once-per-state' ? new FormMemo(FORM_MEMO_LIMITS, options.kept?.forms) : undefined;
     this.resourceChains = options.resourceChains ?? 'bounded';
     const limits = interpreterLimits('interpretPage', options);
@@ -2781,6 +2787,7 @@ class Interpreter {
           sequence: this.sequence++,
           hidden: hidden !== false,
           unplaced: this.unplacedCells > 0,
+          plates: this.textPlates(font, scope),
         }),
       );
     }
@@ -2892,6 +2899,23 @@ class Interpreter {
     if (pageGlyph !== undefined) {
       stopAt(this.handlers.glyph?.({ ...pageGlyph, described, paints: counted.paints, visiblePaints: counted.visible, seenPaints: counted.seen }));
     }
+  }
+
+  // The plates a string's glyphs are painted on, for a cover handler: 9.3.6 fills and strokes them as the render mode says, and Table 113 paints a d1 glyph of a Type 3 font in the fill colour.
+  private textPlates(font: FontModel, { resourceChain }: Scope): PaintedPlates | undefined {
+    const { plates } = this;
+    if (plates === undefined) {
+      return undefined;
+    }
+    const { renderMode, fill, stroke, fillOverprint, strokeOverprint, overprintMode: mode } = this.frame.state;
+    const paints: Array<PaintedPlates> = [];
+    if (font.type3 === undefined ? FILLING_MODES.has(renderMode) : renderMode !== 3) {
+      paints.push(plates.painted(fill, { overprint: fillOverprint, mode, resourceChain }));
+    }
+    if (font.type3 === undefined && STROKING_MODES.has(renderMode)) {
+      paints.push(plates.painted(stroke, { overprint: strokeOverprint, mode, resourceChain }));
+    }
+    return glyphPlates(paints);
   }
 
   // Paints a glyph of the Type 3 font a state selected, and gives what its procedure reads: the font, taken from the model so that the procedure keeps no model while it runs, the procedure's stream and data, how it describes the glyph and the paint's sequence.
@@ -3360,35 +3384,28 @@ class Interpreter {
     return family?.kind === 'name' && !nameEquals(family, 'Pattern');
   }
 
-  // 11.7.4.5, Table 149: whether an overprinting fill still paints every process colorant, and so hides what they showed. In overprint mode 1 a DeviceCMYK component of 0 leaves its colorant (8.6.7); renderers read an ICCBased space of four components in the same way or not, and an Indexed space gives no component here, so both count as leaving one unless every component is known to be above 0. Ghostscript 10.05.1 reads a component below 0, which 8.6.8, Table 74, does not allow, as 0.
-  private paintsProcess({ space, components }: ColorSpaceUse): boolean {
-    const count = processComponents(value => (value?.kind === 'stream' ? value : this.quietly(value)), space);
-    return (
-      count !== undefined && (count !== 4 || this.frame.state.overprintMode === 0 || (components.length === 4 && components.every(component => component > 0)))
-    );
-  }
-
   // Only fills that mark the page count: not those in a pattern cell, a glyph procedure or a soft mask's group.
   private cover(scope: Scope): void {
-    const { fillAlpha, blendMode, softMask, fill, fillOverprint, clip, group } = this.frame.state;
+    const { fillAlpha, blendMode, softMask, fill, fillOverprint, overprintMode, clip, group } = this.frame.state;
     if (fillAlpha !== 1 || blendMode !== 'Normal' || softMask !== undefined || !this.opaque(fill.space)) {
       return;
     }
     // Reading a colour space can report warnings and charge work even when no cover is collected.
-    if (this.handlers.cover === undefined || group.alpha !== 1 || group.blendMode !== 'Normal' || group.softMasked) {
+    if (this.handlers.cover === undefined || this.plates === undefined || group.alpha !== 1 || group.blendMode !== 'Normal' || group.softMasked) {
       return;
     }
     if (scope.context.sources.some(source => source.kind === 'tiling-pattern' || source.kind === 'type3-glyph' || source.kind === 'soft-mask')) {
       return;
     }
-    if (fillOverprint && !this.paintsProcess(fill)) {
+    const { inks, replaces } = this.plates.painted(fill, { overprint: fillOverprint, mode: overprintMode, resourceChain: scope.resourceChain });
+    if (replaces === 0) {
       return;
     }
     for (const rectangle of this.frame.path?.axisAlignedRectangles() ?? []) {
       const [left, bottom, right, top] = rectangle;
       const placed = clip.classifyQuad([left, bottom, right, bottom, right, top, left, top]);
       if (placed !== 'outside' && placed !== 'unknown') {
-        stopAt(this.handlers.cover({ rectangle, clip, leavesSpots: fillOverprint, context: scope.context, sequence: this.sequence++ }));
+        stopAt(this.handlers.cover({ rectangle, clip, inks, replaces, context: scope.context, sequence: this.sequence++ }));
       }
     }
   }

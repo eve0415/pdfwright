@@ -1,7 +1,9 @@
 import type { Quad } from '../../content/clip.ts';
 import type { CoverEvent } from '../../content/contentEvents.ts';
+import type { PlateSet } from '../../content/plates.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 
+import { ALL_PLATES } from '../../content/plates.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 // A point on a rectangle's edge counts as covered.
@@ -14,6 +16,8 @@ const MAX_CELLS_PER_COVER = 64;
 const MAX_CELLS_PER_SIDE = 65_536;
 const LARGE_BANDS = 64;
 const MAX_COVER_COMPARISONS = 4_000_000;
+// The comparisons with the fills below glyphs that one page makes, past which every glyph is taken to have ink below it.
+const MAX_BELOW_COMPARISONS = 4_000_000;
 
 interface Bounds {
   readonly left: number;
@@ -150,7 +154,7 @@ export class CoverIndex {
     if (right < bounds.left - tolerance || left > bounds.right + tolerance || top < bounds.bottom - tolerance || bottom > bounds.top + tolerance) {
       return;
     }
-    const rectangleKey = cover.rectangle.join(',') + (cover.leavesSpots ? ',spots' : '');
+    const rectangleKey = cover.rectangle.join(',') + (cover.replaces === ALL_PLATES ? '' : `,${String(cover.replaces)}`);
     const rectangles = this.seen.get(cover.clip);
     if (rectangles?.has(rectangleKey) === true) {
       return;
@@ -185,27 +189,75 @@ export class CoverIndex {
     this.held?.release();
   }
 
-  /** Whether a fill added so far hides the point of a glyph: the point lies in its rectangle and inside the clip it was painted under, and for a glyph that `spot` says can paint spot colorants, the fill leaves none. */
-  hides(x: number, y: number, spot = false): boolean {
+  /** The plates among `plates` that no fill added so far replaces at the point: a fill replaces its own where the point lies in its rectangle and inside the clip it was painted under. */
+  left(x: number, y: number, plates: PlateSet): PlateSet {
     const near = this.cells.get(this.row(y) * this.columns + this.column(x));
     const rows = this.rowBands.get(band(y, this.bounds.bottom, this.bounds.top));
     const columns = this.columnBands.get(band(x, this.bounds.left, this.bounds.right));
-    return this.hidesAny(near, x, y, spot) || this.hidesAny(rows, x, y, spot) || this.hidesAny(columns, x, y, spot);
+    return this.leftBy(columns, x, y, this.leftBy(rows, x, y, this.leftBy(near, x, y, plates)));
   }
 
-  // Whether a fill of the list hides the point, comparing them in order up to the first that does; each comparison counts towards MAX_COVER_COMPARISONS.
-  private hidesAny(covers: ReadonlyArray<CoverEvent> | undefined, x: number, y: number, spot: boolean): boolean {
-    if (covers === undefined) {
-      return false;
-    }
-    for (const cover of covers) {
+  // The plates the fills of the list leave, comparing them in order until they leave none; each comparison counts towards MAX_COVER_COMPARISONS.
+  private leftBy(covers: ReadonlyArray<CoverEvent> | undefined, x: number, y: number, plates: PlateSet): PlateSet {
+    let left = plates;
+    for (const cover of covers ?? []) {
+      if (left === 0) {
+        break;
+      }
       if (++this.comparisons > MAX_COVER_COMPARISONS) {
         throw new ResourceLimitError('cover-comparisons', `cover queries exceed ${String(MAX_COVER_COMPARISONS)} comparisons`);
       }
-      if (!(spot && cover.leavesSpots) && insideRectangle(cover.rectangle, x, y) && cover.clip.classifyPoint(x, y) === 'inside') {
-        return true;
+      if ((cover.replaces & left) !== 0 && insideRectangle(cover.rectangle, x, y) && cover.clip.classifyPoint(x, y) === 'inside') {
+        left &= ~cover.replaces;
       }
     }
-    return false;
+    return left;
+  }
+}
+
+/** Whether ink shows at a point on one of the plates. */
+export type InkTest = (x: number, y: number, plates: PlateSet) => boolean;
+
+const everywhere: InkTest = () => true;
+
+/** The opaque rectangle fills of a page in content order, read for the ink below a glyph, in which the glyph can leave a gap. */
+export class FillsBelow {
+  private readonly covers: ReadonlyArray<CoverEvent>;
+  private comparisons = 0;
+
+  constructor(covers: ReadonlyArray<CoverEvent>) {
+    this.covers = covers;
+  }
+
+  /**
+   * The ink that the first `count` fills show within the bounds: at a point, that of each fill over it on the plates no later one of them replaces.
+   * Once the page has made MAX_BELOW_COMPARISONS comparisons of a fill with bounds or a point, there is ink everywhere, so that the work is bounded and the page still read (CWE-400).
+   */
+  inkWithin(count: number, bounds: Bounds | undefined): InkTest {
+    this.comparisons += count;
+    if (bounds === undefined || this.comparisons > MAX_BELOW_COMPARISONS) {
+      return everywhere;
+    }
+    const near = this.covers
+      .slice(0, count)
+      .filter(({ rectangle: [left, bottom, right, top] }) => left <= bounds.right && right >= bounds.left && bottom <= bounds.top && top >= bounds.bottom)
+      .toReversed();
+    return (x, y, plates) => {
+      this.comparisons += near.length;
+      if (this.comparisons > MAX_BELOW_COMPARISONS) {
+        return true;
+      }
+      let open = plates;
+      for (const { rectangle, clip, inks, replaces } of near) {
+        const place = insideRectangle(rectangle, x, y) ? clip.classifyPoint(x, y) : 'outside';
+        if (place !== 'outside' && (inks & open) !== 0) {
+          return true;
+        }
+        if (place === 'inside') {
+          open &= ~replaces;
+        }
+      }
+      return false;
+    };
   }
 }

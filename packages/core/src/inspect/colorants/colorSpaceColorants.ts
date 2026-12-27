@@ -77,7 +77,7 @@ export interface SpaceColorants {
 }
 
 /** The names of the process colorants: ISO 32000-1:2008, 8.6.6.4 describes a Separation space for "individual colour components of a device colour space for a subtractive device" without reserving names; these are taken as process colorants, the names 8.6.6.5 reserves for NChannel spaces. */
-export const PROCESS_NAMES: ReadonlySet<string> = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
+const PROCESS_NAMES: ReadonlySet<string> = new Set(['Cyan', 'Magenta', 'Yellow', 'Black']);
 
 // What the attributes dictionary of a DeviceN space says about its colorants.
 interface DeviceNAttributes {

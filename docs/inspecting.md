@@ -306,13 +306,21 @@ Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and
 - an empty glyph
 
 `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
-A fill painted with overprint on (`op true`) leaves the plates it does not paint, and the text on them prints ([ISO 32000-1:2008, 8.6.7 and 11.7.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)), so such a fill hides nothing when it is:
+A fill painted with overprint on (`op true`) replaces only some of the plates, and text on the others prints ([ISO 32000-1:2008, 8.6.7 and 11.7.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)). Such a fill replaces:
 
-- in a Separation or DeviceN space, such as a varnish, white or die plate
-- in DeviceCMYK or an ICCBased space of four components under overprint mode 1 (`OPM 1`), unless every component is above 0
-- in an Indexed space based on one of those, under the same mode
+- in DeviceCMYK or an ICCBased space of four components under overprint mode 1 (`OPM 1`), the plates of the components above 0
+- in a Separation or DeviceN colour, the plates of the colorants it names, at any tint and in either mode
+- in any other device, CIE-based or ICCBased colour, and in those of four components under overprint mode 0, every process plate
+- in an Indexed space, every process plate where its base is a space of the item above, else none
+- in the colorant All, on which readers differ, none
 
-Any other overprinting fill paints every process plate: it hides text in a device, CIE-based or ICCBased colour, and leaves text in a Pattern colour, Type 3 text, and text in a Separation or DeviceN colour that names a colorant other than Cyan, Magenta, Yellow, Black and None.
+Text is hidden where the fills after it together replace every plate it puts ink on.
+DeviceCMYK text is on the plates of its components above 0 and DeviceGray text on the black plate, unless a Default colour space replaces the device space, and Separation and DeviceN text is on the plates of the colorants whose tints are above 0.
+Text in any other device, CIE-based, ICCBased or Indexed colour, and text that puts no ink on any plate, such as white text, is taken to be on every process plate, an Indexed space over a Separation or DeviceN space on the plates of every colorant it names, and text in a Pattern colour or in the colorant All, and a Type 3 glyph whose procedure does not start with `d1`, on every plate.
+
+Text painted without overprint also erases the ink below it on the plates it puts none on, and its shape stays open there.
+So text is not hidden either where an opaque axis-aligned rectangle filled before it shows ink below it on a plate that it erases and the later fills leave, such as black text on a cyan panel under an overprinting tint of black.
+Ink that other shapes, images and shadings leave below text is not considered.
 
 `coreHidden` also counts what the edge of the page hides, the `CropBox` reduced to the `MediaBox`.
 It is measured on the glyph's ink box where the font gives one, as embedded TrueType programs of Type 0 fonts and `d1` Type 3 glyphs do.

@@ -259,7 +259,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
 
   it('counts the fills kept to test glyphs against, and the index of those that reach a glyph', () => {
     expect(holders(covers)).toStrictEqual({
-      peak: 46_812,
+      peak: 50_028,
       holders: {
         ...documentHolders(104),
         'The font metrics lookups': [2048, 0],
@@ -270,8 +270,8 @@ describe('extractText under a held-bytes ledger with a bound', () => {
         'The glyph boxes': [336, 0],
         'The clips of the glyphs': [0, 0],
         'The pending Type 3 glyphs': [0, 0],
-        // 152 bytes for each of the 201 fills, the repeat included.
-        'The covers': [30_552, 0],
+        // 168 bytes for each of the 201 fills, the repeat included.
+        'The covers': [33_768, 0],
         // Nothing for the repeat.
         'The cover index': [1197, 0],
         'The content interpretation': [675, 0],
@@ -284,7 +284,7 @@ describe('extractText under a held-bytes ledger with a bound', () => {
 
   it('counts the texts and marked content of a record, and the Type 3 glyphs waiting for their procedure', () => {
     expect(holders(type3)).toStrictEqual({
-      peak: 18_336,
+      peak: 18_192,
       holders: {
         ...documentHolders(112),
         // The six operands of d1, 96 bytes each, while the font reads the procedure for its summary.
@@ -294,8 +294,8 @@ describe('extractText under a held-bytes ledger with a bound', () => {
         'The optional content': [0, 0],
         // 613 bytes a glyph: 608, a byte of code and two bytes for each of its text and its encoding text, a; and 120 once for the one marked-content sequence the three glyphs are shown in.
         'The glyph records': [1959, 0],
-        // 336 bytes a glyph, and 48 for each of the three shows, whose procedures can paint spot colorants.
-        'The glyph boxes': [1152, 0],
+        // 336 bytes a glyph, whose d1 procedures paint in the black of the text, the plate that text starts on.
+        'The glyph boxes': [1008, 0],
         // 768 bytes for the clip of the page's one path, and 32 for each of its 4 edges.
         'The clips of the glyphs': [896, 0],
         // 136 bytes for the glyph of the show being added and 136 for the one of the show before it, which the added one replaces.
@@ -353,8 +353,8 @@ describe('extractText under a held-bytes ledger with a bound', () => {
       [glyphs(3), 17_795],
       [glyphs(3), 14_162],
       [largeMapWidthGlyphs, 116_160],
-      [covers, 46_811],
-      [type3, 18_335],
+      [covers, 50_027],
+      [type3, 18_191],
     ] as const) {
       const held = new HeldBytes({ maxBytes, reason: 'max-held-bytes', call: 'extractText' });
       expect(() => extracted(bytes, {}, held)).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
@@ -382,9 +382,9 @@ describe('extractText maxHeldBytes', () => {
   });
 
   it('extracts at the peak the fills set and refuses one byte below it', () => {
-    expect(extracted(covers, { maxHeldBytes: 46_812 })).toStrictEqual(extracted(covers));
-    expect(() => extractText(loadDocument(covers, UNCACHED), 0, { maxHeldBytes: 46_811 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
-    expect(refusal(covers, { maxHeldBytes: 46_811 })).toStrictEqual(heldBy('The cover index'));
+    expect(extracted(covers, { maxHeldBytes: 50_028 })).toStrictEqual(extracted(covers));
+    expect(() => extractText(loadDocument(covers, UNCACHED), 0, { maxHeldBytes: 50_027 })).toThrow(expect.objectContaining({ reason: 'max-held-bytes' }));
+    expect(refusal(covers, { maxHeldBytes: 50_027 })).toStrictEqual(heldBy('The cover index'));
   });
 
   it('ends the call when the decoded program is refused, rather than reading the program as damaged', () => {
