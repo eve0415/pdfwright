@@ -123,14 +123,20 @@ describe('font writer reachability', () => {
     ]);
   });
 
-  it('keeps readContentOperations to the lexer and parser and the content reader, without the interpreter or a document', async () => {
+  // The ends of inline images are found with the readers of the filters' end-of-data markers, whose modules hold their decoders too.
+  it('keeps readContentOperations to the lexer and parser, the content reader and the ends of encoded data, without the interpreter, a document or a decode of filter chains', async () => {
     const { modules } = await bundled('readContentOperations', 'content/contentOperations.ts');
     const reached = modules.filter(file => file.startsWith(SOURCE)).map(file => path.relative(SOURCE, file).split(path.sep).join('/'));
-    expect(new Set(reached.map(file => file.split('/')[0]))).toStrictEqual(new Set(['bytes', 'content', 'error', 'object', 'parse', 'warning']));
-    expect(reached.filter(file => file.startsWith('content/')).toSorted()).toStrictEqual([
+    expect(new Set(reached.map(file => file.split('/')[0]))).toStrictEqual(
+      new Set(['bytes', 'content', 'error', 'filter', 'flate', 'object', 'parse', 'warning']),
+    );
+    expect(reached.filter(file => /^(?:content|filter)\//u.test(file)).toSorted()).toStrictEqual([
       'content/contentOperations.ts',
       'content/inlineImageData.ts',
       'content/inlineImageParameters.ts',
+      'filter/ascii85.ts',
+      'filter/lzw.ts',
+      'filter/runLength.ts',
     ]);
   });
 

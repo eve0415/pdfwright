@@ -210,7 +210,7 @@ export const endsWhereRenderersEnd = (
     return length === found.length;
   }
   const parms = parameters.get('DecodeParms');
-  // A Filter or DecodeParms array longer than a decode reads is one this does not implement.
+  // Ghostscript 10.05.1 draws nothing of a page that holds an image behind so many filters.
   if (filters.length > MAX_FILTER_ENTRIES || (parms?.kind === 'array' && parms.items.length > MAX_FILTER_ENTRIES)) {
     return false;
   }

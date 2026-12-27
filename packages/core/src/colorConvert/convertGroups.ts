@@ -11,6 +11,7 @@ import type { SpaceCache } from './sourceSpace.ts';
 import { hexText } from '../bytes/hexText.ts';
 import { stateCompositing } from '../content/compositing.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
@@ -65,7 +66,11 @@ const compositing = (scan: Scan, { content, resources }: CarrierContent): Compos
   let blendMode = false;
   let alpha = false;
   let softMask = false;
-  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting)) {
+  const components = inlineSpaceComponents(
+    value => scan.internals.objects.deref(value),
+    () => resources.entries,
+  );
+  for (const { operator, operands } of readContentByteSpans(content, scan.internals.maxNesting, undefined, components)) {
     const [operand] = operands;
     if (operator !== 'gs' || operand?.kind !== 'name' || states?.kind !== 'dictionary' || selected.has(hexText(operand.bytes))) {
       continue;

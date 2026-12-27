@@ -3,8 +3,9 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString } from '../object/pdfObject.ts';
+import { withOperation } from '../operation/operation.ts';
 
-import { countedObject } from './functionCost.ts';
+import { countedObject, EVALUATION_BYTES, functionEvaluationCost } from './functionCost.ts';
 
 const key = (name: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(name);
 
@@ -71,5 +72,29 @@ describe('countedObject', () => {
     const entries = { entries: yielded };
     // @ts-expect-error -- a caller without type checking can pass any object with an entries method as the entries.
     expect(countedObject(pdfDictionary(entries))).toStrictEqual({ bytes: 1226, values: 5 });
+  });
+});
+
+const integers = (values: ReadonlyArray<number>): PdfDirectObject => pdfArray(values.map(value => pdfInteger(value)));
+
+describe('functionEvaluationCost', () => {
+  // ISO 32000-1:2008, 7.10.2: an input weighs 2 samples, or 4 where Order is 3 and its axis has at least 4.
+  it.each([
+    ['linear', 1, [5, 3], 2 * 2],
+    ['cubic on the axis of 4 samples and linear on the one of 3', 3, [4, 3], 4 * 2],
+    ['cubic on both axes', 3, [5, 4], 4 * 4],
+  ])('charges a sampled function for every sample its inputs can weigh where interpolation is %s', (_, order, sizes, samples) => {
+    const dictionary = new PdfDictionaryEntries()
+      .set(key('FunctionType'), pdfInteger(0))
+      .set(key('Domain'), integers([0, 1, 0, 1]))
+      .set(key('Range'), integers([0, 1, 0, 1, 0, 1]))
+      .set(key('Size'), integers(sizes))
+      .set(key('BitsPerSample'), pdfInteger(8))
+      .set(key('Order'), pdfInteger(order));
+    const cost = withOperation([], { maxProcessedBytes: 1_000_000, maxImageBytes: 0 }, () =>
+      functionEvaluationCost({ kind: 'stream', dictionary, data: new Uint8Array(60) }, value => value, new WeakMap(), { bytes: 0 }),
+    );
+    // For each of the 3 outputs, 64 bytes and 3 for each of the 8 bits and 2 inputs of each sample.
+    expect(cost).toBe(EVALUATION_BYTES + 3 * (64 + 3 * samples * (8 + 2)));
   });
 });

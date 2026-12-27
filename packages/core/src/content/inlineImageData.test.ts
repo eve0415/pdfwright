@@ -1,8 +1,12 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { SpaceComponents } from './inlineImageData.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { runLengthDataEnd } from '../filter/runLength.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteView, SpanView } from '../object/spanView.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer, lexerForView } from '../parse/lexer.ts';
@@ -10,6 +14,7 @@ import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
 import { endsAtFirstEi, InlineImageEnds, inlineImageExtent } from './inlineImageData.ts';
+import { inlineImageParameters } from './inlineImageParameters.ts';
 
 const integer = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 
@@ -19,7 +24,13 @@ const quiet = (): void => {
 
 // Reads the data after the first ID in the text and returns it with the text that follows EI.
 // Reads the data after the ID at or after `from` with the stream's record of image ends.
-const readWith = (bytes: Uint8Array, ends: InlineImageEnds, parameters: ReadonlyArray<PdfDirectObject>, from: number): readonly [string, string] => {
+const readWith = (
+  bytes: Uint8Array,
+  ends: InlineImageEnds,
+  parameters: ReadonlyArray<PdfDirectObject>,
+  from: number,
+  components?: SpaceComponents,
+): readonly [string, string] => {
   const lexer = new Lexer({ bytes, base: 0, final: true }, 0, {
     warn: quiet,
     maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
@@ -27,13 +38,13 @@ const readWith = (bytes: Uint8Array, ends: InlineImageEnds, parameters: Readonly
     names: new Map(),
   });
   lexer.seek(latin1Text(bytes).indexOf('ID', from) + 2);
-  const { start, end } = inlineImageExtent(lexer, parameters, ends);
+  const { start, end } = inlineImageExtent(lexer, parameters, ends, components);
   return [latin1Text(bytes.subarray(start, end)), latin1Text(bytes.subarray(lexer.position))];
 };
 
-const read = (text: string, parameters: ReadonlyArray<PdfDirectObject>): readonly [string, string] => {
+const read = (text: string, parameters: ReadonlyArray<PdfDirectObject>, components?: SpaceComponents): readonly [string, string] => {
   const bytes = latin1Bytes(text);
-  return readWith(bytes, new InlineImageEnds(bytes), parameters, 0);
+  return readWith(bytes, new InlineImageEnds(bytes), parameters, 0, components);
 };
 
 // A view of `bytes` that counts the bytes read through it by index.
@@ -75,12 +86,42 @@ const segment = (marker: number, payload: string): string => `ÿ${String.fromCod
 const jpeg = (comment: string, scan: string): string => `ÿØ${segment(0xfe, comment)}${segment(0xda, '\u0001\u0001\u0000\u0000?\u0000')}${scan}ÿ\u0000xÿÐyÿÙ`;
 const dct = (filter: PdfDirectObject): Array<PdfDirectObject> => [pdfName('F'), filter, ...gray(1, 1, 8)];
 
+// ISO 32000-1:2008, 7.4.4.2: the codes of `text` at 9 bits each, which no table of fewer than 254 entries passes, after the code that clears the table and before EOD.
+const lzw = (text: string): string => {
+  const bits = [256, ...Array.from(text, character => character.codePointAt(0) ?? 0), 257].map(code => code.toString(2).padStart(9, '0')).join('');
+  return Array.from({ length: Math.ceil(bits.length / 8) }, (_, index) =>
+    String.fromCodePoint(Number.parseInt(bits.slice(index * 8, index * 8 + 8).padEnd(8, '0'), 2)),
+  ).join('');
+};
+const storedFlate = (text: string): string => latin1Text(deflateZlib(latin1Bytes(text), { level: 0 }));
+const literalRun = (text: string): string => `${String.fromCodePoint(text.length - 1)}${text}`;
+const filtered = (filter: PdfDirectObject, width: number): Array<PdfDirectObject> => [pdfName('F'), filter, ...gray(width, 1, 8)];
+
 // The bytes read to find the ends of a number of images whose data only an EI right after it ends, with no content after the EI; -1 where one is found elsewhere.
 const readsOfBareEnds = (images: number): number => {
   const { view, reads } = counted(latin1Bytes('ID abEI \u0001 '.repeat(images)));
   const ends = new InlineImageEnds(view);
   const found = Array.from({ length: images }, (_, index) => ends.first(index * 10 + 3, undefined)?.ei === index * 10 + 5);
   return found.includes(false) ? -1 : reads();
+};
+
+// The bytes read to look for the end markers of a number of images, none of whose ASCII base-85 text has one.
+const readsOfUnended = (images: number): number => {
+  const { view, reads } = counted(latin1Bytes('ID !!!\nEI '.repeat(images)));
+  const ends = new InlineImageEnds(view);
+  const parameters = inlineImageParameters(filtered(pdfName('A85'), 2));
+  const found = Array.from({ length: images }, (_, index) => ends.encoded(index * 10 + 3, parameters, undefined));
+  expect(found.every(end => end === undefined)).toBe(true);
+  return reads();
+};
+
+const lzwParameters = (early: number): Array<PdfDirectObject> => [
+  ...filtered(pdfName('LZW'), 1),
+  pdfName('DP'),
+  { kind: 'dictionary', entries: parsedDictionaryEntries([[pdfName('EarlyChange').bytes, integer(early)]]) },
+];
+const neverAsked = (): number => {
+  throw new Error('the resources were asked for a space');
 };
 
 describe('inline image data', () => {
@@ -279,6 +320,78 @@ describe('inline image data', () => {
     expect(read('ID 5lEI Q', [pdfName('F'), pdfName('A85')])).toStrictEqual(['5lEI Q', '']);
   });
 
+  // An EI, after white space or among printable characters, inside data whose filter ends it at its own marker (7.4.3 to 7.4.5).
+  it.each([
+    ['FlateDecode data that stores printable samples', storedFlate('AEI ABCDEFGHIJKLMNOPQ'), filtered(pdfName('Fl'), 21)],
+    ['FlateDecode data that stores a whole inline image', storedFlate('A EI Q BI /W 1 ID x\nEI Q'), filtered(pdfName('FlateDecode'), 24)],
+    ['FlateDecode data without its Adler-32 trailer', storedFlate('A EI ABCDEFGHIJKLMNOPQ').slice(0, -4), filtered(pdfName('Fl'), 22)],
+    ['RunLengthDecode data', `${literalRun('AEI ABCDEFGHIJKLMNOPQ')}\u0080`, filtered(pdfName('RL'), 21)],
+    ['RunLengthDecode data, first of two filters', `${literalRun('A EI 9>')}\u0080`, filtered(pdfArray([pdfName('RunLengthDecode'), pdfName('AHx')]), 21)],
+    // The codes 4, 169 and 72, at 9 bits each, hold the bytes of a space, EI and a space.
+    ['LZWDecode data', lzw('\u0000\u0001\u0004\u00A9H\u0000'), filtered(pdfName('LZW'), 6)],
+    ['ASCII base-85 text with a line that is EI', '!!! EI ~>', filtered(pdfName('A85'), 4)],
+  ])('ends %s at its end-of-data marker, past an EI in it', (_, data, parameters) => {
+    for (const separator of ['\n', '']) {
+      expect(read(`ID ${data}${separator}EI Q z EI`, parameters)).toStrictEqual([data, ' Q z EI']);
+    }
+  });
+
+  it('reads the codes of LZWDecode data by the EarlyChange of its first filter', () => {
+    // 254 codes of 9 bits fill the table to 511 entries, where the next code takes 10 bits only with EarlyChange 1.
+    const data = lzw('AB'.repeat(127));
+    const ends = [0, 1].map(
+      early => new InlineImageEnds(latin1Bytes(`ID ${data}\nEI Q`)).encoded(3, inlineImageParameters(lzwParameters(early)), undefined)?.end,
+    );
+    expect(ends).toStrictEqual([3 + data.length, undefined]);
+  });
+
+  // MuPDF 1.25.1 and Poppler 25.03 stop decoding at the samples the image needs and paint what follows the first image.
+  it('ends RunLengthDecode data without its marker at the EI after it, not at the marker of a later image, which comes after more samples', () => {
+    // The spaces before the second ID make the run lengths read past the first image's data lead to the second image's marker.
+    const after = ` Q1 w BI /W 2 /H 1 /BPC 8 /CS /G /F /RL${' '.repeat(13)}ID ${literalRun('AB')}\u0080\nEI Q`;
+    const text = `ID ${literalRun('AB')}\nEI${after}`;
+    expect(runLengthDataEnd(latin1Bytes(text), 3).end).toBe(text.length - 5);
+    expect(read(text, filtered(pdfName('RL'), 2))).toStrictEqual([literalRun('AB'), after]);
+  });
+
+  it('covers a bounded number of bytes for each byte of the content however many images have data without its marker', () => {
+    const [once, twice, thrice] = [readsOfUnended(100), readsOfUnended(200), readsOfUnended(300)];
+    expect([twice < 2.1 * once, thrice < 3.1 * once]).toStrictEqual([true, true]);
+  });
+
+  // 7.2.2, Table 2: a delimiter ends a token as white space does.
+  it.each(Array.from('()<>[]{}/%'))('ends data at an EI that the delimiter %s follows', delimiter => {
+    const after = `${delimiter}x Q z EI`;
+    expect([
+      read(`ID A EI B\nEI${after}`, gray(6, 1, 8)),
+      read(`ID A EI BEI${after}`, gray(6, 1, 8)),
+      read(`ID A\nEI${after}`, gray(6, 1, 8)),
+      read(`ID ${storedFlate('A EI B')}EI${after}`, filtered(pdfName('Fl'), 6)),
+    ]).toStrictEqual([
+      ['A EI B', after],
+      ['A EI B', after],
+      ['A', after],
+      [storedFlate('A EI B'), after],
+    ]);
+  });
+
+  it.each([
+    ['3 components, the last sample of which is a line feed before EI', 3, '\u00FD@\n', ''],
+    ['2 components before a line feed', 2, '\u00FD@', '\n'],
+    ['6 components, past an EI where fewer would end', 6, 'A EIBC', '\n'],
+  ])('measures the data in a space that the resources give %s', (_, count, samples, separator) => {
+    const asked: Array<PdfDirectObject> = [];
+    const components: SpaceComponents = space => {
+      asked.push(space);
+      return count;
+    };
+    expect([read(`ID ${samples}${separator}EI Q`, image(1, 1, 8, 'Z'), components), asked]).toStrictEqual([[samples, ' Q'], [pdfName('Z')]]);
+  });
+
+  it('does not ask the resources for a space the parameters describe', () => {
+    expect(read('ID A EI B\nEI Q', image(2, 1, 8, 'RGB'), neverAsked)).toStrictEqual(['A EI B', ' Q']);
+  });
+
   it('reads the content after an EI right after filtered data once, however many such images it holds', () => {
     const [once, twice, thrice] = [readsOfBareEnds(100), readsOfBareEnds(200), readsOfBareEnds(300)];
     expect(thrice - twice).toBe(twice - once);
@@ -405,6 +518,9 @@ describe('where every renderer ends inline image data', () => {
     ['an E that ends the data before white space and I', 'E I EI Q', 1, false],
     ['EI at the end of the stream', 'AB \n EI', 2, true],
     ['EI before another letter', 'A EIQ', 1, false],
+    ['EI before a name', 'A EI/G gs', 1, true],
+    ['EI before a hexadecimal string', 'A EI<41> Tj', 1, true],
+    ['EI before a literal string, where MuPDF reads on', 'A EI(a) Tj', 1, false],
     ['no EI', 'A Q', 1, false],
     ['no data', ' EI Q', 0, true],
   ])('reads data with %s', (_name, text, length, plain) => {

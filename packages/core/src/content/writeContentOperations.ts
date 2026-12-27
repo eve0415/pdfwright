@@ -280,7 +280,7 @@ class Positions {
 /** The bytes of the operation written next, read by offset, and -1 past them: its head, and for an inline image one space, the data and its end. */
 type OperationBytes = (offset: number) => number;
 
-/** For each offset of an operation, whether EI and white space follow within the operation, there or after the white space that starts there, where a measured length ending at it would end the data (`InlineImageEnds.eiAfter`); the last byte, the line feed, is left to the next operation. */
+/** For each offset of an operation, whether an EI token and the byte that ends it follow within the operation, there or after the white space that starts there, where a measured length ending at it would end the data (`InlineImageEnds.eiAfter`); the last byte, the line feed, is left to the next operation. */
 const eiRuns = (bytes: OperationBytes, length: number): Uint8Array => {
   const runs = allocateBytes(length, 'the white-space runs of an operation');
   let next = length - 1;
@@ -288,7 +288,7 @@ const eiRuns = (bytes: OperationBytes, length: number): Uint8Array => {
     if (!isWhitespace(bytes(offset))) {
       next = offset;
     }
-    runs[offset] = bytes(next) === 0x45 && bytes(next + 1) === 0x49 && next + 2 < length && isWhitespace(bytes(next + 2)) ? 1 : 0;
+    runs[offset] = bytes(next) === 0x45 && bytes(next + 1) === 0x49 && next + 2 < length && !isRegular(bytes(next + 2)) ? 1 : 0;
   }
   return runs;
 };
@@ -328,7 +328,7 @@ const writeComment = (output: ByteWriter, positions: Positions, bytes: Operation
       shortest = Math.max(1, first - position + 1) + 1;
     }
   }
-  const startsWithEi = bytes(0) === 0x45 && bytes(1) === 0x49 && isWhitespace(bytes(2));
+  const startsWithEi = bytes(0) === 0x45 && bytes(1) === 0x49 && !isRegular(bytes(2));
   let runs: Uint8Array | undefined;
   const operationRuns = (): Uint8Array => (runs ??= eiRuns(bytes, length));
   let budget = SEARCH_FACTOR * (length + near.length);
@@ -386,7 +386,7 @@ const checkFractionDigits = (options: unknown): number | undefined => {
  * A dictionary entry whose value is null reads back absent (7.3.7), and the operands the reader returns after the last operator have no place in the input.
  *
  * Throws InvalidArgumentError with reason `content-operation`, naming the operation's index, for an operation whose bytes would read back as different operations or past a limit of the reader that no option raises: an operator that does not lex as one keyword of its spelling, or is `true`, `false` or `null`; `R` after two operands written as integers, a real written with no decimal point included, which reads back as a reference; an `invalid` operand that does not lex as one invalid token of its reason, or, inside an array or dictionary, as a keyword the parser keeps; an inline image on an operator other than BI; a BI without an image followed by an `ID` operation; a name whose escaped spelling is longer than 65,536 bytes; more than 16,384 operands, or parameters, in one operation; an operand of more than 16,384 values, itself included and dictionary keys not; and, from a caller without type checking, a string, name, invalid or stray-delimiter operand, a dictionary key or inline image data whose bytes are not a Uint8Array, an integer or reference whose numbers are not numbers, a real whose value is neither a number nor a Length, a boolean whose value is not a boolean, and a value of no operand kind.
- * Throws InvalidArgumentError with reason `inline-image-data`, naming the operation's index, for an inline image whose data `readContentOperations` would end elsewhere in the output, such as Flate data holding white space, EI and white space.
+ * Throws InvalidArgumentError with reason `inline-image-data`, naming the operation's index, for an inline image whose data `readContentOperations` would end elsewhere in the output, such as Flate data that is cut short and holds white space, EI and white space.
  * Throws InvalidArgumentError with `argument` `options` or `options.fractionDigits` for options that are not an object or a `fractionDigits` that is not undefined, null or an integer from 0 to 10, and as `serializeObject` throws for a value it cannot write, such as an integer that is not safe, a real that is not finite or an array with a hole (`sparse-array`); a value that contains itself passes the 16,384 values first.
  * No document is read, so nothing counts toward a document's operation limits.
  */

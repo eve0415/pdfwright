@@ -297,6 +297,22 @@ const oneBitTable = (size: number, range: Array<number>) =>
 
 const twelveBitTable = (length: number) => sampledFunction({ Size: numbers([3]), BitsPerSample: pdfInteger(12) }, new Uint8Array(length).fill(0xff));
 
+const cubic = (samples: ReadonlyArray<number>, input: number, range = [0, 1]): number | undefined =>
+  createPdfFunction(
+    sampledFunction({ Size: numbers([samples.length]), Order: pdfInteger(3), Range: numbers(range), Decode: numbers([0, 1]) }, Uint8Array.from(samples)),
+  )([input])[0];
+
+// The first output of a function f(x, y, ...) of 9 inputs, and what evaluating it charges: f(x, y) is 1 at the second of 4 samples along x, 0 at the others, for the first of 2 samples along y alone.
+const cubicAndLinear = (order: number, input: ReadonlyArray<number>): readonly [number | undefined, number] =>
+  withOperation([], { maxProcessedBytes: 1_000_000, maxImageBytes: 0 }, () => {
+    const count = 9;
+    const domain = numbers(Array.from({ length: count * 2 }, (_, index) => index % 2));
+    const size = numbers([4, 2, ...Array.from({ length: count - 2 }, () => 1)]);
+    const evaluate = createPdfFunction(sampledFunction({ Domain: domain, Size: size, Order: pdfInteger(order) }, Uint8Array.of(0, 255, 0, 0, 0, 0, 0, 0)));
+    const before = currentMeter().used;
+    return [evaluate([...input, ...Array.from({ length: count - 2 }, () => 0)])[0], currentMeter().used - before];
+  });
+
 describe('sampled functions', () => {
   // ISO 32000-1:2008, 7.10.2: samples are packed high bit first with no padding between them.
   it.each([
@@ -382,10 +398,36 @@ describe('sampled functions', () => {
     expect(build).toThrow(pattern);
   });
 
-  // A cubic spline through 0, 255 and 0 passes above the line between two of them.
-  it('interpolates linearly where Order asks for cubic splines', () => {
+  // 7.10.2: "If Size is less than 4, cubic spline interpolation is not possible and Order 3 shall be ignored if specified."
+  it('interpolates 3 samples linearly where Order asks for cubic splines', () => {
     const evaluate = createPdfFunction(sampledFunction({ Size: numbers([3]), Order: pdfInteger(3) }, Uint8Array.of(0, 255, 0)));
     expect([0, 0.125, 0.5, 0.75].map(input => evaluate([input]))).toStrictEqual([[0], [0.25], [1], [0.5]]);
+  });
+
+  // The Catmull-Rom spline halfway between two samples is 9/16 of each less 1/16 of the ones beside them, an end sample standing for the one past it, and Ghostscript 10.05.1 draws this function's 0.5 at gray 143, 0.5625 of 255.
+  it('interpolates 4 samples and more by a cubic spline through them where Order is 3, clipped to the Range', () => {
+    expect([0, 1 / 6, 1 / 3, 0.5, 5 / 6, 1].map(input => cubic([0, 255, 0, 0], input))).toStrictEqual([
+      0,
+      expect.closeTo(0.5625, 12),
+      expect.closeTo(1, 12),
+      expect.closeTo(0.5625, 12),
+      0,
+      0,
+    ]);
+    // A quarter of the way from the second of five samples to the third: weights of -9/128, 111/128, 29/128 and -3/128.
+    expect(cubic([255, 51, 204, 0, 255], 5 / 16)).toBeCloseTo((-9 * 1 + 111 * 0.2 + 29 * 0.8) / 128, 12);
+    // Past the last sample but one the spline goes below 0, which only a Range that holds it keeps.
+    expect([cubic([0, 255, 0, 0], 5 / 6), cubic([0, 255, 0, 0], 5 / 6, [-1, 1])]).toStrictEqual([0, expect.closeTo(-0.0625, 12)]);
+  });
+
+  it('interpolates cubically on each axis of 4 samples or more and linearly on the others, charging for the samples it weighs', () => {
+    // 4 × 2 samples of 8 bits weighed on 2 axes, then 4 on one and 2 on the other, at 3 bytes for each bit and axis.
+    expect([cubicAndLinear(3, [0.5, 0.25]), cubicAndLinear(3, [0.5, 0]), cubicAndLinear(3, [0, 0.25]), cubicAndLinear(1, [0.5, 0.25])]).toStrictEqual([
+      [expect.closeTo(0.5625 * 0.75, 12), 3 * 8 * 10],
+      [expect.closeTo(0.5625, 12), 3 * 4 * 9],
+      [0, 3 * 2 * 9],
+      [expect.closeTo(0.375, 12), 3 * 4 * 10],
+    ]);
   });
 
   // ISO 32000-1:2008, 7.10.2, Table 39: the valid Order values are 1 and 3.

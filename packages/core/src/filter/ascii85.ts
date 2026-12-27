@@ -1,3 +1,5 @@
+import type { DataEnd } from '../flate/deflateEnd.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
@@ -104,4 +106,22 @@ export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): FilterO
     writeAscii85Group(output, finalAscii85Group(value, digits, closed, data.byteLength), digits - 1);
   }
   return { data: output.toUint8Array(), end };
+};
+
+/** Where ASCII85Decode data that starts at `start` ends (ISO 32000-1:2008, 7.4.3): after its EOD marker `~>`, whose two characters white space may separate, or nowhere where a character outside the encoding comes first. */
+export const ascii85DataEnd = (bytes: ByteView, start: number): DataEnd => {
+  let position = start;
+  for (; position < bytes.length; position++) {
+    const byte = byteAt(bytes, position) ?? 0;
+    if (byte === 0x7e) {
+      break;
+    }
+    if (!isWhitespace(byte) && byte !== 0x7a && (byte < 0x21 || byte > 0x75)) {
+      return { end: undefined, reached: position };
+    }
+  }
+  do {
+    position++;
+  } while (position < bytes.length && isWhitespace(byteAt(bytes, position) ?? 0));
+  return byteAt(bytes, position) === 0x3e ? { end: position + 1, reached: position + 1 } : { end: undefined, reached: Math.min(position, bytes.length) };
 };

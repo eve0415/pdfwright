@@ -1,8 +1,11 @@
+import type { CountedDataEnd } from '../flate/deflateEnd.ts';
+import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput, FilterOutput } from './boundedOutput.ts';
 
 import { truncatedInputError } from '../error/truncatedInput.ts';
 import { SpanCursor } from '../object/spanCursor.ts';
+import { byteAt } from '../object/spanView.ts';
 
 /**
  * Decodes RunLengthDecode data into `output`, which refuses output past its limit; ParseError for a run the data ends inside. `end` is the offset after the EOD byte 128.
@@ -43,4 +46,19 @@ export const decodeRunLength = (data: StreamBytes, output: BoundedOutput): Filte
     }
   }
   return { data: output.toUint8Array(), end: undefined };
+};
+
+/** Where RunLengthDecode data that starts at `start` ends (ISO 32000-1:2008, 7.4.5): after the first length byte of 128, each run before it skipped whole. */
+export const runLengthDataEnd = (bytes: ByteView, start: number): CountedDataEnd => {
+  let decoded = 0;
+  let position = start;
+  while (position < bytes.length) {
+    const header = byteAt(bytes, position) ?? 0;
+    if (header === 128) {
+      return { end: position + 1, reached: position + 1, decoded };
+    }
+    decoded += header < 128 ? header + 1 : 257 - header;
+    position += header < 128 ? header + 2 : 2;
+  }
+  return { end: undefined, reached: bytes.length, decoded };
 };

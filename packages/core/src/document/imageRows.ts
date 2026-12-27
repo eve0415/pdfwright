@@ -18,7 +18,7 @@ import { untilTruncated } from '../error/truncatedInput.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { cutRows } from '../filter/cutRows.ts';
-import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
+import { borrowStreamFilters, decodeOwnedStream } from '../filter/decodeStream.ts';
 import { jpegRows, openJpegRows, readColorTransform } from '../filter/jpegRows.ts';
 import { predictorRowBytes } from '../filter/predictor.ts';
 import { chainHeldBytes, checkedPredictors, streamedChunks, undecodableFilter } from '../filter/streamedChunks.ts';
@@ -476,7 +476,7 @@ export const openImageRows = (
   const deref: Follow = value => (value?.kind === 'reference' ? resolve(value) : value);
   const follow = observer === undefined ? deref : observedFollow(resolve, observer, show);
   const stream = resolveStream(objects, reference, follow);
-  const filters = readStreamFilters(stream, follow, currentMeter());
+  const filters = borrowStreamFilters(stream, follow, currentMeter());
   const dct = filters.at(-1)?.name === 'DCTDecode';
   const refused = undecodableFilter(filters.map(({ name }) => name));
   if (refused !== undefined) {

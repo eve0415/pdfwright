@@ -31,4 +31,4 @@
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
-export const OUTPUT_REVISION: number = 35;
+export const OUTPUT_REVISION: number = 36;

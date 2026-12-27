@@ -7,6 +7,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
@@ -438,6 +439,11 @@ describe('writeContentOperations', () => {
       expect(roundTrip(operations)).toBe('BI /W 42 /H 1 /BPC 8 /CS /G ID a\nEI\nBI /W 8 /H 1 /BPC 8 /CS /G ID b\nEI\n%%%%\nEI\n');
     });
 
+    it('writes Flate data that holds white space, EI and white space before its end as stored', () => {
+      const flate = latin1Text(deflateZlib(latin1Bytes('ab\nEI\ncd'), { level: 0 }));
+      expect(roundTrip([image([], [name('F'), name('Fl')], flate), operation('Q')])).toBe(`BI /F /Fl ID ${flate}\nEI\nQ\n`);
+    });
+
     it('refuses data that would read back ending at white space, EI and white space it holds', () => {
       expect(refusal([operation('q'), image([], [name('F'), name('Fl')], 'ab\nEI\ncd')])).toEqual(imageData(1));
     });
@@ -544,9 +550,23 @@ describe('writeContentOperations', () => {
       );
     });
 
-    // Source text as the reader meets it: inline images of the measured class, short and exact, of the JPEG class and of the first-EI class, ID and EI operators, strings holding white space and EI, and comments.
+    // Source text as the reader meets it: inline images of the measured class, short and exact, of the JPEG class and of the first-EI class, ID and EI operators, strings holding EI after white space or before a delimiter, and comments.
     const piece = fc.oneof(
-      fc.constantFrom('q', 'Q', 'ID', 'EI', '1 EI', '( EI ) Tj', '(a\nEI\nb) Tj', '% EI \n', '1 0 0 1 2 3 cm', '[ EI ] TJ'),
+      fc.constantFrom(
+        'q',
+        'Q',
+        'ID',
+        'EI',
+        '1 EI',
+        '( EI ) Tj',
+        '(a\nEI\nb) Tj',
+        '% EI \n',
+        '(EI) Tj',
+        '( EI/ ) Tj',
+        '[(EI)/EI] TJ',
+        '1 0 0 1 2 3 cm',
+        '[ EI ] TJ',
+      ),
       fc
         .tuple(characters(['a', ' ', '\n', 'E', 'I'], 8), fc.oneof(fc.integer({ min: -3, max: 12 }), fc.integer({ min: 13, max: 120 })))
         .chain(([bytes, extra]) => fc.constantFrom('\n', '').map(space => `BI /W ${String(bytes.length + extra)} /H 1 /BPC 8 /CS /G ID ${bytes}${space}EI`)),

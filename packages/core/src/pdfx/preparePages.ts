@@ -1,3 +1,4 @@
+import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { EffectiveBoxes } from '../document/loadedPage.ts';
@@ -7,6 +8,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { isSoftMaskedImage, isTransparentState } from '../content/compositing.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { effectiveResources } from '../document/loadedPage.ts';
@@ -103,8 +105,8 @@ interface Lookup {
   readonly fonts: () => PdfDictionaryEntries | undefined;
 }
 
-function* usesOf(bytes: StreamBytes | ReadonlyArray<StreamBytes>, maxNesting: number): Generator<Use> {
-  for (const operation of readContentByteSpans(bytes, maxNesting)) {
+function* usesOf(bytes: StreamBytes | ReadonlyArray<StreamBytes>, maxNesting: number, components: SpaceComponents): Generator<Use> {
+  for (const operation of readContentByteSpans(bytes, maxNesting, undefined, components)) {
     if (operation.operator === 'scn' || operation.operator === 'SCN') {
       const patternName = operation.operands.at(-1);
       if (patternName?.kind === 'name') {
@@ -239,7 +241,11 @@ class TransparencyScan {
     if (nests) {
       this.enter();
     }
-    this.stack.push({ kind: 'content', uses: usesOf(bytes, this.internals.maxNesting), lookup: this.lookup(resources), record, nests, done });
+    const components = inlineSpaceComponents(
+      value => this.internals.objects.deref(value),
+      () => resources,
+    );
+    this.stack.push({ kind: 'content', uses: usesOf(bytes, this.internals.maxNesting, components), lookup: this.lookup(resources), record, nests, done });
   }
 
   // Each name looked up again takes one step, counted before the lookup, so a font that finds transparency at a name is not charged for the names after it.

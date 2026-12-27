@@ -75,6 +75,8 @@ describe('the samples that conversion starts with', () => {
     { name: 'a sampled function whose Encode runs past its samples', body: sampled('0 1', '/Encode[0 16]'), over: [0, 1], expected: 17 },
     { name: 'a sampled function whose Encode is reversed', body: sampled('0 1', '/Encode[4 0]'), over: [0, 1], expected: 5 },
     { name: 'a sampled function whose Encode takes one sample', body: sampled('0 1', '/Encode[2 2]'), over: [0, 1], expected: 2 },
+    { name: 'a sampled function that interpolates cubically', body: sampled('0 1', '/Order 3'), over: [0, 1], expected: 9 },
+    { name: 'a sampled function that interpolates cubically and has an Encode', body: sampled('0 1', '/Order 3/Encode[0 2]'), over: [0, 1], expected: 5 },
     { name: 'a sampled function whose Domain is one value', body: sampled('1 1'), over: [0, 1], expected: 2 },
     { name: 'an exponential function over its Domain', body: exponential, over: [0, 1], expected: 2 },
     { name: 'an exponential function over three times its Domain', body: exponential, over: [-1, 2], expected: 4 },

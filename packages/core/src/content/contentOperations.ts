@@ -5,6 +5,7 @@ import type { ByteView } from '../object/spanView.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { Keyword, LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
+import type { SpaceComponents } from './inlineImageData.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -61,8 +62,9 @@ export interface InlineImage<Data extends MemoryStreamBytes = Uint8Array> {
    * It starts after the one white-space character that follows ID, or at the byte after ID when none does.
    * Unfiltered data whose W, H, BPC and CS (a device colour space or Indexed by name, or an array whose family gives its number of components), or W, H and IM, give its length, each row padded to a whole byte (8.9.3), ends there when EI follows, with or without white space between them, so that EI bytes among the samples do not end it; for a CS that names a resource, whose number of components the parameters do not give, that is its length for 1, 2, 3 or 4.
    * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's end marker, or at the marker when none does, when its markers lead there and EI follows it, so that EI bytes in a COM segment or the scan data do not end it.
-   * Other data, and data those rules do not end, ends by the first EI, followed by white space or the end of the stream, that follows white space, before that white-space character, or that follows the end-of-data marker of data whose first filter is ASCIIHexDecode or ASCII85Decode, or, for data whose first filter is not ASCII85Decode, whose next 16 bytes read as content, white space and printable ASCII up to a string or name after an operator.
-   * Where the stream holds no such EI, it ends at the first other EI that white space or the end of the stream follows, except data whose first filter is ASCII85Decode, or runs to the end of the stream.
+   * Data whose first filter is FlateDecode, LZWDecode, RunLengthDecode or ASCII85Decode ends likewise after that filter's own end-of-data marker (7.4.3 to 7.4.5) when EI follows it, so that EI bytes in the encoded data do not end it.
+   * Other data, and data those rules do not end, ends by the first EI, followed by white space, a delimiter (7.2.2, Table 2) or the end of the stream, that follows white space, before that white-space character, or that follows the end-of-data marker of data whose first filter is ASCIIHexDecode or ASCII85Decode, or, for data whose first filter is not ASCII85Decode, whose next 16 bytes read as content, white space and printable ASCII up to a string or name after an operator.
+   * Where the stream holds no such EI, it ends at the first other EI so followed, except data whose first filter is ASCII85Decode, or runs to the end of the stream.
    */
   readonly data: Data;
 }
@@ -260,6 +262,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
   private readonly held: HeldCount | undefined;
+  private readonly components: SpaceComponents | undefined;
   // The bytes taken through `held` for the operands on the stack, for those a BI waiting for its ID keeps, and for those of the operation yielded other than the stack itself, each given back when they are dropped.
   private heldOperands = 0;
   private heldImage = 0;
@@ -273,6 +276,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
     outputImage: (data: MemoryStreamBytes) => Data,
     irregularToken: LexContext['irregularToken'],
     held?: HeldCount,
+    components?: SpaceComponents,
   ) {
     this.outputImage = outputImage;
     this.maxNesting = maxNesting;
@@ -281,6 +285,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
     this.names = names;
     this.irregularToken = irregularToken;
     this.held = held;
+    this.components = components;
   }
 
   /** Gives back every byte taken through `held` and not yet given back, when the reader is dropped. */
@@ -370,7 +375,6 @@ class OperationReader<Data extends MemoryStreamBytes> {
     const { buffer } = this;
     const context = quiet(this.names, this.irregularToken);
     this.appendedInStream = false;
-    const imageEnds = new InlineImageEnds(bytes);
     let start = 0;
     if (this.open !== undefined) {
       const resumed = this.resume(this.open, data, bytes, last, context);
@@ -382,6 +386,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
     const lexer = lexerForView(bytes, 0, start, true, context);
     // A stream other than the last may end inside an array or dictionary operand, which this lexer reports by throwing WindowEndError.
     const unfinished = last ? undefined : lexerForView(bytes, 0, 0, false, context);
+    const imageEnds = new InlineImageEnds(bytes, this.held);
     try {
       for (let token = lexer.peek(); token.kind !== 'eof'; token = lexer.peek()) {
         if (isStray(token)) {
@@ -424,7 +429,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
             const parameters = this.take();
             this.heldYielded = this.takeHeld() + this.heldImage;
             this.heldImage = 0;
-            const extent = inlineImageExtent(lexer, directValues(parameters), imageEnds);
+            const extent = inlineImageExtent(lexer, directValues(parameters), imageEnds, this.components);
             const data = this.outputImage(byteRange(bytes, extent.start, extent.end));
             const imageOperation: OperationBuffer<Data> = {
               operator: 'BI',
@@ -488,6 +493,7 @@ class OperationReader<Data extends MemoryStreamBytes> {
         }
       }
     } finally {
+      imageEnds.release();
       if (this.meter !== undefined) {
         chargeLexer(this.meter, lexer);
         if (unfinished !== undefined) {
@@ -538,14 +544,15 @@ const borrowedImage = (data: MemoryStreamBytes): MemoryStreamBytes => data;
  * Streams are lexed one at a time with one operand stack across them: Table 30 says "The division between streams may occur only at the boundaries between lexical tokens", so no token spans two streams but an operation, or an array or dictionary operand, may.
  * Operands left after the last operator are the generator's return value. Iterating throws ParseError for an operand that cannot be read, such as an unterminated string, and ResourceLimitError for nesting deeper than maxNesting.
  * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`.
- * `held`, where given, is used as readTransientContent uses it.
+ * `held` and `components`, where given, are used as readTransientContent uses them.
  */
 export const readContentByteSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
   held?: HeldCount,
+  components?: SpaceComponents,
 ): Generator<SpannedContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'bounded', 'fresh', borrowedImage, undefined, undefined, held);
+  spannedOperations(content, maxNesting, undefined, 'bounded', 'fresh', borrowedImage, undefined, undefined, held, components);
 
 const isStreamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): content is ReadonlyArray<StreamBytes> => Array.isArray(content);
 
@@ -562,8 +569,9 @@ const spannedOperations = function* <Data extends MemoryStreamBytes>(
   irregularToken?: LexContext['irregularToken'],
   endStream?: EndStream,
   held?: HeldCount,
+  components?: SpaceComponents,
 ): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
-  const reader = new OperationReader(maxNesting, meter, names, storage, outputImage, irregularToken, held);
+  const reader = new OperationReader(maxNesting, meter, names, storage, outputImage, irregularToken, held, components);
   const streams = streamList(content);
   let rest: ReadonlyArray<ContentOperand> = [];
   try {
@@ -586,7 +594,8 @@ const spannedOperations = function* <Data extends MemoryStreamBytes>(
  * Equal names of one stream share one array for at most 128 names of at most 127 bytes, as with `bounded`.
  * `irregularToken`, where given, is called as `LexContext.irregularToken` is, with offsets in the token's stream, before the operation the token is an operand of is given.
  * Between streams, `endStream` receives the index of the completed stream and the bytes of any name from that stream still pending as the last operand.
- * `held`, where given, takes operandHeldBytes for each operand as it is put on the operand stack, and gives the bytes back once the operator after it has run, or once the reader is closed or throws.
+ * `held`, where given, takes operandHeldBytes for each operand as it is put on the operand stack, and gives the bytes back once the operator after it has run, or once the reader is closed or throws. It takes the tables that finding the ends of inline images needs too (`InlineImageEnds`), from before each is allocated to the end of its stream.
+ * `components`, where given, gives the number of components of the colour space an inline image names in the content's resources, which measures its data (ISO 32000-1:2008, 8.9.7).
  */
 export const readTransientContent = (
   content: ReadonlyArray<StreamBytes>,
@@ -594,12 +603,13 @@ export const readTransientContent = (
   irregularToken?: LexContext['irregularToken'],
   endStream?: EndStream,
   held?: HeldCount,
+  components?: SpaceComponents,
 ): Generator<SpannedContentOperation<MemoryStreamBytes>, ReadonlyArray<ContentOperand>> => {
   const first = content[0];
   if (content.length === 1 && first !== undefined && held === undefined) {
-    return new OperationReader(maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken).read(first, 0, true);
+    return new OperationReader(maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken, undefined, components).read(first, 0, true);
   }
-  return spannedOperations(content, maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken, endStream, held);
+  return spannedOperations(content, maxNesting, undefined, 'bounded', 'reused', borrowedImage, irregularToken, endStream, held, components);
 };
 
 // Each operation past maxOperations is refused before it is yielded.

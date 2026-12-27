@@ -99,6 +99,7 @@ const expectedInputs = {
   twoObjectStreamsSource: 'f3de15ed1191d56a09ce62e5a463f06f0696a3c2e98241b1e12aa6a6bae944d6',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   unknownFilterSource: 'b454bf4a8ee3239cb575a848c48e6a4eda71e51651fe4726050f0b50cec94a10',
+  sharedParametersSource: '5b1abccda17fc06a9ac11af9b2b05e48fe2c491a47f8f1d2dbe5196c15f01429',
   refusedPredictorSource: 'd812d9035f0af286070888c3df593eff7ac5c414f99cef7de62ce57aba84afa7',
   arrayFilterObjectStreamSource: '53e853232b0829b90ba843df90987243e1f6354d33ef818741971c28d9b380cf',
   arrayFilterFontSource: 'd5b38a810e76a2bc4ae283e5005b7ab98194ec805183398b4d305a444edec975',
@@ -135,6 +136,7 @@ const expectedInputs = {
   deviceNColorantsSource: '7205a0bff76f9ec1de36ae5a045cef22f3137221d0d091790daf5d2618cfed7d',
   sharedFunctionArraysSource: 'd6e07c10d95937acabfcf9f41eea2eceedc3d086093fcb1da282f3ea8ce7188a',
   manyTintsSource: '020d9130f11f8d73ae8173dc0c5093d07d74c54c984ec82d1d3a53b101c9d546',
+  cubicTintSource: '9f78c13335a2984d918d05b228691a23c26971ade9c51e7332ce31d20fe2d96b',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
   compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
@@ -1446,6 +1448,13 @@ const filtersSource = (): Uint8Array<ArrayBuffer> =>
 // A stream whose Filter and DecodeParms are arrays of two items, the second filter's name of 40 bytes naming none.
 const unknownFilterSource = (): Uint8Array<ArrayBuffer> =>
   onePage('', FILL, [{ number: 10, body: streamBody(`/Filter[/ASCIIHexDecode/${'Unknown'.padEnd(40, 'x')}]/DecodeParms[null null]`, '00>') }]);
+
+// A stream whose two filters name one indirect parameter dictionary, which holds an array of two numbers and a dictionary beside its predictor.
+const sharedParametersSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [
+    { number: 10, body: streamBody('/Filter[/ASCIIHexDecode/RunLengthDecode]/DecodeParms[11 0 R 11 0 R]', '80>') },
+    { number: 11, body: '<</Predictor 1/Private[1 2<</K 3>>]>>' },
+  ]);
 
 // A file with a cross-reference stream whose object stream 90, whose Filter is an array of the Identity crypt filter alone (ISO 32000-1:2008, 7.4.10), holds objects 20 and 21.
 const arrayFilterObjectStreamSource = (): Uint8Array<ArrayBuffer> =>
@@ -2793,6 +2802,12 @@ const manyTintsSource = (): Uint8Array<ArrayBuffer> =>
       },
     ],
   );
+
+// A page that fills in a DeviceN space of two colorants whose tint transform is a sampled function of Order 3, of four samples on one axis and three on the other.
+const cubicTintSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/ColorSpace<</N[/DeviceN[/A/B]/DeviceGray 10 0 R]>>', `/N cs 0.5 0.25 scn ${FILL}`, [
+    { number: 10, body: streamBody('/FunctionType 0/Domain[0 1 0 1]/Range[0 1]/Size[4 3]/BitsPerSample 8/Order 3', 'abcdefghijkl') },
+  ]);
 
 // Drawn at 72 pixels per inch, each point of the 40 by 30 point pages below is one pixel.
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -4905,6 +4920,7 @@ const inputs = {
   twoObjectStreamsSource: twoObjectStreamsSource(),
   filtersSource: filtersSource(),
   unknownFilterSource: unknownFilterSource(),
+  sharedParametersSource: sharedParametersSource(),
   refusedPredictorSource: refusedPredictorSource(),
   arrayFilterObjectStreamSource: arrayFilterObjectStreamSource(),
   arrayFilterFontSource: arrayFilterFontSource(trueTypeProgram()),
@@ -4945,6 +4961,7 @@ const inputs = {
   deviceNColorantsSource: deviceNColorantsSource(),
   sharedFunctionArraysSource: sharedFunctionArraysSource(),
   manyTintsSource: manyTintsSource(),
+  cubicTintSource: cubicTintSource(),
   xrefLengthSource: xrefLengthSource(),
   longStringSource: longStringSource(),
   heldLoadSource: heldLoadSource(),
@@ -5995,6 +6012,7 @@ const chargeMeasurements = () => {
     'read.pagedStream': () => chargedPaged(document => document.read(pdfReference(22, 0))),
     'read.pagedStreamDictionary': () => chargedPaged(document => document.read(pdfReference(22, 0), { streamData: 'omit' })),
     'encodedStream.unknownFilter': () => charged(inputs.unknownFilterSource, document => document.encodedStream(pdfReference(10, 0))),
+    'encodedStream.sharedParameters': () => charged(inputs.sharedParametersSource, document => document.encodedStream(pdfReference(10, 0))),
     'encodedStream.pagedStream': () => chargedPaged(document => document.encodedStream(pdfReference(22, 0))),
     'decodeStream.pagedReadRefused': refusedPagedRead,
     'decodeStream.pagedReadSpent': spentDuringPagedRead,
@@ -6342,6 +6360,7 @@ const chargeMeasurements = () => {
     'walkPaints.deviceNColorants': () => charged(inputs.deviceNColorantsSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.sharedFunctionArrays': () => charged(inputs.sharedFunctionArraysSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.manyTints': () => charged(inputs.manyTintsSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.cubicTint': () => charged(inputs.cubicTintSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.wrongLength': () => charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.inlineFilter': () => charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.editedFontEveryDraw': () =>

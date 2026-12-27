@@ -1,5 +1,5 @@
 {
-  "revision": 129,
+  "revision": 130,
   "nodeCharges": {
     "searchEndstream.unkeptBlock": 1024,
     "decodeStream.unkeptEndstream": 1455,
@@ -459,6 +459,8 @@
     "renderPage.blendedBackdropGroup": 6229,
     "renderPage.maskImageInBuffer": 17692,
     "renderPage.directTransferPastBuild": 4200484,
-    "walkGeometry.imageDefaults": 19375
+    "walkGeometry.imageDefaults": 19375,
+    "encodedStream.sharedParameters": 4124,
+    "walkPaints.cubicTint": 7721
   }
 }

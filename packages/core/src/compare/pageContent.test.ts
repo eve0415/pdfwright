@@ -354,6 +354,20 @@ describe('page content comparison', () => {
     expect(operations[1]).toContain('412045492042');
   });
 
+  // The last sample, a line feed or a carriage return right before EI, reads as a separator unless the space is known to have 3 components.
+  it.each(['page', 'form'])('compares every sample of an inline image in a space that the resources of a %s name', where => {
+    const painted = (last: string, separator: string): LoadedDocument => {
+      const spaces = '/Resources<</ColorSpace<</Z/DeviceRGB>>/XObject<</Fm 5 0 R>>>>';
+      const image = `BI /W 1 /H 1 /BPC 8 /CS /Z ID \u00FD@${last}${separator}EI`;
+      return page(`${spaces}/Contents 4 0 R`, [
+        { number: 4, body: streamBody('', where === 'page' ? image : '/Fm Do') },
+        { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</ColorSpace<</Z/DeviceRGB>>>>', where === 'form' ? image : 'n') },
+      ]);
+    };
+    const one = painted('\n', '');
+    expect([compareDocuments(one, painted('\n', ' ')).equal, compareDocuments(one, painted('\r', '')).equal]).toStrictEqual([true, false]);
+  });
+
   it('keeps the first byte of ASCII base-85 inline image data that follows ID directly', () => {
     const [, direct] = contentOperations(latin1Bytes('BI /F /A85 ID<~9j~> EI'));
     const [, spaced] = contentOperations(latin1Bytes('BI /F /A85 ID\n<~9j~> EI'));
