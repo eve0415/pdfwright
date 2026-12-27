@@ -12,10 +12,10 @@ import { heldContiguousBytes } from '../object/streamBytes.ts';
 
 import { cmyk, gray, rgb } from './color.ts';
 import { createContentBuilder } from './contentBuilder.ts';
-import { contentHandles, contentHooks } from './contentFixture.ts';
-import { entry, objectText, pageContent, pageResource, reload } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { contentHandles, contentHooks } from './testing/contentFixture.ts';
+import { entry, objectText, pageContent, pageResource, reload } from './testing/inspectSaved.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 

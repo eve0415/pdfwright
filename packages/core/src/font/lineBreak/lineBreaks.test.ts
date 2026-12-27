@@ -4,9 +4,9 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { LINE_BREAK_TEST_CASES } from '../testing/lineBreakTestCases.ts';
 
 import { lineBreaks } from './lineBreaks.ts';
-import { LINE_BREAK_TEST_CASES } from './lineBreakTestCases.ts';
 
 // A caller without type checking can pass any value, so the tests do.
 const untyped = (text: unknown, options?: unknown): Array<LineBreak> =>

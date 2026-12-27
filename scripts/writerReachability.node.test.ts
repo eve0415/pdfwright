@@ -6,6 +6,7 @@ import { rolldown } from 'rolldown';
 import { describe, expect, it } from 'vitest';
 
 import { workspacePackages } from './packageEntries.ts';
+import { isTestSupport } from './sourceSyntax.ts';
 
 const ROOT = path.dirname(import.meta.dirname);
 const SOURCE = path.join(ROOT, 'packages', 'core', 'src');
@@ -125,18 +126,21 @@ describe('font writer reachability', () => {
 
   // The ends of inline images are found with the readers of the filters' end-of-data markers, whose modules hold their decoders too.
   it('keeps readContentOperations to the lexer and parser, the content reader and the ends of encoded data, without the interpreter, a document or a decode of filter chains', async () => {
-    const { modules } = await bundled('readContentOperations', 'content/contentOperations.ts');
+    const { modules } = await bundled('readContentOperations', 'parse/contentOperations.ts');
     const reached = modules.filter(file => file.startsWith(SOURCE)).map(file => path.relative(SOURCE, file).split(path.sep).join('/'));
-    expect(new Set(reached.map(file => file.split('/')[0]))).toStrictEqual(
-      new Set(['bytes', 'content', 'error', 'filter', 'flate', 'object', 'parse', 'warning']),
-    );
-    expect(reached.filter(file => /^(?:content|filter)\//u.test(file)).toSorted()).toStrictEqual([
-      'content/contentOperations.ts',
-      'content/inlineImageData.ts',
-      'content/inlineImageParameters.ts',
+    expect(new Set(reached.map(file => file.split('/')[0]))).toStrictEqual(new Set(['bytes', 'error', 'filter', 'flate', 'object', 'parse', 'warning']));
+    expect(reached.filter(file => /^(?:filter|parse)\//u.test(file)).toSorted()).toStrictEqual([
       'filter/ascii85.ts',
       'filter/lzw.ts',
       'filter/runLength.ts',
+      'parse/contentOperations.ts',
+      'parse/inlineImageData.ts',
+      'parse/inlineImageParameters.ts',
+      'parse/lexer.ts',
+      'parse/loadWarning.ts',
+      'parse/numberSpelling.ts',
+      'parse/parseObject.ts',
+      'parse/windowEndError.ts',
     ]);
   });
 
@@ -189,9 +193,13 @@ const SHIPPED = PACKAGES.flatMap(({ directory, entries }) =>
     .map(({ specifier, source }) => ({ specifier, file: path.join(directory, source) })),
 );
 
-// The fixture builder's entry, and the directory of test support of each package.
-const isTestSupport = (module: string): boolean =>
-  module === path.join(SOURCE, 'testing.ts') || PACKAGES.some(({ directory }) => module.startsWith(path.join(directory, 'src', 'testing') + path.sep));
+// The fixture builder's entry, and the modules of the `testing/` directories of each package.
+const isTestFile = (file: string): boolean =>
+  file === path.join(SOURCE, 'testing.ts') ||
+  PACKAGES.some(({ directory }) => {
+    const source = path.join(directory, 'src') + path.sep;
+    return file.startsWith(source) && isTestSupport(file.slice(source.length).split(path.sep).join('/'));
+  });
 
 describe('fixture builder reachability', () => {
   it('bundles the testing entry from the builder, the error classes and Flate compression with its input check only', async () => {
@@ -221,7 +229,7 @@ describe('fixture builder reachability', () => {
     const { modules, code } = await bundledFile('*', file);
     // The entry itself shows that the bundler walked the graph from it.
     expect(modules).toContain(file);
-    expect(modules.filter(module => isTestSupport(module))).toStrictEqual([]);
+    expect(modules.filter(module => isTestFile(module))).toStrictEqual([]);
     expect(code.includes(BUILDER_MARKER)).toBe(false);
   });
 });
@@ -243,9 +251,9 @@ it('keeps encoded image validation out of loadDocument', async () => {
     'save/objectStreamWriter.ts',
     'save/originalValue.ts',
     'save/producedStream.ts',
+    'save/savedPdf.ts',
     'save/trailerCopy.ts',
     'save/xrefWriter.ts',
-    'write/savedPdf.ts',
   ]);
   expect(code).toMatch(/\bencodedStream\(reference\) \{/u);
   expect(code).toMatch(/\bdecodeStream\(reference, options/u);

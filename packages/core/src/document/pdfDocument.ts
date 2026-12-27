@@ -3,7 +3,7 @@ import type { DocumentInfo } from '../metadata/documentInfo.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
-import type { BufferedSavedPdf } from '../write/savedPdf.ts';
+import type { BufferedSavedPdf } from '../save/savedPdf.ts';
 import type { IndirectObject, PdfVersion } from '../write/writeDocument.ts';
 import type { DeviceColor } from './color.ts';
 import type { ContentBuilder } from './contentBuilder.ts';

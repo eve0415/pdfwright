@@ -13,7 +13,7 @@ import { LONGEST_FILTER_NAME } from '../../object/filterName.ts';
 import { nameEquals, numberOf } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
-import { MAX_QUOTED_NAME_BYTES, quotedName } from '../page/renderWarnings.ts';
+import { MAX_QUOTED_NAME_BYTES, quotedName } from '../renderWarnings.ts';
 
 import { maskWords } from './imagePlan.ts';
 

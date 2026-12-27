@@ -2,10 +2,10 @@ import type { Bounds, WrittenNumbers } from '../geometry/bounds.ts';
 import type { Layer, RasterItem } from '../model/illustratorDocument.ts';
 
 import { writtenArtBounds } from '../geometry/bounds.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
+import { rasterMatrix } from '../syntax/rasterTokens.ts';
 
-import { formatNativeNumber } from './formatNativeNumber.ts';
 import { formatNativePoint } from './writePath.ts';
-import { rasterMatrix } from './writeRaster.ts';
 
 const native = (value: number): number => Number(formatNativeNumber(value));
 

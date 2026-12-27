@@ -1,6 +1,6 @@
 import type { InvalidArgumentReason } from '../error/invalidArgumentError.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
-import type { ContentOperand, ContentOperation } from './contentOperations.ts';
+import type { ContentOperand, ContentOperation } from '../parse/contentOperations.ts';
 import type { WriteContentOptions } from './writeContentOperations.ts';
 
 import * as fc from 'fast-check';
@@ -10,9 +10,9 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { readContentOperations } from '../parse/contentOperations.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 
-import { readContentOperations } from './contentOperations.ts';
 import { writeContentOperations } from './writeContentOperations.ts';
 
 // An operation as the writer takes it: `stream` and `offset` mean nothing in the one stream written.

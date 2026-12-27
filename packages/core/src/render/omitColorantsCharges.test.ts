@@ -1,6 +1,6 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { RenderWarning } from './page/renderWarnings.ts';
 import type { ColorantName, RenderPageOptions } from './renderPage.ts';
+import type { RenderWarning } from './renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';
 

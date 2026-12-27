@@ -1,4 +1,4 @@
-import type { Matrix } from './matrix.ts';
+import type { Matrix } from '../number/matrix.ts';
 import type { CurveOperands } from './pathConstruction.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';

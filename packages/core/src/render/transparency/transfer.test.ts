@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { RenderWarningReason } from '../page/renderWarnings.ts';
+import type { RenderWarningReason } from '../renderWarnings.ts';
 import type { TransferReading } from './transfer.ts';
 
 import { describe, expect, it } from 'vitest';

@@ -7,9 +7,9 @@ import { atCuts, cutPositions } from '../testing/streamCuts.ts';
 
 import { deflateZlib } from './deflate.ts';
 import { deflateDataEnd } from './deflateEnd.ts';
-import { dynamicBlock, lengths, zlib } from './dynamicBlockFixture.ts';
 import { inflateZlib } from './inflate.ts';
-import { concat, seededInput } from './testData.ts';
+import { dynamicBlock, lengths, zlib } from './testing/dynamicBlockFixture.ts';
+import { concat, seededInput } from './testing/testData.ts';
 
 // A stream's bytes between two that belong to other data, and where the stream starts.
 const surrounded = (stream: Uint8Array): Uint8Array => concat([latin1Bytes('ID '), stream, latin1Bytes(' EI Q')]);

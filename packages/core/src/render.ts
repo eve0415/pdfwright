@@ -7,7 +7,7 @@ export { subsampleRows } from './resample/subsampleRows.ts';
 export type { RenderSize } from './render/page/deviceSpace.ts';
 export type { CMapProvider } from './font/cmap/cmapProvider.ts';
 export type { FontProvider, MissingFont, MissingFontReason } from './font/glyph/fontProvider.ts';
-export type { RenderWarning, RenderWarningKind, RenderWarningReason } from './render/page/renderWarnings.ts';
+export type { RenderWarning, RenderWarningKind, RenderWarningReason } from './render/renderWarnings.ts';
 export type { EncodePngOptions } from './render/publicEncodePng.ts';
 export type { OptionalContentSelection } from './content/optionalContent.ts';
 export type { ColorantName, RenderBox, RenderedPage, RenderPageOptions } from './render/renderPage.ts';

@@ -1,12 +1,12 @@
 import type { DrawGlyph } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { FontProvider } from '../../font/glyph/fontProvider.ts';
 import type { GlyphPath } from '../../font/glyph/glyphPath.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
+import type { WarnRender } from '../renderWarnings.ts';
 import type { CoverageMode } from '../scan.ts';
-import type { WarnRender } from './renderWarnings.ts';
 
 import { FontOutlineReader, MAX_KEPT_FONTS } from '../../font/glyph/fontOutlineReader.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES } from '../../font/glyph/fontPrograms.ts';
@@ -15,9 +15,8 @@ import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../../font/glyph/glyphPath.
 import { coverageModeOf } from '../coverageMode.ts';
 import { DEFAULT_KEPT_STATE_SCALE_BYTES, scaledBound, scaledCount } from '../keptStateScale.ts';
 import { mappedPoint } from '../path.ts';
-
-import { chargeModeSteps } from './renderCharges.ts';
-import { cutWarningText, quotedName } from './renderWarnings.ts';
+import { chargeModeSteps } from '../renderCharges.ts';
+import { cutWarningText, quotedName } from '../renderWarnings.ts';
 
 /** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, `glyph`, the glyph's index in its font's program, under which and the font's instance key the outline cache keeps it, and `program`, the key of the program its font's outlines are read from as the glyph is looked up (FontOutlines `programKey`), so that an outline read again from the same program gives the same keys and one read from a program an edit put in place does not, though a path the outline cache still held from before that edit comes under the new program's key; or a box in glyph space, as left, bottom, right and top. */
 export type GlyphShape =

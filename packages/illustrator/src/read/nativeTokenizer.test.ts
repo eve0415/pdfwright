@@ -5,9 +5,9 @@ import { ParseError, ResourceLimitError, UnsupportedFeatureError } from '@pdfwri
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { escapeNativeString } from '../native/nativeString.ts';
 import { createNativeWriter } from '../native/nativeWriter.ts';
 import { writeRaster } from '../native/writeRaster.ts';
+import { escapeNativeString } from '../syntax/nativeString.ts';
 
 import { NativeScanner, matchLiteralLine, parseNativeLiteral, tokenizeNative } from './nativeTokenizer.ts';
 import { NativeWork } from './nativeWork.ts';

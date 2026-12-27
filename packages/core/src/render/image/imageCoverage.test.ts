@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { Rgba } from '../../testing/imagePage.ts';
 import type { Bounds } from '../path.ts';
 import type { Hairline } from './imageCoverage.ts';
@@ -6,7 +6,7 @@ import type { Hairline } from './imageCoverage.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { multiply } from '../../content/matrix.ts';
+import { multiply } from '../../number/matrix.ts';
 import { CLEAR, imageObject, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
 
 import { coveredColumns, coverHairline, hairlineOf, squareMeetsBand } from './imageCoverage.ts';

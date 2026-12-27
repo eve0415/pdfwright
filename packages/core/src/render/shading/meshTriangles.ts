@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { Bounds } from '../path.ts';
 import type { MeshPlan, MeshWork, ShadingBox, WholeMesh } from './shadeBand.ts';
 

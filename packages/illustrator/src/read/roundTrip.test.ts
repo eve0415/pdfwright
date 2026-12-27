@@ -26,8 +26,9 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { comparison } from '../../../core/src/testing/byteComparison.ts';
-import { canvasRange, rasterWithoutArea, validateDocument } from '../model/validateDocument.ts';
+import { canvasRange, validateDocument } from '../model/validateDocument.ts';
 import { writeNative } from '../native/writeNative.ts';
+import { rasterWithoutArea } from '../syntax/rasterTokens.ts';
 import { MATRIX_PLACEMENTS, MATRIX_PLACEMENT_NAMES, cornerRaster } from '../testing/matrixRasters.ts';
 import { numberDeviation } from '../testing/modelNumbers.ts';
 import { normalizeModel } from '../testing/normalizeModel.ts';

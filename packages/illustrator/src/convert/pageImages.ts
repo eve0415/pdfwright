@@ -18,7 +18,7 @@ import { ParseError, ResourceLimitError, UnsupportedFeatureError, createPdfFunct
 import { allocateBytes, sampleAt } from '@pdfwright/core/codec';
 
 import { IllustratorResourceLimitError } from '../error/illustratorResourceLimitError.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
 

@@ -1,9 +1,9 @@
 // Reads the first inline image of a content stream the way a viewer would, so that tests check what conversion writes rather than how it builds it.
 
-import { readContent } from '../content/contentOperations.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
+import { readContent } from '../parse/contentOperations.ts';
 
 import { latin1Text } from './pdfBuilder.ts';
 

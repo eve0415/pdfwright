@@ -2,8 +2,9 @@ import type { DecodeContext, FilterStep } from '../filter/decodeStream.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { InlineImageParameters } from './inlineImageParameters.ts';
+import type { InlineImageParameters } from '../parse/inlineImageParameters.ts';
 
+import { isWhitespace } from '../bytes/characterClass.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { decodeWithEnds, MAX_FILTER_ENTRIES } from '../filter/decodeStream.ts';
 import { knownFilterName } from '../object/filterName.ts';
@@ -11,10 +12,8 @@ import { nameEquals, numberOf } from '../object/objectValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { byteAt, byteRange, byteView } from '../object/spanView.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
-
-import { endsAtFirstEi, jpegEoiEnd, scanContinues, startsJpeg } from './inlineImageData.ts';
-import { inlineImageParameters } from './inlineImageParameters.ts';
+import { endsAtFirstEi, jpegEoiEnd, scanContinues, startsJpeg } from '../parse/inlineImageData.ts';
+import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 
 const hasEi = (bytes: ByteView): boolean => {
   for (let index = 0; index + 1 < bytes.length; index++) {

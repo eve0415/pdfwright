@@ -4,10 +4,11 @@ import { mm, pdfDate } from '@pdfwright/core';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { artBounds } from '../model/artBounds.ts';
 import { writeNative } from '../native/writeNative.ts';
 import { MATRIX_PLACEMENTS, cornerRaster } from '../testing/matrixRasters.ts';
 
-import { artBounds, integerBounds, pathBounds } from './bounds.ts';
+import { integerBounds, pathBounds } from './bounds.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 0, minute: 0, second: 0, offset: 'Z' });
 const rectangle: PathGeometry = {

@@ -9,14 +9,14 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { vectorLength } from '../../number/vectorLength.ts';
+import { isFullWidthOrWide } from '../../unicode/fullWidth.ts';
+import { hasVerticalAlternate } from '../../unicode/transformedOrientation.ts';
 
 import { align } from './alignment.ts';
 import { inPatternCell } from './extractText.ts';
 import { TEXT_FOLDS, foldText } from './folds.ts';
-import { isFullWidthOrWide } from './fullWidth.ts';
 import { cmapEvidence, isSelector, namesText, variantConfirmed } from './glyphEvidence.ts';
 import { orderGlyphs } from './orderGlyphs.ts';
-import { hasVerticalAlternate } from './verticalAlternates.ts';
 
 /** Selects glyphs, reading order, folds, ActualText, variation selectors, and duplicates; defaults ignore whitespace, require glyph evidence, check ActualText, and collapse close duplicate runs under ISO 32000-1:2008, 9.10 and 14.9.3. */
 export interface MatchTextOptions {

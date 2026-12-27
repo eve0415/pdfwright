@@ -6,10 +6,10 @@ import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import { describe, expect, it } from 'vitest';
 
 import { fontHostOf } from '../../document/fontRecord.ts';
-import { entry, keys, objectText, pageContent, pageResource, resolved } from '../../document/inspectSaved.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
+import { entry, keys, objectText, pageContent, pageResource, resolved } from '../../document/testing/inspectSaved.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError, VerticalTextError } from '../../error/unsupportedFeatureError.ts';
@@ -20,9 +20,9 @@ import { buildPdf, latin1Text } from '../../testing/pdfBuilder.ts';
 import { charstringAt, syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
+import { VERTICAL_GLYPHS, verticalCffOptions, verticalFontOptions } from '../testing/verticalFontFixture.ts';
 
 import { embedFont } from './embedFont.ts';
-import { VERTICAL_GLYPHS, verticalCffOptions, verticalFontOptions } from './verticalFontFixture.ts';
 
 const FONT = parseOpenTypeFont(syntheticTrueType(verticalFontOptions));
 const PAGE = { mediaBox: rect(pt(0), pt(0), pt(300), pt(300)) };

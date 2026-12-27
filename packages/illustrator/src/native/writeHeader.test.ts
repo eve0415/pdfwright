@@ -1,13 +1,15 @@
+import type { DocumentColors } from '../model/documentColors.ts';
 import type { IllustratorDocument, Paint, PathItem, RasterItem, RasterSamples, SpotColor } from '../model/illustratorDocument.ts';
-import type { DocumentColors } from './writeHeader.ts';
 import type { ImagePlane } from '@pdfwright/core';
 
 import { InvalidArgumentError, ValidationError, createImagePlaneEncoder, mm, pdfDate } from '@pdfwright/core';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { documentColors } from '../model/documentColors.ts';
+
 import { createNativeWriter } from './nativeWriter.ts';
-import { documentColors, writeHeader } from './writeHeader.ts';
+import { writeHeader } from './writeHeader.ts';
 import { writePalette } from './writePalette.ts';
 
 const date = pdfDate({ year: 2026, month: 9, day: 28, hour: 12, minute: 34, second: 56, offset: 'Z' });

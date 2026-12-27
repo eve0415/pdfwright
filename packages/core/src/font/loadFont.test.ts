@@ -7,15 +7,16 @@ import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { RecencyMap } from '../collection/recencyMap.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { EditedObjects } from '../document/editedObjects.ts';
 import { loadDocument } from '../document/loadDocument.ts';
-import { RecencyMap } from '../document/recencyMap.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { listFonts } from '../inspect/fonts/listFonts.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { currentMeter, operationBudgets, withBudgets } from '../operation/operation.ts';
+import { fontKey, fontResourceOwner, graphicsStateFontOwner } from '../resourceGraph/fontKey.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -26,7 +27,7 @@ import { MAX_FONT_CACHE_BYTES } from './boundedFonts.ts';
 import { CMap } from './cmap/cmap.ts';
 import { FontCache as FontCacheOutsideOperation } from './fontCache.ts';
 import { compareFontValues, fontDictionaryForm, MAX_COMPARED_FONT_STEPS } from './fontValueComparison.ts';
-import { fontKey, fontResourceOwner, graphicsStateFontOwner, MAX_CACHED_CODES } from './loadFont.ts';
+import { MAX_CACHED_CODES } from './loadFont.ts';
 import { ReadSet } from './readSet.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 import { writtenForm } from './writtenForm.ts';
@@ -546,13 +547,6 @@ describe('the font cache', () => {
   it('loads each font once per key', () => {
     const cache = new FontCache(fontDocument([{ number: 10, body: type0Font('/Identity-H', CID_FONT_TYPE2) }]), undefined, 'least-recently-used');
     expect(cache.font(pdfReference(10, 0), '10.0')).toBe(cache.font(pdfReference(10, 0), '10.0'));
-  });
-
-  it('keys an indirect font by its reference and a direct font by its owner and resource name', () => {
-    expect([fontKey(pdfReference(10, 0), '3.0', latin1Bytes('F1')), fontKey(pdfDictionary(), '3.0', latin1Bytes('F1'))]).toStrictEqual([
-      '10.0',
-      'direct:3.0:4631',
-    ]);
   });
 });
 
@@ -1222,21 +1216,6 @@ describe('embedded TrueType programs, by font type', () => {
     expect(inOperation(() => load(program.length).embeddedCmap())?.kind).toBe('cmap');
     expect(() => inOperation(() => load(program.length - 1).embeddedCmap())).toThrow(ResourceLimitError);
     expect(() => inOperation(() => load(program.length - 1).embeddedCmap())).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
-  });
-});
-
-describe('font resource owners', () => {
-  it('keys a direct font by its Font subdictionary when that is indirect, else by the resource dictionary owner', () => {
-    const name = latin1Bytes('F1');
-    expect([
-      fontResourceOwner(pdfReference(7, 0), '3.0', name),
-      fontResourceOwner(pdfDictionary(), '3.0', name),
-      fontResourceOwner(undefined, '3.0', name),
-    ]).toStrictEqual([
-      { owner: '7.0', name },
-      { owner: '3.0', name },
-      { owner: '3.0', name },
-    ]);
   });
 });
 

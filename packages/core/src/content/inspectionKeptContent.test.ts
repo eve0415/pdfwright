@@ -11,7 +11,7 @@ import { extractText } from '../inspect/text/extractText.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { COUNTED_FORM_FILTER_OBJECTS, KEPT_FORM_FILTER_OBJECT, keptFormContentPage, keptFormCountPage } from './keptFormContentFixture.ts';
+import { COUNTED_FORM_FILTER_OBJECTS, KEPT_FORM_FILTER_OBJECT, keptFormContentPage, keptFormCountPage } from './testing/keptFormContentFixture.ts';
 
 const readPaints = (document: LoadedDocument, forms: 'every-draw' | 'once-per-state') => {
   const paints: Array<PagePaint> = [];

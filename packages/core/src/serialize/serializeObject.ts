@@ -2,6 +2,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { PdfObject as PublicPdfObject } from '../object/publicObject.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { isRegular } from '../bytes/characterClass.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { formatLength } from '../length/length.ts';
@@ -11,7 +12,6 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { lockedRealPrecision, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { retainStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
-import { isRegular } from '../parse/characterClass.ts';
 
 /** Required precision for serialized PDF reals. */
 export interface SerializeOptions {

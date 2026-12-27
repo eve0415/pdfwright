@@ -9,13 +9,13 @@ import { pathToFileURL } from 'node:url';
 import { cmyk, createDocument, loadDocument, mm, pdfDate, pdfName, pt, rect } from '../packages/core/src/index.ts';
 import { attachIllustratorData } from '../packages/illustrator/src/attachIllustratorData.ts';
 import { attachPrivateData } from '../packages/illustrator/src/container/privateData.ts';
+import { coordinateNumber } from '../packages/illustrator/src/geometry/coordinateNumber.ts';
 import { rulerOrigin } from '../packages/illustrator/src/model/canvas.ts';
-import { coordinateNumber } from '../packages/illustrator/src/model/coordinateNumber.ts';
 import { firstArtboard } from '../packages/illustrator/src/model/firstArtboard.ts';
 import { prepareDocument } from '../packages/illustrator/src/model/prepareDocument.ts';
-import { formatNativeNumber } from '../packages/illustrator/src/native/formatNativeNumber.ts';
 import { writeNative } from '../packages/illustrator/src/native/writeNative.ts';
 import { drawPage } from '../packages/illustrator/src/page/drawPage.ts';
+import { formatNativeNumber } from '../packages/illustrator/src/syntax/formatNativeNumber.ts';
 import {
   RAW_BLEND_CODES,
   artboardManualCheckModel,

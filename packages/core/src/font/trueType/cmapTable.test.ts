@@ -1,14 +1,14 @@
+import type { TestSegment } from '../testing/cmapTableFixture.ts';
 import type { CmapReading, TrueTypeCmap } from './cmapTable.ts';
-import type { TestSegment } from './cmapTableFixture.ts';
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { bytes, cmapTable, format12, format14, format4, u16, u24, u32 } from '../testing/cmapTableFixture.ts';
 
 import { readCmapTable, readTrueTypeCmap } from './cmapTable.ts';
-import { bytes, cmapTable, format12, format14, format4, u16, u24, u32 } from './cmapTableFixture.ts';
 
 // A font program holding only a table directory and the given tables, each at a 4-byte aligned offset.
 const program = (tables: ReadonlyArray<readonly [string, ReadonlyArray<number>]>): Uint8Array => {

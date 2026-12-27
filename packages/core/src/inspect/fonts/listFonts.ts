@@ -24,13 +24,14 @@ import { shownValue } from '../../error/shownValue.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { holdWholeCallFonts } from '../../font/boundedFonts.ts';
 import { FontCache } from '../../font/fontCache.ts';
-import { BYTES_OBJECT_BYTES, fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
+import { BYTES_OBJECT_BYTES } from '../../font/loadFont.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
 import { streamMd5 } from '../../hash/streamMd5.ts';
 import { dictionaryOf, latin1, numberOf, referenceKey } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { chargeItems } from '../../operation/itemWork.ts';
 import { currentMeter } from '../../operation/operation.ts';
+import { fontKey, pageResourcesOwner } from '../../resourceGraph/fontKey.ts';
 import { walkAcroFormResources, walkAnnotationResources, walkPageResources, walkResources } from '../../resourceGraph/walkResources.ts';
 import { sharedResourcesKey } from '../sharedResources.ts';
 

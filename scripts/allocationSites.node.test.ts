@@ -6,28 +6,19 @@ import path from 'node:path';
 import { parseAst } from 'rolldown/parseAst';
 import { describe, expect, it } from 'vitest';
 
-import { identifierName, isNode, nodeList, nodeText, sourceModules, walk } from './sourceSyntax.ts';
+import { identifierName, isNode, isTestSupport, nodeList, nodeText, sourceModules, walk } from './sourceSyntax.ts';
 
 const SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'core', 'src');
 const ILLUSTRATOR_SOURCE = path.join(path.dirname(import.meta.dirname), 'packages', 'illustrator', 'src');
 
 // Every module under packages/core/src routes each typed array or ArrayBuffer whose length the input, a limit the caller can raise or a render reservation sets through `allocate`, `allocateBytes` or `copiedBytes` (packages/core/src/error/allocation.ts), as #409, #410, #411, #412, #414 and #449 converted them, so that the engine's refusal is a ResourceLimitError with reason `allocation-failed` (CWE-755) rather than a bare RangeError.
-// The scan reads every non-test `.ts` file Git lists there, tracked or untracked and not ignored, so a new module is scanned before it is added, except the paths below, each with its reason and each required to name a file Git lists.
+// The scan reads every non-test `.ts` file Git lists there, tracked or untracked and not ignored, so a new module is scanned before it is added, except the test support in `testing/` directories, which generates its own input and reads no untrusted input, and the paths below, each with its reason and each required to name a file Git lists.
 // It flags a `new` of a computed length and a copy made with a typed array's static `from` or `of` (ECMA-262 16th edition (ES2025), 23.2.2.1 and 23.2.2.2), which allocates as a `new` does.
 // Two kinds of allocation stay outside the scan on purpose (ECMA-262 16th edition (ES2025), 6.2.9.1 and 25.1.3.1; CWE-770).
 // `new TextEncoder().encode(...)` is tier D: its input is a JS string the engine already holds and its output is at most three times that string's length, while `encodeInto` into an `allocateBytes` buffer would hold three times the string up front.
 // Copies made with prototype methods such as `.slice()` cannot be told from string and array methods by syntax, so the name copies in parse/parseObject.ts, content/interpreter.ts, place/placePage.ts and inspect/colorants/listColorants.ts go through `copiedBytes` with nothing here to keep them there.
 const EXCLUDED = {
   'error/allocation.ts': 'the helper that makes the allocation and reports its refusal',
-  'testing/': 'the fixture builder @pdfwright/core/testing publishes, which generates its own input and reads no untrusted input',
-  'document/productionPageFixture.ts': 'a test fixture no shipped module imports',
-  'flate/testData.ts': 'a test fixture no shipped module imports',
-  'png/pngTestEncoder.ts': 'a test fixture no shipped module imports',
-  'color/testing/iccProfiles.ts': 'a test fixture no shipped module imports',
-  'document/encodedImageFixture.ts': 'a test fixture no shipped module imports',
-  'font/testing/largeCidPage.ts': 'a test fixture no shipped module imports',
-  'font/testing/nonFiniteOutlinePage.ts': 'a test fixture no shipped module imports',
-  'font/testing/postNamedGlyphPage.ts': 'a test fixture no shipped module imports',
 } as const satisfies Record<string, string>;
 
 const CONSTRUCTORS: ReadonlySet<string> = new Set([
@@ -115,8 +106,6 @@ const ALLOWED = {
   },
   'content/clip.ts: new Float64Array(edges)': { sites: 2, why: 'D: one value for each edge of a clipping path already held and charged' },
   'content/clip.ts: new Int32Array(edges)': { sites: 1, why: 'D: one entry for each edge of a clipping path already held and charged' },
-  'content/inlineImageData.ts: new Int32Array(Math.ceil(bytes.length / BLOCK))': { sites: 1, why: 'D: one entry for each 64 bytes of content already held' },
-  'content/inlineImageData.ts: new Uint8Array(Math.ceil(this.bytes.length / 8) + 1)': { sites: 1, why: 'D: one bit for each byte of content already held' },
   'content/rawPath.ts: new Float64Array(Math.max(needed, this.points.length * 2))': {
     sites: 1,
     why: 'A: at most twice the coordinates of MAX_PATH_POINTS (1,048,576) points, since the interpreter holds a path to InterpretOptions.maxPathPoints, MAX_PATH_POINTS of content/rawPath.ts by default, which no caller of interpretPage passes and no public option reaches',
@@ -185,8 +174,6 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one advance for each long metric, at most numGlyphs, a uint16, checked by readHhea in font/fontFile/fontMetrics.ts',
   },
-  'font/fontFile/woffFile.ts: Uint8Array.from(padding(offset))': { sites: 1, why: 'A: at most three bytes of padding to a four-byte boundary' },
-  'font/fontFile/woffFile.ts: Uint8Array.from(padding(table.stored.length))': { sites: 1, why: 'A: at most three bytes of padding to a four-byte boundary' },
   'font/glyph/fontOutlines.ts: new Uint8Array(glyphCount)': {
     sites: 1,
     why: 'D: one mark for each glyph, at most 65,535, counted against the kept bytes first',
@@ -207,7 +194,6 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one flag for each point of a simple glyph of at most MAX_OUTLINE_POINTS (65,536) points, checked just before',
   },
-  'font/lineBreak/lineBreaks.ts: new Int32Array(lines.length)': { sites: 2, why: 'A: one entry for each line of a generated Unicode table' },
   'font/trueType/postNames.ts: new Uint32Array(strings)': {
     sites: 1,
     why: 'D: the place of each string a post index names, at most 65,278, since an index is a uint16 past the 258 standard names',
@@ -254,6 +240,8 @@ const ALLOWED = {
     sites: 1,
     why: 'D: one offset for each endstream keyword in a block of at most BLOCK_BYTES, a JS array already held',
   },
+  'parse/inlineImageData.ts: new Int32Array(Math.ceil(bytes.length / BLOCK))': { sites: 1, why: 'D: one entry for each 64 bytes of content already held' },
+  'parse/inlineImageData.ts: new Uint8Array(Math.ceil(this.bytes.length / 8) + 1)': { sites: 1, why: 'D: one bit for each byte of content already held' },
   'parse/sourcePages.ts: new Uint8Array(length)': {
     sites: 1,
     why: 'wrapped by hand: a refusal is a ResourceLimitError with reason source-read-allocation-failed',
@@ -324,16 +312,12 @@ const ALLOWED = {
 } as const satisfies Record<string, { readonly sites: number; readonly why: string }>;
 
 // packages/illustrator/src is scanned the same way, its sites routed through `allocateBytes` of @pdfwright/core/codec, which throws core's ResourceLimitError with reason `allocation-failed`.
-const ILLUSTRATOR_EXCLUDED = {
-  'testing/': 'test fixtures no shipped module imports, outside the exports map',
-} as const satisfies Record<string, string>;
-
 const ILLUSTRATOR_ALLOWED = {
   'convert/pageImages.ts: Int16Array.from(tables.flat(), level => level ?? -1)': {
     sites: 1,
     why: 'A: at most 1,024 levels, one for each of the 256 codes of a sample of 8 bits or fewer in each of four components',
   },
-  'native/nativeString.ts: Uint8Array.from(escaped)': {
+  'syntax/nativeString.ts: Uint8Array.from(escaped)': {
     sites: 1,
     why: 'D: a copy of a JS array already held, the escaped bytes of one string the model holds',
   },
@@ -472,7 +456,7 @@ const rawAllocations = (source: string): ReadonlyArray<string> => {
   return found;
 };
 
-// Each allocation `rawAllocations` finds in the modules under `source` outside the `excluded` paths, as `module: expression`, after checking that each excluded path names a module, and the sites `allowed` lists, each repeated its count of times.
+// Each allocation `rawAllocations` finds in the modules under `source` that are not test support, outside the `excluded` paths, as `module: expression`, after checking that each excluded path names a module, and the sites `allowed` lists, each repeated its count of times.
 const scan = async (
   source: string,
   excluded: Readonly<Record<string, string>>,
@@ -481,7 +465,7 @@ const scan = async (
   const modules = await sourceModules(source);
   const prefixes = Object.keys(excluded);
   const found: Array<string> = [];
-  for (const file of modules.filter(module => !prefixes.some(prefix => module.startsWith(prefix)))) {
+  for (const file of modules.filter(module => !isTestSupport(module) && !prefixes.some(prefix => module.startsWith(prefix)))) {
     found.push(...rawAllocations(await readFile(path.join(source, file), 'utf8')).map(site => `${file}: ${site}`));
   }
   return {
@@ -546,8 +530,8 @@ describe('allocation sites', () => {
     expect(found).toStrictEqual(allowed);
   });
 
-  it('allocates a computed length or a static copy only through the allocation helper in every Illustrator module outside the excluded paths, beside the listed sites of a bounded size', async () => {
-    const { stale, found, allowed } = await scan(ILLUSTRATOR_SOURCE, ILLUSTRATOR_EXCLUDED, ILLUSTRATOR_ALLOWED);
+  it('allocates a computed length or a static copy only through the allocation helper in every Illustrator module, beside the listed sites of a bounded size', async () => {
+    const { stale, found, allowed } = await scan(ILLUSTRATOR_SOURCE, {}, ILLUSTRATOR_ALLOWED);
     expect(stale).toStrictEqual([]);
     expect(found).toStrictEqual(allowed);
   });

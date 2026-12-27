@@ -9,7 +9,7 @@ import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
 
-import { refuseObjectNumber } from './incrementalSave.ts';
+import { refuseObjectNumber } from './xrefWriter.ts';
 
 /** How a save stores the objects that ISO 32000-1:2008, 7.5.7 allows in object streams. */
 export type ObjectStreamMode = 'preserve' | 'generate';

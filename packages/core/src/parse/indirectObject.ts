@@ -7,9 +7,9 @@ import type { LexContext, LexWindow, Token } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 import type { FileParseLimits } from './parseObject.ts';
 
+import { isRegular } from '../bytes/characterClass.ts';
 import { ParseError } from '../error/parseError.ts';
 
-import { isRegular } from './characterClass.ts';
 import { ENDOBJ, ENDSTREAM } from './endstreamIndex.ts';
 import { isKeyword, Lexer } from './lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from './parseObject.ts';

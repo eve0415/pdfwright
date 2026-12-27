@@ -1,8 +1,8 @@
 import type { BlendMode } from '../../content/blendModes.ts';
 import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent, SoftMask } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { PdfStream } from '../../object/objectValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 import type { Clip } from '../clip.ts';
@@ -11,6 +11,7 @@ import type { LuminosityGroup, RenderColours } from '../colour/renderColour.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { ImageReads } from '../image/imageReads.ts';
 import type { Bounds, DevicePath, PathSegment, Point } from '../path.ts';
+import type { RenderWarningReason, WarnRender } from '../renderWarnings.ts';
 import type { Tile, TilingCell } from '../tiling/tile.ts';
 import type { FrameEntry, MaskBuild } from '../transparency/frames.ts';
 import type { MaskState } from '../transparency/softMasks.ts';
@@ -19,17 +20,16 @@ import type { TextDrawer } from './drawText.ts';
 import type { MeshColours } from './meshColours.ts';
 import type { CompositeTarget, FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColour, PaintColours, ShadingPaint, Srgb, TilingPaint } from './paintColour.ts';
-import type { RenderWarningReason, WarnRender } from './renderWarnings.ts';
 
 import { drawGlyphAt, ownPaintAlpha } from '../../content/interpreter.ts';
-import { inverse } from '../../content/inverseMatrix.ts';
-import { GLYPH_SPACE, multiply } from '../../content/matrix.ts';
 import { FILLING_MODES, STROKING_MODES } from '../../content/operands.ts';
 import { allocate } from '../../error/allocation.ts';
 import { isPaintRefusal } from '../../error/heldCount.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { unreadable } from '../../error/unreadable.ts';
 import { chargeOutlinePoints } from '../../font/glyph/fontOutlines.ts';
+import { inverse } from '../../number/inverseMatrix.ts';
+import { GLYPH_SPACE, multiply } from '../../number/matrix.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { dictionaryOf, finiteNumbersOf, numberOf, referenceLabel } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -40,6 +40,7 @@ import { luminosityByte } from '../composite.ts';
 import { FUNCTION_LIMITS } from '../functionBuild.ts';
 import { drawImage } from '../image/drawImage.ts';
 import { bandPixels, GeometryError, intersectBounds } from '../path.ts';
+import { bufferLimitName } from '../renderWarnings.ts';
 import { shadeBand } from '../shading/shadeBand.ts';
 import { foldTile, overlaps, sampleTile, tileLayout } from '../tiling/tile.ts';
 import { DISCARD, FRAME_CHARGE_BYTES, Frames, grantBuffer, alphaByte, clampAlpha } from '../transparency/frames.ts';
@@ -51,7 +52,6 @@ import { glyphSubpaths, shapePath } from './drawText.ts';
 import { GlyphUnion } from './glyphUnion.ts';
 import { fillDevicePath } from './pageRender.ts';
 import { appendedSpace, paintStream } from './paintColour.ts';
-import { bufferLimitName } from './renderWarnings.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. A `max-held-bytes` refusal skips the object only when the reservation refused is one the paint owns, its drawing buffers (isPaintRefusal); one the call owns ends the page. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([

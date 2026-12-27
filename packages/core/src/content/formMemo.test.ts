@@ -3,6 +3,7 @@ import type { ColorSpaceUse, GraphicsState, PatternUse } from './interpreter.ts'
 
 import { describe, expect, it } from 'vitest';
 
+import { IDENTITY } from '../number/matrix.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { HeldBytes } from '../operation/heldBytes.ts';
@@ -10,7 +11,6 @@ import { inOperation } from '../testing/inOperation.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
 import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
-import { IDENTITY } from './matrix.ts';
 
 const gray = (value: number): ColorSpaceUse => ({ space: pdfName('DeviceGray'), resourceName: undefined, components: [value], pattern: undefined });
 

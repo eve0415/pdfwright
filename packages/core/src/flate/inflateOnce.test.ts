@@ -9,7 +9,7 @@ import { seededBytes } from '../testing/seededBytes.ts';
 
 import { deflateZlib } from './deflate.ts';
 import { inflateStreamChunks, inflateStreamChunksOnce } from './inflate.ts';
-import { concat, foxText } from './testData.ts';
+import { concat, foxText } from './testing/testData.ts';
 
 // Random bytes between runs of text, so that the stream holds literals, matches and several 64 KiB chunks.
 const payload = (): Uint8Array => concat([foxText(), seededBytes(50_000, 7), foxText(), foxText(), seededBytes(40_000, 11), foxText()]);

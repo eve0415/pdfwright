@@ -1,7 +1,7 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
-import type { RenderWarningKind } from './page/renderWarnings.ts';
 import type { RenderMemory } from './renderMemory.ts';
 import type { RenderedPage, RenderPageOptions } from './renderPage.ts';
+import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -12,8 +12,8 @@ import { rawIccProfileBytes } from '../testing/iccProfileBytes.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { MAX_RENDER_WARNINGS } from './page/renderWarnings.ts';
 import { renderPage, renderPageObserved } from './renderPage.ts';
+import { MAX_RENDER_WARNINGS } from './renderWarnings.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 

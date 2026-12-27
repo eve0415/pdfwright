@@ -11,6 +11,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
+import { fontKey } from '../resourceGraph/fontKey.ts';
 import { collect, heldBytes } from '../testing/heldHeap.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -21,7 +22,7 @@ import { MAX_FONT_CACHE_BYTES } from './boundedFonts.ts';
 import { MAX_DROPPED_RECORD_BYTES } from './droppedFontRecords.ts';
 import { FontCache } from './fontCache.ts';
 import { fontDictionaryForm } from './fontValueComparison.ts';
-import { fontKey, MAX_CACHED_CODES } from './loadFont.ts';
+import { MAX_CACHED_CODES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 // heldBytes after collections that each run in a later task, as in `collect`: in the task that ran the work, two collections sometimes still counted the 3.4 MB of W entries a call had just released, or about 25 MB that a test before had released.

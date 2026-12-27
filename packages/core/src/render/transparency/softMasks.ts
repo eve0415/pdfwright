@@ -1,8 +1,8 @@
 import type { SoftMask } from '../../content/interpreter.ts';
 import type { CoverageMask } from '../composite.ts';
-import type { RenderWarningReason } from '../page/renderWarnings.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
+import type { RenderWarningReason } from '../renderWarnings.ts';
 
 import { luminosityByte } from '../composite.ts';
 

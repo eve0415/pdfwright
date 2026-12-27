@@ -1,15 +1,15 @@
-import type { SpannedContentOperation } from '../content/contentOperations.ts';
 import type { ResourceLimitReason } from '../error/resourceLimitError.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../object/streamBytes.ts';
+import type { SpannedContentOperation } from '../parse/contentOperations.ts';
 import type { DocumentInternals } from './documentInternals.ts';
 
-import { PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../content/contentOperations.ts';
 import { decodeContentItems } from '../content/pageContent.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { unreadable } from '../error/unreadable.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { pollStop } from '../operation/operation.ts';
+import { PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../parse/contentOperations.ts';
 
 // ISO 32000-1:2008, 8.5.3.1, Table 60 lists the path-painting operators, each of which ends the path; W and W* do not end it (8.5.4).
 const ENDS_PATH: ReadonlySet<string> = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);

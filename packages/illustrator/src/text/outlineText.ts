@@ -1,14 +1,15 @@
-import type { AffineMatrix } from '../convert/convertPageToItems.ts';
+import type { AffineMatrix } from '../geometry/transform.ts';
 import type { Fill, Group, PathGeometry, PathItem, Point, Stroke, Subpath } from '../model/illustratorDocument.ts';
 import type { GlyphOutline, OpenTypeFont, TextGlyph } from '@pdfwright/core';
 
 import { InvalidArgumentError } from '@pdfwright/core';
 
-import { DEFAULT_MAX_ITEM_POINTS, ItemPoints, limit, matrixOf } from '../convert/convertOptions.ts';
-import { outlineSubpaths } from '../convert/convertText.ts';
-import { keepsStroke, penWidth, scaledDash } from '../convert/transform.ts';
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { limit, matrixOf } from '../error/optionChecks.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
+import { DEFAULT_MAX_ITEM_POINTS, ItemPoints } from '../geometry/itemPoints.ts';
+import { outlineSubpaths } from '../geometry/pathGeometry.ts';
+import { keepsStroke, penWidth, scaledDash } from '../geometry/transform.ts';
 
 /** How `outlineText` sets a label and paints its glyphs. */
 export interface OutlineTextOptions {

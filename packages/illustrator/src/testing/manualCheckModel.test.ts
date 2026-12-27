@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
 
 import {
   MANUAL_CHECK_MATRICES,

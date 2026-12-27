@@ -5,12 +5,12 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 
+import { isWhitespace } from '../bytes/characterClass.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { isWhitespace } from '../parse/characterClass.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 

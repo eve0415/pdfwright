@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { seededBytes } from '../testing/seededBytes.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';
-import { seededInput } from './testData.ts';
+import { seededInput } from './testing/testData.ts';
 
 // RFC 1950, 8.2 and 9: A is 1 plus the bytes and B the sum of each step's A, both modulo 65521, and the checksum is B * 65536 + A. Reduced after every byte, as the RFC's sample code does before its optimisation.
 const reference = (data: Uint8Array, checksum = 1): number => {

@@ -1,7 +1,5 @@
 import type { ColorSource } from '../color/createColorTransform.ts';
 import type { Lut8LabEncoding } from '../color/pcs.ts';
-import type { ContentOperand, SpannedContentOperation } from '../content/contentOperations.ts';
-import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { EncodingTable } from '../font/encoding/simpleEncodings.ts';
@@ -9,14 +7,14 @@ import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { ContentOperand, SpannedContentOperation } from '../parse/contentOperations.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { ConvertedInlineImage } from './convertInlineImage.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 import type { Paints, Type3Font } from './type3Glyphs.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../content/contentOperations.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
-import { inlineImageParameters } from '../content/inlineImageParameters.ts';
 import { FILLING_MODES, isTextRenderingMode, STROKING_MODES, TEXT_SHOWING } from '../content/operands.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { copiedBytes } from '../error/allocation.ts';
@@ -30,6 +28,8 @@ import { pdfName } from '../object/pdfObject.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { mustPropagate } from '../operation/operation.ts';
+import { directValues, PATH_CONSTRUCTION, readContentByteSpans } from '../parse/contentOperations.ts';
+import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 
 import { conversionIntent } from './conversionIntent.ts';

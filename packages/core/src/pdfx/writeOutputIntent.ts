@@ -9,7 +9,6 @@ import { sameBytes } from '../bytes/compareBytes.ts';
 import { internalsOf, withDocumentOperation } from '../document/documentInternals.ts';
 import { documentVersion } from '../document/documentVersion.ts';
 import { createInheritedCache, effectiveResources } from '../document/loadedPage.ts';
-import { PDF_X4_VERSION, PDF_X4_VERSION_NAME, versionNumber } from '../document/readStructure.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { PdfwrightError } from '../error/pdfwrightError.ts';
@@ -22,6 +21,7 @@ import { latin1, nameOf, referenceKey } from '../object/objectValues.ts';
 import { PdfDictionaryEntries as Entries, pdfArray, pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { mustPropagate } from '../operation/operation.ts';
 import { reachableObjects } from '../resourceGraph/reachableObjects.ts';
+import { PDF_X4_VERSION, PDF_X4_VERSION_NAME, versionNumber } from '../xref/pdfVersion.ts';
 
 import { registeredPrintingConditions } from './printingConditions.ts';
 import { rewriteUtf8Text } from './rewriteUtf8Text.ts';

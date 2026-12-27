@@ -10,9 +10,9 @@ import { latin1Text } from '../testing/pdfBuilder.ts';
 
 import { cmyk } from './color.ts';
 import { groupAttributes } from './group.ts';
-import { entry, keys, objectText, pageResource, reload, streamBytes } from './inspectSaved.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { entry, keys, objectText, pageResource, reload, streamBytes } from './testing/inspectSaved.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
 

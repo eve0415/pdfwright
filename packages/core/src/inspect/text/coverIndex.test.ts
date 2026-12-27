@@ -5,8 +5,8 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { Clip, rectanglePath } from '../../content/clip.ts';
-import { IDENTITY } from '../../content/matrix.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { IDENTITY } from '../../number/matrix.ts';
 import { inOperationOf } from '../../testing/inOperation.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';

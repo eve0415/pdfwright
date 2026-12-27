@@ -22,33 +22,25 @@ import { isUint8Array } from '@pdfwright/core/codec';
 
 import { IllustratorUnsupportedFeatureError } from '../error/illustratorUnsupportedFeatureError.ts';
 import { IllustratorValidationError } from '../error/illustratorValidationError.ts';
-import { isCodedBlendMode, isUnconfirmedBlendMode } from '../native/blendModeCodes.ts';
-import { formatNativeNumber } from '../native/formatNativeNumber.ts';
-import { gradientRamp, radialRamp, linearVector } from '../native/gradientRamp.ts';
-import { rasterMatrix } from '../native/writeRaster.ts';
+import { coordinateLength, coordinateNumber, writtenNumber } from '../geometry/coordinateNumber.ts';
+import { matrixCorners, singularMatrix } from '../geometry/rasterMatrix.ts';
+import { isCodedBlendMode, isUnconfirmedBlendMode } from '../syntax/blendModeCodes.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
+import { gradientRamp, radialRamp, linearVector } from '../syntax/gradientRamp.ts';
+import { rasterWithoutArea } from '../syntax/rasterTokens.ts';
 
 import { ARTBOARD_LIMIT, matchesArtboard } from './artboardPages.ts';
 import { bleedSides } from './bleedSides.ts';
 import { CANVAS_SIZE, rulerOffset } from './canvas.ts';
-import { coordinateLength, coordinateNumber, writtenNumber } from './coordinateNumber.ts';
+import { ARTBOARD_SIZE_LIMIT, DEFAULT_REGISTRATION_NAME, GROUP_NESTING_LIMIT } from './documentLimits.ts';
 import { firstArtboard } from './firstArtboard.ts';
 import { plateSpot, swatchNameKey, swatchPlate } from './processSwatch.ts';
-import { matrixCorners, singularMatrix } from './rasterMatrix.ts';
 import { fillsLayout } from './rasterPlanes.ts';
 import { sameAlternate } from './spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from './spotName.ts';
 
-/** The name Illustrator's registration swatch has when a document gives no `registrationName`. */
-export const DEFAULT_REGISTRATION_NAME = '[Registration]';
-
-/** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
-export const GROUP_NESTING_LIMIT = 128;
-
 /** The lowest and highest midpoint of a gradient stop, the 13 % and 87 % Illustrator's scripting reference gives `GradientStop.midPoint`. */
 const MIDPOINT_RANGE = [0.13, 0.87] as const;
-
-/** The largest artboard width or height, in points, which its page with the bleed around it stays within too. */
-export const ARTBOARD_SIZE_LIMIT = 14_400;
 
 // The widest stroke the writer writes, in points.
 const STROKE_WIDTH_LIMIT = 14_400;
@@ -108,15 +100,6 @@ export const strokeStyleProblem = ({ miterLimit = 10, dash }: Pick<Stroke, 'mite
     return 'a positive dash length cannot round to 0';
   }
   return coordinateNumber(dash.phase) < 0 ? 'dash phase cannot be negative' : undefined;
-};
-
-/** Whether a raster of `size` pixels placed by `matrix` has no area: its 2×2 part is singular as given, or as the native copy writes it, whose first four tokens do not depend on the native origin. */
-export const rasterWithoutArea = (matrix: RasterMatrix, size: { readonly width: number; readonly height: number }): boolean => {
-  const tokens = rasterMatrix({ matrix }, size, 0);
-  // A token holds at most 15 significant digits, so the number it parses to prints as the token itself.
-  return (
-    singularMatrix([matrix[0], matrix[1], matrix[2], matrix[3]]) || singularMatrix([Number(tokens[0]), Number(tokens[1]), Number(tokens[2]), Number(tokens[3])])
-  );
 };
 
 /** The lowest and highest native coordinate on one axis of the Illustrator canvas, whose `CANVAS_SIZE` points the first artboard's size along that axis centres it in; a coordinate outside them is refused. */

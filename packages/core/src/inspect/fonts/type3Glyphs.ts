@@ -1,12 +1,11 @@
-import type { ContentOperation } from '../../content/contentOperations.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { HeldCount } from '../../error/heldCount.ts';
 import type { Type3Parts } from '../../font/fontModel.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { MemoryStreamBytes } from '../../object/streamBytes.ts';
+import type { ContentOperation } from '../../parse/contentOperations.ts';
 
-import { readMeteredContent } from '../../content/contentOperations.ts';
 import { forEachNameUse } from '../../content/nameUses.ts';
 import { TakenCount } from '../../error/heldCount.ts';
 import { unreadable } from '../../error/unreadable.ts';
@@ -14,6 +13,7 @@ import { decodedBytes } from '../../filter/readStream.ts';
 import { dictionaryOf, nameEquals } from '../../object/objectValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { currentMeter } from '../../operation/operation.ts';
+import { readMeteredContent } from '../../parse/contentOperations.ts';
 
 const XOBJECT = pdfName('XObject').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;

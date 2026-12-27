@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { SpaceComponents } from './inlineImageData.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 
 import { DEVICE_COMPONENTS } from '../document/color.ts';
 import { isUnreadableObject } from '../document/unreadableObject.ts';

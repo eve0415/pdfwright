@@ -15,7 +15,7 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { LoadLog } from './loadLog.ts';
-import { readFromChain, versionNumber } from './readStructure.ts';
+import { readFromChain } from './readStructure.ts';
 
 const pdf = buildPdf([
   {
@@ -88,16 +88,6 @@ describe('cross-reference structure', () => {
     // ISO 32000-1:2008, 7.5.5: the last line of the file shall contain only the end-of-file marker, %%EOF.
     const document = loadDocument(bytes);
     expect([document.structure.status, document.warnings.map(warning => warning.code)]).toStrictEqual([status, warnings]);
-  });
-
-  it.each([
-    { text: '1.7', number: 17 },
-    { text: '2.0', number: 20 },
-    { text: 'abc', number: 0 },
-    { text: '1.', number: 0 },
-    { text: '1.7.1', number: 0 },
-  ])('reads version $text as $number', ({ text, number }) => {
-    expect(versionNumber(text)).toBe(number);
   });
 });
 

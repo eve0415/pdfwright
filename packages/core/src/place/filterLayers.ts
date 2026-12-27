@@ -1,4 +1,3 @@
-import type { SpannedContentOperation } from '../content/contentOperations.ts';
 import type { InterpretOptions, InterpreterLimits } from '../content/interpreter.ts';
 import type { OperandStorage } from '../content/operands.ts';
 import type { OptionalContent } from '../content/optionalContent.ts';
@@ -8,11 +7,12 @@ import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ByteView } from '../object/spanView.ts';
 import type { MemoryStreamBytes, StreamBytes } from '../object/streamBytes.ts';
+import type { SpannedContentOperation } from '../parse/contentOperations.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { Pruning, UsedNames } from './resourceNames.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { MAX_CONTENT_DEPTH, MAX_STATE_DEPTH, PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../content/contentOperations.ts';
+import { isRegular, isWhitespace } from '../bytes/characterClass.ts';
 import { interpreterLimits } from '../content/interpreter.ts';
 import { forEachNameUse } from '../content/nameUses.ts';
 import { checkOperands, isTextRenderingMode, TEXT_SHOWING } from '../content/operands.ts';
@@ -31,7 +31,7 @@ import { byteAt, byteView, writeByteRange } from '../object/spanView.ts';
 import { isSourceStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { currentMeter, pollStop } from '../operation/operation.ts';
-import { isRegular, isWhitespace } from '../parse/characterClass.ts';
+import { MAX_CONTENT_DEPTH, MAX_STATE_DEPTH, PATH_CONSTRUCTION, readTransientContent, STOP_POLL_OPERATIONS } from '../parse/contentOperations.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 
 import { addName, categoryKey, ResourceNameKeys, resourcePruner } from './resourceNames.ts';

@@ -25,8 +25,8 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 
 import { internalsOf } from './documentInternals.ts';
-import { entry, keys, objectText, pageContent, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
+import { entry, keys, objectText, pageContent, reload } from './testing/inspectSaved.ts';
 
 const generate = { objectStreams: 'generate' } as const;
 const full = { mode: 'full', ...generate } as const;

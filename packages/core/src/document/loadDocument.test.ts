@@ -35,9 +35,9 @@ import { segmentReads } from '../testing/segmentReads.ts';
 import { createBudget } from './budget.ts';
 import { gray } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
-import { entry, objectText, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
+import { entry, objectText, pageResource, reload } from './testing/inspectSaved.ts';
 
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
 const pages = { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' };

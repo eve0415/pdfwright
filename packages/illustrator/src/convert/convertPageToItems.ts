@@ -1,3 +1,4 @@
+import type { AffineMatrix } from '../geometry/transform.ts';
 import type { ClipGroup, Item, Paint, PathGeometry, PathItem, Point, RasterBounds, RasterItem, SpotColor, Stroke } from '../model/illustratorDocument.ts';
 import type { Cmyk } from './colours.ts';
 import type { ConvertSettings } from './convertOptions.ts';
@@ -21,23 +22,22 @@ import type {
 import { createBudget } from '@pdfwright/core';
 import { walkGeometry } from '@pdfwright/core/inspect';
 
-import { coordinateNumber } from '../model/coordinateNumber.ts';
+import { coordinateNumber } from '../geometry/coordinateNumber.ts';
+import { ItemPoints } from '../geometry/itemPoints.ts';
+import { areaOf, hasSegment, strokeGeometryOf } from '../geometry/pathGeometry.ts';
+import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from '../geometry/transform.ts';
+import { ARTBOARD_SIZE_LIMIT } from '../model/documentLimits.ts';
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
-import { ARTBOARD_SIZE_LIMIT, canvasRange, exceedsStrokeWidthLimit, strokeStyleProblem, vanishesOnPage } from '../model/validateDocument.ts';
-import { formatNativeNumber } from '../native/formatNativeNumber.ts';
+import { canvasRange, exceedsStrokeWidthLimit, strokeStyleProblem, vanishesOnPage } from '../model/validateDocument.ts';
 import { PAGE_NESTING } from '../page/drawPage.ts';
+import { formatNativeNumber } from '../syntax/formatNativeNumber.ts';
 
 import { BlendingSpaces } from './blendingSpaces.ts';
 import { TINT_TOLERANCE, deviceCmyk, linearTint, spotColour } from './colours.ts';
-import { ItemPoints, convertSettings } from './convertOptions.ts';
+import { convertSettings } from './convertOptions.ts';
 import { glyphClip, glyphGeometries, glyphPoints, glyphRefusal, glyphsHaveSegment } from './convertText.ts';
 import { ImageReads, orientation, readPageImage, referenceKey } from './pageImages.ts';
-import { areaOf, hasSegment, strokeGeometryOf } from './pathGeometry.ts';
-import { ACCURACY, compose, dashRange, dependsOnPath, keepsStroke, penWidth, scaledDash, singularValues } from './transform.ts';
-
-/** An affine matrix `[a, b, c, d, e, f]`, mapping x y to a·x + c·y + e, b·x + d·y + f (ISO 32000-1:2008, 8.3.4). */
-export type AffineMatrix = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
 
 /** One placement of the page: where its artwork goes in model coordinates and the outline that clips it there. */
 export interface PagePlacement {

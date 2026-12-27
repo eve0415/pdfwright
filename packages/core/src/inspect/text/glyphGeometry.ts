@@ -1,11 +1,11 @@
 import type { Quad } from '../../content/clip.ts';
 import type { GraphicsState } from '../../content/interpreter.ts';
-import type { Matrix } from '../../content/matrix.ts';
 import type { FontGlyph, FontModel, Rectangle } from '../../font/fontModel.ts';
+import type { Matrix } from '../../number/matrix.ts';
 
 import { glyphDisplacement } from '../../content/interpreter.ts';
-import { multiply, multiplyAt, transformPoint } from '../../content/matrix.ts';
 import { MAX_GLYPH_EMS } from '../../font/fontModel.ts';
+import { multiply, multiplyAt, transformPoint } from '../../number/matrix.ts';
 import { vectorLength } from '../../number/vectorLength.ts';
 
 /** Where a glyph is painted, in the page's default user space. */

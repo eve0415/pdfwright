@@ -15,7 +15,7 @@ import { adler32 } from './adler32.ts';
 import { deflateRaw } from './deflate.ts';
 import { createFlateRunEncoder, joinFlateRuns } from './flateRun.ts';
 import { inflateZlib } from './inflate.ts';
-import { concat, foxText, randomData, seededInput } from './testData.ts';
+import { concat, foxText, randomData, seededInput } from './testing/testData.ts';
 
 const BLOCK = 256 * 1024;
 const LEVELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;

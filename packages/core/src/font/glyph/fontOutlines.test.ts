@@ -23,8 +23,8 @@ import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } 
 import { loadMisplaced } from '../../testing/unreadableContent.ts';
 import { outlineFont } from '../drawFont.ts';
 import { FontCache } from '../fontCache.ts';
+import { cmapTable, format4 } from '../testing/cmapTableFixture.ts';
 import { fontDocument } from '../testing/fontDocument.ts';
-import { cmapTable, format4 } from '../trueType/cmapTableFixture.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { fontOutlines } from './fontOutlines.ts';

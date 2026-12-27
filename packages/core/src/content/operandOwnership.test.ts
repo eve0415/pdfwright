@@ -12,10 +12,9 @@ import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { matchText } from '../inspect/text/matchText.ts';
 import { pdfReference } from '../object/pdfObject.ts';
+import { readContentOperations } from '../parse/contentOperations.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
-
-import { readContentOperations } from './contentOperations.ts';
 
 const documentFor = (pages: ReadonlyArray<TestPage>, objects: ReadonlyArray<TestObject> = []) => loadDocument(textPdfBytes({ pages, objects }));
 

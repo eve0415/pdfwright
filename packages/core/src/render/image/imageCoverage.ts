@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Bounds, Point } from '../path.ts';
 

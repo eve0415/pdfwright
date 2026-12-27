@@ -1,5 +1,5 @@
-import type { FixtureBlock } from '../flate/finalBlockFixture.ts';
 import type { FlateRun, FlateRunOptions } from '../flate/flateRun.ts';
+import type { FixtureBlock } from '../flate/testing/finalBlockFixture.ts';
 import type { ImagePlane, ImagePlaneLayout } from './imagePlane.ts';
 
 import * as fc from 'fast-check';
@@ -9,11 +9,11 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { adler32 } from '../flate/adler32.ts';
-import { dynamicBlock, lengths, zlib } from '../flate/dynamicBlockFixture.ts';
-import { deflateBlocks } from '../flate/finalBlockFixture.ts';
 import { createFlateRunEncoder, joinFlateRuns } from '../flate/flateRun.ts';
 import { inflateZlib } from '../flate/inflate.ts';
-import { concat, seededInput } from '../flate/testData.ts';
+import { dynamicBlock, lengths, zlib } from '../flate/testing/dynamicBlockFixture.ts';
+import { deflateBlocks } from '../flate/testing/finalBlockFixture.ts';
+import { concat, seededInput } from '../flate/testing/testData.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -23,10 +23,10 @@ import { renderPage } from '../render/renderPage.ts';
 import { cmyk as cmykColor } from './color.ts';
 import { prepareImage } from './image.ts';
 import { createImagePlaneEncoder, imagePlaneFromFlate, isImagePlane, prepareImagePlanes, uniformImagePlane } from './imagePlane.ts';
-import { objectText, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
+import { objectText, pageResource, reload } from './testing/inspectSaved.ts';
 
 const samples = (length: number, seed: number): Uint8Array => Uint8Array.from({ length }, (_, index) => (index * seed) & 255);
 const planeOf = (layout: Parameters<typeof createImagePlaneEncoder>[0], data: Uint8Array, piece = data.length, options?: FlateRunOptions) => {

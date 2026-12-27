@@ -1,4 +1,4 @@
-import type { BufferedSavedPdf } from '../write/savedPdf.ts';
+import type { BufferedSavedPdf } from '../save/savedPdf.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { ImageOptions, ImageSourceOptions, PrepareImageOptions } from './image.ts';
 
@@ -13,11 +13,11 @@ import { pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject
 import { cmyk } from './color.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { imageObject, prepareImage, softMaskObject } from './image.ts';
-import { entry, pageResource, reload, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 import { imageRecord } from './resourceRecord.ts';
+import { entry, pageResource, reload, streamBytes } from './testing/inspectSaved.ts';
 
 const box = rect(pt(0), pt(0), pt(20), pt(20));
 

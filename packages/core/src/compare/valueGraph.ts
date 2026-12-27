@@ -1,9 +1,9 @@
-import type { SpaceComponents } from '../content/inlineImageData.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { StreamProducer } from '../document/editedObjects.ts';
 import type { StreamFilter } from '../filter/decodeStream.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { ValuePath, ValueSummary } from './pdfDifference.ts';
 import type { Found, GraphFinding, LinkPlace, PairPlace, Place } from './valuePlace.ts';

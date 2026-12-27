@@ -2,8 +2,8 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { objectText } from '../document/inspectSaved.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { objectText } from '../document/testing/inspectSaved.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 
 import { packedPdf } from './packedPdf.ts';

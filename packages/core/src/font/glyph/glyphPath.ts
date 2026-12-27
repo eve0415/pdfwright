@@ -1,4 +1,4 @@
-import type { Matrix } from '../../content/matrix.ts';
+import type { Matrix } from '../../number/matrix.ts';
 import type { GlyphOutline } from '../fontFile/parseOpenTypeFont.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';

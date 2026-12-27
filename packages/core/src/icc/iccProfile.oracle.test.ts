@@ -1,5 +1,5 @@
-import type { ContentOperation } from '../content/contentOperations.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { ContentOperation } from '../parse/contentOperations.ts';
 import type { IccProfile } from './iccProfile.ts';
 
 import { createHash } from 'node:crypto';
@@ -13,10 +13,10 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { deltaE2000 } from '../color/deltaE2000.ts';
 import { xyzToLab } from '../color/pcs.ts';
 import { sourceEvaluator } from '../color/profilePipeline.ts';
-import { readContent } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { readContent } from '../parse/contentOperations.ts';
 import { comparison } from '../testing/byteComparison.ts';
 
 import { parseIccProfile } from './iccProfile.ts';

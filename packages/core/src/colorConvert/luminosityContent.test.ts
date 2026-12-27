@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { readContent } from '../content/contentOperations.ts';
+import { readContent } from '../parse/contentOperations.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { readInlineImage } from '../testing/readInlineImage.ts';

@@ -15,11 +15,11 @@ import { mm } from '../length/length.ts';
 import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
-import { objectText, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { numberValue } from './loadedPage.ts';
 import { ObjectStore } from './objectStore.ts';
 import { rect } from './rect.ts';
+import { objectText, streamBytes } from './testing/inspectSaved.ts';
 
 // A one-page document whose page dictionary holds `extra`, with further objects from 9 on.
 const load = (extra: string, objects: ReadonlyArray<TestObject> = []): LoadedDocument =>

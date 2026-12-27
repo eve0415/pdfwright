@@ -5,11 +5,11 @@ import type { ValueSummary } from './pdfDifference.ts';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { MAX_CONTENT_OPERANDS } from '../content/contentOperations.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { MAX_CONTENT_OPERANDS } from '../parse/contentOperations.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 

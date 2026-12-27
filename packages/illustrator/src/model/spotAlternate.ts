@@ -2,7 +2,7 @@ import type { SpotColor } from './illustratorDocument.ts';
 
 import { formatNumber } from '@pdfwright/core';
 
-import { nativeFractionDigits } from '../native/formatNativeNumber.ts';
+import { nativeFractionDigits } from '../syntax/formatNativeNumber.ts';
 
 // Spot components use ten fractional digits throughout their 0 to 1 range.
 const componentDigits = nativeFractionDigits(1);

@@ -7,8 +7,8 @@ import { collect } from '../testing/heldHeap.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 
 import { internalsOf } from './documentInternals.ts';
-import { pageContent } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
+import { pageContent } from './testing/inspectSaved.ts';
 
 const load = (): LoadedDocument =>
   loadDocument(

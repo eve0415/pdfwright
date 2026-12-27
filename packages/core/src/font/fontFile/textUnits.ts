@@ -82,7 +82,7 @@ interface ClusterGlyph extends TextUnit {
 }
 
 /** Whether the text holds a mark. Every variation selector is one, so a text without a mark holds no selector, and each of its code points is a unit of its own. */
-export const hasMarkCodePoints = (text: string): boolean => markPattern.test(text);
+export const hasMarkCodePoints = (text: string): boolean => markPattern().test(text);
 
 /** Tells for each code point of a text, given in order with its UTF-16 offset, whether it starts a group: a base and the marks that follow it across default-ignorable characters. A variation selector starts none. */
 const groupStarter = (text: string): ((codePoint: number, at: number) => boolean) => {
