@@ -11,13 +11,12 @@ import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
 import { sameBytes } from '../bytes/compareBytes.ts';
 import { hexText } from '../bytes/hexText.ts';
-import { streamFilterNames } from '../filter/decodeStream.ts';
 import { dictionaryOf, nameEquals, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { currentMeter, mustPropagate } from '../operation/operation.ts';
+import { mustPropagate } from '../operation/operation.ts';
 
 import { CanonicalValues } from './canonicalValues.ts';
-import { compressedFilter } from './compressedFilter.ts';
+import { imageEncoding } from './compressedFilter.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { searchOverprintNames } from './overprintResources.ts';
 import { drawsImageMask } from './rewriteContent.ts';
@@ -204,8 +203,10 @@ export class ScopeValues {
         lookUp: value => this.scopes.lookUp(value),
       });
       // The image pass converts the samples of an RGB or calibrated gray image, and keeps those of one in any other space and of a DCT or JPX image unless it transcodes them, while the Indexed and spot passes convert the lookup or tint transform of an image over either.
-      const compressed = compressedFilter(streamFilterNames(image.dictionary.get(FILTER), value => this.scopes.lookUp(value), currentMeter())) !== undefined;
-      const converted = convertsDefinition(space) || (isConvertible(space) && (!compressed || this.options.compressedRgbImages === 'transcode'));
+      const keepsSamples = (): boolean =>
+        this.options.compressedRgbImages !== 'transcode' &&
+        imageEncoding(image.dictionary.get(FILTER), value => this.scopes.lookUp(value)).compressed !== undefined;
+      const converted = convertsDefinition(space) || (isConvertible(space) && !keepsSamples());
       return { space: spaceKey(space, this.cache), steps: spaceSteps(space), intent: intent && converted };
     } catch (error) {
       // The image pass raises the same error for the image in this dictionary.

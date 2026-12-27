@@ -26,7 +26,6 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { streamFilterNames } from '../filter/decodeStream.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
@@ -37,11 +36,11 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object
 import { inMemory } from '../object/publicObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
 import { chargeItems } from '../operation/itemWork.ts';
-import { chargeImage, currentMeter } from '../operation/operation.ts';
+import { chargeImage } from '../operation/operation.ts';
 import { directValues, readContentByteSpans } from '../parse/contentOperations.ts';
 import { inlineImageParameters } from '../parse/inlineImageParameters.ts';
 
-import { compressedFilter } from './compressedFilter.ts';
+import { imageEncoding } from './compressedFilter.ts';
 import { stencilRow } from './convertImages.ts';
 import { deleteDiscarded, discardedFunctionObjects } from './discardedObjects.ts';
 import { grayImageRow, imageByteRows } from './imageRows.ts';
@@ -242,13 +241,13 @@ const isCompressedRgb = (scan: MaskScan, value: PdfDirectObject | undefined, res
   if (image?.kind !== 'stream' || !nameEquals(scan.internals.objects.deref(image.dictionary.get(SUBTYPE)), 'Image')) {
     return false;
   }
-  const filter = compressedFilter(streamFilterNames(image.dictionary.get(FILTER), item => scan.internals.objects.deref(item), currentMeter()));
-  if (filter === undefined) {
+  const { compressed } = imageEncoding(image.dictionary.get(FILTER), item => scan.internals.objects.deref(item));
+  if (compressed === undefined) {
     return false;
   }
   const color = image.dictionary.get(COLOR_SPACE_ENTRY);
   return color === undefined
-    ? filter === 'JPXDecode' && jpxStreamFamily(scan.internals, image, scan.internals.maxDecodedBytes) === 'rgb'
+    ? compressed === 'JPXDecode' && jpxStreamFamily(scan.internals, image, scan.internals.maxDecodedBytes) === 'rgb'
     : spaceOf(scan, color, resources).kind === 'rgb';
 };
 
@@ -274,9 +273,9 @@ const checkCompressedRgbImages = (scan: MaskScan, bytes: StreamBytes, resources:
     }
     if (operation.operator === 'BI' && operation.inlineImage !== undefined) {
       const parameters = inlineImageParameters(directValues(operation.inlineImage.parameters));
-      const filter = compressedFilter(streamFilterNames(parameters.get('Filter'), item => item, currentMeter()));
+      const { compressed } = imageEncoding(parameters.get('Filter'), item => item);
       const color = parameters.get('ColorSpace');
-      if (filter !== undefined && color !== undefined && spaceOf(scan, color, resources).kind === 'rgb') {
+      if (compressed !== undefined && color !== undefined && spaceOf(scan, color, resources).kind === 'rgb') {
         throw new UnsupportedFeatureError('compressed RGB inline image in a luminosity mask', 'luminosity-compressed-rgb-image');
       }
     }

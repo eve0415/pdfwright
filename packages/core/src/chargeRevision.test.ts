@@ -78,6 +78,7 @@ const expectedInputs = {
   chainedConversionSource: '06ed019b5fbcf11f0730f9aa69012bc1146e4ac949b77faae14d144e84c608cc',
   filteredImagesSource: '59c91f462b8600993e29b099536e3be899f21fbc58de851f35e104616dacff94',
   inlineNamesSource: '8db5e1569524a93e5cb24e6250f4bb2429732085a781d277ee267105ad563f19',
+  filterNamesSource: '5e82d64205d2ffa703e0836060f508c89d82a4a6a16887c3079b030498afb8f1',
   sharedConversionSource: '6afcd800f5cf8bc253d3c14d62a62f6336f59a836f7f244195a54582af409205',
   conversionFunctionsSource: '9c29278a5eb8e9db97ea9c0a5b49f7132c15bd1bdb31f9594190a53dbf86f3d9',
   smallMeshSource: '3c2edc6e94b54ed2c630d9172ec68f2566fbfe74061d3aa398b83ad59f5a97ba',
@@ -840,6 +841,23 @@ const inlineNamesSource = (): Uint8Array<ArrayBuffer> =>
       ],
     },
   ]).bytes;
+
+// A page that draws a DeviceCMYK image, a form that draws a DeviceRGB JPEG and, in a luminosity mask, a DeviceGray image, none of which conversion decodes, behind two Filter arrays of 34 names, more than a decode takes.
+const filterNamesSource = (): Uint8Array<ArrayBuffer> => {
+  const image = '/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8';
+  const form = '/Type/XObject/Subtype/Form/BBox[0 0 200 200]';
+  const names = '/ASCIIHexDecode'.repeat(33);
+  return onePage('/XObject<</Im 5 0 R/Fm 6 0 R>>/ExtGState<</M 7 0 R>>', '/Im Do /M gs /Fm Do', [
+    { number: 5, body: streamBody(`${image}/ColorSpace/DeviceCMYK/Filter 11 0 R`, 'data') },
+    { number: 6, body: streamBody(`${form}/Resources<</XObject<</Im 8 0 R>>>>`, '/Im Do') },
+    { number: 7, body: '<</Type/ExtGState/SMask<</Type/Mask/S/Luminosity/G 9 0 R>>>>' },
+    { number: 8, body: streamBody(`${image}/ColorSpace/DeviceRGB/Filter 12 0 R`, 'data') },
+    { number: 9, body: streamBody(`${form}/Group<</S/Transparency/CS/DeviceRGB>>/Resources<</XObject<</Im 10 0 R>>>>`, '/Im Do') },
+    { number: 10, body: streamBody(`${image}/ColorSpace/DeviceGray/Filter 11 0 R`, 'data') },
+    { number: 11, body: `[${names}/FlateDecode]` },
+    { number: 12, body: `[${names}/DCTDecode]` },
+  ]);
+};
 
 const FAR_NUMBER = 70_000;
 // The page in a file without an ID whose update adds object FAR_NUMBER, so that a cross-reference stream numbered above it would pass the reader cutoff and a save asked to pack objects writes the unpacked layout instead.
@@ -5081,6 +5099,7 @@ const inputs = {
   chainedConversionSource: chainedConversionSource(),
   filteredImagesSource: filteredImagesSource(),
   inlineNamesSource: inlineNamesSource(),
+  filterNamesSource: filterNamesSource(),
   inlineLzwAppearancesSource: inlineLzwAppearancesSource(),
   sharedAppearancesSource: sharedAppearancesSource(),
   sharedAnnotsSource: sharedAnnotsSource('/Resources<<>>'),
@@ -6915,6 +6934,8 @@ const chargeMeasurements = () => {
     'convertToCmyk.filteredImages': () => charged(inputs.filteredImagesSource, document => convertToCmyk(document, conversionOptions)),
     // A category whose names two pages look through for a free one, whose entries are charged once for both.
     'convertToCmyk.inlineNames': () => charged(inputs.inlineNamesSource, document => convertToCmyk(document, conversionOptions)),
+    // Images that conversion leaves encoded, whose Filter arrays the image pass reads for each, the paint scan for one in a form and the mask pass for one in a mask, each read charging every item.
+    'convertToCmyk.filterNames': () => charged(inputs.filterNamesSource, document => convertToCmyk(document, conversionOptions)),
     // An option the call refuses by itself is refused before the call reads the document or its profiles.
     'convertToCmyk.invalidScanSteps': () => {
       const document = loadDocument(paints);
