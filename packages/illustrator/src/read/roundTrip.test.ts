@@ -158,6 +158,26 @@ describe('native layer round trips', () => {
     expect(read.layers[1]?.items.map(item => item.locked)).toStrictEqual([true, false]);
   });
 
+  it('round trips a white plate that overprints the design under it', () => {
+    const plate = { kind: 'raster', width: 2, height: 1, bounds: { x: 0, y: 0, width: 2, height: 1 }, alpha: Uint8Array.of(255, 40) } as const;
+    const color = { space: 'spot', spot: { name: 'White', alternate: { space: 'cmyk', components: [0, 1, 0, 0] } } } as const;
+    const document: IllustratorDocument = {
+      artboards: [{ width: 10, height: 10 }],
+      lastModified: date,
+      layers: [
+        {
+          name: 'White',
+          items: [
+            { ...plate, color: { ...color, overprint: true } },
+            { ...plate, color },
+          ],
+        },
+      ],
+    };
+    const { document: read } = readIllustratorPdf(writeIllustratorPdf(document));
+    expect(read).toStrictEqual(normalizeModel(document));
+  });
+
   it('round trips raster, group, and clip group locks', () => {
     const locked: IllustratorDocument = {
       ...model,

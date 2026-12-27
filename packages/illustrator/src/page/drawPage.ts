@@ -238,6 +238,10 @@ const drawRaster = (content: ContentBuilder, item: RasterItem, resources: PageRe
   content.save();
   const image = resources.images?.get(item) ?? rasterImage(item, resources);
   resources.images?.set(item, image);
+  // ISO 32000-1:2008, 8.6.7 and 11.7.4.5: an image paints with the nonstroking overprint in effect.
+  if (item.color.space === 'spot' && item.color.overprint === true) {
+    content.graphicsState({ overprintFill: true, overprintStroke: false, overprintMode: 1 });
+  }
   content.image(image, item.matrix === undefined ? [item.bounds.width, 0, 0, item.bounds.height, item.bounds.x, item.bounds.y] : [...item.matrix]);
   content.restore();
 };

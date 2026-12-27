@@ -21,7 +21,6 @@ import { UnsupportedFeatureError } from '@pdfwright/core';
  * - `native-point-path` — The Illustrator native path has no segments.
  * - `native-raster-color` — The Illustrator native raster has unsupported color.
  * - `native-raster-format` — The Illustrator native raster format cannot be sized, for example because it does not use eight bits per component.
- * - `native-raster-overprint` — The Illustrator native raster overprints.
  * - `native-raster-transform` — The Illustrator native raster has a placement without area.
  * - `native-text` — The Illustrator native object is text.
  * - `native-unpainted-path` — The Illustrator native path has neither fill nor stroke.
@@ -46,7 +45,6 @@ export type IllustratorUnsupportedFeatureReason =
   | 'native-point-path'
   | 'native-raster-color'
   | 'native-raster-format'
-  | 'native-raster-overprint'
   | 'native-raster-transform'
   | 'native-text'
   | 'native-unpainted-path'
