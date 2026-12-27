@@ -67,7 +67,7 @@ export const place = (page: PageReader, clip: PathGeometry, matrix: AffineMatrix
       const outcome =
         typeof raster === 'string'
           ? raster
-          : tree.emit(chain, 'raster', { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster.item()] }, draw.alpha);
+          : tree.emit(chain, 'raster', { outlines: () => [boundsOutline(raster.bounds)], dashLengths: 0, itemsOf: () => [raster.item()] }, draw);
       if (outcome === undefined) {
         approximate(draw);
       } else {
@@ -97,7 +97,7 @@ export const place = (page: PageReader, clip: PathGeometry, matrix: AffineMatrix
       const outcome =
         typeof pen === 'string'
           ? pen
-          : tree.emit(chain, 'path', { outlines, dashLengths: draw.line.dash.length, itemsOf: mapped => strokeItems(draw, pen, mapped) }, draw.alpha);
+          : tree.emit(chain, 'path', { outlines, dashLengths: draw.line.dash.length, itemsOf: mapped => strokeItems(draw, pen, mapped) }, draw);
       if (typeof outcome === 'string') {
         refuse(outcome);
       } else {
@@ -116,7 +116,7 @@ export const place = (page: PageReader, clip: PathGeometry, matrix: AffineMatrix
     }
     const stroked = pair === undefined || pen === undefined || typeof pen === 'string' ? undefined : { draw: pair, pen };
     const dashLengths = stroked?.draw.line.dash.length ?? 0;
-    const outcome = tree.emit(chain, 'path', { outlines, dashLengths, itemsOf: mapped => fillItems(draw, stroked, matrix, mapped) }, draw.alpha);
+    const outcome = tree.emit(chain, 'path', { outlines, dashLengths, itemsOf: mapped => fillItems(draw, stroked, matrix, mapped) }, draw);
     if (outcome !== undefined) {
       refuse(outcome, stroked === undefined ? 1 : 2);
     } else {

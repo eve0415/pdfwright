@@ -6,6 +6,7 @@ import type { TestObject } from '@pdfwright/core/testing';
 
 import { InvalidArgumentError, createDocument, loadDocument, pdfDate, placePage, pt, rect } from '@pdfwright/core';
 import { walkGeometry } from '@pdfwright/core/inspect';
+import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -72,13 +73,19 @@ const write = (item: ClipGroup | undefined, size: readonly [number, number] = [6
 const AT_ORIGIN: PagePlacement = { matrix: [1, 0, 0, 1, 0, 0], clip: rectangle(0, 0, 200, 100) };
 
 // Converts the page and writes every placement through the public writer, so that a test fails where a write throws.
-const converted = (document: LoadedDocument, options: ConvertPageToItemsOptions): { readonly result: PageItems; readonly files: ReadonlyArray<Uint8Array> } => {
+const converted = (
+  document: LoadedDocument,
+  options: ConvertPageToItemsOptions,
+  size?: readonly [number, number],
+): { readonly result: PageItems; readonly files: ReadonlyArray<Uint8Array> } => {
   const result = convertPageToItems(document, 0, options);
-  return { result, files: result.placements.map(({ item }) => write(item)) };
+  return { result, files: result.placements.map(({ item }) => write(item, size)) };
 };
 
 const convert = (page: SourcePage, options: Partial<ConvertPageToItemsOptions> = {}): PageItems =>
   converted(loadDocument(sourcePdf(page)), { placements: [AT_ORIGIN], ...options }).result;
+
+const pixels = (bytes: Uint8Array): Uint8ClampedArray => renderPage(loadDocument(bytes), 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }).rgba;
 
 const CMYK = '0 0 0 1 k';
 const SQUARE = '0 0 10 10 re f';
@@ -92,6 +99,13 @@ const form = (group: string, content: string): TestObject => ({
 });
 const gs = (entries: string): SourcePage => ({ content: `/G gs ${CMYK} ${SQUARE}`, resources: `/ExtGState<</G<<${entries}>>>>` });
 const stroked = (style: string, path = '0 0 10 10 re'): SourcePage => ({ content: `0 0 0 1 K ${style} ${path} S` });
+const BLEND_STATES = '/ExtGState<</G<</BM/Multiply>>/N<</BM/Normal>>>>';
+// The square in a transparency group drawn in blend mode `mode`.
+const blendedForm = (mode: string): SourcePage => ({
+  content: '/G gs /X Do',
+  resources: `/ExtGState<</G<</BM${mode}>>>>/XObject<</X 5 0 R>>`,
+  objects: [form('/Group<</S/Transparency>>', `${CMYK} ${SQUARE}`)],
+});
 const membership = (dictionary: string): SourcePage => ({
   content: `/OC /M BDC ${CMYK} ${SQUARE} EMC`,
   resources: '/Properties<</M 6 0 R>>',
@@ -217,7 +231,20 @@ const ROWS: ReadonlyArray<{
     converts: membership('<</Type/OCMD/OCGs[5 0 R]>>'),
     refuses: membership('<</Type/OCMD/VE[/Not 5 0 R]>>'),
   },
-  { case: 'blend mode Multiply, against Compatible', construct: 'blend-mode', converts: gs('/BM/Compatible'), refuses: gs('/BM/Multiply') },
+  { case: 'blend mode HardLight, against Compatible', construct: 'blend-mode', converts: gs('/BM/Compatible'), refuses: gs('/BM/HardLight') },
+  {
+    case: 'a group drawn in blend mode Darken, against one in Compatible',
+    construct: 'blend-mode',
+    converts: blendedForm('/Compatible'),
+    kept: IN_FORM,
+    refuses: blendedForm('/Darken'),
+  },
+  {
+    case: 'text in blend mode Multiply, against text in render mode 3, which paints nothing',
+    construct: 'text-transparency',
+    converts: { content: `/G gs BT 3 Tr /F 12 Tf (A) Tj ET /N gs ${CMYK} ${SQUARE}`, resources: `${HELVETICA}${BLEND_STATES}` },
+    refuses: { content: '/G gs BT /F 12 Tf (A) Tj ET', resources: `${HELVETICA}${BLEND_STATES}` },
+  },
   {
     case: 'a knockout group, against a non-knockout one',
     construct: 'knockout',
@@ -623,7 +650,7 @@ describe('convertPageToItems', () => {
   });
 
   it('refuses a paint two rows refuse under the earlier, blend mode before colour space', () => {
-    expect(convert({ content: `/G gs 1 0 0 rg ${SQUARE}`, resources: '/ExtGState<</G<</BM/Multiply>>>>' }).placements[0]?.refused).toStrictEqual([
+    expect(convert({ content: `/G gs 1 0 0 rg ${SQUARE}`, resources: '/ExtGState<</G<</BM/HardLight>>>>' }).placements[0]?.refused).toStrictEqual([
       { construct: 'blend-mode', count: 1 },
     ]);
   });
@@ -895,6 +922,8 @@ describe('convertPageToItems', () => {
         { state: '/ca 0.5/CA 1', cell: '1 g 0 0 2 5 re f /Masked gs 2 0 3 5 re f', paints: 2, kept: false },
         { state: '/ca 0.5/CA 1', cell: '/Half gs /X Do', paints: 1, kept: false },
         { state: '/ca 0.5/CA 1', cell: '/Half gs /Pattern cs /Q scn 0 0 5 5 re f', paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '/Multiply gs /Pattern cs /Q scn 0 0 5 5 re f', paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '/Pattern cs /Q scn 0 0 5 5 re f', paints: 1, kept: true },
         { state: '/ca 0.5/CA 1', cell: '/Soft Do', paints: 1, kept: false },
         { state: '/ca 0.5/CA 1', cell: '/Inner Do', paints: 1, kept: false },
         // At alpha constants of 1 the stroke composites over the fill as over any paint below it.
@@ -1025,6 +1054,165 @@ describe('convertPageToItems', () => {
       ['the innermost of two isolated groups', inGroups(ISOLATED, ISOLATED), inGroups(ISOLATED, '') ?? []],
     ])('keeps at alpha 1 %s', (_, items, expected) => {
       expect(items).toStrictEqual(expected);
+    });
+
+    describe('blend modes', () => {
+      const MULTIPLY = '/ExtGState<</M<</BM/Multiply>>/H<</BM/Multiply/ca 0.5/CA 0.5>>/S<</BM/Screen>>>>';
+      const blendedItems = (content: string): ReadonlyArray<Item> | undefined => convert({ content, resources: MULTIPLY }).placements[0]?.item?.items;
+      const FILLED: Item = { kind: 'path', geometry: SQUARE_GEOMETRY, fill: BLACK_FILL };
+      const STROKED: Item = { kind: 'path', geometry: SQUARE_GEOMETRY, stroke: MAGENTA_STROKE };
+
+      it.each<[string, string, ReadonlyArray<Item>]>([
+        ['a fill', `/M gs ${CMYK} ${SQUARE}`, [{ kind: 'group', opacity: 1, blendMode: 'Multiply', items: [FILLED] }]],
+        ['a fill at ca 0.5', `/H gs ${CMYK} ${SQUARE}`, [{ kind: 'group', opacity: 0.5, blendMode: 'Multiply', items: [FILLED] }]],
+        ['a stroke', '/M gs 0 1 0 0 K 0 0 10 10 re S', [{ kind: 'group', opacity: 1, blendMode: 'Multiply', items: [STROKED] }]],
+        [
+          'a fill and a stroke of the same path that two operators paint',
+          `/M gs ${CMYK} ${SQUARE} 0 1 0 0 K 0 0 10 10 re S`,
+          [
+            { kind: 'group', opacity: 1, blendMode: 'Multiply', items: [FILLED] },
+            { kind: 'group', opacity: 1, blendMode: 'Multiply', items: [STROKED] },
+          ],
+        ],
+        [
+          'a fill, but not the stroke of the same path in Normal after it',
+          `q /M gs ${CMYK} ${SQUARE} Q 0 1 0 0 K 0 0 10 10 re S`,
+          [{ kind: 'group', opacity: 1, blendMode: 'Multiply', items: [FILLED] }, STROKED],
+        ],
+      ])('puts %s in Multiply in a group of its own in that mode', (_, content, expected) => {
+        expect(blendedItems(content)).toStrictEqual(expected);
+      });
+
+      it.each([
+        ['a fill and stroke at alpha constants of 1', '/M gs'],
+        ['a fill and stroke at alpha constants of 0.5', '/H gs'],
+      ])('refuses %s of one operator in Multiply, the stroke of which knocks the fill out', (_, state) => {
+        expect(convert({ content: `${state} ${CMYK} 0 1 0 0 K 0 0 10 10 re B`, resources: MULTIPLY }).placements).toStrictEqual([
+          { item: undefined, refused: [{ construct: 'knockout', count: 2 }], approximated: [] },
+        ]);
+      });
+
+      // Form 5 fills a square over another under `state`, in a group with the entries `inner`, which form 6 draws under `drawn` in one with the entries `outer`; the page draws form 6 over a square of its own.
+      const scene = ({ state = '', drawn = '', inner = '', outer = '' }: { state?: string; drawn?: string; inner?: string; outer?: string }): SourcePage => ({
+        content: `0 0 1 0 k 0 0 25 25 re f /F Do`,
+        resources: '/XObject<</F 6 0 R>>',
+        entries: '/Group<</S/Transparency/CS/DeviceCMYK>>',
+        objects: [
+          {
+            number: 5,
+            body: streamBody(
+              `/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<<${MULTIPLY}>>/Group<</S/Transparency${inner}>>`,
+              `0 0.75 0 0 k 0 0 10 10 re f ${state} 0.5 0 0 0 k 5 5 25 25 re f`,
+            ),
+          },
+          {
+            number: 6,
+            body: streamBody(
+              `/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Resources<<${MULTIPLY}/XObject<</G 5 0 R>>>>/Group<</S/Transparency${outer}>>`,
+              `${drawn} /G Do`,
+            ),
+          },
+        ],
+      });
+      const isolatedPage = (options: Parameters<typeof scene>[0]): SourcePage => ({
+        ...scene(options),
+        entries: '/Group<</S/Transparency/I true/CS/DeviceCMYK>>',
+      });
+      const groupsIn = (items: ReadonlyArray<Item>): ReadonlyArray<string> =>
+        items.flatMap(item =>
+          item.kind === 'group'
+            ? [`${item.blendMode ?? 'Normal'}${item.isolated === true ? ' isolated' : ''}`, ...groupsIn(item.items)]
+            : item.kind === 'clipGroup'
+              ? groupsIn(item.items)
+              : [],
+        );
+      const SCENES = [
+        { case: 'a paint in Multiply in no isolated group', page: scene({ state: '/M gs' }), groups: ['Multiply'] },
+        { case: 'a paint in Multiply in an isolated group', page: scene({ state: '/M gs', inner: '/I true' }), groups: ['Normal isolated', 'Multiply'] },
+        {
+          case: 'a paint in Multiply in a group in an isolated one',
+          page: scene({ state: '/M gs', outer: '/I true' }),
+          groups: ['Normal isolated', 'Multiply'],
+        },
+        { case: 'a group in Multiply', page: scene({ drawn: '/M gs' }), groups: ['Multiply'] },
+        { case: 'a group in Multiply in an isolated one', page: scene({ drawn: '/M gs', outer: '/I true' }), groups: ['Normal isolated', 'Multiply'] },
+        { case: 'an isolated group in Multiply', page: scene({ drawn: '/M gs', inner: '/I true' }), groups: ['Multiply isolated'] },
+        {
+          case: 'a paint in Screen in a group in Multiply at ca 0.5',
+          page: scene({ state: '/S gs', drawn: '/H gs' }),
+          groups: ['Multiply', 'Screen'],
+        },
+        { case: 'an isolated group in which nothing blends', page: scene({ inner: '/I true', outer: '/I true' }), groups: [] },
+        { case: 'a paint in Multiply on a page whose own group is isolated', page: isolatedPage({ state: '/M gs' }), groups: ['Normal isolated', 'Multiply'] },
+        { case: 'a group in Multiply on a page whose own group is isolated', page: isolatedPage({ drawn: '/M gs' }), groups: ['Normal isolated', 'Multiply'] },
+        { case: 'an isolated group in Normal on a page whose own group is isolated', page: isolatedPage({ inner: '/I true' }), groups: [] },
+      ];
+
+      it.each([
+        { group: '/I true', groups: ['Normal isolated'] },
+        { group: '', groups: [] },
+      ])('puts an overprinting paint in an isolated group only where the page has one of its own: $group', ({ group, groups }) => {
+        const page = {
+          content: `/O gs ${CMYK} ${SQUARE}`,
+          resources: '/ExtGState<</O<</op true/OPM 1>>>>',
+          entries: `/Group<</S/Transparency/CS/DeviceCMYK${group}>>`,
+        };
+        expect(groupsIn(convert(page).placements[0]?.item?.items ?? [])).toStrictEqual(groups);
+      });
+
+      it.each([
+        ['a paint in Multiply', { state: '/M gs' }],
+        ['a group in Multiply', { drawn: '/M gs' }],
+      ])('refuses %s on a page whose own group is a knockout one', (_, options) => {
+        const page = { ...scene(options), entries: '/Group<</S/Transparency/I true/K true/CS/DeviceCMYK>>' };
+        const [placed] = convert(page).placements;
+        expect([groupsIn(placed?.item?.items ?? []), placed?.refused.map(({ construct }) => construct)]).toStrictEqual([[], ['knockout']]);
+      });
+
+      it.each([
+        ['inside the text', '/M gs BT /T 10 Tf (A) Tj ET', '/X Do', `${CMYK} 0 0 1000 1000 re f`],
+        ['around the text', '/M gs /X Do', '0 0 1000 1000 re f', `${CMYK} BT /T 10 Tf (A) Tj ET`],
+      ])('refuses the paint of a Type 3 glyph under a group in Multiply %s', (_, content, glyph, drawn) => {
+        const resources = `${MULTIPLY}/Font<</T 6 0 R>>/XObject<</X 5 0 R>>`;
+        const page = {
+          content,
+          resources,
+          objects: [
+            {
+              number: 5,
+              body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1000 1000]/Resources<</Font<</T 6 0 R>>>>/Group<</S/Transparency>>`, drawn),
+            },
+            {
+              number: 6,
+              body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 7 0 R>>/Encoding<</Differences[65/a]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources<</XObject<</X 5 0 R>>>>>>',
+            },
+            { number: 7, body: streamBody('', `1000 0 d0 ${glyph}`) },
+          ],
+        };
+        expect(convert(page).placements).toStrictEqual([{ item: undefined, refused: [{ construct: 'text-transparency', count: 1 }], approximated: [] }]);
+      });
+
+      it.each([
+        ['Normal', ''],
+        ['Multiply', '/M gs'],
+      ])('keeps the fill under an opaque stroke it refuses in a group in %s', (_, state) => {
+        expect(
+          convert({
+            content: `${state} /X Do`,
+            resources: `${MULTIPLY}/XObject<</X 5 0 R>>`,
+            objects: [form('/Group<</S/Transparency>>/Resources<</ExtGState<</F<</ca 0.5/CA 1>>>>>>', `/F gs ${CMYK} 1 0 0 RG 0 0 10 10 re B`)],
+          }).placements[0]?.refused,
+        ).toStrictEqual([{ construct: 'color-space', count: 1 }]);
+      });
+
+      it.each(SCENES)('keeps for $case the groups that change what it mixes with', ({ page, groups }) => {
+        expect(groupsIn(convert(page).placements[0]?.item?.items ?? [])).toStrictEqual(groups);
+      });
+
+      it.each(SCENES)('draws $case with the pixels of the source page', ({ page }) => {
+        const { files } = converted(loadDocument(sourcePdf(page)), { placements: [AT_ORIGIN] }, [200, 100]);
+        expect(files.map(file => pixels(file))).toStrictEqual([pixels(sourcePdf(page))]);
+      });
     });
 
     // The page draws form 5, which fills one square in DeviceCMYK and one in a Separation, in the groups `page` and `form` give them. Object 7 is an ICCBased space of four components and 8 one of three.

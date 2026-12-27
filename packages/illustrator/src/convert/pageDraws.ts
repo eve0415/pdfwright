@@ -1,5 +1,6 @@
 import type { AffineMatrix } from '../geometry/transform.ts';
 import type { Paint, PathGeometry, SpotColor } from '../model/illustratorDocument.ts';
+import type { CodedBlendMode } from '../syntax/blendModeCodes.ts';
 import type { Surroundings } from './clipChains.ts';
 import type { PageImage } from './pageImages.ts';
 import type { Approximation, RefusedConstruct } from './pageItems.ts';
@@ -12,27 +13,31 @@ import { glyphGeometries, glyphsHaveSegment } from './convertText.ts';
 /** What a fill or stroke paints: a path in page space, or the glyphs of text, each its own object (ISO 32000-1:2008, 9.3.6). */
 export type Shape = PaintPath | ReadonlyArray<PaintGlyph>;
 
-export interface PageFill {
+/** How a paint composites as one object: its own alpha constant and blend mode (ISO 32000-1:2008, 11.3.5 and 11.6.4.4). */
+export interface Compositing {
+  readonly alpha: number;
+  readonly blendMode: CodedBlendMode;
+}
+
+export interface PageFill extends Compositing {
   readonly kind: 'fill';
   readonly chain: Surroundings;
   readonly shape: Shape;
   readonly paint: Paint;
   readonly approximations: ReadonlyArray<Approximation>;
   readonly overprint: boolean;
-  readonly alpha: number;
 }
 
-export interface PageStroke {
+export interface PageStroke extends Compositing {
   readonly kind: 'stroke';
   readonly chain: Surroundings;
   readonly shape: Shape;
   readonly paint: Paint;
   readonly approximations: ReadonlyArray<Approximation>;
   readonly overprint: boolean;
-  readonly alpha: number;
   readonly line: PaintLine;
   readonly transform: AffineMatrix;
-  // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, and text in render modes 2 and 6, both at one alpha constant.
+  // Whether it is the stroke of the fill before it, as `B`, `B*`, `b` and `b*` paint, and text in render modes 2 and 6, both at one alpha constant and in the Normal blend mode.
   readonly paired: boolean;
 }
 
@@ -42,13 +47,12 @@ export type MaskColour =
   | { readonly space: 'spot'; readonly spot: SpotColor; readonly samples: Uint8Array | undefined };
 
 /** An image or image mask, drawn by `transform` from the unit square. */
-export interface PageRaster {
+export interface PageRaster extends Compositing {
   readonly kind: 'image';
   readonly chain: Surroundings;
   readonly image: PageImage;
   readonly mask: MaskColour | undefined;
   readonly approximations: ReadonlyArray<Approximation>;
-  readonly alpha: number;
   readonly transform: AffineMatrix;
 }
 

@@ -2,7 +2,7 @@ import type { AffineMatrix } from '../geometry/transform.ts';
 import type { SpotColor } from '../model/illustratorDocument.ts';
 import type { Chain, Surroundings } from './clipChains.ts';
 import type { ConvertedPaint } from './colours.ts';
-import type { PageDraw, PageFill, PageRefusal, PageStroke } from './pageDraws.ts';
+import type { Compositing, PageDraw, PageFill, PageRefusal, PageStroke } from './pageDraws.ts';
 import type { ImageReads, ImageRefusal, PageImage } from './pageImages.ts';
 import type { Approximation, RefusedConstruct } from './pageItems.ts';
 import type { LoadedDocument } from '@pdfwright/core';
@@ -10,10 +10,11 @@ import type { GeometryPaint, PaintTransparencyGroup, UnknownReason } from '@pdfw
 
 import { sameAlternate } from '../model/spotAlternate.ts';
 import { pageColorantBytes, spotNameKey } from '../model/spotName.ts';
+import { isCodedBlendMode } from '../syntax/blendModeCodes.ts';
 
-import { BlendingSpaces } from './blendingSpaces.ts';
+import { BlendingSpaces, pageGroupOf } from './blendingSpaces.ts';
 import { ClipChains, containersOf } from './clipChains.ts';
-import { convertColour } from './colours.ts';
+import { convertColour, paintedColour } from './colours.ts';
 import { glyphRefusal } from './convertText.ts';
 import { MaskColours } from './maskColours.ts';
 import { sameShape, shapeHasSegment, shapeOf } from './pageDraws.ts';
@@ -25,15 +26,18 @@ const DEEP_REFUSAL: PageRefusal = { kind: 'refused', construct: 'nesting-depth' 
 const KNOCKOUT: PageRefusal = { kind: 'refused', construct: 'knockout' };
 const SPOT_IDENTITY: PageRefusal = { kind: 'refused', construct: 'spot-identity' };
 
-// The refusal of a paint that a blend mode or a knockout group composites otherwise than the items would.
-const compositingRefusal = ({ blendMode, transparencyGroups }: GeometryPaint): PageRefusal | undefined => {
-  if (blendMode !== 'Normal') {
+// How a paint composites as one object, or the refusal of one that a blend mode without a confirmed native code or a knockout group composites otherwise than the items would. In a page whose own group is a knockout one, what blends mixes with the empty backdrop of the page and not with the paints below it (ISO 32000-1:2008, 11.4.6).
+const compositingOf = ({ alphaConstant, ownBlendMode, transparencyGroups }: GeometryPaint, pageKnockout: boolean): Compositing | PageRefusal => {
+  if (!isCodedBlendMode(ownBlendMode) || !transparencyGroups.every(group => isCodedBlendMode(group.blendMode))) {
     return { kind: 'refused', construct: 'blend-mode' };
   }
-  return transparencyGroups.some(group => group.knockout) ? KNOCKOUT : undefined;
+  const blends = ownBlendMode !== 'Normal' || transparencyGroups.some(group => group.blendMode !== 'Normal');
+  return transparencyGroups.some(group => group.knockout) || (pageKnockout && blends)
+    ? KNOCKOUT
+    : { alpha: Math.min(1, alphaConstant), blendMode: ownBlendMode };
 };
 
-// An image's samples are what the converter reads, so the walk's not reading them refuses nothing.
+// An image's samples are what the converter reads, so the walk's not reading them refuses nothing, and a blend mode leaves the colour a paint deposits known.
 const UNKNOWN_CONSTRUCT = {
   shading: 'shading',
   'color-unresolved': 'color-unresolved',
@@ -41,44 +45,60 @@ const UNKNOWN_CONSTRUCT = {
   'no-appearance': 'annotation',
   'default-color-space': 'default-color-space',
   'optional-content': 'optional-content',
-  'blend-mode': 'blend-mode',
   'transfer-function': 'transfer-function',
   'geometry-not-finite': 'geometry-not-finite',
   'type3-stroke-color': 'type3-stroke-color',
-} as const satisfies Record<Exclude<UnknownReason, 'image-samples'>, RefusedConstruct>;
+} as const satisfies Record<Exclude<UnknownReason, 'image-samples' | 'blend-mode'>, RefusedConstruct>;
 
-// Whether the fill `fill`, kept without the stroke its operator paints, would show where the page does not show it: `paint` is that stroke, which no item holds, or a paint of the tiling cell it is drawn with. ISO 32000-1:2008, 11.7.4.4: the two composite as one object, in which the stroke knocks the fill out wherever it has shape, also where an alpha constant of 0 leaves it no mark. That cannot be told from an opaque stroke over the fill, which lets nothing show through it. At alpha constants of 1 the stroke composites over the fill as over any paint below it, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 draw it.
+// Whether the fill `fill`, kept without the stroke its operator paints, would show where the page does not show it: `paint` is that stroke, which no item holds, or a paint of the tiling cell it is drawn with. ISO 32000-1:2008, 11.7.4.4: the two composite as one object, in which the stroke knocks the fill out wherever it has shape, also where an alpha constant of 0 leaves it no mark. That cannot be told from an opaque stroke over the fill, which lets nothing show through it. At alpha constants of 1 the stroke composites over the fill as over any paint below it, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 draw it. In a blend mode other than Normal, which one operator gives both, the stroke would mix with the fill it knocks out.
 const altersFill = (document: LoadedDocument, paint: GeometryPaint, fill: PageFill): boolean => {
   // The paints of a cell a layer hides, or in no pattern, have no shape. Whether a clip or the cell's BBox hides any other is not worked out, so it is judged as if it showed.
   if (paint.mark === 'none' && paint.noMarkBecause !== 'alpha') {
     return false;
   }
   const stroke = paint.cells[0] ?? paint;
-  return stroke.alphaConstant < 1 || (fill.alpha < 1 && showsThrough(document, paint, fill.chain.groups.length));
+  return stroke.alphaConstant < 1 || fill.blendMode !== 'Normal' || (fill.alpha < 1 && showsThrough(document, paint, fill.chain.groups.length));
 };
 
-// Whether what lies below a paint, drawn in tiling cells and in transparency groups past the first `groups`, may show where it paints: it, a cell or a group is at an alpha below 1, it is under a soft mask, its own or its image's, or blended, or it or a cell overprints. A cell is judged paint by paint, not by what its paints cover together.
+// Whether what lies below a paint, drawn in tiling cells and in transparency groups past the first `groups`, may show where it paints: it, a cell or a group is at an alpha below 1, it is under a soft mask, its own or its image's, or blended, or it or a cell overprints. A cell is judged paint by paint, not by what its paints cover together. The blend mode a cell inside the outermost one is drawn in shows in `blendMode` alone, which may be that of a group around the fill too.
 const showsThrough = (document: LoadedDocument, paint: GeometryPaint, groups: number): boolean =>
   [paint, ...paint.cells].some(({ alphaConstant, overprint }) => alphaConstant < 1 || overprint) ||
-  paint.transparencyGroups.slice(groups).some(({ alpha }) => alpha < 1) ||
-  paint.blendMode !== 'Normal' ||
+  paint.transparencyGroups.slice(groups).some(({ alpha, blendMode }) => alpha < 1 || blendMode !== 'Normal') ||
+  paint.ownBlendMode !== 'Normal' ||
+  (paint.cells.length > 1 && paint.blendMode !== 'Normal') ||
   paint.softMasked ||
   (paint.image !== undefined && hasSoftMask(document, paint.image));
 
-// ISO 32000-1:2008, 11.4.5 and 11.7.4.3: an overprinting paint leaves the plates it does not mark as its group's backdrop holds them. The backdrop of an isolated group is empty, so the group knocks out what lies below it on the page, where the paint drawn without the group would leave the page's plates. Only the innermost isolated group around a paint gives it its backdrop.
-const overprintedGroups = (draws: ReadonlyArray<PageDraw>): ReadonlySet<PaintTransparencyGroup> => {
-  const overprinted = new Set<PaintTransparencyGroup>();
+// ISO 32000-1:2008, 11.4.5 and 11.7.4.3: an overprinting paint leaves the plates it does not mark as its group's backdrop holds them. The backdrop of an isolated group is empty, so the group knocks out what lies below it on the page, where the paint drawn without the group would leave the page's plates. A blend mode other than Normal mixes a paint, or a group as a whole, with that same backdrop (11.4.2). Only the innermost isolated group around a paint or a group gives it its backdrop, `page` around all of them where the page's own group is isolated.
+const backdropGroups = (draws: ReadonlyArray<PageDraw>, page: PaintTransparencyGroup | undefined): ReadonlySet<PaintTransparencyGroup> => {
+  const backdrops = new Set<PaintTransparencyGroup>();
+  const keep = (around: ReadonlyArray<PaintTransparencyGroup>): void => {
+    const group = around.findLast(({ isolated }) => isolated) ?? page;
+    if (group !== undefined) {
+      backdrops.add(group);
+    }
+  };
+  const mixed = new Set<ReadonlyArray<PaintTransparencyGroup>>();
   const read = new Set<ReadonlyArray<PaintTransparencyGroup>>();
   for (const draw of draws) {
-    if ((draw.kind === 'fill' || draw.kind === 'stroke') && draw.overprint && !read.has(draw.chain.groups)) {
-      read.add(draw.chain.groups);
-      const group = draw.chain.groups.findLast(({ isolated }) => isolated);
-      if (group !== undefined) {
-        overprinted.add(group);
+    if (draw.kind === 'refused') {
+      continue;
+    }
+    const { groups } = draw.chain;
+    if ((draw.blendMode !== 'Normal' || (draw.kind !== 'image' && draw.overprint)) && !mixed.has(groups)) {
+      mixed.add(groups);
+      keep(groups);
+    }
+    if (!read.has(groups)) {
+      read.add(groups);
+      for (const [at, { blendMode }] of groups.entries()) {
+        if (blendMode !== 'Normal') {
+          keep(groups.slice(0, at));
+        }
       }
     }
   }
-  return overprinted;
+  return backdrops;
 };
 
 // A spot a paint was the first to give, by the keys of its colorant and its name.
@@ -100,6 +120,8 @@ export class PageReader {
   private readonly document: LoadedDocument;
   private readonly reads: ImageReads;
   private readonly blending: BlendingSpaces;
+  // The page's own group, around every paint.
+  private readonly pageGroup: PaintTransparencyGroup;
   // The page's space to model coordinates under each placement.
   private readonly matrices: ReadonlyArray<AffineMatrix>;
   // Each image XObject read, by its object number and generation, and the colours the image masks among them are painted in.
@@ -109,8 +131,8 @@ export class PageReader {
   // The fill read last, unless its operator's stroke refused it.
   private filled: ReadFill | undefined;
   private readonly clipChains = new ClipChains();
-  // The isolated groups some paint overprints in, known once the page is read, and the containers of each of the surroundings, from then on.
-  private overprinted: ReadonlySet<PaintTransparencyGroup> | undefined;
+  // The isolated groups in which something overprints or blends, known once the page is read, and the containers of each of the surroundings, from then on.
+  private backdrops: ReadonlySet<PaintTransparencyGroup> | undefined;
   private readonly chains = new WeakMap<Surroundings, Chain>();
   // The spot of each colorant converted so far, by its bytes, and the bytes of each spot name, which the writer holds to one each.
   private readonly spots = new Map<string, SpotColor>();
@@ -124,6 +146,7 @@ export class PageReader {
     this.reads = reads;
     this.maskColours = new MaskColours(reads);
     this.blending = new BlendingSpaces(document, pageIndex);
+    this.pageGroup = pageGroupOf(document, pageIndex);
   }
 
   read(paint: GeometryPaint): void {
@@ -192,18 +215,22 @@ export class PageReader {
     if (paint.transparencyGroups.some(group => group.alpha <= 0)) {
       return undefined;
     }
-    const alpha = Math.min(1, paint.alphaConstant);
     const sources = new Set(paint.sources.map(source => source.kind));
     if (paint.operation === 'annotation' || sources.has('annotation')) {
       return { kind: 'refused', construct: 'annotation' };
     }
     const text = paint.operation === 'text-fill' || paint.operation === 'text-stroke';
-    // ISO 32000-1:2008, 9.3.8: under text knockout, true by default, a text object is one elementary object, which a group of each glyph's alpha would not composite as.
-    if ((text || sources.has('type3-glyph')) && paint.alphaConstant < 1) {
+    // ISO 32000-1:2008, 9.3.8: under text knockout, true by default, a text object is one elementary object, which a group of each glyph's alpha or blend mode would not composite as.
+    if ((text || sources.has('type3-glyph')) && (paint.alphaConstant < 1 || paint.ownBlendMode !== 'Normal')) {
+      return { kind: 'refused', construct: 'text-transparency' };
+    }
+    // A Type 3 glyph's procedure can draw a group in the blend mode of the text, which the groups do not tell from one around the text, and the walk judges the colours of a d1 glyph only in Normal.
+    if (sources.has('type3-glyph') && (paint.blendMode !== 'Normal' || paint.transparencyGroups.some(({ blendMode }) => blendMode !== 'Normal'))) {
       return { kind: 'refused', construct: 'text-transparency' };
     }
     // A text paint the walk could not resolve, as a Type 3 glyph whose procedure cannot be read, has no glyphs and is refused below for the walk's reason.
-    const glyphs = text && paint.mark !== 'unknown' ? glyphRefusal(paint.glyphs) : undefined;
+    const colour = paintedColour(paint);
+    const glyphs = text && colour !== undefined ? glyphRefusal(paint.glyphs) : undefined;
     if (glyphs !== undefined) {
       return { kind: 'refused', construct: glyphs };
     }
@@ -219,14 +246,14 @@ export class PageReader {
     if (paint.softMasked) {
       return { kind: 'refused', construct: 'soft-mask' };
     }
-    if (paint.mark === 'unknown' && paint.unknownBecause !== 'image-samples') {
+    if (paint.mark === 'unknown' && paint.unknownBecause !== 'image-samples' && paint.unknownBecause !== 'blend-mode') {
       return { kind: 'refused', construct: UNKNOWN_CONSTRUCT[paint.unknownBecause] };
     }
     if (paint.operation === 'image' || paint.operation === 'image-mask') {
       return this.raster(paint);
     }
-    // An unknown mark here is that of an image, which no other operation has.
-    if (paint.mark !== 'color') {
+    // A colour not resolved here is that of an image, which no other operation has.
+    if (colour === undefined) {
       return undefined;
     }
     // A fill or stroke whose operator has no current path paints nothing (8.5.3); a path not finite in page space is reported by the walk's warnings.
@@ -235,20 +262,20 @@ export class PageReader {
     if (shape === undefined || transform === undefined) {
       return undefined;
     }
-    const refusal = compositingRefusal(paint);
-    if (refusal !== undefined) {
-      return refusal;
+    const compositing = compositingOf(paint, this.pageGroup.knockout);
+    if ('construct' in compositing) {
+      return compositing;
     }
     const chain = this.surroundingsOf(paint);
     if (chain === undefined || (chain !== 'deep' && 'construct' in chain)) {
       return chain;
     }
-    const converted = convertColour(paint);
+    const converted = convertColour(paint, colour);
     if ('construct' in converted) {
       return { kind: 'refused', construct: converted.construct };
     }
-    const { paint: colour } = converted;
-    const approximations = this.blended(colour.kind, converted.approximations, paint);
+    const { paint: ink } = converted;
+    const approximations = this.blended(ink.kind, converted.approximations, paint);
     if (paint.operation === 'fill' || paint.operation === 'text-fill') {
       // A path without a segment, or glyphs without a contour, fill nothing (8.5.3.1), under any placement, so their colorant is not checked against the others.
       if (!shapeHasSegment(shape)) {
@@ -257,7 +284,7 @@ export class PageReader {
       if (chain === 'deep') {
         return DEEP_REFUSAL;
       }
-      return this.identified(colour) ? { kind: 'fill', chain, shape, paint: colour, approximations, overprint: paint.overprint, alpha } : SPOT_IDENTITY;
+      return this.identified(ink) ? { kind: 'fill', chain, shape, paint: ink, approximations, overprint: paint.overprint, ...compositing } : SPOT_IDENTITY;
     }
     const { line } = paint;
     if (line === undefined) {
@@ -275,16 +302,33 @@ export class PageReader {
     }
     // The fill and the stroke of one operator share their shape, and those of two operators do not.
     const oneOperator = fill?.shape === shape;
-    // ISO 32000-1:2008, 11.7.4.4: one operator that fills and strokes composites them as a group in which the stroke knocks the fill out. At equal alpha constants that is both in a group of that alpha, unless the constant is below 1 and the stroke alone overprints: in that group the stroke would leave the fill's plates, where Ghostscript knocks them out. An opaque stroke that does not overprint hides the fill below it either way. No item gives the others.
-    if (fill !== undefined && oneOperator && (fill.alpha === alpha ? alpha < 1 && paint.overprint && !fill.overprint : alpha < 1 || paint.overprint)) {
+    // ISO 32000-1:2008, 11.7.4.4: one operator that fills and strokes composites them as a group in which the stroke knocks the fill out. At equal alpha constants that is both in a group of that alpha, unless the constant is below 1 and the stroke alone overprints: in that group the stroke would leave the fill's plates, where Ghostscript knocks them out. An opaque stroke that does not overprint hides the fill below it either way, but for one in a blend mode other than Normal. No item gives the others.
+    const { alpha, blendMode } = compositing;
+    const blends = blendMode !== 'Normal';
+    if (
+      fill !== undefined &&
+      oneOperator &&
+      (blends || (fill.alpha === alpha ? alpha < 1 && paint.overprint && !fill.overprint : alpha < 1 || paint.overprint))
+    ) {
       return KNOCKOUT;
     }
-    // At alpha constants of 1, two operators painting one path in turn give what one gives.
-    const paired = fill?.alpha === alpha && (oneOperator || (alpha === 1 && sameShape(fill.shape, shape)));
-    const stroke: PageStroke = { kind: 'stroke', chain, shape, paint: colour, approximations, overprint: paint.overprint, alpha, line, transform, paired };
+    // At alpha constants of 1 in the Normal blend mode, two operators painting one path in turn give what one gives.
+    const paired = !blends && fill?.blendMode === 'Normal' && fill.alpha === alpha && (oneOperator || (alpha === 1 && sameShape(fill.shape, shape)));
+    const stroke: PageStroke = {
+      kind: 'stroke',
+      chain,
+      shape,
+      paint: ink,
+      approximations,
+      overprint: paint.overprint,
+      ...compositing,
+      line,
+      transform,
+      paired,
+    };
     // A stroke whose pen every placement refuses is written nowhere, so its colorant is not checked against the others. One left out as off the canvas or nested too deep still is, as a fill is, since that is known only once its placement is built.
-    const written = colour.kind === 'process' || this.matrices.some(matrix => typeof penUnder(stroke, matrix) !== 'string');
-    return !written || this.identified(colour) ? stroke : SPOT_IDENTITY;
+    const written = ink.kind === 'process' || this.matrices.some(matrix => typeof penUnder(stroke, matrix) !== 'string');
+    return !written || this.identified(ink) ? stroke : SPOT_IDENTITY;
   }
 
   // An image or image mask as a raster, read once for every paint that draws it. The walk qualifies no image's mark with its blend mode or transfer function, since it reads no colour, so the image's own are checked here.
@@ -296,9 +340,9 @@ export class PageReader {
     if (paint.image === undefined) {
       return { kind: 'refused', construct: 'inline-image' };
     }
-    const refusal = compositingRefusal(paint);
-    if (refusal !== undefined) {
-      return refusal;
+    const compositing = compositingOf(paint, this.pageGroup.knockout);
+    if ('construct' in compositing) {
+      return compositing;
     }
     if (paint.overprint) {
       return { kind: 'refused', construct: 'image-overprint' };
@@ -346,7 +390,7 @@ export class PageReader {
           image,
           mask: colour.mask,
           approximations: this.blended(spot === undefined ? 'process' : 'spot', colour.approximations, paint),
-          alpha: Math.min(1, paint.alphaConstant),
+          ...compositing,
           transform,
         }
       : SPOT_IDENTITY;
@@ -386,12 +430,13 @@ export class PageReader {
     return true;
   }
 
-  /** The containers of a draw, once the page is read: its clip nodes, and each transparency group drawn at an alpha below 1, or isolated around a paint that overprints, placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6). */
+  /** The containers of a draw, once the page is read: its clip nodes, and each transparency group drawn at an alpha below 1 or in a blend mode other than Normal, or isolated around what overprints or blends, placed after the node of the clip it is drawn under (ISO 32000-1:2008, 11.6.6). */
   containers(surroundings: Surroundings): Chain {
     let chain = this.chains.get(surroundings);
     if (chain === undefined) {
-      this.overprinted ??= overprintedGroups(this.draws);
-      chain = containersOf(surroundings, this.overprinted);
+      const { pageGroup } = this;
+      this.backdrops ??= backdropGroups(this.draws, pageGroup.isolated ? pageGroup : undefined);
+      chain = containersOf({ clip: surroundings.clip, groups: [pageGroup, ...surroundings.groups] }, this.backdrops);
       this.chains.set(surroundings, chain);
     }
     return chain;

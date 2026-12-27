@@ -1,11 +1,13 @@
 import type { ItemPoints } from '../geometry/itemPoints.ts';
 import type { AffineMatrix } from '../geometry/transform.ts';
-import type { ClipGroup, Item, PathGeometry, PathItem, RasterItem } from '../model/illustratorDocument.ts';
+import type { ClipGroup, Group, Item, PathGeometry, PathItem, RasterItem } from '../model/illustratorDocument.ts';
 import type { Chain, Container } from './clipChains.ts';
+import type { Compositing } from './pageDraws.ts';
 import type { PaintClip } from '@pdfwright/core/inspect';
 
 import { areaOf } from '../geometry/pathGeometry.ts';
 import { PAGE_NESTING } from '../page/pageNesting.ts';
+import { isCodedBlendMode } from '../syntax/blendModeCodes.ts';
 
 import { glyphClip, glyphPoints } from './convertText.ts';
 import { onCanvas } from './outlineBounds.ts';
@@ -13,6 +15,9 @@ import { onCanvas } from './outlineBounds.ts';
 // The area of a clip node, which a chain holds only with a path or glyphs enclosing some area.
 const clipArea = (node: PaintClip, matrix: AffineMatrix): PathGeometry =>
   (node.glyphs !== undefined ? glyphClip(node.glyphs, matrix) : node.path === undefined ? undefined : areaOf(node.path, matrix)) ?? { subpaths: [] };
+
+// A group's blend mode as the model holds it, left out where it is Normal, the default.
+const blended = (mode: string): Pick<Group, 'blendMode'> | null => (mode !== 'Normal' && isCodedBlendMode(mode) ? { blendMode: mode } : null);
 
 /** What one paint adds to a placement, built in steps so that nothing is mapped, scaled or permuted for a paint that is then refused. */
 export interface Paints {
@@ -65,11 +70,12 @@ export class PlacedTree {
     { containers, levels }: Chain,
     kind: 'path' | 'raster',
     { outlines: outlinesOf, dashLengths, itemsOf }: Paints,
-    alpha: number,
+    { alpha, blendMode }: Compositing,
   ): 'nesting-depth' | 'off-canvas' | undefined {
     const { root, inner, open, box, points } = this;
+    const grouped = alpha < 1 || blendMode !== 'Normal';
     // A path is drawn inside one q of its own, and a raster inside two, its own and the image operator's.
-    if (this.base + levels + PAGE_NESTING[kind] + (alpha < 1 ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
+    if (this.base + levels + PAGE_NESTING[kind] + (grouped ? PAGE_NESTING.group : 0) > PAGE_NESTING.levels) {
       return 'nesting-depth';
     }
     const outlines = outlinesOf();
@@ -111,12 +117,15 @@ export class PlacedTree {
       parent.push(
         'id' in container
           ? { kind: 'clipGroup', clip: this.areaOfNode(container).clip, items }
-          : { kind: 'group', opacity: Math.min(1, container.alpha), isolated: container.isolated, items },
+          : { kind: 'group', opacity: Math.min(1, container.alpha), isolated: container.isolated, ...blended(container.blendMode), items },
       );
       open.push({ container, items });
     }
-    // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a composites as a group holding it alone at opacity a.
-    (open.at(-1)?.items ?? inner).push(...itemsOf(outlines).map((item): Item => (alpha < 1 ? { kind: 'group', opacity: alpha, items: [item] } : item)));
+    // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a in a blend mode composites as a group holding it alone at opacity a in that mode. A blended raster's group is isolated, which changes nothing for one object that does not overprint, because Ghostscript 10.08.0 gives a raster with alpha other plates in Hue where the group is not.
+    const alone = kind === 'raster' && blendMode !== 'Normal' ? { isolated: true } : null;
+    (open.at(-1)?.items ?? inner).push(
+      ...itemsOf(outlines).map((item): Item => (grouped ? { kind: 'group', opacity: alpha, ...alone, ...blended(blendMode), items: [item] } : item)),
+    );
     return undefined;
   }
 

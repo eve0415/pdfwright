@@ -49,9 +49,13 @@ export type ConvertedPaint = Extract<Paint, { readonly kind: 'process' | 'spot' 
 // A paint's colour as the model holds it, with the approximations made, or the construct that refuses it.
 type Converted = { readonly paint: ConvertedPaint; readonly approximations: ReadonlyArray<Approximation> } | { readonly construct: RefusedConstruct };
 
+/** The colour a paint deposits before a blend mode mixes it with what lies below, where the walk resolves it. */
+export const paintedColour = (paint: GeometryPaint): PaintColor | undefined =>
+  paint.mark === 'color' || (paint.mark === 'unknown' && paint.unknownBecause === 'blend-mode') ? paint.color : undefined;
+
 /** The colour of a paint as the model holds it, or the construct that refuses it. */
-export const convertColour = (paint: GeometryPaint & { readonly mark: 'color' }): Converted => {
-  const { color: colour, overprint, overprintMode } = paint;
+export const convertColour = (paint: GeometryPaint, colour: PaintColor): Converted => {
+  const { overprint, overprintMode } = paint;
   const { space } = colour;
   const icc = space.family === 'ICCBased' && space.components === 4;
   const process = icc ? [...colour.components] : processCmyk(colour);

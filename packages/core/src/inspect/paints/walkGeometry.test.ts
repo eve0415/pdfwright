@@ -656,6 +656,7 @@ const withoutGeometry = ({
   cells: _cells,
   fullTintAlternate: _fullTint,
   alphaConstant: _alphaConstant,
+  ownBlendMode: _ownBlendMode,
   glyphs: _glyphs,
   ...paint
 }: GeometryPaint): PagePaint => paint;
@@ -1816,6 +1817,36 @@ describe('full-tint alternates and alpha constants', () => {
       ['fill', 0.5, 0.5, [], 'color'],
       ['stroke', 0.25, 0.25, [], 'color'],
       ['fill', 0.4, 0, [0], 'none'],
+    ]);
+  });
+
+  it("gives each paint its own blend mode, without its groups' or that of the paint drawing its tiling cell (11.3.5)", () => {
+    const objects = [
+      {
+        number: 103,
+        body: streamBody(
+          '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency>>/Resources<</ExtGState<</S<</BM/Screen>>>>>>',
+          '0 0 1 1 re f /S gs 0 0 1 1 re f',
+        ),
+      },
+      {
+        number: 105,
+        body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 0 5 5 re f'),
+      },
+      { number: 106, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4>>' },
+    ];
+    const page = {
+      content: '/M gs /A Do 0 0 1 1 re f /Pattern cs /P scn 0 0 4 4 re f',
+      resources: '/XObject<</A 103 0 R>>/Pattern<</P 105 0 R>>/ExtGState<</M<</BM/Multiply>>>>',
+      entries: '/Annots[106 0 R]',
+    };
+    const { paints } = walked(bytesOf(page, objects), { annotations: 'printable' });
+    expect(paints.map(paint => [paint.operation, paint.ownBlendMode, paint.blendMode])).toStrictEqual([
+      ['fill', 'Normal', 'Multiply'],
+      ['fill', 'Screen', 'Multiply'],
+      ['fill', 'Multiply', 'Multiply'],
+      ['fill', 'Normal', 'Multiply'],
+      ['annotation', 'Normal', 'Normal'],
     ]);
   });
 
