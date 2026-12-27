@@ -22,13 +22,16 @@ const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => (va
 const entries = (fields: Readonly<Record<string, PdfDirectObject>>) =>
   new PdfDictionaryEntries(Object.entries(fields).map(([name, value]) => [pdfName(name).bytes, value]));
 
-// ISO 32000-1:2008, Table 58 and 11.3.5.2, Table 136.
+// ISO 32000-1:2008, Table 58, 11.3.5.2, Table 136, and 11.6.3, which selects the first mode of an array that a reader recognises.
 describe('the compositing of a graphics state', () => {
   it.each<[string, Readonly<Record<string, PdfDirectObject>>, 'blendMode' | 'alpha' | 'softMask' | undefined]>([
     ['nothing', {}, undefined],
     ['opaque values', { BM: pdfName('Compatible'), ca: pdfInteger(1), CA: pdfReal(1), SMask: pdfName('None') }, undefined],
     ['a blend mode', { BM: pdfName('Multiply') }, 'blendMode'],
-    ['a blend mode after Normal in an array', { BM: pdfArray([pdfName('Normal'), pdfReference(1, 0)]) }, 'blendMode'],
+    ['a blend mode that is no standard one', { BM: pdfName('Multiplied') }, undefined],
+    ['a blend mode before Normal in an array', { BM: pdfArray([pdfReference(1, 0), pdfName('Normal')]) }, 'blendMode'],
+    ['a blend mode after one that is no standard one in an array', { BM: pdfArray([pdfName('Multiplied'), pdfReference(1, 0)]) }, 'blendMode'],
+    ['a blend mode after Normal in an array', { BM: pdfArray([pdfName('Normal'), pdfReference(1, 0)]) }, undefined],
     ['an array of opaque blend modes', { BM: pdfArray([pdfName('Normal'), pdfName('Compatible')]) }, undefined],
     ['an indirect fill alpha', { ca: pdfReference(2, 0) }, 'alpha'],
     ['a stroke alpha held as an exact length', { CA: pdfReal(pt(0.5)) }, 'alpha'],
@@ -43,7 +46,7 @@ describe('the compositing of a graphics state', () => {
 
   it.each([
     ['Normal alone', ['Normal', 'Compatible'], false],
-    ['a blend mode', ['Normal', 'Multiply'], true],
+    ['a blend mode', ['Multiply', 'Normal'], true],
   ] as const)('reads a BM array of %s that two states name once when its answer is kept', (_, names, transparent) => {
     const modes = pdfArray(names.map(name => pdfName(name)));
     const states = [entries({ BM: modes }), entries({ BM: modes, LW: pdfInteger(1) })];

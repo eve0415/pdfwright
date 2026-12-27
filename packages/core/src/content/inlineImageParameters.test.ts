@@ -17,6 +17,7 @@ it.each([
   ['F', 'Filter'],
   ['H', 'Height'],
   ['IM', 'ImageMask'],
+  ['Intent', 'Intent'],
   ['I', 'Interpolate'],
   ['W', 'Width'],
 ])('names the key %s, and its full name, %s', (abbreviation, name) => {

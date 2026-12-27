@@ -21,23 +21,54 @@ export interface Compositing {
   readonly softMask: boolean;
 }
 
-// ISO 32000-1:2008, 11.3.5.2, Table 136 makes Compatible the same as Normal.
-const isBlend = (name: PdfObject | undefined): boolean => name?.kind === 'name' && !nameEquals(name, 'Normal') && !nameEquals(name, 'Compatible');
+// ISO 32000-1:2008, 11.3.5, Tables 136 and 137: the standard blend modes.
+const BLEND_MODES = [
+  'Normal',
+  'Compatible',
+  'Multiply',
+  'Screen',
+  'Overlay',
+  'Darken',
+  'Lighten',
+  'ColorDodge',
+  'ColorBurn',
+  'HardLight',
+  'SoftLight',
+  'Difference',
+  'Exclusion',
+  'Hue',
+  'Saturation',
+  'Color',
+  'Luminosity',
+];
 
-/** Whether each BM array read names a mode that blends, by its items. */
+/** The standard blend mode a name gives, undefined for anything else. A name of any length, which many graphics state dictionaries may refer to, is compared without being decoded. */
+export const blendModeOf = (value: PdfObject | undefined): string | undefined => BLEND_MODES.find(mode => nameEquals(value, mode));
+
+// ISO 32000-1:2008, 11.3.5.2, Table 136 makes Compatible the same as Normal, which a mode that no reader recognises is drawn as.
+const isBlend = (mode: string | undefined): boolean => mode !== undefined && mode !== 'Normal' && mode !== 'Compatible';
+
+/** Whether the mode that each BM array read selects blends, by its items. */
 type BlendArrays = Map<ReadonlyArray<PdfDirectObject>, boolean>;
 
-// ISO 32000-1:2008, Table 58, BM: a name or an array of names.
+// ISO 32000-1:2008, Table 58, BM: a name or an array of names, of which 11.6.3 has a reader use "the first blend mode in the array that it recognizes", or Normal.
 const blends = (state: PdfDictionaryEntries, deref: Deref, known?: BlendArrays): boolean => {
   const mode = deref(state.get(BLEND_MODE));
   if (mode?.kind !== 'array') {
-    return isBlend(mode);
+    return isBlend(blendModeOf(mode));
   }
   let answer = known?.get(mode.items);
   if (answer === undefined) {
     // Content can select one state any number of times, and any number of states can name one array.
     chargeItems(mode.items.length);
-    answer = mode.items.some(item => isBlend(deref(item)));
+    let selected: string | undefined;
+    for (const item of mode.items) {
+      selected = blendModeOf(deref(item));
+      if (selected !== undefined) {
+        break;
+      }
+    }
+    answer = isBlend(selected);
     known?.set(mode.items, answer);
   }
   return answer;
@@ -51,7 +82,7 @@ const masked = (state: PdfDictionaryEntries, deref: Deref): boolean => {
   return mask !== undefined && mask.kind !== 'null' && !nameEquals(mask, 'None');
 };
 
-/** What a graphics state parameter dictionary sets that composites (ISO 32000-1:2008, Table 58): a blend mode other than Normal and Compatible, alone or among the names of an array, a constant alpha below 1, or a soft mask other than None. Charges the running operation for each item of a BM array. */
+/** What a graphics state parameter dictionary sets that composites (ISO 32000-1:2008, Table 58): a standard blend mode other than Normal and Compatible, alone or as the first standard one of an array, a constant alpha below 1, or a soft mask other than None. Charges the running operation for each item of a BM array. */
 export const stateCompositing = (state: PdfDictionaryEntries, deref: Deref): Compositing => ({
   blendMode: blends(state, deref),
   alpha: translucent(state, deref),

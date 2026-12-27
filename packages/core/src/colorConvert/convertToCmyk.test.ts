@@ -27,6 +27,7 @@ import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../pdfx/writeOutputIntent.ts';
 import { renderPage } from '../render/renderPage.ts';
+import { serializeObject } from '../serialize/serializeObject.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { gammaCurveTag, iccProfileBytes, parametricCurveTag, rgbProfileWithCurve, withMalformedCopyright } from '../testing/iccProfileBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
@@ -921,6 +922,60 @@ describe('forms drawn from converted pages', () => {
     },
   );
 
+  // ISO 32000-1:2008, 8.6.5.8 and 8.10.1: the colour that a form starts with is painted under the intent that the form selects.
+  describe('that select a rendering intent', () => {
+    const FORM = '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources';
+    const paint = '0 0 10 10 re B';
+    // The fill and stroke operators that the colours of `colors` become under `intent`.
+    const under = (intent: string, colors: string): string => {
+      const document = loadDocument(documentBytes([{ resources: '', content: `/${intent} ri ${colors} ${paint}` }], []));
+      convertToCmyk(document, cmykOptions);
+      const contents = entryAt(document, document.page(0).reference, ['Contents']);
+      const text = contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : '';
+      return text.replace(`/${intent} ri `, '').replace(` ${paint}`, '');
+    };
+    const colors = '0.9 0.9 1 rg 0.2 0.9 0.4 RG';
+    const again = (intent: string, of: string): string => under(intent, of).replace(' k ', ' k\n');
+
+    it('give the colours that they start with again under it, and restore them with Q', () => {
+      const form = { number: 5, body: streamBody(`${FORM}<<>>`, `q /RelativeColorimetric ri ${paint} Q ${paint} /Perceptual ri 0 g ${paint}`) };
+      const document = loadDocument(documentBytes([{ resources: '/XObject<</Fm 5 0 R>>', content: `/AbsoluteColorimetric ri ${colors} /Fm Do` }], [form]));
+      convertToCmyk(document, cmykOptions);
+      expect(under('RelativeColorimetric', colors)).not.toBe(under('AbsoluteColorimetric', colors));
+      const { names, text } = drawnForms(document);
+      expect([names, text('Fm')]).toStrictEqual([
+        ['Fm'],
+        `q /RelativeColorimetric ri\n${again('RelativeColorimetric', colors)} ${paint} Q ${paint} /Perceptual ri\n${again('Perceptual', colors)} 0 g ${paint}`,
+      ]);
+    });
+
+    it('do so through a form that draws them, as a copy for each colour, while a form that selects none is one', () => {
+      const objects = [
+        { number: 5, body: streamBody(`${FORM}<</XObject<</Inner 6 0 R>>/ExtGState<</Rel<</RI/RelativeColorimetric>>>>>>`, '/Inner Do') },
+        { number: 6, body: streamBody(`${FORM}<</ExtGState<</Rel<</RI/RelativeColorimetric>>>>>>`, `/Rel gs ${paint}`) },
+        { number: 7, body: streamBody(`${FORM}<<>>`, paint) },
+      ];
+      const others = colors.replace('0.9 0.9 1', '0.5 0.7 1');
+      const document = loadDocument(
+        documentBytes(
+          [{ resources: '/XObject<</Fm 5 0 R/Plain 7 0 R>>', content: `/AbsoluteColorimetric ri ${colors} /Fm Do /Plain Do ${others} /Fm Do /Plain Do` }],
+          objects,
+        ),
+      );
+      expect(convertToCmyk(document, cmykOptions).forms.clones).toBe(2);
+      const page = document.page(0).reference;
+      const text = entryAt(document, page, ['Contents']);
+      const [first = '', , second = ''] = [...(text?.kind === 'reference' ? streamText(document, text.objectNumber) : '').matchAll(/\/(\w+) Do/gu)].map(
+        ([, name = '']) => name,
+      );
+      const inner = [first, second].map(name => {
+        const drawn = entryAt(document, page, ['Resources', 'XObject', name, 'Resources', 'XObject', 'Inner']);
+        return drawn?.kind === 'reference' ? streamText(document, drawn.objectNumber) : undefined;
+      });
+      expect(inner).toStrictEqual([colors, others].map(of => `/Rel gs\n${again('RelativeColorimetric', of)} ${paint}`));
+    });
+  });
+
   // ISO 32000-1:2008, 8.9.6.2: an image mask has no colour space.
   it('converts a page and a form that each paint an inline image mask, which stays as it is', () => {
     const mask = 'BI /W 8 /H 1 /IM true /BPC 1 ID \u000F EI';
@@ -937,6 +992,29 @@ describe('forms drawn from converted pages', () => {
       `${pageCmyk('rg', '0.2 0.4 0.6')}k ${mask} /Fm Do`,
       `${pageCmyk('rg', '0.9 0.5 0.1')}k ${mask}`,
     ]);
+  });
+
+  // ISO 32000-1:2008, 8.9.7, Table 93: these entries mean what they mean in an image dictionary, however the image is written.
+  it('gives an image XObject that a page or form moves an inline image to the entries its samples are read and drawn by', () => {
+    const kept = 'BI /W 1 /H 1 /BPC 8 /CS /RGB /F /DCT /DP <</ColorTransform 0>> /D [1 0 0 0.5 1 0] /I true /Intent /Saturation ID x EI';
+    const moved = `BI /W 40 /H 40 /BPC 8 /CS /RGB /D [1 0 0 0.5 1 0] /I true /Intent /Saturation /F /AHx ID ${'ff0000'.repeat(1600)}> EI`;
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: '/XObject<</Fm 5 0 R>>', content: `${kept} ${moved} /Fm Do` }],
+        [{ number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', `${moved} ${kept}`) }],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const entries = (holder: PdfDirectObject, name: string): Array<string> =>
+      ['Filter', 'DecodeParms', 'Decode', 'Interpolate', 'Intent'].map(key => {
+        const value = entryAt(document, holder, ['Resources', 'XObject', name, key]);
+        return value === undefined ? '-' : latin1Text(serializeObject(value, { fractionDigits: 1 }));
+      });
+    const keptEntries = ['/DCTDecode', '<</ColorTransform 0>>', '[1 0 0 0.5 1 0]', 'true', '/Saturation'];
+    const movedEntries = ['/FlateDecode', '-', '-', 'true', '-'];
+    const page = document.page(0).reference;
+    expect([entries(page, 'PWIM0'), entries(page, 'PWIM1')]).toStrictEqual([keptEntries, movedEntries]);
+    expect([entries(pdfReference(5, 0), 'PWIM0'), entries(pdfReference(5, 0), 'PWIM1')]).toStrictEqual([movedEntries, keptEntries]);
   });
 
   it('leaves no RGB in inline images that name DeviceRGB, CalRGB and Indexed resources in a page and a form', () => {
@@ -1336,6 +1414,20 @@ describe('inline images that write a key more than once', () => {
     expect(inlineColors(other).source).not.toStrictEqual(alone.source);
   });
 });
+
+// What converting an image of 64 pixels that take `colors` in turn is charged, in a luminosity mask whose group is in an ICCBased RGB space and becomes gray.
+const chargedMaskImage = (colors: ReadonlyArray<string>): number => {
+  const row = Array.from({ length: 64 }, (_, pixel) => colors[pixel % colors.length] ?? '').join('');
+  const objects = [
+    { number: 6, body: maskGroup('/XObject<</Im 9 0 R>>', '/Im Do').body.replace('/CS/DeviceRGB', '/CS[/ICCBased 5 0 R]') },
+    { number: 5, body: streamBody('/N 3', latin1Text(srgbBytes)) },
+    { number: 9, body: streamBody('/Type/XObject/Subtype/Image/Width 64/Height 1/BitsPerComponent 8/ColorSpace[/ICCBased 5 0 R]', row) },
+  ];
+  const document = loadDocument(documentBytes([maskPage], objects));
+  const budget = createBudget([document]);
+  budget.run(() => convertToCmyk(document, { ...cmykOptions, luminosityGroups: 'gray' }));
+  return budget.processedBytes.spent;
+};
 
 describe('luminosity soft masks', () => {
   // ISO 32000-1:2008, 11.6.5.2, Table 144: a Luminosity soft mask derives its values from its group, which becomes DeviceGray, so red, green and blue paint becomes 0.3, 0.59 and 0.11 gray.
@@ -2040,6 +2132,38 @@ describe('luminosity soft masks', () => {
     expect(convertTransparencyGroups(document, { sourceRgbProfile: parseIccProfile(srgbBytes), outputProfile: parseIccProfile(fograBytes) }).groups).toBe(1);
   });
 
+  // A JP2 file (ISO/IEC 15444-1, Annex I) of its signature and a colr box that names sRGB, which the first filter decodes (ISO 32000-1:2008, 7.4.1).
+  it('refuses an RGB JPX image without a ColorSpace that an RGB luminosity mask draws behind an ASCII filter', () => {
+    const jp2 = '0000000c6a5020200d0a870a000000176a7032680000000f636f6c7201000000000010>';
+    const image = { number: 9, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/Filter[/ASCIIHexDecode/JPXDecode]', jp2) };
+    const document = loadDocument(documentBytes([maskPage], [maskGroup('/XObject<</Im 9 0 R>>', '/Im Do'), image]));
+    expect(refusal(document, cmykOptions).error).toMatchObject({ name: 'UnsupportedFeatureError', reason: 'luminosity-compressed-rgb-image' });
+  });
+
+  // ISO 32000-1:2008, 8.10.1: a form starts in the graphics state at the Do that draws it, colour spaces included.
+  it('converts the colours that a form of an RGB luminosity mask gives in the space it starts in', () => {
+    const form = {
+      number: 9,
+      body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0 1 0 sc 1 0 0 SC 0 0 9 9 re B .25 g .5 sc 1 G .75 SC'),
+    };
+    const document = loadDocument(
+      documentBytes(
+        [maskPage],
+        [maskGroup('/ColorSpace<</Source/DeviceRGB>>/XObject<</F 9 0 R>>', '/Source cs /DeviceRGB CS /F Do /DeviceGray cs .5 sc 0 0 9 9 re f'), form],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    expect([streamText(document, 6), latin1Text(maskResource(document, 'XObject', 'F').data ?? new Uint8Array())]).toStrictEqual([
+      '/DeviceGray cs /DeviceGray CS /F Do /DeviceGray cs .5 sc 0 0 9 9 re f',
+      '0.59 g 0.3 G 0 0 9 9 re B .25 g .5 sc 1 G .75 SC',
+    ]);
+  });
+
+  it('charges an image that an ICCBased RGB luminosity mask draws 32 bytes for each pixel of another colour than the one before', () => {
+    // Both images are 192 bytes in the file and one row of 64 in the gray one.
+    expect(chargedMaskImage(['abc', 'def']) - chargedMaskImage(['abc'])).toBe(63 * 32);
+  });
+
   const alphaPage = { resources: '/ExtGState<</GS<</SMask<</S/Alpha/G 6 0 R>>>>>>', content: '/GS gs 0 0 10 10 re f' };
 
   // ISO 32000-1:2008, 8.8: the name of a Do operator can name an image as well as a form.
@@ -2243,6 +2367,136 @@ const streamsBy = (document: LoadedDocument, key: string): { having: Array<numbe
   }
   return { having, without };
 };
+
+// What conversion makes of an operator that needs overprint mode 0.
+const bracketed = (paint: string): string => `/PWOPM0 gs\n${paint}\n/PWOPM1 gs`;
+
+// A Font category whose F is a Type 3 font with the glyph procedure `glyph` for A.
+const oneGlyphFont = (glyph: number): string =>
+  `/Font<</F<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</A ${String(glyph)} 0 R>>/Encoding<</Differences[65/A]>>/FirstChar 65/LastChar 65/Widths[1]/Resources<<>>>>>>`;
+
+// ISO 32000-1:2008, 9.3.6: no text rendering mode but 3 has any effect on text in a Type 3 font, whose glyphs paint as their own operators do (9.6.5); 8.6.7: overprint mode 1 leaves the ink below a component written as 0, which a converted colour must not.
+describe('text in a Type 3 font under overprint mode 1', () => {
+  const OVERPRINT = '/ExtGState<</On<</OP true/op true/OPM 1>>>>';
+  // What the page content and the glyphs A and B become where the content shows text with the fill `0 0 0 rg`, whose conversion has zeros, and the stroke `1 0 0 0 K`, whose zeros the document gives.
+  const shown = (content: string, glyphs: { readonly A: string; readonly B?: string }, procedures = '/A 6 0 R/B 7 0 R') => {
+    const font = `<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<${procedures}>>/Encoding<</Differences[65/A/B]>>/FirstChar 65/LastChar 66/Widths[1 1]/Resources<<>>>>`;
+    const document = loadDocument(
+      documentBytes(
+        [{ resources: `${OVERPRINT}/Font<</F 5 0 R>>`, content: `/On gs 0 0 0 rg 1 0 0 0 K /F 1 Tf ${content}` }],
+        [
+          { number: 5, body: font },
+          { number: 6, body: streamBody('', glyphs.A) },
+          { number: 7, body: streamBody('', glyphs.B ?? '1 0 d0') },
+        ],
+      ),
+    );
+    convertToCmyk(document, cmykOptions);
+    const contents = entryAt(document, document.page(0).reference, ['Contents']);
+    const text = contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : '';
+    return { text: text.replace('/On gs 0 0 0 1 k 1 0 0 0 K /F 1 Tf ', ''), glyph: streamText(document, 6) };
+  };
+  const square = '0 0 1 1 re';
+
+  it.each([
+    { paints: 'a DeviceCMYK colour of its own', glyph: `1 0 d0 .2 0 0 0 k ${square} f`, bracket: false },
+    { paints: 'nothing', glyph: '1 0 d0', bracket: false },
+    { paints: 'the fill it starts with', glyph: `1 0 d0 ${square} f`, bracket: true },
+    { paints: 'the stroke it starts with', glyph: `1 0 d0 ${square} S`, bracket: false },
+    { paints: 'a shape filled', glyph: `1 0 0 0 1 1 d1 .2 0 0 0 k ${square} f`, bracket: true },
+    { paints: 'a shape stroked', glyph: `1 0 0 0 1 1 d1 ${square} S`, bracket: false },
+  ])('is bracketed where a glyph that paints $paints needs it: $bracket', ({ glyph, bracket }) => {
+    for (const mode of [0, 1, 2]) {
+      const { text, glyph: written } = shown(`${String(mode)} Tr (A) Tj`, { A: glyph });
+      expect([text, written]).toStrictEqual([`${String(mode)} Tr ${bracket ? bracketed('(A) Tj') : '(A) Tj'}`, glyph]);
+    }
+  });
+
+  it('is bracketed for a colour that a glyph sets and conversion gives a zero, for the strings that show the glyph alone', () => {
+    const glyph = `1 0 d0 0 0 0 rg ${square} f`;
+    const { text, glyph: written } = shown('(B) Tj (AB) Tj 3 Tr (A) Tj', { A: glyph });
+    expect([text, written]).toStrictEqual([`(B) Tj ${bracketed('(AB) Tj')} 3 Tr (A) Tj`, glyph.replace('0 0 0 rg', '0 0 0 1 k')]);
+  });
+
+  it.each([
+    { paints: 'both with its fill and in DeviceCMYK', content: '(A) Tj', glyphs: { A: `1 0 d0 ${square} f .2 0 0 0 k ${square} f` } },
+    { paints: 'with its fill beside one in DeviceCMYK', content: '(AB) Tj', glyphs: { A: `1 0 d0 ${square} f`, B: `1 0 d0 .2 0 0 0 k ${square} f` } },
+  ])('is refused where one operator shows a glyph that paints $paints', ({ content, glyphs }) => {
+    expect(() => shown(content, glyphs)).toThrow(expect.objectContaining({ name: 'ValidationError', reason: 'overprint-mode-change' }));
+  });
+
+  it('is bracketed in a form without Resources on the page whose font of that name needs it alone', () => {
+    const pages = [6, 7].map(glyph => ({ resources: `${OVERPRINT}${oneGlyphFont(glyph)}/XObject<</Fm 5 0 R>>`, content: '/On gs 0 0 0 rg /Fm Do' }));
+    const document = loadDocument(
+      documentBytes(pages, [
+        { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 9 9]', '/F 1 Tf (A) Tj') },
+        { number: 6, body: streamBody('', `1 0 d0 .2 0 0 0 k ${square} f`) },
+        { number: 7, body: streamBody('', `1 0 d0 ${square} f`) },
+      ]),
+    );
+    convertToCmyk(document, cmykOptions);
+    const forms = [0, 1].map(index => {
+      const form = entryAt(document, document.page(index).reference, ['Resources', 'XObject', 'Fm']);
+      return form?.kind === 'reference' ? streamText(document, form.objectNumber) : undefined;
+    });
+    expect(forms).toStrictEqual(['/F 1 Tf (A) Tj', `/F 1 Tf ${bracketed('(A) Tj')}`]);
+  });
+});
+
+interface Everywhere {
+  readonly groups: ConversionReport['groups'];
+  readonly content: string | undefined;
+  readonly resources: Expanded;
+}
+
+// The converted content of a page that takes DeviceRGB, written as `space`, in each place that names a colour space, and what its resources hold besides ColorSpace, which keeps the spaces.
+const deviceEverywhere = (space: string, defaults: string): Everywhere => {
+  const uncoloured = streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 10 10]/XStep 10/YStep 10/Resources<<>>', '0 0 5 5 re f');
+  const image = streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace ${space}`, 'Az0');
+  const shading = `<</ShadingType 2/ColorSpace ${space}/Coords[0 0 10 0]/Function${exponential('1 0 0', '0 1 0.5')}>>`;
+  const group = `/Group<</S/Transparency/CS ${space}>>`;
+  const document = loadDocument(
+    documentBytes(
+      [
+        {
+          resources: `/ColorSpace<</S ${space}/U[/Pattern ${space}]${defaults}>>/Pattern<</P 5 0 R>>/XObject<</Im 6 0 R/Fm 7 0 R>>/Shading<</Sh ${shading}>>/ExtGState<</M<</SMask<</S/Luminosity/G 8 0 R/BC[1 0 0]>>>>>>`,
+          content: `/S cs .2 .4 .7 sc 0 0 9 9 re f /U cs .7 .4 .2 /P scn 0 0 9 9 re f BI/W 1/H 1/BPC 8/CS/S ID abc EI /Im Do /Fm Do /Sh sh /M gs 0 0 9 9 re f`,
+        },
+      ],
+      [
+        { number: 5, body: uncoloured },
+        { number: 6, body: image },
+        { number: 7, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 9 9]${group}/Resources<<>>`, '1 0 0 rg 0 0 5 5 re f') },
+        {
+          number: 8,
+          body: streamBody(
+            `/Type/XObject/Subtype/Form/BBox[0 0 9 9]${group}/Resources<</XObject<</Im 6 0 R>>/Shading<</Sh ${shading}>>>>`,
+            `0 1 0 rg 0 0 5 5 re f /Im Do /Sh sh BI/W 1/H 1/BPC 8/CS ${space.replace('Device', '')} ID abc EI`,
+          ),
+        },
+      ],
+    ),
+  );
+  const { groups } = convertToCmyk(document, cmykOptions);
+  const page = document.page(0);
+  const contents = entryAt(document, page.reference, ['Contents']);
+  const resources = expanded(
+    document,
+    pdfDictionary(new PdfDictionaryEntries([...page.resources().entries()].filter(([key]) => latin1Text(key) !== 'ColorSpace'))),
+  );
+  return { groups, content: contents?.kind === 'reference' ? streamText(document, contents.objectNumber) : undefined, resources };
+};
+
+// ISO 32000-1:2008, 8.6.3: a colour space without parameters "may be specified simply by its name" or by the array that holds it.
+describe('a device space written as an array of its name alone', () => {
+  it.each([
+    { name: 'the source profile', defaults: '' },
+    { name: 'a DefaultRGB', defaults: '/DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 1 1.8]>>]' },
+  ])('converts as the name alone does through $name', ({ defaults }) => {
+    // The spaces keep the lengths of the source streams alike.
+    expect(deviceEverywhere('[/DeviceRGB]', defaults)).toStrictEqual(deviceEverywhere('/DeviceRGB  ', defaults));
+  });
+});
 
 // ISO 32000-1:2008, 7.3.8.2, Table 5: DL counts the decoded bytes of the data its dictionary describes.
 describe('streams that give the length of their decoded data', () => {

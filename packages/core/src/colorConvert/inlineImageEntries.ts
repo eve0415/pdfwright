@@ -23,6 +23,12 @@ export interface InlineEntries {
   readonly filterDictionary: () => PdfDictionaryEntries;
 }
 
+/** The entry that keeps the interpolation of an inline image in one written in its place (ISO 32000-1:2008, 8.9.5.3), or no text for one that has none. */
+export const interpolateText = (entries: InlineEntries): string => {
+  const interpolate = entries.value('Interpolate');
+  return interpolate?.kind === 'boolean' && interpolate.value ? ' /I true' : '';
+};
+
 /** Reads the parameters of `image`, which are pairs of a name and a value; `what` names the image in the errors. */
 export const inlineEntries = (image: InlineImage<MemoryStreamBytes>, what: string): InlineEntries => {
   const invalid = (detail: string): never => {

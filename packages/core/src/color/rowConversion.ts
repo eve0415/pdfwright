@@ -1,5 +1,35 @@
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { optionalCurrentMeter } from '../operation/operation.ts';
+
+// CWE-770: an evaluation took 370 to 520 ns on Node 26, as inflating 75 to 100 bytes does. The charge is less than half of that, because a grainy photograph evaluates a colour for every other pixel, which 64 bytes for each byte of its file, the default allowance of an operation, have to take in.
+const EVALUATION_BYTES = 32;
+// The evaluations charged together, some 2 ms of them, so that a row of any width asks the budget as it goes on.
+const CHARGED_TOGETHER = 4096;
+
+/** Charges the running operation, if any, for `count` colours that a profile was evaluated for. */
+export const chargeEvaluations = (count: number): void => {
+  optionalCurrentMeter()?.charge(count * EVALUATION_BYTES);
+};
+
+/** Charges the colours that converting one row of pixels evaluates to the running operation, if any, a few thousand at a time. */
+export class EvaluationCharge {
+  private pending = 0;
+
+  /** Counts one evaluated colour. */
+  add(): void {
+    this.pending++;
+    if (this.pending === CHARGED_TOGETHER) {
+      this.end();
+    }
+  }
+
+  /** Charges those not charged yet. */
+  end(): void {
+    chargeEvaluations(this.pending);
+    this.pending = 0;
+  }
+}
 
 export interface RowConverters {
   readonly convertRow8: (input: Uint8Array, output: Uint8Array, pixels: number) => void;
@@ -43,6 +73,7 @@ export const createRowConverters = (
     convertRow8(input, output, pixels) {
       validate(input.length, output.length, pixels);
       const cache = inputChannels === 3 && outputChannels === 4 ? (rowCache ??= createRowCache()) : undefined;
+      const charge = new EvaluationCharge();
       for (let pixel = 0; pixel < pixels; pixel++) {
         const source = pixel * inputChannels;
         const destination = pixel * outputChannels;
@@ -63,6 +94,7 @@ export const createRowConverters = (
           inputPixel[channel] = (input[source + channel] ?? 0) / 255;
         }
         convert(inputPixel, outputPixel);
+        charge.add();
         for (let channel = 0; channel < outputChannels; channel++) {
           output[destination + channel] = Math.round((outputPixel[channel] ?? 0) * 255);
         }
@@ -75,20 +107,30 @@ export const createRowConverters = (
             (output[destination + 3] ?? 0);
         }
       }
+      charge.end();
     },
     convertRow16(input, output, pixels) {
       validate(input.length, output.length, pixels);
+      const charge = new EvaluationCharge();
       for (let pixel = 0; pixel < pixels; pixel++) {
         const source = pixel * inputChannels;
         const destination = pixel * outputChannels;
+        // A pixel of the colour before it takes what that one gave, so that a flat area costs one evaluation.
+        let evaluate = pixel === 0;
         for (let channel = 0; channel < inputChannels; channel++) {
-          inputPixel[channel] = (input[source + channel] ?? 0) / 65_535;
+          const value = input[source + channel] ?? 0;
+          evaluate ||= value !== input[source + channel - inputChannels];
+          inputPixel[channel] = value / 65_535;
         }
-        convert(inputPixel, outputPixel);
+        if (evaluate) {
+          convert(inputPixel, outputPixel);
+          charge.add();
+        }
         for (let channel = 0; channel < outputChannels; channel++) {
           output[destination + channel] = Math.round((outputPixel[channel] ?? 0) * 65_535);
         }
       }
+      charge.end();
     },
   };
 };

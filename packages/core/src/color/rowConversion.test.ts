@@ -1,7 +1,9 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter, withOperation } from '../operation/operation.ts';
 import { allocatedLengths } from '../testing/allocatedLengths.ts';
+import { inOperation } from '../testing/inOperation.ts';
 
 import { createColorTransform } from './createColorTransform.ts';
 import { createRowConverters } from './rowConversion.ts';
@@ -107,6 +109,68 @@ describe('colour row conversion', () => {
     const output = new Uint8Array(16);
     convertRow8(Uint8Array.from(pixels), output, 4);
     expect({ conversions, output: [...output] }).toStrictEqual({ conversions: 2, output: [...inks, ...inks, ...inks, ...inks] });
+  });
+});
+
+/** The components of `pixels` pixels that take the colours of `colors` in turn. */
+const inTurn = (colors: ReadonlyArray<ReadonlyArray<number>>, pixels: number): Array<number> =>
+  Array.from({ length: pixels }, (_, pixel) => colors[pixel % colors.length] ?? []).flat();
+
+// Evaluating a colour through two profiles takes far longer than reading a pixel, so that is what a row is charged for, beside what reading the image is.
+describe('the processed bytes that a row is charged', () => {
+  const PIXELS = 10_000;
+  const RED = [255, 0, 0];
+  const BLUE = [0, 0, 255];
+  // Two colours of one cache slot, 40503, each of which takes the other's place.
+  const RIVALS = [
+    [0, 0, 1],
+    [0, 197, 118],
+  ];
+
+  it.each([
+    { name: '8-bit pixels of two colours that the cache holds', bits: 8, colors: [RED, BLUE], evaluated: 2 },
+    { name: '8-bit pixels of two colours that take each other out of the cache', bits: 8, colors: RIVALS, evaluated: PIXELS },
+    { name: '16-bit pixels of one colour', bits: 16, colors: [RED], evaluated: 1 },
+    { name: '16-bit pixels of two colours in turn', bits: 16, colors: [RED, BLUE], evaluated: PIXELS },
+  ])('are 32 for each colour evaluated, for $name', ({ bits, colors, evaluated }) => {
+    const samples = inTurn(colors, PIXELS);
+    const used = inOperation(() => {
+      const { convertRow8, convertRow16 } = rgbToCmyk();
+      if (bits === 8) {
+        convertRow8(Uint8Array.from(samples), new Uint8Array(PIXELS * 4), PIXELS);
+      } else {
+        convertRow16(Uint16Array.from(samples), new Uint16Array(PIXELS * 4), PIXELS);
+      }
+      return currentMeter().used;
+    });
+    expect(used).toBe(32 * evaluated);
+  });
+
+  it('are charged as a long row goes on, so that a budget stops it within a few thousand colours of its end', () => {
+    const { convert, inputChannels, outputChannels } = rgbToCmyk();
+    let conversions = 0;
+    const { convertRow8 } = createRowConverters(
+      (input, output) => {
+        conversions++;
+        convert(input, output);
+      },
+      inputChannels,
+      outputChannels,
+    );
+    const row = Uint8Array.from(inTurn(RIVALS, PIXELS));
+    const run = (): void => {
+      withOperation([], { maxProcessedBytes: 32, maxImageBytes: 0 }, () => {
+        convertRow8(row, new Uint8Array(PIXELS * 4), PIXELS);
+      });
+    };
+    expect(run).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+    expect(conversions).toBe(4096);
+  });
+
+  it('are none outside an operation', () => {
+    const output = new Uint8Array(4);
+    rgbToCmyk().convertRow8(Uint8Array.from(RED), output, 1);
+    expect([...output]).toStrictEqual([...inks]);
   });
 });
 

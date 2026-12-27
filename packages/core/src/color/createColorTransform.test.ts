@@ -311,8 +311,8 @@ describe('converted values', () => {
   it.each(
     [0, 1, 2].flatMap(axis =>
       [
-        { by: 0.009, white: true },
-        { by: 0.011, white: false },
+        { by: 0.0019, white: true },
+        { by: 0.0021, white: false },
       ].flatMap(({ by, white }) => [
         { axis, by, white },
         { axis, by: -by, white },
@@ -336,9 +336,25 @@ describe('converted values', () => {
     expect(largestDifference(output, white ? [0, 0, 0, 0] : encoded)).toBeLessThan(1e-9);
   });
 
-  // The sRGB primaries under D65 as producers write them, with four decimals, adapted to D50.
-  it('maps CalRGB white under a WhitePoint other than D50 to exactly no ink', () => {
-    const matrix = [0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505] as const;
+  // The colours (1, 1, 1) of one space and (0.5, 1, 1) of another are the same XYZ, which is 0.009 below the D50 WhitePoint of both on X alone.
+  it('converts two CalRGB colours of one XYZ alike, also where one is a maximum near its WhitePoint', () => {
+    const columns = [0.1, 0.2, 0.3, 0.5, 0.3, 0.2642, 0.4, 0.3249] as const;
+    const from = (red: number): CalRgbSource => ({
+      kind: 'calRGB',
+      whitePoint: D50,
+      gamma: [1, 1, 1],
+      matrix: [0.391 * red, columns[0] * red, columns[1] * red, columns[2], columns[3], columns[4], columns[5], columns[6], columns[7]],
+    });
+    const whole = converted(from(1), destination(), relative, [1, 1, 1]);
+    expect(largestDifference(whole, converted(from(2), destination(), relative, [0.5, 1, 1]))).toBeLessThan(1e-12);
+    expect(Math.max(...whole)).toBeGreaterThan(0.001);
+  });
+
+  // The sRGB primaries under D65 as producers write them, adapted to D50.
+  it.each([
+    { decimals: 'four', matrix: [0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505] },
+    { decimals: 'three', matrix: [0.412, 0.213, 0.019, 0.358, 0.715, 0.119, 0.18, 0.072, 0.951] },
+  ] as const)('maps CalRGB white under a WhitePoint other than D50 and a Matrix of $decimals decimals to exactly no ink', ({ matrix }) => {
     const calibrated: ColorSource = { kind: 'calRGB', whitePoint: { x: 0.9505, y: 1, z: 1.089 }, gamma: [2.2, 2.2, 2.2], matrix };
     expect(converted(calibrated, destination(), relative, [1, 1, 1])).toStrictEqual([0, 0, 0, 0]);
   });

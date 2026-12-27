@@ -166,4 +166,4 @@
  * They include `renderPage` of a soft mask whose direct transfer function counts just under the bound on a function's build and names a calculator stream, refused at the stream's object, and, in the shading and tint figures, the values each shading's build reads.
  * They include `walkGeometry`, at a `parsedObjectCacheBytes` of 0, of a page that draws an image twice in a device space that a Default colour space replaces, whose dictionaries are read once.
  */
-export const CHARGE_REVISION: number = 130;
+export const CHARGE_REVISION: number = 131;

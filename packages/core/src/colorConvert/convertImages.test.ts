@@ -420,11 +420,11 @@ const keptJpeg = (space: string, resources: string): readonly [string | undefine
 };
 
 describe('the colour space of a kept RGB JPEG', () => {
-  it.each(['/DeviceRGB', '6 0 R'])('is made the source profile when the image gives it as %s', space => {
+  it.each(['/DeviceRGB', '6 0 R', '[/DeviceRGB]', '[6 0 R]'])('is made the source profile when the image gives it as %s', space => {
     expect(keptJpeg(space, '')).toStrictEqual(['added', [pdfName('ICCBased'), srgbBytes.length]]);
   });
 
-  it.each(['/DeviceRGB', '6 0 R'])('is made the CalRGB DefaultRGB of the resources when the image gives it as %s', space => {
+  it.each(['/DeviceRGB', '6 0 R', '[/DeviceRGB]', '[6 0 R]'])('is made the CalRGB DefaultRGB of the resources when the image gives it as %s', space => {
     expect(keptJpeg(space, '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>')).toStrictEqual(['added', [pdfName('CalRGB'), undefined]]);
   });
 });
@@ -436,8 +436,9 @@ const jp2 = (space: number): Uint8Array =>
   );
 
 // What converting two pages that draw one JPX image without a ColorSpace reports, and whether it leaves the image's data as it was.
-const untaggedJpx = (space: number, options: { readonly compressedRgbImages?: 'refuse' } = {}) => {
-  const data = jp2(space);
+const untaggedJpx = (space: number, options: { readonly compressedRgbImages?: 'refuse'; readonly hex?: boolean } = {}) => {
+  const { hex = false, ...conversion } = options;
+  const data = hex ? latin1Bytes(`${Array.from(jp2(space), byte => byte.toString(16).padStart(2, '0')).join('')}>`) : jp2(space);
   const pageBody = '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</Im 5 0 R>>>>/Contents 4 0 R>>';
   const document = loadDocument(
     buildPdf([
@@ -448,14 +449,17 @@ const untaggedJpx = (space: number, options: { readonly compressedRgbImages?: 'r
           { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>' },
           { number: 3, body: pageBody },
           { number: 4, body: streamBody('', '/Im Do') },
-          { number: 5, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/Filter/JPXDecode', latin1Text(data)) },
+          {
+            number: 5,
+            body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/Filter${hex ? '[/ASCIIHexDecode/JPXDecode]' : '/JPXDecode'}`, latin1Text(data)),
+          },
           { number: 6, body: pageBody },
         ],
         trailer: '/Root 1 0 R',
       },
     ]).bytes,
   );
-  const report = convertToCmyk(document, { ...CONVERSION, ...options });
+  const report = convertToCmyk(document, { ...CONVERSION, ...conversion });
   expect(document.encodedStream(pdfReference(5, 0)).data).toStrictEqual(data);
   return report.images;
 };
@@ -472,6 +476,12 @@ describe('a JPX image without a ColorSpace', () => {
   ] as const)('needs no conversion when it holds %s, also where compressed RGB images are refused', (_, space) => {
     const none = { converted: 0, keptRgbImages: [] };
     expect([untaggedJpx(space), untaggedJpx(space, { compressedRgbImages: 'refuse' })]).toStrictEqual([none, none]);
+  });
+
+  // ISO 32000-1:2008, 7.4.1: the first filter of an array decodes the data first.
+  it('is read behind an ASCII filter as without it', () => {
+    expect([16, 17].map(space => untaggedJpx(space, { hex: true }))).toStrictEqual([untaggedJpx(16), untaggedJpx(17)]);
+    expect(() => untaggedJpx(18, { hex: true })).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'jpx-color-space' }));
   });
 
   it('is refused when its colour space is not one of those', () => {

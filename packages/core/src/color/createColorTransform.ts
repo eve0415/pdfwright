@@ -57,17 +57,13 @@ const absolute = (input: PcsValue, sourceWhite: Xyz, destinationWhite: Xyz): Pcs
   };
 };
 
-// The largest distance on each XYZ axis at which a CalRGB space's (1, 1, 1) counts as its white: about one 8-bit step below white at gamma 2.2, which takes in a Matrix and a WhitePoint written with two or three decimals.
-const WHITE_TOLERANCE = 0.01;
+// The largest distance on each XYZ axis at which a CalRGB colour counts as the white of its space: what rounding the three Matrix entries of an axis and its WhitePoint to three decimals can add up to, less than half an 8-bit step below white at gamma 2.2.
+const WHITE_TOLERANCE = 0.002;
 
-// Whether (1, 1, 1) of an RGB source is its white. An ICC profile's device maximum is taken as its white, as LittleCMS 2.16 cmsopt.c, FixWhiteMisalignment, takes it; a CalRGB space's is the sum of its Matrix columns (ISO 32000-1:2008, 8.6.5.3), which need not be its WhitePoint.
-const maximumIsWhite = (source: ColorSource, { colorants }: IccProfile): boolean => {
-  if (source.kind !== 'calRGB' || colorants === undefined) {
-    return true;
-  }
-  const { red, green, blue } = colorants;
-  return (['x', 'y', 'z'] as const).every(axis => Math.abs(red[axis] + green[axis] + blue[axis] - D50[axis]) <= WHITE_TOLERANCE);
-};
+const isPcsWhite = (xyz: Float64Array): boolean =>
+  Math.abs((xyz[0] ?? 0) - D50.x) <= WHITE_TOLERANCE &&
+  Math.abs((xyz[1] ?? 0) - D50.y) <= WHITE_TOLERANCE &&
+  Math.abs((xyz[2] ?? 0) - D50.z) <= WHITE_TOLERANCE;
 
 /** Creates a colour transform from a supported source space to an ICC destination profile; the absolute intent to a destination whose media white point has a coordinate that is not positive throws InvalidProfileError with reason `bad-tag-data`. */
 export const createColorTransform = (source: ColorSource, destination: IccProfile, options: ColorTransformOptions): ColorTransform => {
@@ -98,8 +94,9 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
   const pcsValues = new Float64Array(3);
   const device = new Float64Array(outputChannels);
   // ICC.1:2022, 6.2.2 maps media white to PCS white; keep the no-ink endpoint exact across non-absolute intents.
-  const whiteToNoInk =
-    sourceProfile.header.colorSpace === 'RGB' && destination.header.colorSpace === 'CMYK' && !absoluteIntent && maximumIsWhite(source, sourceProfile);
+  const whiteToNoInk = sourceProfile.header.colorSpace === 'RGB' && destination.header.colorSpace === 'CMYK' && !absoluteIntent;
+  // An ICC profile's device maximum is taken as its white, as LittleCMS 2.16 cmsopt.c, FixWhiteMisalignment, takes it. The (1, 1, 1) of a CalRGB space is the sum of its Matrix columns (ISO 32000-1:2008, 8.6.5.3), which need not be its WhitePoint, so its white is the colour whose XYZ is that.
+  const whiteByXyz = source.kind === 'calRGB';
   const converter =
     (source: CompiledSource) =>
     (input: Float64Array, output: Float64Array): void => {
@@ -114,11 +111,15 @@ export const createColorTransform = (source: ColorSource, destination: IccProfil
         }
         white &&= value === 1;
       }
-      if (whiteToNoInk && white) {
+      if (whiteToNoInk && white && !whiteByXyz) {
         output.fill(0, 0, outputChannels);
         return;
       }
       source.evaluate(input, pcsValues);
+      if (whiteToNoInk && whiteByXyz && isPcsWhite(pcsValues)) {
+        output.fill(0, 0, outputChannels);
+        return;
+      }
       let space = source.space;
       if (scaling !== undefined) {
         if (space === 'Lab') {

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { iccProfile, lut8 } from '../color/testing/iccProfiles.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { currentMeter } from '../operation/operation.ts';
+import { inOperation } from '../testing/inOperation.ts';
 
 import { convertImageRow, imageByteRows, readImageSample } from './imageRows.ts';
 
@@ -78,6 +80,16 @@ describe('image row samples', () => {
         matte: { values: [0.2, 0.4, 0.6], alpha: Float64Array.of(0, 0.5, 0.25, 1) },
       }),
     ).toStrictEqual(Uint8Array.of(51, 102, 153, 204, 89, 158, 227, 166, 0, 255, 0, 255, 17, 34, 51, 238));
+  });
+
+  // A decoded component is no 8-bit sample, so no cache holds it, and only the pixel before gives a colour again.
+  it('charges a row that Decode maps 32 bytes for each pixel of another colour than the one before', () => {
+    const row = Uint8Array.of(9, 9, 9, 9, 9, 9, 200, 9, 9, 200, 9, 9, 200, 9, 8, 9, 9, 9);
+    const read = (decode: ReadonlyArray<number> | undefined) =>
+      inOperation(() => [convertImageRow(row, { width: 6, channels: 3, bits: 8, transform, decode }), currentMeter().used] as const);
+    const [identity, charged] = read([0, 1, 0, 1, 0, 1]);
+    expect(charged).toBe(4 * 32);
+    expect(identity).toStrictEqual(read(undefined)[0]);
   });
 
   it('throws ResourceLimitError allocation-failed with the bytes of a converted row the engine cannot allocate', () => {

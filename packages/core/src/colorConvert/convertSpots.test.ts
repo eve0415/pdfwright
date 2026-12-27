@@ -92,11 +92,11 @@ const pageSpace = (document: LoadedDocument, name: string, page = 0): ReadonlyAr
 
 describe('DeviceN tint transforms', () => {
   const tint = '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>';
-  const withTint = (family: string, functionType: string) =>
+  const withTint = (family: string, functionType: string, range = '') =>
     deviceNDocument(
       `/ColorSpace<</CS2[${family}/DeviceRGB 6 0 R]>>`,
       [
-        { number: 6, body: `<</FunctionType ${functionType}/Domain[0 1]/Functions[${tint}]/Bounds[]/Encode[0 1]>>` },
+        { number: 6, body: `<</FunctionType ${functionType}${range}/Domain[0 1]/Functions[${tint}]/Bounds[]/Encode[0 1]>>` },
         { number: 7, body: '3' },
       ],
       '',
@@ -126,6 +126,14 @@ describe('DeviceN tint transforms', () => {
     // ISO 32000-1:2008, 7.10.4: a stitching function stays one, so that a step at one of its bounds stays where it is.
     const written = stitching?.kind === 'reference' ? document.get(stitching) : undefined;
     expect(written?.kind === 'dictionary' ? written.entries.get(pdfName('Functions').bytes)?.kind : written?.kind).toBe('array');
+  });
+
+  // ISO 32000-1:2008, 7.10.1 and 7.10.4.
+  it('clips the colours of a Separation to the Range of its stitching function', () => {
+    const document = withTint('/Separation/A', '3', '/Range[0 .5 .2 1 0 1]');
+    convertSpotSpaces(document, options);
+    const evaluate = functionOf(document, pageSpace(document, 'CS2')[3]);
+    expect([close(evaluate([0]), cmykOf(0.5, 1, 1)), close(evaluate([1]), cmykOf(0.5, 0.2, 0))]).toStrictEqual([true, true]);
   });
 });
 

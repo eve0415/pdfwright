@@ -11,8 +11,8 @@ import { ValidationError } from '../error/validationError.ts';
 import { nameEquals } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
+import { namedIntent } from './namedIntent.ts';
 import { scanPaint } from './paintScan.ts';
-import { intentOf } from './rewriteContent.ts';
 
 /** The rendering intent that the colours of the image `reference` names are converted with; one that content paints under two intents throws ValidationError `color-space`, so ask only for an image that is converted. */
 export type ImageIntents = (reference: PdfReference, image: PdfStream) => RenderingIntent;
@@ -65,7 +65,7 @@ export const imageIntents = (document: LoadedDocument, options: RewriteColorOpti
     }
     const own = internals.objects.deref(image.dictionary.get(INTENT));
     if (own?.kind === 'name') {
-      return intentOf(own.bytes);
+      return namedIntent(own.bytes);
     }
     const found = painted.get(objectNumber) ?? 'relativeColorimetric';
     if (found === 'conflict') {

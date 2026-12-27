@@ -9,9 +9,10 @@ import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
 import { byteView, writeByteRange } from '../object/spanView.ts';
 
+/** Whether the fill and the stroke colour space are DeviceRGB rather than DeviceGray, undefined for one that a form starts with, which the content that draws it chose. */
 interface ColourState {
-  readonly fillRgb: boolean;
-  readonly strokeRgb: boolean;
+  readonly fillRgb: boolean | undefined;
+  readonly strokeRgb: boolean | undefined;
 }
 
 const component = (operand: ContentOperand | undefined): number => {
@@ -37,6 +38,8 @@ const rgb = (operands: ReadonlyArray<ContentOperand>): Array<number> => {
 };
 
 interface LuminosityConfig {
+  /** Whether the content is that of a form, which starts in the colour spaces in force at the Do that draws it (ISO 32000-1:2008, 8.10.1). */
+  readonly inherits: boolean;
   /** The device space that the operand `name` of cs or CS selects in the resources of the content, or undefined for any other space. */
   readonly deviceSpace: (name: Uint8Array) => 'DeviceRGB' | 'DeviceGray' | undefined;
   readonly gray: (values: ReadonlyArray<number>) => number;
@@ -77,7 +80,8 @@ const rewriteSample = (
   rgbToGray: (values: ReadonlyArray<number>) => number,
 ): OperationRewrite => {
   const { operator } = operation;
-  const selected = operator === operator.toUpperCase() ? state.strokeRgb : state.fillRgb;
+  // ISO 32000-1:2008, 8.6.8, Table 74: sc takes as many operands as the space has components, which tells the two spaces of a mask apart, so a form converts alike wherever it is drawn.
+  const selected = (operator === operator.toUpperCase() ? state.strokeRgb : state.fillRgb) ?? operation.operands.length === 3;
   const grayOperator = operator === operator.toUpperCase() ? 'G' : 'g';
   return {
     state,
@@ -124,7 +128,8 @@ const rewriteOperation = (operation: SpannedContentOperation<MemoryStreamBytes>,
 
 /** Rewrites a DeviceRGB luminosity group's colour operators to DeviceGray without changing its geometry. */
 export const rewriteDeviceRgbLuminosity = <Data extends MemoryStreamBytes>(bytes: Data, config: LuminosityConfig): Data | Uint8Array => {
-  let state: ColourState = { fillRgb: false, strokeRgb: false };
+  const start = config.inherits ? undefined : false;
+  let state: ColourState = { fillRgb: start, strokeRgb: start };
   const stack: Array<ColourState> = [];
   const edits: Array<{ start: number; end: number; replacement: string | Uint8Array }> = [];
   for (const operation of readContentByteSpans(bytes, 256, undefined, config.components)) {

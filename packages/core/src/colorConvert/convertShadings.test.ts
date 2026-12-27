@@ -142,6 +142,20 @@ describe('the stops of a gradient', () => {
     expect([Math.max(...errors) < 0.01, approximations]).toStrictEqual([true, []]);
   });
 
+  // ISO 32000-1:2008, 7.10.1 and 7.10.4: the Range of a stitching function clips what its subfunctions give, here red to the middle half of its ramp, which leaves the middle of each subfunction where it was.
+  it('are clipped to the Range of a stitching function', () => {
+    const ramp = '<</FunctionType 2/Domain[0 1]/C0[0 .4 .6]/C1[1 .4 .6]/N 1>>';
+    const value = `<</FunctionType 3/Domain[0 1]/Range[.25 .75 0 1 0 1]/Functions[${ramp}${ramp}]/Bounds[.5]/Encode[0 1 1 0]>>`;
+    const { stops, approximations } = convertedStops(value, [], { inputs: [0, 0.125, 0.25, 0.375, 0.5, 1], entries: '' });
+    const expected = [0.25, 0.25, 0.5, 0.75, 0.75, 0.25].map(red => {
+      const output = new Float64Array(4);
+      transform.convert(Float64Array.of(red, 0.4, 0.6), output);
+      return output;
+    });
+    const errors = stops.map((stop, index) => Math.max(...stop.map((component, channel) => Math.abs(component - (expected[index]?.[channel] ?? Number.NaN)))));
+    expect([Math.max(...errors) < 0.002, approximations]).toStrictEqual([true, []]);
+  });
+
   // The function rises over the middle third of the shading, whose midpoint has the colour halfway between those of its ends.
   it('are kept when an exponential function reaches them inside the Domain of the shading', () => {
     const value = '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 .95 .95]/N 1>>';

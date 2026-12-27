@@ -32,7 +32,7 @@ export interface CarrierContent {
 }
 
 export interface CarrierVisitor {
-  /** Called once for each page and stream. */
+  /** Called once for each page and stream. Content is decoded only where a visitor has this. */
   readonly content?: (content: CarrierContent) => void;
   /** Called once for each resource dictionary, those of soft-mask groups and of forms that nothing draws included. */
   readonly resources?: (resources: PlacedResources) => void;
@@ -69,6 +69,7 @@ const APPEARANCE_STATES = ['N', 'R', 'D'].map(state => pdfName(state).bytes);
 class CarrierWalk {
   private readonly internals: DocumentInternals;
   private readonly visitors: ReadonlyArray<CarrierVisitor>;
+  private readonly reads: boolean;
   /** What the walk has gone through, by what it was gone through as and its place or reference. */
   private readonly gone = new Set<string>();
   /** The resource dictionaries still to go through. */
@@ -77,6 +78,7 @@ class CarrierWalk {
   constructor(internals: DocumentInternals, visitors: ReadonlyArray<CarrierVisitor>) {
     this.internals = internals;
     this.visitors = visitors;
+    this.reads = visitors.some(({ content }) => content !== undefined);
   }
 
   private first(role: string, key: string): boolean {
@@ -99,9 +101,13 @@ class CarrierWalk {
     }
   }
 
-  private visit(content: CarrierContent): void {
+  private visit(content: Omit<CarrierContent, 'content'>, read: () => CarrierContent['content']): void {
+    if (!this.reads) {
+      return;
+    }
+    const visited = { ...content, content: read() };
     for (const visitor of this.visitors) {
-      visitor.content?.(content);
+      visitor.content?.(visited);
     }
   }
 
@@ -133,16 +139,18 @@ class CarrierWalk {
   }
 
   page({ entry, entries, place }: PageResources): void {
-    const content = pageContent(this.internals, entry);
-    if (content.problems.length > 0) {
-      throw new ValidationError('page content cannot be read', 'color-operator');
-    }
     const page = this.read(entry.reference);
     if (page?.kind !== 'dictionary') {
       throw new ValidationError('page is not a dictionary', 'color-space');
     }
     const resources: PlacedResources = { entries, place };
-    this.visit({ kind: 'page', owner: entry.reference, dictionary: page.entries, resources, content: content.streams });
+    this.visit({ kind: 'page', owner: entry.reference, dictionary: page.entries, resources }, () => {
+      const { problems, streams } = pageContent(this.internals, entry);
+      if (problems.length > 0) {
+        throw new ValidationError('page content cannot be read', 'color-operator');
+      }
+      return streams;
+    });
     this.resources(resources);
     this.appearances(page.entries, resources);
     for (let next = this.pending.pop(); next !== undefined; next = this.pending.pop()) {
@@ -201,8 +209,7 @@ class CarrierWalk {
         continue;
       }
       const own = this.own({ kind: 'object', reference: value }, form.dictionary);
-      const content = this.bytesOf(form, 'form');
-      this.visit({ kind: 'form', owner: value, dictionary: form.dictionary, resources: own ?? top.resources, content });
+      this.visit({ kind: 'form', owner: value, dictionary: form.dictionary, resources: own ?? top.resources }, () => this.bytesOf(form, 'form'));
       if (own !== undefined) {
         this.pending.push(own);
         stack.push({ resources: own, entries: this.category(own, XOBJECT).entries, next: 0 });
@@ -218,7 +225,7 @@ class CarrierWalk {
     }
     const own = this.own({ kind: 'object', reference }, stream.dictionary);
     const resources = own ?? fallback;
-    this.visit({ kind: 'carrier', owner: reference, dictionary: stream.dictionary, resources, content: decoded ?? this.bytesOf(stream, 'carrier') });
+    this.visit({ kind: 'carrier', owner: reference, dictionary: stream.dictionary, resources }, () => decoded ?? this.bytesOf(stream, 'carrier'));
     this.forms(resources);
     if (own !== undefined) {
       this.pending.push(own);
@@ -234,6 +241,10 @@ class CarrierWalk {
     const own = this.own(place, font.entries);
     if (own !== undefined) {
       this.pending.push(own);
+    }
+    if (!this.reads) {
+      // Only its content tells whether a glyph is a carrier, and what it names is in the resources of the font.
+      return;
     }
     for (const [, glyph] of this.category({ entries: font.entries, place }, CHAR_PROCS).entries) {
       const stream = glyph.kind === 'reference' && this.first('glyph', referenceKey(glyph)) ? this.read(glyph) : undefined;

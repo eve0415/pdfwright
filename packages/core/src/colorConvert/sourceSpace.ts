@@ -3,7 +3,7 @@ import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { Xyz } from '../icc/iccStructure.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfName, PdfObject } from '../object/pdfObject.ts';
 
 import { NAMED_FAMILIES } from '../content/nameUses.ts';
 import { requireInternals } from '../document/documentInternals.ts';
@@ -23,7 +23,13 @@ export type SourceSpace =
   | { readonly kind: 'rgb'; readonly source: ColorSource }
   | { readonly kind: 'gray'; readonly source: ColorSource }
   | { readonly kind: 'deviceGray' }
-  | { readonly kind: 'indexed'; readonly base: SourceSpace; readonly hival: number; readonly lookup: Uint8Array }
+  | {
+      readonly kind: 'indexed';
+      readonly base: SourceSpace;
+      readonly hival: number;
+      /** The colours that conversion reads, those of an RGB or gray base: the bytes that `hival` asks for, one more of a lookup that is longer, by which it is refused, and none for any other base. */
+      readonly lookup: Uint8Array;
+    }
   | { readonly kind: 'separation' | 'deviceN'; readonly names: ReadonlyArray<Uint8Array>; readonly alternate: SourceSpace; readonly tint: PdfObject }
   | { readonly kind: 'pattern'; readonly underlying?: SourceSpace }
   | { readonly kind: 'deviceCmyk' }
@@ -69,6 +75,12 @@ const ABBREVIATIONS: ReadonlyMap<string, string> = new Map([
   ['RGB', 'DeviceRGB'],
   ['CMYK', 'DeviceCMYK'],
 ]);
+const DEVICE_SPACES: ReadonlySet<string> = new Set(ABBREVIATIONS.values());
+
+const isDeviceName = (name: Uint8Array): boolean => {
+  const text = latin1(name);
+  return DEVICE_SPACES.has(ABBREVIATIONS.get(text) ?? text);
+};
 
 const invalid = (detail: string): never => {
   throw new ValidationError(detail, 'color-space');
@@ -185,6 +197,15 @@ const iccSpace = (context: ResolveContext, reference: PdfDirectObject | undefine
   return { kind: 'untouched' };
 };
 
+/** `space`, or the name that it is an array of alone, since a colour space without parameters is written in either way (ISO 32000-1:2008, 8.6.3). */
+export const bareSpace = <Space extends PdfObject | undefined>(
+  space: Space,
+  lookUp: (value: PdfDirectObject | undefined) => PdfObject | undefined,
+): Space | PdfName => {
+  const only = space?.kind === 'array' && space.items.length === 1 ? lookUp(space.items[0]) : undefined;
+  return only?.kind === 'name' ? only : space;
+};
+
 type Resolver = (context: ResolveContext, value: PdfDirectObject | undefined) => SourceSpace;
 
 const named = (context: ResolveContext, name: Uint8Array, visitSpace: Resolver): SourceSpace => {
@@ -219,13 +240,16 @@ const named = (context: ResolveContext, name: Uint8Array, visitSpace: Resolver):
   return invalid(`colour space resource ${text} is missing`);
 };
 
-const lookupBytes = (context: ResolveContext, value: PdfDirectObject | undefined): Uint8Array => {
-  const key = cacheKey(value, 'lookup');
+// The components of a colour in an Indexed base whose lookup conversion reads.
+const lookupChannels = (base: SourceSpace): number => (base.kind === 'rgb' ? 3 : base.kind === 'gray' ? 1 : 0);
+
+const lookupBytes = (context: ResolveContext, value: PdfDirectObject | undefined, length: number): Uint8Array => {
+  const key = cacheKey(value, `lookup ${String(length)}`);
   const known = key === undefined ? undefined : context.cache?.lookups.get(key);
   if (known !== undefined) {
     return known;
   }
-  const bytes = readLookup(context, value);
+  const bytes = copiedBytes(readLookup(context, value).subarray(0, length), 'an Indexed lookup');
   if (key !== undefined) {
     context.cache?.lookups.set(key, bytes);
   }
@@ -235,14 +259,14 @@ const lookupBytes = (context: ResolveContext, value: PdfDirectObject | undefined
 const readLookup = (context: ResolveContext, value: PdfDirectObject | undefined): Uint8Array => {
   const lookup = deref(context, value);
   if (lookup?.kind === 'string') {
-    return copiedBytes(lookup.bytes, 'an Indexed lookup');
+    return lookup.bytes;
   }
   if (lookup?.kind === 'stream') {
     const decoded = decodedData(requireInternals(context.document), lookup);
     if (typeof decoded === 'string') {
       return invalid(`Indexed lookup cannot be read: ${decoded}`);
     }
-    return copiedBytes(decoded, 'an Indexed lookup');
+    return decoded;
   }
   return invalid('Indexed lookup is not a byte string or stream');
 };
@@ -254,7 +278,9 @@ const indexed = (context: ResolveContext, items: ReadonlyArray<PdfDirectObject>,
   if (hival === undefined || !Number.isInteger(hival) || hival < 0 || hival > 255) {
     return invalid('Indexed hival must be from 0 to 255');
   }
-  return { kind: 'indexed', base, hival, lookup: lookupBytes(context, items[3]) };
+  const channels = lookupChannels(base);
+  // CWE-770: any number of images can name one lookup of any length, of which no more is copied than tells whether it has the right one.
+  return { kind: 'indexed', base, hival, lookup: lookupBytes(context, items[3], channels === 0 ? 0 : channels * (hival + 1) + 1) };
 };
 
 const colorantNames = (context: ResolveContext, value: PdfDirectObject | undefined, family: 'Separation' | 'DeviceN'): Array<Uint8Array> => {
@@ -301,6 +327,11 @@ const resolve: Resolver = (context, value) => {
   const found = deref(context, value);
   if (found?.kind === 'name') {
     return named(context, found.bytes, resolve);
+  }
+  const bare = bareSpace(found, item => deref(context, item));
+  // Only an operand or the value of an entry names a resource, so the name in an array is that of a family.
+  if (bare?.kind === 'name' && isDeviceName(bare.bytes)) {
+    return named({ ...context, operand: false }, bare.bytes, resolve);
   }
   if (found?.kind !== 'array') {
     return invalid('colour space is not a name or array');
@@ -363,16 +394,9 @@ export const resolveSourceSpace = (
 
 const bytesKey = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
-// ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", and conversion reads only those bytes of an RGB or gray lookup and none of any other, so bytes past them do not tell spaces apart; the length does, because conversion refuses a lookup of another length.
-const lookupKey = (space: Extract<SourceSpace, { kind: 'indexed' }>): string => {
-  let channels = 0;
-  if (space.base.kind === 'rgb') {
-    channels = 3;
-  } else if (space.base.kind === 'gray') {
-    channels = 1;
-  }
-  return `${String(space.lookup.length)}:${bytesKey(space.lookup.subarray(0, channels * (space.hival + 1)))}`;
-};
+// ISO 32000-1:2008, 8.6.6.3: "The colour table data shall be m × (hival + 1) bytes long", and conversion reads only those bytes of an RGB or gray lookup and none of any other, so bytes past them do not tell spaces apart; whether there are any does, because conversion refuses a lookup of another length.
+const lookupKey = ({ base, hival, lookup }: Extract<SourceSpace, { kind: 'indexed' }>): string =>
+  `${String(lookup.length)}:${bytesKey(lookup.subarray(0, lookupChannels(base) * (hival + 1)))}`;
 
 const computeSpaceKey = (space: SourceSpace, cache: SpaceCache | undefined): string => {
   if (space.kind === 'rgb' || space.kind === 'gray') {
