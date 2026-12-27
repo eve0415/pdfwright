@@ -140,7 +140,7 @@ export const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts =>
     if (!procedures.has(name)) {
       const summary = laterWith(context.recording, () => {
         const procedure = source.objects.deref(charProcs?.get(latin1Bytes(name)));
-        return procedure?.kind === 'stream' ? readProcedure(source, procedure) : undefined;
+        return procedure?.kind === 'stream' ? readProcedure(source, procedure, context.streamHeld) : undefined;
       });
       procedures.set(name, summary);
       context.held(PROCEDURE_BYTES);

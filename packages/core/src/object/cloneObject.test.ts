@@ -8,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 
-import { cloneDirect, cloneObject, copyDirectWith, copyObject } from './cloneObject.ts';
+import { cloneDictionaryCharged, cloneDirect, cloneObject, copyDirectWith, copyObject } from './cloneObject.ts';
 import { deepEqual } from './deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
 import { ValueWalk } from './valueWalk.ts';
@@ -315,6 +315,48 @@ describe('object copies', () => {
       const run = () => copyWith(value, { recursionDepth: 256, trackAfterValues: 1000, maxRepeatedValues: 1000 });
       expect(run).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
     });
+  });
+
+  it('charges a copy for the values and names of a container before reading them, and for bytes before copying them', () => {
+    let read = 0;
+    const item: PdfDirectObject = {
+      kind: 'integer',
+      get value() {
+        read++;
+        return 7;
+      },
+    };
+    const entries = new PdfDictionaryEntries([
+      [pdfName('Text').bytes, pdfString(new Uint8Array(1000).fill(0x41))],
+      [pdfName('Empty').bytes, { kind: 'null' }],
+      [pdfName('List').bytes, pdfArray(Array.from({ length: 512 }, () => item))],
+    ]);
+    // Three entries, of which entries() yields two names of four bytes; then the string; then the items of the array.
+    const steps = [3 * 128, 8, 1000, 512 * 128];
+    const charged = (limit: number): readonly [charged: number, read: number, outcome: unknown] => {
+      read = 0;
+      const meter = processedBytesBudget(limit);
+      let result: unknown;
+      try {
+        const copy = cloneDictionaryCharged(entries, 'the dictionary', meter);
+        result = deepEqual(pdfDictionary(copy), pdfDictionary(entries), 'strict');
+      } catch (error) {
+        result = error instanceof ResourceLimitError ? error.reason : error;
+      }
+      return [meter.used, read, result];
+    };
+    const totals = steps.map((_, index) => steps.slice(0, index + 1).reduce((sum, step) => sum + step, 0));
+    expect(totals.map(total => charged(total - 1))).toStrictEqual(totals.map(total => [total, 0, 'max-processed-bytes']));
+    expect(charged(totals.at(-1) ?? 0)[2]).toBe(true);
+  });
+
+  it('charges a copy of arrays that nest past the call-stack depth as it charges the others', () => {
+    const used = [200, 300].map(depth => {
+      const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+      cloneDictionaryCharged(new PdfDictionaryEntries([[pdfName('K').bytes, wrapped(pdfName('Fit'), depth)]]), 'the dictionary', meter);
+      return meter.used;
+    });
+    expect(used).toStrictEqual([200, 300].map(depth => 128 + 1 + depth * 128 + 3));
   });
 
   it('copies the rational length of an exact real', () => {

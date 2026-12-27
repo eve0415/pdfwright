@@ -1,7 +1,9 @@
+import type { HeldCount } from '../error/heldCount.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { Rectangle } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
+import { TakenCount } from '../error/heldCount.ts';
 import { ParseError } from '../error/parseError.ts';
 import { decodedBytes } from '../filter/readStream.ts';
 import { numberOf } from '../object/objectValues.ts';
@@ -27,17 +29,27 @@ export const normalised = ([x1, y1, x2, y2]: readonly [number, number, number, n
 
 /**
  * Reads a Type 3 glyph procedure. ISO 32000-1:2008, 9.6.5: its first operator is d0 or d1, and Table 113 gives d1's operands as "wx wy llx lly urx ury", the glyph's bounding box.
- * The procedure paints when it contains a painting, text-showing, Do or inline-image operator.
+ * The procedure paints when it contains a painting, text-showing, Do or inline-image operator, so it is read no further than its first inline image, whose data needs no resources to find its end.
+ * `held`, where given, takes the decoded data, each buffer before it is allocated, and what reading it holds, and gives them back once the procedure is read.
  */
-export const readProcedure = (source: FontSource, procedure: PdfStream): ProcedureSummary => {
-  const data = decodedBytes(source, procedure);
+export const readProcedure = (source: FontSource, procedure: PdfStream, held?: HeldCount): ProcedureSummary => {
+  const taken = held === undefined ? undefined : new TakenCount(held);
+  try {
+    return summaryOf(source, procedure, taken);
+  } finally {
+    taken?.release(taken.bytes);
+  }
+};
+
+const summaryOf = (source: FontSource, procedure: PdfStream, held: HeldCount | undefined): ProcedureSummary => {
+  const data = decodedBytes(source, procedure, currentMeter(), held);
   if (typeof data === 'string') {
     return { paints: undefined, box: undefined };
   }
   let box: Rectangle | undefined;
   let first = true;
   try {
-    for (const { operator, operands } of readMeteredContent(data, source.maxNesting, currentMeter())) {
+    for (const { operator, operands } of readMeteredContent(data, source.maxNesting, currentMeter(), held)) {
       if (first && operator === 'd1') {
         const numbers = operands.slice(-4).map(operand => (operand.kind === 'stray-delimiter' ? undefined : numberOf(operand)));
         const [llx, lly, urx, ury] = numbers;

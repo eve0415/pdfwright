@@ -7,7 +7,7 @@ import type { Differences } from './differenceList.ts';
 import type { DuplicateKeys } from './duplicateKeys.ts';
 import type { CompareOptions, DifferenceArea, DocumentComparison, FontIdentity, PieceOwner, ValuePath } from './pdfDifference.ts';
 import type { OwnerPair } from './pieceInfo.ts';
-import type { GraphContext } from './valueGraph.ts';
+import type { GraphContext, GraphReport } from './valueGraph.ts';
 import type { Place } from './valuePlace.ts';
 
 import { requireInternals } from '../document/documentInternals.ts';
@@ -129,22 +129,22 @@ class Comparison {
   private readonly inheritance: Readonly<Record<'a' | 'b', () => InheritedCache>>;
 
   constructor(sides: Sides, include: ReadonlySet<DifferenceArea>, maxDifferences: number) {
-    this.differences = new DifferenceList(maxDifferences);
     this.sides = graphContext(sides.a, sides.b);
-    const { storedBytes } = this.sides;
+    const { storedBytes, readPairs } = this.sides;
+    this.differences = new DifferenceList(maxDifferences, readPairs);
     this.documentFonts = { a: new DocumentFonts(sides.a, storedBytes), b: new DocumentFonts(sides.b, storedBytes) };
     this.include = include;
     this.duplicatesWithin = { a: untilEdited([sides.a.objects], noDuplicatesYet), b: untilEdited([sides.b.objects], noDuplicatesYet) };
     this.inheritance = { a: untilEdited([sides.a.objects], createInheritedCache), b: untilEdited([sides.b.objects], createInheritedCache) };
     this.pieces = new PieceInfos(this.sides, include);
-    this.formPieces = new FormPieces(this.sides, this.pieces, difference => {
-      this.differences.hold(difference);
+    this.formPieces = new FormPieces(this.sides, this.pieces, (difference, unlessRead) => {
+      this.differences.hold(difference, unlessRead);
     });
   }
 
   private ownedPieces(owner: PieceOwner, place: Place, pair: OwnerPair): void {
     this.pieces.compare(pair, found => {
-      this.differences.hold(pieceDifference(found, { owner, place }));
+      this.differences.hold(pieceDifference(found, { owner, place }), found.unlessRead);
     });
   }
 
@@ -208,20 +208,21 @@ class Comparison {
     }
   }
 
-  private resources(page: number, [resourcesA, resourcesB]: readonly [PageResources, PageResources]): void {
+  private resources(page: number, entries: readonly [PageEntry, PageEntry], [resourcesA, resourcesB]: readonly [PageResources, PageResources]): void {
     // As for any value that cannot be parsed, the undecodable difference is all there is to say.
     if (resourcesA === UNREADABLE || resourcesB === UNREADABLE) {
       return;
     }
     const { differences } = this;
-    new ValueGraph(this.sides, {
-      mismatch: ({ place, a, b }) => {
-        differences.push(withPath({ kind: 'page-resources', page, a, b }, place));
+    const report: GraphReport = {
+      mismatch: ({ place, a, b, unlessRead }) => {
+        differences.push(withPath({ kind: 'page-resources', page, a, b }, place), unlessRead);
       },
       found: found => {
-        differences.push(findingDifference(found, rootPlace(['page', page])));
+        differences.push(findingDifference(found, rootPlace(['page', page])), found.unlessRead);
       },
-    }).compare(resourcesA, resourcesB, ['Resources']);
+    };
+    new ValueGraph(this.sides, report, 'value', entries).compare(resourcesA, resourcesB, ['Resources']);
   }
 
   // The fonts of one page of one document, with objects that cannot be read reported.
@@ -266,7 +267,7 @@ class Comparison {
       ? ([this.pageResources('a', page, entryA), this.pageResources('b', page, entryB)] as const)
       : ([undefined, undefined] as const);
     if (include.has('resources')) {
-      this.resources(page, resources);
+      this.resources(page, [entryA, entryB], resources);
     }
     const [resourcesA, resourcesB] = [usable(resources[0]), usable(resources[1])];
     if (include.has('pieceInfo') || include.has('lastModified')) {
@@ -359,6 +360,6 @@ const compareSides = (sides: Sides, include: ReadonlySet<DifferenceArea>, maxDif
     }
   }
   comparison.document();
-  const { items } = comparison.differences;
-  return { equal: items.length === 0, differences: items };
+  const differences = comparison.differences.settled();
+  return { equal: differences.length === 0, differences };
 };

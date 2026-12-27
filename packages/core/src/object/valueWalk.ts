@@ -44,16 +44,19 @@ export class ValueWalk {
   values: number;
   /** Whether identities are checked: once `values` passes `limits.trackAfterValues`, or once the walk leaves the call stack. */
   tracking: boolean;
+  /** Called by a copy with each container before its items or entries are read, for a copy that charges for them. */
+  readonly beforeReading: ((container: Container) => void) | undefined;
   private readonly subject: string;
   private repeated: number;
   // True while the walk is inside the container; created when the first container is entered.
   private seen: Map<ReadonlyArray<ReadonlyPdfDirectObject | undefined> | ReadonlyPdfDictionary, boolean> | undefined;
 
   // Fields are assigned here rather than by initializers, which run as a separate function on every construction.
-  constructor(subject: string, limits: WalkLimits) {
+  constructor(subject: string, limits: WalkLimits, beforeReading?: (container: Container) => void) {
     this.limits = limits;
     this.values = 0;
     this.tracking = false;
+    this.beforeReading = beforeReading;
     this.subject = subject;
     this.repeated = 0;
     this.seen = undefined;

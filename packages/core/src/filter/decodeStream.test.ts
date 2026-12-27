@@ -636,8 +636,8 @@ describe('the items of Filter and DecodeParms', () => {
     expect(meter.used).toBe(81 + 40 * 128 + 40 * 40);
   });
 
-  // An array of 2 numbers and a dictionary of 1, 5 values with the dictionary's own 2, which two filters share, and another of one value.
-  it('are followed by parameter dictionaries that a result copies once each, charged 128 for each value in them', () => {
+  // An array of 2 values, a dictionary of 1 among them, 5 values with the dictionary's own 2 and names of 17 bytes, which two filters share, and another of one value with a name of 11.
+  it('are followed by parameter dictionaries that a result copies once each, charged 128 for each value in them and the bytes of their names', () => {
     const shared = dictionary([
       ['Predictor', pdfInteger(1)],
       ['Private', pdfArray([pdfInteger(1), dictionary([['K', pdfInteger(2)]])])],
@@ -648,13 +648,13 @@ describe('the items of Filter and DecodeParms', () => {
     ]);
     const meter = unlimited();
     const filters = readStreamFilters(input, deref, meter);
-    expect(meter.used).toBe(6 * 128 + (5 + 1) * 128);
+    expect(meter.used).toBe(6 * 128 + (5 * 128 + 17) + (128 + 11));
     expect(filters.map(({ parameters }) => parameters?.size)).toStrictEqual([2, 2, 1]);
     expect([filters[0]?.parameters === filters[1]?.parameters, shared.kind === 'dictionary' && filters[0]?.parameters === shared.entries]).toStrictEqual([
       true,
       false,
     ]);
-    const short = processedBytesBudget(6 * 128 + 5 * 128);
+    const short = processedBytesBudget(6 * 128 + 5 * 128 + 17);
     expect(() => readStreamFilters(input, deref, short)).toThrow(exhausted);
   });
 

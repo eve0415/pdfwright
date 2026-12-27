@@ -687,6 +687,39 @@ describe('transparency group conversion', () => {
     expect(report.blendingSpaceChanges.blendMode).toBe(1);
   });
 
+  // ISO 32000-1:2008, 7.8.3 and 8.9.7: form 5 takes the resources of the page that paints it, which name /Z a space of one component for one page and of three for the other, and /GS a state that blends for the latter alone. Of one, the data of its image ends at the first EI.
+  it.each([
+    ['takes the gs after the image into a string', '(xxxx', '%)'],
+    ['leaves what follows the image unreadable', '<ggg>', ''],
+  ])('reads a form that two pages name with the resources of both, where one component %s', (_, samples, end) => {
+    const content = `BI /W 4 /H 1 /BPC 8 /CS /Z ID abcd EI${samples}\nEI /GS gs 0 1 0 rg 0 0 10 10 re f ${end}`;
+    const pages = [
+      ['DeviceGray', 'DeviceRGB'],
+      ['DeviceRGB', 'DeviceGray'],
+    ].map(spaces => {
+      const document = loadDocument(
+        buildPdf([
+          {
+            xref: 'classic',
+            objects: [
+              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+              { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 100 100]>>' },
+              ...spaces.map((space, index) => ({
+                number: 3 + index,
+                body: `<</Type/Page/Parent 2 0 R/Resources<</XObject 6 0 R/ExtGState<</GS<</BM/${space === 'DeviceRGB' ? 'Multiply' : 'Normal'}>>>>/ColorSpace<</Z/${space}>>>>>>`,
+              })),
+              { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceRGB/I true>>', content) },
+              { number: 6, body: '<</Fm 5 0 R>>' },
+            ],
+            trailer: '/Root 1 0 R',
+          },
+        ]).bytes,
+      );
+      return convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination }).blendingSpaceChanges;
+    });
+    expect(pages).toStrictEqual(Array.from({ length: 2 }, () => ({ blendMode: 1, alpha: 0, softMask: 0 })));
+  });
+
   it('converts appearance and nested form groups and the appearance soft mask', () => {
     const document = loadDocument(appearancePdf.bytes);
     const report = convertTransparencyGroups(document, { sourceRgbProfile: source, outputProfile: destination });

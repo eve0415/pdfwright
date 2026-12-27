@@ -1,4 +1,5 @@
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
 import type { Isolation } from './contentScope.ts';
 import type { DocumentHandles } from './documentHandles.ts';
@@ -12,7 +13,9 @@ import type { RegisteredResource, ResourceNumbers, ResourcePrefix, ResourceRecor
 import type { ResourceCategory } from './resourceSharing.ts';
 
 import { isRegular } from '../bytes/characterClass.ts';
+import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { checkOperands } from '../content/operands.ts';
+import { SpaceReadings } from '../content/spaceReadings.ts';
 import { allocate } from '../error/allocation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -32,7 +35,7 @@ import { ContentScope } from './contentScope.ts';
 import { numberFonts } from './fontRecord.ts';
 import { groupObject } from './group.ts';
 import { imageObject, softMaskObject } from './image.ts';
-import { addPageResources, takenNames } from './pageResources.ts';
+import { addPageResources, pageResources, takenNames } from './pageResources.ts';
 import { pageDictionary } from './pageTree.ts';
 import {
   colorSpaceValue,
@@ -58,13 +61,13 @@ export interface ContentContext extends ResourceContext {
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
   readonly features: ContentFeatures;
   /** For each page appended to, by its object number, the leading streams of its Contents that together leave the overprint parameters the page starts with. */
-  readonly knownStreams: Map<number, ReadonlyArray<KnownStream>>;
+  readonly knownStreams: Map<number, KnownStreams>;
   /** What stands for each edit that `knownStreams` and `softMasks` name, so that a replaced edit is told apart without being kept: `knownStreams` holds no data of one. */
   readonly editKeys: WeakMap<ObjectChange, symbol>;
   /** The soft masks appends wrote, each by its object number and the key of the edit that wrote it, so that a mask edited or undone since is written again. The table keeps each mask's encoded data for comparison as long as the document lives, whether or not its object still stands, as `placed` keeps the images that use it. */
   readonly softMasks: SoftMasks<{ readonly number: number; readonly edit: symbol | undefined }>;
-  /** The operators that isolate the content the given items of a page's Contents array name from content after it. */
-  readonly isolation: (items: ReadonlyArray<PdfDirectObject>) => Isolation;
+  /** The operators that isolate the content the given items of a page's Contents array name from content after it, read with the spaces of the page's resources. */
+  readonly isolation: (items: ReadonlyArray<PdfDirectObject>, components: SpaceComponents) => Isolation;
   readonly updateCatalog: (update: FormCatalogEdit) => void;
   /** The unit count, object numbers and subset tag each written font's objects were last built with. */
   readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly numbers: FontNumbers; readonly tag: string | undefined }>;
@@ -76,6 +79,12 @@ export interface KnownStream {
   readonly edit: symbol | undefined;
   /** Whether it leaves the rest of the graphics state too, and nothing open, where every stream before it does. */
   readonly settled: boolean;
+}
+
+/** Known streams, and the readings of them that found it out, of those whose inline images name spaces in the page's resources, which an edit since can make read otherwise. */
+export interface KnownStreams {
+  readonly streams: ReadonlyArray<KnownStream>;
+  readonly readings: ReadonlyArray<Pick<SpaceReadings<unknown>, 'kept'>>;
 }
 
 export interface AppendRequest {
@@ -131,11 +140,11 @@ const NAMING: ReadonlyMap<string, ResourceCategory> = new Map([
 const PAINT = new Set(['f', 'F', 'f*', 'S', 's', 'B', 'B*', 'b', 'b*', 'Do', 'sh', 'BI', 'Tj', 'TJ', "'", '"']);
 
 // Raw content has no builder state, so what it leaves open would take in, or be ended by, whatever is appended after it: a path is not part of the graphics state (ISO 32000-1:2008, 8.4.1), so not even a later Q drops it. A resource graphics state or an overprint state it inherits, where `overprintInherited` says it can, can make a white paint invisible, so those paths need the builder instead.
-const checkRawContent = (data: Uint8Array, overprintInherited: () => boolean): void => {
+const checkRawContent = (data: Uint8Array, overprintInherited: () => boolean, components: SpaceComponents): void => {
   const scope = new ContentScope();
   let inherited: boolean | undefined;
   try {
-    for (const operation of readContentByteSpans(data, 256)) {
+    for (const operation of readContentByteSpans(data, 256, undefined, components)) {
       const { operator, operands } = operation;
       if (checkOperands(operator, operands).kind !== 'known' || operator === 'gs' || operator === 'Do' || operator === 'sh') {
         throw new ValidationError(`raw content operator ${operator} cannot be checked for invisible overprint`, 'raw-content-unchecked');
@@ -643,31 +652,38 @@ const sameItem = (left: PdfDirectObject, right: PdfDirectObject): boolean =>
 const absent = (context: ContentContext, item: PdfDirectObject): boolean =>
   item.kind === 'null' || (item.kind === 'reference' && context.objects.generationOf(item.objectNumber) === undefined);
 
-// The page's first streams known to leave the overprint parameters as the page starts with them: those earlier appends recorded, unless an edit changed one of them or the list they lead since, and the items after them that name no object.
-const knownStreams = (context: ContentContext, page: PageEntry, existing: ReadonlyArray<PdfDirectObject>): Array<KnownStream> => {
-  const recorded = context.knownStreams.get(page.reference.objectNumber) ?? [];
-  const unchanged = recorded.every(({ item, edit }, index) => {
+const NOTHING_KNOWN: KnownStreams = { streams: [], readings: [] };
+
+// The page's first streams known to leave the overprint parameters as the page starts with them: those earlier appends recorded, unless an edit since changed one of them, the list they lead or the size of a space their inline images name, and the items after them that name no object.
+const knownStreams = (
+  context: ContentContext,
+  page: PageEntry,
+  { existing, components }: { readonly existing: ReadonlyArray<PdfDirectObject>; readonly components: SpaceComponents },
+): KnownStreams => {
+  const recorded = context.knownStreams.get(page.reference.objectNumber) ?? NOTHING_KNOWN;
+  const unchanged = recorded.streams.every(({ item, edit }, index) => {
     const current = existing[index];
     return current !== undefined && sameItem(current, item) && knownStream(context, current, false).edit === edit;
   });
-  const known = unchanged ? [...recorded] : [];
+  const { streams, readings } = unchanged && recorded.readings.every(reading => reading.kept(components) !== undefined) ? recorded : NOTHING_KNOWN;
+  const known = [...streams];
   for (const item of existing.slice(known.length)) {
     if (!absent(context, item)) {
       break;
     }
     known.push(knownStream(context, item, false));
   }
-  return known;
+  return { streams: known, readings };
 };
 
 // Whether content appended to the page as it is now can inherit overprint parameters other than the initial ones, which only a reading of the content before it could tell; asked again without an edit in between, it answers from the last reading.
-const overprintInheritance = (context: ContentContext, page: PageEntry): (() => boolean) => {
+const overprintInheritance = (context: ContentContext, page: PageEntry, components: SpaceComponents): (() => boolean) => {
   let read: { readonly revision: number; readonly inherited: boolean } | undefined;
   return () => {
     const revision = context.objects.objectRevision;
     if (read?.revision !== revision) {
       const existing = existingContents(context, page);
-      read = { revision, inherited: knownStreams(context, page, existing).length < existing.length };
+      read = { revision, inherited: knownStreams(context, page, { existing, components }).streams.length < existing.length };
     }
     return read.inherited;
   };
@@ -681,7 +697,13 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   const catalogEdits = new Set<FormCatalogEdit>();
   let write: () => Uint8Array;
   const drawn = typeof request.content === 'function';
-  const overprintInherited = request.isolate ? undefined : overprintInheritance(context, page);
+  // The page's resources are read only at an inline image that names a space in them (ISO 32000-1:2008, 8.9.7), and one that cannot be read tells nothing of its size.
+  const components = inlineSpaceComponents(
+    value => context.objects.deref(value),
+    () => pageResources(context.objects, page),
+  );
+  const checked = new SpaceReadings<true>();
+  const overprintInherited = request.isolate ? undefined : overprintInheritance(context, page, components);
   if (typeof request.content === 'function') {
     write = built(context, page, request.content, overprintInherited, catalogEdits);
   } else {
@@ -692,17 +714,21 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
     }
     const raw = allocate(Uint8Array, length, 'the raw content');
     raw.set(request.content);
-    checkRawContent(raw, overprintInherited ?? (() => false));
+    checked.read(components, asked => {
+      checkRawContent(raw, overprintInherited ?? (() => false), asked);
+      return true;
+    });
     write = () => raw;
   }
   // Read before anything the content uses is written, so that a page whose content is refused has cost no walk of the other pages' resources.
   const existing = existingContents(context, page);
   // Streams an earlier append isolated are not wrapped again, so that content appended many times nests no deeper than content appended once (ISO 32000-1:2008, Annex C, Table C.1: 28 levels).
-  const known = knownStreams(context, page, existing);
-  const unsettled = known.findIndex(stream => !stream.settled);
-  const settled = existing.slice(0, unsettled === -1 ? known.length : unsettled);
+  const known = knownStreams(context, page, { existing, components });
+  const unsettled = known.streams.findIndex(stream => !stream.settled);
+  const settled = existing.slice(0, unsettled === -1 ? known.streams.length : unsettled);
   const following = existing.slice(settled.length);
-  const isolation = request.isolate && following.length > 0 ? context.isolation(following) : undefined;
+  const isolated = new SpaceReadings<Isolation>();
+  const isolation = request.isolate && following.length > 0 ? isolated.read(components, asked => context.isolation(following, asked)) : undefined;
   const data = write();
   const appended = existing.length > 0 && !request.isolate ? allocate(Uint8Array, data.length + 1, 'the appended content') : data;
   if (appended !== data) {
@@ -720,9 +746,12 @@ export const appendPageContent = (context: ContentContext, page: PageEntry, requ
   for (const update of catalogEdits) {
     context.updateCatalog(update);
   }
-  const knownBefore = isolation === undefined ? known : before.map(item => knownStream(context, item, true));
+  const knownBefore = isolation === undefined ? known.streams : before.map(item => knownStream(context, item, true));
   if (knownBefore.length === before.length) {
     // Drawn content is a q and Q of its own, while raw content is written as given and can leave the state changed, though not the overprint parameters, which only the gs it is refused sets (ISO 32000-1:2008, 8.4.1, Table 53).
-    context.knownStreams.set(page.reference.objectNumber, [...knownBefore, knownStream(context, added, drawn)]);
+    context.knownStreams.set(page.reference.objectNumber, {
+      streams: [...knownBefore, knownStream(context, added, drawn)],
+      readings: [...known.readings, ...[isolated, checked].filter(reading => reading.dependent)],
+    });
   }
 };

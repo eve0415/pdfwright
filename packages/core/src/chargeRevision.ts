@@ -169,4 +169,4 @@
  * They include `walkGeometry`, at a `parsedObjectCacheBytes` of 0, of a page that draws an image twice in a device space that a Default colour space replaces, whose dictionaries are read once.
  * They include `convertToCmyk` of images behind arrays of filters, each item of which is charged each time the names of the filters are read: by the conversion of the images, and by the check of a luminosity mask, whose group also draws an inline image, but not by the scan of a tiling pattern that two pages paint, which asks only of an image in a space that conversion changes.
  */
-export const CHARGE_REVISION: number = 138;
+export const CHARGE_REVISION: number = 139;

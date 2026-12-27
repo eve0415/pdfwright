@@ -16,9 +16,9 @@ import { numberOf, referenceKey } from '../object/objectValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { chargeItems } from '../operation/itemWork.ts';
 import { pollStop } from '../operation/operation.ts';
-import { readTransientContent, STOP_POLL_OPERATIONS } from '../parse/contentOperations.ts';
+import { STOP_POLL_OPERATIONS } from '../parse/contentOperations.ts';
 
-import { ownResources, tooManyBytes, tooManyOperations } from './layerPlan.ts';
+import { ownResources, tooManyBytes, tooManyOperations, transientOperations } from './layerPlan.ts';
 import { addName } from './resourceNames.ts';
 
 const SUBTYPE = pdfName('Subtype').bytes;
@@ -134,7 +134,7 @@ class UnfilteredStreams implements ReachedResources {
     const useName = (category: ResourceCategory, name: Uint8Array): void => {
       addName(names, category, plan.nameKeys.keyOf(name));
     };
-    for (const operation of readTransientContent([decoded], document.maxNesting)) {
+    for (const operation of transientOperations(document, decoded, resources)) {
       if (++budget.operations > budget.maxOperations) {
         throw tooManyOperations(budget.maxOperations);
       }

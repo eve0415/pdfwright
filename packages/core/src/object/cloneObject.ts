@@ -5,8 +5,9 @@ import type { PdfObject as PublicPdfObject } from './publicObject.ts';
 import type { StreamBytes } from './streamBytes.ts';
 
 import { copiedBytes } from '../error/allocation.ts';
+import { VALUE_WEIGHT } from '../error/workBudget.ts';
 
-import { copiedDictionaryEntries } from './pdfDictionaryEntries.ts';
+import { copiedDictionaryEntries, nameBytesOf, nullEntriesOf } from './pdfDictionaryEntries.ts';
 import { copyStreamBytes } from './streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from './valueWalk.ts';
 
@@ -66,6 +67,7 @@ const copyValue = (value: ReadonlyPdfDirectObject): PdfDirectObject => {
   if (depth >= deepest) {
     return copyDeep(value, walk);
   }
+  walk.beforeReading?.(value);
   // A dictionary is counted by the pairs its entries() yields, which for one the library did not build need not match its size.
   let pairs: ReadonlyArray<readonly [Uint8Array, ReadonlyPdfDirectObject]> = NO_PAIRS;
   let size: number;
@@ -104,6 +106,7 @@ const copyDeep = (value: SourceArray | SourceDictionary, deepWalk: ValueWalk): P
   // The containers that hold the one being copied, outermost first.
   const holders: Array<Open> = [];
   const enter = (container: SourceArray | SourceDictionary): Open => {
+    deepWalk.beforeReading?.(container);
     if (container.kind === 'array') {
       deepWalk.count(container.items.length);
       deepWalk.enter(container);
@@ -175,6 +178,27 @@ export const copyDictionaryWith = (entries: ReadonlyPdfDictionary, own: ValueWal
 /** Copies a dictionary and all of its direct values, refused as cloneDirect refuses. */
 export const cloneDictionary = (entries: ReadonlyPdfDictionary): PdfDictionaryEntries =>
   copyDictionaryWith(entries, new ValueWalk('the dictionary', DEFAULT_COPY_LIMITS));
+
+/**
+ * Like cloneDictionary, for a dictionary that any number of others can name, so that parsing it once does not pay for its copies (CWE-770).
+ * `meter` is charged VALUE_WEIGHT for each item and entry, null entries included, and the bytes of each name of a dictionary before the array or dictionary holding them is read, and the bytes of each name, string and invalid token before they are copied.
+ */
+export const cloneDictionaryCharged = (entries: ReadonlyPdfDictionary, subject: string, meter: Pick<WorkMeter, 'charge'>): PdfDictionaryEntries => {
+  const own = new ValueWalk(subject, DEFAULT_COPY_LIMITS, container => {
+    if (container.kind === 'array') {
+      meter.charge(container.items.length * VALUE_WEIGHT);
+      return;
+    }
+    meter.charge((container.entries.size + nullEntriesOf(container.entries)) * VALUE_WEIGHT);
+    meter.charge(nameBytesOf(container.entries));
+  });
+  return copyDictionaryWith(entries, own, leaf => {
+    if ('bytes' in leaf) {
+      meter.charge(leaf.bytes.length);
+    }
+    return copyScalar(leaf);
+  });
+};
 
 /** A copy of a direct object that shares nothing with it. An array or dictionary that contains itself throws InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item InvalidArgumentError `sparse-array`, and shared containers that expand past the copy limits ResourceLimitError `repeated-values`. */
 export const cloneDirect = (value: ReadonlyPdfDirectObject): PdfDirectObject => copyDirectWith(value, new ValueWalk('the value', DEFAULT_COPY_LIMITS));

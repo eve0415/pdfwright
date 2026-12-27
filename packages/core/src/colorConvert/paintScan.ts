@@ -5,6 +5,7 @@ import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfStream } from '../object/objectValues.ts';
 import type { PdfDirectObject, PdfName, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { SpaceComponents } from '../parse/inlineImageData.ts';
 import type { Lookup, Read } from './contentReads.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { Interpretation, Invocation, Mode, PageRoot, Reach, Scope, Start, StreamKind } from './paintGraph.ts';
@@ -17,6 +18,7 @@ import { hexText } from '../bytes/hexText.ts';
 import { inlineSpaceComponents } from '../content/defaultColorSpace.ts';
 import { FILLING_MODES, STROKING_MODES } from '../content/operands.ts';
 import { pageContent } from '../content/pageContent.ts';
+import { SpaceReadings } from '../content/spaceReadings.ts';
 import { requireInternals } from '../document/documentInternals.ts';
 import { effectiveResources, inherited } from '../document/loadedPage.ts';
 import { readLimit } from '../error/optionReader.ts';
@@ -218,7 +220,10 @@ export class PaintScan {
   readonly painted: Set<string> = new Set();
   /** Glyph procedures that do not start with d0, by `referenceKey`, with what their shapes paint. */
   readonly shapes: Map<string, Shape> = new Map();
-  private readonly facts = new Map<string, Facts | undefined>();
+  /** What reading each stream told, by `factsKey`, once for each size its scopes give the spaces its inline images name. */
+  private readonly facts = new Map<string, SpaceReadings<Facts>>();
+  /** The decoded length of each stream read, by `factsKey`. */
+  private readonly lengths = new Map<string, number>();
   /** Whether each form, in each scope, or a form it paints selects a rendering intent. */
   private readonly intentForms = new Map<string, boolean>();
   private readonly interpretations = new Map<string, Interpretation>();
@@ -317,7 +322,7 @@ export class PaintScan {
       pending.pop();
       active.delete(top.reach);
       const { invocation, inheriting } = top.reach;
-      const facts = this.facts.get(factsKey(invocation));
+      const facts = this.facts.get(factsKey(invocation))?.kept(this.components(invocation.scope))?.value;
       const lookups = facts?.lookups ?? [];
       if (facts?.footprinted === true) {
         this.budget.charge(lookups.length + inheriting.length);
@@ -396,11 +401,31 @@ export class PaintScan {
     return found;
   }
 
-  /** What reading `invocation`'s stream once tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow. */
+  /** The sizes of the spaces that inline images name in `scope`. */
+  private components(scope: Scope): SpaceComponents {
+    return inlineSpaceComponents(
+      value => this.scopes.lookUp(value),
+      () => scope.entries,
+    );
+  }
+
+  /**
+   * What reading `invocation`'s stream tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow.
+   * A stream is read once, and once more for each other size that a scope gives a space its inline images name, which costs its encoded and its decoded length; finding the reading for a scope costs a step for each such space.
+   */
   private factsOf(invocation: Invocation, bytes: StreamBytes | undefined): Facts | undefined {
+    if (invocation.kind === 'glyph' && this.shapes.has(invocation.id)) {
+      return undefined;
+    }
     const key = factsKey(invocation);
-    if (this.facts.has(key)) {
-      return this.facts.get(key);
+    const components = this.components(invocation.scope);
+    const known = this.facts.get(key);
+    const kept = known?.kept(space => {
+      this.budget.charge(1);
+      return components(space);
+    });
+    if (kept !== undefined) {
+      return kept.value;
     }
     let data = bytes;
     if (data === undefined) {
@@ -414,28 +439,40 @@ export class PaintScan {
       }
       data = read;
     }
+    if (known !== undefined) {
+      this.budget.charge((invocation.stream?.data.byteLength ?? 0) + data.byteLength);
+    }
     const [first] = readContentByteSpans(data, this.internals.maxNesting);
     if (invocation.kind === 'glyph' && first?.operator !== 'd0') {
       // A glyph that starts with d1 describes only a shape and its colour operators are ignored, so it is read once and not kept.
-      this.facts.set(key, undefined);
       this.shapes.set(invocation.id, shapeOf(data, this.internals.maxNesting));
       if (invocation.reference !== undefined) {
         this.scopes.forget(invocation.reference);
       }
       return undefined;
     }
+    const readings = known ?? new SpaceReadings<Facts>();
+    const reading = readings.begin(components);
     const facts: Facts = {
-      id: this.scopes.intern(`facts ${key}`),
+      id: this.nextNumber++,
       encoded: invocation.stream?.data.byteLength ?? data.byteLength,
       decoded: data.byteLength,
       ...(invocation.kind === 'page'
         ? { reads: [], masks: [], lookups: [], shows: false, selectsIntent: false }
-        : readsOf(data, { mode: this.mode, kind: invocation.kind, maxNesting: this.internals.maxNesting, intern: text => this.scopes.intern(text) })),
+        : readsOf(data, {
+            mode: this.mode,
+            kind: invocation.kind,
+            maxNesting: this.internals.maxNesting,
+            intern: text => this.scopes.intern(text),
+            components: reading.components,
+          })),
       bytes: data,
       reached: false,
       footprinted: false,
     };
-    this.facts.set(key, facts);
+    reading.keep(facts);
+    this.facts.set(key, readings);
+    this.lengths.set(key, data.byteLength);
     return facts;
   }
 
@@ -1225,7 +1262,7 @@ export class PaintScan {
 
   /** The decoded length of the stream with id `id`, as its first read found it. */
   lengthOf(id: string): number {
-    return this.facts.get(`${id}\u0001content`)?.decoded ?? 0;
+    return this.lengths.get(`${id}\u0001content`) ?? 0;
   }
 }
 

@@ -287,7 +287,8 @@ describe('extractText under a held-bytes ledger with a bound', () => {
       peak: 18_336,
       holders: {
         ...documentHolders(112),
-        'The font metrics lookups': [0, 0],
+        // The six operands of d1, 96 bytes each, while the font reads the procedure for its summary.
+        'The font metrics lookups': [576, 0],
         'The font cache': [9710, 0],
         'The font programs': [0, 0],
         'The optional content': [0, 0],

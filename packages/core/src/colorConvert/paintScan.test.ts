@@ -3669,7 +3669,24 @@ describe('values that content without Resources of its own looks up in resource 
   });
 });
 
+const pixelIn = (space: string): string => `BI /W 1 /H 1 /BPC 8 /CS ${space} ID abc EI`;
+
 describe('the limit on repeated work of the carrier scan', () => {
+  // ISO 32000-1:2008, 8.9.7: an inline image can name a colour space of the resources, whose size tells where its data ends.
+  it('charges reaching a form again for each space its inline images name, and reading it again where one has another size', () => {
+    const used = (spaces: ReadonlyArray<string>, second = '/DeviceGray'): number => {
+      const resources = (space: string): string => `/Resources<</XObject<</Fm 5 0 R>>/ColorSpace<<${spaces.map(name => `${name} ${space}`).join('')}>>>>`;
+      const content = spaces.length === 0 ? `${pixelIn('/G')} ${pixelIn('/G')}` : spaces.map(name => pixelIn(name)).join(' ');
+      const pages = ['/DeviceGray', second].map(space => ({ page: resources(space), content: '/Fm Do' }));
+      return scanPaint(pdf(pages, [{ number: 5, body: streamBody(FORM, content) }]), PASS).budget.used;
+    };
+    // The second page reaches the form again, one step and one for each of its three reads, the free names of images and overprint states and DefaultRGB, whose values cost one more each in its own resources.
+    const again = 1 + 3 + 3;
+    // Each space is asked for its size, read and resolved. A space of another size ends the search for a reading at the first, and the form is read again rather than reached: its encoded and decoded length, and five values resolved.
+    const { length } = `${pixelIn('/Y')} ${pixelIn('/Z')}`;
+    expect([used([]), used(['/Y', '/Z']), used(['/Y', '/Z'], '/DeviceRGB')]).toStrictEqual([again, again + 2 * 3, 1 + 2 * length + 5]);
+  });
+
   it('limits repeated carrier work by maxCarrierScanSteps rather than by maxDecodedBytes, which limits each decoded stream', () => {
     const padding = ' '.repeat(1000);
     // The repeated work of these pages takes more steps than the decoded length of any of their streams.

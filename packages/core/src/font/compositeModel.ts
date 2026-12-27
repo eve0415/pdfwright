@@ -221,7 +221,7 @@ const gidsOf = (context: LoadContext, descendant: DescendantFont | undefined): (
   if (descendant?.subtype !== 'CIDFontType2') {
     return undefined;
   }
-  const gids = cidToGid(context.source, descendant.dictionary, context.mapHeld);
+  const gids = cidToGid(context.source, descendant.dictionary, context.streamHeld);
   if (typeof gids !== 'string') {
     context.held(gids.bytes);
     return gids.gid;

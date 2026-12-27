@@ -160,10 +160,14 @@ export const addPageResources = (context: ResourceContext, page: PageEntry, addi
   }
 };
 
+/** The page's effective resources (ISO 32000-1:2008, 7.7.3.4 and 7.8.3), empty for a page without any, borrowed from the document, so that a caller only reads them; a Resources that is not a dictionary throws ParseError. */
+export const pageResources = (objects: ObjectResolver, page: PageEntry): PdfDictionaryEntries =>
+  resourcesDictionary(objects, page, resourcesEntry(objects, page));
+
 /** The entries of a category of the page's effective resources, whose keys are the names already used in it, borrowed from the document, so that a caller only reads them. */
 export const takenNames = (context: ResourceContext, page: PageEntry, category: ResourceCategory): PdfDictionaryEntries => {
   // Refused here as when adding, so that a caller refuses before writing any object the resource needs.
-  const resources = resourcesDictionary(context.objects, page, resourcesEntry(context.objects, page));
+  const resources = pageResources(context.objects, page);
   return dictionaryValue(context.objects, resources.get(pdfName(category).bytes), `the ${category} resources of page ${referenceLabel(page.reference)}`);
 };
 

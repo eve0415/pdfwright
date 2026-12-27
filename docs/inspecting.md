@@ -121,6 +121,7 @@ It also lists the fonts the AcroForm's default resources name, with empty `pages
 Filling `shownOn` interprets every page; `shownOn: false` gives an inventory of resources alone.
 
 A Type 3 font's embedding is `not-applicable`, since its glyphs are content streams in the font dictionary, and its `type3.glyphs` says whether they paint `vector` shapes, `image`s, both (`mixed`), or cannot be read.
+The glyphs of a font without `Resources` look names up in those of the page, so each is read with those of every page that reaches the font: it paints an image where it does on any of them, and cannot be read where it can be on none.
 Entries that share a `descriptor` are parts of one font, such as Type 3 fonts that each hold up to 256 of its glyphs.
 
 ## Spot colorants
