@@ -309,7 +309,7 @@ const ROWS: ReadonlyArray<{
     case: 'an image composited SoftLight, against one composited Multiply',
     construct: 'blend-mode',
     converts: drawn(CMYK_IMAGE, cmykOf(PIXELS), withState('/BM/Multiply')),
-    kept: { kind: 'group', opacity: 1, blendMode: 'Multiply', items: [CMYK_RASTER] },
+    kept: { kind: 'group', opacity: 1, isolated: true, blendMode: 'Multiply', items: [CMYK_RASTER] },
     refuses: drawn(CMYK_IMAGE, cmykOf(PIXELS), withState('/BM/SoftLight')),
   },
   {

@@ -258,17 +258,18 @@ const ISOLATED_OVERPRINT: Design = {
     })),
 };
 
-// On magenta, a cyan and a Gold fill in Multiply across an edge of it, a group in Screen of a black fill and one in Multiply over it, and an isolated group in Normal in which a cyan fill multiplies with a yellow one alone.
+// On magenta, a cyan and a Gold fill in Multiply across an edge of it, a group in Screen of a black fill and one in Multiply over it, and an isolated group in Normal in which a cyan fill multiplies with a yellow one alone; above them, a black image with a soft mask in Hue over half of a fill of four inks.
 const BLENDED: Design = {
   content: [
     '0 0.8 0 0 k 5 5 90 60 re f',
     'q /M gs 0.6 0.4 0 0 k 10 40 20 40 re f /S cs 0.5 scn 35 40 20 40 re f Q',
     'q /N gs /Group Do Q',
     '/Isolated Do',
+    '0.2 0.8 0.3 0.4 k 60 85 30 10 re f q /H gs 20 0 0 10 65 85 cm /Soft Do Q',
   ].join('\n'),
-  resources: `/ColorSpace<</S ${GOLD}>>/ExtGState<</M<</BM/Multiply>>/N<</BM/Screen/ca 0.75>>>>/XObject<</Group 5 0 R/Isolated 6 0 R>>`,
-  objects: () =>
-    [
+  resources: `/ColorSpace<</S ${GOLD}>>/ExtGState<</M<</BM/Multiply>>/N<</BM/Screen/ca 0.75>>/H<</BM/Hue>>>>/XObject<</Group 5 0 R/Isolated 6 0 R/Soft 7 0 R>>`,
+  objects: () => [
+    ...[
       { number: 5, entries: '', content: '0 0 0 0.7 k 60 40 20 40 re f /M gs 0.5 0 0 0 k 60 50 10 10 re f' },
       { number: 6, entries: '/I true', content: '0 0 0.6 0 k 10 10 40 20 re f /M gs 0.9 0 0.5 0 k 30 10 40 10 re f' },
     ].map(({ number, entries, content }) => ({
@@ -278,6 +279,12 @@ const BLENDED: Design = {
         content,
       ),
     })),
+    {
+      number: 7,
+      body: streamBody('/Type/XObject/Subtype/Image/Filter/ASCIIHexDecode/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceCMYK/SMask 8 0 R', '000000ff>'),
+    },
+    { number: 8, body: streamBody('/Type/XObject/Subtype/Image/Filter/ASCIIHexDecode/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '80>') },
+  ],
 };
 
 // On yellow, under a graphics state of `state`, a cyan fill whose stroke is in the colour of a tiling pattern of `cell`, whose content finds a state H of `own`, an image with a soft mask and a pattern, its cell a magenta square.

@@ -60,44 +60,40 @@ const altersFill = (document: LoadedDocument, paint: GeometryPaint, fill: PageFi
   return stroke.alphaConstant < 1 || fill.blendMode !== 'Normal' || (fill.alpha < 1 && showsThrough(document, paint, fill.chain.groups.length));
 };
 
-// Whether what lies below a paint, drawn in tiling cells and in transparency groups past the first `groups`, may show where it paints: it, a cell or a group is at an alpha below 1, it is under a soft mask, its own or its image's, or blended, or it or a cell overprints. A cell is judged paint by paint, not by what its paints cover together.
+// Whether what lies below a paint, drawn in tiling cells and in transparency groups past the first `groups`, may show where it paints: it, a cell or a group is at an alpha below 1, it is under a soft mask, its own or its image's, or blended, or it or a cell overprints. A cell is judged paint by paint, not by what its paints cover together. The blend mode a cell inside the outermost one is drawn in shows in `blendMode` alone, which may be that of a group around the fill too.
 const showsThrough = (document: LoadedDocument, paint: GeometryPaint, groups: number): boolean =>
   [paint, ...paint.cells].some(({ alphaConstant, overprint }) => alphaConstant < 1 || overprint) ||
   paint.transparencyGroups.slice(groups).some(({ alpha, blendMode }) => alpha < 1 || blendMode !== 'Normal') ||
   paint.ownBlendMode !== 'Normal' ||
+  (paint.cells.length > 1 && paint.blendMode !== 'Normal') ||
   paint.softMasked ||
   (paint.image !== undefined && hasSoftMask(document, paint.image));
 
-// ISO 32000-1:2008, 11.4.5 and 11.7.4.3: an overprinting paint leaves the plates it does not mark as its group's backdrop holds them. The backdrop of an isolated group is empty, so the group knocks out what lies below it on the page, where the paint drawn without the group would leave the page's plates. A blend mode other than Normal mixes a paint, or a group as a whole, with that same backdrop (11.4.2). Only the innermost isolated group around a paint or a group gives it its backdrop, `page` around all of them where the page's own group is isolated; an overprinting paint in no other group still leaves the plates below the placement.
+// ISO 32000-1:2008, 11.4.5 and 11.7.4.3: an overprinting paint leaves the plates it does not mark as its group's backdrop holds them. The backdrop of an isolated group is empty, so the group knocks out what lies below it on the page, where the paint drawn without the group would leave the page's plates. A blend mode other than Normal mixes a paint, or a group as a whole, with that same backdrop (11.4.2). Only the innermost isolated group around a paint or a group gives it its backdrop, `page` around all of them where the page's own group is isolated.
 const backdropGroups = (draws: ReadonlyArray<PageDraw>, page: PaintTransparencyGroup | undefined): ReadonlySet<PaintTransparencyGroup> => {
   const backdrops = new Set<PaintTransparencyGroup>();
-  const keep = (around: ReadonlyArray<PaintTransparencyGroup>, outermost: PaintTransparencyGroup | undefined): void => {
-    const group = around.findLast(({ isolated }) => isolated) ?? outermost;
+  const keep = (around: ReadonlyArray<PaintTransparencyGroup>): void => {
+    const group = around.findLast(({ isolated }) => isolated) ?? page;
     if (group !== undefined) {
       backdrops.add(group);
     }
   };
-  const overprinted = new Set<ReadonlyArray<PaintTransparencyGroup>>();
-  const blended = new Set<ReadonlyArray<PaintTransparencyGroup>>();
+  const mixed = new Set<ReadonlyArray<PaintTransparencyGroup>>();
   const read = new Set<ReadonlyArray<PaintTransparencyGroup>>();
   for (const draw of draws) {
     if (draw.kind === 'refused') {
       continue;
     }
     const { groups } = draw.chain;
-    if (draw.kind !== 'image' && draw.overprint && !overprinted.has(groups)) {
-      overprinted.add(groups);
-      keep(groups, undefined);
-    }
-    if (draw.blendMode !== 'Normal' && !blended.has(groups)) {
-      blended.add(groups);
-      keep(groups, page);
+    if ((draw.blendMode !== 'Normal' || (draw.kind !== 'image' && draw.overprint)) && !mixed.has(groups)) {
+      mixed.add(groups);
+      keep(groups);
     }
     if (!read.has(groups)) {
       read.add(groups);
       for (const [at, { blendMode }] of groups.entries()) {
         if (blendMode !== 'Normal') {
-          keep(groups.slice(0, at), page);
+          keep(groups.slice(0, at));
         }
       }
     }

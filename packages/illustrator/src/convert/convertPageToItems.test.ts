@@ -922,6 +922,8 @@ describe('convertPageToItems', () => {
         { state: '/ca 0.5/CA 1', cell: '1 g 0 0 2 5 re f /Masked gs 2 0 3 5 re f', paints: 2, kept: false },
         { state: '/ca 0.5/CA 1', cell: '/Half gs /X Do', paints: 1, kept: false },
         { state: '/ca 0.5/CA 1', cell: '/Half gs /Pattern cs /Q scn 0 0 5 5 re f', paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '/Multiply gs /Pattern cs /Q scn 0 0 5 5 re f', paints: 1, kept: false },
+        { state: '/ca 0.5/CA 1', cell: '/Pattern cs /Q scn 0 0 5 5 re f', paints: 1, kept: true },
         { state: '/ca 0.5/CA 1', cell: '/Soft Do', paints: 1, kept: false },
         { state: '/ca 0.5/CA 1', cell: '/Inner Do', paints: 1, kept: false },
         // At alpha constants of 1 the stroke composites over the fill as over any paint below it.
@@ -1145,6 +1147,18 @@ describe('convertPageToItems', () => {
         { case: 'a group in Multiply on a page whose own group is isolated', page: isolatedPage({ drawn: '/M gs' }), groups: ['Normal isolated', 'Multiply'] },
         { case: 'an isolated group in Normal on a page whose own group is isolated', page: isolatedPage({ inner: '/I true' }), groups: [] },
       ];
+
+      it.each([
+        { group: '/I true', groups: ['Normal isolated'] },
+        { group: '', groups: [] },
+      ])('puts an overprinting paint in an isolated group only where the page has one of its own: $group', ({ group, groups }) => {
+        const page = {
+          content: `/O gs ${CMYK} ${SQUARE}`,
+          resources: '/ExtGState<</O<</op true/OPM 1>>>>',
+          entries: `/Group<</S/Transparency/CS/DeviceCMYK${group}>>`,
+        };
+        expect(groupsIn(convert(page).placements[0]?.item?.items ?? [])).toStrictEqual(groups);
+      });
 
       it.each([
         ['a paint in Multiply', { state: '/M gs' }],

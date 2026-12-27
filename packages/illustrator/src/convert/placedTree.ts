@@ -121,9 +121,10 @@ export class PlacedTree {
       );
       open.push({ container, items });
     }
-    // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a in a blend mode composites as a group holding it alone at opacity a in that mode.
+    // ISO 32000-1:2008, 11.4 and 11.6.6: an object at alpha a in a blend mode composites as a group holding it alone at opacity a in that mode. A blended raster's group is isolated, which changes nothing for one object that does not overprint, because Ghostscript 10.08.0 gives a raster with alpha other plates in Hue where the group is not.
+    const alone = kind === 'raster' && blendMode !== 'Normal' ? { isolated: true } : null;
     (open.at(-1)?.items ?? inner).push(
-      ...itemsOf(outlines).map((item): Item => (grouped ? { kind: 'group', opacity: alpha, ...blended(blendMode), items: [item] } : item)),
+      ...itemsOf(outlines).map((item): Item => (grouped ? { kind: 'group', opacity: alpha, ...alone, ...blended(blendMode), items: [item] } : item)),
     );
     return undefined;
   }
