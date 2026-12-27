@@ -825,11 +825,20 @@ it('reports equal-named groups by their source references', () => {
 
 // ISO 32000-2:2020, 7.9.2.2: a text string marked as UTF-8 is UTF-8 only from PDF 2.0, which the catalog Version can declare.
 it.each([
-  ['/Version/2.0', 'A'],
-  ['', '\u00ef\u00bb\u00bfA'],
-])('decodes a group name marked as UTF-8 under catalog Version %j', (version, name) => {
+  ['/Version/2.0', 'null', 'A'],
+  ['', 'null', '\u00ef\u00bb\u00bfA'],
+  ['/Version 21 0 R', '/2.0', 'A'],
+  ['/Version 21 0 R', '[0 ) 5', '\u00ef\u00bb\u00bfA'],
+])('decodes a group name marked as UTF-8 under catalog Version %j, where object 21 is %s', (version, body, name) => {
   const page = { content: marked('L', word('L', 15)), resources: font + '/Properties<</L 20 0 R>>' };
-  const source = pdf([page], [{ number: 20, body: '<</Type/OCG/Name<EFBBBF41>>>' }], version + config('', '20 0 R'));
+  const source = pdf(
+    [page],
+    [
+      { number: 20, body: '<</Type/OCG/Name<EFBBBF41>>>' },
+      { number: 21, body },
+    ],
+    version + config('', '20 0 R'),
+  );
   expect([placePage(createDocument(), source, 0), placePage(source, source, 0)].map(form => form.placement.optionalContent.groups)).toStrictEqual([
     [carried(20, name, 'on', true)],
     [carried(20, name, 'on', false)],

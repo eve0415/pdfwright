@@ -1,9 +1,12 @@
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { SaveWarning } from '../save/saveWarning.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { BoxName, InheritedCache, ObjectResolver } from './loadedPage.ts';
 import type { ObjectStore } from './objectStore.ts';
 import type { PageEntry, TreeNode } from './pageTree.ts';
 
+import { passesObjectLimit } from '../error/objectLimit.ts';
+import { unreadable } from '../error/unreadable.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { currentMeter } from '../operation/operation.ts';
@@ -69,6 +72,8 @@ const savedResolver = (store: ObjectStore, context: SavedBoxContext): ObjectReso
   return { resolve, deref: value => (value?.kind === 'reference' ? resolve(value.objectNumber, value.generation) : value) };
 };
 
+type PageRectangle = ReturnType<typeof readPageRectangle>;
+
 interface BoxEntry {
   readonly value: PdfDirectObject;
   readonly owner: PdfReference;
@@ -93,8 +98,9 @@ const boxEntry = (resolver: ObjectResolver, page: PageEntry, { name, cache }: { 
 const sameValue = (left: PdfObject | undefined, right: PdfObject | undefined): boolean =>
   left === undefined || right === undefined ? left === right : deepEqual(left, right, 'strict');
 
-const unchangedBox = (store: ObjectStore, edited: ObjectResolver, entry: BoxEntry): boolean => {
-  const original = store.deref(ownBox(store, entry.owner, entry.name));
+// Whether a box of the source and a box of the edited document are the same array.
+const sameBox = (store: ObjectStore, value: PdfDirectObject | undefined, edited: ObjectResolver, entry: BoxEntry): boolean => {
+  const original = store.deref(value);
   const current = edited.deref(entry.value);
   if (original?.kind !== 'array' || current?.kind !== 'array') {
     return sameValue(original, current);
@@ -103,6 +109,27 @@ const unchangedBox = (store: ObjectStore, edited: ObjectResolver, entry: BoxEntr
     original.items.length === current.items.length && original.items.every((item, index) => sameValue(store.deref(item), edited.deref(current.items[index])))
   );
 };
+
+// What `read` gives, or undefined where an object it reads cannot be read or passes a limit on one object, as the source's box that an edit replaces may.
+const tolerated = <Value>(read: () => Value): Value | undefined => {
+  try {
+    return read();
+  } catch (error: unknown) {
+    if (unreadable(error) || passesObjectLimit(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+};
+
+// Whether the page or node that gives a box has it in the source as well. A box the source holds but no reader can read is not the same as any; where the edited document still names it, the read of the changed box refuses the save.
+const unchangedBox = (store: ObjectStore, edited: ObjectResolver, entry: BoxEntry): boolean =>
+  tolerated(() => sameBox(store, ownBox(store, entry.owner, entry.name), edited, entry)) ?? false;
+
+const rectangleOf = (resolver: ObjectResolver, entry: BoxEntry | undefined): PageRectangle | undefined =>
+  entry === undefined ? undefined : readPageRectangle(resolver, entry.value, `the ${entry.name}`);
+
+const inside = (box: PageRectangle, media: PageRectangle): boolean => box[0] >= media[0] && box[1] >= media[1] && box[2] <= media[2] && box[3] <= media[3];
 
 // Whether an edit reaches the page or a page tree node above it. A page whose boundaries were loaded direct reads them from those dictionaries alone, so without such an edit they are unchanged; an object added under a number a box names is read only through a reference, and such a page holds none. `known` keeps each node's answer, so a save walks each node once however deep the tree is.
 const editedTree = (page: PageEntry, changes: ReadonlyMap<number, ObjectChange>, known: Map<TreeNode, boolean>): boolean => {
@@ -129,32 +156,61 @@ const editedTree = (page: PageEntry, changes: ReadonlyMap<number, ObjectChange>,
   return edited;
 };
 
-/** Validates changed page boundaries against their written coordinates, preserving unchanged input boxes. */
-export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<PageEntry>, context: SavedBoxContext): void => {
+/** Validates changed page boundaries against their written coordinates, preserving unchanged input boxes, and warns of each page where a changed MediaBox leaves an unchanged box outside it that lay inside the source's. */
+export const validateSavedPageBoxes = (store: ObjectStore, pages: ReadonlyArray<PageEntry>, context: SavedBoxContext, warnings: Array<SaveWarning>): void => {
   const edited = editedResolver(store, context.changes);
   const resolver = savedResolver(store, context);
   const cache = createInheritedCache();
   const editedCache = createInheritedCache();
+  const sourceCache = createInheritedCache();
   const editedNodes = new Map<TreeNode, boolean>();
   for (const page of pages) {
-    if (page.directBoxes && !editedTree(page, context.changes, editedNodes)) {
+    const touched = editedTree(page, context.changes, editedNodes);
+    if (page.directBoxes && !touched) {
       continue;
     }
+    // The source's MediaBox rectangle, when an edit changed the MediaBox the page has, by its value or, where the page inherits it, by the node that gives it; none where the source's cannot be read.
+    const media = boxEntry(edited, page, { name: 'MediaBox', cache: editedCache });
+    let earlier: PageRectangle | undefined;
+    const inherits = touched && media?.owner.objectNumber !== page.reference.objectNumber;
+    if (media !== undefined && (inherits || !unchangedBox(store, edited, media))) {
+      earlier = tolerated(() => {
+        const source = boxEntry(store, page, { name: 'MediaBox', cache: sourceCache });
+        return source === undefined || sameBox(store, source.value, edited, media) ? undefined : rectangleOf(store, source);
+      });
+    }
+    const left: Array<BoxName> = [];
     for (const name of ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'] as const) {
       const entry = boxEntry(edited, page, { name, cache: editedCache });
-      if (entry === undefined || unchangedBox(store, edited, entry)) {
+      if (entry === undefined) {
+        continue;
+      }
+      if (unchangedBox(store, edited, entry)) {
+        const box = earlier === undefined || name === 'MediaBox' ? undefined : tolerated(() => rectangleOf(edited, entry));
+        const now = box === undefined ? undefined : tolerated(() => rectangleOf(resolver, boxEntry(resolver, page, { name: 'MediaBox', cache })));
+        if (earlier !== undefined && box !== undefined && now !== undefined && inside(box, earlier) && !inside(box, now)) {
+          left.push(name);
+        }
         continue;
       }
       const written = boxEntry(resolver, page, { name, cache });
       if (written === undefined) {
         continue;
       }
-      const media = boxEntry(resolver, page, { name: 'MediaBox', cache });
+      const mediaWritten = boxEntry(resolver, page, { name: 'MediaBox', cache });
       checkPageBox(
         name,
         readPageRectangle(resolver, written.value, `the ${name}`),
-        readPageRectangle(resolver, media?.value ?? { kind: 'null' }, 'the MediaBox'),
+        readPageRectangle(resolver, mediaWritten?.value ?? { kind: 'null' }, 'the MediaBox'),
       );
+    }
+    if (left.length > 0) {
+      const { objectNumber } = page.reference;
+      warnings.push({
+        code: 'page-box-outside-media-box',
+        detail: `the changed MediaBox of page ${String(objectNumber)} leaves its unchanged ${left.join(', ')} extending beyond it`,
+        objectNumber,
+      });
     }
   }
 };

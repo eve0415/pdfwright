@@ -1,5 +1,7 @@
 import type { ContentBuilder, GraphicsStateOptions } from './contentBuilder.ts';
-import type { PdfDocument } from './pdfDocument.ts';
+import type { LoadedDocument } from './loadDocument.ts';
+import type { PdfDocument, PdfPage } from './pdfDocument.ts';
+import type { PdfRect } from './rect.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -7,6 +9,7 @@ import { inflateZlib } from '../flate/inflate.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { placePage } from '../place/placePage.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -43,6 +46,70 @@ const drawPage = (document: PdfDocument, draws: ReadonlyArray<Draw>): DrawnPage 
     return stream?.kind === 'stream' ? latin1Text(inflateZlib(contiguousStreamBytes(stream.data)).data) : '';
   });
   return { names, content };
+};
+
+const square = (size: number): PdfRect => rect(pt(0), pt(0), pt(size), pt(size));
+
+const blankPage = (): LoadedDocument => {
+  const document = createDocument();
+  document.addPage({ mediaBox: square(1) });
+  return loadDocument(document.save().toBytes());
+};
+
+// A document with one of each resource, and a draw that uses them all.
+const everyResource = () => {
+  const document = createDocument();
+  const spot = document.separation({ name: 'Gold', alternate: cmyk(0, 0, 1, 0) });
+  const shading = document.shading({
+    kind: 'axial',
+    start: [0, 0],
+    end: [1, 0],
+    stops: [
+      { offset: 0, color: cmyk(0, 0, 0, 0) },
+      { offset: 1, color: cmyk(0, 0, 0, 1) },
+    ],
+  });
+  const image = document.image({ width: 1, height: 1, colorSpace: 'DeviceGray', bitsPerComponent: 8, samples: Uint8Array.of(7) });
+  const [group, mask] = [document.group({ bbox: square(1) }, () => undefined), document.group({ bbox: square(1) }, () => undefined)];
+  const layer = document.optionalContentGroup('Layer');
+  const form = placePage(document, blankPage(), 0);
+  const draw: Draw = content => {
+    content.form(form, [1, 0, 0, 1, 0, 0]);
+    content.graphicsState({ softMask: { kind: 'alpha', group: mask } });
+    content.fillColor(spot, 1);
+    content.shading(shading);
+    content.image(image, [1, 0, 0, 1, 0, 0]);
+    content.group(group, [1, 0, 0, 1, 0, 0]);
+    content.optionalContent(layer, () => undefined);
+  };
+  return { document, spot, draw };
+};
+
+const half: Draw = content => {
+  content.graphicsState({ fillAlpha: 0.5 });
+};
+
+// Draws `draw` on the page and then fails, and checks that the page's draw throws that failure.
+const drawFailing = (page: PdfPage, draw: Draw): void => {
+  const failure = new RangeError('stop');
+  expect(() => {
+    page.draw(content => {
+      draw(content);
+      throw failure;
+    });
+  }).toThrow(failure);
+};
+
+// The bytes of a document whose page was drawn on, then drawn on by `between`, given a draw that uses every resource, and then drawn on again.
+const savedAround = (between: (page: PdfPage, draw: Draw) => void): Uint8Array => {
+  const { document, spot, draw } = everyResource();
+  const page = document.addPage({ mediaBox: square(10) });
+  page.draw(content => {
+    content.fillColor(spot, 0.5);
+  });
+  between(page, draw);
+  page.draw(half);
+  return document.save().toBytes();
 };
 
 describe('content resources', () => {
@@ -98,5 +165,42 @@ describe('content resources', () => {
       ['CS1', 'CS2'],
       [['/CS1 cs'], ['/CS1 CS', '/CS2 CS']],
     ]);
+  });
+
+  it('forgets every resource a draw that fails registered, saving the page as if it had never run', () => {
+    expect(savedAround(drawFailing)).toStrictEqual(savedAround(() => undefined));
+  });
+
+  // Both draws use the state named GS1, so the page keeps what the failed one registered.
+  it.each([
+    {
+      name: 'a draw inside it committed',
+      nest: (page: PdfPage): void => {
+        drawFailing(page, content => {
+          half(content);
+          page.draw(half);
+        });
+      },
+    },
+    {
+      name: 'it ran inside a draw whose content it drew on',
+      nest: (page: PdfPage): void => {
+        page.draw(outer => {
+          drawFailing(page, content => {
+            half(content);
+            half(outer);
+          });
+        });
+      },
+    },
+  ])('keeps the resources of a draw that fails when $name', ({ nest }) => {
+    const document = createDocument();
+    const page = document.addPage({ mediaBox: square(10) });
+    nest(page);
+    page.draw(content => {
+      content.graphicsState({ fillAlpha: 0.25 });
+    });
+    const states = loadDocument(document.save().toBytes()).page(0).resources().get(pdfName('ExtGState').bytes);
+    expect(states === undefined ? undefined : latin1Text(serializeObject(states, { fractionDigits: 5 }))).toBe('<</GS1<</ca 0.5>>/GS2<</ca 0.25>>>>');
   });
 });

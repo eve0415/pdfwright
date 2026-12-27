@@ -40,6 +40,7 @@ import { deflateZlib } from '../flate/deflate.ts';
 import { signatureProtection } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
+import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { inMemory } from '../object/publicObject.ts';
@@ -79,6 +80,8 @@ import { materializeFonts } from './appendContent.ts';
 import { isolationOf } from './contentScope.ts';
 import { createDocumentHandles } from './documentHandles.ts';
 import { internalsOf, registerInternals } from './documentInternals.ts';
+import { documentVersion } from './documentVersion.ts';
+import { dropAdded } from './dropAdded.ts';
 import { EditedObjects } from './editedObjects.ts';
 import { registerFontHost, undoUnitsOnFailure } from './fontRecord.ts';
 import { registerFormRecords } from './formRecord.ts';
@@ -239,11 +242,11 @@ export interface SaveOptions {
   mode?: 'auto' | 'incremental' | 'full';
   /** Defaults to 'preserve'. 'generate' packs eligible objects in a full rewrite, forces 'auto' to rewrite, and refuses 'incremental' with InvalidArgumentError reason 'object-streams-incremental'. A packed file whose highest object number exceeds one third of its byte length, rounded down, is written with 'preserve' and the warning 'object-streams-skipped'. */
   objectStreams?: ObjectStreamMode;
-  /** Explicitly allow signature invalidation when auto mode generates object streams or a full rewrite follows an edit that kept signed revisions. */
+  /** Explicitly allow signature invalidation when auto mode rewrites a signed document in full, for whatever reason, or a full rewrite follows an edit that kept signed revisions. Without it such a save throws InvalidArgumentError with reason `signed-document`. */
   invalidateSignatures?: boolean;
   /** 'derive' (the default) keeps the source identifier and derives a new second string; a pair is written as given. */
   fileIdentifier?: 'derive' | [Uint8Array, Uint8Array];
-  /** Fraction digits for new reals, an integer from 0 to 10, rounded with ties to even; default 5. Changed page boxes are validated as written; zero area or a changed box outside MediaBox raises ValidationError, while unchanged input boxes are preserved. */
+  /** Fraction digits for new reals, an integer from 0 to 10, rounded with ties to even; default 5. Changed page boxes are validated as written; zero area or a changed box outside MediaBox raises ValidationError, while unchanged input boxes are preserved, with the warning `page-box-outside-media-box` for a page whose changed MediaBox leaves one outside it that lay inside. */
   fractionDigits?: number;
   /** Most entries a full rewrite's classic cross-reference table may hold for object numbers the file does not use; default 100,000. */
   maxTableGapEntries?: number;
@@ -374,8 +377,6 @@ export interface LoadedDocument extends DocumentHost {
 const ROOT = pdfName('Root').bytes;
 const PAGES = pdfName('Pages').bytes;
 const RESOURCES = pdfName('Resources').bytes;
-const FILTER = pdfName('Filter').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const LENGTH = pdfName('Length').bytes;
 const EXTERNAL_FILE = pdfName('F').bytes;
 
@@ -555,15 +556,13 @@ class LoadedPdf implements LoadedDocument {
     this.pages = parts.pages;
     this.sharing = new ResourceSharing(this.objects, this.pages);
     const { store } = parts.read;
-    // A call that an error every tolerant reader lets through ends, such as a failed read of the source, drops the warnings it reported and what the store came to keep during it of the objects they name, so that the call made again reports them again as it does on a fresh document.
+    // A call that an error every tolerant reader lets through ends, such as a failed read of the source, drops the warnings it reported and what the store came to keep during it by the reads that reported them, so that the call made again reports them again as it does on a fresh document.
     observeCalls(this, () => {
-      const since = store.beginCall();
-      const end = this.log.call();
+      const ends = [store.beginCall(), this.log.call()];
       return ended => {
-        if (ended !== undefined && mustPropagate(ended.error)) {
-          store.forget(end('drop'), since);
-        } else {
-          end('keep');
+        const warnings = ended !== undefined && mustPropagate(ended.error) ? 'drop' : 'keep';
+        for (const end of ends) {
+          end(warnings);
         }
       };
     });
@@ -698,32 +697,33 @@ class LoadedPdf implements LoadedDocument {
   }
 
   // Appending writes objects before it reads the page and its Contents for the last time, so a failure there, such as the budget running out, undoes every edit and every placement it made.
+  // The placements but those of fonts, whose numbers can change, are only ever added to, so a failure drops those added since, and an append copies none of them.
   private undoneOnFailure(run: () => void): void {
-    const previous = this.objects.fork();
-    const images = new Map(this.placed.imageNumbers);
-    const groups = new Map(this.placed.groupNumbers);
+    const { imageNumbers, groupNumbers, formNumbers, copiedNumbers, registeredOptionalContent } = this.placed;
+    const groupCount = groupNumbers.size;
+    const placementDrops = [
+      dropAdded(imageNumbers),
+      dropAdded(groupNumbers),
+      dropAdded(formNumbers),
+      dropAdded(copiedNumbers),
+      dropAdded(registeredOptionalContent),
+    ];
     const fonts = new Map(this.placed.fontNumbers);
-    const forms = new Map(this.placed.formNumbers);
-    const copies = new Map(this.placed.copiedNumbers);
-    const registered = new Set(this.placed.registeredOptionalContent);
     const fontBuilds = new Map(this.fontBuilds);
     const { transparency, optionalContentVersion } = this.features;
     const forgetHandles = this.handles.checkpoint();
     const layers = { ...this.layers, groups: this.layers.groups.length };
     try {
-      undoUnitsOnFailure(this.handles.fontHost, 'append', run);
+      this.objects.undoneOnFailure(() => {
+        undoUnitsOnFailure(this.handles.fontHost, 'append', run);
+      });
     } catch (error: unknown) {
-      this.objects.adopt(previous);
-      for (const group of this.placed.groupNumbers.keys()) {
-        if (!groups.has(group)) {
-          group.written = false;
-        }
+      for (const group of [...groupNumbers.keys()].slice(groupCount)) {
+        group.written = false;
       }
-      this.placed.imageNumbers = images;
-      this.placed.groupNumbers = groups;
-      this.placed.formNumbers = forms;
-      this.placed.copiedNumbers = copies;
-      this.placed.registeredOptionalContent = registered;
+      for (const drop of placementDrops) {
+        drop();
+      }
       // The fonts' objects go with the objects undone, as the units the failed content recorded went.
       this.placed.fontNumbers = fonts;
       this.fontBuilds.clear();
@@ -899,13 +899,13 @@ class LoadedPdf implements LoadedDocument {
     });
   }
 
-  replaceStreamData(reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }): void {
+  replaceStreamData(reference: PdfReference, data: Uint8Array): void {
     this.operation(() => {
-      this.replaceData(reference, data, options);
+      this.replaceData(reference, data);
     });
   }
 
-  private replaceData(reference: PdfReference, data: Uint8Array, options: { readonly filter: 'FlateDecode' }): void {
+  private replaceData(reference: PdfReference, data: Uint8Array): void {
     const stream = this.objects.resolve(reference.objectNumber, reference.generation);
     if (stream.kind !== 'stream') {
       throw new InvalidArgumentError('replaceStreamData requires a stream object');
@@ -918,8 +918,7 @@ class LoadedPdf implements LoadedDocument {
     }
     const compressed = deflateZlib(data);
     const dictionary = cloneDictionaryShallow(stream.dictionary);
-    dictionary.set(FILTER, pdfName(options.filter));
-    dictionary.delete(DECODE_PARMS);
+    setFlateEncoded(dictionary);
     dictionary.set(LENGTH, pdfInteger(compressed.length));
     this.objects.set(reference, { kind: 'stream', dictionary, data: compressed });
   }
@@ -952,7 +951,6 @@ class LoadedPdf implements LoadedDocument {
   private versionChange(changes: Map<number, ObjectChange>, warnings: Array<SaveWarning>): void {
     const needsTransparency =
       this.features.transparency || this.placed.groupNumbers.size > 0 || [...this.placed.imageNumbers.values()].some(numbers => numbers.mask !== undefined);
-    // ISO 32000-1:2008, Tables 99 and 101: visibility expressions and locked layers require PDF 1.6.
     // ISO 32000-1:2008, 14.9.4: replacement text requires PDF 1.4.
     const needsActualText = [...this.placed.fontNumbers.keys()].some(font => font.needsActualText());
     const needsEmbeddedFonts = this.placed.fontNumbers.size > 0;
@@ -963,23 +961,16 @@ class LoadedPdf implements LoadedDocument {
     const needsIccBased = this.handles.iccSpaces.length > 0;
     // ISO 32000-1:2008, 8.6.3 and Table 74: shadings and the sh operator are PDF 1.3.
     const needsShading = this.handles.shadings.length > 0;
+    // ISO 32000-1:2008, 8.11 and Tables 99 and 101: optional content requires PDF 1.5, and visibility expressions and locked layers PDF 1.6.
     const needed =
       this.features.optionalContentVersion ||
       (needsTransparency || needsActualText ? 14 : needsEmbeddedFonts || needsProgressiveJpeg || needsIccBased || needsShading ? 13 : 0);
     const root = this.sourceStructure.trailer.get(ROOT);
-    if (needed === 0 || root?.kind !== 'reference') {
+    if (needed === 0 || root?.kind !== 'reference' || documentVersion(this.internals) >= needed) {
       return;
     }
     const catalog = this.get(root);
     if (catalog.kind !== 'dictionary') {
-      return;
-    }
-    const declared = catalog.entries.get(VERSION);
-    const effective = Math.max(
-      versionNumber(this.sourceStructure.headerVersion),
-      declared?.kind === 'name' ? versionNumber(new TextDecoder().decode(declared.bytes)) : 0,
-    );
-    if (effective >= needed) {
       return;
     }
     // Table 28 makes the catalog Version itself "(Optional; PDF 1.4)", so a reader of PDF 1.3 or earlier would not see a 1.3 there: the entry raises a file to 1.4 whatever it needs.
@@ -1025,7 +1016,7 @@ class LoadedPdf implements LoadedDocument {
   private write(options: SaveOptions): SavedPdf {
     let mode = readSaveMode(options);
     const generate = readObjectStreamMode(options) === 'generate';
-    const autoGenerate = mode === 'auto' && generate;
+    const automatic = mode === 'auto';
     if (mode === 'incremental' && generate) {
       throw new InvalidArgumentError('generating object streams requires a full rewrite', 'object-streams-incremental');
     }
@@ -1056,11 +1047,9 @@ class LoadedPdf implements LoadedDocument {
           ? 'incremental'
           : 'full';
     }
+    // ISO 32000-1:2008, 12.8.1: a signature covers byte ranges of the file, which only an update keeps. A caller who asks for a full rewrite gets one, and one the auto mode chose needs the caller's word.
     if (mode === 'full' && options.invalidateSignatures !== true) {
-      if (
-        this.objects.needsIncrementalSave ||
-        (autoGenerate && signatureProtection({ objects: this.objects, structure: this.sourceStructure }) !== undefined)
-      ) {
+      if (this.objects.needsIncrementalSave || (automatic && signatureProtection({ objects: this.objects, structure: this.sourceStructure }) !== undefined)) {
         throw new InvalidArgumentError('a full rewrite would invalidate signatures; set invalidateSignatures to true to allow it', 'signed-document');
       }
     }
@@ -1075,7 +1064,7 @@ class LoadedPdf implements LoadedDocument {
     this.versionChange(changes, warnings);
     const fractionDigits = options.fractionDigits ?? DEFAULT_FRACTION_DIGITS;
     this.objects.saveHook?.(changes, { fractionDigits });
-    validateSavedPageBoxes(this.objects.store, this.pages, { changes, fractionDigits });
+    validateSavedPageBoxes(this.objects.store, this.pages, { changes, fractionDigits }, warnings);
     const produced = numberStreams(this.objects.producedStreams, this.objects.size);
     chargeProducedImages(produced);
     const input = {

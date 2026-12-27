@@ -8,6 +8,7 @@ import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateStreamBytes } from '../flate/deflateStreamBytes.ts';
+import { setFlateEncoded } from '../object/flateEncoded.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 import { memoryStreamBytes } from '../object/streamBytes.ts';
@@ -37,9 +38,7 @@ export interface PageRewriteReport {
 }
 
 const CONTENTS = pdfName('Contents').bytes;
-const FILTER = pdfName('Filter').bytes;
 const LENGTH = pdfName('Length').bytes;
-const DECODE_PARMS = pdfName('DecodeParms').bytes;
 const RESOURCES = pdfName('Resources').bytes;
 
 const oldReferences = (document: LoadedDocument, contents: PdfDirectObject | undefined): Array<PdfReference> => {
@@ -79,8 +78,7 @@ const applyPreparedPages = (document: LoadedDocument, prepared: ReadonlyArray<Pr
     discarded.push(...oldReferences(document, old));
     const first = old?.kind === 'reference' ? document.get(old) : undefined;
     const dictionary = first?.kind === 'stream' ? new PdfDictionaryEntries(first.dictionary.entries()) : new PdfDictionaryEntries();
-    dictionary.set(FILTER, pdfName('FlateDecode'));
-    dictionary.delete(DECODE_PARMS);
+    setFlateEncoded(dictionary);
     dictionary.delete(LENGTH);
     const reference = document.object({ kind: 'stream', dictionary, data: item.encoded });
     page.entries.set(CONTENTS, reference);

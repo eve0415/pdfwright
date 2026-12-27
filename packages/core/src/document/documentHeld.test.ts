@@ -1,7 +1,8 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { RenderPageOptions } from '../render/renderPage.ts';
-import type { ObjectChange } from './editedObjects.ts';
+import type { EditedObjects } from './editedObjects.ts';
 
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -44,49 +45,144 @@ const peaks = (document: ReturnType<typeof loadDocument>, held: HeldBytes): Reco
   return Object.fromEntries(held.accounts.map(({ holder, peakBytes }) => [holder, peakBytes]));
 };
 
+const editsOf = (): EditedObjects => {
+  const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })));
+  if (internals === undefined) {
+    throw new TypeError('the document was not loaded by this library');
+  }
+  return internals.objects;
+};
+
+// Runs `run` as part of a run that fails after it.
+const undone = (objects: EditedObjects, run: () => void): void => {
+  const failure = new RangeError('stop');
+  try {
+    objects.undoneOnFailure(() => {
+      run();
+      throw failure;
+    });
+  } catch (error: unknown) {
+    if (error !== failure) {
+      throw error;
+    }
+  }
+};
+
 describe('editedObjectsHeldBytes', () => {
   it('counts each edit, its value as an operand is counted, a stream with its data, and items several values share once', () => {
     const shared: Array<PdfDirectObject> = [{ kind: 'integer', value: 1 }];
-    const changes = new Map<number, ObjectChange>([
-      // 128 for the entry alone.
-      [1, { generation: 0, deleted: true }],
-      // 128, and 16 + 80 for the integer.
-      [2, { generation: 0, value: { kind: 'integer', value: 5 } }],
-      // 128, 16 + 256 + 3 × 16 for the array, 16 + 320 + 1 for /A, 16 + 256 + 16 and 16 + 80 for the shared array and its integer, and 16 for the shared array's second slot alone.
-      [
-        3,
-        {
-          generation: 0,
-          value: {
-            kind: 'array',
-            items: [
-              { kind: 'name', bytes: latin1('A') },
-              { kind: 'array', items: shared },
-              { kind: 'array', items: shared },
-            ],
-          },
-        },
+    const objects = editsOf();
+    const array = objects.add({ kind: 'null' });
+    // 128 for the entry alone.
+    objects.delete(objects.add({ kind: 'null' }));
+    // 128, and 16 + 80 for the integer.
+    objects.add({ kind: 'integer', value: 5 });
+    // 128, 16 + 256 + 3 × 16 for the array, 16 + 320 + 1 for /A, 16 + 256 + 16 and 16 + 80 for the shared array and its integer, and 16 for the shared array's second slot alone.
+    objects.setOwned(array, {
+      kind: 'array',
+      items: [
+        { kind: 'name', bytes: latin1('A') },
+        { kind: 'array', items: shared },
+        { kind: 'array', items: shared },
       ],
-      // 128 and 3 bytes of data, and 16 + 512 for the dictionary, 192 + 320 + 2 × 6 for its key Length and 16 + 80 for its value.
-      [
-        4,
-        {
-          generation: 0,
-          value: { kind: 'stream', dictionary: parsedDictionaryEntries([[latin1('Length'), { kind: 'integer', value: 3 }]]), data: latin1('abc') },
-        },
-      ],
-    ]);
-    const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })))?.objects.store.source;
-    expect(source === undefined ? undefined : editedObjectsHeldBytes(changes, source)).toBe(128 + 224 + 1185 + 1279);
+    });
+    // 128 and 3 bytes of data, and 16 + 512 for the dictionary, 192 + 320 + 2 × 6 for its key Length and 16 + 80 for its value.
+    objects.add({ kind: 'stream', dictionary: parsedDictionaryEntries([[latin1('Length'), { kind: 'integer', value: 3 }]]), data: latin1('abc') });
+    expect(editedObjectsHeldBytes(objects)).toBe(128 + 224 + 1185 + 1279);
   });
 
   it('counts an array of a million items, wider than the arguments one call can take', () => {
     const count = 1_000_000;
-    const items = Array.from({ length: count }, (): PdfDirectObject => ({ kind: 'integer', value: 1 }));
-    const changes = new Map<number, ObjectChange>([[1, { generation: 0, value: { kind: 'array', items } }]]);
-    const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })))?.objects.store.source;
+    const objects = editsOf();
+    objects.add({ kind: 'array', items: Array.from({ length: count }, (): PdfDirectObject => ({ kind: 'integer', value: 1 })) });
     // 128 for the entry, 16 + 256 + n × 16 for the array and 16 + 80 for each integer.
-    expect(source === undefined ? undefined : editedObjectsHeldBytes(changes, source)).toBe(128 + 16 + 256 + count * 16 + count * 96);
+    expect(editedObjectsHeldBytes(objects)).toBe(128 + 16 + 256 + count * 16 + count * 96);
+  });
+
+  it('walks a value once however often the figure is asked for, and again only when its object changes', () => {
+    let walks = 0;
+    class Items extends Array<PdfDirectObject> {
+      override [Symbol.iterator](): ArrayIterator<PdfDirectObject> {
+        walks++;
+        return super[Symbol.iterator]();
+      }
+    }
+    const objects = editsOf();
+    const [kept, replaced] = [objects.add({ kind: 'null' }), objects.add({ kind: 'null' })];
+    for (const reference of [kept, replaced]) {
+      objects.setOwned(reference, { kind: 'array', items: new Items({ kind: 'null' }) });
+    }
+    // 128, 16 + 256 + 16 for the array and 16 + 80 for its item.
+    const asked = [editedObjectsHeldBytes(objects), editedObjectsHeldBytes(objects), walks];
+    objects.set(replaced, { kind: 'null' });
+    expect([asked, editedObjectsHeldBytes(objects), walks]).toStrictEqual([[1024, 1024, 2], 512 + 224, 3]);
+  });
+
+  describe('properties', () => {
+    // Containers that several values share, each holding those before it, so that a part can leave one value and stay in another.
+    const containers: Array<PdfDirectObject> = [];
+    for (let index = 0; index < 5; index++) {
+      const parts: Array<PdfDirectObject> = [...containers.slice(-2), { kind: 'integer', value: index }];
+      containers.push(
+        index % 2 === 0
+          ? { kind: 'array', items: parts }
+          : { kind: 'dictionary', entries: parsedDictionaryEntries(parts.map((part, place) => [latin1(`K${String(place)}`), part] as const)) },
+      );
+    }
+    const step = fc.record({
+      edit: fc.constantFrom('set', 'set twice', 'stream', 'delete', 'add', 'fail', 'adopt', 'trailer'),
+      number: fc.nat({ max: 5 }),
+      value: fc.nat({ max: containers.length - 1 }),
+      ask: fc.boolean(),
+    });
+
+    it('gives, asked at any time, what a document that made the same edits gives when first asked', async () => {
+      await fc.assert(
+        fc.property(fc.array(step, { maxLength: 20 }), steps => {
+          const objects = editsOf();
+          const added = Array.from({ length: 6 }, () => objects.add({ kind: 'null' }));
+          for (const { edit, number, value, ask } of steps) {
+            const reference = added[number];
+            const container = containers[value];
+            if (reference === undefined || container === undefined) {
+              throw new Error('the step names an object and a container');
+            }
+            const inUse = objects.generationOf(reference.objectNumber) !== undefined;
+            if (edit === 'adopt') {
+              const fork = objects.fork();
+              fork.add(container);
+              objects.adopt(fork);
+            } else if (edit === 'trailer') {
+              objects.setTrailerEntry(latin1('Custom'), { kind: 'null' });
+            } else if (edit === 'add' || !inUse) {
+              objects.setOwned(objects.add({ kind: 'null' }), container);
+            } else if (edit === 'delete') {
+              objects.delete(reference);
+            } else if (edit === 'fail') {
+              undone(objects, () => {
+                objects.setOwned(reference, container);
+                editedObjectsHeldBytes(objects);
+              });
+            } else if (edit === 'stream') {
+              objects.setOwned(reference, {
+                kind: 'stream',
+                dictionary: container.kind === 'dictionary' ? container.entries : parsedDictionaryEntries([]),
+                data: new Uint8Array(number),
+              });
+            } else {
+              objects.setOwned(reference, container);
+              if (edit === 'set twice') {
+                objects.setOwned(reference, { kind: 'array', items: [container, container] });
+              }
+            }
+            if (ask) {
+              editedObjectsHeldBytes(objects);
+            }
+          }
+          expect(editedObjectsHeldBytes(objects)).toBe(editedObjectsHeldBytes(objects.fork()));
+        }),
+      );
+    });
   });
 });
 

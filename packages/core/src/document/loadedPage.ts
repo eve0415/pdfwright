@@ -83,7 +83,7 @@ export interface LoadedPage {
   resourcesEntry: () => ResourcesEntry;
   /**
    * Sets one of the page's own boxes, or removes it with undefined so that the inherited value or the ISO 32000-1:2008, Table 30 default applies.
-   * Only the page object changes, never an ancestor it inherits from; save validates changed boxes at its fractionDigits, requiring non-zero area inside the written MediaBox.
+   * Only the page object changes, never an ancestor it inherits from; save validates changed boxes at its fractionDigits, requiring non-zero area inside the written MediaBox. A changed MediaBox moves no other box: save writes one it leaves outside as it is, with the warning `page-box-outside-media-box`.
    */
   setBox: (box: BoxName, rect: PdfRect | undefined) => void;
   /**

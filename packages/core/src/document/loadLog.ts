@@ -67,10 +67,10 @@ export class LoadLog {
   }
 
   /**
-   * Starts a call, during which the warnings reported are held as an attempt holds them, and returns what ends it: with `keep` it reports them, in the order they came, to the call it runs in or else to the log, and with `drop` it drops them and returns the objects the warnings it held name.
+   * Starts a call, during which the warnings reported are held as an attempt holds them, and returns what ends it: with `keep` it reports them, in the order they came, to the call it runs in or else to the log, and with `drop` it drops them.
    * Calls nest, and each ends before the call it runs in.
    */
-  call(): (outcome: CallOutcome) => ReadonlySet<number> {
+  call(): (outcome: CallOutcome) => void {
     const reports: CallReports = { held: [], dropped: 0, tolerates: false, unreadable: [] };
     this.#calls.push(reports);
     return outcome => {
@@ -78,7 +78,7 @@ export class LoadLog {
         this.#calls.pop();
       }
       if (outcome === 'drop') {
-        return new Set(reports.held.flatMap(({ warning }) => (warning.objectNumber === undefined ? [] : [warning.objectNumber])));
+        return;
       }
       for (const { warning, warned } of reports.held) {
         this.#report(warning, warned);
@@ -93,7 +93,6 @@ export class LoadLog {
         outer.tolerates ||= reports.tolerates;
         outer.unreadable.push(...reports.unreadable);
       }
-      return new Set();
     };
   }
 
